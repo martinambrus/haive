@@ -233,7 +233,11 @@ record for this task and target first. An unverified import stops the step and n
 even after runner replacement. A marker also requires a matching verified record.
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
-The runner marker for the original backup still names the rollback snapshot.
+The runner marker names the current backup. While a migration remains unverified, each new
+attempt to migrate the same source series to the same target carries forward the original backup
+name for rollback advice, even if the marker is lost or replaced; a changed target starts a new
+original, because the unverified record is looked up by target when the marker is gone. A lock refusal preserves an earlier rollback name
+but does not make the refused attempt's own backup the original.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
 runner: the earlier operation may still be restoring its live database. Snapshot locking
 also prevents a re-driven access change from reusing a slot while an orphaned snapshot writes it.
@@ -297,7 +301,7 @@ The worker keeps its full lock and execution budgets.
 The dependency-free shim sets its restart deadline to 300 seconds, the headers budget of
 built-in fetch. Each control worker admits at most two restarts across all tasks. It refuses
 an excess restart immediately so status and logs can use the third slot.
-The api logs a scrubbed reason for a failed restart job or a finished restart reporting failure.
+The api logs task and job IDs for restart failures, with the error class and available code when the job throws.
 The api relay answers HTTP 200 `{ok, output, error?}` for a finished command, so the MCP shim (`sandbox/ddev-mcp-server.ts`) reads `ok`: an explicit
 `ok: false` is an error result whose text is `error` (else the fixed line `ddev_<action> failed`)
 followed by any output, never an empty success; `ok: true` and a body without `ok` are unchanged.
@@ -587,7 +591,10 @@ and removes the override after the backup and before migration. The measured
 type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-database` takes the same snapshot first, fails it, and stops
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
 snapshot is written. Retry reuses the backup only if its filename matches the live database
-type and series. If the check finds no matching backup, 07c keeps the old file and takes a new backup
+type and series and the latest migration event for that backup belongs to the same step row.
+An older event without a `taskStepId` also qualifies. A lock refusal (exit 75) disqualifies
+the backup before 07c clears the matching marker. An attempt with no recorded outcome also
+requires a fresh backup. If the check finds no matching backup, 07c keeps the old file and takes a new backup
 under the override. If the check cannot run, 07c stops for Retry and leaves the marker in place.
 07c therefore refuses a change between MariaDB and MySQL in either direction before offering
 a migration. Skip leaves the configuration naming a database the volume does not hold.

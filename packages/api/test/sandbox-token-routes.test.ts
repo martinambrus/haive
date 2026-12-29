@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHmac, randomBytes } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-const SECRET = 'sandbox-token-routes-test-secret';
+const SECRET = randomBytes(32).toString('hex');
 
 const h = vi.hoisted(() => ({
-  wait: vi.fn(async () => ({ ok: true, output: 'ran' })),
+  wait: vi.fn(async (): Promise<DdevControlResult> => ({ ok: true, output: 'ran' })),
   state: vi.fn(),
   expireWait: false,
   existingRestart: false,
@@ -59,11 +60,10 @@ vi.mock('@haive/shared/global-kb', async (importOriginal) => ({
 
 import { EventEmitter } from 'node:events';
 import { Job, type JobsOptions } from 'bullmq';
-import { createHmac, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { configService, logger } from '@haive/shared';
+import { configService, logger, type DdevControlResult } from '@haive/shared';
 import { signTaskToken, type TaskTokenAudience } from '@haive/shared/task-token';
 import { QUEUE_ADD_WAIT_MS } from '../src/lib/queue-bounded.js';
 import { ragRoutes } from '../src/routes/rag.js';
@@ -309,7 +309,7 @@ describe('/ddev', () => {
     'logs a failed restart %s without credentials or repository paths',
     async (mode) => {
       const secret = randomBytes(16).toString('hex');
-      const message = 'restart failed in /private/repo\npassword=' + secret;
+      const message = 'private restart stderr in /private/repo\npassword=' + secret;
       const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       try {
         if (mode === 'job') h.wait.mockRejectedValueOnce(new Error(message));
@@ -322,14 +322,72 @@ describe('/ddev', () => {
         const logged = JSON.stringify(warn.mock.calls);
         expect(logged).not.toContain(secret);
         expect(logged).not.toContain('/private/');
+        expect(logged).not.toContain('private restart stderr');
       } finally {
         warn.mockRestore();
       }
     },
   );
 
+  it.each([
+    ['file:///host-fs/project', '[path]'],
+    ['open:/host-fs/project', 'open: [path]'],
+    ['x/host-fs/project', 'x[path]'],
+    ['\x1b[31m/host-fs/project\x1b[0m', '[path]'],
+  ])('T986S-7 scrubs %s in both failure fields', async (raw, expected) => {
+    vi.stubEnv('HOST_REPO_ROOT', '/host-fs');
+    h.wait.mockResolvedValueOnce({ ok: false, error: raw, output: raw });
+    const res = await post('/ddev/status', taskToken('ddev'), '{}');
+    expect(await res.json()).toEqual({ ok: false, error: expected, output: expected });
+  });
+
+  it.each([...DDEV_ACTIONS, 'rejected restart'])(
+    'T986S-4 retains container and URL paths while hiding server roots in a %s failure',
+    async (action) => {
+      vi.stubEnv('REPO_STORAGE_ROOT', '/custom/storage');
+      vi.stubEnv('HOST_REPO_ROOT', '/custom/host');
+      const detail =
+        'open /var/www/html/index.php /etc/nginx/site.conf /mnt/ddev_config/app GET "/x" https://example.invalid/x';
+      const text = detail + ' in /custom/storage/u/r and /custom/host/project';
+      const expected = detail + ' in [path] and [path]';
+      const rejected = action === 'rejected restart';
+      if (rejected) h.wait.mockRejectedValueOnce(new Error(text));
+      else {
+        const failure = { ok: false, error: text, output: text };
+        h.wait.mockResolvedValueOnce(failure);
+      }
+      const res = await post(`/ddev/${rejected ? 'restart' : action}`, taskToken('ddev'), '{}');
+      expect(res.status).toBe(rejected ? 500 : 200);
+      expect(await res.json()).toMatchObject(
+        rejected ? { error: expected } : { ok: false, error: expected, output: expected },
+      );
+    },
+  );
+
+  it.each(DDEV_ACTIONS)('T986-33 scrubs both fields of a finished %s failure', async (action) => {
+    const secret = randomBytes(16).toString('hex');
+    vi.stubEnv('REPO_STORAGE_ROOT', '/srv/private');
+    vi.stubEnv('HOST_REPO_ROOT', '/home/worker');
+    const failure = {
+      ok: false,
+      error: 'failed in /srv/private/repo\npassword=' + secret,
+      output: 'open /home/worker/file\npassword=' + secret,
+    };
+    h.wait.mockResolvedValueOnce(failure);
+    const res = await post(`/ddev/${action}`, taskToken('ddev'), '{}');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('failed in [path]'),
+      output: expect.stringContaining('open [path]'),
+    });
+    expect(JSON.stringify(body)).not.toContain(secret);
+  });
+
   it('scrubs paths and credentials from a failed restart reason', async () => {
     const secret = randomBytes(12).toString('hex');
+    vi.stubEnv('REPO_STORAGE_ROOT', '/srv/haive/repos');
     const url = new URL('https://example.invalid/repo.git');
     url.username = 'deploy';
     url.password = secret;
@@ -341,6 +399,21 @@ describe('/ddev', () => {
     const body = JSON.stringify(await res.json());
     expect(body).not.toContain('/srv/haive/repos');
     expect(body).not.toContain(secret);
+  });
+
+  it.each(['status', 'logs'])('T986-33 keeps rejected %s job text out of logs', async (action) => {
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    const detail = 'private stderr ' + randomBytes(12).toString('hex');
+    h.wait.mockRejectedValueOnce(Object.assign(new Error(detail), { code: 'EIO' }));
+    const res = await post(`/ddev/${action}`, taskToken('ddev'), '{}');
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ error: 'Internal server error' });
+    expect(JSON.stringify(log.mock.calls)).not.toContain(detail);
+    expect(log).toHaveBeenCalledWith(
+      expect.objectContaining({ action, cause: { name: 'Error', code: 'EIO' } }),
+      expect.any(String),
+    );
   });
 
   it('does not apply the restart fallback to an expired status wait', async () => {

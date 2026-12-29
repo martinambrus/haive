@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, it, expect, onTestFinished, vi } from 'vitest';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -648,6 +650,7 @@ describe('07c-ddev-reconcile apply: a database migration that fails', () => {
       repoPath: '/tmp/r',
       db: {
         insert: () => ({ values: vi.fn() }),
+        query: { taskEvents: { findFirst: async () => ({ taskStepId: 'step-07c' }) } },
         select: () => ({
           from: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }),
         }),
@@ -800,7 +803,21 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   });
 
   const record = vi.fn();
-  const latest = vi.fn();
+  const dialect = new PgDialect();
+  const latest = async ({ where }: { where: SQL }) => {
+    const { sql, params } = dialect.sqlToQuery(where);
+    const [taskId, eventType, value] = params;
+    const field = /->>'(snapshot|target)'/.exec(sql)?.[1];
+    if (!field) throw new Error('Expected a migration lookup by snapshot or target');
+    return record.mock.calls.findLast(
+      ([row]) =>
+        row.taskId === taskId && row.eventType === eventType && row.payload[field] === value,
+    )?.[0];
+  };
+  const seedMigration = (
+    payload: Record<string, unknown>,
+    taskStepId: string | null = 'step-07c',
+  ) => record({ taskId: 'task-1', taskStepId, eventType: 'ddev.database.migration', payload });
   const target = { exitCode: 0, output: '10.11.9-MariaDB\tMariaDB Server\n' };
   const warn = vi.fn();
   const ctx = {
@@ -830,7 +847,6 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
   beforeEach(() => {
     warn.mockClear();
     record.mockReset();
-    latest.mockReset().mockImplementation(async () => record.mock.calls.at(-1)?.[0]);
     m.count.mockReset().mockResolvedValue(4);
     m.pendingDatabaseRestore.mockReset();
     m.ddevExec.mockReset().mockResolvedValue(described('app'));
@@ -1558,16 +1574,247 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
   });
 
+  it.each(['failed cleanup', 'lost result'])(
+    'T986S-1 replaces a refused backup on same-step Retry after %s',
+    async (fault) => {
+      await writeConfig('10.11');
+      if (fault === 'lost result') {
+        // Only the event written before dispatch survives a worker death at the lock.
+        m.ddevMigrateDatabase.mockRejectedValueOnce(new Error('worker stopped'));
+        await expect(migrate()).rejects.toThrow('worker stopped');
+      } else {
+        m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce(absent)
+          .mockResolvedValueOnce(absent)
+          .mockResolvedValueOnce({ exitCode: 1, output: '' });
+        await expect(migrate()).rejects.toThrow(/marker could not be cleared/);
+      }
+      const stale = m.ddevSnapshot.mock.calls[0]![1];
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ exitCode: 0, output: stale });
+      m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+      const retry = migrate();
+      await expect(retry).rejects.toThrow(AdvisedStepError);
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      expect(fresh).not.toBe(stale);
+      const rollback = fault === 'lost result' ? stale : fresh;
+      await expect(retry).rejects.toThrow(`ddev snapshot restore ${rollback}`);
+      if (fault === 'lost result')
+        expect(record.mock.calls[1]![0].payload).toMatchObject({
+          attempt: 'pending',
+          snapshot: fresh,
+          originalSnapshot: stale,
+        });
+      expect(m.ddevSnapshot.mock.invocationCallOrder[1]).toBeLessThan(
+        m.ddevMigrateDatabase.mock.invocationCallOrder[1]!,
+      );
+    },
+  );
+
+  it.each(['lost marker', 'new marker without an event'])(
+    'T986S-6 retains the first failed backup after a %s',
+    async (fault) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const first = m.ddevSnapshot.mock.calls[0]![1];
+      const next = Object.assign({}, ctx, { taskStepId: 'next-round' });
+      const retry = () =>
+        ddevReconcileStep.apply(next, { formValues: { confirmDbMigration: true } } as never);
+      let marker = '';
+      if (fault === 'new marker without an event') {
+        // A later round published its backup but could not count tables before dispatch.
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce({ ...absent, output: first });
+        m.count.mockResolvedValueOnce(null);
+        await expect(retry()).rejects.toThrow(/Cannot count tables/);
+        marker = m.ddevSnapshot.mock.calls[1]![1];
+        expect(marker).not.toBe(first);
+        expect(record).toHaveBeenCalledTimes(2);
+      }
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: marker });
+      await expect(retry()).rejects.toThrow(`ddev snapshot restore ${first}`);
+      const fresh = m.ddevSnapshot.mock.calls.at(-1)![1];
+      expect([first, marker]).not.toContain(fresh);
+      for (const [row] of record.mock.calls.slice(-2))
+        expect(row.payload).toMatchObject({ snapshot: fresh, originalSnapshot: first });
+    },
+  );
+
+  it('T986S-2 keeps the original restore advice across a failure, refusal and fresh backup', async () => {
+    await writeConfig('10.11');
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1798300560000);
+    onTestFinished(() => clock.mockRestore());
+    const failed = { exitCode: 1, output: 'migration interrupted' };
+    m.ddevMigrateDatabase
+      .mockResolvedValueOnce(failed)
+      .mockResolvedValueOnce({ exitCode: 75, output: '' })
+      .mockResolvedValueOnce(failed);
+    const restore = `ddev snapshot restore ${backup}`;
+    await expect(migrate()).rejects.toThrow(restore);
+    m.runnerExec
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).rejects.toThrow(/still running.*Retry/);
+    expect(m.ddevSnapshot).toHaveBeenCalledOnce();
+
+    clock.mockReturnValue(1798300561000);
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce(absent);
+    await expect(migrate()).rejects.toThrow(restore);
+    expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+    expect(m.ddevSnapshot.mock.calls[1]![1]).not.toBe(backup);
+    // A replacement runner has only the unverified migration event for restore advice.
+    await expect(migrate()).rejects.toThrow(restore);
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['non-zero exit', 'verification failure', 'unverified import'])(
+    'T986S-8 explains both backups after a later round (%s)',
+    async (outcome) => {
+      await writeConfig('10.11');
+      m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+      await expect(migrate()).rejects.toThrow(AdvisedStepError);
+      const first = m.ddevSnapshot.mock.calls[0]![1];
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: first });
+      if (outcome === 'non-zero exit') {
+        m.ddevFailureMessage.mockImplementationOnce(async (_handle, lead) => lead);
+        m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+      } else m.count.mockResolvedValueOnce(4).mockResolvedValueOnce(2);
+      const next = Object.assign({}, ctx, { taskStepId: 'next-round' });
+      const run = () =>
+        ddevReconcileStep.apply(next, { formValues: { confirmDbMigration: true } } as never);
+      let failure = run();
+      if (outcome === 'unverified import') {
+        await expect(failure).rejects.toThrow(/verify the import/);
+        failure = run();
+        await expect(failure).rejects.toThrow(/import was not verified/);
+      } else {
+        await expect(failure).rejects.toThrow(
+          outcome === 'non-zero exit' ? AdvisedStepError : /verify the import/,
+        );
+      }
+      const fresh = m.ddevSnapshot.mock.calls[1]![1];
+      expect(fresh).not.toBe(first);
+      await expect(failure).rejects.toThrow(
+        `${first} holds the database from before the first attempt at this migration`,
+      );
+      await expect(failure).rejects.toThrow(`${fresh} includes writes since then`);
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${first}`);
+    },
+  );
+
+  it('T986S-3 checks the marked snapshot even when a newer failure has the same target', async () => {
+    await writeConfig('10.11');
+    const payload = { target: 'mariadb:10.11', source: 'mariadb:10.4', verified: false };
+    seedMigration({ ...payload, snapshot: backup, attempt: 'refused' });
+    const newer = 'haive-pre-migrate-task-1-1798300561000';
+    seedMigration({ ...payload, snapshot: newer, attempt: 'failed' });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+
+    const result = await migrate();
+    expect(result.snapshotName).not.toBe(backup);
+    expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
+    expect(m.ddevSnapshot.mock.invocationCallOrder[0]).toBeLessThan(
+      m.ddevMigrateDatabase.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it('T986S-5 reuses a matching pre-upgrade backup and records the step on Retry', async () => {
+    await writeConfig('10.11');
+    seedMigration(
+      {
+        snapshot: backup,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      },
+      null,
+    );
+    m.runnerExec
+      .mockResolvedValueOnce(source)
+      .mockResolvedValueOnce({ exitCode: 0, output: backup });
+    await expect(migrate()).resolves.toMatchObject({ snapshotName: backup });
+    expect(m.withDdevBackupOverride).not.toHaveBeenCalled();
+    expect(record.mock.calls[1]![0]).toMatchObject({
+      taskStepId: 'step-07c',
+      payload: { snapshot: backup },
+    });
+  });
+
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
+    seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
     m.runnerExec
       .mockResolvedValueOnce(source)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
     m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
     await expect(migrate()).rejects.toThrow(/still running.*Retry/);
     expect(m.ddevRestart).not.toHaveBeenCalled();
-    expect(m.runnerExec).toHaveBeenCalledTimes(2);
+    expect(m.runnerExec.mock.calls[2]![1]).toContain(`= ${backup} && unlink`);
   });
+
+  it('T986-34 backs up later writes after a lock refusal and Skip', async () => {
+    await writeConfig('10.11');
+    let marker = '';
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1798300560000);
+    onTestFinished(() => clock.mockRestore());
+    m.runnerExec.mockImplementation(async (_handle, command: string) => {
+      if (command.includes('SELECT VERSION()'))
+        return m.ddevMigrateDatabase.mock.calls.length < 2 ? source : target;
+      if (command.includes('unlink')) {
+        expect(command).toContain(marker);
+        marker = '';
+      } else if (command.includes('mktemp')) {
+        marker = m.ddevSnapshot.mock.calls.at(-1)![1];
+      } else return { exitCode: 0, output: marker };
+      return absent;
+    });
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
+    await expect(migrate()).rejects.toThrow(/still running.*Retry/);
+    expect(marker).toBe('');
+    expect(record.mock.calls.at(-1)![0]).toMatchObject({
+      taskStepId: 'step-07c',
+      payload: { snapshot: backup, verified: false },
+    });
+
+    clock.mockReturnValue(1798300561000);
+    const next = Object.assign({}, ctx, { taskStepId: 'next-round' });
+    const result = await ddevReconcileStep.apply(next, {
+      formValues: { confirmDbMigration: true },
+    } as never);
+    expect(result.snapshotName).not.toBe(backup);
+    expect(m.ddevSnapshot.mock.calls[1]![1]).toBe(result.snapshotName);
+    expect(m.ddevSnapshot.mock.invocationCallOrder[1]).toBeLessThan(
+      m.ddevMigrateDatabase.mock.invocationCallOrder[1]!,
+    );
+  });
+
+  it.each([{ taskStepId: 'skipped-step' }, undefined])(
+    'T986-34 replaces a marker without a matching step receipt (%j)',
+    async (prior) => {
+      await writeConfig('10.11');
+      if (prior)
+        seedMigration(
+          { snapshot: backup, target: 'mariadb:10.11', verified: false },
+          prior.taskStepId,
+        );
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ exitCode: 0, output: backup });
+      const result = await migrate();
+      expect(result.snapshotName).not.toBe(backup);
+      expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
+      expect(m.runnerExec.mock.calls[2]![1]).toContain(backup);
+    },
+  );
 
   it('records the successful backup before migrating and reuses it on Retry', async () => {
     await writeConfig('10.11');
@@ -1701,9 +1948,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it('uses the backup filename for an unverified migration event without a source or marker', async () => {
     await writeConfig('10.11');
-    latest.mockResolvedValueOnce({
-      payload: { snapshot: backup, target: 'mariadb:10.11', verified: false },
-    });
+    seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
     m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce(absent);
     await expect(migrate()).rejects.toThrow(restoreFromLabel);
     expect(m.runnerExec).toHaveBeenCalledOnce();
@@ -1728,9 +1973,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
 
   it('rejects a receipt for a different backup', async () => {
     await writeConfig('10.11');
-    latest.mockResolvedValueOnce({
-      payload: { snapshot: backup + '0', target: 'mariadb:10.11', verified: true },
-    });
+    seedMigration({ snapshot: backup + '0', target: 'mariadb:10.11', verified: true });
     m.runnerExec
       .mockResolvedValueOnce(target)
       .mockResolvedValueOnce({ exitCode: 0, output: backup });
@@ -1779,6 +2022,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     const snapshot = m.ddevSnapshot.mock.calls[0]![1];
     expect(record).toHaveBeenLastCalledWith({
       taskId: 'task-1',
+      taskStepId: 'step-07c',
       eventType: 'ddev.database.migration',
       payload: { snapshot, source: 'mariadb:10.4', target: 'mariadb:10.11', verified: true },
     });

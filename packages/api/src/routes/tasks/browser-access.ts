@@ -67,6 +67,16 @@ const accessJobId = (taskId: string) => `ensure-access-${taskId}`;
 const rebuildJobId = (taskId: string) => `ddev-rebuild-${taskId}`;
 const mailpitJobPrefix = (taskId: string) => `mailpit-${taskId}-`;
 
+function isRuntimeJob(taskId: string, id: string): boolean {
+  return (
+    id === vncJobId(taskId) ||
+    id === accessJobId(taskId) ||
+    id === rebuildJobId(taskId) ||
+    id.startsWith(mailpitJobPrefix(taskId)) ||
+    id.startsWith(`ensure-rebuild-${taskId}-`)
+  );
+}
+
 async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
   // Read both lists together so a job moving from waiting to active cannot slip
   // between reads. Rebuilds queue a fresh ensure with a unique suffix.
@@ -76,14 +86,7 @@ async function runtimeEnsureInFlight(taskId: string): Promise<boolean> {
     logger.warn({ taskId, error: safeErrorDetails(error) }, 'DDEV runtime lookup failed');
     throw new QueueUnavailableError();
   });
-  return ids.some(
-    (id) =>
-      id === vncJobId(taskId) ||
-      id === accessJobId(taskId) ||
-      id === rebuildJobId(taskId) ||
-      id.startsWith(mailpitJobPrefix(taskId)) ||
-      id.startsWith(`ensure-rebuild-${taskId}-`),
-  );
+  return ids.some((id) => isRuntimeJob(taskId, id));
 }
 
 async function ensureAccess(taskId: string, userId: string): Promise<RuntimeEnsureResult> {
@@ -144,12 +147,15 @@ browserAccessRoutes.get('/:id/runtime-progress', async (c) => {
   try {
     // VNC can join a boot started by an access job. Prefer live DDEV
     // output and app-runner phases over either job's initial heartbeat.
-    const jobs = await boundedAdd(() =>
-      Promise.all([
-        getRuntimeEnsureQueue().getJob(vncJobId(taskId)),
-        getRuntimeEnsureQueue().getJob(accessJobId(taskId)),
-      ]),
-    );
+    const jobs = await boundedAdd(async () => {
+      // Only active jobs publish progress. Filter IDs before reading job data
+      // because Mailpit and rebuild recovery each have a per-request suffix.
+      const queue = getRuntimeEnsureQueue();
+      const ids = await queue.getRanges(['active'], 0, -1);
+      return Promise.all(
+        ids.filter((id) => isRuntimeJob(taskId, id)).map((id) => queue.getJob(id)),
+      );
+    });
     for (const job of jobs) {
       const progress: unknown = job?.progress;
       if (typeof progress === 'string' && progress) {

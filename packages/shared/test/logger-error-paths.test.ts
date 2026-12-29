@@ -1,6 +1,44 @@
 import { describe, expect, it } from 'vitest';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { scrubControlOutput } from '../src/logger/tool-output.js';
 import { safeErrorMessage, scrubErrorPaths } from '../src/logger/errors.js';
+
+describe('tool output for DDEV failures', () => {
+  it.each([
+    ['bad mount haive_repos:/var/lib/haive/repos/u/r', 'bad mount haive_repos: [path]'],
+    ['at file:///var/lib/haive/repos/u/r/index.js', 'at [path]'],
+    ['cannot read \x1b[31m/var/lib/haive/repos/u/r\x1b[0m', 'cannot read [path]'],
+    ['cannot reach http://p.ddev.site:8080/health', 'cannot reach http://p.ddev.site:8080/health'],
+    ['x/app/config and y/var/lib/docker/data', 'x[path] and y[path]'],
+  ])('scrubs %s', (raw, expected) => {
+    expect(scrubControlOutput(new Error(raw), undefined, ['/app', '/var/lib/docker'])).toBe(
+      expected,
+    );
+  });
+
+  it.each([
+    'see .ddev/config.yaml',
+    'COPY failed in .ddev/web-build/Dockerfile.x',
+    'web/sites/default/settings.php line 3',
+    'pull ddev/ddev-webserver:v1.25',
+    'I/O error',
+  ])('keeps the relative path in %s', (raw) => {
+    expect(scrubControlOutput(new Error(raw), undefined, ['/app', '/var/lib/docker'])).toBe(raw);
+    expect(scrubControlOutput(new Error(raw))).toBe(raw);
+  });
+
+  it('keeps web URLs and container paths while hiding a host path touching a letter', () => {
+    const raw = 'https://example.invalid/host-fs/p /var/www/html/index.php x/host-fs/p';
+    expect(scrubControlOutput(raw, ['/host-fs'])).toBe(
+      'https://example.invalid/host-fs/p /var/www/html/index.php x[path]',
+    );
+  });
+
+  it('hides bound query values before converting an error to text', () => {
+    const error = new DrizzleQueryError('select $1', ['private'], new Error('driver'));
+    expect(scrubControlOutput(error)).toBe('Database operation failed');
+  });
+});
 
 describe('path scrubbing for displayed error text', () => {
   it.each([

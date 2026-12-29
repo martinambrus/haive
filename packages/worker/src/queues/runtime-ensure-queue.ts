@@ -222,10 +222,13 @@ export async function ensureRuntimeForTask(
  *  an interstitial here would land the user on a warning page instead of their mailbox.
  *
  *  DDEV only: an app-runner task has no Mailpit, and says so rather than navigating. */
-async function navigateDesktopToMailpit(taskId: string): Promise<RuntimeEnsureResult> {
+async function navigateDesktopToMailpit(
+  taskId: string,
+  emitProgress: AppRuntimeCtx['emitProgress'],
+): Promise<RuntimeEnsureResult> {
   let runtime: ServingRuntime | null;
   try {
-    runtime = await resolveServingRuntime(taskId);
+    runtime = await resolveServingRuntime(taskId, emitProgress);
   } catch (err) {
     return answerFailedBoot(taskId, err, ACCESS_FAILURE_REASON_MAX);
   }
@@ -488,25 +491,30 @@ export function startRuntimeEnsureWorker(
       const repositoryId = await runtimeRepositoryId(job.data.taskId);
       return withInteractiveCheckout(getDb(), repositoryId, async (check) => {
         await check();
+        const emitProgress: AppRuntimeCtx['emitProgress'] = async (message, kind) => {
+          // Callers discard the promise, so a refused write must not surface as a rejection.
+          try {
+            await job.updateProgress(kind === 'heartbeat' ? { heartbeat: message } : message);
+          } catch (err) {
+            log.debug(
+              { taskId: job.data.taskId, cause: safeErrorDetails(err) },
+              'runtime-ensure progress not written',
+            );
+          }
+        };
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
+          void emitProgress('Rebuilding the DDEV environment…');
           return rebuildDdevForTask(job.data);
         }
         if (job.name === RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT) {
-          return navigateDesktopToMailpit(job.data.taskId);
+          return navigateDesktopToMailpit(job.data.taskId, emitProgress);
         }
         if (job.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE) {
           throw new Error(`Unknown runtime-ensure job: ${job.name}`);
         }
         const result = await ensureRuntimeForTask(job.data.taskId, {
           needsDesktop: job.data.needsDesktop,
-          emitProgress: async (message, kind) => {
-            // Callers discard the promise, so a refused write must not surface as a rejection.
-            try {
-              await job.updateProgress(kind === 'heartbeat' ? { heartbeat: message } : message);
-            } catch (err) {
-              log.debug({ taskId: job.data.taskId, err }, 'runtime-ensure progress not written');
-            }
-          },
+          emitProgress,
         });
         await check();
         return result;

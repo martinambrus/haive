@@ -11,6 +11,12 @@ const h = vi.hoisted(() => ({
   recovery: vi.fn(),
   repoReads: vi.fn(),
   mounts: vi.fn(),
+  debug: vi.fn(),
+  warn: vi.fn(),
+}));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ debug: h.debug, warn: h.warn, info: vi.fn(), error: vi.fn() }) },
 }));
 vi.mock('../sandbox/runner-mounts.js', () => ({
   RUNNER_MOUNTS_VERSION: '2',
@@ -97,6 +103,30 @@ it.each(['repoReads', 'workspace'] as const)('returns a failure when %s rejects'
   expect(h.exec).not.toHaveBeenCalled();
 });
 
+it.each(['replacement', 'recovery'])(
+  'T986-33 keeps %s progress and stderr out of logs',
+  async (mode) => {
+    const line = 'private runner output ' + randomBytes(16).toString('hex');
+    if (mode === 'replacement') h.mounts.mockResolvedValueOnce('1');
+    else
+      h.exec.mockImplementationOnce(async (_handle, _command, opts) => {
+        opts.onLine(line);
+        return { exitCode: 1, output: line };
+      });
+    h.ensure.mockImplementationOnce(async (_id, _path, opts) => {
+      opts.onProgress(line);
+      throw Object.assign(new Error(line), { code: 'EIO' });
+    });
+    await expect(restart()).resolves.toMatchObject({ ok: false });
+    expect(h.ensure).toHaveBeenCalledOnce();
+    expect(JSON.stringify([h.debug.mock.calls, h.warn.mock.calls])).not.toContain(line);
+    expect(h.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId, cause: { name: 'Error', code: 'EIO' } }),
+      expect.any(String),
+    );
+  },
+);
+
 it('leaves capacity for status and logs while two restarts run and releases it afterwards', async () => {
   const hold = Promise.withResolvers<void>();
   h.exec.mockImplementation(async (_handle, action) => {
@@ -162,8 +192,53 @@ describe('ddev-control during runtime replacement', () => {
     },
   );
 
+  it('T986S-4 hides daemon and worker paths in a recovery exception', async () => {
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    h.ensure.mockRejectedValueOnce(
+      new Error('mount /var/lib/docker/volumes/repos from /app/config in /host-fs/project'),
+    );
+    await expect(restart()).resolves.toMatchObject({
+      ok: false,
+      error: 'mount [path] from [path] in [path]',
+    });
+  });
+
+  it('T986S-8 keeps project-relative paths in a recovery exception', async () => {
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    h.ensure.mockRejectedValueOnce(
+      new Error('see .ddev/config.yaml and web/sites/x.php in /var/lib/docker/volumes/r'),
+    );
+    await expect(restart()).resolves.toMatchObject({
+      ok: false,
+      error: 'see .ddev/config.yaml and web/sites/x.php in [path]',
+    });
+  });
+
+  it.each([
+    ['file:///host-fs/project', '[path]'],
+    ['open:/host-fs/project', 'open: [path]'],
+    ['x/host-fs/project', 'x[path]'],
+    ['\x1b[31m/host-fs/project\x1b[0m', '[path]'],
+  ])('T986S-7 scrubs %s in recovery errors and fenced output', async (raw, expected) => {
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    h.ensure.mockRejectedValueOnce(new Error(raw));
+    const failure = await restart();
+
+    handle.container = ddevRunnerName(taskId);
+    let release!: () => Promise<void>;
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: raw });
+    h.recovery.mockImplementationOnce(async () => {
+      release = holdReplacement();
+      return 'warm-start';
+    });
+    const fenced = await restart();
+    await release();
+    expect(failure).toMatchObject({ ok: false, error: expected });
+    expect(fenced).toMatchObject({ ok: false, output: expected });
+  });
+
   it.each(['checkout', 'recovery'])(
-    'reports a failed restart when fenced during the %s recheck',
+    'T986S-4 reports a failed restart when fenced during the %s recheck',
     async (phase) => {
       handle.container = ddevRunnerName(taskId);
       let release!: () => Promise<void>;
@@ -173,7 +248,13 @@ describe('ddev-control during runtime replacement', () => {
             release = holdReplacement();
           });
         }
-        return { exitCode: 75, output: 'password=secret\n/private/runner failed\nlock busy' };
+        return {
+          exitCode: 75,
+          output:
+            'password=' +
+            randomBytes(16).toString('hex') +
+            '\n/host-fs/private/runner failed\nlock busy /var/www/html/index.php',
+        };
       });
       if (phase === 'recovery') {
         h.recovery.mockImplementationOnce(async () => {
@@ -189,7 +270,7 @@ describe('ddev-control during runtime replacement', () => {
       expect(result).toMatchObject({
         ok: false,
         error: expect.stringMatching(/ddev restart failed .*exit 75.*runtime replacement.*retry/i),
-        output: expect.stringContaining('lock busy'),
+        output: expect.stringContaining('lock busy /var/www/html/index.php'),
       });
       expect(result.output).not.toMatch(/secret=|password=|private/);
     },

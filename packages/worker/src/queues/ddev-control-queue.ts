@@ -1,6 +1,5 @@
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
-import { redactCredentialText } from '@haive/shared/credential-scan';
-import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, scrubControlOutput } from '@haive/shared/logger';
 import { safeProcessor } from './safe-processor.js';
 import { Worker, type Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
@@ -14,6 +13,7 @@ import {
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
+import { HOST_REPO_ROOT, WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
 import {
@@ -32,13 +32,22 @@ import { runnerFenced } from '../sandbox/runner-activity.js';
 
 const log = logger.child({ module: 'ddev-control' });
 
+// A line sink selects streaming execution and its bounded tail. The control job
+// has no progress subscriber, and the lines can contain private runner output.
+const discardProgress = () => {};
+
+// Where the worker, the Docker daemon and the repository mounts keep server-side files.
+const SERVER_PATH_ROOTS = [WORKER_REPO_STORAGE_ROOT, HOST_REPO_ROOT, '/app', '/var/lib/docker'];
+
 function runnerBusy(restart?: { exitCode: number; output: string }): DdevControlResult {
   const message = 'A runtime replacement or removal check is in progress. Retry in a few minutes.';
   if (restart) {
     return {
       ok: false,
       error: `ddev restart failed (exit ${restart.exitCode}). ${message}`,
-      output: scrubErrorPaths(redactCredentialText(restart.output)).slice(-8000),
+      output: scrubControlOutput(restart.output, [WORKER_REPO_STORAGE_ROOT, HOST_REPO_ROOT]).slice(
+        -8000,
+      ),
     };
   }
   return { ok: false, output: message, error: message };
@@ -140,7 +149,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         if (runnerFenced(handle.container)) return runnerBusy();
         if (mounts !== null && mounts !== RUNNER_MOUNTS_VERSION) {
           await ensureDdevStarted(payload.taskId, ws.repoSubpath, {
-            onProgress: (line) => log.debug({ taskId: payload.taskId }, line),
+            onProgress: discardProgress,
           });
           return {
             ok: true,
@@ -149,7 +158,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
         }
         const r = await ddevExec(handle, 'restart', {
           timeoutMs: 900_000,
-          onLine: (line) => log.debug({ taskId: payload.taskId }, line),
+          onLine: discardProgress,
         });
         if (r.exitCode === 0) return { ok: true, output: r.output };
         // The failure may be the rebuild having removed the runner: do not boot a new one onto it.
@@ -178,7 +187,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
           'ddev restart failed; recovering',
         );
         await ensureDdevStarted(payload.taskId, ws.repoSubpath, {
-          onProgress: (line) => log.debug({ taskId: payload.taskId }, line),
+          onProgress: discardProgress,
         });
         // The note names what the first probe saw and the outcome, never the action: ensureDdevStarted
         // probes again and may rebuild the runner for a changed browser choice (reconcileDdevAccess).
@@ -192,13 +201,19 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     }
     return { ok: false, output: '', error: `unknown action: ${String(payload.action)}` };
   } catch (err) {
+    // Recovery can throw daemon and worker paths even after the runner handle exists. Every
+    // standalone path is hidden; one touching a letter only under a server root, since DDEV's
+    // own text names project-relative paths (`.ddev/config.yaml`) that repair needs.
+    const message = scrubControlOutput(err, undefined, SERVER_PATH_ROOTS);
     if (err instanceof CheckoutUnavailableError) {
       // A shim already mounted in a running sandbox shows the agent only `output`, so the
       // refusal text goes there too (the current shim dedupes it against `error`).
-      return { ok: false, output: err.message, error: err.message };
+      return { ok: false, output: message, error: message };
     }
-    const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
-    log.warn({ taskId: payload.taskId, action: payload.action, message }, 'ddev-control failed');
+    log.warn(
+      { taskId: payload.taskId, action: payload.action, cause: safeErrorDetails(err) },
+      'ddev-control failed',
+    );
     return { ok: false, output: '', error: message };
   } finally {
     if (restart) activeRestarts.delete(payload.taskId);
@@ -218,7 +233,12 @@ export function startDdevControlWorker(): Worker<DdevControlPayload, DdevControl
   );
   worker.on('failed', (job, err) => {
     log.warn(
-      { jobId: job?.id, taskId: job?.data?.taskId, action: job?.data?.action, err },
+      {
+        jobId: job?.id,
+        taskId: job?.data?.taskId,
+        action: job?.data?.action,
+        cause: safeErrorDetails(err),
+      },
       'ddev-control job failed',
     );
   });

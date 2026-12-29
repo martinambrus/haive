@@ -10,10 +10,10 @@ import {
   type DdevControlPayload,
   type DdevControlResult,
 } from '@haive/shared';
-import { redactCredentialText } from '@haive/shared/credential-scan';
-import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, scrubControlOutput } from '@haive/shared/logger';
 import { verifyTaskToken } from '@haive/shared/task-token';
 import { HttpError, type AppEnv } from '../context.js';
+import { uploadsStorageRoot } from '../lib/uploads.js';
 import { readOptionalJsonObject } from '../lib/json-object.js';
 import { sandboxBodyLimit } from '../middleware/sandbox-body-limit.js';
 import { getDdevControlQueue, getDdevControlQueueEvents } from '../queues.js';
@@ -86,16 +86,27 @@ async function runAction(
       getDdevControlQueueEvents(),
       AWAIT_TIMEOUTS[action],
     )) as DdevControlResult;
-    if (action === 'restart' && !result.ok)
-      logRestartFailure(taskId, result.error || result.output);
-    return result;
+    if (result.ok !== false) return result;
+    // A worker can return tool output in either field, including during a rolling upgrade.
+    if (action === 'restart') logger.warn({ taskId, jobId: job.id }, 'DDEV restart failed');
+    return {
+      ok: false,
+      output: failureText(result.output),
+      ...(result.error ? { error: failureText(result.error) } : {}),
+    };
   } catch (error) {
-    if (action !== 'restart') throw error;
+    const details = { taskId, jobId: job.id, action, cause: safeErrorDetails(error) };
+    if (action !== 'restart') {
+      logger.error(details, 'DDEV control job failed');
+      throw new HttpError(500, 'Internal server error');
+    }
     // BullMQ 6 uses a plain Error for both cases. Match its entire wait deadline
     // for this job. removeOnFail can erase the state before we see a failure.
     const timeout = `Job wait ${job.name} timed out before finishing, no finish notification arrived after ${AWAIT_TIMEOUTS[action]}ms (id=${job.id})`;
-    if (!(error instanceof Error) || error.message !== timeout)
-      throw new HttpError(500, logRestartFailure(taskId, error));
+    if (!(error instanceof Error) || error.message !== timeout) {
+      logger.warn(details, 'DDEV restart failed');
+      throw new HttpError(500, failureText(error));
+    }
 
     // The api's BullMQ connection waits out a Redis outage, so the lookup needs its own deadline.
     const state = await boundedAdd(() => job.getState()).catch(() => 'unknown');
@@ -114,10 +125,12 @@ async function runAction(
   }
 }
 
-function logRestartFailure(taskId: string, error: unknown): string {
-  const reason = scrubErrorPaths(redactCredentialText(safeErrorMessage(error)));
-  logger.warn({ taskId, reason: reason.slice(-1500) }, 'DDEV restart failed');
-  return reason;
+function failureText(error: unknown): string {
+  // Match the worker's repository mounts so the agent can still locate files inside DDEV.
+  return scrubControlOutput(error, [
+    uploadsStorageRoot(),
+    process.env.HOST_REPO_ROOT ?? '/host-fs',
+  ]);
 }
 
 function respond(c: Context<AppEnv>, r: ControlReply) {

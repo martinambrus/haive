@@ -3,10 +3,10 @@ import { Hono } from 'hono';
 import { randomUUID } from 'node:crypto';
 import type { AppEnv } from '../src/context.js';
 
-const h = vi.hoisted(() => ({ task: vi.fn(), add: vi.fn(), getJob: vi.fn() }));
+const h = vi.hoisted(() => ({ task: vi.fn(), add: vi.fn(), getJob: vi.fn(), getRanges: vi.fn() }));
 vi.mock('../src/db.js', () => ({ getDb: () => ({ query: { tasks: { findFirst: h.task } } }) }));
 vi.mock('../src/queues.js', () => ({
-  getRuntimeEnsureQueue: () => ({ add: h.add, getJob: h.getJob }),
+  getRuntimeEnsureQueue: () => ({ add: h.add, getJob: h.getJob, getRanges: h.getRanges }),
   getRuntimeEnsureQueueEvents: vi.fn(),
 }));
 import { browserAccessRoutes } from '../src/routes/tasks/browser-access.js';
@@ -28,6 +28,7 @@ const read = async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  h.getRanges.mockResolvedValue([`ensure-${taskId}`, `ensure-access-${taskId}`]);
   h.task.mockResolvedValue({ id: taskId });
 });
 
@@ -49,6 +50,32 @@ describe('GET /tasks/:id/runtime-progress', () => {
     }));
     expect(await read()).toEqual({ status: 200, body: { message: line } });
     expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    `ddev-rebuild-${taskId}`,
+    `ensure-rebuild-${taskId}-${randomUUID()}`,
+    `mailpit-${taskId}-123`,
+  ])('T986-66 prefers active output from %s to a heartbeat', async (id) => {
+    const other = `mailpit-${randomUUID()}-123`;
+    const line = 'Creating web container ' + 'x'.repeat(200);
+    h.getRanges.mockResolvedValue([other, `ensure-${taskId}`, id]);
+    h.getJob.mockImplementation(async (key) => ({
+      progress: key === id ? line : { heartbeat },
+    }));
+    expect(await read()).toEqual({ status: 200, body: { message: line.slice(0, 200) } });
+    expect(h.getRanges).toHaveBeenCalledWith(['active'], 0, -1);
+    expect(h.getJob).not.toHaveBeenCalledWith(other);
+    expect(h.add).not.toHaveBeenCalled();
+  });
+
+  it('T986-66 shows a Mailpit heartbeat alone', async () => {
+    const id = `mailpit-${taskId}-123`;
+    h.getRanges.mockResolvedValue([id]);
+    h.getJob.mockImplementation(async (key) =>
+      key === id ? { progress: { heartbeat } } : undefined,
+    );
+    expect(await read()).toEqual({ status: 200, body: { message: heartbeat } });
   });
 
   it('shows an app install when VNC joins the access job', async () => {
@@ -80,5 +107,6 @@ describe('GET /tasks/:id/runtime-progress', () => {
     h.task.mockResolvedValue(undefined);
     expect((await read()).status).toBe(404);
     expect(h.getJob).not.toHaveBeenCalled();
+    expect(h.getRanges).not.toHaveBeenCalled();
   });
 });
