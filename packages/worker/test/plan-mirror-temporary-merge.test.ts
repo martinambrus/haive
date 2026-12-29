@@ -2,6 +2,7 @@ import { fixtureBase, httpOrigin } from './support/git-http.js';
 import { execFile } from 'node:child_process';
 import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
@@ -31,9 +32,7 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
-// A stop during a merge in the conversation scratch would leave an answer no
-// conversation owns, which Resolve then refuses.
-it('merges a Pull in a temporary worktree even when the conversation scratch is idle', async () => {
+async function pair() {
   const remote = await mkdtemp(path.join(fixtureBase, 'plan-temp-remote-'));
   const local = await mkdtemp(path.join(fixtureBase, 'plan-temp-local-'));
   dirs.push(remote, local);
@@ -67,15 +66,38 @@ it('merges a Pull in a temporary worktree even when the conversation scratch is 
     status: 'ready',
   });
   h.db = fake.db;
+  const integrate = () =>
+    integrateOrigin({
+      repositoryId,
+      repoPath: local,
+      branch: 'main',
+      userId,
+      identity: IDENTITY,
+      kept: new Map(),
+    });
+  return { local, integrate };
+}
 
-  await integrateOrigin({
-    repositoryId,
-    repoPath: local,
-    branch: 'main',
-    userId,
-    identity: IDENTITY,
-    kept: new Map(),
-  });
+it('reaps a temporary worktree a stop left while the scratch holds an answer', async () => {
+  const { local, integrate } = await pair();
+  const scratch = path.join(local, '.haive/worktrees/plan-merge');
+  await git(local, ['worktree', 'add', '-q', '--detach', scratch]);
+  await git(scratch, ['commit', '--allow-empty', '-qm', 'answer']);
+  const left = path.join(local, '.haive/worktrees/plan-confirm-' + randomUUID());
+  await git(local, ['worktree', 'add', '-q', '--detach', left]);
+
+  await integrate();
+
+  await expect(lstat(left)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect((await lstat(scratch)).isDirectory()).toBe(true);
+});
+
+// A stop during a merge in the conversation scratch would leave an answer no
+// conversation owns, which Resolve then refuses.
+it('merges a Pull in a temporary worktree even when the conversation scratch is idle', async () => {
+  const { local, integrate } = await pair();
+
+  await integrate();
 
   expect(vi.mocked(withTemporaryPlanWorktree)).toHaveBeenCalledWith(
     local,

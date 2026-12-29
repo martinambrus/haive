@@ -703,6 +703,11 @@ export async function withTemporaryPlanWorktree<T>(
 ): Promise<T> {
   const worktree = `${dir}/${WORKTREE_SUBDIR}/plan-confirm-${randomUUID()}`;
   let created = false;
+  // A stop inside an earlier temporary merge leaves its worktree. Removing the scratch is not
+  // the only time to reap it: Save and Pull keep a scratch that holds an answer.
+  await removeAbandonedConfirmations(dir).catch((err: unknown) => {
+    logger.warn(safeErrorDetails(err), 'Could not clean up abandoned plan confirmations');
+  });
   activeConfirmations.add(worktree);
   try {
     const added = await gitRun(dir, ['worktree', 'add', '--detach', worktree, head]);
