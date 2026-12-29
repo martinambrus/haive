@@ -1,12 +1,11 @@
 import { RestoreChanged } from '../repo/database-restore.js';
 import { discardOnly, RESTORE_RESOLUTION_EVENT } from '@haive/shared/database-restore';
-import { safeErrorDetails } from '@haive/shared/logger';
 import { CheckoutUnavailableError, requireCheckoutAccess } from '@haive/shared/checkout-access';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { randomUUID } from 'node:crypto';
 import { safeProcessor } from './safe-processor.js';
 import { Queue, Worker, type Job } from 'bullmq';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
   ACCESS_FAILURE_REASON_MAX,
@@ -20,6 +19,7 @@ import {
   QUEUE_NAMES,
   RUNTIME_ENSURE_JOB_NAMES,
   logger,
+  safeErrorDetails,
   type DdevRebuildRefusal,
   type RuntimeEnsurePayload,
   type RuntimeEnsureResult,
@@ -99,7 +99,10 @@ async function navigateDesktopTo(
     if (r.exitCode !== 0)
       log.warn({ taskId, url }, 'runtime-ensure browser navigate returned non-zero');
   } catch (err) {
-    log.warn({ taskId, err }, 'runtime-ensure browser navigate failed (panel unaffected)');
+    log.warn(
+      { taskId, cause: safeErrorDetails(err) },
+      'runtime-ensure browser navigate failed (panel unaffected)',
+    );
   }
 }
 
@@ -114,7 +117,10 @@ async function bringUpDesktop(runtime: ServingRuntime, taskId: string): Promise<
     if (runtime.mode === 'ddev') await startDdevBrowserDesktop(runtime.handle);
     else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
   } catch (err) {
-    log.warn({ taskId, err }, 'runtime-ensure browser desktop failed to start');
+    log.warn(
+      { taskId, cause: safeErrorDetails(err) },
+      'runtime-ensure browser desktop failed to start',
+    );
     return false;
   }
   await navigateDesktopToApp(runtime, taskId);
@@ -270,6 +276,7 @@ function refuseUnavailableCheckout(
  * already resolved its handle before this removal. */
 export async function rebuildDdevForTask(
   payload: RuntimeEnsurePayload,
+  jobId?: string,
 ): Promise<RuntimeEnsureResult> {
   // Set right before the removal path starts: a checkout refusal raised by the first reads is a
   // refusal, but once the rebuild has started a removal may have happened, so a failure stays one.
@@ -326,13 +333,18 @@ export async function rebuildDdevForTask(
         retryable: true,
       });
     // Complete with a typed outcome so the API cannot mistake a finished failure
-    // for BullMQ's bounded-wait rejection. Keep private diagnostics in the log.
-    log.error({ taskId: payload.taskId, err: error }, 'DDEV rebuild failed');
+    // for BullMQ's bounded-wait rejection. The log needs only the error class and code.
+    log.error({ taskId: payload.taskId, cause: safeErrorDetails(error) }, 'DDEV rebuild failed');
+    // The API can stop waiting before removal ends, and BullMQ discards the result.
+    const reason = bootFailureReason(error, ACCESS_FAILURE_REASON_MAX);
+    await recordRuntimeFailure(payload.taskId, jobId, `DDEV rebuild failed. ${reason}`);
     return {
       ok: false,
       url: null,
       mode: 'ddev',
-      rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
+      rebuildFailure: {
+        message: `DDEV rebuild failed. ${reason}\nTry again. Recovery may still be needed.`,
+      },
     };
   }
 }
@@ -481,59 +493,124 @@ async function resolveAndRecord(payload: RuntimeEnsurePayload) {
   return result;
 }
 
+/** Records a failed job in Activity. It runs inside `safeProcessor`, because the error that
+ *  wrapper hands BullMQ has lost the structure that tells a "not now" error from a failure. */
+async function recordFailedJob<R>(
+  job: Job<RuntimeEnsurePayload>,
+  run: () => Promise<R>,
+): Promise<R> {
+  try {
+    return await run();
+  } catch (err) {
+    const taskId = job.data?.taskId;
+    if (taskId) {
+      const reason = bootFailureReason(err, ACCESS_FAILURE_REASON_MAX);
+      // Repository lookup and checkout admission can fail before the rebuild handler runs.
+      if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV)
+        await recordRuntimeFailure(taskId, job.id, `DDEV rebuild failed. ${reason}`);
+      // An error after the boot (the desktop start for Open Mailpit) is no diagnosis the
+      // panels receive. A "not now" error is retried by the panel and records nothing.
+      else if (!isNotABootFailure(err)) await recordRuntimeFailure(taskId, job.id, reason);
+    }
+    throw err;
+  }
+}
+
+async function recordRuntimeFailure(taskId: string, jobId: string | undefined, message: string) {
+  // The panels can finish concurrent jobs for one task. Serialize the check
+  // and insert across workers so a burst leaves one readable Activity entry.
+  const { tasks, taskEvents } = schema;
+  const eventType = 'runtime.ensure.failed';
+  try {
+    await getDb().transaction(async (tx) => {
+      await tx
+        .select({ id: tasks.id })
+        .from(tasks)
+        .where(eq(tasks.id, taskId))
+        .for('no key update');
+      const recent = await tx.query.taskEvents.findFirst({
+        where: and(
+          eq(taskEvents.taskId, taskId),
+          eq(taskEvents.eventType, eventType),
+          sql`${taskEvents.payload}->>'message' = ${message}`,
+          gt(taskEvents.createdAt, sql`now() - interval '1 minute'`),
+        ),
+        columns: { id: true },
+      });
+      if (!recent)
+        await tx.insert(taskEvents).values({ taskId, eventType, payload: { jobId, message } });
+    });
+  } catch (error) {
+    log.warn(
+      { jobId, taskId, cause: safeErrorDetails(error) },
+      'Could not record runtime-ensure failure',
+    );
+  }
+}
+
 export function startRuntimeEnsureWorker(
   concurrency = RUNTIME_ENSURE_CONCURRENCY,
 ): Worker<RuntimeEnsurePayload, RuntimeEnsureResult> {
   const worker = new Worker<RuntimeEnsurePayload, RuntimeEnsureResult>(
     QUEUE_NAMES.RUNTIME_ENSURE,
-    safeProcessor(async (job: Job<RuntimeEnsurePayload>) => {
-      if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE) return resolveAndRecord(job.data);
-      const repositoryId = await runtimeRepositoryId(job.data.taskId);
-      return withInteractiveCheckout(getDb(), repositoryId, async (check) => {
-        await check();
-        const emitProgress: AppRuntimeCtx['emitProgress'] = async (message, kind) => {
-          // Callers discard the promise, so a refused write must not surface as a rejection.
-          try {
-            await job.updateProgress(kind === 'heartbeat' ? { heartbeat: message } : message);
-          } catch (err) {
-            log.debug(
-              { taskId: job.data.taskId, cause: safeErrorDetails(err) },
-              'runtime-ensure progress not written',
-            );
+    safeProcessor(async (job: Job<RuntimeEnsurePayload>) =>
+      recordFailedJob(job, async () => {
+        if (job.name === RUNTIME_ENSURE_JOB_NAMES.RESOLVE_RESTORE)
+          return resolveAndRecord(job.data);
+        const repositoryId = await runtimeRepositoryId(job.data.taskId);
+        const result = await withInteractiveCheckout(getDb(), repositoryId, async (check) => {
+          await check();
+          const emitProgress: AppRuntimeCtx['emitProgress'] = async (message, kind) => {
+            // Callers discard the promise, so a refused write must not surface as a rejection.
+            try {
+              await job.updateProgress(kind === 'heartbeat' ? { heartbeat: message } : message);
+            } catch (err) {
+              log.debug(
+                { taskId: job.data.taskId, cause: safeErrorDetails(err) },
+                'runtime-ensure progress not written',
+              );
+            }
+          };
+          if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
+            void emitProgress('Rebuilding the DDEV environment…');
+            return rebuildDdevForTask(job.data, job.id);
           }
-        };
-        if (job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV) {
-          void emitProgress('Rebuilding the DDEV environment…');
-          return rebuildDdevForTask(job.data);
-        }
-        if (job.name === RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT) {
-          return navigateDesktopToMailpit(job.data.taskId, emitProgress);
-        }
-        if (job.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE) {
-          throw new Error(`Unknown runtime-ensure job: ${job.name}`);
-        }
-        const result = await ensureRuntimeForTask(job.data.taskId, {
-          needsDesktop: job.data.needsDesktop,
-          emitProgress,
+          if (job.name === RUNTIME_ENSURE_JOB_NAMES.NAVIGATE_MAILPIT) {
+            return navigateDesktopToMailpit(job.data.taskId, emitProgress);
+          }
+          if (job.name !== RUNTIME_ENSURE_JOB_NAMES.ENSURE) {
+            throw new Error(`Unknown runtime-ensure job: ${job.name}`);
+          }
+          const result = await ensureRuntimeForTask(job.data.taskId, {
+            needsDesktop: job.data.needsDesktop,
+            emitProgress,
+          });
+          await check();
+          return result;
+        }).catch((error: unknown) => {
+          // BullMQ hands the api a failed job as a message string, never its class, so the api could
+          // only mistake this refusal of an explicit rebuild for an outcome-unknown wait. It comes
+          // from the opens' checks, before anything is removed, and completes as a typed result.
+          if (
+            job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV &&
+            error instanceof CheckoutUnavailableError
+          )
+            return refuseUnavailableCheckout(job.data.taskId, error);
+          throw error;
         });
-        await check();
+        // Only a finished boot returns a diagnosis. A rejected wait can mean
+        // the checkout or runner is temporarily busy and the panel will retry.
+        if (result.bootFailure)
+          await recordRuntimeFailure(job.data.taskId, job.id, result.bootFailure.message);
         return result;
-      }).catch((error: unknown) => {
-        // BullMQ hands the api a failed job as a message string, never its class, so the api could
-        // only mistake this refusal of an explicit rebuild for an outcome-unknown wait. It comes
-        // from the opens' checks, before anything is removed, and completes as a typed result.
-        if (
-          job.name === RUNTIME_ENSURE_JOB_NAMES.REBUILD_DDEV &&
-          error instanceof CheckoutUnavailableError
-        )
-          return refuseUnavailableCheckout(job.data.taskId, error);
-        throw error;
-      });
-    }),
+      }),
+    ),
     { connection: getBullRedis(), concurrency },
   );
-  worker.on('failed', (job, err) => {
-    log.warn({ jobId: job?.id, taskId: job?.data?.taskId, err }, 'runtime-ensure job failed');
+  worker.on('failed', async (job, err) => {
+    const jobId = job?.id;
+    const taskId = job?.data?.taskId;
+    log.warn({ jobId, taskId, cause: safeErrorDetails(err) }, 'runtime-ensure job failed');
   });
   return worker;
 }

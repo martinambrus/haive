@@ -112,11 +112,17 @@ export function BrowserVncPanelSession({
   // Counts Open Mailpit requests and every clear of their result, so an answer that arrives after
   // the panel hid, reconnected or showed the failed boot itself is dropped instead of shown.
   const mailpitSeqRef = useRef(0);
-  const clearMailpitFailure = useCallback(() => {
+  const [openingMailpit, setOpeningMailpit] = useState(false);
+  const resetMailpitRequest = useCallback(() => {
     mailpitSeqRef.current += 1;
+    setOpeningMailpit(false);
     setMailpitFailure(null);
   }, []);
-  const progress = useRuntimeProgress(taskId, expanded && state === 'connecting');
+  const mailpitPending = state === 'connected' && openingMailpit;
+  const progress = useRuntimeProgress(
+    taskId,
+    expanded && (state === 'connecting' || mailpitPending),
+  );
   const panelRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   // Hide can cancel a connection before the lazy import has produced an RFB.
@@ -167,9 +173,9 @@ export function BrowserVncPanelSession({
     } catch {
       /* already closed */
     }
-    clearMailpitFailure();
+    resetMailpitRequest();
     setState('idle');
-  }, [keyboardFullscreen.exit, clearMailpitFailure]);
+  }, [keyboardFullscreen.exit, resetMailpitRequest]);
 
   const connect = useCallback(async () => {
     if (!containerRef.current || rfbRef.current) return;
@@ -208,7 +214,7 @@ export function BrowserVncPanelSession({
         if (rfbRef.current !== rfb) return;
         connectedRef.current = true;
         retriesRef.current = 0;
-        clearMailpitFailure();
+        resetMailpitRequest();
         setState('connected');
         if (document.fullscreenElement === panelRef.current) rfb.focus({ preventScroll: true });
       });
@@ -222,7 +228,7 @@ export function BrowserVncPanelSession({
           if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
           retryTimerRef.current = null;
           // The reason shows once: not under Open Mailpit's line too.
-          clearMailpitFailure();
+          resetMailpitRequest();
           setMessage(closeReason);
           setState('boot-failed');
           return;
@@ -286,7 +292,7 @@ export function BrowserVncPanelSession({
       setMessage((err as Error).message ?? 'Failed to load the VNC client');
       setState('error');
     }
-  }, [taskId, checkoutEpoch, clearMailpitFailure]);
+  }, [taskId, checkoutEpoch, resetMailpitRequest]);
   connectRef.current = connect;
 
   const retry = useCallback(() => {
@@ -305,7 +311,6 @@ export function BrowserVncPanelSession({
   // threw answers 200 with `boot-failed` and its reason. Each gets its own words — a button that
   // silently does nothing reads as broken.
   const [mailpitNote, setMailpitNote] = useState<string | null>(null);
-  const [openingMailpit, setOpeningMailpit] = useState(false);
   const mailpitNoteTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(mailpitNoteTimerRef.current), []);
 
@@ -315,9 +320,9 @@ export function BrowserVncPanelSession({
       mailpitNoteTimerRef.current = setTimeout(() => setMailpitNote(null), 4000);
     };
     clearTimeout(mailpitNoteTimerRef.current);
+    resetMailpitRequest();
     setOpeningMailpit(true);
     setMailpitNote(null);
-    clearMailpitFailure();
     const seq = mailpitSeqRef.current;
     try {
       const res = await api.post<{
@@ -336,9 +341,9 @@ export function BrowserVncPanelSession({
       if (seq !== mailpitSeqRef.current) return;
       showNote((err as ApiError)?.status === 409 ? 'No Mailpit here' : 'Could not open Mailpit');
     } finally {
-      setOpeningMailpit(false);
+      if (seq === mailpitSeqRef.current) setOpeningMailpit(false);
     }
-  }, [taskId, clearMailpitFailure]);
+  }, [taskId, resetMailpitRequest]);
 
   const { copied, copy } = useCopyUrl();
 
@@ -609,7 +614,7 @@ export function BrowserVncPanelSession({
         </div>
         {/* ONE element for both captions, deliberately: a second sibling here would shift
             the noVNC container's slot (and split mode's grid is exactly three tracks). */}
-        {(appUrl || mailpitUrl) && (
+        {(appUrl || mailpitUrl || (mailpitPending && progress) || mailpitFailure) && (
           <div className="px-0.5 text-[11px] text-neutral-500" style={rowSpan(2)}>
             {appUrl && (
               <p>
@@ -629,6 +634,9 @@ export function BrowserVncPanelSession({
                   {copied === mailpitUrl ? 'Copied' : 'Copy'}
                 </button>
               </p>
+            )}
+            {mailpitPending && progress && (
+              <p className="break-words text-neutral-400">{progress}</p>
             )}
             {mailpitFailure && <p className="break-words text-amber-400">{mailpitFailure}</p>}
           </div>

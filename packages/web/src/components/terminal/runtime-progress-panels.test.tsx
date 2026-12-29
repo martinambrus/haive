@@ -123,6 +123,74 @@ it('the VNC panel shows runtime progress while connecting and not once connected
   expect(h.active.at(-1)).toBe(false);
 });
 
+it('T986U-5 renders a URL-less caption only while it has a message', async () => {
+  const panel = () =>
+    BrowserVncPanel({ taskId: 'task', autoCollapse: false, mailpitAvailable: true });
+  draw(panel);
+  run();
+  await vi.advanceTimersByTimeAsync(0);
+  h.rfbs[0]!.dispatchEvent(new Event('connect'));
+  const idle = elements(draw(panel));
+  expect(
+    idle.filter(
+      (el) =>
+        el.type === 'div' && Array.isArray(el.props.children) && !el.props.children.some(Boolean),
+    ),
+  ).toEqual([]);
+  h.post.mockResolvedValueOnce({ unavailable: 'boot-failed', reason: 'start refused' });
+  const button = idle.find((el) => el.props.children === 'Open Mailpit')!;
+  (button.props.onClick as () => void)();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(
+    elements(draw(panel)).some(
+      (el) => el.props.children === 'The app failed to start: start refused',
+    ),
+  ).toBe(true);
+});
+
+it.each(['reply', 'error', 'reconnect'])(
+  'T986U-87b polls and shows progress for Open Mailpit until %s',
+  async (end) => {
+    const request = Promise.withResolvers<unknown>();
+    h.post.mockReturnValue(request.promise);
+    const panel = () =>
+      BrowserVncPanel({ taskId: 'task', autoCollapse: false, mailpitAvailable: true });
+    draw(panel);
+    run();
+    await vi.advanceTimersByTimeAsync(0);
+    h.rfbs[0]!.dispatchEvent(new Event('connect'));
+    const button = elements(draw(panel)).find((el) => el.props.children === 'Open Mailpit')!;
+    expect(h.active.at(-1)).toBe(false);
+    (button.props.onClick as () => void)();
+    expect(h.post).toHaveBeenCalledWith('/tasks/task/open-mailpit', {});
+    expect(shown(draw(panel))).toBe(true);
+    expect(h.active.at(-1)).toBe(true);
+    if (end === 'reconnect') {
+      h.rfbs[0]!.dispatchEvent(new Event('disconnect'));
+      await vi.advanceTimersByTimeAsync(3000);
+      h.rfbs[1]!.dispatchEvent(new Event('connect'));
+      expect(shown(draw(panel))).toBe(false);
+      const next = Promise.withResolvers<unknown>();
+      h.post.mockReturnValueOnce(next.promise);
+      const again = elements(draw(panel)).find((el) => el.props.children === 'Open Mailpit')!;
+      (again.props.onClick as () => void)();
+      request.resolve({ unavailable: 'boot-failed', reason: 'stale failure' });
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = draw(panel);
+      expect(shown(pending)).toBe(true);
+      expect(h.active.at(-1)).toBe(true);
+      expect(
+        elements(pending).some((el) => String(el.props.children).includes('stale failure')),
+      ).toBe(false);
+      next.resolve({ ok: true });
+    } else if (end === 'reply') request.resolve({ ok: true });
+    else request.reject({ status: 409 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown(draw(panel))).toBe(false);
+    expect(h.active.at(-1)).toBe(false);
+  },
+);
+
 it('the direct panel shows runtime progress while loading and pending, not once ready', async () => {
   let answer!: (value: unknown) => void;
   h.post.mockImplementation(

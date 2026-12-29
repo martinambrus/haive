@@ -1,12 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
 const h = vi.hoisted(() => ({
   classify: vi.fn(),
   rebuild: vi.fn(),
   resolve: vi.fn(),
   writeEvent: vi.fn(),
+  recent: vi.fn(),
+  lock: vi.fn(),
   add: vi.fn(),
   close: vi.fn(),
   worker: vi.fn(),
+  on: vi.fn(),
   desktop: vi.fn(),
   error: vi.fn(),
   warn: vi.fn(),
@@ -30,12 +34,18 @@ vi.mock('bullmq', () => ({
     constructor(_queue: string, run: unknown, options: unknown) {
       h.worker(run, options);
     }
-    on() {}
+    on = h.on;
   },
 }));
 vi.mock('../redis.js', () => ({ getBullRedis: () => ({}) }));
 vi.mock('../db.js', () => ({
   getDb: () => ({
+    transaction: (run: (tx: unknown) => Promise<void>) =>
+      run({
+        select: () => ({ from: () => ({ where: () => ({ for: h.lock }) }) }),
+        query: { taskEvents: { findFirst: h.recent } },
+        insert: () => ({ values: h.writeEvent }),
+      }),
     insert: () => ({ values: h.writeEvent }),
     query: {
       tasks: { findFirst: h.task },
@@ -174,6 +184,149 @@ it.each(['missing workspace', 'non-DDEV runtime'])(
     expect(h.error).not.toHaveBeenCalled();
   },
 );
+it.each([
+  [new Error('runner removal refused'), 'runner removal refused'],
+  [
+    Object.assign(new Error('Command failed: private invocation'), {
+      cmd: 'private invocation',
+      stderr: 'failed at /srv/private/file',
+    }),
+    'failed at [path]',
+  ],
+  [Object.assign(new Error('private query'), { params: ['secret'] }), 'Database operation failed'],
+] as const)('T986U-6 reports a safe rebuild reason for %s', async (err, reason) => {
+  h.rebuild.mockRejectedValueOnce(err);
+  const result = await rebuildDdevForTask(payload);
+  expect(result.rebuildFailure?.message).toContain(reason);
+  expect(result.rebuildFailure?.message).not.toMatch(/private|secret/);
+  expect(h.error).toHaveBeenCalledWith(
+    { taskId: 'task', cause: { name: 'Error' } },
+    'DDEV rebuild failed',
+  );
+});
+
+it.each(['ensure-runtime', 'navigate-mailpit'])(
+  'T986U round 2 records finished %s boot failures only',
+  async (name) => {
+    const run = runner();
+    const job = { id: 'job', name, data: payload };
+    const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+    for (const err of [
+      new CheckoutUnavailableError(),
+      Object.assign(new Error('held lock'), { retryable: true }),
+      Object.assign(new Error('private query'), { params: ['secret'] }),
+    ]) {
+      h.ensure.mockRejectedValueOnce(err);
+      await expect(run(job)).rejects.toBe(err);
+      await failed(job, err);
+      expect(h.writeEvent).not.toHaveBeenCalled();
+    }
+    h.ensure.mockRejectedValueOnce(new Error('cannot start /srv/private/file'));
+    await expect(run(job)).resolves.toMatchObject({
+      bootFailure: { message: 'cannot start [path]' },
+    });
+    expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+      taskId: 'task',
+      eventType: 'runtime.ensure.failed',
+      payload: { jobId: 'job', message: 'cannot start [path]' },
+    });
+  },
+);
+
+it('T986U-R3 records a job failure thrown after the boot, before the transport wrapper', async () => {
+  const job = { id: 'job', name: 'bogus-job', data: payload };
+  await expect(runner()(job)).rejects.toThrow(/Unknown runtime-ensure job/);
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: expect.stringContaining('Unknown runtime-ensure job') },
+  });
+  // The failed listener sees only the transport-safe error, so it records nothing itself.
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  await failed(
+    { id: 'later', name: 'ensure-runtime', data: payload },
+    new Error('Database operation failed'),
+  );
+  expect(h.writeEvent).toHaveBeenCalledOnce();
+});
+
+it('T986U-R3 names a rebuild failure apart from a boot failure with the same reason', async () => {
+  h.rebuild.mockRejectedValueOnce(new Error('boot exited'));
+  await runner()({ id: 'job', name: 'rebuild-ddev', data: payload });
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: 'DDEV rebuild failed. boot exited' },
+  });
+});
+
+it('T986U round 2 suppresses the same boot failure for one minute per task and message', async () => {
+  const run = runner();
+  h.ensure.mockRejectedValue(new Error('boot exited'));
+  const job = { name: 'ensure-runtime', data: payload };
+  await run({ ...job, id: 'first' });
+  h.recent.mockResolvedValueOnce({ id: 'recent' });
+  await run({ ...job, id: 'repeat' });
+  await run({ ...job, id: 'later' });
+  expect(h.writeEvent.mock.calls.map(([event]) => event.payload.jobId)).toEqual(['first', 'later']);
+  expect(h.lock).toHaveBeenCalledWith('no key update');
+  const query = new PgDialect().sqlToQuery(h.recent.mock.calls[1]![0].where);
+  expect(query.params).toEqual(['task', 'runtime.ensure.failed', 'boot exited']);
+  expect(query.sql).toMatch(/payload.*->>\s*'message'/);
+  expect(query.sql).toMatch(/created_at.*>.*interval '1 minute'/);
+});
+
+it('T986U-6 handles a failed Activity write without losing the boot result', async () => {
+  h.writeEvent.mockRejectedValueOnce(Object.assign(new Error('private query'), { code: '08006' }));
+  h.ensure.mockRejectedValueOnce(new Error('boot exited'));
+  await expect(
+    runner()({ id: 'job', name: 'ensure-runtime', data: payload }),
+  ).resolves.toMatchObject({
+    bootFailure: { message: 'boot exited' },
+  });
+  expect(h.warn).toHaveBeenLastCalledWith(
+    { taskId: 'task', jobId: 'job', cause: { name: 'Error', code: '08006' } },
+    'Could not record runtime-ensure failure',
+  );
+});
+
+it('T986U round 2 keeps the scrubbed rebuild failure after the API stops waiting', async () => {
+  h.rebuild.mockRejectedValueOnce(new Error('cannot remove /srv/private/file'));
+  const result = await runner()({ id: 'job', name: 'rebuild-ddev', data: payload });
+  expect(result).toMatchObject({
+    rebuildFailure: { message: expect.stringContaining('cannot remove [path]') },
+  });
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: expect.stringContaining('cannot remove [path]') },
+  });
+  expect(JSON.stringify(h.writeEvent.mock.calls)).not.toContain('private');
+});
+
+it('T986U round 2 records a rebuild job failure outside the rebuild itself', async () => {
+  const err = Object.assign(new Error('private query'), { params: ['secret'] });
+  h.task.mockRejectedValueOnce(err);
+  const job = { id: 'job', name: 'rebuild-ddev', data: payload };
+  await expect(runner()(job)).rejects.toBe(err);
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  await failed(job, err);
+  expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
+    taskId: 'task',
+    eventType: 'runtime.ensure.failed',
+    payload: { jobId: 'job', message: expect.stringContaining('Database operation failed') },
+  });
+  expect(JSON.stringify(h.writeEvent.mock.calls)).not.toMatch(/secret|private/);
+});
+
+it('T986U round 2 leaves a refused rebuild out of failures', async () => {
+  h.repoStatus.value = 'cloning';
+  await expect(runner()({ id: 'job', name: 'rebuild-ddev', data: payload })).resolves.toEqual(
+    refusedRebuild,
+  );
+  expect(h.writeEvent).not.toHaveBeenCalled();
+});
+
 it.each(['rm', 'audit-insert', 'enqueue', 'context'] as const)(
   'returns a typed failure and logs an error when %s fails',
   async (source) => {
@@ -185,9 +338,12 @@ it.each(['rm', 'audit-insert', 'enqueue', 'context'] as const)(
     else h.rebuild.mockRejectedValueOnce(error);
     await expect(rebuildDdevForTask(payload)).resolves.toMatchObject({
       ok: false,
-      rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
+      rebuildFailure: { message: expect.stringContaining('Database operation failed') },
     });
-    expect(h.error).toHaveBeenCalledWith({ taskId: 'task', err: error }, 'DDEV rebuild failed');
+    expect(h.error).toHaveBeenCalledWith(
+      { taskId: 'task', cause: { name: 'Error' } },
+      'DDEV rebuild failed',
+    );
     expect(h.info).not.toHaveBeenCalled();
     if (source === 'enqueue') expect(h.close).toHaveBeenCalledOnce();
   },
@@ -301,12 +457,12 @@ it('rebuildDdevForTask refuses the same when classifying the runtime finds it un
   expect(h.add).not.toHaveBeenCalled();
   expect(h.error).not.toHaveBeenCalled();
 });
-it('rebuildDdevForTask keeps the generic failure once the rebuild has started', async () => {
+it('rebuildDdevForTask reports a finished failure once the rebuild has started', async () => {
   h.rebuild.mockRejectedValueOnce(new CheckoutUnavailableError());
   await expect(rebuildDdevForTask(payload)).resolves.toMatchObject({
     ok: false,
     mode: 'ddev',
-    rebuildFailure: { message: 'DDEV rebuild failed. Try again; recovery may still be needed.' },
+    rebuildFailure: { message: expect.stringContaining(new CheckoutUnavailableError().message) },
   });
   expect(h.rebuild).toHaveBeenCalledOnce();
   expect(h.error).toHaveBeenCalledOnce();

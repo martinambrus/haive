@@ -3581,7 +3581,11 @@ export async function resolveFixLoopGate(
         // A decision on this round's findings commits with the gate and pointer.
         // The helper's savepoint keeps telemetry failure from aborting that decision.
         await acceptRemainingReviewFindings(tx, ctx.taskId, round, 'fix-loop-gate');
-        await appendEvent(tx, ctx.taskId, gateRow.id, 'fix_loop.accepted', { round });
+        // The step id lets a later round's row of the same step find this Accept.
+        await appendEvent(tx, ctx.taskId, gateRow.id, 'fix_loop.accepted', {
+          round,
+          stepId: gateRow.stepId,
+        });
       });
       if (!landed) return;
       await enqueueAdvance(ctx.taskId, ctx.userId, next.metadata.id, round, ctx.orchestrationEpoch);
@@ -3593,7 +3597,10 @@ export async function resolveFixLoopGate(
     }
     await recordFixLoopAccepted(db, ctx.taskId, gateRow.id);
     await acceptRemainingReviewFindings(db, ctx.taskId, round, 'fix-loop-gate');
-    await appendEvent(db, ctx.taskId, gateRow.id, 'fix_loop.accepted', { round });
+    await appendEvent(db, ctx.taskId, gateRow.id, 'fix_loop.accepted', {
+      round,
+      stepId: gateRow.stepId,
+    });
     if (idx < 0) {
       await markTaskDeadOnStep(db, ctx, gateRow.id, round, gateRow.stepId, [gateRow.stepId]);
       return;

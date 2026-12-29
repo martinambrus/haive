@@ -8,6 +8,7 @@ import {
   QUEUE_NAMES,
   configService,
   logger,
+  safeErrorDetails,
   ideSessionKey,
   repoIdeSessionId,
   type IdeEnsurePayload,
@@ -65,7 +66,10 @@ export function startIdeEnsureWorker(): Worker<IdeEnsurePayload, IdeEnsureResult
     { connection: getBullRedis(), concurrency: 3 },
   );
   worker.on('failed', (job, err) => {
-    log.warn({ jobId: job?.id, taskId: job?.data?.taskId, err }, 'ide-ensure job failed');
+    log.warn(
+      { jobId: job?.id, taskId: job?.data?.taskId, cause: safeErrorDetails(err) },
+      'ide-ensure job failed',
+    );
   });
   return worker;
 }

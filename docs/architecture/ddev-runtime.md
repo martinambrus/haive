@@ -229,13 +229,21 @@ The 07c version probe takes the same nonblocking lock. After exit 0, 07c verifie
 version and at least the original table count, then records success in task_events (`ddev.database.migration`).
 `ddev describe -j` supplies status and URLs. For the live version 07c asks
 `ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. At the target, 07c checks the latest
-record for this task and target first. An unverified import stops the step and names the backup
-even after runner replacement. A marker also requires a matching verified record.
+record for this task and target first. An unverified import stops the step. Even after runner
+replacement, 07c names a backup only if it was recorded after the person last accepted the
+database: a Skip, a skipped or completed 07c, or an Accept at its fix-loop gate. That boundary is
+looser than the one for reuse below, so a later fix round still names the backup from before the
+first attempt, and the advice says it lacks the writes made since.
+A marker also requires a matching verified record. After a migration history ends, 07c records
+`ddev.database.backup` before publishing a new marker. If the table count then fails before
+dispatch, that record lets 07c name the backup without treating it as a migration receipt.
+For an older marker with neither a backup nor a migration record, the millisecond timestamp
+in its name must be later than the last acceptance, if any. This dates advice only and never permits reuse.
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
 The runner marker names the current backup. While a migration remains unverified, each new
 attempt to migrate the same source series to the same target carries forward the original backup
-name for rollback advice, even if the marker is lost or replaced; a changed target starts a new
+name for rollback advice until the database is accepted, even if the marker is lost or replaced. A changed target starts a new
 original, because the unverified record is looked up by target when the marker is gone. A lock refusal preserves an earlier rollback name
 but does not make the refused attempt's own backup the original.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
@@ -591,8 +599,19 @@ and removes the override after the backup and before migration. The measured
 type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-database` takes the same snapshot first, fails it, and stops
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
 snapshot is written. Retry reuses the backup only if its filename matches the live database
-type and series and the latest migration event for that backup belongs to the same step row.
-An older event without a `taskStepId` also qualifies. A lock refusal (exit 75) disqualifies
+type and series and the latest migration event for that backup belongs to the same step row
+and belongs to the current migration history. Any `step.*` event for another row on the task
+ends that history, whether identified by `taskStepId` or the payload's `stepId`; a CLI choice
+(`step.cli_provider_preference_changed`, `step.cli_role_provider_changed`) runs nothing and does not.
+So does closing this row by skip, completion, abort, revision, Retry with AI (an agent runs before the
+next apply), starting a fix round or resolving its fix-loop gate.
+Gate decisions such as `fix_loop.accepted` identify the row by `taskStepId` alone. A plain Retry
+after a failed migration on this row can reuse the backup. After a boundary, Retry takes a
+fresh backup and leaves earlier files intact even when the row ID survives.
+The receipt's `skipId` identifies the latest such boundary on this task. A legacy receipt
+without `skipId` qualifies only if it is newer than that event or there is no such event.
+A legacy receipt without a `taskStepId` or attempt follows the same time rule.
+A lock refusal (exit 75) disqualifies
 the backup before 07c clears the matching marker. An attempt with no recorded outcome also
 requires a fresh backup. If the check finds no matching backup, 07c keeps the old file and takes a new backup
 under the override. If the check cannot run, 07c stops for Retry and leaves the marker in place.
