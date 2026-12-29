@@ -2322,7 +2322,12 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
           .mockResolvedValueOnce({ ...absent, output: backup });
       }
       m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
-      await expect(migrate()).rejects.toThrow(/ddev user cannot read.*backup.*Retry/i);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(/ddev user cannot read.*backup.*Retry/i);
+      const name = retry ? backup : m.ddevSnapshot.mock.calls[0]![1];
+      await expect(failure).rejects.toThrow(`Backup ${name} was kept.`);
+      await expect(failure).rejects.toThrow(/permissions.*ddev user.*read/i);
+      await expect(failure).rejects.not.toThrow(/\/|HAIVE_SNAPSHOT/);
       expect(m.runnerExec).toHaveBeenCalledTimes(2);
       expect(m.ddevSnapshot).toHaveBeenCalledTimes(retry ? 0 : 1);
       expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();

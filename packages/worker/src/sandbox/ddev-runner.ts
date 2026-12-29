@@ -2767,6 +2767,13 @@ if (found) fs.writeSync(1, 'HAIVE_SNAPSHOT_WRITTEN');
   return `cd ${shellQuote(projectDir)} && node -e ${shellQuote(script)}`;
 }
 
+export function unreadableBackupMessage(name: string): string {
+  return (
+    `The ddev user cannot read the database backup. Backup ${name} was kept. ` +
+    'Fix the permissions so the ddev user can read the backup and search its directories.'
+  );
+}
+
 /** Whether `ddev snapshot --name=<name>` left a snapshot behind; its exit code is not enough.
  *  MEASURED on DDEV 1.25.3 with MariaDB 10.11 running and `.ddev/config.yaml` already naming
  *  MySQL 8.0: the snapshot printed "Failed to snapshot <project>: exit status 127", wrote nothing
@@ -3172,7 +3179,7 @@ export async function ddevSafeRename(
         return {
           exitCode: snap.exitCode || 1,
           output: check?.unreadable
-            ? 'The ddev user cannot read the database backup. The old project was kept. Retry the step.'
+            ? `${unreadableBackupMessage(snapshotName)} The old project was kept. Retry takes a fresh backup.`
             : 'Could not confirm a database snapshot. The old project was kept. Retry the step.',
         };
       }

@@ -32,6 +32,7 @@ import {
   ddevSnapshot,
   ddevMigratedSnapshotName,
   ddevSnapshotWritten,
+  unreadableBackupMessage,
   withDdevBackupOverride,
   ddevMigrateDatabase,
   ddevExec,
@@ -307,8 +308,6 @@ const CLI_CHOICE_EVENTS = [
   'step.cli_role_provider_changed',
 ];
 const BACKUP_EVENT = 'ddev.database.backup';
-const BACKUP_UNREADABLE =
-  'The ddev user cannot read the database backup. Nothing was migrated. Retry the step.';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
@@ -956,7 +955,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           isCurrent(prior) &&
           (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
         if (snapshotName && label?.unreadable && (reusable || originalSnapshot === snapshotName))
-          throw migrationRefusal(BACKUP_UNREADABLE);
+          throw migrationRefusal(
+            `${unreadableBackupMessage(snapshotName)} Nothing was migrated. Retry after fixing access.`,
+          );
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
@@ -998,7 +999,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                 );
                 if (stored.written === null)
                   throw migrationRefusal(
-                    stored.unreadable ? BACKUP_UNREADABLE : BACKUP_CHECK_FAILED,
+                    stored.unreadable
+                      ? `${unreadableBackupMessage(name)} Nothing was migrated. Retry takes a fresh backup.`
+                      : BACKUP_CHECK_FAILED,
                   );
                 throw migrationRefusal(
                   '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',

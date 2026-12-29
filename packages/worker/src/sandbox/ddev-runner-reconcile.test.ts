@@ -3099,6 +3099,9 @@ it('keeps the old project when the ddev user cannot read the rename backup', asy
   const result = await renameProject('HAIVE_SNAPSHOT_UNREADABLE');
   expect(result.exitCode).not.toBe(0);
   expect(result.output).toMatch(/ddev user cannot read.*old project was kept/i);
+  expect(result.output).toContain(`Backup ${renameDump} was kept.`);
+  expect(result.output).toMatch(/permissions.*ddev user.*read.*Retry.*fresh/i);
+  expect(result.output).not.toMatch(/\/|HAIVE_SNAPSHOT/);
   expect(ran('stop --unlist')).toBe(false);
   expect(h.owed).toBeUndefined();
 });
