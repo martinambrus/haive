@@ -301,6 +301,7 @@ function versionMatches(live: string, configured: string): boolean {
 }
 
 const MIGRATION_EVENT = 'ddev.database.migration';
+const BACKUP_EVENT = 'ddev.database.backup';
 const BACKUP_CHECK_FAILED = 'Could not check the DDEV database backup. Retry the step.';
 const MIGRATION_SKIP = 'After checking the database, choose Skip to accept the database as it is.';
 
@@ -759,11 +760,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
       };
       // A replacement runner loses /tmp even when it restores a partial import.
-      const latestMigration = (match: SQL) =>
+      const latestMigration = (match: SQL, includeBackup = false) =>
         ctx.db.query.taskEvents.findFirst({
           where: and(
             eq(taskEvents.taskId, ctx.taskId),
-            eq(taskEvents.eventType, MIGRATION_EVENT),
+            includeBackup
+              ? inArray(taskEvents.eventType, [MIGRATION_EVENT, BACKUP_EVENT])
+              : eq(taskEvents.eventType, MIGRATION_EVENT),
             match,
           ),
           orderBy: [desc(taskEvents.createdAt)],
@@ -799,8 +802,15 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           'Could not read the database backup marker in DDEV. Retry the step.',
         );
       }
-      if (migrated && snapshotName && receipt?.snapshot !== snapshotName)
-        throw unverified(snapshotName);
+      const forSnapshot = (name: string) => sql`${taskEvents.payload}->>'snapshot' = ${name}`;
+      if (migrated && snapshotName && receipt?.snapshot !== snapshotName) {
+        // The marker can precede the first migration receipt. A verified receipt
+        // for a different file cannot establish when this backup was taken.
+        const marked = lastBoundary
+          ? await latestMigration(forSnapshot(snapshotName), true)
+          : undefined;
+        throw unverified(snapshotName, marked?.payload?.source, undefined, marked?.payload?.skipId);
+      }
       // A verified replay has only the receipt to identify the original backup.
       let originalSnapshot =
         typeof receipt?.originalSnapshot === 'string' && validBackup(receipt.originalSnapshot)
@@ -836,9 +846,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         }
         // A skipped round can leave a marker if cleanup failed or the worker stopped
         // before recording the attempt. Later writes need a new backup in either case.
-        const prior = label?.written
-          ? await latestMigration(sql`${taskEvents.payload}->>'snapshot' = ${snapshotName}`)
-          : undefined;
+        const prior = label?.written ? await latestMigration(forSnapshot(snapshotName)) : undefined;
         // Once the target is running, a retry can no longer probe the original series.
         const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
         // A failed or interrupted migration may have changed the data. The marker
@@ -913,6 +921,17 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                     ? BACKUP_CHECK_FAILED
                     : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
                 );
+              }
+              // Bind the file before publishing its marker. A failed table count
+              // can leave the marker without a migration receipt. The backup alone
+              // proves neither dispatch nor eligibility for reuse.
+              if (lastBoundary) {
+                await ctx.db.insert(schema.taskEvents).values({
+                  taskId: ctx.taskId,
+                  taskStepId: ctx.taskStepId,
+                  eventType: BACKUP_EVENT,
+                  payload: { snapshot: name, source, skipId: lastBoundary.id },
+                });
               }
               // Publish a complete name without replacing a backup another attempt recorded first.
               const publish = stale

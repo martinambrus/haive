@@ -1893,6 +1893,26 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       payload: { stepId: '07c-ddev-reconcile' },
     });
 
+  it('T986U-2 names a post-Skip marker even if the table count stopped dispatch', async () => {
+    await writeConfig('10.11');
+    skipReconcile();
+    m.count.mockResolvedValueOnce(null);
+    await expect(migrate()).rejects.toThrow(/Cannot count tables/);
+    const fresh = m.ddevSnapshot.mock.calls[0]![1];
+    m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce({ ...absent, output: fresh });
+    await expect(migrate()).rejects.toThrow(`ddev snapshot restore ${fresh}`);
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
+  it('T986U-2 will not assign the current Skip to an unconfirmed older marker', async () => {
+    await writeConfig('10.11');
+    skipReconcile();
+    m.runnerExec.mockResolvedValueOnce(target).mockResolvedValueOnce({ ...absent, output: backup });
+    const failure = migrate();
+    await expect(failure).rejects.toThrow(/import was not verified/);
+    await expect(failure).rejects.not.toThrow(backup);
+  });
+
   it('T986U-86 refuses an unverified target without recommending a pre-Skip restore', async () => {
     await writeConfig('10.11');
     seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });
