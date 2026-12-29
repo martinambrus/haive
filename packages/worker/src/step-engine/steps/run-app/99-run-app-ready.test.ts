@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DdevRestoreRefused } from '../../../sandbox/ddev-runner.js';
 
 const m = vi.hoisted(() => ({
   loadPreviousStepOutput: vi.fn(),
@@ -290,6 +291,16 @@ describe('run-app ready gate app address', () => {
     m.resolveTaskDirectAccess.mockRejectedValueOnce(new ConfigUnavailableError('get'));
     await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
     expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
+  it('shows the owed restore refusal at the run-app gate', async () => {
+    const message =
+      'The DDEV database could not be restored. Choose Restore or Keep the live database.';
+    m.ensureAppServing.mockRejectedValueOnce(new DdevRestoreRefused('restore_failed', message));
+    const failed = await detect();
+    const { description } = runAppReadyStep.form!(ctx, failed)!;
+    expect(description).toContain(message);
+    expect(description).not.toContain('The app runtime failed to start.');
   });
 
   it('distinguishes an unsuccessful ensure from a project with no runtime', async () => {
