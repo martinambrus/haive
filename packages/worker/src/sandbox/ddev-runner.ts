@@ -2757,11 +2757,12 @@ let count = 0;
 for (let entry; (entry = dir.readSync());) {
   if (++count > limit) refuse('LIMIT');
   const legacy = !label && entry.name === name;
-  if (!legacy && !entry.name.startsWith(name + '-' + (label ?? ''))) continue;
+  if (!legacy && !entry.name.startsWith(name + '-')) continue;
   const stat = fs.lstatSync(entry.name);
   if (legacy ? !stat.isDirectory() : !stat.isFile() || !stat.size) continue;
+  // DDEV restores a file under this name whatever its series, so every match must be readable.
   if (!readable(stat, legacy)) refuse('UNREADABLE');
-  found = true;
+  if (legacy || !label || entry.name.startsWith(name + '-' + label)) found = true;
 }
 dir.closeSync();
 if (found) fs.writeSync(1, 'HAIVE_SNAPSHOT_WRITTEN');

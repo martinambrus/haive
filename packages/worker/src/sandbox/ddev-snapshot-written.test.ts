@@ -46,6 +46,16 @@ describe('ddevSnapshotWrittenScript', () => {
     expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
   });
 
+  it('refuses a live-series backup beside an unreadable file of another series', async () => {
+    const live = { type: 'mariadb', version: '10.11.18' };
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.4.zst'), 'older', { mode: 0o200 });
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.zst'), 'live');
+    const output = execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, live)], {
+      encoding: 'utf8',
+    });
+    expect(output.trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
   it.each([
     ['.ddev', 'HAIVE_SNAPSHOT_DDEV_LINK'],
     ['.ddev/db_snapshots', 'HAIVE_SNAPSHOT_DIRECTORY_LINK'],
