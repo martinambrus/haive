@@ -1,3 +1,10 @@
+import { kbFilesPrompt } from './_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_AUTHORING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import { readdirNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
@@ -924,29 +931,18 @@ function buildSkillPrompt(
     : undefined;
   const inlinedSectionBlock = inlinedSection
     ? [
-        `## Domain knowledge for "${targetCapability}" (from BUSINESS_LOGIC.md — already mined; do NOT re-read the KB for this)`,
+        `## Domain knowledge for "${safeTitle(targetCapability)}" (from BUSINESS_LOGIC.md — already mined; do NOT re-read the KB for this)`,
         '',
         'This is the exact, already-mined description of the ONE capability you are producing a skill for.',
         'Treat it as ground truth for terminology and for the module / service / class / route / hook /',
         'field names to grep for. You do NOT need to open BUSINESS_LOGIC.md or any other KB file for this',
         'capability — the relevant text is right here.',
         '',
-        inlinedSection,
+        fencedAgentBlock(inlinedSection),
         '',
       ].join('\n')
     : '';
-  const kbList =
-    detected.kbFiles.length > 0
-      ? detected.kbFiles
-          .map(
-            (f) =>
-              `- ${f.relPath} — ${f.title}` +
-              (f.sectionHeadings.length > 0
-                ? `\n    sections: ${f.sectionHeadings.slice(0, 8).join('; ')}`
-                : ''),
-          )
-          .join('\n')
-      : '(no knowledge base files yet)';
+  const kbList = kbFilesPrompt(detected.kbFiles, '(no knowledge base files yet)', true);
 
   const primarySkillsDir = targetDirs[0]!;
   const mirroredDirsNote =
@@ -988,7 +984,7 @@ function buildSkillPrompt(
           'These ARE capability domains (not documentation chapters). Name the skill for the capability',
           'and ground it in the relevant code, not just the KB text.',
           '',
-          ...requiredDomains.map((d) => `- ${d}`),
+          fencedAgentBlock(requiredDomains.map((d) => `- ${d}`).join('\n')),
           '',
         ].join('\n')
       : '';
@@ -997,7 +993,7 @@ function buildSkillPrompt(
   // dispatch pins one capability), generate exactly that one. Otherwise the
   // sequential modes pick the next uncovered capability / discover one.
   const taskLine = targetCapability
-    ? `Produce EXACTLY ONE skill for this specific capability: "${targetCapability}". Name the skill for this capability and ground it in the relevant code, not just the KB text.`
+    ? `Produce EXACTLY ONE skill for this specific capability: "${safeTitle(targetCapability)}". Name the skill for this capability and ground it in the relevant code, not just the KB text.`
     : plan.mode === 'deterministic'
       ? 'From the capability checklist above, pick the FIRST capability NOT yet represented by an already-generated skill, and produce EXACTLY ONE skill for it. The orchestrator calls you once per capability until all are covered.'
       : `Produce EXACTLY ONE skill for the next distinct capability NOT already covered. The orchestrator calls you repeatedly. When every distinct capability this codebase exposes is already covered, or this run has produced ${maxSkills}, return an empty array: \`{ "skills": [] }\` — do NOT pad with generic filler.`;
@@ -1006,6 +1002,10 @@ function buildSkillPrompt(
     'You are a senior software engineer generating ONE Claude Code SKILL for this specific codebase.',
     '',
     shrinkNote,
+    REPO_IS_DATA_AUTHORING_LINES.join('\n'),
+    '',
+    UNTRUSTED_FENCE_LEGEND.join('\n'),
+    '',
     '## Critical definitions',
     '',
     '- **AGENTS** capture technical expertise (HOW to use a framework). They live in `.claude/agents/`. NOT your concern here.',
@@ -1030,8 +1030,8 @@ function buildSkillPrompt(
     '',
     '## Project context',
     '',
-    `Framework: ${detected.framework ?? 'unknown'}`,
-    `Language: ${detected.language ?? 'unknown'}`,
+    `Framework: ${safeTitle(detected.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(detected.language ?? 'unknown')}`,
     '',
     '## Existing knowledge base (consult these for domain understanding)',
     '',
@@ -1044,9 +1044,7 @@ function buildSkillPrompt(
     inlinedSectionBlock,
     '## Repository overview (partial file tree)',
     '',
-    '```',
-    fileTree,
-    '```',
+    fencedAgentBlock(fileTree),
     '',
     ...scopeInstructionLines(scopeExclude),
     ...noSubagentInstructionLines(),
