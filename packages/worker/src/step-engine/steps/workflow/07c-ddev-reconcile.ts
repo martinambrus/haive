@@ -1,5 +1,5 @@
 import { isRenameBackup } from '@haive/shared/database-restore';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql, type SQL } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { createHash, randomUUID } from 'node:crypto';
@@ -725,16 +725,18 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       };
       // A replacement runner loses /tmp even when it restores a partial import.
       const { taskEvents } = schema;
+      const latestMigration = (match: SQL) =>
+        ctx.db.query.taskEvents.findFirst({
+          where: and(
+            eq(taskEvents.taskId, ctx.taskId),
+            eq(taskEvents.eventType, MIGRATION_EVENT),
+            match,
+          ),
+          orderBy: [desc(taskEvents.createdAt)],
+          columns: { taskStepId: true, payload: true },
+        });
       const latest = migrated
-        ? await ctx.db.query.taskEvents.findFirst({
-            where: and(
-              eq(taskEvents.taskId, ctx.taskId),
-              eq(taskEvents.eventType, MIGRATION_EVENT),
-              sql`${taskEvents.payload}->>'target' = ${drift.migrateTarget}`,
-            ),
-            orderBy: [desc(taskEvents.createdAt)],
-            columns: { payload: true },
-          })
+        ? await latestMigration(sql`${taskEvents.payload}->>'target' = ${drift.migrateTarget}`)
         : undefined;
       const receipt = latest?.payload;
       if (latest && receipt?.verified !== true)
@@ -761,6 +763,18 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       }
       if (migrated && snapshotName && receipt?.snapshot !== snapshotName)
         throw unverified(snapshotName);
+      // Keep the snapshot itself and never clear another attempt's marker.
+      const clearMarker = async (name: string, outcome: string) => {
+        const cleared = await runnerExec(
+          handle,
+          `if test -e ${backupMarker}; then test "$(cat ${backupMarker})" = ${name} && unlink ${backupMarker}; fi`,
+          { timeoutMs: 15_000 },
+        );
+        if (cleared.exitCode !== 0)
+          throw migrationRefusal(
+            `${outcome} but its backup marker could not be cleared. Backup ${name} was kept. Retry the step.`,
+          );
+      };
       if (!migrated) {
         ctx.throwIfCancelled();
         const label = snapshotName
@@ -773,9 +787,14 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           );
           throw migrationRefusal(BACKUP_CHECK_FAILED);
         }
+        // A skipped round can leave a marker if cleanup failed or the worker stopped
+        // before recording the attempt. Later writes need a new backup in either case.
+        const prior = label?.written
+          ? await latestMigration(sql`${taskEvents.payload}->>'snapshot' = ${snapshotName}`)
+          : undefined;
         // Older workers could label a backup with the target series. DDEV refuses
         // that file after rollback, so keep it and take a separately named backup.
-        if (!snapshotName || label?.written === false) {
+        if (!snapshotName || prior?.taskStepId !== ctx.taskStepId) {
           const stale = snapshotName;
           const now = Date.now();
           const name = `${prefix}${now}` === stale ? `${prefix}${now + 1}` : `${prefix}${now}`;
@@ -861,6 +880,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const record = (verified: boolean) =>
           ctx.db.insert(schema.taskEvents).values({
             taskId: ctx.taskId,
+            taskStepId: ctx.taskStepId,
             eventType: MIGRATION_EVENT,
             payload: { snapshot: snapshotName, source, target: drift.migrateTarget, verified },
           });
@@ -872,6 +892,8 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           (onLine) => ddevMigrateDatabase(handle, drift.migrateTarget!, { onLine }),
         );
         if (mig.exitCode === 75) {
+          // The lock refused dispatch. The source remains writable before the next attempt.
+          await clearMarker(snapshotName, 'The migration could not start');
           throw migrationRefusal(
             'An earlier DDEV operation is still running. Retry after it finishes.',
           );
@@ -928,18 +950,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       }
 
       // A retry can find the verified receipt after a crash before unlink.
-      // Keep the snapshot itself and never clear another attempt's marker.
-      if (snapshotName) {
-        const cleared = await runnerExec(
-          handle,
-          `if test -e ${backupMarker}; then test "$(cat ${backupMarker})" = ${snapshotName} && unlink ${backupMarker}; fi`,
-          { timeoutMs: 15_000 },
-        );
-        if (cleared.exitCode !== 0)
-          throw migrationRefusal(
-            `The migration was verified but its backup marker could not be cleared. Backup ${snapshotName} was kept. Retry the step.`,
-          );
-      }
+      if (snapshotName) await clearMarker(snapshotName, 'The migration was verified');
 
       ctx.throwIfCancelled();
       const r = await withDdevProgress(
