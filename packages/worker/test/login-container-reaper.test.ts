@@ -228,6 +228,7 @@ it('labels Docker creation with the API attempt lease before persisting its row'
         [CLI_LOGIN_LABEL]: '1',
         [CLI_LOGIN_LEASE_LABEL]: 'api-attempt',
         [INSTALL_LABEL]: installId(),
+        'haive.auth.scope': 'haive_cli_auth_user_codex_0',
       },
     }),
   );
@@ -271,4 +272,43 @@ it('creates no login container while a terminal claim owns its login', async () 
     }),
   ).rejects.toThrow();
   expect(createContainer).not.toHaveBeenCalled();
+});
+
+it('keeps late login creation discoverable through row persistence', async () => {
+  const { createSandboxLoginContainer } = await import('../src/sandbox/login-container.js');
+  const { pendingCodexAuthEffects } = await import('../src/sandbox/codex-auth-effect.js');
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const provider = {
+    id: 'late-provider',
+    userId: 'late-user',
+    name: 'codex',
+    authMode: 'subscription',
+    isolateAuth: false,
+  } as const;
+  const entered = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<{ id: string }[]>();
+  const db = {
+    query: { codexTerminalAuth: { findFirst: async () => undefined } },
+    insert: () => ({
+      values: () => ({
+        returning: () => {
+          entered.resolve();
+          return finish.promise;
+        },
+      }),
+    }),
+  };
+  const work = createSandboxLoginContainer(db as never, {
+    provider: provider as never,
+    commandSpec: { command: 'codex', args: ['login'], env: {} },
+    imageTag: 'fixture',
+    docker: { createContainer: async () => ({ id: 'late-container', remove: vi.fn() }) } as never,
+  });
+  await entered.promise;
+  try {
+    expect(pendingCodexAuthEffects(cliAuthScope(provider))).toHaveLength(1);
+  } finally {
+    finish.resolve([{ id: 'row' }]);
+    await work;
+  }
 });

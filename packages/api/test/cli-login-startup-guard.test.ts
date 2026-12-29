@@ -110,3 +110,35 @@ describe('startStartupGuard', () => {
     expect(events).toEqual(['building', 'timeout']);
   });
 });
+
+it('unknown Docker removal never retires the discoverable container row', async () => {
+  const { removeLoginContainer } = await import('../src/routes/cli-login-banner.js');
+  const retired = vi.fn(async () => {});
+  expect(
+    await removeLoginContainer(
+      async () => {
+        throw Object.assign(new Error('unavailable'), { statusCode: 500 });
+      },
+      retired,
+      10,
+    ),
+  ).toBe('unknown');
+  expect(retired).not.toHaveBeenCalled();
+});
+it('late removal after timeout retires the row only on confirmed completion', async () => {
+  vi.useFakeTimers();
+  try {
+    const { removeLoginContainer } = await import('../src/routes/cli-login-banner.js');
+    const finish = Promise.withResolvers<void>();
+    const retired = vi.fn(async () => {});
+    const removing = removeLoginContainer(() => finish.promise, retired, 10);
+    await vi.advanceTimersByTimeAsync(11);
+    expect(await removing).toBe('unknown');
+    expect(retired).not.toHaveBeenCalled();
+    finish.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retired).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});

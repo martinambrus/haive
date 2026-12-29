@@ -1,3 +1,4 @@
+import { pendingCodexAuthEffects } from './codex-auth-effect.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
@@ -69,6 +70,7 @@ export async function createCodexTerminalClaim(
   const release = await tryCliAuthLock(db, scope);
   if (!release) return null;
   try {
+    if (pendingCodexAuthEffects(scope).length) return null;
     return await db.transaction(async (tx) => {
       const current = await tx.query.cliProviders.findFirst({
         where: eq(schema.cliProviders.id, provider.id),

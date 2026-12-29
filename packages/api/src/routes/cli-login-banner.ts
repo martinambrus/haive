@@ -642,8 +642,8 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
   const pending: { job: Job | null } = { job: null };
   ws.on('close', () => {
     abort.fire();
-    // Redis enqueue can outlive the socket. Until start begins, abort guarantees that
-    // no credential writer can run, so an abandoned queue wait need not keep the lock.
+    // Cancellation stops this browser, not a delegated worker effect. Worker tracking
+    // and labelled resources remain authoritative after this backend is released.
     if (!containerMayWrite) void opts.releaseAuth();
     void discardPendingLogin(pending, docker);
   });
@@ -1644,15 +1644,20 @@ async function awaitQueuedJob<T>(job: Job, abort: AbortHandle, ws: WebSocket): P
  *  its record first would lose the only handle on that container. So a running job is allowed
  *  to finish and its container is destroyed instead. Best-effort throughout — this runs on a
  *  socket that is already gone, and there is nobody left to report a failure to. */
-async function discardPendingLogin(pending: { job: Job | null }, docker: Docker): Promise<void> {
+type LoginCleanupOutcome = 'cancelled' | 'removed' | 'unknown';
+
+async function discardPendingLogin(
+  pending: { job: Job | null },
+  docker: Docker,
+): Promise<LoginCleanupOutcome> {
   const job = pending.job;
-  if (!job) return;
+  if (!job) return 'unknown';
   try {
     const state = await job.getState();
     if (state === 'waiting' || state === 'delayed' || state === 'prioritized') {
       await job.remove();
       log.info({ jobId: job.id }, 'login cancelled while queued; job removed');
-      return;
+      return 'cancelled';
     }
   } catch (err) {
     log.debug({ error: safeErrorDetails(err), jobId: job.id }, 'queued-job removal skipped');
@@ -1663,15 +1668,21 @@ async function discardPendingLogin(pending: { job: Job | null }, docker: Docker)
       CANCEL_DRAIN_MS,
     )) as CliLoginCreateResult;
     if (result?.containerRowId && result.dockerContainerId) {
-      await teardownContainer(result.containerRowId, docker, result.dockerContainerId);
-      log.info({ jobId: job.id }, 'login cancelled after start; container destroyed');
+      const outcome = await teardownContainer(
+        result.containerRowId,
+        docker,
+        result.dockerContainerId,
+      );
+      log.info({ jobId: job.id, outcome }, 'cancelled login cleanup completed');
+      return outcome;
     }
   } catch (err) {
     log.debug(
       { error: safeErrorDetails(err), jobId: job.id },
-      'cancelled login produced no container to destroy',
+      'cancelled login completion unknown; worker tracking and reaper retain authority',
     );
   }
+  return 'unknown';
 }
 
 async function enqueueLoginCreate(
@@ -1779,45 +1790,53 @@ async function cleanupSession(session: BannerSession): Promise<void> {
   }
 }
 
-async function teardownContainer(
-  containerRowId: string,
-  docker: Docker,
-  dockerContainerId: string,
-): Promise<void> {
+/** A timeout bounds the caller only. The underlying removal keeps its late completion hook. */
+export async function removeLoginContainer(
+  remove: () => Promise<unknown>,
+  retire: () => Promise<unknown>,
+  timeoutMs: number = CONTAINER_TEARDOWN_TIMEOUT_MS,
+): Promise<'removed' | 'unknown'> {
   let timer: NodeJS.Timeout | undefined;
-  const removing = (async () => {
+  const removing = (async (): Promise<'removed' | 'unknown'> => {
     try {
-      await docker.getContainer(dockerContainerId).remove({ force: true });
+      await remove();
     } catch (err) {
-      log.warn({ error: safeErrorDetails(err), dockerContainerId }, 'docker remove failed');
+      if ((err as { statusCode?: number }).statusCode !== 404) return 'unknown';
     }
-    const db = getDb();
-    await db
-      .update(schema.containers)
-      .set({ status: 'destroyed', destroyedAt: new Date() })
-      .where(eq(schema.containers.id, containerRowId))
-      .catch((err) => {
-        log.warn({ error: safeErrorDetails(err), containerRowId }, 'container row update failed');
-      });
-  })();
+    await retire();
+    return 'removed';
+  })().catch(() => 'unknown' as const);
   try {
-    await Promise.race([
+    return await Promise.race([
       removing,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(() => {
-          // Keep the row until removal really finishes. Auth release drops the lease;
-          // the worker's periodic login reaper retries this resource after that release.
-          log.warn(
-            { containerRowId, dockerContainerId, timeoutMs: CONTAINER_TEARDOWN_TIMEOUT_MS },
-            'login container removal timed out',
-          );
-          resolve();
-        }, CONTAINER_TEARDOWN_TIMEOUT_MS);
+      new Promise<'unknown'>((resolve) => {
+        timer = setTimeout(() => resolve('unknown'), timeoutMs);
       }),
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function teardownContainer(
+  containerRowId: string,
+  docker: Docker,
+  dockerContainerId: string,
+): Promise<'removed' | 'unknown'> {
+  const outcome = await removeLoginContainer(
+    () => docker.getContainer(dockerContainerId).remove({ force: true }),
+    () =>
+      getDb()
+        .update(schema.containers)
+        .set({ status: 'destroyed', destroyedAt: new Date() })
+        .where(eq(schema.containers.id, containerRowId)),
+  );
+  if (outcome === 'unknown')
+    log.warn(
+      { containerRowId, dockerContainerId },
+      'login removal unconfirmed; retaining row for the worker reaper',
+    );
+  return outcome;
 }
 
 function extractProviderId(rawUrl: string, pathPrefix: string): string | null {

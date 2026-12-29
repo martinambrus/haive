@@ -1,3 +1,4 @@
+import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
@@ -367,165 +368,167 @@ export async function probeCliPath(
       durationMs: Date.now() - startedAt,
     };
   }
-  try {
-    const spawner = createSandboxSpawner(
-      provider.wrapperContent,
-      sandboxImage,
-      null,
-      SANDBOX_WORKDIR,
-      null,
-      // egressDomains: a --version probe needs no model egress.
-      [],
-      [],
-      authMounts,
-    );
-    // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
-    let loginReplaced: string | null = null;
-    const startRefusal =
-      replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
-        ? async () => {
-            try {
-              if (
-                provider.name === 'codex' &&
-                provider.authMode === 'subscription' &&
-                !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-              )
-                return (loginReplaced = 'A Codex terminal owns this login.');
-              return (loginReplaced = replaced ? await replaced(authMounts) : null);
-            } catch {
-              return (loginReplaced = 'The Codex login ownership could not be read. Try again.');
+  return trackCodexAuthEffect(provider, async () => {
+    try {
+      const spawner = createSandboxSpawner(
+        provider.wrapperContent,
+        sandboxImage,
+        null,
+        SANDBOX_WORKDIR,
+        null,
+        // egressDomains: a --version probe needs no model egress.
+        [],
+        [],
+        authMounts,
+      );
+      // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
+      let loginReplaced: string | null = null;
+      const startRefusal =
+        replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
+          ? async () => {
+              try {
+                if (
+                  provider.name === 'codex' &&
+                  provider.authMode === 'subscription' &&
+                  !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
+                )
+                  return (loginReplaced = 'A Codex terminal owns this login.');
+                return (loginReplaced = replaced ? await replaced(authMounts) : null);
+              } catch {
+                return (loginReplaced = 'The Codex login ownership could not be read. Try again.');
+              }
             }
-          }
-        : undefined;
-    const versionResult = await spawner(
-      {
-        command: resolvedCommand,
-        args: ['--version'],
-        env: providerPlainEnv(provider),
-      },
-      { timeoutMs: 15_000, startRefusal },
-    );
-    if (versionResult.exitCode !== 0) {
-      const error =
-        versionResult.error ??
-        (versionResult.stderr.trim() ||
-          `exit ${versionResult.exitCode ?? 'unknown'} from sandbox probe`);
-      return { ok: false, error, durationMs: Date.now() - startedAt };
-    }
-    const versionDetail =
-      versionResult.stdout.trim() || versionResult.stderr.trim() || 'binary reachable';
+          : undefined;
+      const versionResult = await spawner(
+        {
+          command: resolvedCommand,
+          args: ['--version'],
+          env: providerPlainEnv(provider),
+        },
+        { timeoutMs: 15_000, startRefusal },
+      );
+      if (versionResult.exitCode !== 0) {
+        const error =
+          versionResult.error ??
+          (versionResult.stderr.trim() ||
+            `exit ${versionResult.exitCode ?? 'unknown'} from sandbox probe`);
+        return { ok: false, error, durationMs: Date.now() - startedAt };
+      }
+      const versionDetail =
+        versionResult.stdout.trim() || versionResult.stderr.trim() || 'binary reachable';
 
-    if (!isAuthProbeSupported(provider.name)) {
-      // Before anything about the model: does this provider have a credential at all?
-      // Nothing else in this branch notices when it does not — `claude --version`
-      // succeeds regardless, and the compat check below returns null without a token —
-      // so a provider saved with no key reported a fully green Test and then failed
-      // every step on the binary's own "Not logged in · Please run /login".
-      const missingKey = resolveMissingApiKeyError(provider, secrets);
-      if (missingKey) {
+      if (!isAuthProbeSupported(provider.name)) {
+        // Before anything about the model: does this provider have a credential at all?
+        // Nothing else in this branch notices when it does not — `claude --version`
+        // succeeds regardless, and the compat check below returns null without a token —
+        // so a provider saved with no key reported a fully green Test and then failed
+        // every step on the binary's own "Not logged in · Please run /login".
+        const missingKey = resolveMissingApiKeyError(provider, secrets);
+        if (missingKey) {
+          return {
+            ok: false,
+            detail: versionDetail,
+            error: missingKey,
+            durationMs: Date.now() - startedAt,
+          };
+        }
+
+        // OpenRouter: the binary reaching the endpoint says nothing about whether the
+        // CHOSEN MODEL can run a step, and the catalog cannot predict it (a failing
+        // model still advertises `tools`). One request through the real base URL finds
+        // out, and unlike the CLI path it can read the upstream's actual sentence.
+        //
+        // Reported as a FAILED test rather than amp-style advisory. Amp's $0-balance
+        // warning describes a risk; this describes a certainty — the model cannot run
+        // any step that has tools, which is nearly all of them. Returning ok:true
+        // alongside "cannot run a task step" is a contradiction that reads as noise,
+        // and it was reported as confusing the first time it fired.
+        const compatError = await resolveOpenRouterCompatWarning(db, provider, secrets);
+        if (compatError) {
+          return {
+            ok: false,
+            detail: versionDetail,
+            error: compatError,
+            durationMs: Date.now() - startedAt,
+          };
+        }
+
+        // Ollama: nothing above this line looks at the endpoint or the model, so every
+        // Ollama provider tested green regardless of how it was configured. See
+        // ollama-probe.ts for what that cost.
+        const ollamaResult = await resolveOllamaProbeOutcome(db, provider, secrets);
+        if (ollamaResult) {
+          return {
+            ...ollamaResult,
+            detail: versionDetail,
+            durationMs: Date.now() - startedAt,
+          };
+        }
+        return { ok: true, detail: versionDetail, durationMs: Date.now() - startedAt };
+      }
+
+      const gatewayProbe = buildGatewayProbeCommand(adapter, provider, versionDetail);
+      const authSpec = gatewayProbe ?? buildAuthProbeCommand(provider, resolvedCommand);
+      const authResult = await spawner(
+        {
+          command: authSpec.command,
+          args: authSpec.args,
+          env: { ...authSpec.env, ...secrets },
+        },
+        { timeoutMs: 25_000, startRefusal },
+      );
+      if (loginReplaced) {
         return {
           ok: false,
           detail: versionDetail,
-          error: missingKey,
+          error: loginReplaced,
           durationMs: Date.now() - startedAt,
         };
       }
-
-      // OpenRouter: the binary reaching the endpoint says nothing about whether the
-      // CHOSEN MODEL can run a step, and the catalog cannot predict it (a failing
-      // model still advertises `tools`). One request through the real base URL finds
-      // out, and unlike the CLI path it can read the upstream's actual sentence.
-      //
-      // Reported as a FAILED test rather than amp-style advisory. Amp's $0-balance
-      // warning describes a risk; this describes a certainty — the model cannot run
-      // any step that has tools, which is nearly all of them. Returning ok:true
-      // alongside "cannot run a task step" is a contradiction that reads as noise,
-      // and it was reported as confusing the first time it fired.
-      const compatError = await resolveOpenRouterCompatWarning(db, provider, secrets);
-      if (compatError) {
+      // A model run answers in its own words, token counts included, so only its exit code says
+      // that it succeeded.
+      const answered = gatewayProbe !== null && authResult.exitCode === 0;
+      const classification = classifyAuthProbeOutput(
+        {
+          stdout: answered ? '' : authResult.stdout,
+          stderr: answered ? '' : authResult.stderr,
+          exitCode: authResult.exitCode ?? -1,
+          timedOut: authResult.timedOut,
+        },
+        {
+          providerName: provider.name,
+          secrets: [
+            ...Object.values(secrets),
+            ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
+          ],
+        },
+      );
+      const durationMs = Date.now() - startedAt;
+      if (classification.status === 'ok') {
+        // Credentials are valid; still flag foreseeable run-time blockers (e.g. an
+        // amp account with $0 balance that can't run the non-interactive `amp -x`).
+        const warning = provider.name === 'amp' ? detectAmpCreditsWarning(authResult.stdout) : null;
         return {
-          ok: false,
+          ok: true,
           detail: versionDetail,
-          error: compatError,
-          durationMs: Date.now() - startedAt,
+          durationMs,
+          authStatus: 'ok',
+          authMessage: classification.message,
+          ...(warning ? { warning } : {}),
         };
       }
-
-      // Ollama: nothing above this line looks at the endpoint or the model, so every
-      // Ollama provider tested green regardless of how it was configured. See
-      // ollama-probe.ts for what that cost.
-      const ollamaResult = await resolveOllamaProbeOutcome(db, provider, secrets);
-      if (ollamaResult) {
-        return {
-          ...ollamaResult,
-          detail: versionDetail,
-          durationMs: Date.now() - startedAt,
-        };
-      }
-      return { ok: true, detail: versionDetail, durationMs: Date.now() - startedAt };
-    }
-
-    const gatewayProbe = buildGatewayProbeCommand(adapter, provider, versionDetail);
-    const authSpec = gatewayProbe ?? buildAuthProbeCommand(provider, resolvedCommand);
-    const authResult = await spawner(
-      {
-        command: authSpec.command,
-        args: authSpec.args,
-        env: { ...authSpec.env, ...secrets },
-      },
-      { timeoutMs: 25_000, startRefusal },
-    );
-    if (loginReplaced) {
       return {
         ok: false,
         detail: versionDetail,
-        error: loginReplaced,
-        durationMs: Date.now() - startedAt,
-      };
-    }
-    // A model run answers in its own words, token counts included, so only its exit code says
-    // that it succeeded.
-    const answered = gatewayProbe !== null && authResult.exitCode === 0;
-    const classification = classifyAuthProbeOutput(
-      {
-        stdout: answered ? '' : authResult.stdout,
-        stderr: answered ? '' : authResult.stderr,
-        exitCode: authResult.exitCode ?? -1,
-        timedOut: authResult.timedOut,
-      },
-      {
-        providerName: provider.name,
-        secrets: [
-          ...Object.values(secrets),
-          ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
-        ],
-      },
-    );
-    const durationMs = Date.now() - startedAt;
-    if (classification.status === 'ok') {
-      // Credentials are valid; still flag foreseeable run-time blockers (e.g. an
-      // amp account with $0 balance that can't run the non-interactive `amp -x`).
-      const warning = provider.name === 'amp' ? detectAmpCreditsWarning(authResult.stdout) : null;
-      return {
-        ok: true,
-        detail: versionDetail,
+        error: classification.message,
         durationMs,
-        authStatus: 'ok',
+        authStatus: classification.status,
         authMessage: classification.message,
-        ...(warning ? { warning } : {}),
       };
+    } catch (err) {
+      return { ok: false, error: safeErrorMessage(err), durationMs: Date.now() - startedAt };
     }
-    return {
-      ok: false,
-      detail: versionDetail,
-      error: classification.message,
-      durationMs,
-      authStatus: classification.status,
-      authMessage: classification.message,
-    };
-  } catch (err) {
-    return { ok: false, error: safeErrorMessage(err), durationMs: Date.now() - startedAt };
-  }
+  });
 }
 
 /** Wrapper CLIs that cannot run at all without a user-supplied key, mapped to the env

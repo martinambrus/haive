@@ -84,6 +84,34 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
       name: 'CliAuthLockLostError',
     });
   });
+  it('retains a delegated effect after backend loss until its barrier completes', async () => {
+    const { withCodexAuthEffect, pendingCodexAuthEffects } =
+      await import('../src/sandbox/codex-auth-effect.js');
+    const scope = cliAuthScope(provider);
+    const holder = (await tryCliAuthLock(db, scope))!;
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const work = withCodexAuthEffect(
+      db,
+      provider,
+      async () => {
+        entered.resolve();
+        await finish.promise;
+      },
+      holder.ownerPid!,
+    );
+    await entered.promise;
+    await db.$client`select pg_terminate_backend(${holder.ownerPid!})`;
+    try {
+      expect(pendingCodexAuthEffects(scope)).toHaveLength(1);
+      expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
+    } finally {
+      finish.resolve();
+      await work;
+      await holder();
+    }
+    expect(pendingCodexAuthEffects(scope)).toHaveLength(0);
+  });
   it('admits exactly one simultaneous intent, and the partial unique index rejects a second obligation', async () => {
     const start = Promise.withResolvers<void>();
     const attempt = async () => {

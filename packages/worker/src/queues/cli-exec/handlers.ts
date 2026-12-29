@@ -1,4 +1,4 @@
-import { withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
+import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
@@ -1677,8 +1677,7 @@ export async function handleLoginCreateJob(
     return { ok: false, error: `no adapter registered for ${provider.name}` };
   }
 
-  // The API login session already owns this scope. A socket closed during creation
-  // can release it before the helper ends; sign-out retries transient removal failures.
+  // The API owns admission; worker-side tracking survives release of that delegated backend.
   if (
     provider.name === 'codex' &&
     provider.authMode === 'subscription' &&
@@ -1735,79 +1734,90 @@ export async function handleLoginCreateJob(
   if (!imageTag) return { ok: false, error: 'no sandbox image is configured for this provider' };
   if (await sessionEnded()) return ended();
 
-  // A login made for another address is removed before this one mounts the volume.
-  try {
-    const refusal = await prepareLoginVolumes(
-      db,
-      provider,
-      defaultDockerRunner,
-      payload.authLockPid,
-    );
-    if (refusal) return { ok: false, error: refusal };
-  } catch (err) {
-    log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
-    return { ok: false, error: safeErrorMessage(err) };
-  }
-
-  // Ensure the per-user auth volume(s) are owned by the sandbox user (uid 1000)
-  // before the login container (which runs as `node`) mounts them. Docker
-  // creates fresh named-volume mountpoints root-owned, which blocks native CLIs
-  // such as agy from writing their credential files on first login. Mirrors the
-  // chown ensureTaskAuthVolumes performs for per-task volumes; creates the empty
-  // volume node-owned if it does not exist yet. Best-effort: failures are logged.
-  const authHelperImage = process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
-  const authMeta = getCliProviderMetadata(provider.name);
-  for (let idx = 0; idx < authMeta.authConfigPaths.length; idx += 1) {
-    const vol = authVolumeFor(provider, idx);
+  return trackCodexAuthEffect(provider, async () => {
+    // A login made for another address is removed before this one mounts the volume.
     try {
-      const chownRes = await withCodexAuthEffect(
+      const refusal = await prepareLoginVolumes(
         db,
         provider,
-        () =>
-          defaultDockerRunner.run({
-            image: authHelperImage,
-            cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
-            mounts: [{ source: vol, target: '/v', readOnly: false }],
-            entrypoint: '',
-            user: 'root',
-            timeoutMs: 30_000,
-          }),
+        defaultDockerRunner,
         payload.authLockPid,
       );
-      if (chownRes.exitCode !== 0) {
+      if (refusal) return { ok: false, error: refusal };
+    } catch (err) {
+      log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
+      return { ok: false, error: safeErrorMessage(err) };
+    }
+
+    // Ensure the per-user auth volume(s) are owned by the sandbox user (uid 1000)
+    // before the login container (which runs as `node`) mounts them. Docker
+    // creates fresh named-volume mountpoints root-owned, which blocks native CLIs
+    // such as agy from writing their credential files on first login. Mirrors the
+    // chown ensureTaskAuthVolumes performs for per-task volumes; creates the empty
+    // volume node-owned if it does not exist yet. Best-effort: failures are logged.
+    const authHelperImage = process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
+    const authMeta = getCliProviderMetadata(provider.name);
+    for (let idx = 0; idx < authMeta.authConfigPaths.length; idx += 1) {
+      const vol = authVolumeFor(provider, idx);
+      try {
+        const chownRes = await withCodexAuthEffect(
+          db,
+          provider,
+          () =>
+            trackCodexAuthEffect(
+              provider,
+              () =>
+                defaultDockerRunner.run({
+                  image: authHelperImage,
+                  cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
+                  mounts: [{ source: vol, target: '/v', readOnly: false }],
+                  entrypoint: '',
+                  user: 'root',
+                  timeoutMs: 30_000,
+                  labels: {
+                    'haive.auth.scope': cliAuthScope(provider),
+                    'haive.auth.effect': 'login-chown',
+                  },
+                }),
+              (result) => !result.timedOut && result.exitCode !== null,
+            ),
+          payload.authLockPid,
+        );
+        if (chownRes.exitCode !== 0) {
+          log.warn(
+            { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
+            'login auth volume chown exited non-zero',
+          );
+        }
+      } catch (err) {
         log.warn(
-          { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
-          'login auth volume chown exited non-zero',
+          { cause: safeErrorDetails(err), vol, exitCode: null, reason: 'auth_volume_chown_failed' },
+          'login auth volume chown failed',
         );
       }
-    } catch (err) {
-      log.warn(
-        { cause: safeErrorDetails(err), vol, exitCode: null, reason: 'auth_volume_chown_failed' },
-        'login auth volume chown failed',
-      );
     }
-  }
 
-  try {
-    const Docker = (await import('dockerode')).default;
-    const docker = new Docker();
-    const created = await createSandboxLoginContainer(db, {
-      leaseId: payload.leaseId,
-      authLockPid: payload.authLockPid,
-      provider,
-      commandSpec,
-      imageTag,
-      docker,
-    });
-    return {
-      ok: true,
-      containerRowId: created.containerRowId,
-      dockerContainerId: created.dockerContainerId,
-    };
-  } catch (err) {
-    log.error({ err, providerId: provider.id }, 'login container create failed');
-    return { ok: false, error: safeErrorMessage(err) };
-  }
+    try {
+      const Docker = (await import('dockerode')).default;
+      const docker = new Docker();
+      const created = await createSandboxLoginContainer(db, {
+        leaseId: payload.leaseId,
+        authLockPid: payload.authLockPid,
+        provider,
+        commandSpec,
+        imageTag,
+        docker,
+      });
+      return {
+        ok: true,
+        containerRowId: created.containerRowId,
+        dockerContainerId: created.dockerContainerId,
+      };
+    } catch (err) {
+      log.error({ err, providerId: provider.id }, 'login container create failed');
+      return { ok: false, error: safeErrorMessage(err) };
+    }
+  });
 }
 
 const CLI_SIGN_OUT_SCOPE_CHANGED_MESSAGE =
