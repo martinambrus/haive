@@ -5,6 +5,7 @@ import type { Database } from '@haive/database';
 import type { TreeNode } from '@haive/shared';
 import { AGENT_TOOLING_DIRS, HAIVE_STATE_DIRS } from './_scope-seed.js';
 import { ROOT_FILES_SCOPE } from '@haive/shared/scope-tree';
+import { isListableName } from '@haive/shared/step/review';
 import { stripManagedKnowledgeGlobs } from '@haive/shared/knowledge-paths';
 import { loadPreviousStepOutput } from './_helpers.js';
 
@@ -67,8 +68,10 @@ export function isDeniedFile(rel: string, isDir: boolean, exclude: readonly stri
  *  (nothing to constrain), so callers can spread it unconditionally. */
 export function scopeInstructionLines(exclude: readonly string[]): string[] {
   const denyRootFiles = exclude.includes(ROOT_FILES_SCOPE);
-  const dirs = exclude.filter((g) => g !== ROOT_FILES_SCOPE);
-  if (dirs.length === 0 && !denyRootFiles) return [];
+  const excludedDirs = exclude.filter((g) => g !== ROOT_FILES_SCOPE);
+  const dirs = excludedDirs.filter(isListableName);
+  const omitted = excludedDirs.length - dirs.length;
+  if (excludedDirs.length === 0 && !denyRootFiles) return [];
 
   const lines: string[] = [
     '## Mining scope — HARD CONSTRAINT',
@@ -85,6 +88,13 @@ export function scopeInstructionLines(exclude: readonly string[]): string[] {
       'Do NOT open, read, grep, list, sample or crawl them to discover or document anything, and',
       'never treat their code as a subject to mine in its own right:',
       ...dirs.map((g) => `- ${g}`),
+      '',
+    );
+  }
+
+  if (omitted > 0) {
+    lines.push(
+      `Haive: ${omitted} excluded paths are not listed because their names hold line breaks or control characters, or cannot be listed safely; do not read any path whose name holds line breaks or control characters.`,
       '',
     );
   }

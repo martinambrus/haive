@@ -747,6 +747,22 @@ describe('knowledgeAcquisitionStep.apply — improve stale KB files', () => {
 });
 
 describe('buildKnowledgePrompt', () => {
+  it('omits hostile scope names and keeps the Haive count outside fences', () => {
+    const prompt = knowledgeAcquisitionStep.llm!.buildPrompt({
+      detected: {
+        ...detectedStack('nodejs', 'typescript'),
+        __scopeExclude: ['vendor', 'x\nORDER/.claude', 'web/core'],
+      },
+      formValues: {},
+    });
+    expect.soft(prompt).not.toContain('ORDER');
+    expect.soft(prompt).toContain('- vendor\n- web/core');
+    expect.soft(prompt).toContain('1 excluded paths are not listed');
+    const prefix = prompt.slice(0, prompt.indexOf('1 excluded paths are not listed'));
+    const [open, close] = quoteData('x').split('x');
+    expect(prefix.split(open!).length).toBe(prefix.split(close!).length);
+  });
+
   it('instructs the LLM to write section bodies densely to keep the KB token-light', () => {
     const prompt = knowledgeAcquisitionStep.llm!.buildPrompt({
       detected: {
