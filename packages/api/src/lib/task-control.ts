@@ -192,21 +192,23 @@ export async function rememberCleanupDefaults(
   tx: DbHandle,
   row: typeof schema.taskSteps.$inferSelect,
   rerunGeneration: number,
+  requireFinish = false,
 ) {
   let choices = row.formValues;
   // A later form can omit push, squash or PR fields that were offered before.
-  if (row.rerunGeneration > 0 || row.guardState != null) {
-    const event = await tx.query.taskEvents.findFirst({
-      where: and(
-        eq(schema.taskEvents.taskId, row.taskId),
-        eq(schema.taskEvents.taskStepId, row.id),
-        eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
-      ),
-      orderBy: desc(schema.taskEvents.createdAt),
-      columns: { payload: true },
-    });
-    if (event?.payload?.rerunGeneration === row.rerunGeneration)
-      choices = { ...(event.payload.defaults as Record<string, unknown>), ...choices };
+  // Retry with AI keeps the current generation, including generation zero.
+  const event = await tx.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, row.taskId),
+      eq(schema.taskEvents.taskStepId, row.id),
+      eq(schema.taskEvents.eventType, 'step.cleanup_defaults'),
+    ),
+    orderBy: desc(schema.taskEvents.createdAt),
+    columns: { payload: true },
+  });
+  if (event?.payload?.rerunGeneration === row.rerunGeneration) {
+    if (!choices && event.payload.requireFinish === true) requireFinish = true;
+    choices = { ...(event.payload.defaults as Record<string, unknown>), ...choices };
   }
   if (!choices) return false;
   // Discarding uncommitted work needs fresh consent on every attempt.
@@ -231,6 +233,7 @@ export async function rememberCleanupDefaults(
   await appendTaskEvent(tx, row.taskId, row.id, 'step.cleanup_defaults', {
     rerunGeneration,
     defaults,
+    ...(requireFinish ? { requireFinish } : {}),
   });
   // An empty in-place or no-git answer has nothing to confirm, even if an
   // earlier worktree submission still has choices worth carrying forward.

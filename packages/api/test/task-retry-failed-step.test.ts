@@ -314,6 +314,53 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it.each(['retry_ai', 'switch'])(
+    'requires a new Finish for failed cleanup on %s',
+    async (action) => {
+      const stepId = '12-worktree-cleanup';
+      const choices = {
+        action: 'merge_remove',
+        deleteBranch: true,
+        squashMerge: true,
+        pushBase: true,
+      };
+      const t = setup({
+        stepId,
+        status: 'failed',
+        rerunGeneration: 2,
+        iterationCount: 0,
+        formValues: { ...choices, discardUncommitted: true },
+        detectOutput: { mode: 'worktree' },
+        formSchema: { title: 'Cleanup', fields: [] },
+      });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const switching = action === 'switch';
+      const res = await app.request(
+        `/${TASK}/steps/${stepId}/${switching ? 'cli-provider' : 'action'}`,
+        {
+          method: switching ? 'PATCH' : 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(switching ? { cliProviderId: null } : { action }),
+        },
+      );
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        formValues: null,
+        formSchema: null,
+        detectOutput: null,
+        pauseFormOnRetry: true,
+      });
+      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          taskStepId: TARGET_ROW,
+          eventType: 'step.cleanup_defaults',
+          payload: { rerunGeneration: switching ? 3 : 2, defaults: choices, requireFinish: true },
+        }),
+      );
+      if (!switching) expect(t.step(TARGET_ROW).aiFixContext).toBeTruthy();
+    },
+  );
+
   it.each(['failed', 'waiting_form', 'pending'] as const)(
     'a CLI switch clears prior attempt warnings on a %s step',
     async (status) => {

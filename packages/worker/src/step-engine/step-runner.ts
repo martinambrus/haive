@@ -2530,7 +2530,7 @@ async function heldAppSessionNotice(db: Database, row: TaskStepRow): Promise<str
   return held && held.rerunGeneration === row.rerunGeneration ? held.notice : undefined;
 }
 
-async function cleanupRetryDefaults(db: Database, row: TaskStepRow) {
+async function cleanupRetryEvent(db: Database, row: TaskStepRow) {
   const event = await db.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, row.taskId),
@@ -2541,8 +2541,9 @@ async function cleanupRetryDefaults(db: Database, row: TaskStepRow) {
     columns: { payload: true },
   });
   const held = event?.payload as
-    { defaults: Record<string, unknown>; rerunGeneration: number } | undefined;
-  return held && held.rerunGeneration === row.rerunGeneration ? held.defaults : undefined;
+    | { defaults: Record<string, unknown>; rerunGeneration: number; requireFinish?: boolean }
+    | undefined;
+  return held && held.rerunGeneration === row.rerunGeneration ? held : undefined;
 }
 
 // A preset must authorize cleanup on its own. A Retry can narrow that choice,
@@ -2561,7 +2562,9 @@ async function cleanupAutoAnswer(
     discardUncommitted: false,
   };
   // A task Retry can put the same parked form back into pending.
-  if (!row.formSchema || !(await cleanupRetryDefaults(db, row))) return authorized;
+  const retry = row.formSchema ? await cleanupRetryEvent(db, row) : undefined;
+  if (!retry) return authorized;
+  if (retry.requireFinish) return undefined;
 
   const shown = extractFormDefaults(form);
   if (
@@ -4536,7 +4539,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
         if (persistedSchema && meta.id === '12-worktree-cleanup' && current.pauseFormOnRetry) {
           // A Retry must park with the latest choices even when a task preset disagrees.
-          const prior = await cleanupRetryDefaults(db, current);
+          const prior = (await cleanupRetryEvent(db, current))?.defaults;
           if (prior) {
             const defaults = { ...prior };
             if (confirmSquash) delete defaults.squashMerge;

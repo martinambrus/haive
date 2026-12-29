@@ -42,7 +42,13 @@ vi.mock('../src/step-engine/task-ledger.js', async (importOriginal) => {
 });
 
 interface MockState {
-  cleanupDefaults?: { payload: { defaults: Record<string, unknown>; rerunGeneration: number } };
+  cleanupDefaults?: {
+    payload: {
+      requireFinish?: boolean;
+      defaults: Record<string, unknown>;
+      rerunGeneration: number;
+    };
+  };
   previousSetup?: Record<string, unknown>;
   taskStepRow: Record<string, unknown>;
   taskRow: Record<string, unknown> | null;
@@ -1406,6 +1412,36 @@ describe('advanceStep auto-continue', () => {
       expect(state.taskStepRow.formValues).toEqual(shown);
     },
   );
+
+  it('keeps failed cleanup parked across wakeups until a new Finish', async () => {
+    const state = freshState();
+    const id = '12-worktree-cleanup';
+    Object.assign(state.taskStepRow, { stepId: id, pauseFormOnRetry: true, rerunGeneration: 2 });
+    const answer = { action: 'merge_remove' };
+    state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: answer } };
+    state.cleanupDefaults = {
+      payload: { rerunGeneration: 2, defaults: answer, requireFinish: true },
+    };
+    const def = makeStep({
+      form: () => ({
+        title: 'Cleanup',
+        fields: [
+          {
+            type: 'radio',
+            id: 'action',
+            label: 'Action',
+            required: true,
+            options: [{ value: 'merge_remove', label: 'Merge and remove' }],
+          },
+        ],
+      }),
+    });
+    def.metadata.id = id;
+    expect((await run(state, def)).status).toBe('waiting_form');
+    expect((await run(state, def)).status).toBe('waiting_form');
+    expect(state.taskStepRow.formValues).toBeNull();
+    expect((await run(state, def, answer)).status).toBe('done');
+  });
 
   it('pauseFormOnRetry stops a gate pre-answer from auto-submitting on retry', async () => {
     const state = freshState();

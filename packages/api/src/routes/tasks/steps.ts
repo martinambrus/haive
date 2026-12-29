@@ -290,6 +290,23 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
     : null;
 }
 
+// Switching providers or asking for AI repair does not authorize replaying
+// cleanup. Re-detect the worktree and keep the choices only as editable defaults.
+async function reopenCleanup(
+  tx: DbHandle,
+  held: typeof schema.taskSteps.$inferSelect,
+  generation: number,
+) {
+  if (held.stepId !== '12-worktree-cleanup') return {};
+  const pause = await rememberCleanupDefaults(tx, held, generation, true);
+  return {
+    detectOutput: null,
+    formSchema: null,
+    formValues: null,
+    ...(pause ? { pauseFormOnRetry: true } : {}),
+  };
+}
+
 /** Blank a set of step rows so the worker re-runs them from detect: supersede their live
  *  invocations, drop their agent minings, clear the wedged DAG level, and zero each row's
  *  live state after folding its finishing run into carried_*.
@@ -2114,9 +2131,8 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
   }
 
   if (body.action === 'retry_ai') {
-    // AI-assisted retry: keep the step's detect/form/values (like resume), but
-    // record the failure context + a marker so the worker dispatches a
-    // diagnose-and-fix agent before re-running apply.
+    // AI-assisted retry keeps the step's detect/form/values except for cleanup.
+    // Record the failure context and a marker for the worker's repair phase.
     if (step.status !== 'failed') {
       throw new HttpError(409, 'retry_ai is only available on a failed step');
     }
@@ -2143,8 +2159,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     const moved = await withClaimRevival(db, id, async (tx) => {
       await admitNewWork(tx);
       await refuseReviveBesideLive(tx, id);
-      // Supersede the failed pass's invocation, then preserve detect/form/values
-      // and set the fix marker so advanceStep runs the fix agent next.
+      // Supersede the failed pass's invocation before setting the fix marker.
       await tx
         .update(schema.cliInvocations)
         .set({ supersededAt: now })
@@ -2170,8 +2185,8 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'running',
-          // Explicit approval to execute apply again after the AI repairs the repository.
-          // Keep the save-decision generation: this reopens the same approved form.
+          ...(await reopenCleanup(tx, held, held.rerunGeneration)),
+          // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
           errorHint: null,
@@ -2812,6 +2827,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
           formSchema: null,
           formValues: withoutGateAnswer,
+          ...(await reopenCleanup(tx, held, held.rerunGeneration + 1)),
           statusMessage: null,
           startedAt: null,
           endedAt: null,

@@ -2014,7 +2014,7 @@ async function resolveMergePhaseInMove(
     }
   }
 
-  // Retry with AI keeps the original detection even if the root checkout has switched.
+  // An interrupted merge can outlive a switch of the root checkout, even after fresh detection.
   // A detached checkout recorded as HEAD has no branch name to compare.
   const checkBase = state.baseBranch !== 'HEAD' && state.mode !== 'integration';
   // A conflict opened below has just passed the locked check. Only a resumed
