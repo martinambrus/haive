@@ -800,6 +800,9 @@ describe('plan integration at the queue and conversation entry points', () => {
       '-m',
       'new',
     );
+    // The top merge is related. Only a walk down its second side can find the unsafe merge.
+    expect(await git(local, 'merge-base', advanced, hidden)).toBe(before);
+    expect((await gitRun(local, ['merge-base', before, other])).code).toBe(1);
     await expect(landPlanMerge(local, tip)).rejects.toThrow(/git fetch --unshallow/);
     expect(await git(local, 'rev-parse', 'HEAD')).toBe(advanced);
 
