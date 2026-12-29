@@ -165,8 +165,19 @@ async function clearScratchMove(dir: string): Promise<void> {
     throw new Error(`git update-ref (plan merge) failed (exit ${cleared.code}).`);
 }
 
-export async function idleScratch(repoPath: string, worktreePath: string): Promise<boolean> {
+export async function idleScratch(
+  repoPath: string,
+  worktreePath: string,
+  createdHere = false,
+): Promise<boolean> {
   if (await gitOperationInProgress(worktreePath, repoPath)) return false;
+  if (createdHere) {
+    // Checkout filters can leave a fresh worktree dirty. Still protect an
+    // answer staged between the two transactions that take the merge lock.
+    const staged = await gitRun(worktreePath, ['diff', '--cached', '--quiet', 'HEAD', '--']);
+    if (staged.code === 0 || staged.code === 1) return staged.code === 0;
+    throw new Error(`git diff (plan merge) failed (exit ${staged.code}).`);
+  }
   const status = await gitRun(worktreePath, [
     '--no-optional-locks',
     'status',

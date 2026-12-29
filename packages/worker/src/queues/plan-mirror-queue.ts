@@ -75,7 +75,8 @@ import {
   checkPlanMergeHistory,
   commitMerge,
   divergence,
-  ensurePlanMergeWorktree,
+  planMergeWorktreePath,
+  preparePlanMergeWorktree,
   PLAN_MERGE_LIVE_STATUSES,
   fetchOrigin,
   headCommit,
@@ -321,11 +322,13 @@ async function integrateOriginInMove(args: {
     // worktree kept.
     const reports: (() => Promise<void>)[] = [];
     // A failure after the report was written (an index git would not give up) still commits it.
+    let createdAt: string | null = null;
     const failedAfterReport = await withSettledTransaction(db, async (tx) => {
       let phase: 'relocating' | 'reported' = 'relocating';
       await lockPlanMerge(tx, args.repositoryId);
       await refuseOpenPlanMerge(tx, args.repositoryId);
-      const worktree = await ensurePlanMergeWorktree(args.repoPath);
+      createdAt = await preparePlanMergeWorktree(args.repoPath);
+      const worktree = planMergeWorktreePath(args.repoPath);
       try {
         await moveAsideRecordedLeftovers(
           tx,
@@ -350,7 +353,7 @@ async function integrateOriginInMove(args: {
       await lockPlanMerge(tx, args.repositoryId);
       // The api refuses a save while a conversation is open, but one can open after that check.
       await refuseOpenPlanMerge(tx, args.repositoryId);
-      return mergeInScratch(tx, args, gap, previousCommit, fence);
+      return mergeInScratch(tx, args, gap, previousCommit, fence, createdAt);
     });
     if (moved.retry && attempt < MOVE_ATTEMPTS) continue;
     const { retry, movedFrom, ...outcome } = moved;
@@ -395,9 +398,11 @@ async function mergeInScratch(
   gap: Awaited<ReturnType<typeof divergence>>,
   previousCommit: string | null,
   fence: CheckoutFence,
+  createdAt: string | null,
 ): Promise<IntegrateOutcome & { retry?: true; movedFrom?: string }> {
   // What an abandoned conversation's fixers left was moved aside and reported before this.
-  const scratch = await ensurePlanMergeWorktree(args.repoPath);
+  const created = (await preparePlanMergeWorktree(args.repoPath)) ?? createdAt;
+  const scratch = planMergeWorktreePath(args.repoPath);
   const head = await headCommit(args.repoPath);
   const saved = await headCommit(scratch);
   // Landing checks the final range again against the checkout at the time of the move.
@@ -406,7 +411,7 @@ async function mergeInScratch(
   // A failed conversation is no longer live, but its detached commit or staged answer
   // still needs confirmation. Leave both the answer and its reference intact for Retry.
   const merged =
-    saved !== head || !(await idleScratch(args.repoPath, scratch))
+    saved !== head || !(await idleScratch(args.repoPath, scratch, created === saved))
       ? await withTemporaryPlanWorktree(args.repoPath, head, merge)
       : await mergeDisposable();
   if (typeof merged !== 'string') return { landed: false, previousCommit, conflict: merged };
@@ -429,7 +434,7 @@ async function mergeInScratch(
   args.onLanded?.(sha);
   return { landed: true, previousCommit, movedFrom };
 
-  // Only an empty scratch at the checkout tip is disposable. Release it before
+  // Only a new or idle scratch at the checkout tip is disposable. Release it before
   // taking the creation lock so worktree removal cannot delay task starts.
   async function mergeDisposable() {
     try {

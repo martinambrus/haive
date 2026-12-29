@@ -244,6 +244,17 @@ afterEach(() => {
 });
 
 describe('a Save/Pull landing', () => {
+  it('removes a newly created scratch even when checkout normalization makes it dirty', async () => {
+    fixture(false);
+    writeFileSync(path.join(h.repo, 'crlf'), 'one\r\n');
+    git(h.repo, 'add', 'crlf');
+    writeFileSync(path.join(h.repo, '.gitattributes'), 'crlf text eol=lf\n');
+    git(h.repo, 'add', '.gitattributes');
+    git(h.repo, 'commit', '-qm', 'normalize on checkout');
+    await expect(run()).resolves.toMatchObject({ landed: true });
+    expect(hasScratch(worktrees())).toBe(false);
+  });
+
   it.each(['refused', 'blocked'] as const)(
     'keeps an idle scratch commit when landing is %s',
     async (mode) => {

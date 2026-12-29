@@ -101,7 +101,7 @@ vi.mock('../../src/plan/merge.js', async (original) => ({
   headCommit: async () => h.head,
   fetchOrigin: h.fetch,
   divergence: async () => ({ ahead: 0, behind: 1, unrelated: false }),
-  ensurePlanMergeWorktree: async () => '/repo/merge',
+  preparePlanMergeWorktree: async () => h.head,
   mergeOriginInto: async () => ({ clean: true }),
   commitMerge: async () => 'merged',
   removePlanMergeWorktree: async () => {},
