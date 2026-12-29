@@ -678,6 +678,9 @@ describe('common secret shapes beyond key=value', () => {
         'composer config bearer.host ' + long + '"} "two words"',
         'composer config bearer.repo.test ' + short + '"' + long,
         'composer config bearer.repo.test ' + short + '", "' + ' '.repeat(50000),
+        '["composer config http-basic.host deploy"' + '\\t'.repeat(50000) + ',' + '\\t'.repeat(50000),
+        '["composer config http-basic.host deploy", "' + (String.fromCharCode(92) + '"').repeat(50000),
+        '{"a":"' + (String.fromCharCode(92) + '"').repeat(50000) + '","c":"composer config http-basic.host deploy"}',
       ]) redactCredentialText(text);
       const stream = createCredentialLineRedactor();
       const slash = String.fromCharCode(92);

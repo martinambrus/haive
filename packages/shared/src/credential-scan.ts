@@ -180,13 +180,32 @@ function followingJsonArgument(
   text: string,
   close: number,
 ): { value: string; start: number; end: number } | undefined {
-  const next =
-    /[ \t\r]*,[ \t\r]*(?:"args"[ \t\r]*:[ \t\r]*\[[ \t\r]*)?"((?:[^"\\]|\\.)*)"(?![ \t\r]*:)/y;
-  next.lastIndex = close + 1;
-  const found = next.exec(text);
-  if (!found) return undefined;
-  const end = next.lastIndex - 1;
-  return { value: found[1]!, start: end - found[1]!.length, end };
+  // By hand: a pattern tried at every position reads as polynomial to CodeQL.
+  const blanks = (i: number) => {
+    while (text[i] === ' ' || text[i] === '\t' || text[i] === '\r') i++;
+    return i;
+  };
+  let i = blanks(close + 1);
+  if (text[i] !== ',') return undefined;
+  i = blanks(i + 1);
+  if (text.startsWith('"args"', i)) {
+    const colon = blanks(i + 6);
+    const bracket = text[colon] === ':' ? blanks(colon + 1) : -1;
+    if (bracket >= 0 && text[bracket] === '[') i = blanks(bracket + 1);
+  }
+  const string = jsonStringAt(text, i);
+  if (!string || string.end >= text.length || text[blanks(string.end + 1)] === ':')
+    return undefined;
+  return { value: text.slice(string.start, string.end), start: string.start, end: string.end };
+}
+
+// The JSON string whose opening quote is at `open`: the columns of its body. An unterminated
+// string runs to the end of the text, so a run of escaped quotes is read only once.
+function jsonStringAt(text: string, open: number): { start: number; end: number } | undefined {
+  if (text[open] !== '"') return undefined;
+  let i = open + 1;
+  while (i < text.length && text[i] !== '"') i += text[i] === '\\' ? 2 : 1;
+  return { start: open + 1, end: Math.min(i, text.length) };
 }
 
 // Only fixed parser state crosses a progress line, never an argument value.
@@ -203,9 +222,9 @@ function hasComposerAuth(
   let ambiguous = false;
   const command = new RegExp(COMPOSER);
   const arg = new RegExp(SHELL_WORD);
-  // Consume even an unterminated string once, so a run of escaped quotes
-  // cannot restart the search at each quote.
-  const jsonString = /"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g;
+  // Walk JSON strings forward once: an unterminated string is consumed to the end, so a run
+  // of escaped quotes cannot restart the search at each quote.
+  let jsonCursor = 0;
   let match: RegExpExecArray | null;
   while ((match = command.exec(text))) {
     let end = command.lastIndex;
@@ -241,12 +260,14 @@ function hasComposerAuth(
       // the next field's opening quote. Walk strings forward once to confirm
       // the boundary before shortening a potentially composed user name.
       if (key === 'http-basic' && position === 0 && raw.includes('"')) {
-        while (jsonString.lastIndex <= start) {
-          const quoted = jsonString.exec(text);
+        while (jsonCursor <= start) {
+          const open = text.indexOf('"', jsonCursor);
+          const quoted = open < 0 ? undefined : jsonStringAt(text, open);
           if (!quoted) break;
-          const close = jsonString.lastIndex - 1;
+          jsonCursor = Math.min(quoted.end + 1, text.length);
+          const close = jsonCursor - 1;
           if (
-            quoted.index < match.index &&
+            open < match.index &&
             close >= start &&
             close < end &&
             /^"[ \t\r]*[,}\]]/.test(text.slice(close))
