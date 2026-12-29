@@ -116,7 +116,9 @@ vi.mock('node:child_process', async (original) => {
   const { promisify } = await import('node:util');
   return {
     ...(await original<typeof import('node:child_process')>()),
-    execFile: Object.assign(vi.fn(), { [promisify.custom]: withRestoreInput(h.exec) }),
+    execFile: Object.assign(vi.fn(), {
+      [promisify.custom]: withRestoreInput(h.exec, undefined, () => h.eventId),
+    }),
     spawn: h.spawn,
   };
 });
@@ -149,6 +151,7 @@ beforeEach(() => {
   h.snapshotSize = 100;
   h.snapshotBusy = false;
   h.leavePending = false;
+  h.eventId = 'event';
   h.last = { ...started };
   h.atDispatch = undefined;
   h.stopped = h.locked = h.failed = false;
@@ -224,6 +227,129 @@ it('retains the pre-rename count through failure and keeps a smaller restore on 
   expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
 });
 
+function completedRestore(proof: string, onRead?: () => void) {
+  const docker = h.exec.getMockImplementation()!;
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.includes('flock') && args.join(' ').includes('haive-restore-completed')) {
+      onRead?.();
+      return { stdout: proof, stderr: '' };
+    }
+    return docker(bin, args);
+  });
+}
+
+it.each(['older saved\n', 'event different\n', 'event saved\nextra'])(
+  'rejects mismatched restore proof %j after worker death',
+  async (proof) => {
+    completedRestore(proof);
+    await restoreEmptyDdevDatabase(handle, 'task');
+    expect(h.last).toEqual(started);
+    expect(h.atDispatch).toBeUndefined();
+  },
+);
+
+it('checks the event again when the same snapshot is requested during recovery after worker death', async () => {
+  completedRestore('event saved\n', () => {
+    h.eventId = 'newer';
+  });
+  await expect(restoreEmptyDdevDatabase(handle, 'task')).rejects.toMatchObject({
+    code: 'stale_restore',
+  });
+  expect(h.last).toEqual(started);
+});
+
+it.each(['0', null])(
+  'keeps a completed restore owed after worker death with %s tables',
+  async (tables) => {
+    h.tables = tables;
+    completedRestore('event saved\n');
+    await restoreEmptyDdevDatabase(handle, 'task');
+    expect(h.last).toEqual(started);
+    expect(h.atDispatch).toBeUndefined();
+  },
+);
+
+it('settles the exact rename after worker death but keeps its larger backup', async () => {
+  const snapshot = 'haive-pre-rename-task-12345678-1234-4123-8123-123456789abc';
+  h.last = { ...started, snapshot, renameTables: 5 };
+  completedRestore('event ' + snapshot + '\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last.restored).toBe(true);
+  expect(h.exec.mock.calls.some(([, args]) => args.join(' ').includes('--cleanup'))).toBe(false);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('recognizes a completed restore after worker death on an owner retry', async () => {
+  runner();
+  completedRestore('event ' + name + '\n');
+  await expect(choose('restore')).resolves.toBe('restored');
+  expect(h.last?.restored).toBe(true);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('settles a completed first-boot probe only for its actual snapshot', async () => {
+  h.last = { ...started, probe: 'started' };
+  completedRestore('event saved\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last.restored).toBe(true);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('does not settle a completed restore after the database is omitted', async () => {
+  runner(true);
+  completedRestore('event ' + name + '\n');
+  await restoreEmptyDdevDatabase(handle, 'task');
+  expect(h.last?.started).toBe(true);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('leaves a completed restore owed if its recovery pass lost ownership', async () => {
+  const { bindStepPass, runFencedPass, StepSupersededError } =
+    await import('../step-engine/step-ownership.js');
+  completedRestore('event saved\n', () => {
+    h.stopped = true;
+  });
+  await expect(
+    runFencedPass('task', 1, async () => {
+      bindStepPass({
+        taskId: 'task',
+        taskStepId: 'step',
+        userId: 'owner',
+        round: 0,
+        epoch: 1,
+        rerunGeneration: 0,
+      } as never);
+      await restoreEmptyDdevDatabase(handle, 'task');
+    }),
+  ).rejects.toBeInstanceOf(StepSupersededError);
+  expect(h.last).toEqual(started);
+});
+
+it('leaves the completed restore owed if another lifecycle command starts before settlement', async () => {
+  completedRestore('event saved\n', () => {
+    h.locked = true;
+  });
+  await expect(restoreEmptyDdevDatabase(handle, 'task')).rejects.toMatchObject({ reason: 'busy' });
+  expect(h.last).toEqual(started);
+  expect(h.atDispatch).toBeUndefined();
+});
+
+it('does not try another legacy snapshot after failing to prepare the first', async () => {
+  h.last = undefined;
+  const docker = h.exec.getMockImplementation()!;
+  const attempts: string[] = [];
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args.at(-1)?.includes('ddev snapshot restore')) {
+      attempts.push(args.at(-1)!);
+      throw Object.assign(new Error('failed'), { code: 1, stdout: 'RHAIVE_PREPARE_FAILED' });
+    }
+    return docker(bin, args);
+  });
+  await expect(restoreLatestSnapshot(handle, 'task')).rejects.toThrow('Could not prepare');
+  expect(attempts).toHaveLength(1);
+  expect(h.atSettlement).not.toHaveBeenCalled();
+});
+
 it('keeps a started restore with tables owed even after the runner lock is free', async () => {
   await restoreEmptyDdevDatabase(handle, 'task');
   expect(
@@ -251,7 +377,8 @@ it('prepares a restore under the lock its restore already holds, without taking 
     .filter((command) => command.includes('"restore":true'));
   expect(prepare).toHaveLength(1);
   // A second flock from inside the held restore would wait on itself.
-  expect(prepare[0]).not.toContain('flock');
+  expect(prepare[0]!.match(/flock --exclusive/g)).toHaveLength(1);
+  expect(prepare[0]).toContain('ddev snapshot restore saved');
 });
 
 it('keeps a started restore owed on an unreadable count', async () => {

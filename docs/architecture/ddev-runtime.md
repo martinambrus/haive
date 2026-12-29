@@ -519,7 +519,9 @@ so the banner tells the owner to resume DDEV. A refusal leaves the restore owed.
 **Restore** retries the owed snapshot before any newer durability snapshot. The worker takes
 the exclusive boot turn, fences runner commands, checks the checkout and the idle runner's
 immutable ID, installation and workspace, then repeats the checks before dispatch. It
-requires a zero table count and checks again under the lifecycle lock. A command waiting
+requires a zero table count before dispatch and checks again under the lifecycle lock.
+If the surviving runner proves the exact attempt succeeded and the database has tables,
+the worker settles that attempt without dispatching another restore. A command waiting
 on this fence does not count as running. Refusing the request releases those waiters.
 Unknown counts refuse recovery. Replacing existing tables requires the separate destructive
 **Rebuild DDEV** confirmation. A pending job or queued rebuild leaves Skip blocked until settlement.
@@ -740,8 +742,11 @@ CLI pickup, warm start, reuse and the access check probe the runner's lifecycle 
 `flock -n` before counting tables and again before acting on a readable count. Only the
 configured conflict exit (75) reports a busy lock. A stopped or missing runner, a Docker
 error or a failed fence makes the count unknown and protects the database. A busy lock
-or unknown count leaves the attempt pending. With the lock free, zero
-tables allow another restore. A positive count cannot distinguish a completed restore
+or unknown count leaves the attempt pending. After exit 0 the runner atomically records
+the started event ID and snapshot name outside the checkout before releasing the lock.
+Recovery requires that exact result and a positive count on the same runner to settle
+the event. A matching result with zero tables stays owed for an explicit retry.
+Without a matching result, zero tables allow another restore. A positive count cannot distinguish a completed restore
 from partial data, startup hooks or later writes. Without a recorded result, ordinary
 and rename restores stay owed. The access check protects the runner and backup.
 Before resuming an exited runner with `docker start`, Haive
