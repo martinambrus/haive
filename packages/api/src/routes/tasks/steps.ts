@@ -2824,7 +2824,8 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           status: 'pending',
           detectOutput: null,
           applyReceipt: null,
-          aiFixContext: null,
+          // A parked step still owes its requested repair on the newly selected CLI.
+          ...(held.status === 'failed' ? { aiFixContext: null } : {}),
           ...(task.executionContract != null &&
           parseExecutionContract(task.executionContract).guardedSpans.length > 0
             ? { guardState: null }

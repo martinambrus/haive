@@ -761,6 +761,32 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     expect(t.step(TARGET_ROW)).toMatchObject({ status: 'pending', aiFixContext: null });
   });
 
+  it.each(['pending', 'waiting_form'])(
+    'keeps the requested repair when switching the CLI on a parked %s row',
+    async (status) => {
+      const aiFixContext = { priorError: 'boot failed', priorOutput: 'partial' };
+      const t = setup({
+        status,
+        iterationCount: 0,
+        rerunGeneration: 2,
+        waitingStartedAt: new Date(),
+        aiFixContext,
+      });
+      t.fake.patch(schema.tasks, TASK, { status: 'running', completedAt: null });
+      const res = await app.request(`/${TASK}/steps/step-b/cli-provider`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cliProviderId: null }),
+      });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        status: 'pending',
+        aiFixContext,
+        rerunGeneration: 3,
+      });
+    },
+  );
+
   it('clears receipts when changing the default provider of a failed step', async () => {
     const t = setup({
       status: 'failed',
