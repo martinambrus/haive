@@ -483,6 +483,7 @@ export async function resetRowsForRerun(
         ...(cleanupRetry ? { pauseFormOnRetry: true } : {}),
         output: null,
         applyReceipt: recheck,
+        aiFixContext: null,
         ...(guarded && !opts.preserveGuards ? { guardState: null } : {}),
         ...(preserveGeneration
           ? {}
@@ -2823,6 +2824,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           status: 'pending',
           detectOutput: null,
           applyReceipt: null,
+          aiFixContext: null,
           ...(task.executionContract != null &&
           parseExecutionContract(task.executionContract).guardedSpans.length > 0
             ? { guardState: null }

@@ -720,6 +720,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     async (writer) => {
       const t = setup({
         status: 'waiting_form',
+        aiFixContext: { priorError: 'old failure', priorOutput: '' },
         applyReceipt: { id: 'old-apply', kind: 'custom-migration', input: 'command' },
         rerunGeneration: 2,
         formValues: { migrationCommand: 'node migrate.js' },
@@ -735,6 +736,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       });
       expect(t.step(TARGET_ROW)).toMatchObject({
         status: 'pending',
+        aiFixContext: null,
         applyReceipt: null,
         rerunGeneration: 3,
       });
@@ -742,11 +744,29 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it.each(['step', 'task'])('drops an unspent repair request on plain %s Retry', async (kind) => {
+    const t = setup({
+      status: 'failed',
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
+    });
+    const res =
+      kind === 'task'
+        ? await t.retry()
+        : await app.request(`/${TASK}/steps/step-b/action`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'retry' }),
+          });
+    expect(res.status).toBe(200);
+    expect(t.step(TARGET_ROW)).toMatchObject({ status: 'pending', aiFixContext: null });
+  });
+
   it('clears receipts when changing the default provider of a failed step', async () => {
     const t = setup({
       status: 'failed',
       iterationCount: 0,
       rerunGeneration: 2,
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
       applyReceipt: { id: 'old-apply', kind: 'custom-migration', input: 'command' },
     });
     const res = await app.request(`/${TASK}/steps/step-b/cli-provider`, {
@@ -757,6 +777,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     expect(res.status).toBe(200);
     expect(t.step(TARGET_ROW)).toMatchObject({
       status: 'pending',
+      aiFixContext: null,
       applyReceipt: null,
       rerunGeneration: 3,
     });

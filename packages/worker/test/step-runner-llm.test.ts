@@ -2399,6 +2399,34 @@ describe('advanceStep LLM phase', () => {
     expect(enqueued[0]!.toolProfile).toBe('rag_only');
   });
 
+  it('drops the repair request when detection fails before the fixer can run', async () => {
+    const state = freshState();
+    Object.assign(state.taskStepRow, {
+      status: 'running',
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
+    });
+    const enqueueCliInvocation = vi.fn(async () => {});
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef: {
+        ...baseStep(),
+        async detect() {
+          throw new Error('detection failed');
+        },
+      },
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation },
+    });
+    expect(result).toMatchObject({ status: 'failed', error: 'detection failed' });
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    expect(state.taskStepRow.aiFixContext).toBeNull();
+  });
+
   it("threads a step's toolProfile onto the retry_ai fix agent's payload too", async () => {
     // The fix agent runs the SAME step, so it must be told the same surface. The
     // dispatcher was already given `toolProfile`; the payload was not, so cli-exec wired

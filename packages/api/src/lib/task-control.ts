@@ -331,6 +331,7 @@ export async function reofferParkedSteps(
     .set({
       status: 'pending',
       applyReceipt: null,
+      aiFixContext: null,
       ...(guarded ? { guardState: null } : {}),
       rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
       ...parkFolded,
@@ -374,6 +375,7 @@ export async function settleActiveStepsIn(
     .set({
       status: 'pending',
       applyReceipt: null,
+      aiFixContext: null,
       ...(guarded ? { guardState: null } : {}),
       rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
       ...parkFolded,
@@ -446,6 +448,7 @@ async function failStuckSteps(
     .update(schema.taskSteps)
     .set({
       status: 'failed',
+      aiFixContext: null,
       ...CLEAR_STEP_USAGE_STAMP,
       errorMessage: `Stopped by ${by}`,
       endedAt: now,
