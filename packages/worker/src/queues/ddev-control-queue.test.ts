@@ -192,12 +192,14 @@ describe('ddev-control during runtime replacement', () => {
     },
   );
 
-  it('T986S-4 preserves container paths in a recovery exception', async () => {
+  it('T986S-4 hides daemon and worker paths in a recovery exception', async () => {
     h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
-    h.ensure.mockRejectedValueOnce(new Error('open /etc/nginx/site.conf in /host-fs/project'));
+    h.ensure.mockRejectedValueOnce(
+      new Error('mount /var/lib/docker/volumes/repos from /app/config in /host-fs/project'),
+    );
     await expect(restart()).resolves.toMatchObject({
       ok: false,
-      error: 'open /etc/nginx/site.conf in [path]',
+      error: 'mount [path] from [path] in [path]',
     });
   });
 

@@ -93,9 +93,6 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
       error: 'DDEV restart capacity is full. Retry in a few minutes.',
     };
   if (restart) activeRestarts.add(payload.taskId);
-  // Lookup errors describe server files. Runner diagnostics also name container
-  // files that the agent needs to repair.
-  let scrubPaths: (message: string) => string = scrubErrorPaths;
   try {
     const db = getDb();
     const repo = await resolveTaskRepo(db, payload.taskId);
@@ -103,7 +100,6 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     const ws = await resolveDdevWorkspace(db, payload.taskId, repo.repoPath);
     if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
     const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
-    scrubPaths = scrubWorkerErrorPaths;
 
     // The API gives up before the runner's one-hour wait. Refuse a visible fence before
     // dispatch and recheck after the restart path's async reads. Recovery can still meet
@@ -201,12 +197,13 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     }
     return { ok: false, output: '', error: `unknown action: ${String(payload.action)}` };
   } catch (err) {
+    // Recovery can throw daemon and worker paths even after the runner handle exists.
+    const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
     if (err instanceof CheckoutUnavailableError) {
       // A shim already mounted in a running sandbox shows the agent only `output`, so the
       // refusal text goes there too (the current shim dedupes it against `error`).
-      return { ok: false, output: err.message, error: err.message };
+      return { ok: false, output: message, error: message };
     }
-    const message = scrubPaths(redactCredentialText(safeErrorMessage(err)));
     log.warn(
       { taskId: payload.taskId, action: payload.action, cause: safeErrorDetails(err) },
       'ddev-control failed',
