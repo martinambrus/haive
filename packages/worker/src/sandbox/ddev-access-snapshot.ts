@@ -73,18 +73,19 @@ export function accessSnapshotName(taskId: string, fileName: string): string | n
   return stamp ? `${prefix}${stamp}` : null;
 }
 
-/** A completed or provisional access snapshot of this task. */
+/** A completed, superseded or provisional access snapshot of this task. */
 export function isTaskAccessSnapshot(taskId: string, fileName: string): boolean {
   // This matches every Keep, including an unpublished snapshot left behind if the
   // task changed while the runner was saving it; the terminal pruner spares only
   // the newest slot of the latest committed Keep.
+  // Only pruning recognises superseded copies. They must never win slot selection.
+  const slot = fileName.replace(/^superseded-/, '');
+  if (slot !== fileName && !/-[a-zA-Z0-9]+_\d+(?:\.\d+)*\.[a-zA-Z0-9]+$/.test(slot)) return false;
   const livePrefix = `haive-access-${taskId}-live-`;
   return (
-    (fileName.startsWith(livePrefix) &&
-      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-\d+-/.test(
-        fileName.slice(livePrefix.length),
-      )) ||
-    accessSnapshotName(taskId, fileName) !== null ||
+    (slot.startsWith(livePrefix) &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-\d+-/.test(slot.slice(livePrefix.length))) ||
+    accessSnapshotName(taskId, slot) !== null ||
     fileName.startsWith(`haive-access-pending-${taskId}-`)
   );
 }

@@ -2649,15 +2649,22 @@ function missing() {
 ${openSnapshotDirectory}
 const files = [];
 const pending = [];
+const backups = new Map();
 let count = 0;
 for (let entry; (entry = dir.readSync());) {
   if (++count > limit) process.exit(1);
   const file = entry.name;
   const fresh = publish && file.startsWith(publish.pending + '-');
-  if (!fresh && !file.startsWith(name + '-')) continue;
-  const suffix = file.slice((fresh ? publish.pending : name).length + 1);
+  const backup = file.startsWith('superseded-' + name + '-');
+  if (!fresh && !backup && !file.startsWith(name + '-')) continue;
+  const prefix = fresh ? publish.pending : backup ? 'superseded-' + name : name;
+  const suffix = file.slice(prefix.length + 1);
   const series = /^([a-zA-Z0-9]+_\d+(?:\.\d+)*)\.[a-zA-Z0-9]+$/.exec(suffix)?.[1];
   if (!series) continue;
+  if (backup) {
+    if (entry.isFile()) backups.set(file, series);
+    continue;
+  }
   const stat = fs.lstatSync(file);
   if (!stat.isFile()) process.exit(1);
   if (fresh) {
@@ -2682,14 +2689,24 @@ if (publish) {
   keep = files.findLast(entry => entry.size)?.file;
   if (!keep) process.exit(0);
 }
+// Keep one copy per retired series, even if the compression changed.
+// Replace a legacy .bak only after its successor is in place.
+const replacements = new Map();
 for (const {file, series, size} of files) {
   if (file === keep) continue;
-  if (size) fs.renameSync(file, 'superseded-' + name + '-' + series + '.bak');
-  else fs.unlinkSync(file);
+  if (size) {
+    const backup = 'superseded-' + file;
+    fs.renameSync(file, backup);
+    backups.set(backup, series);
+    replacements.set(series, backup);
+  } else fs.unlinkSync(file);
+}
+// Returning to a series replaces its superseded copy only after publication.
+if (publish) replacements.set(pending[0].series, null);
+for (const [file, series] of backups) {
+  if (replacements.has(series) && replacements.get(series) !== file) fs.unlinkSync(file);
 }
 if (publish) {
-  // Returning to a series replaces its superseded copy only after publication.
-  fs.rmSync('superseded-' + name + '-' + pending[0].series + '.bak', {force: true});
   process.stdout.write('HAIVE_SNAPSHOT_WRITTEN=' + keep + '\n');
 }
 `;
