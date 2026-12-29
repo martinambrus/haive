@@ -776,7 +776,7 @@ describe('cancelled step-12 push failure copy', () => {
     ...step({
       status: 'failed',
       errorMessage:
-        'Merge committed, but push failed. The merge is saved locally — retry the push.',
+        "Pushing 'main' to origin failed: rejected. The local 'main' keeps its commits — retry the push.",
     }),
     stepId: '12-worktree-cleanup',
     mergeResolveState: { phase: 'pushing', baseBranch: 'main', pushed: false },

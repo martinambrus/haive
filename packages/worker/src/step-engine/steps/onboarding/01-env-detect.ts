@@ -55,6 +55,25 @@ function deriveNameFromGitUrl(url: string): string | null {
   return lastSegment ? lastSegment.trim() : null;
 }
 
+/** A git config value as git reads it: quotes removed, `\\` escapes decoded and an
+ *  unquoted `;` or `#` comment dropped. The upload sanitizer writes the url quoted
+ *  (`import-git-config.ts` `quote()`), so the raw text would keep the quotes. */
+function gitConfigValue(raw: string): string {
+  let out = '';
+  let quoted = false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw[i]!;
+    if (c === '\\') {
+      const next = raw[++i];
+      if (next === undefined) break;
+      out += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'b' ? '\b' : next;
+    } else if (c === '"') quoted = !quoted;
+    else if (!quoted && (c === ';' || c === '#')) break;
+    else out += c;
+  }
+  return out.trim();
+}
+
 async function detectGitRemoteName(repoPath: string): Promise<string | null> {
   // `.git` is a directory in the repository root and a FILE in a worktree; either way the walk
   // refuses a link planted at or below it, so a repository cannot point this read elsewhere.
@@ -64,7 +83,7 @@ async function detectGitRemoteName(repoPath: string): Promise<string | null> {
   const block = originBlockMatch?.[0];
   if (!block) return null;
   const urlMatch = block.match(/^\s*url\s*=\s*(.+)$/m);
-  const url = urlMatch?.[1]?.trim();
+  const url = urlMatch?.[1] ? gitConfigValue(urlMatch[1]) : undefined;
   if (!url) return null;
   return deriveNameFromGitUrl(url);
 }

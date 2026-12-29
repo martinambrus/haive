@@ -30,6 +30,17 @@ const candidate = (id: string, declineReason?: string) => ({
   ...(declineReason ? { declineReason } : {}),
 });
 
+describe('06_5 option file counts', () => {
+  it.each([
+    [1, 'test-writer (1 file) — h'],
+    [2, 'test-writer (2 files) — h'],
+    [0, 'test-writer — h'],
+  ])('labels %i matched files in the right number', (count, label) => {
+    const { opt } = optionFor('test-writer', [{ ...candidate('test-writer'), count }]);
+    expect((opt as { label?: string }).label).toBe(label);
+  });
+});
+
 describe('06_5 decline copy', () => {
   it('says "Not recommended" for an agent that is actually unticked', () => {
     const { opt, ticked } = optionFor('api-route-dev', [

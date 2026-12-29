@@ -275,6 +275,22 @@ describe('envDetectStep', () => {
     expect(data.project.name).toBe('cool-project');
   });
 
+  it.each([
+    ['"https://git.example.test/acme/lc-l2.git"', 'lc-l2'],
+    ['"https://git.example.test/acme/lc-l2.git" ; written by the upload sanitizer', 'lc-l2'],
+    ['"https://git.example.test/acme/say \\"hi\\".git"', 'say "hi"'],
+  ])('derives the project name from a quoted origin url %s', async (value, name) => {
+    // The upload sanitizer writes the url quoted; git reads it without the quotes.
+    const repoPath = path.join(tmpRoot, '0c6e2f8a-1b7d-4c3e-9f5a-2d8b7e6c4a19');
+    await mkdir(path.join(repoPath, '.git'), { recursive: true });
+    await writeFile(
+      path.join(repoPath, '.git', 'config'),
+      ['[remote "origin"]', `\turl = ${value}`].join('\n'),
+    );
+    const data = await runDetect(repoPath);
+    expect(data.project.name).toBe(name);
+  });
+
   it('does not use a uuid basename as the project name when nothing else names it', async () => {
     const repoPath = path.join(tmpRoot, '9afb49bc-7f8b-4a9f-b32c-fafa32a073f6');
     await mkdir(repoPath, { recursive: true });

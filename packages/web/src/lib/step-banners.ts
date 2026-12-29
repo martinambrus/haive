@@ -159,7 +159,7 @@ export function failureBanner(
     step.mergeResolveState.pushed !== true
   ) {
     return {
-      text: `The merge was saved locally, but its push may not have finished. This task was cancelled. Push ${codeSpan(step.mergeResolveState.baseBranch)} manually from the repository terminal if you want to publish it.`,
+      text: `The local ${codeSpan(step.mergeResolveState.baseBranch)} keeps its commits, but its push may not have finished. This task was cancelled. Push ${codeSpan(step.mergeResolveState.baseBranch)} manually from the repository terminal if you want to publish it.`,
     };
   }
   return { text: step.errorMessage };

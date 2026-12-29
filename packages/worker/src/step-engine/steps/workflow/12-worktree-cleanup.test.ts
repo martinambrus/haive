@@ -6883,7 +6883,7 @@ it.each(['origin-keeps-advancing', 'origin-keeps-advancing without squash', 'pus
         resolved: false,
         result: {
           status: 'failed',
-          error: expect.stringContaining(kind === 'push-failure' ? 'pushing' : 'keeps advancing'),
+          error: expect.stringContaining(kind === 'push-failure' ? 'Pushing' : 'keeps advancing'),
         },
       });
       expect(claimFake.claims.get(parent)?.stepId).toBe('step1');
@@ -7786,7 +7786,7 @@ it('a refused pre-push origin warns, then the refused push halts with the merge 
       resolved: false,
       result: {
         status: 'failed',
-        error: expect.stringContaining('pushing'),
+        error: expect.stringContaining("Pushing 'main' to origin failed"),
       },
     });
     expect(h.getState()).toMatchObject({ phase: 'pushing', merged: true, pushed: false });
