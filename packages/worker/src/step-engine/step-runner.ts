@@ -2545,6 +2545,33 @@ async function cleanupRetryDefaults(db: Database, row: TaskStepRow) {
   return held && held.rerunGeneration === row.rerunGeneration ? held.defaults : undefined;
 }
 
+// A preset must authorize cleanup on its own. A Retry can narrow that choice,
+// but it cannot turn Keep into removal or opt in to an unrequested squash or deletion.
+async function cleanupAutoAnswer(
+  db: Database,
+  row: TaskStepRow,
+  form: FormSchema,
+  preset: Record<string, unknown>,
+) {
+  if (!validateFormValues(form, preset).success) return preset;
+  const authorized = {
+    ...preset,
+    deleteBranch: preset.deleteBranch === true,
+    squashMerge: preset.squashMerge === true,
+    discardUncommitted: false,
+  };
+  if (row.status !== 'waiting_form' || !(await cleanupRetryDefaults(db, row))) return authorized;
+
+  const shown = extractFormDefaults(form);
+  if (
+    (shown.action !== preset.action && shown.action !== 'keep') ||
+    (shown.deleteBranch && !authorized.deleteBranch) ||
+    (shown.squashMerge && !authorized.squashMerge)
+  )
+    return undefined;
+  return { ...shown, discardUncommitted: false };
+}
+
 const PRE_FORM_CONTINUATION_EVENT = 'step.pre_form_continuation';
 const PRE_FORM_WORKSPACE_RESUME_EVENT = 'step.pre_form_workspace_resume_deferred';
 const PRE_FORM_WORKSPACE_RESUME_DELAY_MS = 1_000;
@@ -4652,20 +4679,16 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           // task's reused values; else a zero-field info form auto-passes with {};
           // else a step that opts in via metadata.autoSubmitDefaults (or the form's
           // own autoSubmit) auto-submits its declared field defaults.
-          // After Retry parks, the one-shot pause is gone. The displayed cleanup
-          // defaults already include the remembered choices and any valid preset.
-          const preset =
-            stepPreAnswer && meta.id === '12-worktree-cleanup' && row.status === 'waiting_form'
-              ? { ...extractFormDefaults(persistedSchema), discardUncommitted: false }
-              : stepPreAnswer;
           const candidate =
-            preset ??
-            reuseCandidate ??
-            (persistedSchema.fields.length === 0
-              ? {}
-              : meta.autoSubmitDefaults || persistedSchema.autoSubmit
-                ? extractFormDefaults(persistedSchema)
-                : undefined);
+            stepPreAnswer && meta.id === '12-worktree-cleanup'
+              ? await cleanupAutoAnswer(db, row, persistedSchema, stepPreAnswer)
+              : (stepPreAnswer ??
+                reuseCandidate ??
+                (persistedSchema.fields.length === 0
+                  ? {}
+                  : meta.autoSubmitDefaults || persistedSchema.autoSubmit
+                    ? extractFormDefaults(persistedSchema)
+                    : undefined));
           if (candidate !== undefined) {
             const expanded = validateFormValues(persistedSchema, candidate);
             const validation = expanded.success

@@ -1274,6 +1274,76 @@ describe('advanceStep auto-continue', () => {
     },
   );
 
+  it('does not add destructive checkboxes to a sparse cleanup preset', async () => {
+    const state = freshState();
+    const id = '12-worktree-cleanup';
+    Object.assign(state.taskStepRow, { stepId: id });
+    state.taskRow = {
+      id: 'task-1',
+      autoContinue: true,
+      preAnswers: { [id]: { action: 'merge_remove' } },
+    };
+    const def = makeStep({
+      form: () => ({
+        title: 'Cleanup',
+        fields: [
+          {
+            type: 'radio',
+            id: 'action',
+            label: 'Action',
+            required: true,
+            options: [{ value: 'merge_remove', label: 'Merge and remove' }],
+          },
+          { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+          { type: 'checkbox', id: 'squashMerge', label: 'Squash', default: true },
+        ],
+      }),
+    });
+    def.metadata.id = id;
+    expect((await run(state, def)).status).toBe('done');
+    expect(state.taskStepRow.formValues).toMatchObject({
+      action: 'merge_remove',
+      deleteBranch: false,
+      squashMerge: false,
+    });
+  });
+
+  it.each([{ deleteBranch: false }, { action: 'create_pr' }])(
+    'keeps a rejected cleanup preset parked on wakeup (%o)',
+    async (preset) => {
+      const state = freshState();
+      const id = '12-worktree-cleanup';
+      Object.assign(state.taskStepRow, { stepId: id, rerunGeneration: 2 });
+      state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: preset } };
+      state.cleanupDefaults = {
+        payload: { rerunGeneration: 1, defaults: { action: 'merge_remove' } },
+      };
+      const def = makeStep({
+        form: () => ({
+          title: 'Cleanup',
+          fields: [
+            {
+              type: 'radio',
+              id: 'action',
+              label: 'Action',
+              options: [{ value: 'merge_remove', label: 'Merge and remove' }],
+              default: 'merge_remove',
+              required: true,
+            },
+            { type: 'checkbox', id: 'deleteBranch', label: 'Delete', default: true },
+          ],
+        }),
+      });
+      def.metadata.id = id;
+      expect((await run(state, def)).status).toBe('waiting_form');
+      expect((await run(state, def)).status).toBe('waiting_form');
+      expect(state.taskStepRow.formValues).toBeNull();
+      // Even a Retry with remembered choices cannot make the preset valid.
+      state.cleanupDefaults.payload.rerunGeneration = 2;
+      expect((await run(state, def)).status).toBe('waiting_form');
+    },
+  );
+
   it('auto-continue submits the displayed cleanup Retry choices over a conflicting preset', async () => {
     const state = freshState();
     const id = '12-worktree-cleanup';
