@@ -1513,6 +1513,16 @@ export async function completeMergeHostSide(
   const { anchor, prefix } = workspaceAnchor(worktreePath);
   for (const f of files) {
     try {
+      if (review.includes(f)) {
+        // A file under review can have become a directory that Git merged cleanly, and
+        // the agent may rightly keep it: git add stages its tree, and git reported no
+        // conflict inside it.
+        const entry = await lstatNoFollow(anchor, `${prefix}${f}`, { strict: true });
+        if (entry?.kind === 'directory') {
+          resolving.push(f);
+          continue;
+        }
+      }
       const content = await readTextNoFollow(anchor, `${prefix}${f}`, { strict: true });
       if (review.includes(f)) {
         // If Git already staged the deletion and the agent kept it, there is

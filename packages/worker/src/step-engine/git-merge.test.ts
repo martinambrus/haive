@@ -133,6 +133,28 @@ describe('mergeCommitted / completeMergeHostSide (real git)', () => {
     }
   });
 
+  it('commits a reviewed path that a clean merge replaced with a directory', async () => {
+    const dir = (await setupConflictTemplate.copy()).dir;
+    try {
+      await git(dir, ['checkout', '-q', '-b', 'shape', 'main']);
+      await writeFile(path.join(dir, 'shape.txt'), 'file\n', 'utf8');
+      await git(dir, ['add', '-A']);
+      await git(dir, ['commit', '-qm', 'file']);
+      await git(dir, ['checkout', '-q', '-b', 'dir-side']);
+      await rm(path.join(dir, 'shape.txt'));
+      await mkdir(path.join(dir, 'shape.txt'));
+      await writeFile(path.join(dir, 'shape.txt', 'inner'), 'inner\n', 'utf8');
+      await git(dir, ['add', '-A']);
+      await git(dir, ['commit', '-qm', 'dir']);
+      await git(dir, ['checkout', '-q', 'shape']);
+      expect(await gitCode(dir, ['merge', '--no-ff', '--no-commit', 'dir-side'])).toBe(0);
+      expect(await completeMergeHostSide(dir, COMMIT_ENV, 'dir-side', ['shape.txt'])).toBe(true);
+      expect(await mergeCommitted(dir, 'dir-side')).toBe(true);
+    } finally {
+      await rm(dir, REMOVE);
+    }
+  });
+
   it('refuses to commit while conflict markers remain', async () => {
     const dir = await setupConflict();
     try {
