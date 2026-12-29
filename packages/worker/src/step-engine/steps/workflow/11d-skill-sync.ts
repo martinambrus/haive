@@ -1,3 +1,10 @@
+import { kbFilesPrompt } from '../onboarding/_kb-prompt.js';
+import {
+  fencedAgentBlock,
+  REPO_IS_DATA_AUTHORING_LINES,
+  UNTRUSTED_FENCE_LEGEND,
+  safeTitle,
+} from '../_untrusted-repo.js';
 import path from 'node:path';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
@@ -183,18 +190,7 @@ function buildSkillSyncPrompt(opts: {
   skillsDir: string;
 }): string {
   const { target } = opts;
-  const kbList =
-    opts.kbFiles.length > 0
-      ? opts.kbFiles
-          .map(
-            (f) =>
-              `- ${f.relPath} — ${f.title}` +
-              (f.sectionHeadings.length > 0
-                ? `\n    sections: ${f.sectionHeadings.slice(0, 8).join('; ')}`
-                : ''),
-          )
-          .join('\n')
-      : '(no knowledge base files yet)';
+  const kbList = kbFilesPrompt(opts.kbFiles, '(no knowledge base files yet)', true);
 
   const framing =
     target.kind === 'update'
@@ -205,7 +201,9 @@ function buildSkillSyncPrompt(opts: {
           'and do NOT produce a skill for any other capability.',
           '',
           'This task CHANGED the capability this skill documents. What changed:',
-          `  ${target.rationale || '(the reviewer gave no detail — infer from the code)'}`,
+          fencedAgentBlock(
+            target.rationale || '(the reviewer gave no detail — infer from the code)',
+          ),
           '',
           'Keep the parts that are still correct, correct every now-stale statement so nothing contradicts the',
           'current code, and regenerate the sub-skills so the required structure below is fully satisfied.',
@@ -214,9 +212,7 @@ function buildSkillSyncPrompt(opts: {
             ? [
                 '## Current SKILL.md (on disk now)',
                 '',
-                '```markdown',
-                target.skillMdExcerpt,
-                '```',
+                fencedAgentBlock(target.skillMdExcerpt),
                 '',
               ].join('\n')
             : '',
@@ -226,8 +222,10 @@ function buildSkillSyncPrompt(opts: {
           '',
           `Use this id EXACTLY as the on-disk directory name under \`${opts.skillsDir}/\`.`,
           '',
-          `This task ADDED a new capability: "${target.capability}". What it does:`,
-          `  ${target.rationale || '(the reviewer gave no detail — infer from the code)'}`,
+          'This task ADDED a new capability:',
+          fencedAgentBlock(
+            `Capability: ${target.capability}\nWhat it does: ${target.rationale || '(the reviewer gave no detail — infer from the code)'}`,
+          ),
           '',
           'Create a COMPLETE skill grounded in the code that implements this capability.',
           '',
@@ -237,11 +235,15 @@ function buildSkillSyncPrompt(opts: {
     "You are a senior software engineer keeping this project's Claude Code SKILLS in sync with a",
     'change a workflow task just made. Produce ONE skill as JSON.',
     '',
+    ...REPO_IS_DATA_AUTHORING_LINES,
+    '',
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     ...framing,
     '## Project context',
     '',
-    `Framework: ${opts.framework ?? 'unknown'}`,
-    `Language: ${opts.language ?? 'unknown'}`,
+    `Framework: ${safeTitle(opts.framework ?? 'unknown')}`,
+    `Language: ${safeTitle(opts.language ?? 'unknown')}`,
     '',
     '## Existing knowledge base (consult these for domain understanding)',
     '',
@@ -249,9 +251,7 @@ function buildSkillSyncPrompt(opts: {
     '',
     '## Repository overview (partial file tree)',
     '',
-    '```',
-    opts.fileTree || '(no file tree available)',
-    '```',
+    fencedAgentBlock(opts.fileTree || '(no file tree available)'),
     '',
     ...scopeInstructionLines(opts.scopeExclude),
     ...noSubagentInstructionLines(),
@@ -270,9 +270,7 @@ function buildSkillSyncPrompt(opts: {
     '5. Emit the corrected/created skill as JSON (a `skills` array of length 1). Do NOT return an empty array — the skill is required.',
     '',
     ...buildSkillContractBlocks(SYNC_MAX_SUB, SYNC_BODY_LEN),
-  ]
-    .filter((line) => line !== '')
-    .join('\n');
+  ].join('\n');
 }
 
 /** Those of `rels` git reports as changed. The commit adds with `-f`, and an ignored file stays out. */
