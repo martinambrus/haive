@@ -1752,6 +1752,35 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     });
   });
 
+  it.each(['lock refusal', 'verification', 'verified replay'])(
+    'T986U-87c names both backups if the marker cannot be cleared after %s',
+    async (outcome) => {
+      await writeConfig('10.11');
+      const original = 'haive-pre-migrate-task-1-1798300550000';
+      const verified = outcome === 'verified replay';
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: original,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified,
+        ...(verified ? {} : { attempt: 'failed' }),
+      });
+      m.runnerExec
+        .mockResolvedValueOnce(verified ? target : source)
+        .mockResolvedValueOnce({ ...absent, output: backup });
+      if (outcome === 'lock refusal')
+        m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 75, output: '' });
+      if (outcome === 'verification') m.runnerExec.mockResolvedValueOnce(target);
+      m.runnerExec.mockResolvedValueOnce({ exitCode: 1, output: 'private stderr' });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(/marker could not be cleared/);
+      await expect(failure).rejects.toThrow(backup);
+      await expect(failure).rejects.toThrow(original);
+      await expect(failure).rejects.not.toThrow(/snapshot restore|private stderr/);
+    },
+  );
+
   it('reports contention without suggesting a restore over an active migration', async () => {
     await writeConfig('10.11');
     seedMigration({ snapshot: backup, target: 'mariadb:10.11', verified: false });

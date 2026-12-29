@@ -800,6 +800,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       }
       if (migrated && snapshotName && receipt?.snapshot !== snapshotName)
         throw unverified(snapshotName);
+      // A verified replay has only the receipt to identify the original backup.
+      let originalSnapshot =
+        typeof receipt?.originalSnapshot === 'string' && validBackup(receipt.originalSnapshot)
+          ? receipt.originalSnapshot
+          : null;
       // Keep the snapshot itself and never clear another attempt's marker.
       const clearMarker = async (name: string, outcome: string) => {
         const cleared = await runnerExec(
@@ -809,7 +814,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
         if (cleared.exitCode !== 0)
           throw migrationRefusal(
-            `${outcome} but its backup marker could not be cleared. Backup ${name} was kept. Retry the step.`,
+            `${outcome} but its backup marker could not be cleared. Backup ${name} was kept. ` +
+              (originalSnapshot && originalSnapshot !== name
+                ? `The original backup ${originalSnapshot} was also kept. `
+                : '') +
+              'Retry the step.',
           );
       };
       if (!migrated) {
@@ -842,7 +851,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           (previous?.verified === false && previous.attempt !== 'refused'
             ? previous.snapshot
             : null);
-        const originalSnapshot =
+        originalSnapshot =
           previous?.skipId === lastSkip?.id &&
           previous?.verified === false &&
           typeof original === 'string' &&
