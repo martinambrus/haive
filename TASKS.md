@@ -1975,7 +1975,7 @@ PRE-EXISTING. The directories a person unticks at 06_7 scope selection are honou
 
 ### T1022 · FNF[onboarding-kb-prompt-followups] · minor leftovers in the onboarding KB prompts after T1020 (+1)
 
-status: in progress 2026-12-29T20:56Z by TASKS_03@DESKTOP-IUBG9OP (/codex-sonnet, worktree t1022) · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 reviews 1-2 (`.claude/tmp/codex-run/DAY-1228/t1020/review-1.md`, `review-2.md`) · priority: P4
+status: done 2026-12-29T21:42Z by TASKS_03@DESKTOP-IUBG9OP: MERGED #1900 as 19539428a and installed (worker; items 1-3 fixed; a first item-3 attempt dropped blank questions and lost confirmed answers, review caught it, fix 1 keys them `(blank question)`; Codex and Greptile 5/5 clean, CI 25/25); minor leftovers filed as T1024 · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 reviews 1-2 (`.claude/tmp/codex-run/DAY-1228/t1020/review-1.md`, `review-2.md`) · priority: P4
 
 1. PRE-EXISTING, minor: `onboarding/09_2-qa-resolve.ts` `buildPrompt` says "Do NOT write any files yourself — emit the proposed write inline" (~:234) and then "WRITE EACH PROPOSED SECTION TO A FILE" (~:266, the staged `.haive/kb-draft/` body, see staged-agent-bodies.md). The agent gets two contradictory orders. Fix: reword ~:234 to forbid writing knowledge-base files directly and point at the staged draft file.
 2. PRE-EXISTING, minor, not reachable today: `onboarding/09_5b-skill-repair.ts` puts the skill id on a prompt line (~:239) without `isListableName`; ids come from Haive-written skill directories, so no current input carries a line break. Fix if the file is touched: refuse a non-listable id before dispatch, as 11d does since T1020.
@@ -1986,6 +1986,14 @@ status: in progress 2026-12-29T20:56Z by TASKS_03@DESKTOP-IUBG9OP (/codex-sonnet
 status: done 2026-12-29T21:20Z by TASKS_03@DESKTOP-IUBG9OP: MERGED #1899 as 82f195bcb (fixtures run git with GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1; red on main 1 failed, green 76; Codex and Greptile 5/5 clean, CI 25/25; test-only, nothing to install) · filed: 2026-12-29T19:46Z by TASKS_03@DESKTOP-IUBG9OP · found: T1020 fix 3 driver, baseline `.claude/tmp/codex-run/DAY-1228/t1020/fix3/caller-baseline.log` · priority: P4
 
 1. PRE-EXISTING, minor, test only: `packages/worker/test/post-onboarding-record.test.ts` "12 commits a checked file whatever git does to it on add", case "keeps CRLF in" (~:537-567), runs `git` with the developer's environment. With `core.autocrlf=input` in `~/.gitconfig` (this PC), the seed `add` turns CRLF into LF, so the index never holds CRLF and the assertion (~:566) fails. CI has no global config and passes. Fix: give the test's `git` calls `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, as `fork-base.test.ts` (~:48) and `judge-instructions.test.ts` (~:79) already do; check the file's other git-running tests while there.
+
+### T1024 · FNF[onboarding-kb-prompt-followups-2] · two minor onboarding prompt and skill-id leftovers after T1022
+
+status: open · filed: 2026-12-29T21:42Z by TASKS_03@DESKTOP-IUBG9OP · found: T1022 review and Codex driver (`.claude/tmp/codex-run/DAY-1228/t1022/`)
+
+1. 09_2 QA resolve Output format orders staging each proposed section body in the draft file, yet still accepts inline `content` for a short section (`09_2-qa-resolve.ts` ~:267-275). PRE-EXISTING, minor: pick one rule and say it once.
+2. 11d skill sync filters its dispatch ids with `isSingleLine` rather than `isListableName` (`11d-skill-sync.ts` ~:581). PRE-EXISTING, minor; the T1022 review judged it unreachable (ids come from `sanitizeSkillId`, update ids must name an owned directory ~:488-505): align only if 11d is touched for another reason.
+3. `teardownLoginContainer` marks its row destroyed after a failed Docker removal (`sandbox/login-container.ts` ~:179). PRE-EXISTING, minor; no production caller (found by the T994 item 32 PR 2a driver): delete the helper or make it keep the row on failure.
 
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
