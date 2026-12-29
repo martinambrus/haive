@@ -76,6 +76,8 @@ describe('model identity after a CLI switch', () => {
   const taskStepId = '00000000-0000-4000-8000-000000000002';
   const oldId = '00000000-0000-4000-8000-000000000003';
   const currentId = '00000000-0000-4000-8000-000000000004';
+  const taskProvider = '00000000-0000-4000-8000-000000000005';
+  const canaryProvider = '00000000-0000-4000-8000-000000000006';
   const prior = {
     requested: 'old',
     served: 'old',
@@ -85,8 +87,18 @@ describe('model identity after a CLI switch', () => {
   };
 
   async function check(identity: ModelIdentity | null, invocationId: string | null = currentId) {
-    const fake = createFakeDb({ tasks: schema.tasks, cliInvocations: schema.cliInvocations });
-    fake.insert(schema.tasks, { id: taskId, modelIdentity: prior });
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      cliInvocations: schema.cliInvocations,
+      cliProviders: schema.cliProviders,
+    });
+    fake.insert(schema.cliProviders, { id: taskProvider, name: 'claude-code' });
+    fake.insert(schema.cliProviders, { id: canaryProvider, name: 'codex', cliVersion: null });
+    fake.insert(schema.tasks, {
+      id: taskId,
+      modelIdentity: prior,
+      codexAppServer: { [canaryProvider]: { status: 'supported', providerCliVersion: null } },
+    });
     fake.insert(schema.cliInvocations, {
       id: oldId,
       taskStepId,
@@ -96,6 +108,7 @@ describe('model identity after a CLI switch', () => {
     });
     fake.insert(schema.cliInvocations, {
       id: currentId,
+      cliProviderId: canaryProvider,
       taskStepId,
       modelIdentity: identity,
       createdAt: new Date(3),
@@ -105,6 +118,7 @@ describe('model identity after a CLI switch', () => {
     const warn = vi.fn();
     const ctx = {
       db: fake.db,
+      cliProviderId: taskProvider,
       taskId,
       taskStepId,
       emitProgress,
@@ -121,6 +135,13 @@ describe('model identity after a CLI switch', () => {
     expect(warn).not.toHaveBeenCalled();
     return { output, emitProgress, stored: fake.rows(schema.tasks)[0]!.modelIdentity };
   }
+
+  it('reports the verified transport of the canary when the task uses another CLI', async () => {
+    const { emitProgress } = await check(null);
+    expect(emitProgress).toHaveBeenCalledWith(
+      expect.stringContaining('codex app-server verified: steering available.'),
+    );
+  });
 
   it('clears the previous identity when this invocation reported none', async () => {
     const { output, emitProgress, stored } = await check(null);
