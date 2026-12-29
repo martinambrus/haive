@@ -204,7 +204,7 @@ export function priorResolutionLines(
     '',
     ...(prior.unavailable
       ? [
-          '(previous resolution unavailable: its commit can no longer be read; resolve the conflicts as git shows them)',
+          '(previous resolution unavailable: its commit can no longer be read. Work from the current files.)',
         ]
       : [
           ...shown.flatMap(entryLines),

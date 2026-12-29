@@ -264,22 +264,11 @@ function fitsPromptLine(path: string): boolean {
   return isSingleLine(path) && survivesFence(path);
 }
 
-/** The resolution prompt. The agent's working directory is the merge worktree itself. */
-function buildPrompt(d: PlanMergeDetect): string {
+function conflictPromptLines(d: PlanMergeDetect): string[] {
+  if (!conflictTotal(d)) return [];
   const listed = d.conflicts.filter(fitsPromptLine);
-  const review = d.reviewPaths?.filter(fitsPromptLine) ?? [];
   const unlisted = conflictTotal(d) - listed.length;
   return [
-    d.reviewPaths?.length
-      ? 'Review the revised merge in this repository and apply the user’s guidance.'
-      : 'A git merge conflict is live in this repository and you are resolving it.',
-    '',
-    'Your working directory IS the merge. Every path below is relative to it and can be',
-    'opened and edited directly.',
-    '',
-    ...REPO_IS_DATA_MERGE_LINES,
-    '',
-    ...(d.pendingGuidance ? ['', `What the user asked for: ${d.pendingGuidance}`, ''] : []),
     d.unrelated
       ? 'These two histories are UNRELATED — this repository was created separately from ' +
         'the remote, so every file that exists on both sides collides even though nobody ' +
@@ -297,9 +286,27 @@ function buildPrompt(d: PlanMergeDetect): string {
         ]
       : []),
     '',
+  ];
+}
+
+/** The resolution prompt. The agent's working directory is the merge worktree itself. */
+function buildPrompt(d: PlanMergeDetect): string {
+  const review = d.reviewPaths?.filter(fitsPromptLine) ?? [];
+  return [
+    d.reviewPaths?.length
+      ? 'Review the revised merge in this repository and apply the user’s guidance.'
+      : 'A git merge conflict is live in this repository and you are resolving it.',
+    '',
+    'Your working directory IS the merge. Every path below is relative to it and can be',
+    'opened and edited directly.',
+    '',
+    ...REPO_IS_DATA_MERGE_LINES,
+    '',
+    ...(d.pendingGuidance ? ['', `What the user asked for: ${d.pendingGuidance}`, ''] : []),
+    ...conflictPromptLines(d),
     ...(d.reviewPaths?.length
       ? [
-          'Git merged these files cleanly but replaced your previous resolution. Review them too, preserving new checkout edits and applying the user’s guidance:',
+          'Git merged these files cleanly but replaced your previous resolution. Review them, preserving new checkout edits and applying the user’s guidance:',
           ...review.map((p) => `- ${p}`),
           ...(review.length < d.reviewPaths.length
             ? [`- ${d.reviewPaths.length - review.length} more names cannot be shown on a line.`]
@@ -308,16 +315,20 @@ function buildPrompt(d: PlanMergeDetect): string {
         ]
       : []),
     ...(d.priorResolution ? [...priorResolutionLines(d.transcript, d.priorResolution), ''] : []),
-    'Resolve EVERY conflict by EDITING those files: remove the <<<<<<< / ======= / >>>>>>>',
-    'markers and leave the content you want to keep.',
-    d.reviewPaths?.length
-      ? 'Change only the conflicted files and the files listed for review.'
-      : 'Change no other file: only the conflicted files are committed.',
+    ...(conflictTotal(d)
+      ? [
+          'Resolve EVERY conflict by EDITING those files: remove the <<<<<<< / ======= / >>>>>>>',
+          'markers and leave the content you want to keep.',
+          d.reviewPaths?.length
+            ? 'Change only the conflicted files and the files listed for review.'
+            : 'Change no other file: only the conflicted files are committed.',
+        ]
+      : ['Change only the files listed for review.']),
     HAIVE_OWN_FILES_LINE,
     'Do NOT run git — it is unavailable here; the orchestrator stages and commits the merge',
     'after you finish. Do NOT run tests or any other commands.',
     '',
-    'When every conflict marker is gone, write ONE short paragraph saying what you did to',
+    'Write ONE short paragraph saying what you did to',
     'each file, so a person can confirm it without reading the diff.',
   ].join('\n');
 }
@@ -581,14 +592,20 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // Exactly the complement of llm.skipIf, which is the invariant that keeps a turn
     // to two passes: a pass that will run the agent must not also park.
     if (needsAgentPass(detected)) return null;
-    const stuck = conflictTotal(detected) > 0 || !!detected.reviewPaths?.length;
+    const outstanding = [
+      conflictTotal(detected)
+        ? `Still conflicted after ${detected.attempts} attempt(s): ${conflictList({ paths: detected.conflicts, undecodable: detected.undecodable ?? 0 })}.`
+        : '',
+      detected.reviewPaths?.length
+        ? `Review is still needed for ${detected.reviewPaths.map(code).join(', ')}.`
+        : '',
+    ].filter(Boolean);
+    const stuck = outstanding.length > 0;
     return {
       title: stuck ? 'The agent could not finish this merge' : 'Merge the remote into this plan',
       description: stuck
-        ? `Still conflicted after ${detected.attempts} attempt(s): ${conflictList({ paths: [...detected.conflicts, ...(detected.reviewPaths ?? [])], undecodable: detected.undecodable ?? 0 })}. ` +
-          'Say what to do differently and it will try again, or discard the merge — your ' +
-          'checkout has not moved either way. Confirming now would commit the conflict ' +
-          'markers, so it is not offered.'
+        ? outstanding.join(' ') +
+          ' Give the agent new instructions to try again, or discard the merge. Your checkout has not moved.'
         : (detected.revisionNotice ? detected.revisionNotice + ' ' : '') +
           'The conflicts are resolved in a scratch worktree — your checkout has not moved. ' +
           'Confirm to bring the result in and push it, or ask for another merge with the latest commits.',
@@ -599,14 +616,13 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
           label: 'What next',
           required: true,
           default: stuck ? 'revise' : 'confirm',
-          // Confirm is withheld while anything is still unmerged: landing then would
-          // commit conflict markers into the branch.
+          // Confirm must wait for both conflict resolution and review of replaced answers.
           options: stuck
             ? [
                 {
                   value: 'revise',
                   label: 'Try again with these instructions',
-                  description: 'Describe what to do differently; the agent resolves again.',
+                  description: 'Describe what the agent should do differently.',
                 },
               ]
             : [
@@ -758,7 +774,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         'assistant',
         `Cannot merge that in — still unresolved: ${conflictList(left) || 'review of the previous resolution'}.`,
       );
-      result.summary = 'Refused: the merge still has unresolved conflicts.';
+      result.summary = conflictCount(left)
+        ? 'Refused: the merge still has unresolved conflicts.'
+        : 'The previous resolution still needs review.';
       result.continueRequested = true;
       return result;
     }
