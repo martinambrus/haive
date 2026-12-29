@@ -93,7 +93,7 @@ import { getTaskQueue } from '../../queues.js';
 import { addBestEffort } from '../../lib/queue-bounded.js';
 import { writeStepCliChoice } from '../../lib/step-cli-choice.js';
 import { refuseDeadTask } from '../../lib/task-dead.js';
-import { loadStepFlags, loadTaskStepFlags, supportsAiFix } from '../../lib/step-flags.js';
+import { canRetryWithAi, loadStepFlags, loadTaskStepFlags } from '../../lib/step-flags.js';
 import {
   auditCancelledTaskPause,
   appendTaskEvent,
@@ -2132,7 +2132,8 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
     if (step.status !== 'failed') {
       throw new HttpError(409, 'retry_ai is only available on a failed step');
     }
-    if (!supportsAiFix(await loadTaskStepFlags(db, task), stepId)) {
+    const flags = await loadTaskStepFlags(db, task);
+    if (!(await canRetryWithAi(db, flags, id, step))) {
       throw new HttpError(409, 'This step does not support Retry with AI.');
     }
     const now = new Date();
@@ -2179,6 +2180,10 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       if (!held) throw new HttpError(404, 'Step not found');
       if (held.status !== 'failed') {
         throw new HttpError(409, 'retry_ai is only available on a failed step');
+      }
+      // A DAG writer takes this same step lock before changing the held conflict.
+      if (!(await canRetryWithAi(tx, flags, id, held))) {
+        throw new HttpError(409, 'This step does not support Retry with AI.');
       }
       await tx
         .update(schema.taskSteps)

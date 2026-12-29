@@ -3987,7 +3987,7 @@ export async function resolveDagPhase(
     }
 
     // (D) Coder failures. With the escalation path (review on) mark them so the
-    // issue-advisor can act; otherwise fail the step (recovery via retry/retry_ai).
+    // issue-advisor can act. Otherwise, fail the step so plain Retry can reopen the failed issues.
     const coderFailed = issues.filter((i) => i.outcome === 'failed_unrecoverable');
     const coderEnvHalt = await haltForDagEnvironmentFailures(
       db,

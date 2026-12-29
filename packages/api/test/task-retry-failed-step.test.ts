@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -61,6 +62,8 @@ function setup(target: Record<string, unknown>) {
     cliInvocations: schema.cliInvocations,
     taskStepAgentMinings: schema.taskStepAgentMinings,
     taskDagPlans: schema.taskDagPlans,
+    taskDagLevels: schema.taskDagLevels,
+    taskDagIssues: schema.taskDagIssues,
     taskStepCliChoices: schema.taskStepCliChoices,
     taskDatabaseStates: schema.taskDatabaseStates,
   });
@@ -347,6 +350,70 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       expect(queued()).toHaveLength(1);
     },
   );
+
+  it.each([
+    ['coder failure', null, 409],
+    ['checkpointed conflict', 'old', 409],
+    ['held conflict', 'current', 200],
+    ['fixer awaiting ingestion', 'in-flight', 409],
+    ['another batch', 'other', 409],
+    ['active later batch', 'active', 200],
+  ] as const)('gates DAG AI retry on the current merge (%s)', async (_, conflict, status) => {
+    const stepId = '06c-dag-execute';
+    const t = setup({ stepId, status: 'failed', errorMessage: 'same display text' });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    seedStepCatalog(t.fake);
+    const planId = randomUUID();
+    const levelId = randomUUID();
+    const issueId = randomUUID();
+    const batch = conflict === 'other' || conflict === 'active';
+    t.fake.insert(schema.taskDagPlans, {
+      id: planId,
+      taskId: TASK,
+      mode: 'dag',
+      reviewEnabled: false,
+      executionBatch: batch
+        ? {
+            levelId,
+            stepRowId: TARGET_ROW,
+            issueIds: [conflict === 'other' ? randomUUID() : issueId],
+          }
+        : null,
+    });
+    for (const level of [0, 1, 2]) {
+      t.fake.insert(schema.taskDagLevels, {
+        id: level === 2 ? levelId : randomUUID(),
+        dagPlanId: planId,
+        level,
+        checkpointedAt: level === 0 ? new Date() : null,
+        mergeState: conflict === 'in-flight' ? { fixInvocationId: RUN } : null,
+      });
+    }
+    t.fake.insert(schema.taskDagIssues, {
+      id: issueId,
+      taskId: TASK,
+      dagPlanId: planId,
+      level: batch ? 2 : conflict === 'old' ? 0 : 1,
+      branchName: 'feature',
+      outcome: conflict ? 'completed' : 'failed_unrecoverable',
+      mergeStatus: conflict ? 'conflict' : null,
+    });
+    const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'retry_ai', round: 0 }),
+    });
+    expect(res.status).toBe(status);
+    if (status === 409) {
+      expect(t.step(TARGET_ROW).status).toBe('failed');
+      expect(t.task().orchestrationEpoch).toBe(3);
+      expect(queued()).toEqual([]);
+      expect(t.fake.rows(schema.taskEvents)).toEqual([]);
+    } else {
+      expect(t.step(TARGET_ROW).aiFixContext).toMatchObject({ priorError: 'same display text' });
+      expect(queued()).toHaveLength(1);
+    }
+  });
 
   it.each(['12-worktree-cleanup', '00a-sync-base', '13-onboarding-push', 'module.fx.merge'])(
     'refuses Retry with AI on %s before reopening the task or superseding a run',

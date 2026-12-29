@@ -1,6 +1,7 @@
 import { parseDerivedRunPlan, pinnedTaskStepIds } from '@haive/shared/modularity';
-import { eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { schema, type DbTx } from '@haive/database';
+import { IMPLEMENTATION_SUMMARY_DAG_STEP_ID } from '@haive/shared/step-outputs';
 import {
   CLI_DISPATCH_STEPS,
   PROVIDER_SENSITIVE_STEP_IDS,
@@ -43,6 +44,62 @@ export type StepFlagMap = ReadonlyMap<string, StepFlags>;
 export function supportsAiFix(flags: StepFlagMap, stepId: string): boolean {
   const step = flags.get(stepId);
   return step?.dispatchesCli === false || step?.dispatchesStepCli === true;
+}
+
+// The executor consumes a manual repair only at the merge of the current level.
+// A partial run can own a later level while an earlier one waits on claims.
+export async function canRetryWithAi(
+  db: Pick<DbTx, 'query' | 'select'>,
+  flags: StepFlagMap,
+  taskId: string,
+  step: { id: string; stepId: string; status: string },
+): Promise<boolean> {
+  if (!supportsAiFix(flags, step.stepId)) return false;
+  if (step.stepId !== IMPLEMENTATION_SUMMARY_DAG_STEP_ID) return true;
+  if (step.status !== 'failed') return false;
+
+  const plan = await db.query.taskDagPlans.findFirst({
+    where: eq(schema.taskDagPlans.taskId, taskId),
+    columns: { id: true, mode: true, reviewEnabled: true, executionBatch: true },
+  });
+  if (plan?.mode !== 'dag') return false;
+  const batch = plan.executionBatch;
+  if (batch && (batch.stepRowId !== step.id || !Array.isArray(batch.issueIds))) return false;
+  const levels = schema.taskDagLevels;
+  const [level] = await db
+    .select({ level: levels.level, mergeState: levels.mergeState })
+    .from(levels)
+    .where(
+      and(
+        eq(levels.dagPlanId, plan.id),
+        isNull(levels.checkpointedAt),
+        typeof batch?.levelId === 'string' ? eq(levels.id, batch.levelId) : undefined,
+      ),
+    )
+    .orderBy(levels.level)
+    .limit(1);
+  // A saved fixer takes the ingestion path before the manual request can be read.
+  if (!level || (level.mergeState as { fixInvocationId?: string } | null)?.fixInvocationId)
+    return false;
+
+  const issues = schema.taskDagIssues;
+  const conflicts = await db
+    .select({ id: issues.id, resolution: issues.resolution, outcome: issues.outcome })
+    .from(issues)
+    .where(
+      and(
+        eq(issues.dagPlanId, plan.id),
+        eq(issues.level, level.level),
+        eq(issues.mergeStatus, 'conflict'),
+        isNotNull(issues.branchName),
+      ),
+    );
+  return conflicts.some((issue) => {
+    if (batch && !(batch.issueIds as string[]).includes(issue.id)) return false;
+    return plan.reviewEnabled
+      ? issue.resolution === 'approved' || issue.resolution === 'completed_with_debt'
+      : issue.outcome === 'completed' || issue.outcome === 'completed_with_debt';
+  });
 }
 
 const CACHE_TTL_MS = 30_000;

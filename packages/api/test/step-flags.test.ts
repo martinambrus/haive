@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -53,7 +54,7 @@ describe('loadStepFlags', () => {
         row('06c-dag-execute', { dispatchesCli: true, dispatchesStepCli: true }),
       ]).db,
     );
-    const fake = createFakeDb({ tasks: schema.tasks });
+    const fake = createFakeDb({ tasks: schema.tasks, taskDagPlans: schema.taskDagPlans });
     const steps = ['module.fx.merge', 'deterministic', '06c-dag-execute', 'unknown'].map(
       (stepId) => ({ id: stepId, stepId, status: 'failed' }),
     );
@@ -63,7 +64,41 @@ describe('loadStepFlags', () => {
       '00000000-0000-4000-8000-000000000001',
       steps,
     );
-    expect(result.map((s) => s.supportsAiFix)).toEqual([false, true, true, false]);
+    expect(result.map((s) => s.supportsAiFix)).toEqual([false, true, false, false]);
+  });
+
+  it('offers AI retry for a held DAG conflict and drops it when the issue merges', async () => {
+    const stepId = '06c-dag-execute';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskDagPlans: schema.taskDagPlans,
+      taskDagLevels: schema.taskDagLevels,
+      taskDagIssues: schema.taskDagIssues,
+    });
+    const flags = await loadStepFlags(fakeDb(() => []).db);
+    const taskId = randomUUID();
+    const planId = randomUUID();
+    const issueId = randomUUID();
+    fake.insert(schema.taskDagPlans, { id: planId, taskId, mode: 'dag', reviewEnabled: true });
+    fake.insert(schema.taskDagLevels, { dagPlanId: planId, level: 1, checkpointedAt: null });
+    fake.insert(schema.taskDagIssues, {
+      id: issueId,
+      dagPlanId: planId,
+      taskId,
+      level: 1,
+      branchName: 'feature',
+      resolution: 'approved',
+      mergeStatus: 'conflict',
+    });
+    const read = async () =>
+      (
+        await enrichStepsWithSkipFlag(fake.db as never, flags, taskId, [
+          { id: 'step', stepId, status: 'failed' },
+        ])
+      )[0]!.supportsAiFix;
+    expect(await read()).toBe(true);
+    fake.patch(schema.taskDagIssues, issueId, { mergeStatus: 'resolved' });
+    expect(await read()).toBe(false);
   });
 
   it('keys the catalog rows by step id', async () => {
