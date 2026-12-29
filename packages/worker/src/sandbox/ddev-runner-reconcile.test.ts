@@ -1013,7 +1013,9 @@ describe('serving replay', () => {
     expect(result).toBeInstanceOf(DdevRestoreRefused);
     expect(result).toMatchObject({
       reason: 'restore_failed',
-      message: expect.stringMatching(/database could not be restored.*Retry/i),
+      message: expect.stringMatching(
+        /database could not be restored.*Restore.*Keep the live database/i,
+      ),
     });
     expect(result).not.toHaveProperty('retryable', true);
     expect(String(result)).not.toContain('private output');
@@ -1023,10 +1025,12 @@ describe('serving replay', () => {
     'answers a failed replay as a finished boot failure (desktop %s)',
     async (needsDesktop) => {
       failReplay();
-      await expect(ensureRuntimeForTask(task, { needsDesktop })).resolves.toMatchObject({
-        ok: false,
-        bootFailure: { message: expect.stringMatching(/database could not be restored/i) },
-      });
+      const result = await ensureRuntimeForTask(task, { needsDesktop });
+      expect(result.ok).toBe(false);
+      expect(result.bootFailure?.message).toMatch(
+        /database could not be restored.*Restore.*Keep the live database/i,
+      );
+      expect(result.bootFailure?.message).not.toContain('…');
       expect(h.locked).toHaveBeenCalledOnce();
       expect(h.owed).toBe('saved');
     },
@@ -1067,6 +1071,17 @@ describe('serving replay', () => {
       expect(h.owed).toBe(renameDump);
     },
   );
+
+  it('offers Discard rename restore instead of Keep for a rename, even over VNC', async () => {
+    h.owed = renameDump;
+    counting('3');
+    const { bootFailure } = await ensureRuntimeForTask(task);
+    expect(bootFailure?.message).toMatch(
+      /database could not be restored.*Restore.*Discard rename restore/i,
+    );
+    expect(bootFailure?.message).not.toContain('Keep');
+    expect(bootFailure?.message).not.toContain('…');
+  });
 
   it('still admits a dump import to repair the failed restore', async () => {
     failReplay();

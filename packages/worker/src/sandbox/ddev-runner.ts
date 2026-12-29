@@ -3808,7 +3808,10 @@ export async function ensureDdevStarted(
     if (owed !== undefined && !opts.handlesPendingRestore)
       throw new DdevRestoreRefused(
         'restore_failed',
-        'The DDEV database could not be restored. Retry the step or choose Restore on the task if the database is empty.',
+        'The DDEV database could not be restored. On the task, choose Restore if empty or ' +
+          (isRenameBackup(taskId, owed)
+            ? 'Discard rename restore to accept it as is.'
+            : 'Keep the live database if tables exist.'),
       );
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
