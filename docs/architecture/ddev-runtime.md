@@ -233,7 +233,8 @@ record for this task and target first. An unverified import stops the step. Even
 replacement, 07c names a backup only if it was recorded after the person last accepted the
 database: a Skip, a skipped or completed 07c, or an Accept at its fix-loop gate. That boundary is
 looser than the one for reuse below, so a later fix round still names the backup from before the
-first attempt, and the advice says it lacks the writes made since.
+first attempt. If 07c can confirm the backup is readable, the advice says it lacks the writes made
+since. Otherwise 07c reports the failed check in place of restore instructions.
 A marker also requires a matching verified record. After a migration history ends, 07c records
 `ddev.database.backup` before publishing a new marker. If the table count then fails before
 dispatch, that record lets 07c name the backup without treating it as a migration receipt.

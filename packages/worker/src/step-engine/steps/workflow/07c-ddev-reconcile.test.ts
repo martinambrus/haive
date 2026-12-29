@@ -2358,6 +2358,65 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it.each([
+    ['missing', { ...absent, written: false }, /could not find/i],
+    ['unreadable', unreadable, /ddev user cannot read/i],
+    ['failed probe', { written: null, exitCode: 125, output: 'private' }, /could not check/i],
+  ] as const)(
+    'refuses a separate rollback backup that cannot be confirmed (%s)',
+    async (_label, check, reason) => {
+      await writeConfig('10.11');
+      const original = 'haive-pre-migrate-task-1-1798300550000';
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: original,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+        attempt: 'failed',
+      });
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: backup });
+      m.ddevSnapshotWritten
+        .mockResolvedValueOnce({ ...absent, written: true })
+        .mockResolvedValueOnce(check);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(reason);
+      await expect(failure).rejects.toThrow(original);
+      await expect(failure).rejects.not.toThrow(/snapshot restore|private/);
+      expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), original, {
+        type: 'mariadb',
+        version: '10.4.34',
+      });
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    'withholds unverified import restore advice for an inaccessible backup (separate original %s)',
+    async (separate) => {
+      await writeConfig('10.11');
+      const original = separate ? 'haive-pre-migrate-task-1-1798300550000' : backup;
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: original,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      });
+      m.runnerExec.mockResolvedValueOnce(target);
+      m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(/import was not verified.*ddev user cannot read/i);
+      await expect(failure).rejects.toThrow(original);
+      await expect(failure).rejects.not.toThrow(/snapshot restore/);
+      expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), original);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps the marker and stops when the backup label check cannot run', async () => {
     await writeConfig('10.11');
     m.runnerExec

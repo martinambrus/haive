@@ -803,7 +803,24 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           return !!event && event.createdAt > lastBoundary.createdAt;
         return skipId === lastBoundary?.id;
       };
-      const unverified = (
+      const rollbackProblem = async (name: string) => {
+        ctx.throwIfCancelled();
+        // Once the target is running its label no longer describes the backup.
+        const check = migrated
+          ? await ddevSnapshotWritten(handle, name)
+          : await ddevSnapshotWritten(handle, name, live);
+        if (check.written) return null;
+        if (check.refusal) return check.refusal;
+        if (check.unreadable) return unreadableBackupMessage(name);
+        if (check.written === false)
+          return `Could not find a matching rollback backup named ${name}. Check the backup before continuing.`;
+        ctx.logger.warn(
+          { taskId: ctx.taskId, checkExitCode: check.exitCode },
+          'Could not check the DDEV rollback backup',
+        );
+        return `Could not check rollback backup ${name}. Retry the step.`;
+      };
+      const unverified = async (
         event: BackupReceipt | undefined,
         snapshot: unknown,
         latestSnapshot?: unknown,
@@ -816,14 +833,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // Older backups can carry the target label even when the baseline was different.
         const original =
           typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
-        const name =
-          typeof snapshot === 'string' && validBackup(snapshot) ? snapshot : '<snapshot-name>';
+        const lead = `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. `;
+        if (typeof snapshot !== 'string' || !validBackup(snapshot))
+          return migrationRefusal(
+            lead +
+              'No rollback backup could be identified. Check the live database before continuing.',
+          );
+        const problem = await rollbackProblem(snapshot);
+        if (problem) return migrationRefusal(lead + problem);
         return migrationRefusal(
-          `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
-            `Check the database against backup ${name} before continuing. ` +
+          lead +
+            `Check the database against backup ${snapshot} before continuing. ` +
             restoreAdvice(
               original,
-              name,
+              snapshot,
               typeof latestSnapshot === 'string' && validBackup(latestSnapshot)
                 ? latestSnapshot
                 : undefined,
@@ -847,7 +870,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const latest = migrated ? await latestMigration(forTarget) : undefined;
       const receipt = latest?.payload;
       if (latest && receipt?.verified !== true)
-        throw unverified(latest, receipt?.originalSnapshot ?? receipt?.snapshot, receipt?.snapshot);
+        throw await unverified(
+          latest,
+          receipt?.originalSnapshot ?? receipt?.snapshot,
+          receipt?.snapshot,
+        );
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -878,7 +905,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // Older workers published the marker before counting tables. If the
         // count failed, the validated filename is the only date for advice.
         const markerTime = Number(snapshotName.slice(prefix.length));
-        throw unverified(
+        throw await unverified(
           marked ?? { createdAt: new Date(markerTime), payload: null },
           snapshotName,
         );
@@ -958,6 +985,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           throw migrationRefusal(
             `${unreadableBackupMessage(snapshotName)} Nothing was migrated. Retry after fixing access.`,
           );
+        if (originalSnapshot && originalSnapshot !== snapshotName) {
+          const problem = await rollbackProblem(originalSnapshot);
+          if (problem) throw migrationRefusal(problem);
+        }
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
