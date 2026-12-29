@@ -329,8 +329,33 @@ describe('/ddev', () => {
     },
   );
 
+  it.each([...DDEV_ACTIONS, 'rejected restart'])(
+    'T986S-4 retains container and URL paths while hiding server roots in a %s failure',
+    async (action) => {
+      vi.stubEnv('REPO_STORAGE_ROOT', '/custom/storage');
+      vi.stubEnv('HOST_REPO_ROOT', '/custom/host');
+      const detail =
+        'open /var/www/html/index.php /etc/nginx/site.conf /mnt/ddev_config/app GET "/x" https://example.invalid/x';
+      const text = detail + ' in /custom/storage/u/r and /custom/host/project';
+      const expected = detail + ' in [path] and [path]';
+      const rejected = action === 'rejected restart';
+      if (rejected) h.wait.mockRejectedValueOnce(new Error(text));
+      else {
+        const failure = { ok: false, error: text, output: text };
+        h.wait.mockResolvedValueOnce(failure);
+      }
+      const res = await post(`/ddev/${rejected ? 'restart' : action}`, taskToken('ddev'), '{}');
+      expect(res.status).toBe(rejected ? 500 : 200);
+      expect(await res.json()).toMatchObject(
+        rejected ? { error: expected } : { ok: false, error: expected, output: expected },
+      );
+    },
+  );
+
   it.each(DDEV_ACTIONS)('T986-33 scrubs both fields of a finished %s failure', async (action) => {
     const secret = randomBytes(16).toString('hex');
+    vi.stubEnv('REPO_STORAGE_ROOT', '/srv/private');
+    vi.stubEnv('HOST_REPO_ROOT', '/home/worker');
     const failure = {
       ok: false,
       error: 'failed in /srv/private/repo\npassword=' + secret,
@@ -350,6 +375,7 @@ describe('/ddev', () => {
 
   it('scrubs paths and credentials from a failed restart reason', async () => {
     const secret = randomBytes(12).toString('hex');
+    vi.stubEnv('REPO_STORAGE_ROOT', '/srv/haive/repos');
     const url = new URL('https://example.invalid/repo.git');
     url.username = 'deploy';
     url.password = secret;

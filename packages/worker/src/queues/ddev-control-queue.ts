@@ -14,6 +14,7 @@ import {
 } from '@haive/shared';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
+import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
 import {
@@ -42,7 +43,7 @@ function runnerBusy(restart?: { exitCode: number; output: string }): DdevControl
     return {
       ok: false,
       error: `ddev restart failed (exit ${restart.exitCode}). ${message}`,
-      output: scrubErrorPaths(redactCredentialText(restart.output)).slice(-8000),
+      output: scrubWorkerErrorPaths(redactCredentialText(restart.output)).slice(-8000),
     };
   }
   return { ok: false, output: message, error: message };
@@ -92,6 +93,9 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
       error: 'DDEV restart capacity is full. Retry in a few minutes.',
     };
   if (restart) activeRestarts.add(payload.taskId);
+  // Lookup errors describe server files. Runner diagnostics also name container
+  // files that the agent needs to repair.
+  let scrubPaths: (message: string) => string = scrubErrorPaths;
   try {
     const db = getDb();
     const repo = await resolveTaskRepo(db, payload.taskId);
@@ -99,6 +103,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
     const ws = await resolveDdevWorkspace(db, payload.taskId, repo.repoPath);
     if (!ws) return { ok: false, output: '', error: 'no DDEV workspace for task' };
     const handle = runnerHandleForTask(payload.taskId, ws.repoSubpath);
+    scrubPaths = scrubWorkerErrorPaths;
 
     // The API gives up before the runner's one-hour wait. Refuse a visible fence before
     // dispatch and recheck after the restart path's async reads. Recovery can still meet
@@ -201,7 +206,7 @@ export async function runDdevControl(payload: DdevControlPayload): Promise<DdevC
       // refusal text goes there too (the current shim dedupes it against `error`).
       return { ok: false, output: err.message, error: err.message };
     }
-    const message = scrubErrorPaths(redactCredentialText(safeErrorMessage(err)));
+    const message = scrubPaths(redactCredentialText(safeErrorMessage(err)));
     log.warn(
       { taskId: payload.taskId, action: payload.action, cause: safeErrorDetails(err) },
       'ddev-control failed',

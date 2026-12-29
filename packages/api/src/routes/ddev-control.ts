@@ -14,6 +14,7 @@ import { redactCredentialText } from '@haive/shared/credential-scan';
 import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { verifyTaskToken } from '@haive/shared/task-token';
 import { HttpError, type AppEnv } from '../context.js';
+import { uploadsStorageRoot } from '../lib/uploads.js';
 import { readOptionalJsonObject } from '../lib/json-object.js';
 import { sandboxBodyLimit } from '../middleware/sandbox-body-limit.js';
 import { getDdevControlQueue, getDdevControlQueueEvents } from '../queues.js';
@@ -126,7 +127,11 @@ async function runAction(
 }
 
 function failureText(error: unknown): string {
-  return scrubErrorPaths(redactCredentialText(safeErrorMessage(error)));
+  // Match the worker's repository mounts so the agent can still locate files inside DDEV.
+  return scrubErrorPaths(redactCredentialText(safeErrorMessage(error)), [
+    uploadsStorageRoot(),
+    process.env.HOST_REPO_ROOT ?? '/host-fs',
+  ]);
 }
 
 function respond(c: Context<AppEnv>, r: ControlReply) {

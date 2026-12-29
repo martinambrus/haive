@@ -192,8 +192,17 @@ describe('ddev-control during runtime replacement', () => {
     },
   );
 
+  it('T986S-4 preserves container paths in a recovery exception', async () => {
+    h.exec.mockResolvedValueOnce({ exitCode: 1, output: '' });
+    h.ensure.mockRejectedValueOnce(new Error('open /etc/nginx/site.conf in /host-fs/project'));
+    await expect(restart()).resolves.toMatchObject({
+      ok: false,
+      error: 'open /etc/nginx/site.conf in [path]',
+    });
+  });
+
   it.each(['checkout', 'recovery'])(
-    'reports a failed restart when fenced during the %s recheck',
+    'T986S-4 reports a failed restart when fenced during the %s recheck',
     async (phase) => {
       handle.container = ddevRunnerName(taskId);
       let release!: () => Promise<void>;
@@ -203,7 +212,13 @@ describe('ddev-control during runtime replacement', () => {
             release = holdReplacement();
           });
         }
-        return { exitCode: 75, output: 'password=secret\n/private/runner failed\nlock busy' };
+        return {
+          exitCode: 75,
+          output:
+            'password=' +
+            randomBytes(16).toString('hex') +
+            '\n/host-fs/private/runner failed\nlock busy /var/www/html/index.php',
+        };
       });
       if (phase === 'recovery') {
         h.recovery.mockImplementationOnce(async () => {
@@ -219,7 +234,7 @@ describe('ddev-control during runtime replacement', () => {
       expect(result).toMatchObject({
         ok: false,
         error: expect.stringMatching(/ddev restart failed .*exit 75.*runtime replacement.*retry/i),
-        output: expect.stringContaining('lock busy'),
+        output: expect.stringContaining('lock busy /var/www/html/index.php'),
       });
       expect(result.output).not.toMatch(/secret=|password=|private/);
     },
