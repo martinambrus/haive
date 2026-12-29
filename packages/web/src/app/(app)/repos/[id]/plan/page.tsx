@@ -1066,11 +1066,8 @@ export default function PlanPage() {
                   mergeProviderId ? { cliProviderId: mergeProviderId } : {},
                 )
                   .catch((e) => setError(e instanceof Error ? e.message : 'Could not start'))
-                  .finally(() => {
-                    // A merge may have failed since the last poll. Show its task with the refusal.
-                    void refreshMerge();
-                    setStartingMerge(false);
-                  });
+                  // A merge may have failed since the last poll. Show its task with the refusal.
+                  .finally(() => refreshMerge().finally(() => setStartingMerge(false)));
               }}
             >
               {startingMerge ? 'Starting…' : 'Resolve with an agent'}

@@ -194,6 +194,26 @@ it.each(['pull', 'save & push'])(
 );
 
 describe('plan page failed merge recovery', () => {
+  it('keeps Resolve disabled until the started merge loads', async () => {
+    net.merge.mockResolvedValue({ merge: null, failedMerge: null });
+    net.snapshotAction.mockResolvedValue({
+      conflict: { paths: ['a'], autoResolved: [], unrelated: false },
+    });
+    net.startMerge.mockResolvedValue({ taskId: 'started' });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^pull$/i)[0]!);
+    await flush(view);
+    const pending = Promise.withResolvers<{ merge: null; failedMerge: null }>();
+    net.merge.mockReturnValueOnce(pending.promise);
+    fire.click(buttons(view.tree(), /resolve with an agent/i)[0]!);
+    await flush(view);
+    expect(isDisabled(buttons(view.tree(), /starting|resolve with an agent/i)[0]!)).toBe(true);
+    pending.resolve({ merge: null, failedMerge: null });
+    await flush(view);
+    expect(isDisabled(buttons(view.tree(), /resolve with an agent/i)[0]!)).toBe(false);
+  });
+
   it('shows a refused merge start with the newly failed task link', async () => {
     net.merge.mockResolvedValue({ merge: null, failedMerge: null });
     net.snapshotAction.mockResolvedValue({
