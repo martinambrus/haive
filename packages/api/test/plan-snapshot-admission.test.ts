@@ -2,6 +2,11 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
 const h = vi.hoisted(() => ({ db: undefined as unknown, lock: vi.fn() }));
+vi.mock('../src/lib/cancel-task.js', () => ({
+  enqueueCancelJob: vi.fn(),
+  cancelTaskIfOpen: vi.fn(),
+}));
+import { enqueueCancelJob } from '../src/lib/cancel-task.js';
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/queues.js', () => ({ getTaskQueue: vi.fn() }));
 vi.mock('../src/lib/plan-mirror.js', () => ({
@@ -58,9 +63,11 @@ const post = (kind: 'save' | 'pull') =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(spawnPlanTask).mockResolvedValue(randomUUID());
   fake = createFakeDb({
     repositories: schema.repositories,
     tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
     cliProviders: schema.cliProviders,
   });
   fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo', status: 'ready' });
@@ -103,6 +110,53 @@ describe('plan merge admission after a failed conversation', () => {
     await rm(template, { recursive: true, force: true });
   });
 
+  it.each(['pending', 'finished'])('checks a %s discard', async (state) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-cancel-'));
+    const scratch = path.join(root, '.haive/worktrees/plan-merge');
+    try {
+      await cp(template, root, { recursive: true });
+      git(root, 'commit', '--allow-empty', '-qm', 'old tip');
+      git(root, 'worktree', 'add', '-q', '--detach', scratch);
+      git(scratch, 'update-ref', 'refs/worktree/haive-plan-base', 'HEAD');
+      fake.patch(schema.repositories, REPO, { storagePath: root });
+      const task = { repositoryId: REPO, userId: USER, type: 'plan_merge', title: 'Merge' };
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'failed',
+        createdAt: new Date(1),
+        completedAt: new Date(2),
+      });
+      const id = randomUUID();
+      git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
+      fake.insert(schema.tasks, {
+        ...task,
+        id,
+        status: 'cancelled',
+        createdAt: new Date(3),
+        completedAt: new Date(4),
+      });
+      if (state === 'finished')
+        fake.insert(schema.taskEvents, {
+          taskId: id,
+          eventType: 'task.cancel_finished',
+          payload: {},
+        });
+      const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+      expect.soft(enqueueCancelJob).toHaveBeenCalledExactlyOnceWith(id, USER);
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        code: 'plan_merge_cancelled',
+        retryable: true,
+        taskId: id,
+        error: expect.stringContaining(id),
+      });
+      expect(spawnPlanTask).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['committed', 'staged', 'open', 'idle', 'gone', 'landed', 'completed'])(
     'checks the %s scratch before starting',
     async (state) => {
@@ -134,29 +188,21 @@ describe('plan merge admission after a failed conversation', () => {
           createdAt: new Date(),
           completedAt: new Date(),
         });
-        // Only one outcome exists here. The fake sorts by columns but cannot
-        // evaluate the completion-time expression used for older rows.
-        h.db = {
-          ...fake.db,
-          transaction: (run: (tx: unknown) => unknown) =>
-            fake.db.transaction(async (tx) => {
-              const tasks = tx.query.tasks!;
-              const find = tasks.findFirst;
-              tasks.findFirst = (opts) => find({ ...opts, orderBy: undefined });
-              return run(tx);
-            }),
-        };
         const response = await app.request('/' + REPO + '/plan/merge', {
           method: 'POST',
           body: '{}',
         });
-        if (['idle', 'gone', 'landed', 'completed'].includes(state)) {
+        if (state === 'completed') {
+          expect(response.status).toBe(409);
+          expect(await response.json()).toMatchObject({ code: 'plan_merge_unowned' });
+        } else if (['idle', 'gone', 'landed'].includes(state)) {
           expect(response.status).toBe(201);
           expect(spawnPlanTask).toHaveBeenCalledOnce();
         } else {
           expect(response.status).toBe(409);
           expect(await response.json()).toMatchObject({
             code: 'plan_merge_failed',
+            taskId: id,
             error: expect.stringMatching(new RegExp(id + '.*Retry or Cancel')),
           });
           expect(spawnPlanTask).not.toHaveBeenCalled();

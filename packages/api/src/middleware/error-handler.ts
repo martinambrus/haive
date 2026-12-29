@@ -23,6 +23,7 @@ import {
 import { ConfigUnavailableError, SECRET_KEYS, SecretUnreadableError, logger } from '@haive/shared';
 import { ClaimRevivalRaced } from '@haive/shared/task-claims';
 import { UserPostgresDsnError } from '@haive/shared/egress';
+import { PlanMergeConflictError } from '../lib/plan-merge-conflict.js';
 import { TaskBudgetExceededError } from '../lib/task-budget-exceeded.js';
 import { HttpError, type AppEnv } from '../context.js';
 import { REPOSITORY_BUSY } from '../lib/repository-busy.js';
@@ -90,6 +91,16 @@ export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
     return c.json({ error: err.message, code: err.code, issues: err.issues }, 409);
   if (err instanceof TaskBudgetExceededError)
     return c.json({ error: err.message, code: err.code, budget: err.budget }, 409);
+  if (err instanceof PlanMergeConflictError)
+    return c.json(
+      {
+        error: err.message,
+        code: err.code,
+        ...('taskId' in err.refusal ? { taskId: err.refusal.taskId } : {}),
+        retryable: true,
+      },
+      409,
+    );
   if (err instanceof HttpError) {
     return c.json(
       { error: err.message, code: err.code ?? null },

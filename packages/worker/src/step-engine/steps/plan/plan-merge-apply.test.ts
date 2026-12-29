@@ -309,7 +309,7 @@ describe('plan merge: a fixer that did not finish', () => {
     ]);
   });
 
-  it('reports what the conversation whose merge it resumes never reported', async () => {
+  it('only lets the owner resume the open merge and report interrupted moves', async () => {
     const local = await unrelatedPair();
     const { db, events } = fakeDb();
     const first = await planMergeStep.detect!(contextFor(local, db));
@@ -324,11 +324,13 @@ describe('plan merge: a fixer that did not finish', () => {
     );
 
     const next = { ...contextFor(local, db), taskId: 't2', taskStepId: 's2' } as StepContext;
-    const resumed = await planMergeStep.detect!(next);
+    await expect(planMergeStep.detect!(next)).rejects.toThrow(/t1/);
+    const owner = contextFor(local, db);
+    const resumed = await planMergeStep.detect!(owner);
     expect(resumed.fixBaselineOwner).toBe('t1');
-    await planMergeStep.llm!.prepareWorkspace!({ ctx: next, detected: resumed, formValues: {} });
+    await planMergeStep.llm!.prepareWorkspace!({ ctx: owner, detected: resumed, formValues: {} });
     expect(events.find((e) => e.eventType === 'merge.fixer_leftovers')).toMatchObject({
-      taskId: 't2',
+      taskId: 't1',
       payload: { interrupted: ['.haive/merge-leftovers/t1/inv1'] },
     });
   });
@@ -732,18 +734,18 @@ describe('plan merge: asking for a change after the merge was resolved', () => {
     expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   });
 
-  it('offers a resolution another conversation left, without reopening it', async () => {
+  it('refuses a resolution another conversation left, even on a direct worker pass', async () => {
     const local = await unrelatedPair();
     const { db, flags } = fakeDb();
     const { wt } = await resolved(local, db);
     const sha = (await git(wt, ['rev-parse', 'HEAD'])).trim();
     flags.readTaskId = 't2';
-    const next = await planMergeStep.detect!({
-      ...contextFor(local, db),
-      taskId: 't2',
-    } as StepContext);
-    expect(next.conflicts).toEqual([]);
-    expect(next.mergeOpen).toBe(false);
+    await expect(
+      planMergeStep.detect!({
+        ...contextFor(local, db),
+        taskId: 't2',
+      } as StepContext),
+    ).rejects.toThrow(/t1/);
     expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   });
 });
@@ -1012,6 +1014,8 @@ describe("plan merge: discarding a cancelled conversation's merge", () => {
     expect(await registered(local, stale)).toBe(true);
     flags.others = [];
     await discardPlanMerge(db as never, 't2');
+    expect(await registered(local, wt)).toBe(true);
+    await discardPlanMerge(db as never, 't1');
     expect(await registered(local, other)).toBe(true);
     expect.soft(await registered(local, stale)).toBe(false);
     await expect(lstat(stale)).rejects.toMatchObject({ code: 'ENOENT' });

@@ -73,6 +73,7 @@ import {
   upgradeAdmission,
   upgradeRefusalMessage,
 } from '../lib/onboarding-state.js';
+import { PlanMergeConflictError } from '../lib/plan-merge-conflict.js';
 import { reviveRefusal } from '@haive/shared/onboarding-admission';
 import { boundedLockWait } from '../lib/repository-busy.js';
 import { enqueueStart, markQueuedForStart } from '../lib/task-start.js';
@@ -1073,6 +1074,11 @@ export async function refuseReviveBesideLive(tx: DbTx, taskId: string): Promise<
   if ('refusal' in verdict) {
     const refusal = verdict.refusal;
     switch (refusal.reason) {
+      case 'plan_merge_unowned':
+      case 'plan_merge_cancelled':
+      case 'plan_merge_open':
+      case 'plan_merge_failed':
+        throw new PlanMergeConflictError(refusal);
       case 'no-repository':
         throw new HttpError(
           409,

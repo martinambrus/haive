@@ -11,6 +11,11 @@ import {
   configService,
   type FormSchema,
 } from '@haive/shared';
+import {
+  claimPlanScratch,
+  checkPlanScratchOwner,
+  planScratchOwner,
+} from '@haive/shared/plan-merge-admission';
 import { lockPlanMerge } from '@haive/shared/plan';
 import type { Database, DbTx } from '@haive/database';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
@@ -389,6 +394,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // the revise loop does on every cycle — cannot leave the conversation talking
     // about a worktree that no longer has a merge in it.
     const createdAt = await preparePlanMergeWorktree(ctx.repoPath);
+    await claimPlanScratch(ctx.repoPath, ctx.taskId);
     let open = await mergeIsOpen(worktreePath);
     let opened = false;
     let unrelated = false;
@@ -566,6 +572,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // stopped or was re-dispatched left behind.
     prepareWorkspace: async ({ ctx, detected }) => {
       const d = detected as PlanMergeDetect;
+      await checkPlanScratchOwner(ctx.repoPath, ctx.taskId);
       if (!d.fixBaseline) return;
       // One git could not record has nothing to report before a first fixer, but one an earlier pass
       // recorded may already hold what its fixer changed.
@@ -675,6 +682,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       result.summary = 'This task has no repository, so there is nothing to merge.';
       return result;
     }
+
+    await checkPlanScratchOwner(ctx.repoPath, ctx.taskId);
 
     // --- Answer pass: the agent has just edited the conflicted files. ---
     if (needsAgentPass(d)) {
@@ -952,8 +961,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
 });
 
 /** Discard a cancelled conversation's scratch worktree unless another conversation of the repository
- *  may hold it: a live one, or a failed one opened after this one, whose Retry resumes it. Never
- *  throws: a cancel must finish. */
+ *  owns it or is live. A newer failure protects an unmarked legacy worktree too.
+ *  Never throws: a cancel must finish. */
 export async function discardPlanMerge(db: Database, taskId: string): Promise<void> {
   const note = (conn: Database | DbTx, eventType: string, payload: Record<string, unknown>) =>
     conn.insert(schema.taskEvents).values({ taskId, taskStepId: null, eventType, payload });
@@ -971,6 +980,11 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
     if (!repoPath) return;
     const repositoryId = task.repositoryId;
     const skipIfHeld = async (tx: DbTx): Promise<boolean> => {
+      const owner = await planScratchOwner(repoPath);
+      if (owner && owner !== taskId) {
+        await note(tx, 'plan_merge.discard_skipped', { otherTaskId: owner });
+        return true;
+      }
       const [other] = await tx.query.tasks.findMany({
         where: and(
           eq(schema.tasks.repositoryId, repositoryId),
@@ -978,7 +992,9 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
           ne(schema.tasks.id, taskId),
           or(
             inArray(schema.tasks.status, [...PLAN_MERGE_LIVE_STATUSES]),
-            and(eq(schema.tasks.status, 'failed'), gt(schema.tasks.createdAt, task.createdAt)),
+            owner
+              ? undefined
+              : and(eq(schema.tasks.status, 'failed'), gt(schema.tasks.createdAt, task.createdAt)),
           ),
         ),
         columns: { id: true },
@@ -1042,7 +1058,7 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
       }
     });
   } catch (err) {
-    logger.warn({ err, taskId }, 'discarding the cancelled plan merge failed');
+    logger.warn({ ...safeErrorDetails(err), taskId }, 'discarding the cancelled plan merge failed');
     await note(db, 'plan_merge.discard_failed', {
       error: err instanceof Error ? err.message : String(err),
     }).catch(() => undefined);

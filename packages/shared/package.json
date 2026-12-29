@@ -195,6 +195,10 @@
       "types": "./dist/onboarding-reset-removals.d.ts",
       "import": "./dist/onboarding-reset-removals.js"
     },
+    "./plan-merge-admission": {
+      "types": "./dist/plan/merge-admission.d.ts",
+      "import": "./dist/plan/merge-admission.js"
+    },
     "./onboarding-admission": {
       "types": "./dist/onboarding-admission.d.ts",
       "import": "./dist/onboarding-admission.js"

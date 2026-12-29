@@ -6,18 +6,17 @@ import {
 import { scrubErrorPaths } from '@haive/shared/logger';
 import { Hono } from 'hono';
 import { z } from 'zod';
-import { execFile } from 'node:child_process';
 import { access } from 'node:fs/promises';
 import { lstatNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import {
   gitRemoteIdentity,
   hasAmbiguousGitUserinfo,
   isAllowedGitTransportUrl,
   redactEditableGitUrl,
 } from '@haive/shared/schemas';
-import { hardenGitArgs } from '@haive/shared/git-args';
+import { gitRead, planScratchRefusal } from '@haive/shared/plan-merge-admission';
+import { PlanMergeConflictError } from '../lib/plan-merge-conflict.js';
 import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
@@ -41,7 +40,6 @@ import {
   planSnapshotSaveRequestSchema,
   logger,
   PLAN_MERGE_LIVE_STATUSES,
-  WORKTREE_SUBDIR,
   resolveDefaultCliProvider,
   updatePlanNodeRequestSchema,
   resolvePlanNodeRequestSchema,
@@ -88,8 +86,6 @@ import { enqueuePlanMirrorRefresh, pullPlanMirror, savePlanMirror } from '../lib
 import { cancelTaskIfOpen, enqueueCancelJob } from '../lib/cancel-task.js';
 import { stopActiveCliInvocations } from '../lib/task-control.js';
 import { auditCancelledTaskPause } from './tasks/_helpers.js';
-
-const exec = promisify(execFile);
 
 const PLAN_CLARIFY_STEP_ID = '00b-plan-clarify';
 
@@ -198,31 +194,6 @@ async function requireNode(repositoryId: string, nodeId: string) {
   const node = await loadPlanNode(getDb(), repositoryId, nodeId);
   if (!node) throw new HttpError(404, 'Plan node not found');
   return node;
-}
-
-async function gitRead(
-  cwd: string,
-  args: string[],
-): Promise<{ ok: boolean; stdout: string; code: number | null }> {
-  try {
-    const { stdout } = await exec('git', hardenGitArgs(args), {
-      cwd,
-      timeout: 5_000,
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        GIT_CEILING_DIRECTORIES: path.dirname(cwd),
-      },
-    });
-    return { ok: true, stdout: stdout.toString().trim(), code: 0 };
-  } catch (err) {
-    const e = err as { stdout?: string; code?: unknown };
-    return {
-      ok: false,
-      stdout: (e.stdout ?? '').toString().trim(),
-      code: typeof e.code === 'number' ? e.code : null,
-    };
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -537,26 +508,6 @@ function latestPlanMergeOutcome(
     ],
     columns: { id: true, status: true, createdAt: true, completedAt: true },
   });
-}
-
-// A failed task can leave a detached commit, a staged decision or an open merge
-// with an unchanged index. Only a proven idle scratch is free for another task.
-async function holdsPlanAnswer(root: string): Promise<boolean> {
-  const rel = WORKTREE_SUBDIR + '/plan-merge';
-  const entry = await lstatNoFollow(root, rel + '/.git', { strict: true });
-  if (!entry) return false;
-  if (entry.kind === 'symlink') return true;
-  const scratch = path.join(root, rel);
-  const marker = await gitRead(scratch, ['rev-parse', '--git-path', 'MERGE_HEAD']);
-  if (!marker.ok || !marker.stdout) return true;
-  const state = path.relative(root, path.resolve(scratch, marker.stdout));
-  if (!state.startsWith('.git/worktrees/') || (await lstatNoFollow(root, state, { strict: true })))
-    return true;
-  const staged = await gitRead(scratch, ['diff', '--cached', '--quiet', 'HEAD', '--']);
-  if (!staged.ok) return true;
-  const saved = await gitRead(scratch, ['rev-parse', '--verify', 'HEAD^{commit}']);
-  if (!saved.ok || !saved.stdout) return true;
-  return !(await gitRead(root, ['merge-base', '--is-ancestor', saved.stdout, 'HEAD'])).ok;
 }
 
 async function refuseWhileMergeOpen(repositoryId: string): Promise<void> {
@@ -1434,7 +1385,7 @@ planRoutes.post('/:id/plan/merge', requireNewWorkAllowed, async (c) => {
   const body = planMergeStartRequestSchema.parse(await readOptionalJsonObject(c.req));
   const cliProviderId = await resolveProvider(userId, repositoryId, body.cliProviderId);
   // Under the lock a Save/Pull integration and a cancel's discard take around the scratch worktree.
-  const taskId = await getDb().transaction(async (tx) => {
+  const result = await getDb().transaction(async (tx) => {
     await admitNewWork(tx);
     await boundedLockWait(tx, () => lockPlanMerge(tx, repositoryId), TASK_START_LOCK_TIMEOUT_MS);
     // One live merge worktree per repository. A second conversation would build its
@@ -1447,14 +1398,8 @@ planRoutes.post('/:id/plan/merge', requireNewWorkAllowed, async (c) => {
       );
     }
     const root = repo.storagePath ?? repo.localPath;
-    const latest = root ? await latestPlanMergeOutcome(repositoryId, tx) : null;
-    if (latest?.status === 'failed' && root && (await holdsPlanAnswer(root))) {
-      throw new HttpError(
-        409,
-        `Failed merge task ${latest.id} may still hold an answer. Retry or Cancel it before starting another merge.`,
-        'plan_merge_failed',
-      );
-    }
+    const refusal = root && (await planScratchRefusal(tx, repositoryId, root));
+    if (refusal) return refusal;
     return spawnPlanTask({
       db: tx,
       userId,
@@ -1466,6 +1411,13 @@ planRoutes.post('/:id/plan/merge', requireNewWorkAllowed, async (c) => {
       ignoreSavedStepClis: Boolean(body.cliProviderId),
     });
   });
+  if (typeof result !== 'string') {
+    // A previous discard can fail even when teardown finished. Redrive the
+    // deduplicated job after releasing the lock so it checks the sandboxes again.
+    if (result.reason === 'plan_merge_cancelled') await enqueueCancelJob(result.taskId, userId);
+    throw new PlanMergeConflictError(result);
+  }
+  const taskId = result;
   await enqueueStart(taskId, userId);
   return c.json({ taskId }, 201);
 });
