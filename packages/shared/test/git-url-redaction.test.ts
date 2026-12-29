@@ -440,6 +440,14 @@ it.each(['`x` ', '`x\n', '`x\r', '`x` `y` ', '`curl http://a.test/` '])(
   },
 );
 
+it.each([
+  "curl 'http://localhost:3000' 'alice@example.test'",
+  'curl "http://localhost:3000" "alice@example.test"',
+  '`http://localhost:3000` `@nestjs/core`',
+])('keeps a separately quoted argument after a quoted URL, case %#', (input) => {
+  expect(redactGitText(input)).toBe(input.replace('3000', '3000/'));
+});
+
 it.each(['gitserver', 'localhost:3000', 'example.test:8080'])(
   'keeps a backtick-quoted command before a mention, case %#',
   (host) => {

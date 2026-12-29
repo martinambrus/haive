@@ -406,7 +406,7 @@ function afterQuote(
   if (text[start - 1] === quote) {
     let close = next;
     while (close < text.length && !/[\s'"`]/.test(text[close]!)) close++;
-    if (text[close] !== quote) return undefined;
+    if (close === next || text[close] !== quote) return undefined;
   } else if (quote === '`' && text[next] === '@' && inCommand) {
     // A bare mention after a backtick-quoted command belongs to the prose.
     // Keep checking a possible host followed by a path.

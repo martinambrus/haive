@@ -432,7 +432,8 @@ authorities without an `@` cannot repeatedly scan the preceding text. A path end
 Before a path, the scanner looks for a later `@` only if the authority is not a plain host (a
 dotted name, `localhost` or an IP literal, with at most a port and a login without a password).
 Across a quote (`"`, `'` or a backtick) followed by spaces or tabs, it also looks after a plain host
-that has a port or a login. If the same quote opens the URL, the next word must close it. A plain host
+that has a port or a login. If the same quote opens the URL, the next word must contain text before
+its closing quote. A separately quoted argument starts a new word. A plain host
 with neither keeps its boundary there.
 It also checks past angle brackets and backticks even after a host, preserving a mention after
 a backtick-quoted command.
