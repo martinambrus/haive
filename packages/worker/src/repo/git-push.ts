@@ -435,8 +435,11 @@ async function setPinnedUpstream(cwd: string, branch: string): Promise<string | 
   const specs = fetch.stdout.split('\0').filter(Boolean);
   // The wildcard in a fetch destination must expand to the same part of
   // the ref as the wildcard in its source. A negative source vetoes the pair.
+  // Git allows at most one wildcard in a refspec side; a pattern with more maps nothing.
   const matchSource = (pattern: string) => {
-    const [prefix = '', suffix] = pattern.split('*');
+    const parts = pattern.split('*');
+    if (parts.length > 2) return null;
+    const [prefix = '', suffix] = parts;
     if (suffix === undefined) return pattern === ref ? '' : null;
     if (
       ref.length < prefix.length + suffix.length ||
@@ -453,7 +456,9 @@ async function setPinnedUpstream(cwd: string, branch: string): Promise<string | 
     const [source, destination] = spec.replace(/^\+/, '').split(':');
     if (!source || !destination) return false;
     const match = matchSource(source);
-    return match !== null && destination.replace('*', () => match) === tracking;
+    const parts = destination.split('*');
+    if (match === null || parts.length > 2) return false;
+    return parts.join(match) === tracking;
   });
   if (mapped && !excluded) {
     const result = await gitRun(cwd, ['branch', `--set-upstream-to=${tracking}`, '--', branch]);
