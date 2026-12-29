@@ -233,16 +233,21 @@ it.each(['ensure-runtime', 'navigate-mailpit'])(
   },
 );
 
-it('T986U-R3 records an Open Mailpit failure thrown after the boot', async () => {
-  runner();
-  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
-  const job = { id: 'job', name: 'navigate-mailpit', data: payload };
-  await failed(job, new Error('desktop did not start in /srv/private/file'));
+it('T986U-R3 records a job failure thrown after the boot, before the transport wrapper', async () => {
+  const job = { id: 'job', name: 'bogus-job', data: payload };
+  await expect(runner()(job)).rejects.toThrow(/Unknown runtime-ensure job/);
   expect(h.writeEvent).toHaveBeenCalledExactlyOnceWith({
     taskId: 'task',
     eventType: 'runtime.ensure.failed',
-    payload: { jobId: 'job', message: 'desktop did not start in [path]' },
+    payload: { jobId: 'job', message: expect.stringContaining('Unknown runtime-ensure job') },
   });
+  // The failed listener sees only the transport-safe error, so it records nothing itself.
+  const [, failed] = h.on.mock.calls.find(([event]) => event === 'failed')!;
+  await failed(
+    { id: 'later', name: 'ensure-runtime', data: payload },
+    new Error('Database operation failed'),
+  );
+  expect(h.writeEvent).toHaveBeenCalledOnce();
 });
 
 it('T986U-R3 names a rebuild failure apart from a boot failure with the same reason', async () => {

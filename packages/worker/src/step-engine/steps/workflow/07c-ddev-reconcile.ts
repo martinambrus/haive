@@ -778,9 +778,13 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
                 sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
               ),
             ),
+            // An Accept on an earlier round's row names the step in its payload.
             and(
-              eq(taskEvents.taskStepId, ctx.taskStepId),
               eq(taskEvents.eventType, 'fix_loop.accepted'),
+              or(
+                eq(taskEvents.taskStepId, ctx.taskStepId),
+                sql`${taskEvents.payload}->>'stepId' = ${ddevReconcileStep.metadata.id}`,
+              ),
             ),
           ),
         ),

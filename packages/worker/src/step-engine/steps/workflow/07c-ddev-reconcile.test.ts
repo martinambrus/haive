@@ -2085,6 +2085,28 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     },
   );
 
+  it('T986U-R3 drops the first backup from advice after an Accept on an earlier round row', async () => {
+    await writeConfig('10.11');
+    m.ddevMigrateDatabase.mockResolvedValue({ exitCode: 1, output: 'interrupted' });
+    await expect(migrate()).rejects.toThrow(AdvisedStepError);
+    const stale = m.ddevSnapshot.mock.calls[0]![1];
+    record({
+      id: 'accept',
+      taskId: 'task-1',
+      taskStepId: 'step-07c',
+      eventType: 'fix_loop.accepted',
+      payload: { round: 1, stepId: '07c-ddev-reconcile' },
+    });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: stale });
+    const next = Object.assign({}, ctx, { taskStepId: 'next-round' });
+    const failure = ddevReconcileStep.apply(next, {
+      formValues: { confirmDbMigration: true },
+    } as never);
+    await expect(failure).rejects.toThrow(AdvisedStepError);
+    expect(m.ddevSnapshot).toHaveBeenCalledTimes(2);
+    await expect(failure).rejects.not.toThrow(stale);
+  });
+
   it('T986U round 2 reuses a failed backup through a plain Retry on the same row', async () => {
     await writeConfig('10.11');
     const row = {
