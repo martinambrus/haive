@@ -323,6 +323,7 @@ describe('ensurePlanMergeWorktree', () => {
           branch: 'main',
           unrelated: false,
           prior,
+          head: (await git(local, ['rev-parse', 'HEAD'])).trim(),
           gitEnv: COMMIT_ENV,
         });
       }

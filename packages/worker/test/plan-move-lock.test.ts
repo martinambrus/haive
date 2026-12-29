@@ -363,6 +363,25 @@ describe('a confirm landing', () => {
     },
   );
 
+  it('confirms a resolved merge on top of a later checkout commit', async () => {
+    fixture(true);
+    const wt = await ensurePlanMergeWorktree(h.repo);
+    expect((await mergeOriginInto(wt, 'main', false, COMMIT_ENV)).conflicts).toEqual(['a.txt']);
+    writeFileSync(path.join(wt, 'a.txt'), 'chosen resolution\n');
+    git(wt, 'add', 'a.txt');
+    const answer = await commitMerge(wt, 'resolved', COMMIT_ENV);
+    writeFileSync(path.join(h.repo, 'mine.txt'), 'later edit\n');
+    git(h.repo, 'add', 'mine.txt');
+    git(h.repo, 'commit', '-am', 'meanwhile');
+    const current = git(h.repo, 'rev-parse', 'HEAD');
+
+    await expect(confirm()).rejects.toThrow('stop after the move');
+    expect(git(h.repo, 'rev-parse', 'HEAD^1')).toBe(current);
+    expect(git(h.repo, 'merge-base', 'HEAD', answer)).toBe(answer);
+    expect(git(h.repo, 'show', 'HEAD:a.txt')).toBe('chosen resolution');
+    expect(git(h.repo, 'show', 'HEAD:mine.txt')).toBe('later edit');
+  });
+
   it('hands back once, after the transaction has let go of the creation lock', async () => {
     fixture(false);
     const before = git(h.repo, 'rev-parse', 'HEAD');

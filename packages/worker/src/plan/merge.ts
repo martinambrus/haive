@@ -98,16 +98,13 @@ export async function preparePlanMergeWorktree(repoPath: string): Promise<string
     const scratch = await headCommit(worktreePath);
     if (scratch !== head && (await idleScratch(repoPath, worktreePath))) {
       // A detached commit outside the checkout's history may be the agent's answer.
-      const landed = await gitRun(repoPath, ['merge-base', '--is-ancestor', scratch, head]);
-      if (landed.code === 0) {
+      if (await isAncestor(repoPath, scratch, head)) {
         await moveScratch(worktreePath, scratch, head, [
           'checkout',
           '--detach',
           '--no-overwrite-ignore',
           head,
         ]);
-      } else if (landed.code !== 1) {
-        throw new Error(`git merge-base (plan merge) failed (exit ${landed.code}).`);
       }
     }
   }
@@ -474,7 +471,7 @@ async function commitOf(worktreePath: string, spec: string): Promise<string | nu
 }
 
 /** The merge commit HEAD is, while it has not landed on the branch; null when HEAD is no such merge.
- *  `head` is its first parent, which a reopened worktree stands on. */
+ *  `head` is its first parent, the checkout tip when the merge started. */
 export async function unlandedResolvedMerge(args: {
   repoPath: string;
   worktreePath: string;
@@ -535,6 +532,73 @@ export async function resolvedWithOrigin(args: {
   );
 }
 
+async function isAncestor(dir: string, older: string, newer: string): Promise<boolean> {
+  const result = await gitRun(dir, ['merge-base', '--is-ancestor', older, newer]);
+  if (result.code === 0) return true;
+  if (result.code === 1) return false;
+  throw new Error(`git merge-base (plan merge) failed (exit ${result.code}).`);
+}
+
+// A first parent with commits outside the checkout may itself hold unlanded work.
+export async function planRevisionBase(
+  repoPath: string,
+  branch: string,
+  firstParent: string,
+): Promise<string> {
+  const head = await commitOf(repoPath, `refs/heads/${branch}`);
+  if (!head) throw new Error('The checkout branch is unavailable. Restore it and retry this step.');
+  return head !== firstParent && (await isAncestor(repoPath, firstParent, head))
+    ? head
+    : firstParent;
+}
+
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+/** Carry a resolved answer forward only when its original base advanced. A reset or
+ * branch switch must not silently bring discarded history back into the checkout. */
+export async function planConfirmationTip(
+  dir: string,
+  head: string,
+  answer: string,
+  gitEnv: Record<string, string>,
+): Promise<string | null> {
+  if (
+    head === answer ||
+    (await isAncestor(dir, head, answer)) ||
+    (await isAncestor(dir, answer, head))
+  )
+    return answer;
+  if (!(await commitOf(dir, `${answer}^2`)) || !(await isAncestor(dir, `${answer}^1`, head))) {
+    return answer;
+  }
+
+  // Keep the scratch answer intact for Revise, even if the landing is held or fails.
+  // Git merges the trees including deletions, renames and modes without touching either index.
+  const merged = await gitRun(dir, ['merge-tree', '--write-tree', '--no-messages', head, answer]);
+  if (merged.code === 1) return null;
+  const tree = merged.stdout.trim();
+  if (merged.code !== 0 || !objectId.test(tree))
+    throw new Error(`git merge-tree (plan merge) failed (exit ${merged.code}).`);
+  const commit = await gitRun(
+    dir,
+    [
+      'commit-tree',
+      tree,
+      '-p',
+      head,
+      '-p',
+      answer,
+      '-m',
+      'Merge resolved plan into updated checkout',
+    ],
+    gitEnv,
+  );
+  const tip = commit.stdout.trim();
+  if (commit.code !== 0 || !objectId.test(tip))
+    throw new Error(`git commit-tree (plan merge) failed (exit ${commit.code}).`);
+  return tip;
+}
+
 /** Reopen the unlanded resolved merge `prior` at its conflicts, as git opens them, for the agent to
  *  resolve again under the new guidance. Only the scratch worktree is written. Nothing of the previous
  *  answer is copied back: its paths, modes and directory/file choices are git's to restore, not a
@@ -545,9 +609,10 @@ export async function reopenResolvedMerge(args: {
   unrelated: boolean;
   gitEnv: Record<string, string>;
   prior: string;
+  head: string;
 }): Promise<PlanMergeAttempt> {
-  const { worktreePath, branch, prior } = args;
-  await moveScratch(worktreePath, prior, `${prior}^1`, ['reset', '--hard', `${prior}^1`]);
+  const { worktreePath, branch, prior, head } = args;
+  await moveScratch(worktreePath, prior, head, ['reset', '--hard', head]);
   return mergeOriginInto(worktreePath, branch, args.unrelated, args.gitEnv);
 }
 

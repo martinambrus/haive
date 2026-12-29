@@ -387,13 +387,44 @@ const revise = (
   });
 
 describe('plan merge: asking for a change after the merge was resolved', () => {
+  it('keeps the answer for Revise when a checkout commit conflicts on Confirm', async () => {
+    const local = await unrelatedPair();
+    const { db } = fakeDb();
+    const { ctx, wt } = await resolved(local, db);
+    const collect = await planMergeStep.detect!(ctx);
+    const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await write(local, 'README.md', 'a new local edit\n');
+    await git(local, ['commit', '-am', 'meanwhile']);
+    const current = (await git(local, ['rev-parse', 'HEAD'])).trim();
+
+    const result = await planMergeStep.apply(ctx, {
+      detected: collect,
+      formValues: { decision: 'confirm' },
+      llmOutput: undefined,
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(result.continueRequested).toBe(true);
+    expect(result.landed).toBe(false);
+    expect(result.summary).toMatch(/conflict.*change something/i);
+    expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(answer);
+    await revise(ctx, await planMergeStep.detect!(ctx));
+    const next = await planMergeStep.detect!(ctx);
+    expect(next.conflicts).toEqual(['README.md']);
+    expect(next.priorResolution?.sha).toBe(answer);
+    expect(promptOf(next)).toContain('both sides');
+    expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(current);
+    expect((await git(local, ['rev-parse', 'HEAD'])).trim()).toBe(current);
+  });
+
   it('reopens the conflicts as git opens them, under the new guidance', async () => {
     const local = await unrelatedPair();
     const { db } = fakeDb();
-    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
     const { ctx, wt } = await resolved(local, db);
     const collect = await planMergeStep.detect!(ctx);
     expect(collect.conflicts).toEqual([]);
+    await git(local, ['commit', '--allow-empty', '-m', 'meanwhile']);
+    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
     expect((await revise(ctx, collect)).continueRequested).toBe(true);
 
     const next = await planMergeStep.detect!(ctx);

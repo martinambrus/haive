@@ -15,7 +15,7 @@ export const PRIOR_MAX_PATHS = 40;
 export const PRIOR_HISTORY_MAX_CHARS = 12_000;
 const PRIOR_READ_MAX_BYTES = 1024 * 1024;
 
-/** The merge commit a reopen took back, and the first parent the worktree stands on afterwards. */
+/** The merge commit a reopen took back, and the base the worktree stands on afterwards. */
 export interface PriorRef {
   sha: string;
   head: string;

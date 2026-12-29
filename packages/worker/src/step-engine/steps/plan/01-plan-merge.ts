@@ -50,7 +50,9 @@ import {
   fetchOrigin,
   headCommit,
   mergeOriginInto,
+  planConfirmationTip,
   planMergeWorktreePath,
+  planRevisionBase,
   removePlanMergeWorktree,
   reopenResolvedMerge,
   requireCompleteHistory,
@@ -390,8 +392,9 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
             last?.role === 'user'
               ? await unlandedResolvedMerge({ repoPath: ctx.repoPath, worktreePath, branch })
               : null;
+          if (unlanded) unlanded.head = await planRevisionBase(ctx.repoPath, branch, unlanded.head);
           // Before the reset takes the answer back, and not twice for one that a crash left half taken.
-          if (unlanded && unlanded.sha !== priorRef?.sha) {
+          if (unlanded && (unlanded.sha !== priorRef?.sha || unlanded.head !== priorRef.head)) {
             await ctx.db.insert(schema.taskEvents).values({
               taskId: ctx.taskId,
               taskStepId: ctx.taskStepId,
@@ -407,6 +410,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
                 unrelated: gap.unrelated,
                 gitEnv: identity,
                 prior: unlanded.sha,
+                head: unlanded.head,
               })
             : null;
           const attempt =
@@ -693,15 +697,24 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       userId: ctx.userId,
       repositoryId: d.repositoryId,
     });
-    const sha = await commitMerge(d.worktreePath, `Merge origin/${d.branch}`, identity);
+    const answer = await commitMerge(d.worktreePath, `Merge origin/${d.branch}`, identity);
     await seedPlanBaseFromCheckout(ctx.db, d.repositoryId, ctx.repoPath);
+    const before = await headCommit(ctx.repoPath);
+    const sha = await planConfirmationTip(ctx.repoPath, before, answer, identity);
+    if (sha === null) {
+      result.summary =
+        'The checkout advanced and the new commits conflict with the resolution. ' +
+        'Describe what to keep and choose “Change something” to resolve again on the current checkout. The previous answer is available for reference.';
+      await recordMessage(ctx.db, ctx.taskId, ctx.taskStepId, 'assistant', result.summary);
+      result.continueRequested = true;
+      return result;
+    }
 
     const repositoryId = d.repositoryId;
     // Another task working in the checkout itself (no worktree of its own) has it moved under it.
     const fence = (conn: Parameters<typeof checkoutHoldingTasks>[0]) =>
       checkoutHoldingTasks(conn, repositoryId, { excludeTaskId: ctx.taskId, rootOnly: true });
     const kept: KeptFiles = new Map();
-    const before = await headCommit(ctx.repoPath);
     let refusal: string | null = null;
     let movedFrom: string | null = null;
     try {
