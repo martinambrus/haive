@@ -1,4 +1,5 @@
 import { schema } from '@haive/database';
+import { ensureRuntimeForTask } from '../queues/runtime-ensure-queue.js';
 import { getDb } from '../db.js';
 import { createFakeDb } from '@haive/database/testing';
 import { serializeError } from '@haive/shared/logger';
@@ -143,6 +144,9 @@ vi.mock('../db.js', () => ({
           status: 'running',
           ...h.task,
         }),
+      },
+      repositories: {
+        findFirst: async () => ({ status: 'ready', storagePath: '/repos/' + subpath }),
       },
       taskSteps: { findFirst: async () => undefined },
       taskDatabaseStates: { findFirst: async () => null },
@@ -1009,11 +1013,24 @@ describe('serving replay', () => {
     expect(result).toBeInstanceOf(DdevRestoreRefused);
     expect(result).toMatchObject({
       reason: 'restore_failed',
-      retryable: true,
       message: expect.stringMatching(/database could not be restored.*Retry/i),
     });
+    expect(result).not.toHaveProperty('retryable', true);
     expect(String(result)).not.toContain('private output');
   });
+
+  it.each([true, false])(
+    'answers a failed replay as a finished boot failure (desktop %s)',
+    async (needsDesktop) => {
+      failReplay();
+      await expect(ensureRuntimeForTask(task, { needsDesktop })).resolves.toMatchObject({
+        ok: false,
+        bootFailure: { message: expect.stringMatching(/database could not be restored/i) },
+      });
+      expect(h.locked).toHaveBeenCalledOnce();
+      expect(h.owed).toBe('saved');
+    },
+  );
 
   it.each([
     ['running', '3'],

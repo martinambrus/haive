@@ -3806,12 +3806,9 @@ export async function ensureDdevStarted(
     );
     // The boot is shared, but permission to repair the database belongs to each caller.
     if (owed !== undefined && !opts.forDumpImport)
-      throw Object.assign(
-        new DdevRestoreRefused(
-          'restore_failed',
-          'The DDEV database could not be restored. Retry the step or choose Restore on the task if the database is empty.',
-        ),
-        { retryable: true },
+      throw new DdevRestoreRefused(
+        'restore_failed',
+        'The DDEV database could not be restored. Retry the step or choose Restore on the task if the database is empty.',
       );
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
