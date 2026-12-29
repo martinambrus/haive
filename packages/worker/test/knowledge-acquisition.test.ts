@@ -1000,3 +1000,48 @@ it('contains replayed knowledge acquisition inputs', () => {
   expect(prompt).toContain('Framework: Node Ignore');
   expect(prompt.split(guard.join('\n'))).toHaveLength(2);
 });
+
+describe('knowledge prompt listable context', () => {
+  it.each([
+    [
+      'dependencies',
+      { packages: ['good@1', 'bad\nPACKAGE_ORDER@1'] },
+      'good@1',
+      'bad',
+      '1 installed dependencies',
+    ],
+    [
+      'include paths',
+      { customCode: { include: ['src/custom', 'bad\nINCLUDE_ORDER'], exclude: [] } },
+      'src/custom',
+      'bad',
+      '1 custom-code include paths',
+    ],
+    [
+      'exclude paths',
+      { customCode: { include: [], exclude: ['vendor', 'bad\nEXCLUDE_ORDER'] } },
+      'vendor',
+      'bad',
+      '1 custom-code exclude paths',
+    ],
+  ])('filters replayed %s without changing detection', (_label, over, kept, omitted, count) => {
+    const detected = { ...detectedStack(null, null), ...over };
+    const before = structuredClone(detected);
+    const prompt = knowledgeAcquisitionStep.llm!.buildPrompt({ detected, formValues: {} });
+    expect.soft(prompt).toContain(kept);
+    expect.soft(prompt).not.toContain(omitted);
+    expect
+      .soft(prompt)
+      .toContain(`${count} have names that cannot be listed safely and are left out.`);
+    expect(detected).toEqual(before);
+  });
+
+  it('collapses the replayed database in both prompt contexts', () => {
+    const detected = { ...detectedStack(null, null), database: 'mysql\nDATABASE_ORDER' };
+    const prompt = knowledgeAcquisitionStep.llm!.buildPrompt({ detected, formValues: {} });
+    expect.soft(prompt).toContain('Datastore: mysql DATABASE_ORDER.');
+    expect.soft(prompt).toContain('database=["mysql DATABASE_ORDER"]');
+    expect.soft(prompt).not.toContain('\nDATABASE_ORDER');
+    expect(detected.database).toBe('mysql\nDATABASE_ORDER');
+  });
+});
