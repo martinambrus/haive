@@ -203,7 +203,9 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // An edited command (even on a known framework) has no such guarantee.
     const custom = d.framework === 'unknown' || command !== commandFor(d.framework);
     // The runner can be gone since 01c. A handle rebuilt from the task id would exec into nothing.
-    const handle = await ensureDdevWithProgress(ctx, d.repoSubpath);
+    const handle = await ensureDdevWithProgress(ctx, d.repoSubpath, {
+      handlesPendingRestore: true,
+    });
     const pending = await pendingDatabaseRestore(ctx.db, ctx.taskId);
     // As in 07c and CLI admission: a project that omits its database has nothing to restore into.
     if (pending && !(await explicitlyOmitsDatabase(handle))) {

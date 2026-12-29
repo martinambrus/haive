@@ -490,6 +490,13 @@ describe('gate-2 live browser bring-up', () => {
     },
   );
 
+  it('keeps a failed serving replay out of the Reject diagnosis', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      new DdevRestoreRefused('restore_failed', 'The DDEV database could not be restored. Retry.'),
+    );
+    await expectAcquisitionFailure();
+  });
+
   it('keeps an unverified runner on resume out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(
       new DdevRestoreRefused('foreign-runner', 'Cannot verify the exited runner and its workspace'),

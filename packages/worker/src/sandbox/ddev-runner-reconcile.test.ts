@@ -1,4 +1,6 @@
 import { schema } from '@haive/database';
+import { ensureRuntimeForTask } from '../queues/runtime-ensure-queue.js';
+import { getDb } from '../db.js';
 import { createFakeDb } from '@haive/database/testing';
 import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
@@ -135,13 +137,24 @@ vi.mock('../db.js', () => ({
   getDb: () => ({
     select: steps.db.select,
     query: {
-      tasks: { findFirst: async () => ({ repositoryId: 'repo', status: 'running', ...h.task }) },
+      tasks: {
+        findFirst: async () => ({
+          userId: 'user',
+          repositoryId: 'repo',
+          status: 'running',
+          ...h.task,
+        }),
+      },
+      repositories: {
+        findFirst: async () => ({ status: 'ready', storagePath: '/repos/' + subpath }),
+      },
       taskSteps: { findFirst: async () => undefined },
       taskDatabaseStates: { findFirst: async () => null },
     },
   }),
 }));
-vi.mock('./runtime-admission.js', () => ({
+vi.mock('./runtime-admission.js', async (original) => ({
+  ...(await original<typeof import('./runtime-admission.js')>()),
   acquireRuntimeSlot: h.acquire,
   markBrowserDesktopDown: h.down,
 }));
@@ -166,7 +179,11 @@ import {
 import { runnerCheckoutMatches } from './checkout-identity.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError, DdevBoots } from './ddev-boot-cancellation.js';
-import { withDdevProgress } from '../step-engine/steps/workflow/_app-runtime.js';
+import {
+  ensureAppServing,
+  ensureDdevWithProgress,
+  withDdevProgress,
+} from '../step-engine/steps/workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
   DdevRunnerStartError,
@@ -186,6 +203,7 @@ import {
   retireDdevRunner,
   restoreExistingDdevDatabase,
   restoreEmptyDdevDatabase,
+  restoreRefusalText,
 } from './ddev-runner.js';
 import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
 
@@ -218,6 +236,7 @@ beforeEach(() => {
   h.mounts = undefined;
   h.settle.mockImplementation(async () => {
     h.owed = undefined;
+    h.probeOnly = false;
     h.started = false;
   });
   h.settle.mockClear();
@@ -961,6 +980,195 @@ it.each([
   },
 );
 
+describe('serving replay', () => {
+  function servingContext() {
+    return {
+      db: getDb(),
+      taskId: task,
+      repoPath: '/repos/' + subpath,
+      logger: { info, warn, error: vi.fn(), debug: vi.fn() },
+    };
+  }
+
+  beforeEach(() => {
+    h.direct = false;
+    h.owed = 'saved';
+    counting('0');
+  });
+
+  function failReplay() {
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args.at(-1)?.includes('ddev snapshot restore saved'))
+        throw Object.assign(new Error('restore failed'), { code: 1, stderr: 'private output' });
+      return docker(bin, args);
+    });
+  }
+
+  it('refuses the running app and keeps the failed restore owed', async () => {
+    failReplay();
+    const result = await ensureAppServing(servingContext()).catch((error: unknown) => error);
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.owed).toBe('saved');
+    expect(h.settle).not.toHaveBeenCalled();
+    expect(result).toBeInstanceOf(DdevRestoreRefused);
+    expect(result).toMatchObject({
+      reason: 'restore_failed',
+      message: expect.stringMatching(
+        /database could not be restored.*Restore.*Keep the live database/i,
+      ),
+    });
+    expect(result).not.toHaveProperty('retryable', true);
+    expect(String(result)).not.toContain('private output');
+  });
+
+  it.each([
+    ['saved', 'running', /Restore if empty or Keep the live database if tables exist\.$/],
+    [null, 'running', /Restore if empty or Rebuild DDEV if tables exist\.$/],
+    ['saved', 'completed', /This ended task has no recovery action\.$/],
+  ] as const)(
+    'names only the choices the task offers (snapshot %s, task %s)',
+    async (owed, status, text) => {
+      h.task = { status };
+      try {
+        const message = await restoreRefusalText('task-1', owed);
+        expect(message).toMatch(/^The DDEV database could not be restored\. /);
+        expect(message).toMatch(text);
+        expect(Buffer.byteLength(message)).toBeLessThanOrEqual(123);
+      } finally {
+        h.task = null;
+      }
+    },
+  );
+
+  it.each(['running', 'completed'])('words a rename backup for a %s task', async (status) => {
+    h.task = { status };
+    try {
+      const message = await restoreRefusalText('task-1', 'haive-pre-rename-task-1-20261229');
+      expect(message).toContain('Discard rename restore');
+      expect(message).not.toContain('Keep the live database');
+      expect(Buffer.byteLength(message)).toBeLessThanOrEqual(123);
+    } finally {
+      h.task = null;
+    }
+  });
+
+  it.each([true, false])(
+    'answers a failed replay as a finished boot failure (desktop %s)',
+    async (needsDesktop) => {
+      failReplay();
+      const result = await ensureRuntimeForTask(task, { needsDesktop });
+      expect(result.ok).toBe(false);
+      expect(result.bootFailure?.message).toMatch(
+        /database could not be restored.*Restore.*Keep the live database/i,
+      );
+      expect(result.bootFailure?.message).not.toContain('…');
+      expect(h.locked).toHaveBeenCalledOnce();
+      expect(h.owed).toBe('saved');
+    },
+  );
+
+  it.each([
+    ['running', '3'],
+    ['running', null],
+    ['stopped', '3'],
+    ['stopped', null],
+  ] as const)('refuses the next ensure with project %s and %s tables', async (project, tables) => {
+    failReplay();
+    await expect(ensureAppServing(servingContext())).rejects.toMatchObject({
+      reason: 'restore_failed',
+    });
+    h.project = project;
+    counting(tables);
+    const onReady = vi.fn();
+    await expect(ensureDdevStarted(task, subpath, { onReady })).rejects.toMatchObject({
+      reason: 'restore_failed',
+    });
+    expect(onReady).not.toHaveBeenCalled();
+    expect(h.locked).toHaveBeenCalledOnce();
+    expect(h.owed).toBe('saved');
+  });
+
+  it.each(['running', 'stopped'])(
+    'admits a project that omits its owed database (%s)',
+    async (project) => {
+      h.project = project;
+      h.owed = renameDump;
+      counting(null);
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) =>
+        args.at(-1)?.includes('configyaml') ? { stdout: omitted, stderr: '' } : docker(bin, args),
+      );
+      await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({ taskId: task });
+      expect(h.owed).toBe(renameDump);
+    },
+  );
+
+  it('offers Discard rename restore instead of Keep for a rename, even over VNC', async () => {
+    h.owed = renameDump;
+    counting('3');
+    const { bootFailure } = await ensureRuntimeForTask(task);
+    expect(bootFailure?.message).toMatch(
+      /database could not be restored.*Restore.*Discard rename restore/i,
+    );
+    expect(bootFailure?.message).not.toContain('Keep');
+    expect(bootFailure?.message).not.toContain('…');
+  });
+
+  it('still admits a dump import to repair the failed restore', async () => {
+    failReplay();
+    await expect(
+      ensureDdevWithProgress(servingContext(), subpath, { handlesPendingRestore: true }),
+    ).resolves.toMatchObject({ taskId: task });
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.owed).toBe('saved');
+    expect(h.settle).not.toHaveBeenCalled();
+  });
+
+  it('refuses even a dump import while the restore lock is busy', async () => {
+    h.locked.mockReturnValueOnce('busy');
+    await expect(
+      ensureDdevStarted(task, subpath, { handlesPendingRestore: true }),
+    ).rejects.toMatchObject({
+      reason: 'busy',
+      retryable: true,
+    });
+    expect(h.owed).toBe('saved');
+  });
+
+  it('returns the running app after successful replay', async () => {
+    await expect(ensureAppServing(servingContext())).resolves.toMatchObject({
+      mode: 'ddev',
+      handle: { taskId: task },
+    });
+    expect(ran('ddev snapshot restore saved')).toBe(true);
+    expect(h.owed).toBeUndefined();
+    expect(h.settle).toHaveBeenCalledOnce();
+  });
+
+  it.each(['app', 'import'])(
+    'keeps the import exception local when %s calls first',
+    async (first) => {
+      failReplay();
+      const onReady = vi.fn();
+      const app = () => ensureDdevStarted(task, subpath, { onReady });
+      const repair = () => ensureDdevStarted(task, subpath, { handlesPendingRestore: true });
+      const results = await Promise.allSettled(
+        first === 'app' ? [app(), repair()] : [repair(), app()],
+      );
+      if (first === 'import') results.reverse();
+      expect(results[0]).toMatchObject({
+        status: 'rejected',
+        reason: { reason: 'restore_failed' },
+      });
+      expect(results[1]).toMatchObject({ status: 'fulfilled', value: { taskId: task } });
+      expect(onReady).not.toHaveBeenCalled();
+      expect(h.locked).toHaveBeenCalledOnce();
+      expect(h.owed).toBe('saved');
+    },
+  );
+});
+
 it.each([
   ['restores', '0', true],
   ['leaves', '12', false],
@@ -970,7 +1178,9 @@ it.each([
   countAfterDispatch('3');
   counting(tables);
 
-  await ensureDdevStarted(task, subpath);
+  const boot = ensureDdevStarted(task, subpath);
+  if (restores) await expect(boot).resolves.toMatchObject({ taskId: task });
+  else await expect(boot).rejects.toMatchObject({ reason: 'restore_failed' });
 
   const commands = h.exec.mock.calls.map(([, args]) => (args as string[]).at(-1) ?? '');
   expect(commands.some((c) => c.includes(`ddev snapshot restore haive-access-${task}-0`))).toBe(
@@ -988,8 +1198,8 @@ it.each([
   h.owed = `haive-access-${task}-0`;
   counting(tables);
 
-  await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject({
-    projectDir: `/repos/${subpath}`,
+  await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+    reason: 'restore_failed',
   });
   await retireDdevRunner(task, subpath, remove);
 
@@ -1252,7 +1462,9 @@ it('keeps the rename restore owed when a post-start hook creates a table on warm
   h.project = 'stopped';
   h.owed = renameDump;
   counting('1');
-  await ensureDdevStarted(task, subpath);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+    reason: 'restore_failed',
+  });
   expect(ran('ddev start')).toBe(true);
   expect(ran('ddev snapshot restore')).toBe(false);
   expect(h.owed).toBe(renameDump);
@@ -2960,7 +3172,9 @@ it.each(['0', '4'])(
     exitedRunner();
     countAfterDispatch('3');
     counting(tables);
-    await ensureDdevStarted(task, subpath);
+    const boot = ensureDdevStarted(task, subpath);
+    if (tables === '0') await expect(boot).resolves.toMatchObject({ taskId: task });
+    else await expect(boot).rejects.toMatchObject({ reason: 'restore_failed' });
     const calls = h.exec.mock.calls.map(([, args]) => args);
     expect(calls).toContainEqual(['start', 'runner-id']);
     expect(h.down).toHaveBeenCalledExactlyOnceWith(ddevRunnerName(task));
@@ -2984,7 +3198,9 @@ it.each([false, true])(
     h.probeOnly = probeOnly;
     counting('4');
 
-    await ensureDdevStarted(task, subpath);
+    const boot = ensureDdevStarted(task, subpath);
+    if (probeOnly) await expect(boot).resolves.toMatchObject({ taskId: task });
+    else await expect(boot).rejects.toMatchObject({ reason: 'restore_failed' });
 
     expect(verbs()).toContain('start');
     expect(h.settle).not.toHaveBeenCalled();
@@ -3258,7 +3474,10 @@ it.each(['CLI', 'serving', 'warm'])(
     counting('3');
     if (mode === 'CLI')
       await restoreExistingDdevDatabase(task, subpath, new AbortController().signal);
-    else await ensureDdevStarted(task, subpath);
+    else
+      await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+        reason: 'restore_failed',
+      });
     expect(h.settle).not.toHaveBeenCalled();
     expect(h.owed).toBe('saved');
     expect(ran('ddev snapshot restore')).toBe(false);
@@ -3515,7 +3734,9 @@ it.each(['0', '3', null])(
       expect.soft(result).toEqual({ scanned: 2, reaped: 0 });
       expect.soft(reap).not.toHaveBeenCalled();
       expect.soft(await ddevHoldsUnrestoredWork('replacement', task)).toBe(true);
-      await ensureDdevStarted(task, subpath);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+        reason: 'restore_failed',
+      });
       expect(h.exec.mock.calls.filter(([, args]) => args[0] === 'rm')).toEqual([]);
     }
     expect(h.owed).toBe(renameDump);

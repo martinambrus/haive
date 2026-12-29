@@ -429,8 +429,9 @@ export async function reconcileRunnerAccess(
         const ready = await withRunnerReplacement(taskId, async () => {
           const handle = await ensureDdevWithProgress({ taskId, db }, repoSubpath, {
             removalGuard: guard(mark),
+            handlesPendingRestore: true,
           });
-          // Even a shared ensure can return a serving handle for an import after a failed restore.
+          // Reuse leaves a restore owed when existing tables could hold later work.
           // Keep the replacement recorded until its database has actually recovered.
           const pending = await pendingDatabaseRestore(db, taskId);
           if (!pending) return true;

@@ -3402,8 +3402,10 @@ export async function probeDdevRecovery(
 }
 
 /** Ensure the task's DDEV env is up and `ddev start`-ed, booting it if not.
- *  Idempotent: returns the existing handle when DDEV is already running (so a
- *  prior `import-db` is preserved). Recovery has three paths (decideDdevRecovery):
+ *  Idempotent: reuses a serving runner to preserve a prior `import-db`.
+ *  While the final runner still owes a restore, only a caller that handles the
+ *  obligation itself (`handlesPendingRestore`) gets it; every other caller is refused.
+ *  Recovery has three paths (decideDdevRecovery):
  *  `reuse` (already serving), `warm-start` (runner container + nested dockerd
  *  alive but the project is not serving — restart in place: no image re-pull, and NO
  *  snapshot restore so the live nested DB is kept), or `cold-boot` (runner absent or
@@ -3415,7 +3417,8 @@ export async function probeDdevRecovery(
  *  failure — e.g. a task that just implemented `.ddev` (01c skipped early), where
  *  the browser-verify step boots the new config and a boot failure routes back
  *  to the dev. */
-const ddevBoots = new DdevBoots<DdevRunnerHandle>();
+type DdevBootResult = { handle: DdevRunnerHandle; owed: string | null | undefined };
+const ddevBoots = new DdevBoots<DdevBootResult>();
 
 export class DdevRebuildRefusedError extends Error {
   constructor(readonly refusal: DdevRebuildRefusal) {
@@ -3434,7 +3437,8 @@ export class DdevRestoreRefused extends Error {
       | 'database_omitted'
       | 'probe-unknown'
       | 'database_empty'
-      | 'snapshot_failed',
+      | 'snapshot_failed'
+      | 'restore_failed',
     message: string,
   ) {
     super(message);
@@ -3751,6 +3755,8 @@ export async function ensureDdevStarted(
     onPhase?: (line: string) => void;
     signal?: AbortSignal;
     onReady?: (handle: DdevRunnerHandle) => Promise<void>;
+    /** The caller imports a dump or checks the pending restore itself before using the database. */
+    handlesPendingRestore?: boolean;
     /** A true result means 07c already started and restored the renamed project. */
     beforeProjectStart?: (handle: DdevRunnerHandle) => Promise<boolean>;
     removalGuard?: RemovalGuard;
@@ -3762,7 +3768,7 @@ export async function ensureDdevStarted(
     // calls would then collide on the fixed container name (`docker run --name`
     // conflict) and fail the loser. The first call's in-flight promise serves both.
     let configured = false;
-    const handle = await ddevBoots.ensure(
+    const { handle, owed } = await ddevBoots.ensure(
       taskId,
       opts.signal,
       (signal) =>
@@ -3775,20 +3781,33 @@ export async function ensureDdevStarted(
           },
           async (scope) => {
             const bootOpts = { ...opts, signal };
-            let handle = await ensureDdevStartedInner(taskId, repoSubpath, bootOpts, scope);
+            const initial = await ensureDdevStartedInner(taskId, repoSubpath, bootOpts, scope);
             scope.throwIfAborted();
-            handle = await reconcileDdevAccess(taskId, repoSubpath, handle, bootOpts, scope);
+            const handle = await reconcileDdevAccess(taskId, repoSubpath, initial, bootOpts, scope);
+            scope.throwIfAborted();
+            // A replay can leave partial tables, and access reconciliation can replace
+            // the runner and settle the restore. Check what the final runner still owes.
+            const snapshot = await owedDatabaseRestore(getDb(), taskId);
+            const owed =
+              snapshot !== undefined && !(await explicitlyOmitsDatabase(handle, signal))
+                ? snapshot
+                : undefined;
             scope.throwIfAborted();
             // Keep cancellation armed through debugging/database wiring, including its restart.
-            await opts.onReady?.(handle);
-            configured = true;
-            scope.throwIfAborted();
-            return handle;
+            if (owed === undefined || opts.handlesPendingRestore) {
+              await opts.onReady?.(handle);
+              configured = true;
+              scope.throwIfAborted();
+            }
+            return { handle, owed };
           },
         ),
       // A caller with its own registry check cannot join a boot that would skip it.
       opts.beforeProjectStart ? Symbol(repoSubpath) : repoSubpath,
     );
+    // Each caller sharing the boot must handle an owed restore or refuse the runner.
+    if (owed !== undefined && !opts.handlesPendingRestore)
+      throw new DdevRestoreRefused('restore_failed', await restoreRefusalText(taskId, owed));
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
     if (opts.signal?.aborted) throw new DdevBootAbortedError();
@@ -4215,6 +4234,28 @@ function ddevLifecycleBusyError(): Error {
     ),
     { retryable: true },
   );
+}
+
+/** Names only the choices the task offers for this obligation. A boot failure shown by VNC
+ *  carries at most 123 bytes, so each text stays under that. */
+export async function restoreRefusalText(taskId: string, owed: string | null): Promise<string> {
+  const head = 'The DDEV database could not be restored. ';
+  const rename = isRenameBackup(taskId, owed);
+  if (await taskHasEnded(taskId))
+    return (
+      head +
+      (rename
+        ? 'Only Discard rename restore is available for this ended task.'
+        : 'This ended task has no recovery action.')
+    );
+  if (rename)
+    return (
+      head + 'On the task, choose Restore if empty or Discard rename restore to accept it as is.'
+    );
+  // A probe obligation names no snapshot, so Keep is not offered for it.
+  if (owed === null)
+    return head + 'On the task, choose Restore if empty or Rebuild DDEV if tables exist.';
+  return head + 'On the task, choose Restore if empty or Keep the live database if tables exist.';
 }
 
 /** A failed task can retry. Completion, cancellation and repository deletion discard its runtime. */

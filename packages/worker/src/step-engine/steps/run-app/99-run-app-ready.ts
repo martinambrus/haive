@@ -15,7 +15,12 @@ import {
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
 import { ensureAppServing } from '../workflow/_app-runtime.js';
-import { ddevMailpitUrls, runnerExec, startBrowserDesktop } from '../../../sandbox/ddev-runner.js';
+import {
+  DdevRestoreRefused,
+  ddevMailpitUrls,
+  runnerExec,
+  startBrowserDesktop,
+} from '../../../sandbox/ddev-runner.js';
 import {
   appRunnerExec,
   startBrowserDesktop as startAppBrowserDesktop,
@@ -62,6 +67,7 @@ interface RunAppReadyDetect {
   appUrl: string | null;
   /** A failed ensure also leaves mode 'none'. Older parked forms lack this distinction. */
   runtimeFailed?: boolean;
+  restoreRefusal?: string;
   /** Drives the in-app VNC panel (BrowserVncPanel); offered when direct access is not in use.
    *  `mailpitUrl` is the DDEV project's mail catcher; OPTIONAL because detect_output is
    *  persisted and only rebuilt when null, so a step parked before the field existed
@@ -133,6 +139,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     // at a dead app. Admission refusals defer the gate. Other failures still render it.
     let mode: RunAppReadyDetect['mode'] = 'none';
     let runtimeFailed = false;
+    let restoreRefusal: string | undefined;
     let desktopReady = false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
@@ -171,6 +178,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
         throw err;
       runtimeFailed = mode === 'none';
+      if (runtimeFailed && err instanceof DdevRestoreRefused && err.reason === 'restore_failed')
+        restoreRefusal = safeErrorMessage(err);
       ctx.logger.warn(
         { errorClass: safeErrorDetails(err).name, taskId: ctx.taskId },
         'run-app-ready: runtime/browser bring-up failed',
@@ -283,6 +292,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       mode,
       appUrl,
       runtimeFailed,
+      restoreRefusal,
       // A parked direct form can switch to VNC without another detect.
       liveBrowser:
         mode !== 'none' && (!directAccess || mode !== 'host')
@@ -322,7 +332,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
             // No address: a parked step's form is stored once, while a browser-access change replaces
             // the runner on other ports. The direct panel below reads the live links.
             ...(detected.runtimeFailed
-              ? ['The app runtime failed to start.']
+              ? [detected.restoreRefusal ?? 'The app runtime failed to start.']
               : [
                   detected.appUrl ? 'The app is running.' : 'The app runtime is starting.',
                   detected.liveBrowser?.available === false

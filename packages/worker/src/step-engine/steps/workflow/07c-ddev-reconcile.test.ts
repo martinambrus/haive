@@ -909,6 +909,9 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       );
       if (snapshot) await expect(retry).rejects.toThrow(snapshot);
       expect(m.ensureDdevWithProgress).toHaveBeenCalledBefore(m.pendingDatabaseRestore);
+      expect(m.ensureDdevWithProgress.mock.calls[0]?.[2]).toMatchObject({
+        handlesPendingRestore: true,
+      });
       expect(m.ddevRestart).not.toHaveBeenCalled();
     },
   );

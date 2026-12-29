@@ -281,6 +281,7 @@ describe('06a-db-migrate apply: the runner is ensured before anything execs into
       expect(ensureDdevWithProgress).toHaveBeenCalledWith(
         expect.objectContaining({ taskId: 'task-1' }),
         'sub',
+        { handlesPendingRestore: true },
       );
       const ensureAt = vi.mocked(ensureDdevWithProgress).mock.invocationCallOrder[0]!;
       const firstExecAt = vi.mocked(ddevExec).mock.invocationCallOrder[0]!;
