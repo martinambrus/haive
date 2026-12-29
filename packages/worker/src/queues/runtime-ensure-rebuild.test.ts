@@ -346,6 +346,27 @@ describe('the ensure job reports runtime progress on the job', () => {
     expect(updateProgress).toHaveBeenCalledWith({ heartbeat: 'Starting containers…' });
   });
 
+  it('T986-66 publishes the Mailpit boot heartbeat and live line', async () => {
+    const updateProgress = vi.fn();
+    h.ensure.mockImplementationOnce(async ({ emitProgress }) => {
+      await emitProgress?.('Starting containers…', 'heartbeat');
+      await emitProgress?.('Creating web container');
+      return null;
+    });
+    await runner()({ name: 'navigate-mailpit', data: payload, updateProgress });
+    expect(updateProgress.mock.calls).toEqual([
+      [{ heartbeat: 'Starting containers…' }],
+      ['Creating web container'],
+    ]);
+  });
+
+  it('T986-66 reports the rebuild before recovery is queued', async () => {
+    const updateProgress = vi.fn();
+    await runner()({ name: 'rebuild-ddev', data: payload, updateProgress });
+    expect(updateProgress).toHaveBeenCalledWith(expect.stringMatching(/rebuild/i));
+    expect(updateProgress).toHaveBeenCalledBefore(h.add);
+  });
+
   it('writes the progress line to the job', async () => {
     const updateProgress = vi.fn(async () => {});
     await expect(runEnsure(updateProgress)).resolves.toMatchObject({ ok: false });
