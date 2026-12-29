@@ -100,7 +100,7 @@ export async function checkPlanScratchOwner(root: string, taskId: string) {
 }
 
 export type PlanScratchRefusal =
-  | { reason: 'plan_merge_unowned' }
+  | { reason: 'plan_merge_unowned' | 'plan_merge_unverified' }
   | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
   | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string };
 
@@ -127,24 +127,44 @@ export async function planScratchRefusal(
     });
     if (live) return { reason: 'plan_merge_open', taskId: live.id };
   }
-  const scratch = await scratchState(root);
+  let scratch: Awaited<ReturnType<typeof scratchState>>;
+  try {
+    scratch = await scratchState(root);
+  } catch {
+    // A refusal, not a server error, so the person learns what to check.
+    return { reason: 'plan_merge_unverified' };
+  }
   if (!scratch || !(await holdsAnswer(root, scratch))) return null;
   const candidates = await tx.query.tasks.findMany({
     where: and(scope, scratch.owner ? eq(schema.tasks.id, scratch.owner) : undefined),
     columns: { id: true, status: true, createdAt: true, completedAt: true },
     orderBy: [desc(schema.tasks.createdAt), desc(schema.tasks.id)],
   });
-  // A legacy Retry can finish after a task opened later. Prefer that outcome
-  // unless the newest task itself was cancelled. Cancelling an older failure
-  // changes its completion time without giving it a newer conversation's answer.
   let holder = candidates[0];
-  if (holder?.status === 'failed' || holder?.status === 'completed') {
-    for (const row of candidates) {
+  if (!scratch.owner) {
+    // An unmarked scratch predates the owner record, and only task history can name its
+    // holder. With no conversation at all, none left it. Otherwise only the latest
+    // outcome can have left it. A cancel is named only on the newest task, whose own
+    // cleanup would have removed the scratch: cancelling an older task says nothing
+    // about whose answer it is, so no cleanup is re-requested on that guess.
+    if (!holder) return null;
+    if (!(PLAN_MERGE_LIVE_STATUSES as readonly string[]).includes(holder.status)) {
+      const newest = holder;
+      const ended = candidates.filter((row) =>
+        ['failed', 'cancelled', 'completed'].includes(row.status),
+      );
+      holder = ended.reduce<(typeof ended)[number] | undefined>(
+        (latest, row) =>
+          !latest || (row.completedAt ?? row.createdAt) > (latest.completedAt ?? latest.createdAt)
+            ? row
+            : latest,
+        undefined,
+      );
       if (
-        (row.status === 'failed' || row.status === 'completed') &&
-        (row.completedAt ?? row.createdAt) > (holder.completedAt ?? holder.createdAt)
+        holder?.status !== 'failed' &&
+        !(holder?.status === 'cancelled' && holder.id === newest.id)
       )
-        holder = row;
+        return { reason: 'plan_merge_unowned' };
     }
   }
   if (!holder || holder.status === 'completed') return { reason: 'plan_merge_unowned' };

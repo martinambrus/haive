@@ -30,7 +30,7 @@ vi.mock('@haive/shared', async (original) => ({
 }));
 
 import { execFileSync } from 'node:child_process';
-import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnPlanTask } from '../src/lib/spawn-plan-task.js';
@@ -165,6 +165,87 @@ describe('plan merge admission after a failed conversation', () => {
       }
     },
   );
+
+  // An unmarked scratch: only task history can name its holder.
+  it.each([
+    [
+      'a failure after a newer cancel',
+      [
+        ['failed', 1, 4],
+        ['cancelled', 2, 3],
+      ],
+      'plan_merge_failed',
+      0,
+    ],
+    [
+      'a cancel of an older task',
+      [
+        ['cancelled', 1, 4],
+        ['failed', 2, 3],
+      ],
+      'plan_merge_unowned',
+      null,
+    ],
+    ['no conversation at all', [], null, null],
+  ] as const)(
+    'names the holder of an unmarked answer after %s',
+    async (_name, history, code, named) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-legacy-'));
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      try {
+        await cp(template, root, { recursive: true });
+        git(root, 'worktree', 'add', '-q', '--detach', scratch);
+        git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        const ids = history.map(() => randomUUID());
+        history.forEach(([status, created, completed], i) =>
+          fake.insert(schema.tasks, {
+            id: ids[i],
+            userId: USER,
+            repositoryId: REPO,
+            type: 'plan_merge',
+            title: 'Merge',
+            status,
+            createdAt: new Date(created),
+            completedAt: new Date(completed),
+          }),
+        );
+        const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+        expect(enqueueCancelJob).not.toHaveBeenCalled();
+        if (!code) {
+          expect(res.status).toBe(201);
+          return;
+        }
+        expect(res.status).toBe(409);
+        const body = (await res.json()) as Record<string, unknown>;
+        expect(body).toMatchObject({ code });
+        expect(body.taskId).toBe(named === null ? undefined : ids[named]);
+        if (code === 'plan_merge_unowned')
+          expect(body.error).toContain('git worktree remove --force .haive/worktrees/plan-merge');
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses a scratch it cannot verify instead of failing the request', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-unverified-'));
+    try {
+      await cp(template, root, { recursive: true });
+      await mkdir(path.join(root, '.haive/worktrees/plan-merge'), { recursive: true });
+      await writeFile(path.join(root, '.haive/worktrees/plan-merge/.git'), 'gitdir: missing\n');
+      fake.patch(schema.repositories, REPO, { storagePath: root });
+      const res = await app.request('/' + REPO + '/plan/merge', { method: 'POST', body: '{}' });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        code: 'plan_merge_unverified',
+        error: expect.stringContaining('git worktree list'),
+      });
+      expect(spawnPlanTask).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   it.each(['committed', 'staged', 'open', 'idle', 'gone', 'landed', 'completed'])(
     'checks the %s scratch before starting',
