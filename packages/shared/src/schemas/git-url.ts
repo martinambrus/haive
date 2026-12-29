@@ -389,6 +389,16 @@ function findUrlScheme(
   return null;
 }
 
+// An open span alone cannot distinguish a token from a host or a dotted
+// login and numeric password from a host and port. Keep the mention exception
+// to short names without digits and local or reserved example targets.
+function commandHost(authority: string): boolean {
+  return (
+    /^[a-z][a-z-]{0,22}$/i.test(authority) ||
+    /^(?:localhost|[a-z][a-z-]{0,22}\.(?:test|example)):\d{1,5}$/i.test(authority)
+  );
+}
+
 // A quote inside a credential can match the one Git put around the address.
 // In that case require another closing quote on the next word, so a contact
 // following a complete quoted URL stays separate.
@@ -444,7 +454,7 @@ export function redactGitText(text: string): string {
     const isHost = plainHost(authority);
     const nextWord =
       !isHost || /[:@]/.test(authority)
-        ? afterQuote(text, start, end, openBacktick >= cursor)
+        ? afterQuote(text, start, end, openBacktick >= cursor && commandHost(authority))
         : undefined;
     const splitQuote = nextWord !== undefined;
     // With no space after a delimiter even a host-shaped prefix

@@ -431,9 +431,9 @@ it.each(['"  ', "' \t", '`  '])('withholds split tokens across multiple blanks, 
 it.each(['`x` ', '`x\n', '`x\r', '`x` `y` ', '`curl http://a.test/` '])(
   'withholds a split credential outside a backtick span, case %#',
   (prefix) => {
-    const token = 'x' + randomBytes(8).toString('hex');
+    const token = 'x' + randomBytes(16).toString('hex');
     const digits = randomBytes(2).readUInt16BE();
-    for (const authority of [token, 'user.name:' + digits]) {
+    for (const authority of [token, 'user.name:' + digits, 'localhost:' + digits]) {
       const output = redactGitText(prefix + 'https://' + authority + '` @gitserver');
       expect.soft(output === prefix + 'https: [withheld]').toBe(true);
     }
@@ -446,6 +446,22 @@ it.each([
   '`http://localhost:3000` `@nestjs/core`',
 ])('keeps a separately quoted argument after a quoted URL, case %#', (input) => {
   expect(redactGitText(input)).toBe(input.replace('3000', '3000/'));
+});
+
+it.each([
+  ['run `curl ', ''],
+  ['run `curl ', '.'],
+  ['run `curl ', ','],
+  ['`curl http://a.test:1 ', ''],
+])('protects split credentials even inside a backtick command, case %#', (prefix, suffix) => {
+  const token = 'x' + randomBytes(16).toString('hex');
+  const digits = randomBytes(2).readUInt16BE();
+  const authorities = [token, 'user.name:' + digits];
+  if (suffix || prefix.includes('http://')) authorities.push('localhost:' + digits);
+  for (const authority of authorities) {
+    const input = prefix + 'https://' + authority + '` @gitserver' + suffix;
+    expect.soft(redactGitText(input).endsWith('https: [withheld]')).toBe(true);
+  }
 });
 
 it.each(['gitserver', 'localhost:3000', 'example.test:8080'])(
