@@ -229,13 +229,16 @@ The 07c version probe takes the same nonblocking lock. After exit 0, 07c verifie
 version and at least the original table count, then records success in task_events (`ddev.database.migration`).
 `ddev describe -j` supplies status and URLs. For the live version 07c asks
 `ddev mysql -N -B` for `SELECT VERSION(), @@version_comment`. At the target, 07c checks the latest
-record for this task and target first. An unverified import stops the step and names the backup
-even after runner replacement. A marker also requires a matching verified record.
+record for this task and target first. An unverified import stops the step. Even after runner
+replacement, 07c names a backup only if it belongs to the current migration history.
+A marker also requires a matching verified record. After a skip or completion, 07c records
+`ddev.database.backup` before publishing a new marker. If the table count then fails before
+dispatch, that record lets 07c name the backup without treating it as a migration receipt.
 With neither a record nor a marker, restart alone suffices. An unreadable or
 ambiguous answer or a version outside both the known baseline and target stops the step.
 The runner marker names the current backup. While a migration remains unverified, each new
 attempt to migrate the same source series to the same target carries forward the original backup
-name for rollback advice until Skip, even if the marker is lost or replaced. A changed target starts a new
+name for rollback advice until 07c is skipped or completes, even if the marker is lost or replaced. A changed target starts a new
 original, because the unverified record is looked up by target when the marker is gone. A lock refusal preserves an earlier rollback name
 but does not make the refused attempt's own backup the original.
 A warm recovery whose lock wait expires fails without rebuilding or deleting the existing
@@ -592,9 +595,13 @@ type change (MariaDB 10.11 to MySQL 8.0) could not: DDEV's own `utility migrate-
 with exit 1 and the data untouched. 07c records the backup's name in a runner marker once the
 snapshot is written. Retry reuses the backup only if its filename matches the live database
 type and series and the latest migration event for that backup belongs to the same step row
-and records the latest 07c `step.skip` event ID, if any. Retry after Skip keeps the row ID but takes
-a fresh backup for migration and rollback, leaving earlier files intact.
-An older event without a `taskStepId` also qualifies if 07c has never been skipped. A lock refusal (exit 75) disqualifies
+and belongs to the current migration history. An explicit Skip (`step.skip`), an automatic
+skip (`step.skipped`) or completion (`step.done`, including a declined migration) ends that
+history. Retry can keep the row ID but takes a fresh backup and leaves earlier files intact.
+The receipt's `skipId` identifies the latest such event for this task and 07c. A legacy receipt
+without `skipId` qualifies only if it is newer than that event or there is no such event.
+A legacy receipt without a `taskStepId` or attempt follows the same time rule.
+A lock refusal (exit 75) disqualifies
 the backup before 07c clears the matching marker. An attempt with no recorded outcome also
 requires a fresh backup. If the check finds no matching backup, 07c keeps the old file and takes a new backup
 under the override. If the check cannot run, 07c stops for Retry and leaves the marker in place.
