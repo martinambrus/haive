@@ -236,9 +236,12 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     const worktreePath = drift.worktreePath;
     // `KB_DIR` is a DIRECTORY, which the shared probe answers for because it is kind-agnostic:
     // an entry is here and is not a link.
-    // Running out of descriptors is thrown, never read as "no knowledge base": that answer
+    // A probe fault is thrown, never read as "no knowledge base": that answer
     // advances the watermark past commits nobody reviewed.
-    const hasKbDir = await hasWorkspaceEntry(worktreePath, KB_DIR, { rethrow: RESOURCE_LIMITS });
+    const hasKbDir = await hasWorkspaceEntry(worktreePath, KB_DIR, {
+      strict: true,
+      rethrow: RESOURCE_LIMITS,
+    });
     return {
       repositoryId: drift.repositoryId,
       worktreePath,

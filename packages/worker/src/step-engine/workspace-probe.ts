@@ -19,11 +19,11 @@ import { workspaceAnchor } from '../repo/worktree-paths.js';
 export async function hasWorkspaceEntry(
   workspace: string,
   rel: string,
-  opts: { rethrow?: ReadonlySet<string> } = {},
+  opts: { rethrow?: ReadonlySet<string>; strict?: boolean } = {},
 ): Promise<boolean> {
   const { anchor, prefix } = workspaceAnchor(workspace);
   // `rethrow` for a caller that persists an absence verdict: an errno in it is thrown, not
   // answered as "absent" (error-diagnostics.md, repository-path reads).
-  const kind = (await lstatNoFollow(anchor, `${prefix}${rel}`, { rethrow: opts.rethrow }))?.kind;
+  const kind = (await lstatNoFollow(anchor, `${prefix}${rel}`, opts))?.kind;
   return kind !== undefined && kind !== 'symlink';
 }
