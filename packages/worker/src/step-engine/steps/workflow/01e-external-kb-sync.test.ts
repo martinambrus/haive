@@ -265,6 +265,8 @@ describe('apply', () => {
     '{"changes": [',
     '{"changes": [],}',
     { changes: 'invalid' },
+    { changes: null, summary: 'invalid' },
+    '{"summary":"unfinished',
     { changes: [null] },
     { changes: [{ op: 'update' }] },
   ])('holds the KB watermark on an unreadable reply (%j)', async (llmOutput) => {
@@ -287,6 +289,23 @@ describe('apply', () => {
       externalKbSyncStep.form!(ctx(fakeDb().db), detect(), '{"changes":[{"file":"billing.md"}')
         ?.description,
     ).toContain('billing.md');
+  });
+
+  it.each([
+    { summary: 'Nothing needed changing' },
+    '```json\n{"summary":"Nothing needed changing"}\n```',
+  ])('accepts a strict summary without changes (%j)', async (llmOutput) => {
+    const { db, stamps } = fakeDb();
+    const d = detect();
+    expect(externalKbSyncStep.form!(ctx(db), d, llmOutput)).toBeNull();
+    const out = await apply(d, { llmOutput }, db);
+    expect(out).toMatchObject({
+      commitsReviewed: 1,
+      reviewedThrough: d.branchPoint,
+      summary: 'Nothing needed changing',
+      committed: false,
+    });
+    expect(stamps).toEqual([expect.objectContaining({ kbSyncedCommit: d.branchPoint })]);
   });
 
   it('uses the summary from the fenced knowledge-base review', async () => {

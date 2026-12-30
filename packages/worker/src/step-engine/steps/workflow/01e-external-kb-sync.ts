@@ -5,7 +5,7 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
-import { parseAgentJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import { commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
 import { EXTERNAL_KB_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
 import {
@@ -91,11 +91,14 @@ interface KbReview {
 
 export function parseKbReview(llmOutput: unknown): KbReview | null {
   const selected = parseAgentJson(llmOutput, (candidate, repaired) => {
-    const obj = candidate as { changes?: unknown; summary?: unknown } | null;
-    if (!Array.isArray(obj?.changes)) return null;
+    if (!hasAnyKey(candidate, ['changes', 'summary'])) return null;
+    const summary = typeof candidate.summary === 'string' ? candidate.summary.trim() : null;
+    // As with plan proposals, an explanation can stand alone. A malformed list cannot.
+    const rawChanges = !('changes' in candidate) && summary !== null ? [] : candidate.changes;
+    if (!Array.isArray(rawChanges)) return null;
     const changes: KbChange[] = [];
     const unreadable: number[] = [];
-    for (const [index, c] of obj.changes.entries()) {
+    for (const [index, c] of rawChanges.entries()) {
       const entry = c as { file?: unknown; op?: unknown; summary?: unknown } | null;
       // Keep the original positions so a reviewer can locate gaps without guessing a path.
       if (typeof entry?.file !== 'string' || !entry.file.trim()) {
@@ -111,7 +114,7 @@ export function parseKbReview(llmOutput: unknown): KbReview | null {
     if (unreadable.length && !changes.length) return null;
     const review = {
       changes,
-      summary: typeof obj.summary === 'string' ? obj.summary.trim() : '',
+      summary: summary ?? '',
       ...(unreadable.length ? { unreadable } : {}),
     };
     return { review, repaired };
