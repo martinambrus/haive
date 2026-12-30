@@ -527,7 +527,11 @@ async function withPlanMutation<T>(
 // can discard a scratch there, and the answer may have changed since GET.
 export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Promise<boolean> {
   const { repositoryId, scratchId } = payload;
-  if (!repositoryId || !scratchId) return false;
+  const refuse = (reason: string, exitCode?: number) => {
+    logger.warn({ repositoryId, reason, exitCode }, 'plan merge discard refused');
+    return false;
+  };
+  if (!repositoryId || !scratchId) return refuse('invalid_request');
   return withPlanMutation(payload, () =>
     withSettledTransaction(getDb(), async (tx) => {
       const repo = await tx.query.repositories.findFirst({
@@ -535,17 +539,31 @@ export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Pr
         columns: { storagePath: true, localPath: true },
       });
       const root = repo?.storagePath ?? repo?.localPath;
-      if (!repo || !root) return false;
+      if (!repo || !root) return refuse('checkout_missing');
       const ids = await lockPlanScratch(tx, repositoryId, root);
       for (const id of ids) await refuseOpenPlanMerge(tx, id);
       const refusal = await planScratchRefusal(tx, repositoryId, root);
-      if (refusal?.reason !== 'plan_merge_unowned' || refusal.scratchId !== scratchId) return false;
+      if (refusal?.reason !== 'plan_merge_unowned' || refusal.scratchId !== scratchId)
+        return refuse('answer_changed');
       const scratch = planMergeWorktreePath(root);
-      if (!(await detachedWorktrees(root)).includes(scratch)) return false;
+      if (!(await detachedWorktrees(root)).includes(scratch)) {
+        refuse('not_detached');
+        throw new PlanMirrorRefusal(
+          'The saved merge is not a registered detached worktree. Ask the folder owner to check its registration and any checked-out branch, then reload the plan.',
+        );
+      }
+      const commit = await headCommit(scratch);
       // Removing this registration also drops its per-worktree refs. A prune or
       // the normal cancellation sweep could remove unrelated worktrees.
       const removed = await gitRun(root, ['worktree', 'remove', '--force', scratch]);
-      return removed.code === 0;
+      if (removed.code !== 0) {
+        refuse('remove_failed', removed.code);
+        throw new PlanMirrorRefusal(
+          'Git could not remove the saved merge. Ask the folder owner to check for active Git processes and unlock the worktree if safe, then reload the plan.',
+        );
+      }
+      logger.info({ repositoryId, commit }, 'discarded unowned plan merge');
+      return true;
     }),
   );
 }

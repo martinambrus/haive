@@ -96,6 +96,10 @@ export function PlanMergePanel({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [discardFailure, setDiscardFailure] = useState<{
+    scratchId: string;
+    message: string;
+  } | null>(null);
   const [notice, setNotice] = useState<MergeNotice | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   // Refs, not poll dependencies: the page passes both inline and the poll calls them when it
@@ -305,8 +309,12 @@ export function PlanMergePanel({
     try {
       await discardUnownedPlanMerge(repositoryId, scratchId);
     } catch (e) {
-      if (!displayedTaskIdRef.current)
-        setError((e as ApiError).message ?? 'Could not discard the saved merge.');
+      if (!displayedTaskIdRef.current) {
+        const message = (e as ApiError).message ?? 'Could not discard the saved merge.';
+        if ((e as ApiError).code === 'plan_merge_discard_failed')
+          setDiscardFailure({ scratchId, message });
+        else setError(message);
+      }
     } finally {
       setBusy(false);
       onChanged();
@@ -322,6 +330,15 @@ export function PlanMergePanel({
         <InlineMarkdown body="Another repository using this folder holds the merge. Resolve it from that repository first." />
       </div>
     );
+
+  // A poll can return the same locked registration. Keep the worker's
+  // recovery advice until the answer changes or the person reloads.
+  if (
+    !merge &&
+    scratch?.reason === 'plan_merge_unowned' &&
+    discardFailure?.scratchId === scratch.scratchId
+  )
+    return <FormError message={discardFailure.message} />;
 
   if (!merge && scratch?.reason === 'plan_merge_unowned')
     return (

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { logger } from '@haive/shared';
 import { planScratchRefusal } from '@haive/shared/plan-merge-admission';
 import { gitTemplate } from './support/git-template.js';
 import { discardUnownedPlanMerge } from '../src/queues/plan-mirror-queue.js';
@@ -76,6 +77,73 @@ it.each(['running', 'failed', 'completed', 'cancelled'])(
   },
 );
 
+it('logs discard refusals and the removed commit and gives a next step for a locked scratch', async () => {
+  const { dir: root } = await checkout.copy();
+  const scratch = join(root, '.haive/worktrees/plan-merge');
+  git(root, 'worktree', 'add', '--detach', scratch);
+  git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+  const commit = git(scratch, 'rev-parse', 'HEAD');
+  await writeFile(join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+  const repositoryId = randomUUID(),
+    userId = randomUUID();
+  const fake = createFakeDb({
+    repositories: schema.repositories,
+    tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
+  });
+  fake.insert(schema.repositories, {
+    id: repositoryId,
+    userId,
+    status: 'ready',
+    storagePath: root,
+  });
+  const db = fake.db as unknown as Database;
+  h.db = db;
+  const discard = async (changed = false) => {
+    const state = await planScratchRefusal(db, repositoryId, root);
+    if (state?.reason !== 'plan_merge_unowned') throw new Error('Expected an unowned answer');
+    return discardUnownedPlanMerge({
+      repositoryId,
+      userId,
+      scratchId: changed ? '0'.repeat(64) : state.scratchId,
+    });
+  };
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  const info = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
+  try {
+    await discard(true);
+    git(scratch, 'switch', '-c', 'keep');
+    await expect.soft(discard()).rejects.toThrow(/detach/i);
+    git(scratch, 'switch', '--detach');
+    git(root, 'worktree', 'lock', '--reason', 'private lock text', scratch);
+    await expect.soft(discard()).rejects.toThrow(/unlock/i);
+    for (const reason of ['answer_changed', 'not_detached', 'remove_failed']) {
+      expect
+        .soft(warn)
+        .toHaveBeenCalledWith(
+          expect.objectContaining({ repositoryId, reason }),
+          expect.any(String),
+        );
+    }
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'remove_failed', exitCode: expect.any(Number) }),
+        expect.any(String),
+      );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private lock text');
+    git(root, 'worktree', 'unlock', scratch);
+    expect(await discard()).toBe(true);
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId, commit }),
+      expect.any(String),
+    );
+  } finally {
+    warn.mockRestore();
+    info.mockRestore();
+  }
+});
+
 it('discards only the shown unowned detached scratch under the checkout lease and merge lock', async () => {
   const { dir: root } = await checkout.copy();
   const scratch = join(root, '.haive/worktrees/plan-merge');
@@ -140,7 +208,7 @@ it('discards only the shown unowned detached scratch under the checkout lease an
   git(scratch, 'add', 'answer');
   expect(await discard(first)).toBe(false);
   git(scratch, 'switch', '-c', 'keep-branch');
-  expect(await discard(await shown())).toBe(false);
+  await expect(discard(await shown())).rejects.toThrow(/detach/i);
   git(scratch, 'switch', '--detach');
   // A second read-only import of this folder shares the same physical scratch.
   const alias = randomUUID();

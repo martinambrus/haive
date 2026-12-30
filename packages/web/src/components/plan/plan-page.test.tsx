@@ -316,6 +316,32 @@ describe('plan page failed merge recovery', () => {
     expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
   });
 
+  it('shows a removal refusal without offering the same Discard again', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'locked' },
+    });
+    net.discardScratch.mockRejectedValueOnce(
+      Object.assign(new Error('Check the worktree lock.'), { code: 'plan_merge_discard_failed' }),
+    );
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^discard$/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).toContain('Check the worktree lock.');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'new' },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush(view);
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(1);
+    expect(textOf(view.tree())).not.toContain('Check the worktree lock.');
+  });
+
   it('offers a confirmed Discard for an unowned answer without a live task', async () => {
     net.merge.mockResolvedValue({
       merge: null,
