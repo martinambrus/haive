@@ -470,6 +470,27 @@ it.each(['checkout', 'reset'])('does not cross a legacy %s onto a dropped merge'
   );
 });
 
+it('does not cross an unpushed legacy landing after a checkout reset', async () => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  const base = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const landed = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await git(local, ['merge', '--ff-only', landed]);
+  // The push never landed on origin. Detect stacks the next answer in the same scratch.
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  await planMergeStep.detect!(ctx);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect((await git(wt, ['rev-parse', 'HEAD^1'])).trim()).toBe(landed);
+  expect(
+    await gitCode(wt, ['show-ref', '--verify', '--quiet', 'refs/worktree/haive-plan-base']),
+  ).toBe(1);
+  await git(local, ['reset', '--hard', base]);
+  await expect(planConfirmationTip(local, base, answer, {})).rejects.toThrow(
+    /checkout moved back/i,
+  );
+  expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(answer);
+});
+
 it('confirms legacy stacked answers on an unmoved checkout', async () => {
   const { local, remote, ctx, wt } = await parkedAnswer();
   await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);

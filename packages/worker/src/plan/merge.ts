@@ -641,6 +641,12 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
 async function legacyAnswerBase(dir: string, head: string, answer: string): Promise<string> {
   const log = await gitRun(dir, ['reflog', 'show', '--format=%H%x09%gs', 'HEAD']);
   if (log.code !== 0) throw new Error(`git reflog (plan merge) failed (exit ${log.code}).`);
+  // A fast-forward into the checkout leaves the scratch reflog untouched. Once
+  // the checkout drops that landing, crossing it would silently undo the reset.
+  const checkout = await gitRun(dir, ['reflog', 'show', '--format=%H', 'main-worktree/HEAD']);
+  if (checkout.code !== 0)
+    throw new Error(`git reflog (plan checkout) failed (exit ${checkout.code}).`);
+  const landed = new Set(checkout.stdout.trim().split('\n').filter(Boolean));
   const entries = log.stdout.split('\n');
   const tips = entries.map((line) => line.split('\t', 1)[0]);
   let index = tips.indexOf(answer);
@@ -649,6 +655,7 @@ async function legacyAnswerBase(dir: string, head: string, answer: string): Prom
     if (!(await commitOf(dir, `${current}^2`))) break;
     const parent = await commitOf(dir, `${current}^1`);
     if (!parent) break;
+    if (landed.has(current) || (current !== answer && !landed.size)) break;
     // A forward checkout or reset records the same pair as a merge made here.
     if (index >= 0 && /\t(?:checkout|reset):/.test(entries[index]!)) break;
     if (current !== answer && (index < 0 || tips[index] !== current || tips[index + 1] !== parent))
