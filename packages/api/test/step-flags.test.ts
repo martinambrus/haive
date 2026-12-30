@@ -120,6 +120,11 @@ describe('loadStepFlags', () => {
     expect(await read()).toBe(false);
     fake.patch(schema.taskDagPlans, planId, { autoResolveConflicts: true });
     expect(await read()).toBe(true);
+    // The executor halts on a saved refusal even when Retry would refund this run.
+    fake.patch(schema.cliInvocations, fixInvocationId, { providerFatalClass: 'content_filter' });
+    expect(await read()).toBe(false);
+    fake.patch(schema.cliInvocations, fixInvocationId, { providerFatalClass: 'server_error' });
+    expect(await read()).toBe(true);
     // A consumed run is no longer superseded by Retry. Only a refunded fourth attempt fits.
     fake.patch(schema.taskDagLevels, levelId, {
       mergeState: { fixInvocationId, activeConflict: 'A', conflictRetries: { A: 4 } },

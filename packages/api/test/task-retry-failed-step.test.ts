@@ -358,6 +358,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     ['held conflict', 'current', 200],
     ['saved fixer with auto-resolve off', 'manual', 409],
     ['saved fixer with attempts left', 'auto', 200],
+    ['saved fixer refused by the provider', 'refused', 409],
     ['superseded fourth fixer gets its attempt back', 'refund', 200],
     ['saved fixer beyond the automatic budget', 'exhausted', 409],
     ['another batch', 'other', 409],
@@ -371,10 +372,17 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     const levelId = randomUUID();
     const issueId = randomUUID();
     const batch = conflict === 'other' || conflict === 'active';
-    const savedAttempts: Record<string, number> = { manual: 1, auto: 1, refund: 4, exhausted: 5 };
+    const savedAttempts: Record<string, number> = {
+      manual: 1,
+      auto: 1,
+      refused: 1,
+      refund: 4,
+      exhausted: 5,
+    };
     const attempts = savedAttempts[conflict ?? ''];
     if (attempts !== undefined) {
       t.fake.insert(schema.cliInvocations, {
+        providerFatalClass: conflict === 'refused' ? 'content_filter' : null,
         id: RUN,
         taskId: TASK,
         taskStepId: TARGET_ROW,
