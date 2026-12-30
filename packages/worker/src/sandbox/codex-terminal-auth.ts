@@ -98,8 +98,9 @@ export async function createCodexTerminalClaim(
     // Probes register without this lock. Publish the intent before checking again,
     // so either their claim read refuses them or this snapshot refuses the intent.
     if (claim && pendingCodexAuthEffects(scope).length) {
+      // No lock check here: the update is fenced on id, generation and state, so it can only settle this
+      // never-exposed row, and a lost lock must not leave it `draining` with no owner.
       await db.transaction(async (tx) => {
-        await release.assertHeld();
         await tx
           .update(schema.codexTerminalAuth)
           .set({
@@ -116,7 +117,6 @@ export async function createCodexTerminalClaim(
               eq(schema.codexTerminalAuth.state, 'draining'),
             ),
           );
-        await release.assertHeld();
       });
       return null;
     }

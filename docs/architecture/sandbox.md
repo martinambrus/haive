@@ -1719,7 +1719,10 @@ before.
   (`docker-runner.ts`). So a Codex subscription Test always creates, then starts, its probe container.
 - **Effect tracking.** Each effect, and each provider Test probe, is also tracked per scope in the worker from its
   start until it ends or its cleanup is confirmed (`trackCodexAuthEffect`, `pendingCodexAuthEffects`); a caller that
-  times out or is cancelled does not drop it, and `createCodexTerminalClaim` refuses while one is pending. A container
+  times out or is cancelled does not drop it, and `createCodexTerminalClaim` refuses while one is pending. A Codex
+  subscription Test takes no scope lock, so both sides register before they check: the probe tracks itself before it
+  reads the claim, and the claim checks again after its row is committed and settles it (`never_exposed`) if a probe
+  slipped in. A container
   whose removal Docker cannot confirm (`forceRemove` answers `unknown`) keeps its effect pending
   (`CodexAuthEffectUnconfirmedError`, which carries the original error's safe text, so the login dialog still shows the
   real cause); a definite daemon refusal (a 4xx other than 408) means nothing was created and settles it. Nothing
@@ -1732,7 +1735,7 @@ before.
   worker crash cannot let a terminal claim overtake an unfinished sign-out: `createCodexTerminalClaim` refuses while
   it is set. Only the job that wrote it retires it, under that scope's lock, matching provider, user, scope and login
   generation: the delivery that set it or a redelivery of the same job (`signOutStarted`, `signOutScope` in the job
-  data), also after a final failure before its run starts. When that lock is busy the job is delayed (every 2 s, up to
+  data), also after a final failure before its run starts. When that lock is busy, on either path, the job is delayed (every 2 s, up to
   `CLI_SIGN_OUT_AUTH_WAIT_MS` from enqueue, never polling inside the job), and the delayed delivery only retires the
   marker and reports the outcome the first delivery saved (`signOutRetirement`), repeating no removal. A superseded,
   expired or contending delivery leaves another job's marker alone; a new login (`advanceVolumeLoginGeneration`)
