@@ -83,23 +83,46 @@ export interface ExternalKbSyncApply {
   summary: string;
 }
 
-export function parseKbReview(llmOutput: unknown): { changes: KbChange[]; summary: string } | null {
+interface KbReview {
+  changes: KbChange[];
+  summary: string;
+  unreadable?: number[];
+}
+
+export function parseKbReview(llmOutput: unknown): KbReview | null {
   return parseAgentJson(llmOutput, (candidate) => {
     const obj = candidate as { changes?: unknown; summary?: unknown } | null;
     if (!Array.isArray(obj?.changes)) return null;
     const changes: KbChange[] = [];
-    for (const c of obj.changes) {
+    const unreadable: number[] = [];
+    for (const [index, c] of obj.changes.entries()) {
       const entry = c as { file?: unknown; op?: unknown; summary?: unknown } | null;
-      // Dropping a nameless change could turn a malformed review into an empty one.
-      if (typeof entry?.file !== 'string' || !entry.file.trim()) return null;
+      // Keep the original positions so a reviewer can locate gaps without guessing a path.
+      if (typeof entry?.file !== 'string' || !entry.file.trim()) {
+        unreadable.push(index + 1);
+        continue;
+      }
       changes.push({
         file: entry.file,
         op: typeof entry.op === 'string' ? entry.op : 'update',
         summary: typeof entry.summary === 'string' ? entry.summary : '',
       });
     }
-    return { changes, summary: typeof obj.summary === 'string' ? obj.summary.trim() : '' };
+    if (unreadable.length && !changes.length) return null;
+    return {
+      changes,
+      summary: typeof obj.summary === 'string' ? obj.summary.trim() : '',
+      ...(unreadable.length ? { unreadable } : {}),
+    };
   });
+}
+
+function partialReviewNotice(review: KbReview): string {
+  if (!review.unreadable) return '';
+  return (
+    `Could not read change entries ${review.unreadable.join(', ')} because they lack a file name. ` +
+    'The watermark is unchanged so the next run can review the same commits.'
+  );
 }
 
 function buildPrompt(d: ExternalKbSyncDetect): string {
@@ -250,8 +273,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Nothing landed, nothing measurable, or tracking starts here — all three are silent.
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
-    const changes = parseKbReview(llmOutput)?.changes;
-    if (!changes?.length) return null;
+    const review = parseKbReview(llmOutput);
+    if (!review?.changes.length) return null;
 
     const n = detected.commits.length;
     return {
@@ -263,7 +286,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         '',
         externalCommitBlock(detected),
         '',
-        ...changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`),
+        partialReviewNotice(review),
+        ...review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`),
         '',
         detected.knowledgeDiffArtifactPath
           ? 'Review the diff below — it can be edited inline before it is committed.'
@@ -364,12 +388,12 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
 
     const { changes, summary } = review;
     const values = (args.formValues ?? {}) as FormValues;
-    // No form is parked when the agent proposed nothing, so an absent value there means
-    // "there was nothing to accept", not "the user said no".
-    const accepted = changes.length > 0 ? values.applyKbSync === true : true;
-
-    if (!accepted) {
+    const hold = partialReviewNotice(review);
+    // A saved answer survives a deploy even when the original form omitted the bad entries.
+    // Only an explicit decline authorises discarding files.
+    if (changes.length && values.applyKbSync === false) {
       await revertKnowledgeBase(d.worktreePath);
+      if (hold) return { ...base, decision: 'declined', summary: `Declined the updates. ${hold}` };
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
       // nagging failure mode, and the step's own Retry is the escape hatch for the other
@@ -385,7 +409,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const result =
-      changes.length > 0
+      changes.length > 0 && values.applyKbSync === true
         ? await commitKnowledgeTrees({
             workspace: d.worktreePath,
             message:
@@ -396,6 +420,16 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
             taskId: ctx.taskId,
           })
         : { committed: false, commitSha: null, message: 'nothing to commit' };
+
+    if (hold) {
+      return {
+        ...base,
+        decision: 'not_reviewed',
+        committed: result.committed,
+        commitSha: result.commitSha,
+        summary: result.committed ? `Committed the approved updates. ${hold}` : hold,
+      };
+    }
 
     await stamp();
     return {

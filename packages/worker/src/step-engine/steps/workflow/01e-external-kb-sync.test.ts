@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import * as kb from './_kb-commit.js';
 import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import {
@@ -32,6 +33,7 @@ vi.mock('./_external-drift.js', async (importOriginal) => {
 
 const made: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -155,6 +157,44 @@ describe('form', () => {
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
   });
+});
+
+describe('partial KB reviews', () => {
+  const llmOutput = { changes: [...CHANGES.changes, { path: 'other.md' }, { file: '  ' }] };
+
+  it('offers the readable changes and identifies the unreadable entries by position', () => {
+    const schema = externalKbSyncStep.form!(ctx(fakeDb().db), detect(), llmOutput);
+    expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+    expect(schema?.description).toContain('billing.md');
+    expect(schema?.description).toContain('2, 3');
+    expect(schema?.description).toContain('watermark');
+  });
+
+  it.each([false, true])(
+    'honours an already parked answer (%s) without stamping',
+    async (applyKbSync) => {
+      const { db, stamps } = fakeDb();
+      const d = detect();
+      const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+      const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+        committed: true,
+        commitSha: 'approved',
+        message: 'sync',
+      });
+      const out = await apply(d, { llmOutput, formValues: { applyKbSync } }, db);
+      expect(revert).toHaveBeenCalledTimes(applyKbSync ? 0 : 1);
+      expect(commit).toHaveBeenCalledTimes(applyKbSync ? 1 : 0);
+      expect(out).toMatchObject({
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        committed: applyKbSync,
+        commitSha: applyKbSync ? 'approved' : null,
+      });
+      expect(out.summary).toContain('2, 3');
+      expect(out.summary).toContain('watermark');
+      expect(stamps).toHaveLength(0);
+    },
+  );
 });
 
 describe('apply', () => {
