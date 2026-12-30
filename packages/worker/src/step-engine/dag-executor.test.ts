@@ -2180,8 +2180,14 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       );
       expect(resolveTaskDispatch).toHaveBeenCalledTimes(before);
       expect(result).toMatchObject({
-        result: { status: 'failed', error: expect.stringMatching(/resolve.*library.*terminal/i) },
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(
+            /library.*undone.*worktree.*merge.*main--ISSUE-1.*into.*main.*commit.*retry/i,
+          ),
+        },
       });
+      expect(await gitCode(integrationDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
     } finally {
       await rm(integrationDir, { recursive: true, force: true });
     }

@@ -887,7 +887,12 @@ async function startConflictFix(
     const aborted = await abortMerge(m.integration.path);
     await clearAiFix(m.db, m.current.id);
     if (!aborted.ok) return haltUnaborted(m, target.branchName!, aborted, blocker);
-    return haltMerge(m, `Merge halted on ${target.branchName!}. ${blocker}`);
+    const worktree = relUnder(m.ctx.repoPath, m.integration.path) || '.';
+    return haltMerge(
+      m,
+      `${blocker} The merge was undone. Ask someone with Git access to the integration worktree ${code(worktree)} on the worker to ` +
+        `merge ${code(target.branchName!)} into ${code(m.integration.branch)} by hand, resolve the conflict and commit. Then choose ${m.autoResolve ? 'Retry' : 'Retry with AI'}.`,
+    );
   }
   const fixBaseline = await captureFixBaseline(m.integration.path, () =>
     taskSecretMaskPolicy(m.db, m.params.taskId),

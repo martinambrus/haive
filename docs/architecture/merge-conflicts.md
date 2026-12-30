@@ -493,7 +493,7 @@ with no fixer and no form; otherwise the list the fixer and the clarification fo
 paths already resolved. A side it fell back on is logged and added to the step's warning. The fixer
 prompts (the three merge steps' and `01-plan-merge`'s) say to leave exactly the files the resolver
 merges alone — `.haive-data/plan.json`, `plan.md` and `.haive-data/state/` (`HAIVE_OWN_FILES_LINE`);
-other conflicted Haive files stay with the fixer unless a non-regular conflict, such as a gitlink or symlink, requires a person to resolve it in the repository terminal before any fixer runs. The DAG level merge does not do this yet, so its prompt omits the line.
+other conflicted Haive files stay with the fixer unless a non-regular conflict, such as a gitlink or symlink, requires a manual merge before any fixer runs. The DAG level merge does not do this yet, so its prompt omits the line.
 
 Before 12's feature merge opens, in its pending and reopen passes, the branch's own changes to those
 files are put back to where it forked (`putBackBeforeMerge`, see

@@ -4775,8 +4775,14 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
       const { out, dispatched } = await mergeOrigin(parent);
       expect(dispatched).toBe(0);
       expect(out).toMatchObject({
-        result: { status: 'failed', error: expect.stringMatching(/resolve.*link.*terminal/i) },
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(
+            /link.*undone.*repository terminal.*merge.*origin\/main.*into.*main.*commit.*retry/i,
+          ),
+        },
       });
+      expect(await gitCode(parent, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

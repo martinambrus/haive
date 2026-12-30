@@ -89,7 +89,7 @@ export async function mergeFixBlocker(dir: string): Promise<string | null> {
     const raw = record.slice(tab + 1);
     const name = utf8Name(raw) ?? `path with bytes ${Buffer.from(raw, 'latin1').toString('hex')}`;
     const kind = mode === '160000' ? 'submodule' : 'non-regular file';
-    return `The agent cannot edit this ${kind}. Resolve ${code(JSON.stringify(name))} in the repository terminal before retrying.`;
+    return `The agent cannot edit the ${kind} at ${code(JSON.stringify(name))}.`;
   }
   return null;
 }

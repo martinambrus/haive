@@ -581,8 +581,14 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     skipIf: ({ detected }) => !needsAgentPass(detected as PlanMergeDetect),
     // Check the live index even when a Retry reuses a saved detection.
     prepare: async ({ detected }) => {
-      const blocker = await mergeFixBlocker((detected as PlanMergeDetect).worktreePath);
-      if (blocker) throw new Error(blocker);
+      const d = detected as PlanMergeDetect;
+      const blocker = await mergeFixBlocker(d.worktreePath);
+      if (blocker) {
+        throw new Error(
+          `${blocker} The conflict is in ${code(d.worktreeRelPath)}. Discard this merge or choose Cancel on the task page. ` +
+            `From the repository terminal, merge ${code(`refs/remotes/origin/${d.branch}`)} into ${code(d.branch)} in the checkout, resolve the conflict and commit. Then choose Save or Pull.`,
+        );
+      }
     },
     // Each fixer starts from the tree the merge left, whatever an earlier one that failed, was
     // stopped or was re-dispatched left behind.
