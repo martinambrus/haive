@@ -278,6 +278,7 @@ export async function resetStepAndDownstream(
               ? {}
               : {
                   applyReceipt: null,
+                  aiFixContext: null,
                   ...(guarded ? { guardState: null } : {}),
                   rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
                 }),

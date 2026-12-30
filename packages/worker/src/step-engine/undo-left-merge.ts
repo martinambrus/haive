@@ -462,7 +462,7 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
     let credentialId = (step?.formValues as { credentialId?: string } | null)?.credentialId;
     // An empty id is an explicit "Authenticate manually" and is kept as chosen.
     if (credentialId == null && step) {
-      // A CLI switch or Retry with AI clears the answers; the remembered defaults keep the login.
+      // A CLI switch clears the answers. The remembered defaults keep the login.
       const remembered = await db.query.taskEvents.findFirst({
         where: and(
           eq(schema.taskEvents.taskId, taskId),

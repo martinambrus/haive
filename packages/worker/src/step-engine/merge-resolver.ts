@@ -2355,7 +2355,7 @@ async function resolveMergePhaseInMove(
       const fix = parseFixResult(inv);
       const lastFixerCut =
         !runNeverAnswered(inv) && isOutputTruncationMessage(inv.errorMessage?.trim());
-      // Saved with the state below, so a person's later "Retry with AI" keeps the shrink notice.
+      // Saved with the state below, so a person's later Retry keeps the shrink notice.
       if (lastFixerCut) state = { ...state, lastFixerCut: true };
       truncatedOnce = lastFixerCut && !inv.truncationRetry;
       const blocked = runnerAdmissionFailure(inv);
@@ -2441,7 +2441,7 @@ async function resolveMergePhaseInMove(
 
     // (2) Dispatch decision. A merge finished by hand after a halt finishes the step here, before
     // any halt below can fire again. Abort the live merge before halting so a failed phase never
-    // leaves the parent repo stuck mid-merge (a later "Retry with AI" re-creates the conflict on
+    // leaves the parent repo stuck mid-merge (a later Retry re-creates the conflict on
     // demand).
     if (await mergeCommitted(state.mergeDir, resolverMergeRef(state, stepDef.metadata.id))) {
       const committed = state;
@@ -2455,7 +2455,7 @@ async function resolveMergePhaseInMove(
       state.mode === 'same-branch' ? await taskRepositoryId(db, params.taskId) : null;
     if (state.conflictRetries >= MAX_MERGE_CONFLICT_RETRIES) {
       const aborted = await mergeSection(repositoryId, dir, () => abortMerge(dir));
-      const why = `Merge conflict merging ${state.featureBranch} into ${state.baseBranch}: auto-resolution exhausted after ${MAX_MERGE_CONFLICT_RETRIES} attempts. Resolve manually or use "Retry with AI".`;
+      const why = `Merge conflict merging ${state.featureBranch} into ${state.baseBranch}: auto-resolution exhausted after ${MAX_MERGE_CONFLICT_RETRIES} attempts. Resolve manually or use "Retry".`;
       if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, why);
       await settleGivenUp(db, current, params, state);
       return haltFailed(db, current, params, state, why, 'merge conflict');

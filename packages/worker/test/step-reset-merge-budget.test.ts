@@ -89,6 +89,7 @@ describe('resetStepAndDownstream on a step whose merge retries ran out', () => {
       );
       expect(reset).toMatchObject({ downstreamReset: 1 });
       const patch = stepWrites[0]!;
+      expect(patch.aiFixContext).toBe(recovery ? undefined : null);
       expect('applyReceipt' in patch).toBe(!recovery);
       expect('rerunGeneration' in patch).toBe(!recovery);
       expect(patch.detectOutput).toEqual(recovery ? target.detectOutput : null);

@@ -32,6 +32,14 @@ function assertStatus(label: string, actual: number, expected: number): void {
   }
 }
 
+async function assertEndedTask(action: string, response: Response): Promise<void> {
+  assertStatus(`POST /${action} on a cancelled task`, response.status, 409);
+  const body = (await response.json()) as { error?: string };
+  if (body.error !== 'The task has ended and cannot be moved back to a step') {
+    throw new Error(`expected ${action} to be refused because the task ended`);
+  }
+}
+
 async function main(): Promise<void> {
   const state: State = {};
   let exitCode = 0;
@@ -351,12 +359,13 @@ async function main(): Promise<void> {
         (payload as { leftActive?: { stepId?: string; round?: number }[] } | null)?.leftActive ?? []
       ).filter((r) => r.stepId === stepId).length === 1;
 
-    // 1d. A loop step resumed from its failed pass.
+    // 1d. Use a loop that also supports AI retry before the worker syncs the catalog.
+    const loopStepId = '07b-phase-4-validate';
     const [loopStep] = await db
       .insert(schema.taskSteps)
       .values({
         taskId: task.id,
-        stepId: 'loop-step',
+        stepId: loopStepId,
         stepIndex: 4,
         title: 'Loop step',
         status: 'failed',
@@ -371,30 +380,30 @@ async function main(): Promise<void> {
     await db.update(schema.tasks).set({ currentRound: 1 }).where(eq(schema.tasks.id, task.id));
     const epochBefore1d = await taskEpoch();
     const run1d = await leaveLaterRoundActive();
-    const resumeLoopRes = await app.request(`/tasks/${task.id}/steps/loop-step/action`, {
+    const resumeLoopRes = await app.request(`/tasks/${task.id}/steps/${loopStepId}/action`, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'resume', round: 0 }),
     });
-    assertStatus('POST /resume on loop-step', resumeLoopRes.status, 200);
-    const epochAfter1d = await assertMovedTask('resume loop-step', run1d, epochBefore1d);
+    assertStatus('POST /resume on loop step', resumeLoopRes.status, 200);
+    const epochAfter1d = await assertMovedTask('resume loop step', run1d, epochBefore1d);
     const loopAfterResume = await db.query.taskSteps.findFirst({
       where: eq(schema.taskSteps.id, loopStep.id),
     });
     if (loopAfterResume?.status !== 'running') {
-      throw new Error(`expected loop-step running after resume, got ${loopAfterResume?.status}`);
+      throw new Error(`expected loop step running after resume, got ${loopAfterResume?.status}`);
     }
     const taskAfter1d = await db.query.tasks.findFirst({ where: eq(schema.tasks.id, task.id) });
     if (taskAfter1d?.currentRound !== 0) {
-      throw new Error(`expected currentRound=0 for loop-step, got ${taskAfter1d?.currentRound}`);
+      throw new Error(`expected currentRound=0 for loop step, got ${taskAfter1d?.currentRound}`);
     }
-    if (taskAfter1d?.currentStepId !== 'loop-step') {
-      throw new Error(`expected currentStepId=loop-step, got ${taskAfter1d?.currentStepId}`);
+    if (taskAfter1d?.currentStepId !== loopStepId) {
+      throw new Error(`expected currentStepId=${loopStepId}, got ${taskAfter1d?.currentStepId}`);
     }
-    const loopEpochs1d = await queuedEpochs('loop-step');
+    const loopEpochs1d = await queuedEpochs(loopStepId);
     if (!loopEpochs1d.includes(epochAfter1d)) {
       throw new Error(
-        `expected a queued job for loop-step carrying epoch ${epochAfter1d}, got ${JSON.stringify(loopEpochs1d)}`,
+        `expected a queued job for loop step carrying epoch ${epochAfter1d}, got ${JSON.stringify(loopEpochs1d)}`,
       );
     }
     const resumeLoopEvents = await db
@@ -418,23 +427,23 @@ async function main(): Promise<void> {
       .where(eq(schema.taskSteps.id, loopStep.id));
     const epochBefore1e = await taskEpoch();
     const run1e = await leaveLaterRoundActive();
-    const retryAiRes = await app.request(`/tasks/${task.id}/steps/loop-step/action`, {
+    const retryAiRes = await app.request(`/tasks/${task.id}/steps/${loopStepId}/action`, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'retry_ai', round: 0 }),
     });
-    assertStatus('POST /retry_ai on loop-step', retryAiRes.status, 200);
-    const epochAfter1e = await assertMovedTask('retry_ai loop-step', run1e, epochBefore1e);
+    assertStatus('POST /retry_ai on loop step', retryAiRes.status, 200);
+    const epochAfter1e = await assertMovedTask('retry_ai loop step', run1e, epochBefore1e);
     const loopAfterRetryAi = await db.query.taskSteps.findFirst({
       where: eq(schema.taskSteps.id, loopStep.id),
     });
     if (loopAfterRetryAi?.status !== 'running') {
-      throw new Error(`expected loop-step running after retry_ai, got ${loopAfterRetryAi?.status}`);
+      throw new Error(`expected loop step running after retry_ai, got ${loopAfterRetryAi?.status}`);
     }
-    const loopEpochs1e = await queuedEpochs('loop-step');
+    const loopEpochs1e = await queuedEpochs(loopStepId);
     if (!loopEpochs1e.includes(epochAfter1e)) {
       throw new Error(
-        `expected a queued job for loop-step carrying epoch ${epochAfter1e}, got ${JSON.stringify(loopEpochs1e)}`,
+        `expected a queued job for loop step carrying epoch ${epochAfter1e}, got ${JSON.stringify(loopEpochs1e)}`,
       );
     }
     const retryAiEvents = await db
@@ -455,12 +464,12 @@ async function main(): Promise<void> {
       .where(eq(schema.taskSteps.id, loopStep.id));
     await db.update(schema.tasks).set({ status: 'cancelled' }).where(eq(schema.tasks.id, task.id));
     const epochBefore1f = await taskEpoch();
-    const resumeOnEndedRes = await app.request(`/tasks/${task.id}/steps/loop-step/action`, {
+    const resumeOnEndedRes = await app.request(`/tasks/${task.id}/steps/${loopStepId}/action`, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'resume', round: 0 }),
     });
-    assertStatus('POST /resume on a cancelled task', resumeOnEndedRes.status, 409);
+    await assertEndedTask('resume', resumeOnEndedRes);
     const taskAfterResumeOnEnded = await db.query.tasks.findFirst({
       where: eq(schema.tasks.id, task.id),
     });
@@ -471,18 +480,18 @@ async function main(): Promise<void> {
       where: eq(schema.taskSteps.id, loopStep.id),
     });
     if (loopAfterResumeOnEnded?.status !== 'failed') {
-      throw new Error(`expected loop-step to stay failed, got ${loopAfterResumeOnEnded?.status}`);
+      throw new Error(`expected loop step to stay failed, got ${loopAfterResumeOnEnded?.status}`);
     }
     if ((await taskEpoch()) !== epochBefore1f) {
       throw new Error('expected the epoch unchanged after resume on a cancelled task');
     }
 
-    const retryAiOnEndedRes = await app.request(`/tasks/${task.id}/steps/loop-step/action`, {
+    const retryAiOnEndedRes = await app.request(`/tasks/${task.id}/steps/${loopStepId}/action`, {
       method: 'POST',
       headers: { cookie, 'content-type': 'application/json' },
       body: JSON.stringify({ action: 'retry_ai', round: 0 }),
     });
-    assertStatus('POST /retry_ai on a cancelled task', retryAiOnEndedRes.status, 409);
+    await assertEndedTask('retry_ai', retryAiOnEndedRes);
     const taskAfterRetryAiOnEnded = await db.query.tasks.findFirst({
       where: eq(schema.tasks.id, task.id),
     });
@@ -495,7 +504,7 @@ async function main(): Promise<void> {
       where: eq(schema.taskSteps.id, loopStep.id),
     });
     if (loopAfterRetryAiOnEnded?.status !== 'failed') {
-      throw new Error(`expected loop-step to stay failed, got ${loopAfterRetryAiOnEnded?.status}`);
+      throw new Error(`expected loop step to stay failed, got ${loopAfterRetryAiOnEnded?.status}`);
     }
     if ((await taskEpoch()) !== epochBefore1f) {
       throw new Error('expected the epoch unchanged after retry_ai on a cancelled task');

@@ -196,7 +196,7 @@ export async function rememberCleanupDefaults(
 ) {
   let choices = row.formValues;
   // A later form can omit push, squash or PR fields that were offered before.
-  // Retry with AI keeps the current generation, including generation zero.
+  // Older Retry with AI events can carry the original generation, including zero.
   const event = await tx.query.taskEvents.findFirst({
     where: and(
       eq(schema.taskEvents.taskId, row.taskId),
@@ -331,6 +331,7 @@ export async function reofferParkedSteps(
     .set({
       status: 'pending',
       applyReceipt: null,
+      aiFixContext: null,
       ...(guarded ? { guardState: null } : {}),
       rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
       ...parkFolded,
@@ -374,6 +375,7 @@ export async function settleActiveStepsIn(
     .set({
       status: 'pending',
       applyReceipt: null,
+      aiFixContext: null,
       ...(guarded ? { guardState: null } : {}),
       rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
       ...parkFolded,
@@ -446,6 +448,7 @@ async function failStuckSteps(
     .update(schema.taskSteps)
     .set({
       status: 'failed',
+      aiFixContext: null,
       ...CLEAR_STEP_USAGE_STAMP,
       errorMessage: `Stopped by ${by}`,
       endedAt: now,

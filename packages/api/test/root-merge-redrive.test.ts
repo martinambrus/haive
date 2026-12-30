@@ -90,6 +90,12 @@ function setup(target: Record<string, unknown>) {
       ...values,
     });
   row(DONE_ROW, 'step-a', 1, { status: 'done', output: { a: 1 } });
+  fake.insert(schema.stepCatalog, {
+    stepId: 'step-b',
+    stepIndex: 2,
+    dispatchesCli: false,
+    dispatchesStepCli: false,
+  });
   row(TARGET_ROW, 'step-b', 2, target);
   row(LATER_ROW, 'step-c', 3, { status: 'pending' });
   h.db = fake.db;

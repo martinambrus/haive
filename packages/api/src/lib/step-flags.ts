@@ -1,8 +1,10 @@
 import { parseDerivedRunPlan, pinnedTaskStepIds } from '@haive/shared/modularity';
-import { eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
+import { schema, type DbTx } from '@haive/database';
+import { IMPLEMENTATION_SUMMARY_DAG_STEP_ID } from '@haive/shared/step-outputs';
 import {
   CLI_DISPATCH_STEPS,
+  MAX_AUTO_CONFLICT_RETRIES,
   PROVIDER_SENSITIVE_STEP_IDS,
   SKIPPABLE_STEP_IDS,
   STEP_CLI_ROLES,
@@ -25,6 +27,8 @@ export interface StepFlags {
   allowSkip: boolean;
   /** The step itself dispatches a CLI; a merge fixer, which runs one only on a conflict, does not. */
   dispatchesStepCli: boolean;
+  /** Includes conflict fixers, which do not use the normal step CLI picker. */
+  dispatchesCli: boolean;
   providerSensitive: boolean;
   cliRoles: readonly CliRoleDescriptor[] | null;
   stepIndex: number | null;
@@ -34,6 +38,106 @@ export interface StepFlags {
 /** Keyed by step id. A step the catalog does not hold has no entry, and every reader treats that as no flags.
  *  A catalog the worker has not fully synced yet is answered from the static lists and not cached. */
 export type StepFlagMap = ReadonlyMap<string, StepFlags>;
+
+/** Only mergeResolve adds a CLI outside normal step dispatch. The DAG executor
+ *  handles its own repair request for a held conflict. Deterministic steps use
+ *  the generic repair phase, even though they never normally dispatch a CLI. */
+export function supportsAiFix(flags: StepFlagMap, stepId: string): boolean {
+  const step = flags.get(stepId);
+  return step?.dispatchesCli === false || step?.dispatchesStepCli === true;
+}
+
+// The executor consumes a manual repair only at the merge of the current level.
+// A partial run can own a later level while an earlier one waits on claims.
+export async function canRetryWithAi(
+  db: Pick<DbTx, 'query' | 'select'>,
+  flags: StepFlagMap,
+  taskId: string,
+  step: { id: string; stepId: string; status: string },
+): Promise<boolean> {
+  if (!supportsAiFix(flags, step.stepId)) return false;
+  if (step.stepId !== IMPLEMENTATION_SUMMARY_DAG_STEP_ID) return true;
+  if (step.status !== 'failed') return false;
+
+  const plan = await db.query.taskDagPlans.findFirst({
+    where: eq(schema.taskDagPlans.taskId, taskId),
+    columns: {
+      id: true,
+      mode: true,
+      reviewEnabled: true,
+      autoResolveConflicts: true,
+      executionBatch: true,
+    },
+  });
+  if (plan?.mode !== 'dag') return false;
+  const batch = plan.executionBatch;
+  if (batch && (batch.stepRowId !== step.id || !Array.isArray(batch.issueIds))) return false;
+  const levels = schema.taskDagLevels;
+  const [level] = await db
+    .select({ level: levels.level, mergeState: levels.mergeState })
+    .from(levels)
+    .where(
+      and(
+        eq(levels.dagPlanId, plan.id),
+        isNull(levels.checkpointedAt),
+        typeof batch?.levelId === 'string' ? eq(levels.id, batch.levelId) : undefined,
+      ),
+    )
+    .orderBy(levels.level)
+    .limit(1);
+  if (!level) return false;
+  const state = level.mergeState as {
+    fixInvocationId?: string | null;
+    activeConflict?: string | null;
+    conflictRetries?: Record<string, number>;
+  } | null;
+  // A saved fixer takes the ingestion path before the manual request can be read.
+  // Only automatic resolution can dispatch again after that ingestion.
+  if (state?.fixInvocationId && !plan.autoResolveConflicts) return false;
+
+  const issues = schema.taskDagIssues;
+  const conflicts = await db
+    .select({
+      id: issues.id,
+      issueKey: issues.issueKey,
+      resolution: issues.resolution,
+      outcome: issues.outcome,
+    })
+    .from(issues)
+    .where(
+      and(
+        eq(issues.dagPlanId, plan.id),
+        eq(issues.level, level.level),
+        eq(issues.mergeStatus, 'conflict'),
+        isNotNull(issues.branchName),
+      ),
+    );
+  const eligible = conflicts.filter((issue) => {
+    if (batch && !(batch.issueIds as string[]).includes(issue.id)) return false;
+    return plan.reviewEnabled
+      ? issue.resolution === 'approved' || issue.resolution === 'completed_with_debt'
+      : issue.outcome === 'completed' || issue.outcome === 'completed_with_debt';
+  });
+  if (!state?.fixInvocationId) return eligible.length > 0;
+  if (eligible.length === 0) return false;
+
+  const run = await db.query.cliInvocations.findFirst({
+    where: and(
+      eq(schema.cliInvocations.id, state.fixInvocationId),
+      eq(schema.cliInvocations.taskStepId, step.id),
+    ),
+    columns: { startedAt: true, consumedAt: true, supersededAt: true },
+  });
+  if (!run) return false;
+  // Retry supersedes unconsumed runs. The executor refunds that attempt on the
+  // active issue, as it does for a run that never started, before checking each budget.
+  const refund = run.supersededAt != null || run.consumedAt == null || run.startedAt == null;
+  return eligible.some(({ issueKey }) => {
+    const attempts = state.conflictRetries?.[issueKey] ?? 0;
+    const refunded = refund && issueKey === state.activeConflict ? 1 : 0;
+    return attempts - refunded < MAX_AUTO_CONFLICT_RETRIES;
+  });
+}
 
 const CACHE_TTL_MS = 30_000;
 
@@ -55,6 +159,7 @@ function staticStepFlags(): StepFlagMap {
         workflowType: 'workflow',
         allowSkip: false,
         dispatchesStepCli: false,
+        dispatchesCli: false,
         providerSensitive: false,
         cliRoles: null,
         stepIndex: null,
@@ -69,6 +174,7 @@ function staticStepFlags(): StepFlagMap {
       title: s.title,
       workflowType: s.workflowType,
       dispatchesStepCli: true,
+      dispatchesCli: true,
       stepIndex: i,
     });
   });
@@ -94,6 +200,7 @@ export async function loadStepFlags(
       workflowType: row.workflowType,
       allowSkip: row.allowSkip,
       dispatchesStepCli: row.dispatchesStepCli,
+      dispatchesCli: row.dispatchesCli,
       providerSensitive: row.providerSensitive,
       cliRoles: Array.isArray(row.cliRoles) ? (row.cliRoles as CliRoleDescriptor[]) : null,
       stepIndex: row.stepIndex,
@@ -130,6 +237,7 @@ export function withTaskCustomSteps(
       stepId,
       title: entry.title,
       workflowType: 'custom',
+      dispatchesCli: true,
       allowSkip: false,
       dispatchesStepCli: true,
       providerSensitive: false,

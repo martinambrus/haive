@@ -93,7 +93,7 @@ import { getTaskQueue } from '../../queues.js';
 import { addBestEffort } from '../../lib/queue-bounded.js';
 import { writeStepCliChoice } from '../../lib/step-cli-choice.js';
 import { refuseDeadTask } from '../../lib/task-dead.js';
-import { loadStepFlags, loadTaskStepFlags } from '../../lib/step-flags.js';
+import { canRetryWithAi, loadStepFlags, loadTaskStepFlags } from '../../lib/step-flags.js';
 import {
   auditCancelledTaskPause,
   appendTaskEvent,
@@ -290,8 +290,8 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
     : null;
 }
 
-// Switching providers or asking for AI repair does not authorize replaying
-// cleanup. Re-detect the worktree and keep the choices only as editable defaults.
+// Switching providers does not authorize replaying cleanup. Re-detect the
+// worktree and keep the choices only as editable defaults.
 // Null when the row is not a cleanup step; otherwise whether the form must pause.
 // The caller spells the patch out, so the usage-stamp ratchet can read its status.
 async function reopenCleanup(
@@ -483,6 +483,7 @@ export async function resetRowsForRerun(
         ...(cleanupRetry ? { pauseFormOnRetry: true } : {}),
         output: null,
         applyReceipt: recheck,
+        aiFixContext: null,
         ...(guarded && !opts.preserveGuards ? { guardState: null } : {}),
         ...(preserveGeneration
           ? {}
@@ -2127,10 +2128,14 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
   }
 
   if (body.action === 'retry_ai') {
-    // AI-assisted retry keeps the step's detect/form/values except for cleanup.
+    // AI-assisted retry keeps the step's detect/form/values.
     // Record the failure context and a marker for the worker's repair phase.
     if (step.status !== 'failed') {
       throw new HttpError(409, 'retry_ai is only available on a failed step');
+    }
+    const flags = await loadTaskStepFlags(db, task);
+    if (!(await canRetryWithAi(db, flags, id, step))) {
+      throw new HttpError(409, 'This step does not support Retry with AI.');
     }
     const now = new Date();
     const lastInv = await db
@@ -2177,15 +2182,14 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
       if (held.status !== 'failed') {
         throw new HttpError(409, 'retry_ai is only available on a failed step');
       }
-      const cleanupPause = await reopenCleanup(tx, held, held.rerunGeneration);
+      // A DAG writer takes this same step lock before changing the held conflict.
+      if (!(await canRetryWithAi(tx, flags, id, held))) {
+        throw new HttpError(409, 'This step does not support Retry with AI.');
+      }
       await tx
         .update(schema.taskSteps)
         .set({
           status: 'running',
-          ...(cleanupPause === null
-            ? {}
-            : { detectOutput: null, formSchema: null, formValues: null }),
-          ...(cleanupPause ? { pauseFormOnRetry: true } : {}),
           // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
@@ -2198,7 +2202,6 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
             priorError: held.errorMessage ?? '',
             priorOutput: (lastInv[0]?.rawOutput ?? '').slice(-2000),
           },
-          mergeResolveState: ZERO_MERGE_RETRIES,
           updatedAt: now,
         })
         .where(eq(schema.taskSteps.id, step.id));
@@ -2821,6 +2824,8 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           status: 'pending',
           detectOutput: null,
           applyReceipt: null,
+          // A parked step still owes its requested repair on the newly selected CLI.
+          ...(held.status === 'failed' ? { aiFixContext: null } : {}),
           ...(task.executionContract != null &&
           parseExecutionContract(task.executionContract).guardedSpans.length > 0
             ? { guardState: null }

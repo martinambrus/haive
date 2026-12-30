@@ -38,6 +38,7 @@ export function staticStepFlags(): Map<string, StepFlags> {
         workflowType: 'workflow',
         allowSkip: false,
         dispatchesStepCli: false,
+        dispatchesCli: false,
         providerSensitive: false,
         cliRoles: null,
         stepIndex: null,
@@ -52,6 +53,7 @@ export function staticStepFlags(): Map<string, StepFlags> {
       title: s.title,
       workflowType: s.workflowType,
       dispatchesStepCli: true,
+      dispatchesCli: true,
       stepIndex: i,
     });
   });
@@ -74,7 +76,7 @@ export function seedStepCatalog(fake: {
       source: 'core',
       title: f.title,
       workflowType: f.workflowType,
-      dispatchesCli: f.dispatchesStepCli,
+      dispatchesCli: f.dispatchesCli,
       dispatchesStepCli: f.dispatchesStepCli,
       allowSkip: f.allowSkip,
       providerSensitive: f.providerSensitive,

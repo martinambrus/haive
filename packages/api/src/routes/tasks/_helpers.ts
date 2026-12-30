@@ -62,7 +62,11 @@ import { clearTaskPause } from '../../lib/task-control.js';
 import { appendTaskEvent } from '../../lib/task-events.js';
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../../lib/audit.js';
 import { HttpError } from '../../context.js';
-import { compositionSurvivesWithout, type StepFlagMap } from '../../lib/step-flags.js';
+import {
+  canRetryWithAi,
+  compositionSurvivesWithout,
+  type StepFlagMap,
+} from '../../lib/step-flags.js';
 import { uploadsStorageRoot } from '../../lib/uploads.js';
 import { resolveMiningSeats, type MiningSeatMap } from '../../modules/mining-seats.js';
 import { INSIGHT_AUTO_ACTION_AVAILABLE } from '@haive/shared/schemas';
@@ -1441,6 +1445,7 @@ export async function enrichStepsWithSkipFlag<
   (T & {
     manuallySkipped: boolean;
     canSkip: boolean;
+    supportsAiFix: boolean;
     guardEntryRetryable: boolean;
     isPinnedFixTarget?: true;
   })[]
@@ -1464,12 +1469,13 @@ export async function enrichStepsWithSkipFlag<
       ? await pendingDatabaseRestore(db, taskId)
       : restore;
   const renameOwed = isRenameBackup(task?.id ?? taskId, pending?.snapshot ?? null);
-  const withFlags = (s: T, manuallySkipped: boolean) => ({
+  const withFlags = async (s: T, manuallySkipped: boolean) => ({
     ...s,
     ...(fixTarget !== FIX_LOOP_TARGET_STEP_ID && s.stepId === fixTarget
       ? { isPinnedFixTarget: true as const }
       : {}),
     manuallySkipped,
+    supportsAiFix: await canRetryWithAi(db, flags, taskId, s),
     canSkip:
       !(renameOwed && s.stepId === '07c-ddev-reconcile') &&
       isStepSkippable(flags, s.stepId, task ?? {}),
@@ -1481,7 +1487,7 @@ export async function enrichStepsWithSkipFlag<
       spanEntryIds(task?.executionContract).has(s.stepId),
   });
   const skippedIds = steps.filter((s) => s.status === 'skipped').map((s) => s.id);
-  if (skippedIds.length === 0) return steps.map((s) => withFlags(s, false));
+  if (skippedIds.length === 0) return Promise.all(steps.map((s) => withFlags(s, false)));
   const events = await db
     .select({ taskStepId: schema.taskEvents.taskStepId })
     .from(schema.taskEvents)
@@ -1493,7 +1499,7 @@ export async function enrichStepsWithSkipFlag<
       ),
     );
   const manualSet = new Set(events.map((e) => e.taskStepId).filter((v): v is string => !!v));
-  return steps.map((s) => withFlags(s, manualSet.has(s.id)));
+  return Promise.all(steps.map((s) => withFlags(s, manualSet.has(s.id))));
 }
 
 /** Annotate each step with how its CONCURRENT agent terminals ended, so the web can offer

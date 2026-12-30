@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import { SKIPPABLE_STEP_IDS } from '@haive/shared';
 import { StepRegistry } from '../src/step-engine/registry.js';
-import { registerAllSteps } from '../src/step-engine/steps/index.js';
+import {
+  dispatchesAnyCli,
+  dispatchesCli,
+  registerAllSteps,
+} from '../src/step-engine/steps/index.js';
+
+it('the two catalog dispatch flags distinguish every merge resolver for AI retry', () => {
+  const registry = new StepRegistry();
+  registerAllSteps(registry);
+  for (const step of registry.all()) {
+    expect(dispatchesAnyCli(step) && !dispatchesCli(step), step.metadata.id).toBe(
+      step.mergeResolve !== undefined,
+    );
+  }
+});
 
 /**
  * `metadata.allowSkip` lives in the worker registry and SKIPPABLE_STEP_IDS in @haive/shared,

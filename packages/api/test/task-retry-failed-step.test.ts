@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,6 +28,7 @@ import { TASK_JOB_NAMES, configService } from '@haive/shared';
 import { taskRoutes } from '../src/routes/tasks/index.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import { reofferParkedSteps, settleActiveStepsIn } from '../src/lib/task-control.js';
+import { resetStepFlagsCache } from '../src/lib/step-flags.js';
 import { seedStepCatalog } from './step-flags-fixture.js';
 import type { AppEnv } from '../src/context.js';
 
@@ -42,14 +44,15 @@ app.onError(errorHandler);
 vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 
 beforeEach(() => {
+  resetStepFlagsCache();
   h.guardPin = false;
   h.add.mockClear();
   h.kill.mockClear();
 });
 
 /** A task that failed on `step-b`, the second of three steps, with that row in `target`. */
-function setup(target: Record<string, unknown>) {
-  const fake = createFakeDb({
+function setup(target: Record<string, unknown>, rowLocks = false) {
+  const tables = {
     modules: schema.modules,
     stepCatalog: schema.stepCatalog,
     repositories: schema.repositories,
@@ -59,9 +62,12 @@ function setup(target: Record<string, unknown>) {
     cliInvocations: schema.cliInvocations,
     taskStepAgentMinings: schema.taskStepAgentMinings,
     taskDagPlans: schema.taskDagPlans,
+    taskDagLevels: schema.taskDagLevels,
+    taskDagIssues: schema.taskDagIssues,
     taskStepCliChoices: schema.taskStepCliChoices,
     taskDatabaseStates: schema.taskDatabaseStates,
-  });
+  };
+  const fake = createFakeDb(tables, { rowLocks });
   fake.insert(schema.repositories, {
     id: USER,
     userId: USER,
@@ -111,6 +117,12 @@ function setup(target: Record<string, unknown>) {
       ...values,
     });
   row(DONE_ROW, 'step-a', 1, { status: 'done', output: { a: 1 } });
+  fake.insert(schema.stepCatalog, {
+    stepId: 'step-b',
+    stepIndex: 2,
+    dispatchesCli: false,
+    dispatchesStepCli: false,
+  });
   row(TARGET_ROW, 'step-b', 2, target);
   row(LATER_ROW, 'step-c', 3, { status: 'pending' });
   h.db = fake.db;
@@ -314,52 +326,242 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
-  it.each(['retry_ai', 'switch'])(
-    'requires a new Finish for failed cleanup on %s',
+  it.each(['resume', 'retry_ai'])(
+    'checks the smoke loop step before and after cancellation (%s)',
     async (action) => {
-      const stepId = '12-worktree-cleanup';
-      const choices = {
-        action: 'merge_remove',
-        deleteBranch: true,
-        squashMerge: true,
-        pushBase: true,
-      };
-      const t = setup({
-        stepId,
-        status: 'failed',
-        rerunGeneration: 2,
-        iterationCount: 0,
-        formValues: { ...choices, discardUncommitted: true },
-        detectOutput: { mode: 'worktree' },
-        formSchema: { title: 'Cleanup', fields: [] },
-      });
+      const stepId = '07b-phase-4-validate';
+      const t = setup({ stepId, status: 'failed', iterationCount: 1 });
+      await t.fake.db.delete(schema.stepCatalog).where(eq(schema.stepCatalog.stepId, 'step-b'));
       t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
-      const switching = action === 'switch';
-      const res = await app.request(
-        `/${TASK}/steps/${stepId}/${switching ? 'cli-provider' : 'action'}`,
-        {
-          method: switching ? 'PATCH' : 'POST',
+      const send = () =>
+        app.request(`/${TASK}/steps/${stepId}/action`, {
+          method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(switching ? { cliProviderId: null } : { action }),
-        },
-      );
-      expect(res.status).toBe(200);
-      expect(t.step(TARGET_ROW)).toMatchObject({
-        formValues: null,
-        formSchema: null,
-        detectOutput: null,
-        pauseFormOnRetry: true,
+          body: JSON.stringify({ action, round: 0 }),
+        });
+      expect((await send()).status).toBe(200);
+      t.fake.patch(schema.taskSteps, TARGET_ROW, { status: 'failed' });
+      t.fake.patch(schema.tasks, TASK, { status: 'cancelled' });
+      const res = await send();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: 'The task has ended and cannot be moved back to a step',
       });
-      expect(t.fake.rows(schema.taskEvents)).toContainEqual(
-        expect.objectContaining({
-          taskStepId: TARGET_ROW,
-          eventType: 'step.cleanup_defaults',
-          payload: { rerunGeneration: switching ? 3 : 2, defaults: choices, requireFinish: true },
-        }),
-      );
-      if (!switching) expect(t.step(TARGET_ROW).aiFixContext).toBeTruthy();
+      expect(t.step(TARGET_ROW).status).toBe('failed');
+      expect(queued()).toHaveLength(1);
     },
   );
+
+  it.each([
+    ['coder failure', null, 409],
+    ['checkpointed conflict', 'old', 409],
+    ['held conflict', 'current', 200],
+    ['saved fixer with auto-resolve off', 'manual', 409],
+    ['saved fixer with attempts left', 'auto', 200],
+    ['superseded fourth fixer gets its attempt back', 'refund', 200],
+    ['saved fixer beyond the automatic budget', 'exhausted', 409],
+    ['another batch', 'other', 409],
+    ['active later batch', 'active', 200],
+  ] as const)('gates DAG AI retry on the current merge (%s)', async (_, conflict, status) => {
+    const stepId = '06c-dag-execute';
+    const t = setup({ stepId, status: 'failed', errorMessage: 'same display text' });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    seedStepCatalog(t.fake);
+    const planId = randomUUID();
+    const levelId = randomUUID();
+    const issueId = randomUUID();
+    const batch = conflict === 'other' || conflict === 'active';
+    const savedAttempts: Record<string, number> = { manual: 1, auto: 1, refund: 4, exhausted: 5 };
+    const attempts = savedAttempts[conflict ?? ''];
+    if (attempts !== undefined) {
+      t.fake.insert(schema.cliInvocations, {
+        id: RUN,
+        taskId: TASK,
+        taskStepId: TARGET_ROW,
+        startedAt: new Date(),
+        endedAt: new Date(),
+        supersededAt: null,
+        consumedAt: null,
+      });
+    }
+    t.fake.insert(schema.taskDagPlans, {
+      id: planId,
+      taskId: TASK,
+      mode: 'dag',
+      reviewEnabled: false,
+      autoResolveConflicts: attempts !== undefined && conflict !== 'manual',
+      executionBatch: batch
+        ? {
+            levelId,
+            stepRowId: TARGET_ROW,
+            issueIds: [conflict === 'other' ? randomUUID() : issueId],
+          }
+        : null,
+    });
+    for (const level of [0, 1, 2]) {
+      t.fake.insert(schema.taskDagLevels, {
+        id: level === 2 ? levelId : randomUUID(),
+        dagPlanId: planId,
+        level,
+        checkpointedAt: level === 0 ? new Date() : null,
+        mergeState:
+          attempts !== undefined && level === 1
+            ? {
+                fixInvocationId: RUN,
+                activeConflict: 'A',
+                conflictRetries: { A: attempts },
+              }
+            : null,
+      });
+    }
+    t.fake.insert(schema.taskDagIssues, {
+      id: issueId,
+      taskId: TASK,
+      dagPlanId: planId,
+      issueKey: 'A',
+      level: batch ? 2 : conflict === 'old' ? 0 : 1,
+      branchName: 'feature',
+      outcome: conflict ? 'completed' : 'failed_unrecoverable',
+      mergeStatus: conflict ? 'conflict' : null,
+    });
+    const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'retry_ai', round: 0 }),
+    });
+    expect(res.status).toBe(status);
+    if (status === 409) {
+      expect(t.step(TARGET_ROW).status).toBe('failed');
+      expect(t.task().orchestrationEpoch).toBe(3);
+      expect(queued()).toEqual([]);
+      expect(t.fake.rows(schema.taskEvents)).toEqual([]);
+    } else {
+      expect(t.step(TARGET_ROW).aiFixContext).toMatchObject({ priorError: 'same display text' });
+      expect(queued()).toHaveLength(1);
+    }
+  });
+
+  it('rolls back AI retry if the conflict disappears before the locked recheck', async () => {
+    const stepId = '06c-dag-execute';
+    const t = setup({ stepId, status: 'failed' }, true);
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    seedStepCatalog(t.fake);
+    const planId = randomUUID();
+    const issueId = randomUUID();
+    t.fake.insert(schema.taskDagPlans, {
+      id: planId,
+      taskId: TASK,
+      mode: 'dag',
+      reviewEnabled: false,
+    });
+    t.fake.insert(schema.taskDagLevels, { dagPlanId: planId, level: 1, checkpointedAt: null });
+    t.fake.insert(schema.taskDagIssues, {
+      id: issueId,
+      dagPlanId: planId,
+      level: 1,
+      branchName: 'feature',
+      outcome: 'completed',
+      mergeStatus: 'conflict',
+    });
+    t.fake.insert(schema.cliInvocations, {
+      id: RUN,
+      taskStepId: TARGET_ROW,
+      supersededAt: null,
+      consumedAt: null,
+    });
+    // The first check has passed when Retry starts superseding runs, before it takes the step lock.
+    const lockStates: boolean[] = [];
+    t.fake.hooks.beforeRead = (table) => {
+      if (table === schema.taskDagIssues)
+        lockStates.push(t.fake.rowLocked(schema.taskSteps, TARGET_ROW));
+    };
+    t.fake.hooks.beforeUpdate = (table) => {
+      if (table !== schema.cliInvocations) return;
+      t.fake.patch(schema.taskDagIssues, issueId, { mergeStatus: 'resolved' });
+    };
+    const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'retry_ai', round: 0 }),
+    });
+    expect(lockStates).toEqual([false, true]);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'This step does not support Retry with AI.' });
+    expect(t.fake.rows(schema.cliInvocations)[0]!.supersededAt).toBeNull();
+    expect(t.step(TARGET_ROW).status).toBe('failed');
+    expect(t.task().orchestrationEpoch).toBe(3);
+    expect(t.fake.rows(schema.taskEvents)).toEqual([]);
+    expect(queued()).toEqual([]);
+  });
+
+  it.each(['12-worktree-cleanup', '00a-sync-base', '13-onboarding-push', 'module.fx.merge'])(
+    'refuses Retry with AI on %s before reopening the task or superseding a run',
+    async (stepId) => {
+      const t = setup({ stepId, status: 'failed', formValues: { action: 'merge_remove' } });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      t.fake.insert(schema.stepCatalog, {
+        stepId,
+        stepIndex: 3,
+        dispatchesCli: true,
+        dispatchesStepCli: false,
+      });
+      t.fake.insert(schema.cliInvocations, { id: RUN, taskStepId: TARGET_ROW, supersededAt: null });
+      const before = structuredClone([t.task(), t.step(TARGET_ROW)]);
+      const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'retry_ai', round: 0 }),
+      });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({
+        error: 'This step does not support Retry with AI.',
+      });
+      expect([t.task(), t.step(TARGET_ROW)]).toEqual(before);
+      expect(t.fake.rows(schema.cliInvocations)[0]!.supersededAt).toBeNull();
+      expect(t.fake.rows(schema.taskEvents)).toEqual([]);
+      expect(queued()).toEqual([]);
+      expect(h.kill).not.toHaveBeenCalled();
+    },
+  );
+
+  it('requires a new Finish for failed cleanup on a CLI switch', async () => {
+    const stepId = '12-worktree-cleanup';
+    const choices = {
+      action: 'merge_remove',
+      deleteBranch: true,
+      squashMerge: true,
+      pushBase: true,
+    };
+    const t = setup({
+      stepId,
+      status: 'failed',
+      rerunGeneration: 2,
+      iterationCount: 0,
+      formValues: { ...choices, discardUncommitted: true },
+      detectOutput: { mode: 'worktree' },
+      formSchema: { title: 'Cleanup', fields: [] },
+    });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    const res = await app.request(`/${TASK}/steps/${stepId}/cli-provider`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cliProviderId: null }),
+    });
+    expect(res.status).toBe(200);
+    expect(t.step(TARGET_ROW)).toMatchObject({
+      formValues: null,
+      formSchema: null,
+      detectOutput: null,
+      pauseFormOnRetry: true,
+    });
+    expect(t.fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({
+        taskStepId: TARGET_ROW,
+        eventType: 'step.cleanup_defaults',
+        payload: { rerunGeneration: 3, defaults: choices, requireFinish: true },
+      }),
+    );
+  });
 
   it.each(['failed', 'waiting_form', 'pending'] as const)(
     'a CLI switch clears prior attempt warnings on a %s step',
@@ -597,6 +799,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     async (writer) => {
       const t = setup({
         status: 'waiting_form',
+        aiFixContext: { priorError: 'old failure', priorOutput: '' },
         applyReceipt: { id: 'old-apply', kind: 'custom-migration', input: 'command' },
         rerunGeneration: 2,
         formValues: { migrationCommand: 'node migrate.js' },
@@ -612,10 +815,54 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       });
       expect(t.step(TARGET_ROW)).toMatchObject({
         status: 'pending',
+        aiFixContext: null,
         applyReceipt: null,
         rerunGeneration: 3,
       });
       expect(t.step(LATER_ROW).rerunGeneration).toBe(writer === 'settle' ? 3 : 2);
+    },
+  );
+
+  it.each(['step', 'task'])('drops an unspent repair request on plain %s Retry', async (kind) => {
+    const t = setup({
+      status: 'failed',
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
+    });
+    const res =
+      kind === 'task'
+        ? await t.retry()
+        : await app.request(`/${TASK}/steps/step-b/action`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ action: 'retry' }),
+          });
+    expect(res.status).toBe(200);
+    expect(t.step(TARGET_ROW)).toMatchObject({ status: 'pending', aiFixContext: null });
+  });
+
+  it.each(['pending', 'waiting_form'])(
+    'keeps the requested repair when switching the CLI on a parked %s row',
+    async (status) => {
+      const aiFixContext = { priorError: 'boot failed', priorOutput: 'partial' };
+      const t = setup({
+        status,
+        iterationCount: 0,
+        rerunGeneration: 2,
+        waitingStartedAt: new Date(),
+        aiFixContext,
+      });
+      t.fake.patch(schema.tasks, TASK, { status: 'running', completedAt: null });
+      const res = await app.request(`/${TASK}/steps/step-b/cli-provider`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cliProviderId: null }),
+      });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        status: 'pending',
+        aiFixContext,
+        rerunGeneration: 3,
+      });
     },
   );
 
@@ -624,6 +871,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       status: 'failed',
       iterationCount: 0,
       rerunGeneration: 2,
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
       applyReceipt: { id: 'old-apply', kind: 'custom-migration', input: 'command' },
     });
     const res = await app.request(`/${TASK}/steps/step-b/cli-provider`, {
@@ -634,6 +882,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     expect(res.status).toBe(200);
     expect(t.step(TARGET_ROW)).toMatchObject({
       status: 'pending',
+      aiFixContext: null,
       applyReceipt: null,
       rerunGeneration: 3,
     });
@@ -644,6 +893,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     const t = setup({
       status: 'failed',
       errorMessage: 'column missing',
+      mergeResolveState: null,
       applyReceipt: {
         id: 'failed-command',
         kind: 'custom-migration',
@@ -668,6 +918,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
       formValues: inputs,
       aiFixContext: { priorError: 'column missing' },
     });
+    expect(t.step(TARGET_ROW).mergeResolveState).toBeNull();
   });
 
   it('resets the failed row and advances to it at a new epoch, with no START', async () => {

@@ -188,6 +188,7 @@ it.each([null, { version: 1, guardedSpans: [] }])(
       kind: 'update',
       table: 'task_steps',
       keys: [
+        'aiFixContext',
         'applyReceipt',
         'carriedIdleMs',
         'carriedUserActiveMs',

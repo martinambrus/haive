@@ -496,7 +496,7 @@ type UpdatePatch = Partial<{
   errorMessage: string | null;
   errorHint: TaskStepRow['errorHint'];
   degradedNote: string | null;
-  aiFixContext: { priorError: string; priorOutput: string } | null;
+  aiFixContext: TaskStepRow['aiFixContext'];
   pauseFormOnRetry: boolean;
   waitingStartedAt: Date | null;
   startedAt: Date;
@@ -1611,7 +1611,7 @@ async function resolveAiFixPhase(
 ): Promise<
   { resolved: true; current: TaskStepRow } | { resolved: false; result: AdvanceStepResult }
 > {
-  const fixCtx = current.aiFixContext as { priorError: string; priorOutput: string } | null;
+  const fixCtx = current.aiFixContext;
   if (!fixCtx) return { resolved: true, current };
 
   const latest = await db
@@ -1620,6 +1620,7 @@ async function resolveAiFixPhase(
     .where(
       and(
         eq(schema.cliInvocations.taskStepId, current.id),
+        fixCtx.invocationId ? eq(schema.cliInvocations.id, fixCtx.invocationId) : undefined,
         isNull(schema.cliInvocations.supersededAt),
         isNull(schema.cliInvocations.consumedAt),
         ne(schema.cliInvocations.mode, 'agent_mining'),
@@ -1629,17 +1630,48 @@ async function resolveAiFixPhase(
     .limit(1);
   const invocation = latest[0];
 
-  if (invocation && invocation.endedAt !== null) {
+  if (invocation && invocation.endedAt === null) {
+    return { resolved: false, result: { status: 'waiting_cli', row: current } };
+  }
+
+  // Older workers could leave a pre-form generator behind before dispatching a repair.
+  // Only a recorded repair can satisfy that request. Other steps never ran a generator first.
+  const repairErr = invocation?.errorMessage?.trim() ?? '';
+  // A repair that never did its work (never queued, orphaned by a restart, preempted, an auth
+  // wait) is re-dispatched by the generator's own rule: superseded, not consumed, so the
+  // request survives and a fresh fixer runs. Consuming it would drop the request unworked.
+  const unworked =
+    !!invocation &&
+    (!stepDef.llm?.preForm || invocation.id === fixCtx.invocationId) &&
+    (invocation.exitCode === null || invocation.exitCode !== 0 || repairErr.length > 0) &&
+    isTransientCliFailure({ exitCode: invocation.exitCode, errorMessage: repairErr }) &&
+    (isCliPreemptionFailure({ errorMessage: repairErr }) ||
+      isCliAuthWaitFailure(invocation) ||
+      (await countTrailingOrphans(db, current.id)) < MAX_ORPHAN_REDISPATCH);
+  if (unworked) {
+    ctx.logger.warn(
+      { stepId: stepDef.metadata.id },
+      'retry_ai repair run did no work; re-dispatching the repair',
+    );
+    await db
+      .update(schema.cliInvocations)
+      .set({ supersededAt: new Date() })
+      .where(
+        and(
+          eq(schema.cliInvocations.id, invocation.id),
+          isNull(schema.cliInvocations.supersededAt),
+        ),
+      );
+  } else if (invocation && (!stepDef.llm?.preForm || invocation.id === fixCtx.invocationId)) {
     if (TAMPER_OBSERVE_ENABLED) await finishObservedTestCapture(db, invocation.id);
     // The fix agent finished (whether or not it succeeded). Consume it + clear
     // the marker, then let apply re-run against whatever the agent changed. If
     // the fix didn't help, apply fails again and re-surfaces the error.
-    await markLatestInvocationConsumed(db, current.id);
-    const updated = await updateRow(db, current.id, { aiFixContext: null });
+    const updated = await db.transaction(async (tx) => {
+      await markCompletedInvocationConsumed(tx, current.id, invocation.id);
+      return updateOwnedStep(tx, current.id, { aiFixContext: null });
+    });
     return { resolved: true, current: updated };
-  }
-  if (invocation && invocation.endedAt === null) {
-    return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
 
   if (!params.providers || !params.deps) {
@@ -1746,16 +1778,33 @@ async function resolveAiFixPhase(
   // newest non-timeout row and reset the streak to zero on every attempt.
   const fixBudget = await resolveDispatchTimeoutMs(db, current, undefined);
   const invRow = await insertInvocationOrNull(() =>
-    insertOwnedRun(db, current.id, {
-      taskId: params.taskId,
-      taskStepId: current.id,
-      cliProviderId: plan.providerId,
-      effort: plan.effort ?? null,
-      assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
-      limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
-      mode: fixMode,
-      prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
-    }),
+    insertOwnedRun(
+      db,
+      current.id,
+      {
+        taskId: params.taskId,
+        taskStepId: current.id,
+        cliProviderId: plan.providerId,
+        effort: plan.effort ?? null,
+        assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
+        limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
+        mode: fixMode,
+        prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
+      },
+      async (tx, run) => {
+        // Retire an old generator so the next one reads the repaired tree. The reservation
+        // and its identity must survive a restart together, even before enqueue.
+        if (invocation) {
+          await tx
+            .update(schema.cliInvocations)
+            .set({ supersededAt: new Date() })
+            .where(eq(schema.cliInvocations.id, invocation.id));
+        }
+        await updateOwnedStep(tx, current.id, {
+          aiFixContext: { ...fixCtx, invocationId: run.id },
+        });
+      },
+    ),
   );
   if (!invRow) {
     ctx.logger.info(
@@ -4331,6 +4380,23 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         detected = current.detectOutput;
       }
 
+      // --- AI-fix phase (retry_ai recovery) ---
+      // Repair before the step's own generator, including one that prepares the form.
+      // The DAG executor owns aiFixContext to resolve a merge conflict inside the integration
+      // worktree (the generic agent would run at the repo root and would also mis-consume
+      // a completed coder invocation). See resolveDagPhase.
+      const repair = async (): Promise<AdvanceStepResult | null> => {
+        if (stepDef.dagExecute || stepDef.mergeResolve) return null;
+        const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params);
+        if (!fixResult.resolved) return fixResult.result;
+        current = fixResult.current;
+        return null;
+      };
+      if (stepDef.llm?.preForm && current.aiFixContext) {
+        const parked = await repair();
+        if (parked) return parked;
+      }
+
       // --- Pre-form LLM phase ---
       let decisionFormRequired = heldAtStart?.decisionForm === true;
       let optionalInvocationFailed = false;
@@ -4841,16 +4907,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       params.validateResolvedForm?.(formValues);
 
-      // --- AI-fix phase (retry_ai recovery) ---
-      // When retry_ai set a fix marker, run a diagnose-and-fix agent once, then
-      // re-run apply against the fixed workspace. The DAG executor is exempt: it
-      // owns aiFixContext to resolve a merge conflict inside the integration
-      // worktree (the generic agent would run at the repo root and would also
-      // mis-consume a completed coder invocation). See resolveDagPhase.
-      if (current.aiFixContext && !stepDef.dagExecute && !stepDef.mergeResolve) {
-        const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params);
-        if (!fixResult.resolved) return fixResult.result;
-        current = fixResult.current;
+      if (!stepDef.llm?.preForm && current.aiFixContext) {
+        const parked = await repair();
+        if (parked) return parked;
       }
 
       // --- Post-form LLM phase (default) ---
@@ -6562,7 +6621,7 @@ async function reconcileOrphanedMiningAgents(
 
 /** A continuation consumes the completed run it processed, never a newer live run. */
 async function markCompletedInvocationConsumed(
-  db: Database,
+  db: Database | DbTx,
   taskStepId: string,
   invocationId: string | null,
 ): Promise<void> {

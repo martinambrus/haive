@@ -77,7 +77,7 @@ export const taskDagPlans = pgTable(
     replanCount: integer('replan_count').notNull().default(0),
     /** When true, 06c auto-dispatches the LLM merge-fix agent for every
      *  conflicting branch and loops (bounded) until all merge — instead of
-     *  halting for a manual "Retry with LLM". Chosen at the 2c gate. */
+     *  halting for a manual "Retry with AI". Chosen at the 2c gate. */
     autoResolveConflicts: boolean('auto_resolve_conflicts').notNull().default(false),
     /** When true, each issue's implementation is reviewed by a reviewer agent
      *  (coder<->reviewer inner loop) before merge. Chosen at the 2c gate. */

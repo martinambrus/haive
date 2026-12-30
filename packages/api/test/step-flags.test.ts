@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -6,11 +7,12 @@ import {
   loadStepFlags,
   loadTaskStepFlags,
   resetStepFlagsCache,
+  supportsAiFix,
   withTaskCustomSteps,
 } from '../src/lib/step-flags.js';
 import { buildUpcomingCliSteps, enrichStepsWithCliUsage } from '../src/routes/tasks/_helpers.js';
 import { currentStepLabel } from '../src/routes/tasks/_step-label.js';
-import { isStepSkippable } from '../src/routes/tasks/_helpers.js';
+import { enrichStepsWithSkipFlag, isStepSkippable } from '../src/routes/tasks/_helpers.js';
 
 const row = (stepId: string, over: Record<string, unknown> = {}) => ({
   stepId,
@@ -44,6 +46,92 @@ function fakeDb(rows: () => unknown[]) {
 beforeEach(() => resetStepFlagsCache());
 
 describe('loadStepFlags', () => {
+  it('enriches step rows with AI retry support separately from normal CLI use', async () => {
+    const flags = await loadStepFlags(
+      fakeDb(() => [
+        row('module.fx.merge', { dispatchesCli: true }),
+        row('deterministic'),
+        row('06c-dag-execute', { dispatchesCli: true, dispatchesStepCli: true }),
+      ]).db,
+    );
+    const fake = createFakeDb({ tasks: schema.tasks, taskDagPlans: schema.taskDagPlans });
+    const steps = ['module.fx.merge', 'deterministic', '06c-dag-execute', 'unknown'].map(
+      (stepId) => ({ id: stepId, stepId, status: 'failed' }),
+    );
+    const result = await enrichStepsWithSkipFlag(
+      fake.db as never,
+      flags,
+      '00000000-0000-4000-8000-000000000001',
+      steps,
+    );
+    expect(result.map((s) => s.supportsAiFix)).toEqual([false, true, false, false]);
+  });
+
+  it('offers AI retry for a held DAG conflict and drops it when the issue merges', async () => {
+    const stepId = '06c-dag-execute';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskDagPlans: schema.taskDagPlans,
+      taskDagLevels: schema.taskDagLevels,
+      taskDagIssues: schema.taskDagIssues,
+      cliInvocations: schema.cliInvocations,
+    });
+    const flags = await loadStepFlags(fakeDb(() => []).db);
+    const taskId = randomUUID();
+    const planId = randomUUID();
+    const issueId = randomUUID();
+    const taskStepId = randomUUID();
+    fake.insert(schema.taskDagPlans, { id: planId, taskId, mode: 'dag', reviewEnabled: true });
+    const levelId = randomUUID();
+    fake.insert(schema.taskDagLevels, {
+      id: levelId,
+      dagPlanId: planId,
+      level: 1,
+      checkpointedAt: null,
+    });
+    fake.insert(schema.taskDagIssues, {
+      id: issueId,
+      dagPlanId: planId,
+      taskId,
+      level: 1,
+      branchName: 'feature',
+      issueKey: 'A',
+      resolution: 'approved',
+      mergeStatus: 'conflict',
+    });
+    const read = async () =>
+      (
+        await enrichStepsWithSkipFlag(fake.db as never, flags, taskId, [
+          { id: taskStepId, stepId, status: 'failed' },
+        ])
+      )[0]!.supportsAiFix;
+    expect(await read()).toBe(true);
+    const fixInvocationId = randomUUID();
+    fake.insert(schema.cliInvocations, {
+      id: fixInvocationId,
+      taskId,
+      taskStepId,
+      startedAt: new Date(),
+      endedAt: new Date(),
+    });
+    fake.patch(schema.taskDagLevels, levelId, {
+      mergeState: { fixInvocationId, activeConflict: 'A', conflictRetries: { A: 1 } },
+    });
+    expect(await read()).toBe(false);
+    fake.patch(schema.taskDagPlans, planId, { autoResolveConflicts: true });
+    expect(await read()).toBe(true);
+    // A consumed run is no longer superseded by Retry. Only a refunded fourth attempt fits.
+    fake.patch(schema.taskDagLevels, levelId, {
+      mergeState: { fixInvocationId, activeConflict: 'A', conflictRetries: { A: 4 } },
+    });
+    fake.patch(schema.cliInvocations, fixInvocationId, { consumedAt: new Date() });
+    expect(await read()).toBe(false);
+    fake.patch(schema.cliInvocations, fixInvocationId, { supersededAt: new Date() });
+    expect(await read()).toBe(true);
+    fake.patch(schema.taskDagIssues, issueId, { mergeStatus: 'resolved' });
+    expect(await read()).toBe(false);
+  });
+
   it('keys the catalog rows by step id', async () => {
     const { db } = fakeDb(() => [
       row('a', { allowSkip: true, stepIndex: 3 }),
@@ -160,6 +248,7 @@ describe('withTaskCustomSteps', () => {
   it('answers custom ids from the task copy, at their snapshot position', async () => {
     const base = await loadStepFlags(fakeDb(() => [row('a'), row('b')]).db);
     const flags = withTaskCustomSteps(base, { ...owner, runListSnapshot: snapshot, customSteps });
+    expect(supportsAiFix(flags, 'custom.t.second')).toBe(true);
     expect(flags.get('custom.t.second')).toMatchObject({
       stepId: 'custom.t.second',
       title: 'Second step',

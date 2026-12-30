@@ -99,7 +99,8 @@ function stepPatch(patch: PgUpdateSetSource<typeof schema.taskSteps>) {
     patch.status === 'done' || patch.status === 'failed' || patch.status === 'skipped';
   return {
     ...patch,
-    ...(finished ? { ...CLEAR_STEP_USAGE_STAMP, integrationWait: null } : {}),
+    // A repair request belongs to one attempt, even if detection failed before dispatch.
+    ...(finished ? { ...CLEAR_STEP_USAGE_STAMP, integrationWait: null, aiFixContext: null } : {}),
     updatedAt: new Date(),
   };
 }
