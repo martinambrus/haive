@@ -613,6 +613,22 @@ describe('detect', () => {
     expect(out.worktreePath).not.toBe('/tmp');
   });
 
+  it.each(['EIO', 'EACCES'])('holds tracking on a strict %s probe fault', async (code) => {
+    const { db, stamps } = fakeDb();
+    const error = Object.assign(new Error('probe failed'), { code });
+    vi.mocked(probe.hasWorkspaceEntry).mockImplementationOnce(async (_w, _r, opts) => {
+      if (opts?.strict) throw error;
+      return false;
+    });
+    // Exercise the detect -> apply path: treating this fault as absence would stamp tracking.
+    const run = async () => {
+      const d = await externalKbSyncStep.detect!(ctx(db));
+      return apply(d, { llmOutput: { changes: [] } }, db);
+    };
+    await expect(run()).rejects.toBe(error);
+    expect(stamps).toHaveLength(0);
+  });
+
   it('throws when descriptors run out instead of reading the knowledge base as absent', async () => {
     // A lenient probe answers "absent" on EMFILE, and apply would stamp the range as reviewed.
     vi.mocked(probe.hasWorkspaceEntry).mockImplementationOnce(async (_w, _r, opts) => {
