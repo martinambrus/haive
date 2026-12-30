@@ -3,6 +3,7 @@ import { CONFIG_KEYS, configService, type FormSchema, type FormValues } from '@h
 import { safeErrorDetails } from '@haive/shared/logger';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { RESOURCE_LIMITS } from '@haive/shared/fs-safe';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
@@ -235,7 +236,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     const worktreePath = drift.worktreePath;
     // `KB_DIR` is a DIRECTORY, which the shared probe answers for because it is kind-agnostic:
     // an entry is here and is not a link.
-    const hasKbDir = await hasWorkspaceEntry(worktreePath, KB_DIR);
+    // Running out of descriptors is thrown, never read as "no knowledge base": that answer
+    // advances the watermark past commits nobody reviewed.
+    const hasKbDir = await hasWorkspaceEntry(worktreePath, KB_DIR, { rethrow: RESOURCE_LIMITS });
     return {
       repositoryId: drift.repositoryId,
       worktreePath,
@@ -374,9 +377,23 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       summary: '',
     };
 
+    const warnHold = (reason: string): void => {
+      ctx.logger.warn(
+        {
+          repositoryId: d.repositoryId,
+          since: d.since,
+          reason,
+          commitsOmitted: d.commitsOmitted,
+          pathsOmitted: d.pathsOmitted,
+        },
+        'external knowledge-base sync held its watermark',
+      );
+    };
+
     // "We could not tell what changed" and "nothing changed" produce the same empty commit
     // list, so only the measured case is ever allowed to move the watermark.
     if (!d.repositoryId || !d.measured || !d.branchPoint) {
+      warnHold('not_measured');
       return { ...base, summary: d.reason ?? 'external changes could not be measured' };
     }
 
@@ -429,6 +446,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // deploy over a reply this code reads as incomplete. Neither moves the watermark: the
     // person did not see a complete review, and the run behind it may not be the one they saw.
     if (typeof kept === 'boolean' || !review.complete) {
+      warnHold(review.complete ? 'answer_for_another_run' : 'incomplete_review');
       const keep = typeof kept === 'boolean' ? kept : approved;
       // Only an explicit decline authorises discarding files.
       if (keep === false) {
@@ -464,6 +482,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // A complete review whose edits no form showed (the form was built for another run, or
     // Continue dispatched the agent) is reverted and held, never stamped as reviewed.
     if (review.changes.length && typeof approved !== 'boolean') {
+      warnHold('edits_not_shown');
       await revertKnowledgeBase(d.worktreePath);
       return {
         ...base,

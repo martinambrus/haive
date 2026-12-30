@@ -16,8 +16,14 @@ import { workspaceAnchor } from '../repo/worktree-paths.js';
  * verdict the readers of `.ddev/config.yaml` already reached: reached through a link, it is not
  * this project's file. A dangling link answers false either way, exactly as `stat` did.
  */
-export async function hasWorkspaceEntry(workspace: string, rel: string): Promise<boolean> {
+export async function hasWorkspaceEntry(
+  workspace: string,
+  rel: string,
+  opts: { rethrow?: ReadonlySet<string> } = {},
+): Promise<boolean> {
   const { anchor, prefix } = workspaceAnchor(workspace);
-  const kind = (await lstatNoFollow(anchor, `${prefix}${rel}`))?.kind;
+  // `rethrow` for a caller that persists an absence verdict: an errno in it is thrown, not
+  // answered as "absent" (error-diagnostics.md, repository-path reads).
+  const kind = (await lstatNoFollow(anchor, `${prefix}${rel}`, { rethrow: opts.rethrow }))?.kind;
   return kind !== undefined && kind !== 'symlink';
 }

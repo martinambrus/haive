@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import * as kb from './_kb-commit.js';
+import * as probe from '../../workspace-probe.js';
 import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import {
@@ -30,6 +31,11 @@ vi.mock('./_external-drift.js', async (importOriginal) => {
       reason: null,
     })),
   };
+});
+
+vi.mock('../../workspace-probe.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../workspace-probe.js')>();
+  return { ...actual, hasWorkspaceEntry: vi.fn(actual.hasWorkspaceEntry) };
 });
 
 const made: string[] = [];
@@ -507,5 +513,52 @@ describe('detect', () => {
     const out = await externalKbSyncStep.detect!(ctx(fakeDb().db));
     expect(out.worktreePath).toBe('/sentinel/worktree');
     expect(out.worktreePath).not.toBe('/tmp');
+  });
+
+  it('throws when descriptors run out instead of reading the knowledge base as absent', async () => {
+    // A lenient probe answers "absent" on EMFILE, and apply would stamp the range as reviewed.
+    vi.mocked(probe.hasWorkspaceEntry).mockImplementationOnce(async (_w, _r, opts) => {
+      if (opts?.rethrow?.has('EMFILE'))
+        throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+      return false;
+    });
+    await expect(externalKbSyncStep.detect!(ctx(fakeDb().db))).rejects.toMatchObject({
+      code: 'EMFILE',
+    });
+  });
+});
+
+describe('watermark holds', () => {
+  async function held(d: ExternalKbSyncDetect, args: Partial<StepApplyArgs<ExternalKbSyncDetect>>) {
+    const { db, stamps } = fakeDb();
+    const c = ctx(db);
+    const warn = vi.fn();
+    (c.logger as unknown as { warn: typeof warn }).warn = warn;
+    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+      committed: false,
+      commitSha: null,
+      message: 'nothing to commit',
+    });
+    await externalKbSyncStep.apply(c, {
+      detected: d,
+      formValues: {},
+      ...args,
+    } as StepApplyArgs<ExternalKbSyncDetect>);
+    expect(stamps).toHaveLength(0);
+    return warn;
+  }
+
+  it.each([
+    ['not_measured', detect({ measured: false, commits: [] }), {}],
+    ['incomplete_review', detect(), { llmOutput: null }],
+    ['answer_for_another_run', detect(), { llmOutput: CHANGES, formValues: { keepKbEdits: true } }],
+    ['edits_not_shown', detect(), { llmOutput: CHANGES }],
+  ] as const)('warns with the repository, since and reason (%s)', async (reason, d, args) => {
+    const warn = await held(d, args);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: d.repositoryId, since: d.since, reason }),
+      'external knowledge-base sync held its watermark',
+    );
   });
 });
