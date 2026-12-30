@@ -165,7 +165,7 @@ describe('partial KB reviews', () => {
 
   it('offers the readable changes and identifies the unreadable entries by position', () => {
     const schema = externalKbSyncStep.form!(ctx(fakeDb().db), detect(), llmOutput);
-    expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+    expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
     expect(schema?.description).toContain('billing.md');
     expect(schema?.description).toContain('2, 3');
     expect(schema?.description).toContain('watermark');
@@ -234,7 +234,7 @@ describe('a KB review that did not finish', () => {
       expect(
         JSON.parse(await readFile(knowledgeDiffArtifactPath, 'utf8')).files[0].newContent,
       ).toBe('unfinished');
-      expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+      expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
       expect(schema?.description).toMatch(/may.*failed run/i);
       expect(schema?.description).toContain('watermark');
       expect(externalKbSyncStep.metadata.alwaysWaitForUser).toBe(true);
@@ -251,23 +251,24 @@ describe('a KB review that did not finish', () => {
 
   it.each([true, false])(
     'uses the submitted decision after detect reload (%s)',
-    async (applyKbSync) => {
+    async (keepKbEdits) => {
       const { db, stamps, d, commit, revert } = await prepare(null, true);
       // The runner saves the form, but any transient flags on the detection are lost on reload.
       const reloaded = detect({
         worktreePath: d.worktreePath,
         knowledgeDiffArtifactPath: d.knowledgeDiffArtifactPath,
       });
-      const out = await apply(reloaded, { llmOutput: null, formValues: { applyKbSync } }, db);
-      expect(commit).toHaveBeenCalledTimes(applyKbSync ? 1 : 0);
-      expect(revert).toHaveBeenCalledTimes(applyKbSync ? 0 : 1);
+      const out = await apply(reloaded, { llmOutput: null, formValues: { keepKbEdits } }, db);
+      expect(commit).toHaveBeenCalledTimes(keepKbEdits ? 1 : 0);
+      expect(revert).toHaveBeenCalledTimes(keepKbEdits ? 0 : 1);
       expect(out).toMatchObject({
         commitsReviewed: 0,
         reviewedThrough: null,
-        committed: applyKbSync,
-        commitSha: applyKbSync ? 'kept' : null,
+        committed: keepKbEdits,
+        commitSha: keepKbEdits ? 'kept' : null,
       });
-      expect(out.summary).toMatch(/may.*failed run/i);
+      expect(out.summary).toMatch(keepKbEdits ? /Committed the kept/ : /Reverted the uncommitted/);
+      expect(out.summary).not.toMatch(/may.*failed run/i);
       expect(out.summary).toContain('watermark');
       expect(stamps).toHaveLength(0);
     },
@@ -277,13 +278,53 @@ describe('a KB review that did not finish', () => {
     const { db, d, commit, revert } = await prepare('unreadable', true);
     await apply(
       d,
-      { llmOutput: 'unreadable', autoSubmitted: true, formValues: { applyKbSync: false } },
+      { llmOutput: 'unreadable', autoSubmitted: true, formValues: { keepKbEdits: false } },
       db,
     );
     const out = await apply(d, { llmOutput: 'unreadable' }, db);
     expect(commit).not.toHaveBeenCalled();
     expect(revert).not.toHaveBeenCalled();
-    expect(out.summary).toMatch(/may.*failed run/i);
+    expect(out.summary).toMatch(/incomplete.*watermark/i);
+  });
+
+  it('decides only the files when the answered form was built for another run', async () => {
+    const { db, stamps, d, commit, revert } = await prepare(null, true);
+    // Dispatch was unavailable when the form was built; a later pass ran the agent.
+    const out = await apply(d, { llmOutput: CHANGES, formValues: { keepKbEdits: true } }, db);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(revert).not.toHaveBeenCalled();
+    expect(out).toMatchObject({
+      decision: 'not_reviewed',
+      commitsReviewed: 0,
+      reviewedThrough: null,
+    });
+    expect(stamps).toHaveLength(0);
+  });
+
+  it('reverts and holds a complete review whose edits no form showed', async () => {
+    const { db, stamps, d, commit, revert } = await prepare(null, false);
+    // Manual mode: Continue on the synthesized confirm dispatched the agent.
+    const out = await apply(d, { llmOutput: CHANGES, formValues: {} }, db);
+    expect(commit).not.toHaveBeenCalled();
+    expect(revert).toHaveBeenCalledOnce();
+    expect(out).toMatchObject({
+      decision: 'not_reviewed',
+      commitsReviewed: 0,
+      reviewedThrough: null,
+    });
+    expect(out.summary).toMatch(/not shown for approval/);
+    expect(stamps).toHaveLength(0);
+  });
+
+  it('asks about the tree when its status could not be read', async () => {
+    const { db } = fakeDb();
+    const worktreePath = await scratch();
+    const knowledgeDiffArtifactPath = path.join(worktreePath, '.haive', 'external-kb-diff.json');
+    const d = detect({ worktreePath, knowledgeDiffArtifactPath });
+    vi.spyOn(kb, 'gitRun').mockResolvedValue({ code: 128, stderr: 'fatal', stdout: '' });
+    await externalKbSyncStep.prepareForm!(ctx(db), d, null);
+    const schema = externalKbSyncStep.form!(ctx(db), d, null);
+    expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
   });
 });
 

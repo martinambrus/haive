@@ -148,7 +148,10 @@ The shared applier compare-and-swaps against the live version. A real stale CAS 
 as a conflict and is never retried against newer content (`retryPlanConflict` remains for derived writes).
 An oversized whole focus prevents dispatch rather than dropping a node; 01f holds its external
 watermark when the focus could not be sent, including a dispatch-budget refusal, or no agent
-output is available. Summaries name the cause: a whole-focus size refusal names the largest
+output is available, or the reply cannot be read (an empty proposal counts only from strictly parsed JSON, so a
+cut-off reply that repair closes into an empty list holds too). 01e holds its KB watermark the same way; when its
+review is incomplete and the knowledge-base tree is dirty (or its status cannot be read) it parks a separate
+keep-or-revert decision that never moves the watermark, and edits no form showed are reverted and held. Summaries name the cause: a whole-focus size refusal names the largest
 focus node, and a dispatch-budget refusal reads as no agent output. Every watermark hold warns with repository id, since and a structured reason,
 without plan content. Commit and path caps are disclosed to the agent and the form shows the commit cap; the reviewed
 range is stamped after that partial review, matching 01e. Deterministic code-link staleness

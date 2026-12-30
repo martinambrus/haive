@@ -127,7 +127,9 @@ export function parseKbReview(llmOutput: unknown): KbReview | null {
   return selected.review;
 }
 
-function reviewStatus(output: unknown, dirty: boolean) {
+const WATERMARK_HELD = 'The watermark is unchanged so the next run can review the same commits.';
+
+function reviewStatus(output: unknown) {
   const review = parseKbReview(output);
   if (review && !review.unreadable) return { ...review, complete: true };
   const reason = review?.unreadable
@@ -135,14 +137,11 @@ function reviewStatus(output: unknown, dirty: boolean) {
     : output
       ? 'The knowledge-base review is incomplete because the agent’s reply could not be read.'
       : 'The knowledge-base review did not finish because the agent returned no result.';
-  const summary = [
-    reason,
-    dirty ? 'These knowledge-base changes may come from the failed run.' : '',
-    'The watermark is unchanged so the next run can review the same commits.',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return { changes: review?.changes ?? [], summary, complete: false };
+  return {
+    changes: review?.changes ?? [],
+    summary: `${reason} ${WATERMARK_HELD}`,
+    complete: false,
+  };
 }
 
 function buildPrompt(d: ExternalKbSyncDetect): string {
@@ -292,6 +291,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         { taskId: ctx.taskId, cause: safeErrorDetails(err) },
         'failed to build external knowledge-base diff artifact',
       );
+      // A status that could not be read cannot clear the tree: ask rather than assume clean.
+      if (detected.kbDirty === undefined) detected.kbDirty = true;
     }
   },
 
@@ -299,41 +300,57 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Nothing landed, nothing measurable, or tracking starts here — all three are silent.
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
-    const review = reviewStatus(llmOutput, detected.kbDirty === true);
+    const review = reviewStatus(llmOutput);
     if (!review.changes.length && (review.complete || !detected.kbDirty)) return null;
 
     const n = detected.commits.length;
+    const paragraphs = [
+      `${n} commit${n === 1 ? '' : 's'} reached this repository outside the workflow` +
+        (detected.commitsOmitted > 0 ? ` (+${detected.commitsOmitted} not listed)` : '') +
+        (review.complete ? '. The knowledge-base edits below bring it back in line.' : '.'),
+      externalCommitBlock(detected),
+      ...(review.complete
+        ? []
+        : [
+            review.summary +
+              (detected.kbDirty
+                ? ' Uncommitted knowledge-base changes remain and may come from the failed run.'
+                : ''),
+          ]),
+      ...(review.changes.length
+        ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
+        : []),
+      ...(review.complete
+        ? []
+        : [
+            'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base edits, including your own. Either way the watermark stays where it is.',
+          ]),
+      ...(detected.knowledgeDiffArtifactPath
+        ? ['Review the diff below — it can be edited inline before it is committed.']
+        : []),
+    ];
     return {
       title: 'Knowledge base catch-up',
-      description: [
-        `${n} commit${n === 1 ? '' : 's'} reached this repository outside the workflow` +
-          (detected.commitsOmitted > 0 ? ` (+${detected.commitsOmitted} not listed)` : '') +
-          (review.complete ? '. The knowledge-base edits below bring it back in line.' : '.'),
-        '',
-        externalCommitBlock(detected),
-        '',
-        review.complete ? '' : review.summary,
-        ...review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`),
-        '',
-        !review.complete
-          ? 'Approval commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base edits, including your own.'
-          : '',
-        detected.knowledgeDiffArtifactPath
-          ? 'Review the diff below — it can be edited inline before it is committed.'
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n'),
+      description: paragraphs.join('\n\n'),
       fields: [
-        {
-          type: 'checkbox',
-          id: 'applyKbSync',
-          label: 'Apply these knowledge-base updates',
-          // Ticked by default: the step exists to keep the knowledge base current, and a
-          // form that starts empty is one nobody fills in. Nothing is written until it is
-          // submitted either way.
-          default: true,
-        },
+        // An incomplete review gets its own field: its answer decides only the files on disk
+        // and never moves the watermark, whatever a later run of the agent reports.
+        review.complete
+          ? {
+              type: 'checkbox',
+              id: 'applyKbSync',
+              label: 'Apply these knowledge-base updates',
+              // Ticked by default: the step exists to keep the knowledge base current, and a
+              // form that starts empty is one nobody fills in. Nothing is written until it is
+              // submitted either way.
+              default: true,
+            }
+          : {
+              type: 'checkbox',
+              id: 'keepKbEdits',
+              label: 'Keep and commit the uncommitted knowledge-base edits',
+              default: true,
+            },
         {
           type: 'textarea',
           id: 'commitMessage',
@@ -405,23 +422,57 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     const values = (args.formValues ?? {}) as FormValues;
     // The runner reloads the original detection on submit. The checkbox survives that reload,
     // while the status seen by prepareForm does not. A formless continuation has no checkbox.
-    const submitted = args.autoSubmitted ? undefined : values.applyKbSync;
-    const review = reviewStatus(
-      args.llmOutput,
-      d.kbDirty === true || typeof submitted === 'boolean',
-    );
-    const answer = review.complete && !review.changes.length ? undefined : submitted;
-    // A saved answer survives a deploy even when the original form omitted the bad entries.
-    // Only an explicit decline authorises discarding files.
-    if (answer === false) {
-      await revertKnowledgeBase(d.worktreePath);
-      if (!review.complete) {
+    const kept = args.autoSubmitted ? undefined : values.keepKbEdits;
+    const approved = args.autoSubmitted ? undefined : values.applyKbSync;
+    const review = reviewStatus(args.llmOutput);
+    // The incomplete form's answer decides the files only. So does an answer saved before a
+    // deploy over a reply this code reads as incomplete. Neither moves the watermark: the
+    // person did not see a complete review, and the run behind it may not be the one they saw.
+    if (typeof kept === 'boolean' || !review.complete) {
+      const keep = typeof kept === 'boolean' ? kept : approved;
+      // Only an explicit decline authorises discarding files.
+      if (keep === false) {
+        await revertKnowledgeBase(d.worktreePath);
         return {
           ...base,
           decision: 'declined',
-          summary: `Declined the updates. ${review.summary}`,
+          summary: `Reverted the uncommitted knowledge-base edits. ${review.complete ? WATERMARK_HELD : review.summary}`,
         };
       }
+      const keptResult =
+        keep === true
+          ? await commitKnowledgeTrees({
+              workspace: d.worktreePath,
+              message:
+                (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
+                DEFAULT_MESSAGE,
+              db: ctx.db,
+              userId: ctx.userId,
+              taskId: ctx.taskId,
+            })
+          : { committed: false, commitSha: null, message: 'nothing to commit' };
+      return {
+        ...base,
+        decision: 'not_reviewed',
+        committed: keptResult.committed,
+        commitSha: keptResult.commitSha,
+        summary:
+          (keptResult.committed ? 'Committed the kept knowledge-base edits. ' : '') +
+          (review.complete ? WATERMARK_HELD : review.summary),
+      };
+    }
+    // A complete review whose edits no form showed (the form was built for another run, or
+    // Continue dispatched the agent) is reverted and held, never stamped as reviewed.
+    if (review.changes.length && typeof approved !== 'boolean') {
+      await revertKnowledgeBase(d.worktreePath);
+      return {
+        ...base,
+        decision: 'not_reviewed',
+        summary: `The proposed knowledge-base edits were not shown for approval, so they were reverted. ${WATERMARK_HELD}`,
+      };
+    }
+    if (approved === false && review.changes.length) {
+      await revertKnowledgeBase(d.worktreePath);
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
       // nagging failure mode, and the step's own Retry is the escape hatch for the other
@@ -437,7 +488,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const result =
-      answer === true
+      approved === true && review.changes.length
         ? await commitKnowledgeTrees({
             workspace: d.worktreePath,
             message:
@@ -448,18 +499,6 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
             taskId: ctx.taskId,
           })
         : { committed: false, commitSha: null, message: 'nothing to commit' };
-
-    if (!review.complete) {
-      return {
-        ...base,
-        decision: 'not_reviewed',
-        committed: result.committed,
-        commitSha: result.commitSha,
-        summary: result.committed
-          ? `Committed the approved updates. ${review.summary}`
-          : review.summary,
-      };
-    }
 
     await stamp();
     return {
