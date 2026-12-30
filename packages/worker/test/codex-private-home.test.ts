@@ -746,10 +746,11 @@ it('refactor parity plans mounts before admission and builds the native prelude 
   const events: string[] = [];
   const mounts = resolveTaskAuthMounts('codex', 'order-parity');
   const target = mounts[0]!.target;
-  Object.defineProperty(mounts[0]!, 'target', {
+  // Only expandPrivateCopies reads this flag on the runInSandbox path.
+  Object.defineProperty(mounts[0]!, 'emptyGeminiMcp', {
     get: () => {
-      events.push('target');
-      return target;
+      events.push('expandPrivateCopies');
+      return undefined;
     },
   });
   const refresh = vi
@@ -761,8 +762,9 @@ it('refactor parity plans mounts before admission and builds the native prelude 
   const run = vi.spyOn(f.docker, 'run').mockImplementation(async (opts) => {
     expect(opts.mounts?.some((mount) => mount.target === target && mount.tmpfs)).toBe(true);
     expect(opts.cmd[2]).toContain(codexMcpPrelude(target, true));
-    expect(events.indexOf('admission')).toBeGreaterThan(0);
-    expect(events.slice(events.indexOf('admission') + 1)).toContain('target');
+    expect(events.indexOf('expandPrivateCopies')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('expandPrivateCopies')).toBeLessThan(events.indexOf('admission'));
+    expect(events.slice(events.indexOf('admission') + 1)).toContain('expandPrivateCopies');
     return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
   });
   try {

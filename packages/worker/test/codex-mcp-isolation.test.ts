@@ -247,6 +247,7 @@ it('refactor parity keeps copy, credential links and native MCP in that order', 
     true,
     '/custom/codex',
   ).seed;
+  expect(seed.indexOf('cp -a')).toBeGreaterThanOrEqual(0);
   expect(seed.indexOf('cp -a')).toBeLessThan(seed.indexOf('ln -s'));
   expect(seed.indexOf('ln -s')).toBeLessThan(seed.indexOf('/custom/codex'));
   expect(seed).toContain('exit 97');

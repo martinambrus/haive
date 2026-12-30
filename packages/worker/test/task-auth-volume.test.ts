@@ -2661,7 +2661,7 @@ it('R2.8 warns once across phases for an unverifiable pre-label copy', async () 
   expect(logged.warn).toHaveBeenCalledOnce();
 });
 
-it('refactor parity keeps mount planning independent of login admission', () => {
+it('resolves Codex task mounts as a private home and a writable credential subpath', () => {
   const mounts = resolveTaskAuthMounts('codex', 'parity');
   expect(
     mounts.map(({ source, target, privateCopy, subpath }) => ({
