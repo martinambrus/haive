@@ -1636,7 +1636,33 @@ async function resolveAiFixPhase(
 
   // Older workers could leave a pre-form generator behind before dispatching a repair.
   // Only a recorded repair can satisfy that request. Other steps never ran a generator first.
-  if (invocation && (!stepDef.llm?.preForm || invocation.id === fixCtx.invocationId)) {
+  const repairErr = invocation?.errorMessage?.trim() ?? '';
+  // A repair that never did its work (never queued, orphaned by a restart, preempted, an auth
+  // wait) is re-dispatched by the generator's own rule: superseded, not consumed, so the
+  // request survives and a fresh fixer runs. Consuming it would drop the request unworked.
+  const unworked =
+    !!invocation &&
+    (!stepDef.llm?.preForm || invocation.id === fixCtx.invocationId) &&
+    (invocation.exitCode === null || invocation.exitCode !== 0 || repairErr.length > 0) &&
+    isTransientCliFailure({ exitCode: invocation.exitCode, errorMessage: repairErr }) &&
+    (isCliPreemptionFailure({ errorMessage: repairErr }) ||
+      isCliAuthWaitFailure(invocation) ||
+      (await countTrailingOrphans(db, current.id)) < MAX_ORPHAN_REDISPATCH);
+  if (unworked) {
+    ctx.logger.warn(
+      { stepId: stepDef.metadata.id },
+      'retry_ai repair run did no work; re-dispatching the repair',
+    );
+    await db
+      .update(schema.cliInvocations)
+      .set({ supersededAt: new Date() })
+      .where(
+        and(
+          eq(schema.cliInvocations.id, invocation.id),
+          isNull(schema.cliInvocations.supersededAt),
+        ),
+      );
+  } else if (invocation && (!stepDef.llm?.preForm || invocation.id === fixCtx.invocationId)) {
     if (TAMPER_OBSERVE_ENABLED) await finishObservedTestCapture(db, invocation.id);
     // The fix agent finished (whether or not it succeeded). Consume it + clear
     // the marker, then let apply re-run against whatever the agent changed. If

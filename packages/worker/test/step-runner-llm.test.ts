@@ -2411,6 +2411,55 @@ describe('advanceStep LLM phase', () => {
   });
 
   it.each([false, true])(
+    'dispatches the repair again when the recorded one never ran (pre-form: %s)',
+    async (preForm) => {
+      const state = freshState();
+      Object.assign(state.taskStepRow, {
+        status: 'running',
+        detectOutput: { foo: 'bar' },
+        formValues: { choice: 'keep' },
+        aiFixContext: { priorError: 'broken boot command', priorOutput: '' },
+      });
+      const stepDef = baseStep();
+      if (preForm) stepDef.llm!.preForm = true;
+      const apply = vi.fn(stepDef.apply);
+      const enqueueCliInvocation = vi.fn();
+      const params = {
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef: { ...stepDef, apply },
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation },
+      };
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      const first = state.cliInvocationRow!;
+      expect(first.prompt).toContain('Diagnose the root cause');
+      // Boot recovery ends a reservation the worker recorded but never queued.
+      Object.assign(first, {
+        startedAt: null,
+        endedAt: new Date(),
+        exitCode: null,
+        errorMessage:
+          'CLI invocation orphaned by a worker restart (the worker exited before it was queued)',
+      });
+      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      const second = state.cliInvocationRow!;
+      expect(second.id).not.toBe(first.id);
+      expect(second.prompt).toContain('Diagnose the root cause');
+      expect(enqueueCliInvocation).toHaveBeenCalledTimes(2);
+      expect(state.taskStepRow.aiFixContext).toMatchObject({ priorError: 'broken boot command' });
+      expect(state.updates).not.toContainEqual(
+        expect.objectContaining({ table: 'cli_invocations', consumedAt: expect.any(Date) }),
+      );
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])(
     'repairs before generating pre-form output on AI retry (old generator present: %s)',
     async (oldGenerator) => {
       const state = freshState();
