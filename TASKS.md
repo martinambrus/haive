@@ -2005,6 +2005,9 @@ status: open · filed: 2026-12-30T01:05Z by TASKS_03@DESKTOP-IUBG9OP · found: P
 3. A replay retries after any retirement error, the first delivery only on a busy or lost lock; a throw for another scope or a failed transaction under the held lock leaves the marker with no retry (~:2295-2300). Same as before PR 2a, minor; the replay also does not re-read the row, so it keeps waiting after a newer login cleared the marker, and giving up at the deadline logs nothing.
 4. `sandbox/docker-runner.ts` ~:759 discards the removal result when `guardCreate` throws, so such a container would count as settled. PRE-EXISTING, minor; unreachable from probes today (`startRefusal` catches its own errors).
 5. The api login teardown no longer logs a 404 from `docker remove` (`cli-login-banner.ts` ~:1801-1816). Log only, minor.
+6. A resumed sign-out whose contention defer throws on its last attempt skips retirement with no "marker left" warning (`handlers.ts` ~:2042), and a failed row read in `retireFailedResumedSignOut` (~:1935) defers nothing. Minor, dormant.
+7. "sign-out failed; marker retirement deferred" is logged before the deferral is decided (~:1967-1972 and the main path). Nit.
+8. A claim insert committed but never acknowledged to the client stays `draining` with no owner; PR 2c's recovery must release ownerless `draining` rows (`codex-terminal-auth.ts` ~:90-121). Dormant.
 
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
