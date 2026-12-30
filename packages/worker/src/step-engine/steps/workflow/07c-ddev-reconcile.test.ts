@@ -1815,6 +1815,7 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
       await expect(failure).rejects.toThrow(/marker could not be cleared/);
       await expect(failure).rejects.toThrow(backup);
       await expect(failure).rejects.toThrow(original);
+      if (verified) await expect(failure).rejects.not.toThrow(/was (also )?kept/);
       await expect(failure).rejects.not.toThrow(/snapshot restore|private stderr/);
     },
   );
@@ -2246,6 +2247,281 @@ describe('07c-ddev-reconcile: a database version YAML reads as 10.11', () => {
     expect(m.ddevMigrateDatabase).toHaveBeenCalledTimes(2);
     expect(m.ddevRestart).toHaveBeenCalledOnce();
   });
+
+  const unreadable = {
+    written: null,
+    unreadable: true,
+    exitCode: 0,
+    output: 'HAIVE_SNAPSHOT_UNREADABLE',
+  };
+
+  it.each(['skipped', 'refused', 'verified', 'no receipt'])(
+    'takes a fresh backup when the unreadable marker is no longer needed (%s)',
+    async (outcome) => {
+      await writeConfig('10.11');
+      if (outcome !== 'no receipt')
+        seedMigration({
+          snapshot: backup,
+          target: 'mariadb:10.11',
+          verified: outcome === 'verified',
+          ...(outcome === 'verified'
+            ? {}
+            : { attempt: outcome === 'refused' ? 'refused' : 'failed' }),
+        });
+      if (outcome === 'skipped') skipReconcile();
+      m.runnerExec
+        .mockResolvedValueOnce(source)
+        .mockResolvedValueOnce({ ...absent, output: backup });
+      m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+      const result = await migrate();
+      expect(result.snapshotName).not.toBe(backup);
+      expect(m.ddevSnapshot.mock.calls[0]![1]).toBe(result.snapshotName);
+      expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(
+        expect.anything(),
+        result.snapshotName,
+      );
+      expect(record.mock.calls.at(-1)![0].payload.originalSnapshot).toBeUndefined();
+      expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('still needs an unreadable original for rollback after a fix round', async () => {
+    await writeConfig('10.11');
+    seedMigration({
+      snapshot: backup,
+      target: 'mariadb:10.11',
+      verified: false,
+      attempt: 'failed',
+    });
+    record({
+      id: 'end',
+      taskId: 'task-1',
+      taskStepId: 'step-07c',
+      eventType: 'fix_loop.started',
+      payload: {},
+    });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+    m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+    await expect(migrate()).rejects.toThrow(/ddev user cannot read/i);
+    expect(m.ddevSnapshot).not.toHaveBeenCalled();
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'stops when the ddev user cannot read the migration backup (retry %s)',
+    async (retry) => {
+      await writeConfig('10.11');
+      if (retry) {
+        seedMigration({
+          snapshot: backup,
+          target: 'mariadb:10.11',
+          verified: false,
+          attempt: 'failed',
+        });
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce({ ...absent, output: backup });
+      }
+      m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(/ddev user cannot read.*backup.*Retry/i);
+      const name = retry ? backup : m.ddevSnapshot.mock.calls[0]![1];
+      await expect(failure).rejects.toThrow(`Backup ${name} was kept.`);
+      await expect(failure).rejects.toThrow(/permissions.*ddev user.*read/i);
+      await expect(failure).rejects.not.toThrow(/\/|HAIVE_SNAPSHOT/);
+      expect(m.runnerExec).toHaveBeenCalledTimes(2);
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(retry ? 0 : 1);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledTimes(retry ? 1 : 0);
+    },
+  );
+
+  it.each([false, true])(
+    'reports a blocked backup listing without promising Retry (marker %s)',
+    async (marked) => {
+      await writeConfig('10.11');
+      if (marked)
+        m.runnerExec
+          .mockResolvedValueOnce(source)
+          .mockResolvedValueOnce({ ...absent, output: backup });
+      const refusal = 'The db_snapshots directory contains more than 1,024 entries.';
+      m.ddevSnapshotWritten.mockResolvedValueOnce({
+        written: null,
+        refusal,
+        exitCode: 0,
+        output: 'private',
+      });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(refusal);
+      await expect(failure).rejects.not.toThrow(/Retry|private/);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(m.ddevSnapshot).toHaveBeenCalledTimes(marked ? 0 : 1);
+    },
+  );
+
+  const originalBackup = 'haive-pre-migrate-task-1-1798300550000';
+  function retryWithSeparateOriginal(check: object) {
+    seedMigration({
+      snapshot: backup,
+      originalSnapshot: originalBackup,
+      source: 'mariadb:10.4',
+      target: 'mariadb:10.11',
+      verified: false,
+      attempt: 'failed',
+    });
+    m.runnerExec.mockResolvedValueOnce(source).mockResolvedValueOnce({ ...absent, output: backup });
+    m.ddevSnapshotWritten
+      .mockResolvedValueOnce({ ...absent, written: true })
+      .mockResolvedValueOnce(check);
+    return migrate();
+  }
+
+  it('warns and continues without a missing separate original on Retry', async () => {
+    await writeConfig('10.11');
+    m.ddevMigrateDatabase.mockResolvedValueOnce({ exitCode: 1, output: 'interrupted' });
+    const retry = retryWithSeparateOriginal({ ...absent, written: false });
+    await expect(retry).rejects.toThrow(`ddev snapshot restore ${backup}`);
+    await expect(retry).rejects.not.toThrow(originalBackup);
+    expect(m.appendStepWarning).toHaveBeenCalledWith(
+      expect.anything(),
+      'step-07c',
+      expect.stringMatching(new RegExp(`${originalBackup}.*missing`, 'i')),
+    );
+    expect(m.ddevMigrateDatabase).toHaveBeenCalledOnce();
+    expect(record).toHaveBeenCalledTimes(3);
+    for (const [row] of record.mock.calls.slice(1)) {
+      expect(row.payload.snapshot).toBe(backup);
+      // Kept on record: a later Retry probes it again instead of promoting the later backup.
+      expect(row.payload.originalSnapshot).toBe(originalBackup);
+    }
+  });
+
+  it.each([
+    ['unreadable', unreadable, /ddev user cannot read.*Retry after fixing access/i],
+    [
+      'failed probe',
+      { written: null, exitCode: 125, output: 'private' },
+      /could not check.*Retry.*runner/i,
+    ],
+  ] as const)(
+    'refuses a separate rollback backup that cannot be confirmed (%s)',
+    async (_label, check, reason) => {
+      await writeConfig('10.11');
+      const failure = retryWithSeparateOriginal(check);
+      await expect(failure).rejects.toThrow(reason);
+      await expect(failure).rejects.toThrow(originalBackup);
+      await expect(failure).rejects.not.toThrow(/snapshot restore|private/);
+      expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), originalBackup, {
+        type: 'mariadb',
+        version: '10.4.34',
+      });
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('stops when a directory link blocks the separate original probe', async () => {
+    await writeConfig('10.11');
+    const refusal = 'The db_snapshots directory is a symbolic link. Use a regular directory.';
+    const failure = retryWithSeparateOriginal({
+      written: null,
+      refusal,
+      exitCode: 0,
+      output: 'private',
+    });
+    await expect(failure).rejects.toThrow(refusal);
+    await expect(failure).rejects.not.toThrow(/Retry|private|snapshot restore/);
+    expect(m.ddevSnapshotWritten).toHaveBeenLastCalledWith(expect.anything(), originalBackup, {
+      type: 'mariadb',
+      version: '10.4.34',
+    });
+    expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'withholds unverified import restore advice for an inaccessible backup (separate original %s)',
+    async (separate) => {
+      await writeConfig('10.11');
+      const original = separate ? 'haive-pre-migrate-task-1-1798300550000' : backup;
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: original,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      });
+      m.runnerExec.mockResolvedValueOnce(target);
+      m.ddevSnapshotWritten.mockResolvedValueOnce(unreadable);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(/import was not verified.*ddev user cannot read/i);
+      await expect(failure).rejects.toThrow(original);
+      await expect(failure).rejects.not.toThrow(/snapshot restore/);
+      expect(m.ddevSnapshotWritten).toHaveBeenCalledWith(expect.anything(), original);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['unreadable', unreadable, /ddev user cannot read/i],
+    ['missing', { ...absent, written: false }, /missing/i],
+  ] as const)(
+    'names the readable later backup when the original is %s after an unverified import',
+    async (_label, check, reason) => {
+      await writeConfig('10.11');
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: originalBackup,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      });
+      m.runnerExec.mockResolvedValueOnce(target);
+      m.ddevSnapshotWritten
+        .mockResolvedValueOnce(check)
+        .mockResolvedValueOnce({ ...absent, written: true });
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(reason);
+      await expect(failure).rejects.toThrow(originalBackup);
+      await expect(failure).rejects.toThrow(
+        new RegExp(`Backup ${backup} is still available.*partly imported`),
+      );
+      await expect(failure).rejects.not.toThrow(/snapshot restore|includes writes/);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(1, expect.anything(), originalBackup);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(2, expect.anything(), backup);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['unreadable', unreadable, /ddev user cannot read/i],
+    ['missing', { ...absent, written: false }, /missing/i],
+  ] as const)(
+    'warns about a %s latest backup beside a readable original after an unverified import',
+    async (_label, check, reason) => {
+      await writeConfig('10.11');
+      seedMigration({
+        snapshot: backup,
+        originalSnapshot: originalBackup,
+        source: 'mariadb:10.4',
+        target: 'mariadb:10.11',
+        verified: false,
+      });
+      m.runnerExec.mockResolvedValueOnce(target);
+      m.ddevSnapshotWritten
+        .mockResolvedValueOnce({ ...absent, written: true })
+        .mockResolvedValueOnce(check);
+      const failure = migrate();
+      await expect(failure).rejects.toThrow(reason);
+      await expect(failure).rejects.toThrow(backup);
+      await expect(failure).rejects.toThrow(`ddev snapshot restore ${originalBackup}`);
+      await expect(failure).rejects.toThrow(/discards.*writes/i);
+      await expect(failure).rejects.not.toThrow(/includes writes|HAIVE_SNAPSHOT/);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(1, expect.anything(), originalBackup);
+      expect(m.ddevSnapshotWritten).toHaveBeenNthCalledWith(2, expect.anything(), backup);
+      expect(m.ddevMigrateDatabase).not.toHaveBeenCalled();
+    },
+  );
 
   it('keeps the marker and stops when the backup label check cannot run', async () => {
     await writeConfig('10.11');

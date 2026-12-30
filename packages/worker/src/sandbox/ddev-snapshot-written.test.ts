@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DDEV_REGISTRY_READ_SCRIPT, ddevSnapshotWrittenScript } from './ddev-runner.js';
@@ -24,6 +24,76 @@ describe('ddevSnapshotWrittenScript', () => {
   it('finds the file DDEV 1.25.3 writes', async () => {
     await writeFile(path.join(snapshots(), `${name}-mariadb_11.4.zst`), 'x');
     expect(run()).toContain('HAIVE_SNAPSHOT_WRITTEN');
+  });
+
+  it.each([undefined, { type: 'mariadb', version: '10.11.18' }])(
+    'reports a write-only backup without changing its mode (live %j)',
+    async (live) => {
+      const file = path.join(snapshots(), name + '-mariadb_10.11.zst');
+      await writeFile(file, 'backup', { mode: 0o200 });
+      const output = execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, live)], {
+        encoding: 'utf8',
+      });
+      expect(output.trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+      expect((await stat(file)).mode & 0o777).toBe(0o200);
+    },
+  );
+
+  it('refuses a backup with both readable and unreadable matches', async () => {
+    const prefix = path.join(snapshots(), name + '-mariadb_10.11.');
+    await writeFile(prefix + 'gz', 'first');
+    await writeFile(prefix + 'zst', 'second', { mode: 0o200 });
+    expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
+  it('refuses a live-series backup beside an unreadable file of another series', async () => {
+    const live = { type: 'mariadb', version: '10.11.18' };
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.4.zst'), 'older', { mode: 0o200 });
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.zst'), 'live');
+    const output = execFileSync('sh', ['-c', ddevSnapshotWrittenScript(project, name, live)], {
+      encoding: 'utf8',
+    });
+    expect(output.trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
+  it.each([
+    ['.ddev', 'HAIVE_SNAPSHOT_DDEV_LINK'],
+    ['.ddev/db_snapshots', 'HAIVE_SNAPSHOT_DIRECTORY_LINK'],
+  ])('identifies a symbolic link at %s', async (relative, marker) => {
+    const directory = path.join(project, relative);
+    await rm(directory, { recursive: true });
+    await symlink(project, directory);
+    expect(run().trim()).toBe(marker);
+  });
+
+  it('reports an incomplete listing even after finding a backup', async () => {
+    expect(ddevSnapshotWrittenScript(project, name)).toContain('"limit":1024');
+    const command = ddevSnapshotWrittenScript(project, name, undefined, undefined, 1);
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.zst'), 'data');
+    await writeFile(path.join(snapshots(), name + '-mariadb_10.11.gz'), 'data');
+    expect(execFileSync('sh', ['-c', command], { encoding: 'utf8' }).trim()).toBe(
+      'HAIVE_SNAPSHOT_LIMIT',
+    );
+  });
+
+  it('distinguishes an unreadable directory from an unreadable old file', async () => {
+    await chmod(snapshots(), 0o300);
+    try {
+      expect(run().trim()).toBe('HAIVE_SNAPSHOT_DIRECTORY_UNREADABLE');
+    } finally {
+      await chmod(snapshots(), 0o700);
+    }
+  });
+
+  it('requires search permission on a legacy backup directory', async () => {
+    await mkdir(path.join(snapshots(), name), { mode: 0o400 });
+    expect(run().trim()).toBe('HAIVE_SNAPSHOT_UNREADABLE');
+  });
+
+  it('does not follow a link to a readable backup', async () => {
+    await writeFile(path.join(project, 'other'), 'data');
+    await symlink(path.join(project, 'other'), path.join(snapshots(), name + '-postgres_17.zst'));
+    expect(run()).not.toContain('HAIVE_SNAPSHOT_WRITTEN');
   });
 
   it('requires the exact live label and a nonempty file for reuse', async () => {

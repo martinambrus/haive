@@ -3,8 +3,13 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { accessSnapshotProgram, parseAccessSnapshotResult } from './ddev-access-snapshot.js';
+import {
+  accessSnapshotProgram,
+  parseAccessSnapshotResult,
+  snapshotAccessScript,
+} from './ddev-access-snapshot.js';
 
 const exec = promisify(execFile);
 let root: string;
@@ -53,6 +58,39 @@ async function snapshot(extra: NodeJS.ProcessEnv = {}, key = 'task') {
   );
   return parseAccessSnapshotResult(key, stdout);
 }
+
+describe('runner snapshot permissions', () => {
+  it('runs the script serialized by tsx in a standalone Node process', async () => {
+    // Vitest transforms functions differently from the worker started by tsx.
+    const { stdout: script } = await exec(process.execPath, [
+      '--import',
+      'tsx',
+      '--input-type=module',
+      '-e',
+      "import { snapshotAccessScript } from './src/sandbox/ddev-access-snapshot.ts'; process.stdout.write(snapshotAccessScript);",
+    ]);
+    const probe =
+      script +
+      "\nprocess.stdout.write(String(readable(require('node:fs').lstatSync('.ddev/db_snapshots'), true)));";
+    const { stdout } = await exec(process.execPath, ['-e', probe], { cwd: root });
+    expect(stdout).toBe('true');
+  });
+
+  it.each([
+    [0, 81, 0o040, false, true],
+    [0, 82, 0o050, true, true],
+    [0, 82, 0o040, true, false],
+    [0, 81, 0o004, false, false],
+    [1000, 81, 0o044, false, false],
+    [0, 83, 0o040, false, false],
+    [0, 1000, 0o040, false, true],
+  ] as const)('checks %i:%i mode %i (directory %s)', (uid, gid, mode, directory, expected) => {
+    const readable = runInNewContext(snapshotAccessScript + '\nreadable', {
+      process: { getuid: () => 1000, getgid: () => 1000, getgroups: () => [81, 82] },
+    });
+    expect(readable({ uid, gid, mode }, directory)).toBe(expected);
+  });
+});
 
 describe('atomic access snapshot transaction', () => {
   it('selects a different slot after a concurrent predecessor completes and keeps its backup until restoration', async () => {

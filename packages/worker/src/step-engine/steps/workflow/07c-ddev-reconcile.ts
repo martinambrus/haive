@@ -32,6 +32,7 @@ import {
   ddevSnapshot,
   ddevMigratedSnapshotName,
   ddevSnapshotWritten,
+  unreadableBackupMessage,
   withDdevBackupOverride,
   ddevMigrateDatabase,
   ddevExec,
@@ -765,7 +766,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         orderBy: [desc(taskEvents.createdAt), desc(taskEvents.id)],
         columns: { id: true, createdAt: true },
       });
-      // Advice keeps naming the backup from before the first attempt until the person
+      // Advice keeps naming a readable backup from before the first attempt until the person
       // accepts the database as it is. restoreAdvice says that backup lacks later writes.
       const lastAcceptance = await ctx.db.query.taskEvents.findFirst({
         where: and(
@@ -802,7 +803,27 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           return !!event && event.createdAt > lastBoundary.createdAt;
         return skipId === lastBoundary?.id;
       };
-      const unverified = (
+      const rollbackProblem = async (name: string) => {
+        ctx.throwIfCancelled();
+        // Once the target is running its label no longer describes the backup.
+        const check = migrated
+          ? await ddevSnapshotWritten(handle, name)
+          : await ddevSnapshotWritten(handle, name, live);
+        if (check.written) return null;
+        if (check.refusal) return { message: check.refusal };
+        if (check.unreadable)
+          return { message: `${unreadableBackupMessage(name)} Retry after fixing access.` };
+        if (check.written === false)
+          return { missing: true, message: `The matching backup ${name} is missing.` };
+        ctx.logger.warn(
+          { taskId: ctx.taskId, checkExitCode: check.exitCode },
+          'Could not check the DDEV rollback backup',
+        );
+        return {
+          message: `Could not check rollback backup ${name}. Retry when the DDEV runner can list the backups.`,
+        };
+      };
+      const unverified = async (
         event: BackupReceipt | undefined,
         snapshot: unknown,
         latestSnapshot?: unknown,
@@ -815,18 +836,38 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // Older backups can carry the target label even when the baseline was different.
         const original =
           typeof source === 'string' && /^(mysql|mariadb):\d+\.\d+$/.test(source) ? source : null;
-        const name =
-          typeof snapshot === 'string' && validBackup(snapshot) ? snapshot : '<snapshot-name>';
+        const lead = `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. `;
+        if (typeof snapshot !== 'string' || !validBackup(snapshot))
+          return migrationRefusal(
+            lead +
+              'No rollback backup could be identified. Check the live database before continuing.',
+          );
+        const latest =
+          typeof latestSnapshot === 'string' &&
+          latestSnapshot !== snapshot &&
+          validBackup(latestSnapshot)
+            ? latestSnapshot
+            : undefined;
+        const problem = await rollbackProblem(snapshot);
+        if (problem) {
+          // Name the backup that is still on disk, and say what it can hold.
+          const later = latest && !(await rollbackProblem(latest));
+          return migrationRefusal(
+            lead +
+              problem.message +
+              (later
+                ? ` Backup ${latest} is still available. It was taken after the first attempt, so it can hold a partly imported database.`
+                : ''),
+          );
+        }
+        const latestProblem = latest && (await rollbackProblem(latest));
         return migrationRefusal(
-          `Live database ${live.type}:${live.version} matches the target ${drift.migrateTarget}, but the import was not verified. ` +
-            `Check the database against backup ${name} before continuing. ` +
-            restoreAdvice(
-              original,
-              name,
-              typeof latestSnapshot === 'string' && validBackup(latestSnapshot)
-                ? latestSnapshot
-                : undefined,
-            ),
+          lead +
+            `Check the database against backup ${snapshot} before continuing. ` +
+            (latestProblem
+              ? `${latestProblem.message} Restoring the original backup discards any later writes. `
+              : '') +
+            restoreAdvice(original, snapshot, latestProblem ? undefined : latest),
         );
       };
       // A replacement runner loses /tmp even when it restores a partial import.
@@ -846,7 +887,11 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       const latest = migrated ? await latestMigration(forTarget) : undefined;
       const receipt = latest?.payload;
       if (latest && receipt?.verified !== true)
-        throw unverified(latest, receipt?.originalSnapshot ?? receipt?.snapshot, receipt?.snapshot);
+        throw await unverified(
+          latest,
+          receipt?.originalSnapshot ?? receipt?.snapshot,
+          receipt?.snapshot,
+        );
       // A retry can find a partially migrated database. Keep the original backup even
       // then, and accept only a name we could have written for this task as restore advice.
       const saved = await runnerExec(
@@ -877,7 +922,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // Older workers published the marker before counting tables. If the
         // count failed, the validated filename is the only date for advice.
         const markerTime = Number(snapshotName.slice(prefix.length));
-        throw unverified(
+        throw await unverified(
           marked ?? { createdAt: new Date(markerTime), payload: null },
           snapshotName,
         );
@@ -887,6 +932,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         typeof receipt?.originalSnapshot === 'string' && validBackup(receipt.originalSnapshot)
           ? receipt.originalSnapshot
           : null;
+      // A missing original stays on record, so a later Retry probes it again and never
+      // promotes a backup taken after the first attempt in its place.
+      let missingOriginal: string | null = null;
       // Keep the snapshot itself and never clear another attempt's marker.
       const clearMarker = async (name: string, outcome: string) => {
         const cleared = await runnerExec(
@@ -896,9 +944,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         );
         if (cleared.exitCode !== 0)
           throw migrationRefusal(
-            `${outcome} but its backup marker could not be cleared. Backup ${name} was kept. ` +
+            `${outcome} but its backup marker could not be cleared. The marker named backup ${name}. ` +
               (originalSnapshot && originalSnapshot !== name
-                ? `The original backup ${originalSnapshot} was also kept. `
+                ? `The migration record names ${originalSnapshot} as the original backup. `
                 : '') +
               'Retry the step.',
           );
@@ -908,19 +956,20 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         const label = snapshotName
           ? await ddevSnapshotWritten(handle, snapshotName, live)
           : undefined;
-        if (label?.written === null) {
+        if (label?.written === null && (label.refusal || !label.unreadable)) {
           ctx.logger.warn(
             { taskId: ctx.taskId, checkExitCode: label.exitCode },
             'Could not check the DDEV database backup label',
           );
-          throw migrationRefusal(BACKUP_CHECK_FAILED);
+          throw migrationRefusal(label.refusal ?? BACKUP_CHECK_FAILED);
         }
         // A skipped round can leave a marker if cleanup failed or the worker stopped
         // before recording the attempt. Later writes need a new backup in either case.
+        // An unreadable match still identifies the attempt. Its history decides
+        // whether we need this file for reuse or rollback.
+        const matched = label?.written || label?.unreadable;
         const prior =
-          snapshotName && label?.written
-            ? await latestMigration(forSnapshot(snapshotName))
-            : undefined;
+          snapshotName && matched ? await latestMigration(forSnapshot(snapshotName)) : undefined;
         // Once the target is running, a retry can no longer probe the original series.
         const source = `${live.type}:${live.version.replace(/\.\d+$/, '')}`;
         // A failed or interrupted migration may have changed the data. The marker
@@ -940,7 +989,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
           previous?.verified === false &&
           typeof original === 'string' &&
           validBackup(original) &&
-          (original === snapshotName ? label?.written : previous.source === source)
+          (original === snapshotName ? matched : previous.source === source)
             ? original
             : null;
         // Older workers could label a backup with the target series. DDEV refuses
@@ -949,11 +998,30 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         // A missing event still means the worker may have stopped before dispatch.
         const legacy = prior && prior.taskStepId == null && attempt === undefined;
         const reusable =
-          isCurrent(prior) && (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
+          prior?.payload?.verified !== true &&
+          isCurrent(prior) &&
+          (legacy || (prior?.taskStepId === ctx.taskStepId && canReuse));
+        if (snapshotName && label?.unreadable && (reusable || originalSnapshot === snapshotName))
+          throw migrationRefusal(
+            `${unreadableBackupMessage(snapshotName)} Nothing was migrated. Retry after fixing access.`,
+          );
+        if (originalSnapshot && originalSnapshot !== snapshotName) {
+          const problem = await rollbackProblem(originalSnapshot);
+          if (problem) {
+            if (!problem.missing) throw migrationRefusal(problem.message);
+            await appendStepWarning(
+              ctx.db,
+              ctx.taskStepId,
+              `${problem.message} It is no longer available for rollback.`,
+            );
+            missingOriginal = originalSnapshot;
+            originalSnapshot = null;
+          }
+        }
         if (!snapshotName || !reusable) {
           const stale = snapshotName;
           let now = Date.now();
-          while ([stale, originalSnapshot, previous?.snapshot].includes(`${prefix}${now}`)) now++;
+          while ([stale, original, previous?.snapshot].includes(`${prefix}${now}`)) now++;
           const name = `${prefix}${now}`;
           const refusal = await withDdevBackupOverride(
             handle,
@@ -982,18 +1050,22 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               // names another database type (see ddevSnapshotWritten). No file, no migration.
               const stored = await ddevSnapshotWritten(handle, name);
               if (stored.written !== true) {
-                const checked = stored.written !== null;
                 ctx.logger.warn(
                   {
                     taskId: ctx.taskId,
                     checkExitCode: stored.exitCode,
                   },
-                  'DDEV snapshot left no backup before migration',
+                  'Could not verify the DDEV backup before migration',
                 );
+                if (stored.refusal) throw migrationRefusal(stored.refusal);
+                if (stored.written === null)
+                  throw migrationRefusal(
+                    stored.unreadable
+                      ? `${unreadableBackupMessage(name)} Nothing was migrated. Retry takes a fresh backup.`
+                      : BACKUP_CHECK_FAILED,
+                  );
                 throw migrationRefusal(
-                  !checked
-                    ? BACKUP_CHECK_FAILED
-                    : '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
+                  '`ddev snapshot` exited 0 but wrote no backup, so nothing was migrated. Retry the step.',
                 );
               }
               // Bind the file before publishing its marker. A failed table count
@@ -1057,7 +1129,9 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             payload: {
               snapshot: snapshotName,
               ...(lastBoundary && { skipId: lastBoundary.id }),
-              ...(originalSnapshot ? { originalSnapshot } : {}),
+              ...((originalSnapshot ?? missingOriginal)
+                ? { originalSnapshot: originalSnapshot ?? missingOriginal }
+                : {}),
               source,
               target: drift.migrateTarget,
               verified: attempt === 'verified',

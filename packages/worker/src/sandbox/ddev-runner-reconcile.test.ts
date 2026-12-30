@@ -2637,11 +2637,14 @@ it('refuses an invalid registered name before writing or unlisting', async () =>
   expect(h.exec).not.toHaveBeenCalled();
 });
 
-function renameProject() {
+function renameProject(check = 'HAIVE_SNAPSHOT_WRITTEN', checkExitCode = 0) {
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
-    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN'))
-      return { stdout: 'HAIVE_SNAPSHOT_WRITTEN', stderr: '' };
+    if (args.at(-1)?.includes('HAIVE_SNAPSHOT_WRITTEN')) {
+      if (checkExitCode)
+        throw Object.assign(new Error('private'), { code: checkExitCode, stderr: check });
+      return { stdout: check, stderr: '' };
+    }
     return docker(bin, args);
   });
   return ddevSafeRename(
@@ -3095,6 +3098,56 @@ it('reports rename restore lock contention separately and keeps the snapshot owe
   expect(output).not.toMatch(/restore failed/i);
 });
 
+it.each([
+  ['HAIVE_SNAPSHOT_DDEV_LINK', /\.ddev.*symbolic link/i],
+  ['HAIVE_SNAPSHOT_DIRECTORY_LINK', /db_snapshots.*symbolic link/i],
+  ['HAIVE_SNAPSHOT_LIMIT', /more than 1,024 entries/i],
+] as const)('explains why rename cannot check a backup (%s)', async (marker, reason) => {
+  counting('2');
+  const result = await renameProject(marker);
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toMatch(reason);
+  expect(result.output).not.toMatch(/Retry|HAIVE_SNAPSHOT|\//i);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+});
+
+it.each([
+  ['HAIVE_SNAPSHOT_UNREADABLE', 0, true],
+  ['private probe output', 125, false],
+] as const)(
+  'logs only the rename backup check status (%s, exit %i, unreadable %s)',
+  async (output, checkExitCode, unreadable) => {
+    warn.mockClear();
+    counting('2');
+    await renameProject(output, checkExitCode);
+    expect(warn).toHaveBeenCalledWith(
+      {
+        taskId: task,
+        oldName: 'before',
+        snapshotName: renameDump,
+        exitCode: 0,
+        checkExitCode,
+        unreadable,
+      },
+      'DDEV snapshot failed before rename',
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+  },
+);
+
+it('keeps the old project when the ddev user cannot read the rename backup', async () => {
+  counting('2');
+  const result = await renameProject('HAIVE_SNAPSHOT_UNREADABLE');
+  expect(result.exitCode).not.toBe(0);
+  expect(result.output).toMatch(/ddev user cannot read.*old project was kept/i);
+  expect(result.output).toContain(`Backup ${renameDump} was kept.`);
+  expect(result.output).toMatch(/permissions.*ddev user.*read.*Retry.*fresh/i);
+  expect(result.output).not.toMatch(/\/|HAIVE_SNAPSHOT/);
+  expect(ran('stop --unlist')).toBe(false);
+  expect(h.owed).toBeUndefined();
+});
+
 it('keeps the original registration if snapshot exited zero without writing a backup', async () => {
   const result = await ddevSafeRename(
     { taskId: task, container: ddevRunnerName(task), projectDir: '/repos/user/repo' },
@@ -3104,7 +3157,14 @@ it('keeps the original registration if snapshot exited zero without writing a ba
   );
   expect(result.exitCode).not.toBe(0);
   expect(warn).toHaveBeenCalledWith(
-    { taskId: task, oldName: 'before', snapshotName: 'missing', exitCode: 0 },
+    {
+      taskId: task,
+      oldName: 'before',
+      snapshotName: 'missing',
+      exitCode: 0,
+      checkExitCode: 0,
+      unreadable: false,
+    },
     'DDEV snapshot failed before rename',
   );
   expect(ran('stop --unlist')).toBe(false);
