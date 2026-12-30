@@ -1048,6 +1048,7 @@ it('does not reassert a lost lock after sign-out has committed marker retirement
   await expect(
     handleSignOutJob(db, { providerId: row.id, userId: row.userId }, makeRunner()),
   ).resolves.toMatchObject({ ok: true });
+  expect(transactions).toBe(2);
 });
 it('a cleanup failure preserves the original operation error', async () => {
   const row = { ...makeProviderRow({ name: 'codex' }), authGeneration: 'same' };
