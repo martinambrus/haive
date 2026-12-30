@@ -339,6 +339,18 @@ describe('plan page failed merge recovery', () => {
     expect(textOf(view.tree())).toContain('Open the task to retry');
   });
 
+  it('explains how to retry finished cleanup after a reload without a conflict', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_cancelled', taskId: 'holder', finished: true },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(buttons(view.tree(), /resolve with an agent/i)).toHaveLength(0);
+    expect(textOf(view.tree())).toMatch(/pull first/i);
+  });
+
   it('links the cancelled scratch holder instead of offering a blocked Retry on reload', async () => {
     net.merge.mockResolvedValue({
       merge: null,

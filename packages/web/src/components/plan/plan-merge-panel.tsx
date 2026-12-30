@@ -360,7 +360,7 @@ export function PlanMergePanel({
       shownNotice = {
         taskId: scratch.taskId,
         text: scratch.finished
-          ? 'The cancelled merge still has a saved answer. Choose Resolve with an agent to retry cleanup.'
+          ? 'The cancelled merge still has a saved answer. To retry cleanup, choose Resolve with an agent. If it is missing, choose Pull first to check for conflicts.'
           : 'Cleanup for the cancelled merge is pending. Wait for it to finish before retrying.',
         link: 'Open the cancelled task',
       };
