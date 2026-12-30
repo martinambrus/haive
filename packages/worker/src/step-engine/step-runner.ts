@@ -1611,6 +1611,7 @@ async function resolveAiFixPhase(
   current: TaskStepRow,
   ctx: StepContext,
   params: AdvanceStepParams,
+  phase: 'detect' | 'step',
 ): Promise<
   { resolved: true; current: TaskStepRow } | { resolved: false; result: AdvanceStepResult }
 > {
@@ -1686,7 +1687,12 @@ async function resolveAiFixPhase(
           })
           .onConflictDoNothing();
       }
-      return updateOwnedStep(tx, current.id, { aiFixContext: null });
+      // A detection repair ran before confirmation. Clear its CLI park with the
+      // request so a restart cannot mistake it for work after the form.
+      return updateOwnedStep(tx, current.id, {
+        aiFixContext: null,
+        ...(phase === 'detect' && !current.formValues ? { status: 'running' } : {}),
+      });
     });
     return { resolved: true, current: updated };
   }
@@ -4384,9 +4390,11 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // The DAG executor owns aiFixContext to resolve a merge conflict inside the integration
       // worktree (the generic agent would run at the repo root and would also mis-consume
       // a completed coder invocation). See resolveDagPhase.
-      const repair = async (): Promise<AdvanceStepResult | null> => {
+      const repair = async (
+        phase: 'detect' | 'step' = 'step',
+      ): Promise<AdvanceStepResult | null> => {
         if (stepDef.dagExecute || stepDef.mergeResolve) return null;
-        const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params);
+        const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params, phase);
         if (!fixResult.resolved) return fixResult.result;
         current = fixResult.current;
         return null;
@@ -4405,7 +4413,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         // A repair dispatched from a failed detection has no saved output. Settle
         // it before probing the tree again, including on a duplicate advance.
         if (current.aiFixContext?.invocationId) {
-          const parked = await repair();
+          const parked = await repair('detect');
           if (parked) return parked;
         }
         try {
@@ -4437,7 +4445,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               priorError: scrubWorkerErrorPaths(safeErrorMessage(err)),
             },
           };
-          const parked = await repair();
+          const parked = await repair('detect');
           if (parked) return parked;
           throw err;
         }

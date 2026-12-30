@@ -113,6 +113,7 @@ import * as planMirror from '../src/plan/mirror.js';
 import * as externalDrift from '../src/step-engine/steps/workflow/_external-drift.js';
 
 interface MockState {
+  autoContinue?: boolean;
   roundChoice?: CliProviderRecord;
   /** The user's saved per-step CLI pick, as `user_step_cli_preferences` stores it. */
   savedPref?: { cliProviderId: string; effortLevel: string | null };
@@ -383,10 +384,14 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       },
       cliProviders: { findFirst: async () => state.roundChoice },
       tasks: {
-        findFirst: async (opts?: { columns?: { customSteps?: boolean } }) =>
-          opts?.columns?.customSteps && state.customSteps !== undefined
-            ? { customSteps: state.customSteps, type: 'custom-type' }
-            : undefined,
+        findFirst: async (opts?: {
+          columns?: { customSteps?: boolean; autoContinue?: boolean };
+        }) =>
+          opts?.columns?.autoContinue
+            ? { autoContinue: state.autoContinue }
+            : opts?.columns?.customSteps && state.customSteps !== undefined
+              ? { customSteps: state.customSteps, type: 'custom-type' }
+              : undefined,
       },
       taskTypeDefinitions: {
         findFirst: async () =>
@@ -2731,6 +2736,28 @@ describe('advanceStep LLM phase', () => {
       expect(state.taskStepRow.aiFixContext).toBeNull();
     },
   );
+
+  it('parks for Continue after repairing detection in manual mode', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const apply = vi.spyOn(step, 'apply');
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0 });
+    expect(await advance()).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [] },
+      row: { detectOutput: { ok: true }, aiFixContext: null },
+    });
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
 
   it('does not send a cancellation during detection to the repair agent', async () => {
     const step = baseStep();
