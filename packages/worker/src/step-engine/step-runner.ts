@@ -553,6 +553,7 @@ async function enforceLocalModelGuard(
   current: TaskStepRow,
   ctx: StepContext,
   plan: DispatchPlan,
+  detectionError?: string,
 ): Promise<AdvanceStepResult | null> {
   if (!stepDef.metadata.unsafeForLocalModels || !isLocalOllama(plan.provider)) return null;
   // Per-step manual override from the "Override and run" UI button (a retry that
@@ -582,10 +583,12 @@ async function enforceLocalModelGuard(
     return null;
   }
   const msg =
-    `Step "${stepDef.metadata.id}" rewrites long-lived project files and is blocked for ` +
-    `local Ollama models (low reliability for this work). Pick a commercial provider — or ` +
-    `cloud/remote Ollama — for this step, use "Override and run" to proceed on this model ` +
-    `anyway, or set ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true to override globally.`;
+    detectionError !== undefined
+      ? detectionRepairFailure(detectionError, 'this step is blocked for local Ollama models')
+      : `Step "${stepDef.metadata.id}" rewrites long-lived project files and is blocked for ` +
+        `local Ollama models (low reliability for this work). Pick a commercial provider — or ` +
+        `cloud/remote Ollama — for this step, use "Override and run" to proceed on this model ` +
+        `anyway, or set ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true to override globally.`;
   const failed = await updateRow(db, current.id, {
     status: 'failed',
     errorMessage: msg,
@@ -1598,6 +1601,10 @@ async function resolveLlmPhase(
   return { resolved: false, result: { status: 'waiting_cli', row: updated } };
 }
 
+function detectionRepairFailure(error: string, reason: string): string {
+  return `${error}\n\nRetry with AI could not start a repair (${reason.replace(/\.$/, '')}).`;
+}
+
 const MISSING_REPAIR_WORKTREE =
   "Retry with AI could not find this step's working copy, so use Retry to continue.";
 
@@ -1697,17 +1704,15 @@ async function resolveAiFixPhase(
     return { resolved: true, current: updated };
   }
 
+  const detectionError = phase === 'detect' ? fixCtx.priorError : undefined;
   if (!params.providers || !params.deps) {
-    const failed = await updateRow(db, current.id, {
-      status: 'failed',
-      errorMessage: 'retry_ai requires a CLI provider but none is available',
-      aiFixContext: null,
-      endedAt: new Date(),
-    });
-    return {
-      resolved: false,
-      result: { status: 'failed', row: failed, error: failed.errorMessage ?? 'no provider' },
-    };
+    return failDispatch(
+      db,
+      current,
+      detectionError !== undefined
+        ? detectionRepairFailure(detectionError, 'no CLI provider is available')
+        : 'retry_ai requires a CLI provider but none is available',
+    );
   }
 
   const detected = current.detectOutput;
@@ -1790,19 +1795,16 @@ async function resolveAiFixPhase(
     },
   });
   if (plan.mode === 'skip' || !plan.invocation) {
-    const failed = await updateRow(db, current.id, {
-      status: 'failed',
-      errorMessage: plan.personaFailure ?? `retry_ai: no cli provider available: ${plan.reason}`,
-      aiFixContext: null,
-      endedAt: new Date(),
-    });
-    return {
-      resolved: false,
-      result: { status: 'failed', row: failed, error: failed.errorMessage ?? plan.reason },
-    };
+    return failDispatch(
+      db,
+      current,
+      detectionError !== undefined
+        ? detectionRepairFailure(detectionError, plan.personaFailure ?? plan.reason)
+        : (plan.personaFailure ?? `retry_ai: no cli provider available: ${plan.reason}`),
+    );
   }
 
-  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan);
+  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan, detectionError);
   if (fixGuard) return { resolved: false, result: fixGuard };
 
   const fixMode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';

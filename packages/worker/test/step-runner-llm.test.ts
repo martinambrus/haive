@@ -2487,7 +2487,10 @@ describe('advanceStep LLM phase', () => {
     },
   );
 
-  function retryFixture(stepDef = baseStep()) {
+  function retryFixture(
+    stepDef = baseStep(),
+    providers: CliProviderRecord[] | null = [makeProvider()],
+  ) {
     const state = freshState();
     state.cliInvocationHistory = [];
     Object.assign(state.taskStepRow, {
@@ -2506,7 +2509,7 @@ describe('advanceStep LLM phase', () => {
         workspacePath: '/tmp',
         cliProviderId: 'prov-1',
         stepDef,
-        providers: [makeProvider()],
+        providers: providers ?? undefined,
         deps: { enqueueCliInvocation },
       });
     return { state, advance, enqueueCliInvocation };
@@ -2758,6 +2761,35 @@ describe('advanceStep LLM phase', () => {
     expect(enqueueCliInvocation).toHaveBeenCalledOnce();
     expect(apply).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { reason: 'no provider', providers: null, why: /provider/i },
+    { reason: 'skipped dispatch', providers: [], why: /provider/i },
+    {
+      reason: 'unsafe local model',
+      providers: [{ ...makeProvider(), name: 'ollama' as const, model: 'qwen3-coder:30b' }],
+      why: /local Ollama/i,
+    },
+  ])(
+    'keeps the detection error before the repair refusal ($reason)',
+    async ({ providers, why }) => {
+      const step = baseStep();
+      step.metadata.unsafeForLocalModels = true;
+      step.detect = async () => {
+        throw new Error('probe failed');
+      };
+      const { state, advance, enqueueCliInvocation } = retryFixture(step, providers);
+      state.taskStepRow.detectOutput = null;
+      const result = await advance();
+      expect(result).toMatchObject({ status: 'failed', error: state.taskStepRow.errorMessage });
+      expect(state.taskStepRow.errorMessage).toMatch(
+        /^probe failed\n+Retry with AI could not start a repair/,
+      );
+      expect(state.taskStepRow.errorMessage).toMatch(why);
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not send a cancellation during detection to the repair agent', async () => {
     const step = baseStep();
