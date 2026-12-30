@@ -702,3 +702,39 @@ describe('T984 Codex login admission', () => {
     expect(f.counts().starts).toBe(2);
   });
 });
+
+it.each([false, true])(
+  'refactor parity retries private copy into an empty home (always fail: %s)',
+  (fail) => {
+    const root = fixture(),
+      source = join(root, 'source'),
+      home = join(root, 'home');
+    mkdirSync(source);
+    mkdirSync(home);
+    writeFileSync(join(source, 'config.toml'), 'settings');
+    writeFileSync(join(home, 'stale'), 'must be removed');
+    writeFileSync(
+      join(root, 'bin/cp'),
+      `#!/bin/sh
+if [ ! -e '${root}/attempt' ]; then
+  touch '${root}/attempt'
+  touch '${home}/partial'
+  exit 1
+fi
+[ ! -e '${home}/partial' ] && [ ! -e '${home}/stale' ] || exit 5
+${fail ? 'exit 1' : 'exec /bin/cp "$@"'}
+`,
+      { mode: 0o755 },
+    );
+    const seed = expandPrivateCopies([
+      { source: 'fixture', target: home, privateCopy: true },
+    ]).seed.replaceAll('/haive/private-copy/0/.', source + '/.');
+    const result = spawnSync('sh', ['-c', seed + 'echo MODEL_STARTED'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(fail ? 97 : 0);
+    expect(result.stdout.includes('MODEL_STARTED')).toBe(!fail);
+    if (!fail) expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe('settings');
+  },
+);

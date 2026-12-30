@@ -1,3 +1,4 @@
+import { authSourceLabelRefusal, verifyCodexCopyDestinations } from './codex-copy-verification.js';
 import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import {
   drainCodexPublications,
@@ -201,25 +202,6 @@ function authSourceIdentity(ctx: ProviderAuthCtx, idx: number): string {
       ? { volumeLoginId: ctx.volumeLoginId ?? NO_SOURCE_SENTINEL }
       : {}),
   });
-}
-
-/** Read the pre-version label as the known v0 shape. New labels explicitly name v1.
- * Extra fields and JSON key order do not change the source contract. */
-function authSourceLabelRefusal(label: string | undefined, expected: string): string | null {
-  if (!label) return 'source_identity_mismatch';
-  try {
-    const parsed: unknown = JSON.parse(label);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
-      return 'source_identity_mismatch';
-    const source = parsed as Record<string, unknown>;
-    if ('version' in source && source.version !== 1) return 'unsupported_source_version';
-    const wanted = JSON.parse(expected) as Record<string, unknown>;
-    return ['userVolume', 'authMode', 'isolateAuth'].every((key) => source[key] === wanted[key])
-      ? null
-      : 'source_identity_mismatch';
-  } catch {
-    return 'source_identity_mismatch';
-  }
 }
 
 // Copies may survive many harvest ticks. Warn once per refusal in this worker process
@@ -2515,13 +2497,7 @@ async function verifyCodexCopy(
     return false;
   }
   if (refused) throw new CliAuthRetryableError('cli_auth_probe_unknown');
-  // A two-way carry requires coverage in both directions.
-  const destinations = async (name: string) =>
-    labelledDestinations('codex', await runner.volumeLabel?.(name, LOGIN_DESTINATIONS_LABEL));
-  const source = await destinations(volume),
-    copy = await destinations(taskVol);
-  if (!coversDestinations(copy, source) || !coversDestinations(source, copy))
-    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  await verifyCodexCopyDestinations(runner, { sourceVolume: volume, copyVolume: taskVol });
 
   return true;
 }
