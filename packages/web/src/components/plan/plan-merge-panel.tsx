@@ -28,7 +28,7 @@ const POLL_MS = 2000;
 const DEAD_POLL_MS = 30_000;
 const ENDED_MERGE_STATUSES = new Set<Task['status']>(['completed', 'cancelled', 'failed']);
 
-type MergeNotice = { taskId: string; text: string; retry?: boolean };
+type MergeNotice = { taskId: string; text: string; retry?: boolean; link?: string };
 
 function mergeOutcome(
   taskId: string,
@@ -331,14 +331,39 @@ export function PlanMergePanel({
       </>
     );
 
-  const shownNotice =
-    merge === null && failedMerge !== undefined
-      ? failedMerge
+  // A cancellation can leave an older failure visible while its own answer
+  // still blocks Retry. Only the scratch holder can explain that refusal.
+  let shownNotice = notice;
+  if (!merge) {
+    if (scratch?.reason === 'plan_merge_cancelled') {
+      shownNotice = {
+        taskId: scratch.taskId,
+        text: scratch.finished
+          ? 'The cancelled merge still has a saved answer. Choose Resolve with an agent to retry cleanup.'
+          : 'Cleanup for the cancelled merge is pending. Wait for it to finish before retrying.',
+        link: 'Open the cancelled task',
+      };
+    } else if (scratch?.reason === 'plan_merge_failed') {
+      shownNotice = mergeOutcome(scratch.taskId, { status: 'failed' });
+    } else if (scratch?.reason === 'plan_merge_open') {
+      shownNotice = {
+        taskId: scratch.taskId,
+        text: 'Another merge is open.',
+        link: 'Open the merge task',
+      };
+    } else if (scratch?.reason === 'plan_merge_unverified' && failedMerge) {
+      shownNotice = {
+        taskId: failedMerge.taskId,
+        text: 'Haive could not verify the saved merge. Check the worktree registration before retrying.',
+      };
+    } else if (failedMerge !== undefined) {
+      shownNotice = failedMerge
         ? mergeOutcome(failedMerge.taskId, failedMerge)
         : notice?.retry
           ? null
-          : notice
-      : notice;
+          : notice;
+    }
+  }
   const outcome =
     shownNotice && (merge === null || merge.taskId === shownNotice.taskId) ? (
       <div
@@ -346,7 +371,7 @@ export function PlanMergePanel({
         className="rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
       >
         <InlineMarkdown body={shownNotice.text} />
-        {shownNotice.retry && (
+        {(shownNotice.retry || shownNotice.link) && (
           <Link
             href={`/tasks/${shownNotice.taskId}`}
             onClick={() =>
@@ -354,7 +379,7 @@ export function PlanMergePanel({
             }
             className="text-indigo-300 underline"
           >
-            Open the task to retry
+            {shownNotice.link ?? 'Open the task to retry'}
           </Link>
         )}
       </div>

@@ -166,6 +166,12 @@ describe('plan merge admission after a failed conversation', () => {
             error: expect.stringContaining(id),
           });
           expect(spawnPlanTask).not.toHaveBeenCalled();
+          const read = await app.request('/' + REPO + '/plan/merge');
+          expect(await read.json()).toMatchObject({
+            failedMerge: { status: 'failed' },
+            scratch: { reason: 'plan_merge_cancelled', taskId: id, finished: state === 'finished' },
+          });
+          expect(enqueueCancelJob).toHaveBeenCalledOnce();
         }
       } finally {
         await rm(root, { recursive: true, force: true });

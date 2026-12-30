@@ -268,6 +268,7 @@ describe('plan page failed merge recovery', () => {
     await flush(view);
     expect(textOf(view.tree())).toContain(message);
     expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(0);
   });
 
   it('offers a confirmed Discard for an unowned answer without a live task', async () => {
@@ -290,6 +291,23 @@ describe('plan page failed merge recovery', () => {
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(net.discardScratch).toHaveBeenCalledExactlyOnceWith('repo-1', 'shown');
     expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    expect(textOf(view.tree())).toContain('Open the task to retry');
+  });
+
+  it('links the cancelled scratch holder instead of offering a blocked Retry on reload', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_cancelled', taskId: 'holder', finished: false },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(0);
+    expect(textOf(view.tree())).toMatch(/cleanup/i);
+    net.merge.mockResolvedValue({ merge: null, failedMerge: failure, scratch: null });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush(view);
     expect(textOf(view.tree())).toContain('Open the task to retry');
   });
 

@@ -1464,8 +1464,7 @@ planRoutes.get('/:id/plan/merge', async (c) => {
     if (root) {
       try {
         await requireCheckoutAccess(getDb(), repositoryId, { mode: 'read' });
-        const refusal = await planScratchRefusal(getDb(), repositoryId, root);
-        if (refusal?.reason === 'plan_merge_unowned') scratch = refusal;
+        scratch = await planScratchRefusal(getDb(), repositoryId, root);
       } catch (err) {
         if (!(err instanceof CheckoutUnavailableError)) throw err;
       }
