@@ -2009,6 +2009,12 @@ status: open · filed: 2026-12-30T01:05Z by TASKS_03@DESKTOP-IUBG9OP · found: P
 7. "sign-out failed; marker retirement deferred" is logged before the deferral is decided (~:1967-1972 and the main path). Nit.
 8. A claim insert committed but never acknowledged to the client stays `draining` with no owner; PR 2c's recovery must release ownerless `draining` rows (`codex-terminal-auth.ts` ~:90-121). Dormant.
 
+### T1026 · FNF[manual-confirm-continue] · manual-mode confirm says Continue proceeds without the result, but Continue dispatches the agent and discards it
+
+status: open · filed: 2026-12-30T02:08Z by TASKS_03@DESKTOP-IUBG9OP · found: T994 85/86 review 1 (`.claude/tmp/codex-run/DAY-1228/t994-85/review.md`, Related first-party) · owner of the area: TASKS_04 takes it after T1019p merges unless claimed first
+
+1. PRE-EXISTING, minor. When dispatch is unavailable in manual mode, the synthesized confirm says "Select Continue to proceed without its result" (`step-engine/step-runner.ts` ~:4727-4731), yet Continue dispatches the agent and its result is then discarded (01f and 11f hold those proposals since T994 85). First decide what Continue does there (dispatch again and use the result, or proceed without it), then make the copy match.
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
