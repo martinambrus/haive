@@ -24,7 +24,7 @@ describe('describePlanOp', () => {
         {
           op: 'upsert',
           nodeRef: KNOWN,
-          codeLinks: [{ repoPath: 'src/a.ts' }, { repoPath: 'src/b.ts' }],
+          codeLinks: [null, { repoPath: 'src/a.ts' }, { repoPath: 'src/b.ts' }],
         },
         titles,
       ),
@@ -130,13 +130,20 @@ describe('proposedOps', () => {
   });
 
   it('returns nothing for a reply that is not a patch', () => {
-    expect(proposedOps('I had a look and everything seems fine')).toEqual([]);
-    expect(proposedOps(null)).toEqual([]);
+    expect(proposedOps('I had a look and everything seems fine')).toBeNull();
+    expect(proposedOps(null)).toBeNull();
   });
 
   it('treats an empty proposal as the normal outcome, not an error', () => {
     // A task that implemented an existing node should propose nothing.
     expect(proposedOps({ summary: 'nothing to change', ops: [] })).toEqual([]);
+  });
+
+  it('requires a strict empty proposal but keeps repaired operations', () => {
+    expect(proposedOps('{"ops": [')).toBeNull();
+    expect(proposedOps('```json\n{"ops":[]}\n```')).toEqual([]);
+    expect(proposedOps('{"summary":"no change"}')).toEqual([]);
+    expect(proposedOps('{"ops":[{"op":"delete"}')).toEqual([{ op: 'delete' }]);
   });
 
   it('caps the proposal at a reviewable size', () => {

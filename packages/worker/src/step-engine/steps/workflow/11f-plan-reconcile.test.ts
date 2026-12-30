@@ -137,6 +137,33 @@ describe('11f plan reconcile apply', () => {
     expect(applyPlanPatch).not.toHaveBeenCalled();
   });
 
+  it('reports a skipped review when a failed call resumes with a pre-snapshot detection', async () => {
+    const out = await apply({ llmOutput: null, llmInvocationId: 'failed' });
+    expect(out.summary).toContain('no agent output');
+    expect(applyPlanPatch).not.toHaveBeenCalled();
+  });
+
+  const repaired = ['{"ops": [', '{"ops": [],}', '{"summary":"unfinished'];
+  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }, ...repaired])(
+    'reports an unreadable reply without claiming the plan is current (%j)',
+    async (llmOutput) => {
+      expect(planReconcileStep.form!(ctx, detected, llmOutput)).toBeNull();
+      const out = await apply({ llmOutput });
+      expect(out.summary).toMatch(/reply could not be read/i);
+      expect(out.summary).not.toContain('already describes');
+      expect(applyPlanPatch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports that the comparison did not run when no changed files were available', async () => {
+    const d = { ...detected, changedPaths: [] };
+    expect(planReconcileStep.llm!.skipIf!({ detected: d } as never)).toBe(true);
+    const out = await apply({ detected: d });
+    expect(out.summary).toMatch(/comparison did not run/i);
+    expect(out.summary).toContain('changed files');
+    expect(applyPlanPatch).not.toHaveBeenCalled();
+  });
+
   it('summarises an empty proposal as nothing to do', async () => {
     const out = await apply({ llmOutput: { ops: [] } });
     expect(out.decision).toBe('nothing_to_do');

@@ -1,12 +1,15 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { KB_DIR } from '@haive/shared/knowledge-paths';
+import * as kb from './_kb-commit.js';
+import * as probe from '../../workspace-probe.js';
 import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import {
   externalKbSyncStep,
-  parseKbChanges,
+  parseKbReview,
   type ExternalKbSyncDetect,
 } from './01e-external-kb-sync.js';
 
@@ -30,8 +33,14 @@ vi.mock('./_external-drift.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../../workspace-probe.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../workspace-probe.js')>();
+  return { ...actual, hasWorkspaceEntry: vi.fn(actual.hasWorkspaceEntry) };
+});
+
 const made: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
@@ -110,23 +119,27 @@ async function apply(
   } as StepApplyArgs<ExternalKbSyncDetect>);
 }
 
-describe('parseKbChanges', () => {
+describe('parseKbReview', () => {
   it('reads the agent contract, from a string or an object', () => {
-    expect(parseKbChanges(CHANGES)).toEqual([
+    expect(parseKbReview(CHANGES)?.changes).toEqual([
       { file: 'billing.md', op: 'update', summary: 'export added' },
     ]);
-    expect(parseKbChanges('```json\n' + JSON.stringify(CHANGES) + '\n```')).toHaveLength(1);
+    expect(parseKbReview('```json\n' + JSON.stringify(CHANGES) + '\n```')?.changes).toHaveLength(1);
   });
 
-  it('drops an entry with no file rather than inventing a path', () => {
-    // A guessed KB path is a write to the wrong document, so a nameless op is not
-    // repaired into one — it is dropped.
-    expect(parseKbChanges({ changes: [{ op: 'update', summary: 'x' }, { file: '' }] })).toEqual([]);
-  });
-
-  it('is empty for anything that is not the contract', () => {
-    for (const bad of [null, undefined, 'not json', {}, { changes: 'nope' }]) {
-      expect(parseKbChanges(bad)).toEqual([]);
+  it('distinguishes an empty review from a missing or malformed change list', () => {
+    expect(parseKbReview({ changes: [] })).toEqual({ changes: [], summary: '' });
+    // A guessed KB path is a write to the wrong document, so a nameless op
+    // makes the review unreadable.
+    for (const bad of [
+      null,
+      undefined,
+      'not json',
+      {},
+      { changes: 'nope' },
+      { changes: [{ file: '' }] },
+    ]) {
+      expect(parseKbReview(bad)).toBeNull();
     }
   });
 });
@@ -150,6 +163,174 @@ describe('form', () => {
     expect(schema?.description).toContain('teammate: add billing export');
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+  });
+});
+
+describe('partial KB reviews', () => {
+  const llmOutput = { changes: [...CHANGES.changes, { path: 'other.md' }, { file: '  ' }] };
+
+  it('offers the readable changes and identifies the unreadable entries by position', () => {
+    const schema = externalKbSyncStep.form!(ctx(fakeDb().db), detect(), llmOutput);
+    expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
+    expect(schema?.description).toContain('billing.md');
+    expect(schema?.description).toContain('2, 3');
+    expect(schema?.description).toContain('watermark');
+  });
+
+  it.each([false, true])(
+    'honours an already parked answer (%s) without stamping',
+    async (applyKbSync) => {
+      const { db, stamps } = fakeDb();
+      const d = detect();
+      const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+      const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+        committed: true,
+        commitSha: 'approved',
+        message: 'sync',
+      });
+      const out = await apply(d, { llmOutput, formValues: { applyKbSync } }, db);
+      expect(revert).toHaveBeenCalledTimes(applyKbSync ? 0 : 1);
+      expect(commit).toHaveBeenCalledTimes(applyKbSync ? 1 : 0);
+      expect(out).toMatchObject({
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        committed: applyKbSync,
+        commitSha: applyKbSync ? 'approved' : null,
+      });
+      expect(out.summary).toContain('2, 3');
+      expect(out.summary).toContain('watermark');
+      expect(stamps).toHaveLength(0);
+    },
+  );
+});
+
+describe('a KB review that did not finish', () => {
+  async function prepare(llmOutput: unknown, dirty: boolean) {
+    const { db, stamps } = fakeDb();
+    const worktreePath = await scratch();
+    const knowledgeDiffArtifactPath = path.join(worktreePath, '.haive', 'external-kb-diff.json');
+    const d = detect({ worktreePath, knowledgeDiffArtifactPath });
+    const file = KB_DIR + '/draft.md';
+    if (dirty) {
+      await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+      await writeFile(path.join(worktreePath, file), 'unfinished');
+    }
+    vi.spyOn(kb, 'gitRun').mockImplementation(async (_cwd, args) => ({
+      code: 0,
+      stderr: '',
+      stdout: args.includes('status') && dirty ? '?? ' + file + '\0' : '',
+    }));
+    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+      committed: true,
+      commitSha: 'kept',
+      message: 'sync',
+    });
+    await externalKbSyncStep.prepareForm!(ctx(db), d, llmOutput);
+    const schema = externalKbSyncStep.form!(ctx(db), d, llmOutput);
+    expect(revert).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    return { db, stamps, schema, d, commit, revert, knowledgeDiffArtifactPath };
+  }
+
+  it.each([null, 'unreadable', '{"changes":[', { changes: [null] }])(
+    'parks on the actual diff after a failed or unreadable review (%j)',
+    async (llmOutput) => {
+      const { schema, knowledgeDiffArtifactPath } = await prepare(llmOutput, true);
+      expect(
+        JSON.parse(await readFile(knowledgeDiffArtifactPath, 'utf8')).files[0].newContent,
+      ).toBe('unfinished');
+      expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
+      expect(schema?.description).toMatch(/may.*failed run/i);
+      expect(schema?.description).toContain('watermark');
+      expect(externalKbSyncStep.metadata.alwaysWaitForUser).toBe(true);
+    },
+  );
+
+  it('does not park on a clean tree or act without an answer', async () => {
+    const { db, d, schema, commit, revert } = await prepare(null, false);
+    expect(schema).toBeNull();
+    await apply(d, { llmOutput: null }, db);
+    expect(commit).not.toHaveBeenCalled();
+    expect(revert).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'uses the submitted decision after detect reload (%s)',
+    async (keepKbEdits) => {
+      const { db, stamps, d, commit, revert } = await prepare(null, true);
+      // The runner saves the form, but any transient flags on the detection are lost on reload.
+      const reloaded = detect({
+        worktreePath: d.worktreePath,
+        knowledgeDiffArtifactPath: d.knowledgeDiffArtifactPath,
+      });
+      const out = await apply(reloaded, { llmOutput: null, formValues: { keepKbEdits } }, db);
+      expect(commit).toHaveBeenCalledTimes(keepKbEdits ? 1 : 0);
+      expect(revert).toHaveBeenCalledTimes(keepKbEdits ? 0 : 1);
+      expect(out).toMatchObject({
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        committed: keepKbEdits,
+        commitSha: keepKbEdits ? 'kept' : null,
+      });
+      expect(out.summary).toMatch(keepKbEdits ? /Committed the kept/ : /Reverted the uncommitted/);
+      expect(out.summary).not.toMatch(/may.*failed run/i);
+      expect(out.summary).toContain('watermark');
+      expect(stamps).toHaveLength(0);
+    },
+  );
+
+  it('leaves dirty files alone when no decision was submitted', async () => {
+    const { db, d, commit, revert } = await prepare('unreadable', true);
+    await apply(
+      d,
+      { llmOutput: 'unreadable', autoSubmitted: true, formValues: { keepKbEdits: false } },
+      db,
+    );
+    const out = await apply(d, { llmOutput: 'unreadable' }, db);
+    expect(commit).not.toHaveBeenCalled();
+    expect(revert).not.toHaveBeenCalled();
+    expect(out.summary).toMatch(/incomplete.*watermark/i);
+  });
+
+  it('decides only the files when the answered form was built for another run', async () => {
+    const { db, stamps, d, commit, revert } = await prepare(null, true);
+    // Dispatch was unavailable when the form was built; a later pass ran the agent.
+    const out = await apply(d, { llmOutput: CHANGES, formValues: { keepKbEdits: true } }, db);
+    expect(commit).toHaveBeenCalledOnce();
+    expect(revert).not.toHaveBeenCalled();
+    expect(out).toMatchObject({
+      decision: 'not_reviewed',
+      commitsReviewed: 0,
+      reviewedThrough: null,
+    });
+    expect(stamps).toHaveLength(0);
+  });
+
+  it('reverts and holds a complete review whose edits no form showed', async () => {
+    const { db, stamps, d, commit, revert } = await prepare(null, false);
+    // Manual mode: Continue on the synthesized confirm dispatched the agent.
+    const out = await apply(d, { llmOutput: CHANGES, formValues: {} }, db);
+    expect(commit).not.toHaveBeenCalled();
+    expect(revert).toHaveBeenCalledOnce();
+    expect(out).toMatchObject({
+      decision: 'not_reviewed',
+      commitsReviewed: 0,
+      reviewedThrough: null,
+    });
+    expect(out.summary).toMatch(/not shown for approval/);
+    expect(stamps).toHaveLength(0);
+  });
+
+  it('asks about the tree when its status could not be read', async () => {
+    const { db } = fakeDb();
+    const worktreePath = await scratch();
+    const knowledgeDiffArtifactPath = path.join(worktreePath, '.haive', 'external-kb-diff.json');
+    const d = detect({ worktreePath, knowledgeDiffArtifactPath });
+    vi.spyOn(kb, 'gitRun').mockResolvedValue({ code: 128, stderr: 'fatal', stdout: '' });
+    await externalKbSyncStep.prepareForm!(ctx(db), d, null);
+    const schema = externalKbSyncStep.form!(ctx(db), d, null);
+    expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
   });
 });
 
@@ -182,6 +363,97 @@ describe('apply', () => {
     expect(stamps).toHaveLength(1);
   });
 
+  it.each(['failed-invocation', null])(
+    'holds the range when the optional review returns no output (invocation %s)',
+    async (llmInvocationId) => {
+      const { db, stamps } = fakeDb();
+      const out = await apply(detect(), { llmOutput: null, llmInvocationId }, db);
+      expect(stamps).toHaveLength(0);
+      expect(out).toMatchObject({
+        decision: 'not_reviewed',
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        committed: false,
+        commitSha: null,
+      });
+      expect(out.summary).toContain('review did not finish');
+      expect(out.summary).toContain('watermark');
+    },
+  );
+
+  it('advances without claiming a review when the repository has no knowledge base', async () => {
+    const { db, stamps } = fakeDb();
+    const d = detect({ hasKbDir: false });
+    expect(externalKbSyncStep.llm!.skipIf!({ detected: d } as never)).toBe(true);
+    const out = await apply(d, {}, db);
+    expect(stamps).toEqual([expect.objectContaining({ kbSyncedCommit: d.branchPoint })]);
+    expect(out).toMatchObject({
+      decision: 'nothing_to_review',
+      commitsReviewed: 0,
+      reviewedThrough: d.branchPoint,
+      committed: false,
+    });
+    expect(out.summary).toMatch(/no knowledge base/i);
+    expect(out.summary).toMatch(/nothing was reviewed/i);
+  });
+
+  it.each([
+    'not JSON',
+    '{"changes": [',
+    '{"changes": [],}',
+    { changes: 'invalid' },
+    { changes: null, summary: 'invalid' },
+    '{"summary":"unfinished',
+    { changes: [null] },
+    { changes: [{ op: 'update' }] },
+  ])('holds the KB watermark on an unreadable reply (%j)', async (llmOutput) => {
+    const { db, stamps } = fakeDb();
+    const d = detect();
+    expect(externalKbSyncStep.form!(ctx(db), d, llmOutput)).toBeNull();
+    const out = await apply(d, { llmOutput }, db);
+    expect(stamps).toHaveLength(0);
+    expect(out).toMatchObject({
+      decision: 'not_reviewed',
+      commitsReviewed: 0,
+      reviewedThrough: null,
+      committed: false,
+    });
+    expect(out.summary).toMatch(/reply could not be read/i);
+  });
+
+  it('still offers a non-empty repaired KB review', () => {
+    expect(
+      externalKbSyncStep.form!(ctx(fakeDb().db), detect(), '{"changes":[{"file":"billing.md"}')
+        ?.description,
+    ).toContain('billing.md');
+  });
+
+  it.each([
+    { summary: 'Nothing needed changing' },
+    '```json\n{"summary":"Nothing needed changing"}\n```',
+  ])('accepts a strict summary without changes (%j)', async (llmOutput) => {
+    const { db, stamps } = fakeDb();
+    const d = detect();
+    expect(externalKbSyncStep.form!(ctx(db), d, llmOutput)).toBeNull();
+    const out = await apply(d, { llmOutput }, db);
+    expect(out).toMatchObject({
+      commitsReviewed: 1,
+      reviewedThrough: d.branchPoint,
+      summary: 'Nothing needed changing',
+      committed: false,
+    });
+    expect(stamps).toEqual([expect.objectContaining({ kbSyncedCommit: d.branchPoint })]);
+  });
+
+  it('uses the summary from the fenced knowledge-base review', async () => {
+    const { db, stamps } = fakeDb();
+    const summary = 'The billing export is already documented.';
+    const llmOutput = '```json\n' + JSON.stringify({ changes: [], summary }) + '\n```';
+    const out = await apply(detect(), { llmOutput }, db);
+    expect(out.summary).toBe(summary);
+    expect(stamps).toHaveLength(1);
+  });
+
   it('reverts and still stamps when the developer declines', async () => {
     const { db, stamps } = fakeDb();
     const dir = await scratch();
@@ -203,7 +475,9 @@ describe('apply', () => {
     const out = await apply(detect(), { llmOutput: { changes: [] }, formValues: {} }, db);
     expect(out.decision).toBe('applied');
     expect(out.committed).toBe(false);
-    expect(stamps).toHaveLength(1);
+    expect(out.commitsReviewed).toBe(1);
+    expect(out.reviewedThrough).toBe(detect().branchPoint);
+    expect(stamps).toEqual([expect.objectContaining({ kbSyncedCommit: detect().branchPoint })]);
   });
 });
 
@@ -239,5 +513,52 @@ describe('detect', () => {
     const out = await externalKbSyncStep.detect!(ctx(fakeDb().db));
     expect(out.worktreePath).toBe('/sentinel/worktree');
     expect(out.worktreePath).not.toBe('/tmp');
+  });
+
+  it('throws when descriptors run out instead of reading the knowledge base as absent', async () => {
+    // A lenient probe answers "absent" on EMFILE, and apply would stamp the range as reviewed.
+    vi.mocked(probe.hasWorkspaceEntry).mockImplementationOnce(async (_w, _r, opts) => {
+      if (opts?.rethrow?.has('EMFILE'))
+        throw Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+      return false;
+    });
+    await expect(externalKbSyncStep.detect!(ctx(fakeDb().db))).rejects.toMatchObject({
+      code: 'EMFILE',
+    });
+  });
+});
+
+describe('watermark holds', () => {
+  async function held(d: ExternalKbSyncDetect, args: Partial<StepApplyArgs<ExternalKbSyncDetect>>) {
+    const { db, stamps } = fakeDb();
+    const c = ctx(db);
+    const warn = vi.fn();
+    (c.logger as unknown as { warn: typeof warn }).warn = warn;
+    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+      committed: false,
+      commitSha: null,
+      message: 'nothing to commit',
+    });
+    await externalKbSyncStep.apply(c, {
+      detected: d,
+      formValues: {},
+      ...args,
+    } as StepApplyArgs<ExternalKbSyncDetect>);
+    expect(stamps).toHaveLength(0);
+    return warn;
+  }
+
+  it.each([
+    ['not_measured', detect({ measured: false, commits: [] }), {}],
+    ['incomplete_review', detect(), { llmOutput: null }],
+    ['answer_for_another_run', detect(), { llmOutput: CHANGES, formValues: { keepKbEdits: true } }],
+    ['edits_not_shown', detect(), { llmOutput: CHANGES }],
+  ] as const)('warns with the repository, since and reason (%s)', async (reason, d, args) => {
+    const warn = await held(d, args);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: d.repositoryId, since: d.since, reason }),
+      'external knowledge-base sync held its watermark',
+    );
   });
 });

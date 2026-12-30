@@ -277,7 +277,7 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
     const ops = proposedOps(llmOutput);
     // An empty proposal is the normal outcome for maintenance work. Parking a form on it
     // would ask the developer to confirm that nothing happened.
-    if (ops.length === 0) return null;
+    if (!ops?.length) return null;
     const titleById = new Map(Object.entries(detected.nodeTitles));
     const n = detected.commits.length;
     return {
@@ -358,7 +358,8 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
         summary: `The external range was not reviewed. ${describeOversizedPlanFocus(d)} The watermark is held.`,
       };
     }
-    if (d.commits.length > 0 && d.nodeCount > 0 && d.planRead && !args.llmOutput) {
+    // A failed invocation can resume with a saved detection that predates plan snapshots.
+    if (d.commits.length > 0 && d.nodeCount > 0 && !args.llmOutput) {
       warnHold('no_agent_output');
       return {
         ...base,
@@ -393,6 +394,14 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
     }
 
     const ops = proposedOps(args.llmOutput);
+    if (!ops) {
+      warnHold('unreadable_reply');
+      return {
+        ...base,
+        summary:
+          'The external range was not reviewed because the agent’s reply could not be read. The watermark is held.',
+      };
+    }
     const values = (args.formValues ?? {}) as FormValues;
     const ticked = new Set(
       Array.isArray(values.applyOps)

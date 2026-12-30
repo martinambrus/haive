@@ -52,7 +52,12 @@ export async function buildKnowledgeDiffArtifact(
   workspacePath: string,
   gitRun: GitRun,
   extraFiles: CommitDiffFile[] = [],
-  opts: { pathspecs?: readonly string[]; artifactName?: string } = {},
+  opts: {
+    pathspecs?: readonly string[];
+    artifactName?: string;
+    /** Report the scoped status before building the preview, so a failed preview cannot hide edits. */
+    onStatus?: (dirty: boolean) => void;
+  } = {},
 ): Promise<string> {
   const name = opts.artifactName ?? KNOWLEDGE_DIFF_ARTIFACT_NAME;
   // Anchored at the repository root, not the worktree this is handed — see `workspaceAnchor`.
@@ -77,6 +82,7 @@ export async function buildKnowledgeDiffArtifact(
     );
   }
   const entries = parsePorcelainZ(statusRes.stdout);
+  opts.onStatus?.(entries.length > 0);
   const capped = entries.slice(0, MAX_FILES);
 
   const headShaRes = await gitRun(workspacePath, ['rev-parse', 'HEAD']);

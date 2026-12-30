@@ -7,6 +7,7 @@ import { PLAN_CHAT_SNAPSHOT_PATH } from '../../../plan/chat-snapshot-contract.js
 import { fencedAgentBlock, UNTRUSTED_FENCE_LEGEND } from '../_untrusted-repo.js';
 import { renderBoundedPlanIndexParts } from '../plan/_plan-index.js';
 import { PLAN_EXPANSION_CONTEXT_MAX_CHARS } from '../plan/_plan-expansion-context.js';
+import { hasAnyKey } from './_agent-json.js';
 import { parsePlanPatch } from '../plan/_plan-prompt.js';
 import { code, codeBlock } from '../../markdown-literal.js';
 
@@ -182,11 +183,20 @@ export function filterProposalReadVersions(
   return { ops: kept, dropped };
 }
 
-/** The proposals, however the runner hands them over. */
-export function proposedOps(llmOutput: unknown): ProposedOp[] {
-  const patch = parsePlanPatch(llmOutput);
-  if (!patch) return [];
-  return patch.ops.slice(0, MAX_PROPOSED_OPS) as ProposedOp[];
+/** Only a parsed empty proposal establishes that the agent found nothing to change. */
+export function proposedOps(llmOutput: unknown): ProposedOp[] | null {
+  const patch = parsePlanPatch(llmOutput, { requireStrictEmpty: true });
+  if (!patch) return null;
+  const ops = patch.ops.slice(0, MAX_PROPOSED_OPS);
+  // Dropping unreadable entries would shift the indices of a parked form's choices.
+  if (
+    !ops.every(
+      (op): op is ProposedOp =>
+        hasAnyKey(op, ['op']) && typeof op.op === 'string' && op.op.trim() !== '',
+    )
+  )
+    return null;
+  return ops;
 }
 
 /** What a summary says about approved ops the applier dropped — usually because a
@@ -246,8 +256,8 @@ export function describePlanOp(op: ProposedOp, titleById: Map<string, string>): 
         // the box can only judge the one they can see.
         const byRole = { implements: [] as string[], covers: [] as string[] };
         for (const raw of op.codeLinks) {
-          const link = raw as { repoPath?: unknown; role?: unknown };
-          if (typeof link.repoPath !== 'string') continue;
+          const link = raw as { repoPath?: unknown; role?: unknown } | null;
+          if (typeof link?.repoPath !== 'string') continue;
           byRole[link.role === 'covers' ? 'covers' : 'implements'].push(link.repoPath);
         }
         const paths = (list: string[]): string => list.map(code).join(', ');

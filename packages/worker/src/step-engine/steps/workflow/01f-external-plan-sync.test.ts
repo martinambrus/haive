@@ -163,11 +163,51 @@ describe('apply', () => {
     expect(stamps).toHaveLength(1);
   });
 
+  it('holds the watermark when a failed call resumes with a pre-snapshot detection', async () => {
+    const { db, stamps } = fakeDb();
+    const out = await apply(detect(), { llmOutput: null, llmInvocationId: 'failed' }, db);
+    expect(stamps).toHaveLength(0);
+    expect(out.commitsReviewed).toBe(0);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toContain('not reviewed');
+  });
+
+  const repaired = ['{"ops": [', '{"ops": [],}', '{"summary":"unfinished'];
+  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }, ...repaired])(
+    'holds the plan watermark on an unreadable reply (%j)',
+    async (llmOutput) => {
+      const { db, stamps } = fakeDb();
+      const d = detect({ linksMarkedStale: 3 });
+      const context = ctx(db);
+      const warn = vi.spyOn(context.logger, 'warn');
+      expect(externalPlanSyncStep.form!(context, d, llmOutput)).toBeNull();
+      const out = await externalPlanSyncStep.apply(context, {
+        detected: d,
+        llmOutput,
+        formValues: {},
+      } as StepApplyArgs<ExternalPlanSyncDetect>);
+      expect(stamps).toHaveLength(0);
+      expect(out).toMatchObject({
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        applied: 0,
+        linksMarkedStale: 3,
+      });
+      expect(out.summary).toMatch(/reply could not be read/i);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ repositoryId: 'r', since: d.since, reason: 'unreadable_reply' }),
+        'external plan sync held its watermark',
+      );
+    },
+  );
+
   it('separates "the plan already said this" from "the developer said no"', async () => {
-    const { db } = fakeDb();
+    const { db, stamps } = fakeDb();
     const agreed = await apply(detect(), { llmOutput: { ops: [] }, formValues: {} }, db);
     // No form parks on an empty proposal, so an empty formValues there is not a decline.
     expect(agreed.decision).toBe('nothing_to_review');
+    expect(stamps).toEqual([expect.objectContaining({ planSyncedCommit: POINT })]);
+    expect(agreed.commitsReviewed).toBe(1);
 
     const declined = await apply(detect(), { llmOutput: OPS, formValues: { applyOps: [] } }, db);
     expect(declined.decision).toBe('declined');

@@ -150,16 +150,18 @@ Rules:
  */
 export function parsePlanPatch(
   raw: unknown,
+  options: { requireStrictEmpty?: boolean } = {},
 ): { ops: unknown[]; summary?: string; reply?: string; taskProposal?: unknown } | null {
-  const parsed = parseAgentJson<Record<string, unknown>>(raw, (candidate) => {
+  const selected = parseAgentJson(raw, (candidate, repaired) => {
     if (!candidate || typeof candidate !== 'object') return null;
     const c = candidate as Record<string, unknown>;
     const spoke = typeof c.summary === 'string' || typeof c.reply === 'string';
     // The same admission rule as below: an ops array, or an object that plainly
     // spoke. Anything else is not a patch and must not outrank a later one.
-    return Array.isArray(c.ops) || (c.ops === undefined && spoke) ? c : null;
+    return Array.isArray(c.ops) || (c.ops === undefined && spoke) ? { parsed: c, repaired } : null;
   });
-  if (!parsed || typeof parsed !== 'object') return null;
+  if (!selected) return null;
+  const { parsed, repaired } = selected;
   const summaryField = (parsed as { summary?: unknown }).summary;
   const replyField = (parsed as { reply?: unknown }).reply;
   const spoke = typeof summaryField === 'string' || typeof replyField === 'string';
@@ -174,6 +176,8 @@ export function parsePlanPatch(
   // rely on null there to re-roll rather than record an empty pass.
   if (!Array.isArray(rawOps) && !(rawOps === undefined && spoke)) return null;
   const ops = Array.isArray(rawOps) ? rawOps : [];
+  // Check the final answer here so a rejected repair cannot resurrect an earlier draft.
+  if (options.requireStrictEmpty && repaired && !ops.length) return null;
   const summary = summaryField;
   // `reply` is what a person reads; `summary` is a changelog line. Steps that
   // show the agent's words to a human need a field that MEANS that, because a

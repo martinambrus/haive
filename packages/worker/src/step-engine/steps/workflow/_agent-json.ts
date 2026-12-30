@@ -33,15 +33,18 @@ export function hasAnyKey(
  * `accept` must both shape-guard (see hasAnyKey) and schema-validate; returning null
  * rejects that candidate and moves on to the next.
  *
+ * The second argument tells the guard whether the parser repaired this candidate.
+ * A repaired list can preserve real edits even when an empty one proves nothing.
+ *
  * `raw` is the step's `output ?? rawOutput`: an already-parsed object when the CLI's
  * whole result text was strict JSON, otherwise the raw text.
  */
 export function parseAgentJson<T>(
   raw: unknown,
-  accept: (candidate: unknown) => T | null,
+  accept: (candidate: unknown, repaired: boolean) => T | null,
 ): T | null {
   if (!raw) return null;
-  if (typeof raw === 'object') return accept(raw);
+  if (typeof raw === 'object') return accept(raw, false);
   if (typeof raw !== 'string') return null;
   return parseJsonLooseValidated(raw, accept);
 }

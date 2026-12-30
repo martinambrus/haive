@@ -1320,7 +1320,7 @@ async function relabelPlanReconcileForms(db: Database): Promise<void> {
       if (!invocation) continue;
 
       const ops = proposedOps(invocation.parsedOutput ?? invocation.rawOutput);
-      if (ops.length !== field.options.length) continue;
+      if (!ops || ops.length !== field.options.length) continue;
 
       // The titles the form should have carried. A payload written before detect
       // stored them gets them backfilled here rather than left to render as
