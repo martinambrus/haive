@@ -1,4 +1,6 @@
-import { withCodexAuthEffect } from './codex-auth-effect.js';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { cliAuthScope } from '@haive/shared/cli-auth-state';
+import { CodexAuthEffectUnconfirmedError, withCodexAuthEffect } from './codex-auth-effect.js';
 import { CLI_LOGIN_LABEL, CLI_LOGIN_LEASE_LABEL } from '@haive/shared/cli-login-lease';
 import { INSTALL_LABEL, installId } from '@haive/shared';
 import Docker from 'dockerode';
@@ -77,64 +79,97 @@ export async function createSandboxLoginContainer(
   const mergedEnv: Record<string, string> = { ...HEADLESS_AUTH_ENV, ...commandSpec.env };
   const envArr = Object.entries(mergedEnv).map(([k, v]) => `${k}=${v}`);
 
-  const dockerContainer = await withCodexAuthEffect(
+  return withCodexAuthEffect(
     db,
     provider,
-    () =>
-      docker.createContainer({
-        Labels: {
-          [CLI_LOGIN_LABEL]: '1',
-          [INSTALL_LABEL]: installId(),
-          ...(opts.leaseId ? { [CLI_LOGIN_LEASE_LABEL]: opts.leaseId } : {}),
-        },
-        Image: opts.imageTag,
-        Cmd: [commandSpec.command, ...commandSpec.args],
-        Env: envArr,
-        Tty: true,
-        OpenStdin: true,
-        StdinOnce: false,
-        AttachStdin: true,
-        AttachStdout: true,
-        AttachStderr: true,
-        WorkingDir: SANDBOX_WORKDIR,
-        User: SANDBOX_USER,
-        HostConfig: {
-          AutoRemove: false,
-          Binds: binds,
-        },
-      }),
+    async () => {
+      const dockerContainer = await docker
+        .createContainer({
+          Labels: {
+            [CLI_LOGIN_LABEL]: '1',
+            [INSTALL_LABEL]: installId(),
+            'haive.auth.scope': cliAuthScope(provider),
+            ...(opts.leaseId ? { [CLI_LOGIN_LEASE_LABEL]: opts.leaseId } : {}),
+          },
+          Image: opts.imageTag,
+          Cmd: [commandSpec.command, ...commandSpec.args],
+          Env: envArr,
+          Tty: true,
+          OpenStdin: true,
+          StdinOnce: false,
+          AttachStdin: true,
+          AttachStdout: true,
+          AttachStderr: true,
+          WorkingDir: SANDBOX_WORKDIR,
+          User: SANDBOX_USER,
+          HostConfig: {
+            AutoRemove: false,
+            Binds: binds,
+          },
+        })
+        .catch((cause: unknown) => {
+          const statusCode = (cause as { statusCode?: number } | null)?.statusCode;
+          // A daemon rejection is definitive; a transport failure may have lost the reply.
+          if (
+            provider.name !== 'codex' ||
+            provider.authMode !== 'subscription' ||
+            (typeof statusCode === 'number' &&
+              statusCode >= 400 &&
+              statusCode < 500 &&
+              statusCode !== 408)
+          )
+            throw cause;
+          throw new CodexAuthEffectUnconfirmedError(safeErrorMessage(cause), {
+            cause,
+          });
+        });
+
+      try {
+        const inserted = await db
+          .insert(schema.containers)
+          .values({
+            taskId: null,
+            purpose: 'cli_login',
+            cliProviderId: provider.id,
+            runtime: 'dockerode',
+            dockerContainerId: dockerContainer.id,
+            name: containerName(CONTAINER_FAMILY.login, provider.name, provider.id.slice(0, 8)),
+            status: 'running',
+            envVars: mergedEnv,
+          })
+          .returning({ id: schema.containers.id });
+        const row = inserted[0];
+        if (!row) {
+          throw new Error('failed to persist container row');
+        }
+        return {
+          containerRowId: row.id,
+          dockerContainer,
+          dockerContainerId: dockerContainer.id,
+        };
+      } catch (err) {
+        log.error({ err, providerId: provider.id }, 'failed to persist login container row');
+        try {
+          await dockerContainer.remove({ force: true });
+        } catch (cleanupError) {
+          log.warn(
+            { err: cleanupError, dockerContainerId: dockerContainer.id },
+            'docker remove failed',
+          );
+          if (
+            provider.name === 'codex' &&
+            provider.authMode === 'subscription' &&
+            (cleanupError as { statusCode?: number }).statusCode !== 404
+          )
+            throw new CodexAuthEffectUnconfirmedError(safeErrorMessage(err), {
+              cause: err,
+            });
+        }
+        throw err;
+      }
+    },
     opts.authLockPid,
   );
-
-  try {
-    const inserted = await db
-      .insert(schema.containers)
-      .values({
-        taskId: null,
-        purpose: 'cli_login',
-        cliProviderId: provider.id,
-        runtime: 'dockerode',
-        dockerContainerId: dockerContainer.id,
-        name: containerName(CONTAINER_FAMILY.login, provider.name, provider.id.slice(0, 8)),
-        status: 'running',
-        envVars: mergedEnv,
-      })
-      .returning({ id: schema.containers.id });
-    const row = inserted[0];
-    if (!row) {
-      await dockerContainer.remove({ force: true }).catch(() => undefined);
-      throw new Error('failed to persist container row');
-    }
-    return {
-      containerRowId: row.id,
-      dockerContainer,
-      dockerContainerId: dockerContainer.id,
-    };
-  } catch (err) {
-    await dockerContainer.remove({ force: true }).catch(() => undefined);
-    log.error({ err, providerId: provider.id }, 'failed to persist login container row');
-    throw err;
-  }
 }
 
 /** Remove a login container's docker resource and mark the row destroyed. */

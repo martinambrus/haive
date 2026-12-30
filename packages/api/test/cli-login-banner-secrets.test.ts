@@ -1018,7 +1018,9 @@ describe('CLI login banner startup cleanup', () => {
       await start('', false);
       expect(stream.writableEnded).toBe(true);
       expect(h.remove).toHaveBeenCalledWith({ force: true });
-      expect(h.updates).toContainEqual({ status: 'destroyed', destroyedAt: expect.any(Date) });
+      const destroyed = { status: 'destroyed', destroyedAt: expect.any(Date) };
+      if (removeFails) expect(h.updates).not.toContainEqual(destroyed);
+      else expect(h.updates).toContainEqual(destroyed);
       expect(ws.readyState).toBe(3);
       expect(ws.send).toHaveBeenCalledWith(
         JSON.stringify({ type: 'error', message: 'Failed to start login container' }),
@@ -2324,7 +2326,10 @@ it('releases the auth hold after bounded Docker teardown and observes a late rem
     expect(h.releaseAuth).toHaveBeenCalledOnce();
     expect(h.updates.some((v) => v.status === 'destroyed')).toBe(false);
     expect(
-      h.log.warn.mock.calls.some(([, message]) => message === 'login container removal timed out'),
+      h.log.warn.mock.calls.some(
+        ([, message]) =>
+          message === 'login removal unconfirmed; retaining row for the worker reaper',
+      ),
     ).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   } finally {

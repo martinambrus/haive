@@ -961,6 +961,7 @@ export function createSandboxSpawner(
   projectSettingsPolicy?: ProjectSettingsPolicy,
   geminiServers?: McpResolution['geminiServers'],
   gitBoundary?: InvocationGitBoundary,
+  probeIdentity?: { id: string; scope: string },
 ): CliSpawner & PreparedInvocationSpawner & { readonly publishesRawOutput: boolean } {
   const spawnBounded = async (
     spec: CliCommandSpec,
@@ -1094,6 +1095,7 @@ export function createSandboxSpawner(
     if (networkPolicy) runnerOptions.networkPolicy = networkPolicy;
     if (egressDomains.length > 0) runnerOptions.egressDomains = egressDomains;
     if (resources) runnerOptions.resources = resources;
+    if (probeIdentity) runnerOptions.probeIdentity = probeIdentity;
     if (taskId) runnerOptions.taskId = taskId;
     // Lets the preemption sweeper kill exactly this run instead of the task's whole fan-out.
     if (invocationId) runnerOptions.invocationId = invocationId;
@@ -1271,6 +1273,7 @@ export function createSandboxSpawner(
       stderr: result.stderr,
       durationMs: result.durationMs,
       timedOut: result.timedOut,
+      ...(result.containerRemoval ? { containerRemoval: result.containerRemoval } : {}),
       // A budget SIGKILL leaves exitCode null / 137 and NO spawn error, which reads
       // downstream exactly like a cancel or a worker-restart orphan — yet only this case
       // must come back with a bigger budget. Stamp the headline here, the one place where

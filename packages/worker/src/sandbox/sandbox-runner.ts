@@ -206,6 +206,8 @@ export interface SandboxRunnerOptions {
    *  names are `haive-cli-<randomUUID>` and carry no invocation identity, so this label is the
    *  only handle on a single run. */
   invocationId?: string;
+  /** Provider Test identity; independent of task/invocation ownership. */
+  probeIdentity?: { id: string; scope: string };
   /** `hostname:ip` entries resolving the task's own runtime, which no DNS the container can
    *  see knows about. */
   addHosts?: string[];
@@ -571,9 +573,15 @@ export async function runInSandbox(
       addHosts: options.addHosts,
       user: 'node',
       labels:
-        options.taskId || options.invocationId || resources
+        options.taskId || options.invocationId || options.probeIdentity || resources
           ? {
               ...resources?.labels,
+              ...(options.probeIdentity
+                ? {
+                    'haive.probe.id': options.probeIdentity.id,
+                    'haive.auth.scope': options.probeIdentity.scope,
+                  }
+                : {}),
               ...(options.taskId ? { 'haive.task.id': options.taskId } : {}),
               ...(options.invocationId ? { 'haive.invocation.id': options.invocationId } : {}),
             }

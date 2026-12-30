@@ -1,4 +1,5 @@
-import { withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
+import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
+import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
@@ -1677,8 +1678,7 @@ export async function handleLoginCreateJob(
     return { ok: false, error: `no adapter registered for ${provider.name}` };
   }
 
-  // The API login session already owns this scope. A socket closed during creation
-  // can release it before the helper ends; sign-out retries transient removal failures.
+  // The API owns admission; worker-side tracking survives release of that delegated backend.
   if (
     provider.name === 'codex' &&
     provider.authMode === 'subscription' &&
@@ -1735,101 +1735,151 @@ export async function handleLoginCreateJob(
   if (!imageTag) return { ok: false, error: 'no sandbox image is configured for this provider' };
   if (await sessionEnded()) return ended();
 
-  // A login made for another address is removed before this one mounts the volume.
-  try {
-    const refusal = await prepareLoginVolumes(
-      db,
-      provider,
-      defaultDockerRunner,
-      payload.authLockPid,
-    );
-    if (refusal) return { ok: false, error: refusal };
-  } catch (err) {
-    log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
-    return { ok: false, error: safeErrorMessage(err) };
-  }
-
-  // Ensure the per-user auth volume(s) are owned by the sandbox user (uid 1000)
-  // before the login container (which runs as `node`) mounts them. Docker
-  // creates fresh named-volume mountpoints root-owned, which blocks native CLIs
-  // such as agy from writing their credential files on first login. Mirrors the
-  // chown ensureTaskAuthVolumes performs for per-task volumes; creates the empty
-  // volume node-owned if it does not exist yet. Best-effort: failures are logged.
-  const authHelperImage = process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
-  const authMeta = getCliProviderMetadata(provider.name);
-  for (let idx = 0; idx < authMeta.authConfigPaths.length; idx += 1) {
-    const vol = authVolumeFor(provider, idx);
+  return trackCodexAuthEffect(provider, async () => {
+    // A login made for another address is removed before this one mounts the volume.
     try {
-      const chownRes = await withCodexAuthEffect(
+      const refusal = await prepareLoginVolumes(
         db,
         provider,
-        () =>
-          defaultDockerRunner.run({
-            image: authHelperImage,
-            cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
-            mounts: [{ source: vol, target: '/v', readOnly: false }],
-            entrypoint: '',
-            user: 'root',
-            timeoutMs: 30_000,
-          }),
+        defaultDockerRunner,
         payload.authLockPid,
       );
-      if (chownRes.exitCode !== 0) {
+      if (refusal) return { ok: false, error: refusal };
+    } catch (err) {
+      log.error({ err, providerId: provider.id }, 'login auth volume could not be prepared');
+      return { ok: false, error: safeErrorMessage(err) };
+    }
+
+    // Ensure the per-user auth volume(s) are owned by the sandbox user (uid 1000)
+    // before the login container (which runs as `node`) mounts them. Docker
+    // creates fresh named-volume mountpoints root-owned, which blocks native CLIs
+    // such as agy from writing their credential files on first login. Mirrors the
+    // chown ensureTaskAuthVolumes performs for per-task volumes; creates the empty
+    // volume node-owned if it does not exist yet. Best-effort: failures are logged.
+    const authHelperImage = process.env.SANDBOX_IMAGE ?? SANDBOX_CORE_IMAGE;
+    const authMeta = getCliProviderMetadata(provider.name);
+    for (let idx = 0; idx < authMeta.authConfigPaths.length; idx += 1) {
+      const vol = authVolumeFor(provider, idx);
+      try {
+        const chownRes = await withCodexAuthEffect(
+          db,
+          provider,
+          () =>
+            trackCodexAuthEffect(
+              provider,
+              () =>
+                defaultDockerRunner.run({
+                  image: authHelperImage,
+                  cmd: ['sh', '-c', 'chown -R 1000:1000 /v'],
+                  mounts: [{ source: vol, target: '/v', readOnly: false }],
+                  entrypoint: '',
+                  user: 'root',
+                  timeoutMs: 30_000,
+                  labels: {
+                    'haive.auth.scope': cliAuthScope(provider),
+                    'haive.auth.effect': 'login-chown',
+                  },
+                }),
+              (result) =>
+                result.containerRemoval === 'gone' ||
+                (result.containerRemoval !== 'unknown' &&
+                  !result.timedOut &&
+                  result.exitCode !== null),
+            ),
+          payload.authLockPid,
+        );
+        if (chownRes.exitCode !== 0) {
+          log.warn(
+            { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
+            'login auth volume chown exited non-zero',
+          );
+        }
+      } catch (err) {
         log.warn(
-          { vol, exitCode: chownRes.exitCode, reason: 'auth_volume_chown_failed' },
-          'login auth volume chown exited non-zero',
+          { cause: safeErrorDetails(err), vol, exitCode: null, reason: 'auth_volume_chown_failed' },
+          'login auth volume chown failed',
         );
       }
-    } catch (err) {
-      log.warn(
-        { cause: safeErrorDetails(err), vol, exitCode: null, reason: 'auth_volume_chown_failed' },
-        'login auth volume chown failed',
-      );
     }
-  }
 
-  try {
-    const Docker = (await import('dockerode')).default;
-    const docker = new Docker();
-    const created = await createSandboxLoginContainer(db, {
-      leaseId: payload.leaseId,
-      authLockPid: payload.authLockPid,
-      provider,
-      commandSpec,
-      imageTag,
-      docker,
-    });
-    return {
-      ok: true,
-      containerRowId: created.containerRowId,
-      dockerContainerId: created.dockerContainerId,
-    };
-  } catch (err) {
-    log.error({ err, providerId: provider.id }, 'login container create failed');
-    return { ok: false, error: safeErrorMessage(err) };
-  }
+    try {
+      const Docker = (await import('dockerode')).default;
+      const docker = new Docker();
+      const created = await createSandboxLoginContainer(db, {
+        leaseId: payload.leaseId,
+        authLockPid: payload.authLockPid,
+        provider,
+        commandSpec,
+        imageTag,
+        docker,
+      });
+      return {
+        ok: true,
+        containerRowId: created.containerRowId,
+        dockerContainerId: created.dockerContainerId,
+      };
+    } catch (err) {
+      log.error({ err, providerId: provider.id }, 'login container create failed');
+      return { ok: false, error: safeErrorMessage(err) };
+    }
+  });
 }
 
 const CLI_SIGN_OUT_SCOPE_CHANGED_MESSAGE =
   "Sign-out stopped: this CLI's sign-in settings changed while it was interrupted. Some credentials may already be removed. Sign out again.";
 
-async function clearSignOutScope(db: Database, payload: CliSignOutJobPayload): Promise<void> {
-  const provider = await db.query.cliProviders.findFirst({
-    where: eq(schema.cliProviders.id, payload.providerId),
+interface SignOutRetirement {
+  scope: string;
+  generation: string;
+  deadline: number;
+  result?: CliSignOutJobResult;
+  error?: string;
+}
+
+async function retireSignOutMarker(
+  db: Database,
+  payload: CliSignOutJobPayload,
+  scope: string,
+  generation: string,
+  lock: CliAuthLock,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await lock.assertHeld();
+    await tx
+      .update(schema.cliProviders)
+      .set({ authSignOutScope: null })
+      .where(
+        and(
+          eq(schema.cliProviders.id, payload.providerId),
+          eq(schema.cliProviders.userId, payload.userId),
+          eq(schema.cliProviders.authSignOutScope, scope),
+          eq(schema.cliProviders.authGeneration, generation),
+        ),
+      );
+    await lock.assertHeld();
   });
-  if (!provider?.authSignOutScope || provider.userId !== payload.userId) return;
-  await db
-    .update(schema.cliProviders)
-    .set({ authSignOutScope: null })
-    .where(
-      and(
-        eq(schema.cliProviders.id, payload.providerId),
-        eq(schema.cliProviders.userId, payload.userId),
-        ...(payload.authGeneration !== undefined
-          ? [eq(schema.cliProviders.authGeneration, payload.authGeneration)]
-          : []),
-      ),
+}
+
+async function deferSignOutRetirement(job: Job, retirement: SignOutRetirement): Promise<boolean> {
+  if (Date.now() >= retirement.deadline) return false;
+  try {
+    await deferJob(
+      job,
+      2_000,
+      job.token!,
+      () =>
+        job.updateData({
+          ...job.data,
+          signOutRetirement: retirement,
+          signOutWaitReason: 'auth_busy',
+        }),
+      retirement.deadline,
     );
+    return true;
+  } catch (err) {
+    log.error({ err, jobId: job.id }, 'sign-out marker retirement deferral failed');
+    return false;
+  }
 }
 
 export async function handleSignOutJob(
@@ -1838,18 +1888,92 @@ export async function handleSignOutJob(
   runner: DockerRunner = defaultDockerRunner,
   job?: Job,
 ): Promise<CliSignOutJobResult> {
-  try {
-    const result = await runSignOutJob(db, payload, runner, job);
-    if (!result.ok) await clearSignOutScope(db, payload);
-    return result;
-  } catch (err) {
-    if (
-      err instanceof UnrecoverableError ||
-      (job && !(err instanceof DelayedError) && job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
-    ) {
-      await clearSignOutScope(db, payload);
+  const retirement: SignOutRetirement | undefined = job?.data?.signOutRetirement;
+  if (retirement) {
+    let lock: CliAuthLock | null = null;
+    let retired = false;
+    try {
+      lock = await tryCliAuthLock(db, retirement.scope);
+      if (lock) {
+        await retireSignOutMarker(db, payload, retirement.scope, retirement.generation, lock);
+        retired = true;
+      }
+    } catch (err) {
+      log.error({ err, providerId: payload.providerId }, 'sign-out marker retirement failed');
+    } finally {
+      try {
+        await lock?.();
+      } catch (err) {
+        log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
+      }
     }
-    throw err;
+    if (!retired) {
+      if (await deferSignOutRetirement(job!, retirement)) throw new DelayedError();
+      log.warn(
+        { providerId: payload.providerId, scope: retirement.scope },
+        'sign-out marker left: retirement deadline passed or deferral failed',
+      );
+    }
+    if (retirement.error !== undefined) throw new UnrecoverableError(retirement.error);
+    return retirement.result!;
+  }
+  return runSignOutJob(db, payload, runner, job);
+}
+
+async function retireFailedResumedSignOut(
+  db: Database,
+  payload: CliSignOutJobPayload,
+  job: Job,
+  failure: unknown,
+): Promise<void> {
+  const scope = job.data.signOutScope;
+  if (typeof scope !== 'string') return;
+  let lock: CliAuthLock | null = null;
+  let retirement: SignOutRetirement | undefined;
+  let retired = false;
+  try {
+    const row = await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, payload.providerId),
+    });
+    if (
+      !row ||
+      row.userId !== payload.userId ||
+      row.authSignOutScope !== scope ||
+      (payload.authGeneration !== undefined && payload.authGeneration !== row.authGeneration)
+    )
+      return;
+    retirement = {
+      scope,
+      generation: row.authGeneration,
+      deadline:
+        (job.timestamp ?? job.data.authContentionStartedAt ?? Date.now()) +
+        CLI_SIGN_OUT_AUTH_WAIT_MS,
+      error: safeErrorMessage(failure),
+    };
+    lock = await tryCliAuthLock(db, scope);
+    if (lock) {
+      await retireSignOutMarker(db, payload, scope, row.authGeneration, lock);
+      retired = true;
+    }
+  } catch (err) {
+    log.error({ err, providerId: payload.providerId, scope }, 'sign-out marker retirement failed');
+  } finally {
+    try {
+      await lock?.();
+    } catch (err) {
+      log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
+    }
+  }
+  if (retirement && !retired) {
+    log.warn(
+      { err: failure, providerId: payload.providerId, jobId: job.id },
+      'sign-out failed; marker retirement deferred',
+    );
+    if (await deferSignOutRetirement(job, retirement)) throw new DelayedError();
+    log.warn(
+      { providerId: payload.providerId, scope },
+      'sign-out marker left: retirement deadline passed or deferral failed',
+    );
   }
 }
 
@@ -1869,42 +1993,71 @@ async function runSignOutJob(
     if (deadline !== undefined && Date.now() >= deadline)
       throw new UnrecoverableError(CLI_SIGN_OUT_EXPIRED_MESSAGE);
   };
-  assertInWindow();
-  let provider = await db.query.cliProviders.findFirst({
-    where: eq(schema.cliProviders.id, payload.providerId),
-  });
-  if (!provider) return { ok: false, removed: [], failed: [] };
-  if (provider.userId !== payload.userId) {
-    return { ok: false, removed: [], failed: [] };
-  }
+  let provider: typeof schema.cliProviders.$inferSelect | undefined;
+  let lockedScope: string;
+  let release: CliAuthLock | null;
+  let contended = false;
+  try {
+    assertInWindow();
+    provider = await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, payload.providerId),
+    });
+    if (!provider) return { ok: false, removed: [], failed: [] };
+    if (provider.userId !== payload.userId) {
+      return { ok: false, removed: [], failed: [] };
+    }
 
-  const lockedScope = cliAuthScope(provider);
-  const release = await tryCliAuthLock(db, lockedScope);
-  if (!release) {
-    if (!job) throw new Error('CLI authentication is busy');
-    const startedAt = enqueuedAt ?? Date.now();
-    const waitedMs = Date.now() - startedAt;
-    const attempt = (job.data?.authContentionAttempts ?? 0) + 1;
-    const delayMs = Math.min(2_000 * 2 ** Math.min(attempt - 1, 3), 15_000);
-    log.debug(
-      { providerId: provider.id, scope: cliAuthScope(provider), attempt, waitedMs, delayMs },
-      'cli sign-out deferred: a sign-in or credential update holds authentication',
-    );
-    await deferJob(
-      job,
-      delayMs,
-      job.token!,
-      () =>
-        job.updateData({
-          ...job.data,
-          authContentionStartedAt: startedAt,
-          authContentionAttempts: attempt,
-          signOutWaitReason: 'auth_busy',
-        }),
-      deadline,
-    );
-    throw new DelayedError();
+    lockedScope = cliAuthScope(provider);
+    release = await tryCliAuthLock(db, lockedScope);
+    if (!release) {
+      contended = true;
+      if (!job) throw new Error('CLI authentication is busy');
+      const startedAt = enqueuedAt ?? Date.now();
+      const waitedMs = Date.now() - startedAt;
+      const attempt = (job.data?.authContentionAttempts ?? 0) + 1;
+      const delayMs = Math.min(2_000 * 2 ** Math.min(attempt - 1, 3), 15_000);
+      log.debug(
+        { providerId: provider.id, scope: cliAuthScope(provider), attempt, waitedMs, delayMs },
+        'cli sign-out deferred: a sign-in or credential update holds authentication',
+      );
+      await deferJob(
+        job,
+        delayMs,
+        job.token!,
+        () =>
+          job.updateData({
+            ...job.data,
+            authContentionStartedAt: startedAt,
+            authContentionAttempts: attempt,
+            signOutWaitReason: 'auth_busy',
+          }),
+        deadline,
+      );
+      throw new DelayedError();
+    }
+  } catch (err) {
+    if (
+      resuming &&
+      job &&
+      !contended &&
+      !(err instanceof DelayedError) &&
+      (err instanceof UnrecoverableError || job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
+    ) {
+      await retireFailedResumedSignOut(db, payload, job, err);
+    }
+    throw err;
   }
+  const markerScope = resuming ? job?.data?.signOutScope : lockedScope;
+  let markerGeneration = provider.authGeneration;
+  let ownsMarker =
+    resuming &&
+    typeof markerScope === 'string' &&
+    provider.authSignOutScope === markerScope &&
+    (payload.authGeneration === undefined || payload.authGeneration === markerGeneration);
+  let markerRetired = false;
+  let retireMarker = false;
+  let outcome: Pick<SignOutRetirement, 'result' | 'error'> = {};
+  let failure: unknown;
   try {
     // The read before the lock is only for its namespace. A login may have completed
     // while it was being acquired, so judge the generation only from this fresh row.
@@ -1944,13 +2097,6 @@ async function runSignOutJob(
       payload.authGeneration !== undefined &&
       payload.authGeneration !== provider.authGeneration
     ) {
-      if (provider.authSignOutScope) {
-        await release.assertHeld();
-        await db
-          .update(schema.cliProviders)
-          .set({ authSignOutScope: null })
-          .where(eq(schema.cliProviders.id, provider.id));
-      }
       log.info({ providerId: provider.id }, 'cli sign-out superseded by a newer login');
       return { ok: true, superseded: true, removed: [], failed: [] };
     }
@@ -2002,6 +2148,8 @@ async function runSignOutJob(
         await release.assertHeld();
       });
     }
+    ownsMarker = provider.name === 'codex' && provider.authMode === 'subscription';
+    if (ownsMarker) markerGeneration = provider.authGeneration;
     const meta = getCliProviderMetadata(provider.name);
     const removed: string[] = [];
     const failed: { name: string; stderr: string }[] = [];
@@ -2108,20 +2256,112 @@ async function runSignOutJob(
           .where(inArray(schema.cliProviders.id, ids));
         await release.assertHeld();
       });
+      markerRetired = true;
     }
 
+    retireMarker = true;
     log.info(
       { providerId: provider.id, removedCount: removed.length, failedCount: failed.length },
       'cli sign-out completed',
     );
-    return {
+    outcome.result = {
       ok: failed.length === 0,
       removed,
       failed,
       ...(tokensDeleted ? { tokensDeleted } : {}),
     };
+    return outcome.result;
+  } catch (err) {
+    retireMarker =
+      err instanceof UnrecoverableError ||
+      !!(
+        job &&
+        !(err instanceof DelayedError) &&
+        job.attemptsMade + 1 >= (job.opts?.attempts ?? 1)
+      );
+    outcome.error = safeErrorMessage(err);
+    failure = err;
+    throw err;
   } finally {
-    await release();
+    let released = false;
+    let deferRetirement = false;
+    try {
+      if (ownsMarker && retireMarker && !markerRetired) {
+        // A resumed delivery owns the persisted row/scope/generation too, even when
+        // it fails before rewriting the marker. Never retire under a different scope.
+        let cleanupLock: CliAuthLock | undefined =
+          markerScope === lockedScope ? release : undefined;
+        let triedCleanupLock = false;
+        try {
+          for (let attempt = 0; attempt < 2 && !markerRetired; attempt += 1) {
+            if (!cleanupLock) {
+              if (!released) {
+                released = true;
+                await release();
+              }
+              if (triedCleanupLock) break;
+              triedCleanupLock = true;
+              cleanupLock = (await tryCliAuthLock(db, markerScope!)) ?? undefined;
+              if (!cleanupLock) {
+                deferRetirement = true;
+                break;
+              }
+            }
+            const heldLock = cleanupLock;
+            try {
+              await retireSignOutMarker(db, payload, markerScope!, markerGeneration, heldLock);
+              markerRetired = true;
+            } catch (err) {
+              if (!(err instanceof CliAuthLockLostError)) throw err;
+              // A loss at either transaction assertion rolls back retirement. Retry
+              // under a new scope lock before letting this final delivery end.
+              if (heldLock === release) released = true;
+              await heldLock();
+              cleanupLock = undefined;
+              deferRetirement = true;
+            }
+          }
+        } finally {
+          if (cleanupLock && cleanupLock !== release) await cleanupLock();
+        }
+      }
+    } catch (err) {
+      // Cleanup must never turn a committed success into failure or replace its diagnosis.
+      log.error(
+        { err, providerId: payload.providerId, scope: markerScope },
+        'sign-out marker retirement failed',
+      );
+    } finally {
+      if (!released) {
+        try {
+          await release();
+        } catch (err) {
+          log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
+        }
+      }
+    }
+    if (deferRetirement && !markerRetired && job) {
+      // The DelayedError replaces the job's error, so log it before deferring.
+      if (failure !== undefined) {
+        log.warn(
+          { err: failure, providerId: payload.providerId, jobId: job.id },
+          'sign-out failed; marker retirement deferred',
+        );
+      }
+      if (
+        await deferSignOutRetirement(job, {
+          scope: markerScope!,
+          generation: markerGeneration,
+          deadline: (enqueuedAt ?? Date.now()) + CLI_SIGN_OUT_AUTH_WAIT_MS,
+          ...outcome,
+        })
+      )
+        throw new DelayedError();
+      log.warn(
+        { providerId: payload.providerId, scope: markerScope },
+        'sign-out marker left: retirement deadline passed or deferral failed',
+      );
+    }
   }
 }
 

@@ -1863,3 +1863,37 @@ it.each(KINDS)(
     expect(outcome.streamLog ?? '').not.toContain(secret);
   },
 );
+
+it.each(['gone', 'unknown'] as const)(
+  'preserves probe removal evidence through the spawner: %s',
+  async (containerRemoval) => {
+    const { createSandboxSpawner } = await import('../src/queues/cli-exec/exec-core.js');
+    stubs.runInSandbox.mockResolvedValueOnce({
+      exitCode: null,
+      stdout: '',
+      stderr: '',
+      durationMs: 1,
+      timedOut: true,
+      containerRemoval,
+    });
+    const spawn = createSandboxSpawner(
+      null,
+      'fixture',
+      null,
+      '/haive/workdir',
+      null,
+      [],
+      [],
+      [],
+      null,
+      null,
+      [],
+      null,
+      undefined,
+      false,
+    );
+    expect(
+      await spawn({ command: 'codex', args: ['--version'], env: {} }, { timeoutMs: 10 }),
+    ).toMatchObject({ containerRemoval, timedOut: true });
+  },
+);

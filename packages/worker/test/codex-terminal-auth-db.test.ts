@@ -84,6 +84,95 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
       name: 'CliAuthLockLostError',
     });
   });
+  it('retains a delegated effect after backend loss until its barrier completes', async () => {
+    const { withCodexAuthEffect, pendingCodexAuthEffects } =
+      await import('../src/sandbox/codex-auth-effect.js');
+    const scope = cliAuthScope(provider);
+    const holder = (await tryCliAuthLock(db, scope))!;
+    const entered = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const work = withCodexAuthEffect(
+      db,
+      provider,
+      async () => {
+        entered.resolve();
+        await finish.promise;
+      },
+      holder.ownerPid!,
+    );
+    await entered.promise;
+    await db.$client`select pg_terminate_backend(${holder.ownerPid!})`;
+    await expect
+      .poll(async () => {
+        const [row] =
+          await db.$client`select count(*)::int as count from pg_locks where pid = ${holder.ownerPid!} and locktype = 'advisory'`;
+        return row!.count;
+      })
+      .toBe(0);
+    // Prove the old lock cannot be the reason intent is refused below.
+    const next = await tryCliAuthLock(db, scope);
+    expect(next).not.toBeNull();
+    await next!();
+    try {
+      expect(pendingCodexAuthEffects(scope)).toHaveLength(1);
+      expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
+    } finally {
+      finish.resolve();
+      await work;
+      await holder();
+    }
+    expect(pendingCodexAuthEffects(scope)).toHaveLength(0);
+  });
+  it('settles an intent when a probe registers and reads before its commit', async () => {
+    const { trackCodexAuthEffect, pendingCodexAuthEffects } =
+      await import('../src/sandbox/codex-auth-effect.js');
+    const scope = cliAuthScope(provider);
+    const inserted = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    const finishProbe = Promise.withResolvers<void>();
+    const probing = Promise.withResolvers<void>();
+    const transaction = db.transaction.bind(db);
+    let first = true;
+    const fencedDb = new Proxy(db, {
+      get(target, key) {
+        if (key !== 'transaction') return Reflect.get(target, key);
+        return (callback: Parameters<typeof db.transaction>[0]) =>
+          transaction(async (tx) => {
+            const result = await callback(tx);
+            if (first) {
+              first = false;
+              inserted.resolve();
+              await commit.promise;
+            }
+            return result;
+          });
+      },
+    });
+    const claim = createCodexTerminalClaim(fencedDb, provider, input());
+    await inserted.promise;
+    const probe = trackCodexAuthEffect(provider, async () => {
+      const observed = await readCodexTerminalClaim(db, scope);
+      probing.resolve();
+      expect(observed).toBeUndefined();
+      await finishProbe.promise;
+    });
+    try {
+      await probing.promise;
+      expect(pendingCodexAuthEffects(scope)).toHaveLength(1);
+      commit.resolve();
+      expect(await claim).toBeNull();
+      expect(await readCodexTerminalClaim(db, scope)).toBeUndefined();
+      const settled = await db.query.codexTerminalAuth.findFirst({
+        where: eq(schema.codexTerminalAuth.scope, scope),
+      });
+      expect(settled).toMatchObject({ state: 'released', reasonCode: 'never_exposed' });
+      expect(settled?.releasedAt).toBeInstanceOf(Date);
+    } finally {
+      commit.resolve();
+      finishProbe.resolve();
+      await Promise.all([claim, probe]);
+    }
+  });
   it('admits exactly one simultaneous intent, and the partial unique index rejects a second obligation', async () => {
     const start = Promise.withResolvers<void>();
     const attempt = async () => {
@@ -223,7 +312,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     });
     expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
   });
-  it('retires interrupted sign-out exclusion when a newer login supersedes the job', async () => {
+  it('keeps another sign-out marker when a newer login supersedes this job', async () => {
     const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
     await db
       .update(schema.cliProviders)
@@ -236,7 +325,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
         {} as never,
       ),
     ).toMatchObject({ ok: true, superseded: true });
-    expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+    expect(await createCodexTerminalClaim(db, provider, input())).toBeNull();
   });
   it('clears interrupted sign-out exclusion when a new login advances generation', async () => {
     await db
@@ -254,7 +343,7 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     expect(await createCodexTerminalClaim(db, fresh, input(fresh))).not.toBeNull();
   });
   it.each(['failed', 'expired'] as const)(
-    'clears the sign-out exclusion when the job settles %s',
+    'retires only its own marker when the job settles %s',
     async (mode) => {
       const { handleSignOutJob } = await import('../src/queues/cli-exec/handlers.js');
       await db
@@ -284,8 +373,10 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
       expect(
         (await db.query.cliProviders.findFirst({ where: eq(schema.cliProviders.id, provider.id) }))
           ?.authSignOutScope,
-      ).toBeNull();
-      expect(await createCodexTerminalClaim(db, provider, input())).not.toBeNull();
+      ).toBe(mode === 'expired' ? cliAuthScope(provider) : null);
+      const claim = await createCodexTerminalClaim(db, provider, input());
+      if (mode === 'expired') expect(claim).toBeNull();
+      else expect(claim).not.toBeNull();
     },
   );
   it('survives coordinator replacement, lock loss and owner deletion, fencing stale generations', async () => {

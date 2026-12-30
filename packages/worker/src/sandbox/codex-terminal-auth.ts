@@ -1,3 +1,4 @@
+import { pendingCodexAuthEffects } from './codex-auth-effect.js';
 import { randomUUID } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
@@ -69,7 +70,8 @@ export async function createCodexTerminalClaim(
   const release = await tryCliAuthLock(db, scope);
   if (!release) return null;
   try {
-    return await db.transaction(async (tx) => {
+    if (pendingCodexAuthEffects(scope).length) return null;
+    const claim = await db.transaction(async (tx) => {
       const current = await tx.query.cliProviders.findFirst({
         where: eq(schema.cliProviders.id, provider.id),
       });
@@ -93,6 +95,32 @@ export async function createCodexTerminalClaim(
         .returning();
       return row!;
     });
+    // Probes register without this lock. Publish the intent before checking again,
+    // so either their claim read refuses them or this snapshot refuses the intent.
+    if (claim && pendingCodexAuthEffects(scope).length) {
+      // No lock check here: the update is fenced on id, generation and state, so it can only settle this
+      // never-exposed row, and a lost lock must not leave it `draining` with no owner.
+      await db.transaction(async (tx) => {
+        await tx
+          .update(schema.codexTerminalAuth)
+          .set({
+            state: 'released',
+            reasonCode: 'never_exposed',
+            updatedAt: new Date(),
+            releasedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(schema.codexTerminalAuth.id, claim.id),
+              eq(schema.codexTerminalAuth.generation, claim.generation),
+              eq(schema.codexTerminalAuth.scope, scope),
+              eq(schema.codexTerminalAuth.state, 'draining'),
+            ),
+          );
+      });
+      return null;
+    }
+    return claim;
   } finally {
     await release();
   }
