@@ -143,7 +143,8 @@ describe('11f plan reconcile apply', () => {
     expect(applyPlanPatch).not.toHaveBeenCalled();
   });
 
-  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }])(
+  const repaired = ['{"ops": [', '{"ops": [],}', '{"summary":"unfinished'];
+  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }, ...repaired])(
     'reports an unreadable reply without claiming the plan is current (%j)',
     async (llmOutput) => {
       expect(planReconcileStep.form!(ctx, detected, llmOutput)).toBeNull();

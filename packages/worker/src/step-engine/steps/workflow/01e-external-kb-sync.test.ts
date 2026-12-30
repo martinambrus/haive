@@ -262,6 +262,8 @@ describe('apply', () => {
 
   it.each([
     'not JSON',
+    '{"changes": [',
+    '{"changes": [],}',
     { changes: 'invalid' },
     { changes: [null] },
     { changes: [{ op: 'update' }] },
@@ -278,6 +280,13 @@ describe('apply', () => {
       committed: false,
     });
     expect(out.summary).toMatch(/reply could not be read/i);
+  });
+
+  it('still offers a non-empty repaired KB review', () => {
+    expect(
+      externalKbSyncStep.form!(ctx(fakeDb().db), detect(), '{"changes":[{"file":"billing.md"}')
+        ?.description,
+    ).toContain('billing.md');
   });
 
   it('uses the summary from the fenced knowledge-base review', async () => {

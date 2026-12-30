@@ -172,7 +172,8 @@ describe('apply', () => {
     expect(out.summary).toContain('not reviewed');
   });
 
-  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }])(
+  const repaired = ['{"ops": [', '{"ops": [],}', '{"summary":"unfinished'];
+  it.each(['not JSON', { ops: 'invalid' }, { ops: [null] }, ...repaired])(
     'holds the plan watermark on an unreadable reply (%j)',
     async (llmOutput) => {
       const { db, stamps } = fakeDb();

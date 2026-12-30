@@ -90,7 +90,7 @@ interface KbReview {
 }
 
 export function parseKbReview(llmOutput: unknown): KbReview | null {
-  return parseAgentJson(llmOutput, (candidate) => {
+  const selected = parseAgentJson(llmOutput, (candidate, repaired) => {
     const obj = candidate as { changes?: unknown; summary?: unknown } | null;
     if (!Array.isArray(obj?.changes)) return null;
     const changes: KbChange[] = [];
@@ -109,12 +109,16 @@ export function parseKbReview(llmOutput: unknown): KbReview | null {
       });
     }
     if (unreadable.length && !changes.length) return null;
-    return {
+    const review = {
       changes,
       summary: typeof obj.summary === 'string' ? obj.summary.trim() : '',
       ...(unreadable.length ? { unreadable } : {}),
     };
+    return { review, repaired };
   });
+  // Repair can close an array before the agent supplied its first entry.
+  if (!selected || (selected.repaired && !selected.review.changes.length)) return null;
+  return selected.review;
 }
 
 function partialReviewNotice(review: KbReview): string {

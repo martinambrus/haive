@@ -139,6 +139,13 @@ describe('proposedOps', () => {
     expect(proposedOps({ summary: 'nothing to change', ops: [] })).toEqual([]);
   });
 
+  it('requires a strict empty proposal but keeps repaired operations', () => {
+    expect(proposedOps('{"ops": [')).toBeNull();
+    expect(proposedOps('```json\n{"ops":[]}\n```')).toEqual([]);
+    expect(proposedOps('{"summary":"no change"}')).toEqual([]);
+    expect(proposedOps('{"ops":[{"op":"delete"}')).toEqual([{ op: 'delete' }]);
+  });
+
   it('caps the proposal at a reviewable size', () => {
     const many = Array.from({ length: MAX_PROPOSED_OPS + 25 }, () => ({
       op: 'delete',

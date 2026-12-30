@@ -163,29 +163,22 @@ export function escapeInnerQuotes(s: string): string {
   return out;
 }
 
-/**
- * Robust best-effort parse of a single JSON value from agent text — for strict-JSON
- * step contracts that a flaky model intermittently mangles. Tries, in order: the
- * balanced-scan slice (extractFencedJson — immune to nested ``` fences and trailing
- * prose), the greedy fence span, the lazy fence span — each first with strict
- * JSON.parse. If every strict parse fails, retries each candidate (plus the raw tail
- * for truncated streams) through jsonrepair, which closes the common weak-model
- * defects: a dropped quote/comma or an unterminated tail. Returns the parsed value,
- * or null when nothing yields JSON. Callers run their own shape validation, so a
- * repaired-but-wrong-shape result is still rejected downstream. Mirrors the salvage
- * chain in 06_5-agent-discovery and 08-knowledge-acquisition.
- */
+interface JsonCandidate {
+  value: unknown;
+  repaired: boolean;
+}
+
 /** Strict parse of one candidate slice, then a jsonrepair salvage. Null when neither
  *  yields JSON. A slice always starts at a bracket, so a JSON `null` cannot collide
  *  with the failure value. */
-function parseCandidate(slice: string): unknown | null {
+function parseCandidate(slice: string): JsonCandidate | null {
   try {
-    return JSON.parse(slice);
+    return { value: JSON.parse(slice), repaired: false };
   } catch {
     // fall through to the repair attempt
   }
   try {
-    return JSON.parse(jsonrepair(slice));
+    return { value: JSON.parse(jsonrepair(slice)), repaired: true };
   } catch {
     return null;
   }
@@ -216,21 +209,37 @@ function parseCandidate(slice: string): unknown | null {
  */
 export function parseJsonLooseValidated<T>(
   text: string,
-  accept: (candidate: unknown) => T | null,
+  accept: (candidate: unknown, repaired: boolean) => T | null,
 ): T | null {
   let last: T | null = null;
   for (const slice of extractFencedJsonObjects(text)) {
-    const value = parseCandidate(slice);
-    if (value === null) continue;
-    const accepted = accept(value);
+    const candidate = parseCandidate(slice);
+    if (candidate === null || candidate.value === null) continue;
+    const accepted = accept(candidate.value, candidate.repaired);
     if (accepted !== null) last = accepted;
   }
   if (last !== null) return last;
-  const loose = parseJsonLoose(text);
-  return loose === null ? null : accept(loose);
+  const loose = parseLooseCandidate(text);
+  return loose === null || loose.value === null ? null : accept(loose.value, loose.repaired);
 }
 
+/**
+ * Robust best-effort parse of a single JSON value from agent text — for strict-JSON
+ * step contracts that a flaky model intermittently mangles. Tries, in order: the
+ * balanced-scan slice (extractFencedJson — immune to nested ``` fences and trailing
+ * prose), the greedy fence span, the lazy fence span — each first with strict
+ * JSON.parse. If every strict parse fails, retries each candidate (plus the raw tail
+ * for truncated streams) through jsonrepair, which closes the common weak-model
+ * defects: a dropped quote/comma or an unterminated tail. Returns the parsed value,
+ * or null when nothing yields JSON. Callers run their own shape validation, so a
+ * repaired-but-wrong-shape result is still rejected downstream. Mirrors the salvage
+ * chain in 06_5-agent-discovery and 08-knowledge-acquisition.
+ */
 export function parseJsonLoose(text: string): unknown | null {
+  return parseLooseCandidate(text)?.value ?? null;
+}
+
+function parseLooseCandidate(text: string): JsonCandidate | null {
   const greedy = text.match(/```(?:json)?\s*([\s\S]*)```/i);
   const lazy = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidates = [extractFencedJson(text), greedy?.[1], lazy?.[1]].filter(
@@ -240,7 +249,7 @@ export function parseJsonLoose(text: string): unknown | null {
   // then the fenced spans.
   for (const c of candidates) {
     try {
-      return JSON.parse(c);
+      return { value: JSON.parse(c), repaired: false };
     } catch {
       // fall through to the next candidate / the salvage pass
     }
@@ -252,7 +261,7 @@ export function parseJsonLoose(text: string): unknown | null {
   );
   for (const c of repairCandidates) {
     try {
-      return JSON.parse(jsonrepair(c));
+      return { value: JSON.parse(jsonrepair(c)), repaired: true };
     } catch {
       // fall through to the next candidate
     }
@@ -269,12 +278,12 @@ export function parseJsonLoose(text: string): unknown | null {
     if (escaped !== tail) {
       const sliced = extractFencedJson(escaped) ?? escaped;
       try {
-        return JSON.parse(sliced);
+        return { value: JSON.parse(sliced), repaired: true };
       } catch {
         // fall through to the repair attempt
       }
       try {
-        return JSON.parse(jsonrepair(sliced));
+        return { value: JSON.parse(jsonrepair(sliced)), repaired: true };
       } catch {
         // give up — return null below
       }

@@ -185,7 +185,7 @@ export function filterProposalReadVersions(
 
 /** Only a parsed empty proposal establishes that the agent found nothing to change. */
 export function proposedOps(llmOutput: unknown): ProposedOp[] | null {
-  const patch = parsePlanPatch(llmOutput);
+  const patch = parsePlanPatch(llmOutput, { requireStrictEmpty: true });
   if (!patch) return null;
   const ops = patch.ops.slice(0, MAX_PROPOSED_OPS);
   // Dropping unreadable entries would shift the indices of a parked form's choices.
