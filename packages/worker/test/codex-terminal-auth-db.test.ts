@@ -123,6 +123,56 @@ describe.skipIf(!url)('durable terminal claims on Postgres', () => {
     }
     expect(pendingCodexAuthEffects(scope)).toHaveLength(0);
   });
+  it('settles an intent when a probe registers and reads before its commit', async () => {
+    const { trackCodexAuthEffect, pendingCodexAuthEffects } =
+      await import('../src/sandbox/codex-auth-effect.js');
+    const scope = cliAuthScope(provider);
+    const inserted = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    const finishProbe = Promise.withResolvers<void>();
+    const probing = Promise.withResolvers<void>();
+    const transaction = db.transaction.bind(db);
+    let first = true;
+    const fencedDb = new Proxy(db, {
+      get(target, key) {
+        if (key !== 'transaction') return Reflect.get(target, key);
+        return (callback: Parameters<typeof db.transaction>[0]) =>
+          transaction(async (tx) => {
+            const result = await callback(tx);
+            if (first) {
+              first = false;
+              inserted.resolve();
+              await commit.promise;
+            }
+            return result;
+          });
+      },
+    });
+    const claim = createCodexTerminalClaim(fencedDb, provider, input());
+    await inserted.promise;
+    const probe = trackCodexAuthEffect(provider, async () => {
+      const observed = await readCodexTerminalClaim(db, scope);
+      probing.resolve();
+      expect(observed).toBeUndefined();
+      await finishProbe.promise;
+    });
+    try {
+      await probing.promise;
+      expect(pendingCodexAuthEffects(scope)).toHaveLength(1);
+      commit.resolve();
+      expect(await claim).toBeNull();
+      expect(await readCodexTerminalClaim(db, scope)).toBeUndefined();
+      const settled = await db.query.codexTerminalAuth.findFirst({
+        where: eq(schema.codexTerminalAuth.scope, scope),
+      });
+      expect(settled).toMatchObject({ state: 'released', reasonCode: 'never_exposed' });
+      expect(settled?.releasedAt).toBeInstanceOf(Date);
+    } finally {
+      commit.resolve();
+      finishProbe.resolve();
+      await Promise.all([claim, probe]);
+    }
+  });
   it('admits exactly one simultaneous intent, and the partial unique index rejects a second obligation', async () => {
     const start = Promise.withResolvers<void>();
     const attempt = async () => {
