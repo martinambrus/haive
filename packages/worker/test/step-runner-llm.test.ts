@@ -101,8 +101,9 @@ import { gate3CommitStep } from '../src/step-engine/steps/workflow/10-gate-3-com
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { PromptTooLargeError } from '../src/cli-adapters/prompt-delivery.js';
 import { AGENT_RULES_MARKER } from '../src/orchestrator/agent-rules.js';
-import { HAIVE_OWN_FILES_LINE } from '../src/step-engine/git-merge.js';
+import { HAIVE_OWN_FILES_LINE, HAIVE_OWN_FILES_REVIEW_LINE } from '../src/step-engine/git-merge.js';
 import {
+  mergeReviewGuard,
   REPO_IS_DATA_MERGE_LINES,
   UNTRUSTED_CLOSE,
   UNTRUSTED_OPEN,
@@ -411,7 +412,16 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       // resolveTaskDispatch resolves the invocation's MCP surface so the prompt can
       // state it; that reads the step-04 tooling output and the env template.
       taskSteps: { findFirst: async () => undefined },
-      taskEvents: { findFirst: async () => undefined, findMany: async () => [] },
+      taskEvents: {
+        // Only the detection-repair mark is read through findFirst.
+        findFirst: async () =>
+          state.inserts.find(
+            ({ row }) =>
+              row.eventType === 'step.ai_fix_consumed' &&
+              (row.payload as { phase?: string } | undefined)?.phase === 'detect',
+          )?.row,
+        findMany: async () => [],
+      },
       envTemplates: { findFirst: async () => undefined },
       repositories: { findFirst: async () => undefined },
     },
@@ -2546,7 +2556,9 @@ describe('advanceStep LLM phase', () => {
     const { state, advance, enqueueCliInvocation } = await worktreeFixture(step, false);
     expect(await advance()).toMatchObject({
       status: 'failed',
-      error: "Retry with AI could not find this step's working copy, so use Retry to continue.",
+      // The failure the person asked to repair stays first.
+      error:
+        "old failure\n\nRetry with AI could not find this step's working copy, so use Retry to continue.",
     });
     expect(state.cliInvocationRow).toBeNull();
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
@@ -2593,29 +2605,53 @@ describe('advanceStep LLM phase', () => {
     expect(await advance()).toMatchObject({
       status: 'failed',
       error:
-        'Retry with AI cannot safely preserve edits in this merge working copy, so use Retry to continue.',
+        'old failure\n\nRetry with AI cannot safely preserve edits in this merge working copy, so use Retry to continue.',
     });
     expect(state.cliInvocationRow).toBeNull();
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
   });
 
-  it.each(['plan_merge', 'onboarding'] as const)(
-    'guards the worktree repair prompt for %s',
-    async (workflowType) => {
-      const step = baseStep();
-      step.metadata.workflowType = workflowType;
-      step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
-      const { state, advance } = await worktreeFixture(step);
-      expect((await advance()).status).toBe('waiting_cli');
-      const prompt = String(state.cliInvocationRow!.prompt);
-      for (const guard of [REPO_IS_DATA_MERGE_LINES.join('\n'), HAIVE_OWN_FILES_LINE]) {
-        if (workflowType === 'plan_merge') {
-          expect(prompt).toContain(guard);
-          expect(prompt.indexOf(guard)).toBeLessThan(prompt.indexOf('Failure error:'));
-        } else expect(prompt).not.toContain(guard);
-      }
+  it.each([
+    {
+      pass: 'a conflict pass',
+      shape: { conflicts: ['a.txt'] },
+      data: REPO_IS_DATA_MERGE_LINES.join('\n'),
+      own: HAIVE_OWN_FILES_LINE,
     },
-  );
+    {
+      pass: 'a review-only pass',
+      shape: { conflicts: [], reviewPaths: ['a.txt'] },
+      data: mergeReviewGuard(false).join('\n'),
+      own: HAIVE_OWN_FILES_REVIEW_LINE,
+    },
+  ])('gives a plan merge repair the guards of $pass', async ({ shape, data, own }) => {
+    const step = baseStep();
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    step.llm!.repairGuard = planMergeStep.llm!.repairGuard;
+    const { state, advance } = await worktreeFixture(step);
+    state.taskStepRow.detectOutput = { worktreeRelPath: worktreeRel, ...shape };
+    expect((await advance()).status).toBe('waiting_cli');
+    const prompt = String(state.cliInvocationRow!.prompt);
+    expect(prompt).toContain(data);
+    expect(prompt).toContain(own);
+    expect(prompt.indexOf(data)).toBeLessThan(prompt.indexOf('Failure error:'));
+    if ('reviewPaths' in shape) {
+      // The conflict-only guard would leave the files under review unguarded.
+      expect(prompt).not.toContain(REPO_IS_DATA_MERGE_LINES.join('\n'));
+      expect(prompt).not.toContain(HAIVE_OWN_FILES_LINE);
+    }
+  });
+
+  it('adds no merge guard to a worktree repair whose step declares none', async () => {
+    const step = baseStep();
+    step.metadata.workflowType = 'plan_merge';
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    const { state, advance } = await worktreeFixture(step);
+    expect((await advance()).status).toBe('waiting_cli');
+    const prompt = String(state.cliInvocationRow!.prompt);
+    expect(prompt).not.toContain(REPO_IS_DATA_MERGE_LINES.join('\n'));
+    expect(prompt).not.toContain(HAIVE_OWN_FILES_REVIEW_LINE);
+  });
 
   it('releases the repair reservation if the working copy belongs to another task', async () => {
     const step = baseStep();
@@ -2626,7 +2662,7 @@ describe('advanceStep LLM phase', () => {
     const { state, advance, enqueueCliInvocation } = await worktreeFixture(step);
     expect(await advance()).toMatchObject({
       status: 'failed',
-      error: 'The merge worktree belongs to another task.',
+      error: 'old failure\n\nThe merge worktree belongs to another task.',
     });
     expect(state.cliInvocationRow).toBeNull();
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
@@ -2643,7 +2679,8 @@ describe('advanceStep LLM phase', () => {
       state.taskStepRow.detectOutput = detectOutput;
       expect(await advance()).toMatchObject({
         status: 'failed',
-        error: "Retry with AI could not find this step's working copy, so use Retry to continue.",
+        error:
+          "old failure\n\nRetry with AI could not find this step's working copy, so use Retry to continue.",
       });
       expect(detect).not.toHaveBeenCalled();
       expect(state.taskStepRow.aiFixContext).toBeNull();
@@ -2831,6 +2868,45 @@ describe('advanceStep LLM phase', () => {
       status: 'waiting_form',
       formSchema: { fields: [] },
       row: { detectOutput: { ok: true }, aiFixContext: null },
+    });
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('parks for Continue when boot recovery demotes a consumed detection repair', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const apply = vi.spyOn(step, 'apply');
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    // The worker died after the repair was consumed and before the confirm was saved. Boot
+    // recovery counts the consumed run as CLI work and demotes the row to waiting_cli.
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      consumedAt: new Date(),
+    });
+    Object.assign(state.taskStepRow, { status: 'waiting_cli', aiFixContext: null });
+    // The consume transaction wrote the repair's mark with the row it changed.
+    state.inserts.push({
+      table: 'task_events',
+      row: {
+        id: state.cliInvocationRow!.id,
+        taskStepId: state.taskStepRow.id,
+        eventType: 'step.ai_fix_consumed',
+        payload: { invocationId: state.cliInvocationRow!.id, phase: 'detect' },
+      },
+    });
+    expect(await advance()).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [] },
+      row: { detectOutput: { ok: true } },
     });
     expect(enqueueCliInvocation).toHaveBeenCalledOnce();
     expect(apply).not.toHaveBeenCalled();

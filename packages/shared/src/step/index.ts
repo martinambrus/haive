@@ -207,6 +207,9 @@ export interface LlmInvocationSpec {
   /** The worktree, relative to the repository root, this step's agent is mounted at instead of the
    *  task's own tree. Carried on the dispatch and the job alike, so the prompt and the mount agree. */
   worktreeRel?: (args: LlmBuildArgs) => string | undefined;
+  /** The data-not-instructions lines Retry with AI's repair agent gets when it runs in `worktreeRel`:
+   *  the guards this step's own agent gets for the files its pass names. */
+  repairGuard?: (args: LlmBuildArgs) => readonly string[];
   /** Best-effort preference: run this LLM phase with NO built-in tools
    *  so the model answers from the prompt alone instead of browsing the repo. For
    *  enrichment/classification steps (e.g. 01-env-detect) whose full input is
