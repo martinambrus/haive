@@ -116,9 +116,7 @@ interface MockState {
   savedPref?: { cliProviderId: string; effortLevel: string | null };
   taskStepRow: Record<string, unknown>;
   cliInvocationRow: Record<string, unknown> | null;
-  /** Rows the WIDE invocation reads see — the trailing-history counters
-   *  (countTrailingOrphans and friends read `limit(10)`, newest first). Unset means
-   *  "the history is just the live row", which is what every test predating it assumes. */
+  /** Newest first. When supplied, retain past reservations across dispatches. */
   cliInvocationHistory?: Record<string, unknown>[];
   /** Task ledger events, as `loadLedgerEntries` reads them. Unset means an empty ledger. */
   taskEvents?: { payload: Record<string, unknown>; taskStepId: string | null }[];
@@ -142,6 +140,11 @@ interface MockDbOptions {
 
 function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = false): Database {
   let nextId = state.inserts.length + 1;
+  function invocations() {
+    const row = state.cliInvocationRow;
+    const history = state.cliInvocationHistory ?? [];
+    return row ? [row, ...history.filter((run) => run.id !== row.id)] : history;
+  }
   const db = {
     select: (projection?: Record<string, unknown>) =>
       projection?.authUnknownCount
@@ -183,7 +186,9 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
                 tableName === 'task_steps' && state.taskStepRow.id
                   ? [state.taskStepRow]
                   : tableName === 'cli_invocations'
-                    ? (state.cliInvocationHistory ?? [])
+                    ? invocations().filter(
+                        (run) => !run.supersededAt && run.mode !== 'agent_mining',
+                      )
                     : [];
               return {
                 where: (_cond: SQL) => ({
@@ -198,27 +203,35 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
                       expect(sql).toContain('"superseded_at" is null');
                       expect(sql).toContain('"mode" not in');
                       expect(params.slice(1)).toEqual(['agent_mining', 'dag_parallel']);
-                      const row = state.cliInvocationRow;
-                      return row &&
-                        row.taskStepId === params[0] &&
-                        row.endedAt === null &&
-                        row.supersededAt == null &&
-                        !params.slice(1).includes(row.mode)
-                        ? [row]
-                        : [];
+                      return invocations()
+                        .filter(
+                          (row) =>
+                            row.taskStepId === params[0] &&
+                            row.endedAt === null &&
+                            row.supersededAt == null &&
+                            !params.slice(1).includes(row.mode),
+                        )
+                        .slice(0, _n);
                     }
                     return [];
                   },
                   orderBy: (_o: unknown) => ({
                     limit: async (n: number) => {
                       if (tableName === 'cli_invocations') {
-                        // limit(1) is the "latest live invocation" read; anything wider is a
-                        // trailing-history count, which needs more than the one live row.
-                        if (n > 1 && state.cliInvocationHistory)
-                          return state.cliInvocationHistory.slice(0, n);
-                        return state.cliInvocationRow && !state.cliInvocationRow.consumedAt
-                          ? [state.cliInvocationRow]
-                          : [];
+                        if (n > 1) return invocations().slice(0, n);
+                        // Filter before LIMIT so a newer generator cannot mask a named repair.
+                        const { sql, params } = new PgDialect().sqlToQuery(_cond);
+                        const id = /"id" = \$(\d+)/.exec(sql);
+                        return invocations()
+                          .filter(
+                            (run) =>
+                              (!id || run.id === params[Number(id[1]) - 1]) &&
+                              (run.taskStepId == null || run.taskStepId === params[0]) &&
+                              !run.consumedAt &&
+                              !run.supersededAt &&
+                              run.mode !== 'agent_mining',
+                          )
+                          .slice(0, n);
                       }
                       return [];
                     },
@@ -254,6 +267,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
         ...state,
         taskStepRow: { ...state.taskStepRow },
         cliInvocationRow: state.cliInvocationRow && { ...state.cliInvocationRow },
+        cliInvocationHistory: state.cliInvocationHistory?.map((row) => ({ ...row })),
         updates: [...state.updates],
         inserts: [...state.inserts],
       };
@@ -272,6 +286,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
             if (tableName === 'task_steps') {
               state.taskStepRow = { ...state.taskStepRow, ...row };
             } else if (tableName === 'cli_invocations') {
+              if (state.cliInvocationHistory) state.cliInvocationHistory = invocations();
               state.cliInvocationRow = { ...row, endedAt: null };
             }
             return [row];
@@ -316,8 +331,6 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
           state.taskStepRow = { ...state.taskStepRow, ...v };
           return [state.taskStepRow];
         }
-        if (tableName === 'cli_invocations' && v.consumedAt && state.cliInvocationRow)
-          Object.assign(state.cliInvocationRow, v);
         return [];
       };
       return {
@@ -325,16 +338,15 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
           const rows = opts.refuseUpdate?.(tableName, v, state, inTransaction) ? [] : apply(v);
           return {
             where: (condition: SQL) => {
-              // A cli_invocations supersede drops the row from the live/unconsumed set, so a
-              // re-dispatch on re-entry sees no ended invocation and dispatches a fresh one.
-              // A repair reservation can supersede an older generator after inserting its own row.
-              if (
-                tableName === 'cli_invocations' &&
-                v.supersededAt &&
-                state.cliInvocationRow &&
-                new PgDialect().sqlToQuery(condition).params.includes(state.cliInvocationRow.id)
-              )
-                state.cliInvocationRow = null;
+              if (tableName === 'cli_invocations' && (v.supersededAt || v.consumedAt)) {
+                const { params } = new PgDialect().sqlToQuery(condition);
+                for (const run of invocations()) {
+                  if (!params.includes(run.id)) continue;
+                  Object.assign(run, v);
+                  if (v.supersededAt && run === state.cliInvocationRow)
+                    state.cliInvocationRow = null;
+                }
+              }
               return { returning: async () => rows };
             },
           };
@@ -2459,6 +2471,49 @@ describe('advanceStep LLM phase', () => {
     },
   );
 
+  function retryFixture(stepDef = baseStep()) {
+    const state = freshState();
+    state.cliInvocationHistory = [];
+    Object.assign(state.taskStepRow, {
+      stepId: stepDef.metadata.id,
+      status: 'running',
+      detectOutput: { foo: 'bar' },
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
+    });
+    const enqueueCliInvocation = vi.fn();
+    const advance = () =>
+      advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef,
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation },
+      });
+    return { state, advance, enqueueCliInvocation };
+  }
+
+  it('waits for the recorded repair even with a newer stale result on the same step', async () => {
+    const { state, advance, enqueueCliInvocation } = retryFixture();
+    await advance();
+    const repair = state.cliInvocationRow!;
+    state.cliInvocationHistory = [repair];
+    state.cliInvocationRow = {
+      id: 'stale',
+      taskStepId: 'ts-1',
+      mode: 'cli',
+      endedAt: new Date(),
+      exitCode: 0,
+    };
+    expect((await advance()).status).toBe('waiting_cli');
+    expect(state.taskStepRow.aiFixContext).toMatchObject({ invocationId: repair.id });
+    expect(state.cliInvocationRow.consumedAt).toBeUndefined();
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'repairs before generating pre-form output on AI retry (old generator present: %s)',
     async (oldGenerator) => {
@@ -2471,6 +2526,7 @@ describe('advanceStep LLM phase', () => {
       });
       // An older worker could already have run the generator with the repair still pending.
       if (oldGenerator) {
+        state.cliInvocationHistory = [];
         state.cliInvocationRow = {
           id: 'old-generator',
           taskStepId: 'ts-1',
@@ -2501,6 +2557,12 @@ describe('advanceStep LLM phase', () => {
       expect(repair.prompt).toContain('broken boot command');
       expect(enqueueCliInvocation.mock.calls[0]![0].invocationId).toBe(repair.id);
       expect(state.taskStepRow.aiFixContext).toMatchObject({ invocationId: repair.id });
+      if (oldGenerator) {
+        expect(state.cliInvocationHistory).toContainEqual(
+          expect.objectContaining({ id: 'old-generator', supersededAt: expect.any(Date) }),
+        );
+        expect(repair.supersededAt).toBeUndefined();
+      }
       expect((await advanceStep(params)).status).toBe('waiting_cli');
       expect(enqueueCliInvocation).toHaveBeenCalledTimes(1);
 
