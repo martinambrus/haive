@@ -200,6 +200,16 @@ const probes = [
   ['upstream present (negative control)', { code: 0, stdout: 'origin/main', stderr: '' }, false],
 ] as const;
 
+it('advances the pushed plan base even if the upstream warning write fails', async () => {
+  h.upstream = { code: 128, stdout: '', stderr: '' };
+  h.push.mockResolvedValueOnce({ pushed: true, upstreamError: 'Git could not set the upstream.' });
+  h.warning.mockRejectedValueOnce(new Error('step superseded'));
+
+  await expect(confirm()).rejects.toThrow('step superseded');
+  expect(h.advance).toHaveBeenCalledWith(h.db, PLAN_REPO_ID, '/repo', h.sha, 'main');
+  expect(h.push).toHaveBeenCalledBefore(h.advance);
+});
+
 describe.each(runs)('%s upstream probe', (_name, run) => {
   it('surfaces an upstream warning without undoing a successful push', async () => {
     const upstreamError = 'Git could not set the upstream.';

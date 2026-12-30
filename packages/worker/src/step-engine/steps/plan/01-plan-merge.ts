@@ -964,6 +964,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       userId: ctx.userId,
     });
     result.pushed = true;
+    await advancePlanBaseFromCommit(ctx.db, d.repositoryId, ctx.repoPath, pushedHead, d.branch);
     if (upstreamError) {
       await appendStepWarning(
         ctx.db,
@@ -971,7 +972,6 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         `${code(d.branch)} was pushed. ${upstreamError}`,
       );
     }
-    await advancePlanBaseFromCommit(ctx.db, d.repositoryId, ctx.repoPath, pushedHead, d.branch);
 
     // Only now is the scratch worktree disposable. Removed on the success path only —
     // an abandoned conversation keeps it, which is what makes it resumable.
