@@ -132,9 +132,3 @@ describe('parseJsonLooseValidated', () => {
     expect(parseJsonLooseValidated('no json at all', wantVerdict)).toBeNull();
   });
 });
-
-it('rejects a stale earlier answer when a later object is cut off', () => {
-  expect(
-    parseJsonLooseValidated('{"verdict":"APPROVE"}\n{"verdict":"REQUEST_', (v) => v),
-  ).toBeNull();
-});

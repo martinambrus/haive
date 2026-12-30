@@ -57,7 +57,6 @@ export function findBalancedEnd(text: string, openIdx: number): number {
  * values and to trailing prose after the value.
  */
 export function extractFencedJson(text: string): string | null {
-  if (hasTruncatedFinalObject(text)) return null;
   const fence = /```json\s*/i.exec(text);
   const start = fence ? fence.index + fence[0].length : 0;
   let open = -1;
@@ -81,17 +80,6 @@ export function extractFencedJson(text: string): string | null {
  * `{` followed by a quoted key. Returns the object slices in order.
  */
 export function extractFencedJsonObjects(text: string): string[] {
-  const scan = scanJsonObjects(text);
-  return scan.truncated ? [] : scan.objects;
-}
-
-function hasTruncatedFinalObject(text: string): boolean {
-  const scan = scanJsonObjects(text);
-  // Preserve salvage of a single incomplete reply, but never substitute an earlier object.
-  return scan.truncated && scan.objects.length > 0;
-}
-
-function scanJsonObjects(text: string): { objects: string[]; truncated: boolean } {
   const out: string[] = [];
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
@@ -100,11 +88,11 @@ function scanJsonObjects(text: string): { objects: string[]; truncated: boolean 
     const m = candidateRe.exec(text);
     if (!m) break;
     const end = findBalancedEnd(text, m.index);
-    if (end < 0) return { objects: out, truncated: true };
+    if (end < 0) break;
     out.push(text.slice(m.index, end + 1));
     cursor = end + 1;
   }
-  return { objects: out, truncated: false };
+  return out;
 }
 
 /**
@@ -223,7 +211,6 @@ export function parseJsonLooseValidated<T>(
   text: string,
   accept: (candidate: unknown, repaired: boolean) => T | null,
 ): T | null {
-  if (hasTruncatedFinalObject(text)) return null;
   let last: T | null = null;
   for (const slice of extractFencedJsonObjects(text)) {
     const candidate = parseCandidate(slice);
@@ -253,7 +240,6 @@ export function parseJsonLoose(text: string): unknown | null {
 }
 
 function parseLooseCandidate(text: string): JsonCandidate | null {
-  if (hasTruncatedFinalObject(text)) return null;
   const greedy = text.match(/```(?:json)?\s*([\s\S]*)```/i);
   const lazy = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const candidates = [extractFencedJson(text), greedy?.[1], lazy?.[1]].filter(
