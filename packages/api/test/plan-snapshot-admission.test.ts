@@ -12,6 +12,7 @@ vi.mock('../src/queues.js', () => ({ getTaskQueue: vi.fn() }));
 vi.mock('../src/lib/plan-mirror.js', () => ({
   enqueuePlanMirrorRefresh: vi.fn(),
   pullPlanMirror: vi.fn(),
+  discardUnownedPlanMerge: vi.fn(),
   savePlanMirror: vi.fn(),
 }));
 vi.mock('../src/lib/spawn-plan-task.js', () => ({ spawnPlanTask: vi.fn() }));
@@ -39,7 +40,7 @@ import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
-import { pullPlanMirror, savePlanMirror } from '../src/lib/plan-mirror.js';
+import { discardUnownedPlanMerge, pullPlanMirror, savePlanMirror } from '../src/lib/plan-mirror.js';
 import { planRoutes } from '../src/routes/plan.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
@@ -71,6 +72,12 @@ beforeEach(() => {
     cliProviders: schema.cliProviders,
   });
   fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo', status: 'ready' });
+  // The fake cannot sort by coalesce. Each merge read here has at most one failed or completed task.
+  const tasks = fake.db.query.tasks!;
+  const findFirst = tasks.findFirst.bind(tasks);
+  vi.spyOn(tasks, 'findFirst').mockImplementation((opts) =>
+    findFirst(opts?.orderBy ? { ...opts, orderBy: [] } : opts),
+  );
   h.db = fake.db;
   events = [];
   fake.hooks.beforeCommit = () => {
@@ -196,7 +203,11 @@ describe('plan merge admission after a failed conversation', () => {
         await cp(template, root, { recursive: true });
         git(root, 'worktree', 'add', '-q', '--detach', scratch);
         git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
-        fake.patch(schema.repositories, REPO, { storagePath: root });
+        fake.patch(schema.repositories, REPO, {
+          localPath: root,
+          source: 'local_path',
+          writable: false,
+        });
         const ids = history.map(() => randomUUID());
         history.forEach(([status, created, completed], i) =>
           fake.insert(schema.tasks, {
@@ -220,8 +231,28 @@ describe('plan merge admission after a failed conversation', () => {
         const body = (await res.json()) as Record<string, unknown>;
         expect(body).toMatchObject({ code });
         expect(body.taskId).toBe(named === null ? undefined : ids[named]);
-        if (code === 'plan_merge_unowned')
-          expect(body.error).toContain('git worktree remove --force .haive/worktrees/plan-merge');
+        if (code === 'plan_merge_unowned') {
+          const url = '/' + REPO + '/plan/merge';
+          const state = (await (await app.request(url)).json()) as {
+            scratch: { scratchId: string };
+          };
+          expect(state.scratch).toMatchObject({ reason: code, scratchId: expect.any(String) });
+          expect(body.error).toContain('Discard');
+          const { scratchId } = state.scratch;
+          const discard = () =>
+            app.request(url + '/unowned?scratchId=' + scratchId, { method: 'DELETE' });
+          vi.mocked(discardUnownedPlanMerge).mockResolvedValue(true);
+          expect((await discard()).status).toBe(200);
+          expect(discardUnownedPlanMerge).toHaveBeenCalledExactlyOnceWith({
+            repositoryId: REPO,
+            userId: USER,
+            scratchId,
+          });
+          fake.patch(schema.tasks, ids[1]!, { status: 'running' });
+          expect((await discard()).status).toBe(409);
+          expect(discardUnownedPlanMerge).toHaveBeenCalledOnce();
+          expect(enqueueCancelJob).not.toHaveBeenCalled();
+        }
       } finally {
         await rm(root, { recursive: true, force: true });
       }

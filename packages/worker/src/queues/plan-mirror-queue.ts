@@ -22,6 +22,7 @@ import {
   type PlanMirrorJobResult,
 } from '@haive/shared';
 import { lockPlanMerge } from '@haive/shared/plan';
+import { planScratchRefusal } from '@haive/shared/plan-merge-admission';
 import { safeErrorDetails, safeErrorForTransport } from '@haive/shared/logger';
 import type {
   HaiveDataFailure,
@@ -57,7 +58,7 @@ import { getBullRedis } from '../redis.js';
 import { resolveGitEnv } from '../secrets/user-git-identity.js';
 import { detectOrigin, gitRun, pushBranch } from '../repo/git-push.js';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
-import { requireUsableGit } from '../repo/git-workspace.js';
+import { detachedWorktrees, requireUsableGit } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
 import {
@@ -522,6 +523,48 @@ async function withPlanMutation<T>(
   );
 }
 
+// The API sees local folders through a read-only mount. Only the worker
+// can discard a scratch there, and the answer may have changed since GET.
+export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Promise<boolean> {
+  const { repositoryId, scratchId } = payload;
+  if (!repositoryId || !scratchId) return false;
+  return withPlanMutation(payload, () =>
+    withSettledTransaction(getDb(), async (tx) => {
+      const repo = await tx.query.repositories.findFirst({
+        where: eq(schema.repositories.id, repositoryId),
+        columns: { storagePath: true, localPath: true },
+      });
+      const root = repo?.storagePath ?? repo?.localPath;
+      if (!repo || !root) return false;
+      // Two read-only imports can share this scratch. Lock their conversations
+      // in the same order so neither can start while the other discards.
+      const repositories = repo.storagePath
+        ? [{ id: repositoryId }]
+        : await tx.query.repositories.findMany({
+            where: and(
+              isNull(schema.repositories.storagePath),
+              eq(schema.repositories.localPath, root),
+            ),
+            columns: { id: true },
+            orderBy: [asc(schema.repositories.id)],
+          });
+      if (!repositories.length) return false;
+      for (const { id } of repositories) {
+        await lockPlanMerge(tx, id);
+        await refuseOpenPlanMerge(tx, id);
+      }
+      const refusal = await planScratchRefusal(tx, repositoryId, root);
+      if (refusal?.reason !== 'plan_merge_unowned' || refusal.scratchId !== scratchId) return false;
+      const scratch = planMergeWorktreePath(root);
+      if (!(await detachedWorktrees(root)).includes(scratch)) return false;
+      // Removing this registration also drops its per-worktree refs. A prune or
+      // the normal cancellation sweep could remove unrelated worktrees.
+      const removed = await gitRun(root, ['worktree', 'remove', '--force', scratch]);
+      return removed.code === 0;
+    }),
+  );
+}
+
 export async function save(payload: PlanMirrorJobPayload): Promise<PlanMirrorJobResult> {
   return withPlanMutation(payload, () => saveCore(payload, planSaveSeams));
 }
@@ -963,6 +1006,10 @@ export function startPlanMirrorWorker(): Worker<
           }
           case PLAN_MIRROR_JOB_NAMES.SAVE:
             return save(data).catch((err) => {
+              throw safeErrorForTransport(err, job);
+            });
+          case PLAN_MIRROR_JOB_NAMES.DISCARD_UNOWNED_MERGE:
+            return discardUnownedPlanMerge(data).catch((err) => {
               throw safeErrorForTransport(err, job);
             });
           case PLAN_MIRROR_JOB_NAMES.PULL:

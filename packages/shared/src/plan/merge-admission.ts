@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
@@ -105,14 +106,38 @@ export async function checkPlanScratchOwner(root: string, taskId: string) {
 }
 
 export type PlanScratchRefusal =
-  | { reason: 'plan_merge_unowned' | 'plan_merge_unverified' }
+  | { reason: 'plan_merge_unowned'; scratchId: string }
+  | { reason: 'plan_merge_unverified' }
   | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
   | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string };
 
-// The caller holds lockPlanMerge through the start or revival. Legacy scratches
+// Discard can sit in a tab or a queue while the answer changes. Bind it to
+// this registration and its Git state, including answers only in the index.
+async function unownedAnswer(root: string, state: string): Promise<PlanScratchRefusal> {
+  const admin = path.dirname(state);
+  const digest = createHash('sha256');
+  try {
+    for (const file of [rel + '/.git', admin + '/HEAD', admin + '/index', state]) {
+      const entry = await lstatNoFollow(root, file, { strict: true, bigint: true });
+      if (!entry) {
+        if (file !== state && file !== admin + '/index') return { reason: 'plan_merge_unverified' };
+        continue;
+      }
+      if (entry.kind !== 'file') return { reason: 'plan_merge_unverified' };
+      const { ino, ctimeNs } = entry.stats;
+      digest.update(`${file}:${ino}:${ctimeNs}\n`);
+    }
+  } catch (err) {
+    if (isResourceLimitError(err)) throw err;
+    return { reason: 'plan_merge_unverified' };
+  }
+  return { reason: 'plan_merge_unowned', scratchId: digest.digest('hex') };
+}
+
+// The caller holds lockPlanMerge through the start, revival or discard. Legacy scratches
 // predate the owner file. Cancellation time alone cannot identify their owner.
 export async function planScratchRefusal(
-  tx: DbTx,
+  tx: Pick<DbTx, 'query'>,
   repositoryId: string,
   root: string,
   reviving?: string,
@@ -172,10 +197,10 @@ export async function planScratchRefusal(
         holder?.status !== 'failed' &&
         !(holder?.status === 'cancelled' && holder.id === newest.id)
       )
-        return { reason: 'plan_merge_unowned' };
+        return unownedAnswer(root, scratch.state);
     }
   }
-  if (!holder || holder.status === 'completed') return { reason: 'plan_merge_unowned' };
+  if (!holder || holder.status === 'completed') return unownedAnswer(root, scratch.state);
   const taskId = holder.id;
   if (holder.status === 'cancelled') {
     const finished = await tx.query.taskEvents.findFirst({

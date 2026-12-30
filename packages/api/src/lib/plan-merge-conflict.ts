@@ -10,7 +10,7 @@ function message(refusal: PlanScratchRefusal) {
     case 'plan_merge_open':
       return `Merge task ${refusal.taskId} is already open for this repository.`;
     case 'plan_merge_unowned':
-      return 'Haive cannot tell which merge task left the saved merge in `.haive/worktrees/plan-merge`. Review it in the repository terminal, remove it with `git worktree remove --force .haive/worktrees/plan-merge`, then try again. Save and Pull still work.';
+      return 'Haive cannot tell which merge task left the saved merge in `.haive/worktrees/plan-merge`. To remove it, open the Plan page and choose Discard. Then try again. Save and Pull still work.';
     case 'plan_merge_unverified':
       return 'Haive cannot verify the plan merge worktree at `.haive/worktrees/plan-merge`. Check its registration with `git worktree list` in the repository terminal, then try again.';
   }

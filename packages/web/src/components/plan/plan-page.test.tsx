@@ -67,6 +67,7 @@ const net = vi.hoisted(() => ({
   sequence: vi.fn(),
   merge: vi.fn(),
   startMerge: vi.fn(),
+  discardScratch: vi.fn(),
   nodeCount: 1,
   originUrl: 'https://example.com/repo.git',
   ordering: null as { activeTaskId: string } | null,
@@ -102,6 +103,7 @@ vi.mock('@/lib/api-client', async (original) => ({
   getPlanUnread: async () => ({ counts: {} }),
   getPlanMerge: net.merge,
   startPlanMerge: net.startMerge,
+  discardUnownedPlanMerge: net.discardScratch,
   getRepoOnboardingStatus: async () => ({ onboarded: true }),
   savePlanSnapshot: net.snapshotAction,
   pullPlanSnapshot: net.snapshotAction,
@@ -266,6 +268,29 @@ describe('plan page failed merge recovery', () => {
     await flush(view);
     expect(textOf(view.tree())).toContain(message);
     expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+  });
+
+  it('offers a confirmed Discard for an unowned answer without a live task', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'shown' },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(textOf(view.tree())).not.toContain('Open the task to retry');
+    const discard = buttons(view.tree(), /^discard$/i)[0]!;
+    expect(discard).toBeDefined();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    fire.click(discard);
+    expect(net.discardScratch).not.toHaveBeenCalled();
+    net.merge.mockResolvedValue({ merge: null, failedMerge: failure, scratch: null });
+    fire.click(discard);
+    await flush(view);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(net.discardScratch).toHaveBeenCalledExactlyOnceWith('repo-1', 'shown');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    expect(textOf(view.tree())).toContain('Open the task to retry');
   });
 
   it('shows the unresolved failure and task Retry link on a fresh page load', async () => {

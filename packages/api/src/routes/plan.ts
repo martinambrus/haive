@@ -1,4 +1,8 @@
-import { assertCheckoutMutationOwner } from '@haive/shared/checkout-access';
+import {
+  assertCheckoutMutationOwner,
+  requireCheckoutAccess,
+  CheckoutUnavailableError,
+} from '@haive/shared/checkout-access';
 import {
   admitUnderFence,
   withAdmittedCheckoutMutation,
@@ -82,7 +86,12 @@ import { boundedLockWait } from '../lib/repository-busy.js';
 import { enqueueStart } from '../lib/task-start.js';
 import { loadUsableProvider, writeStepCliChoice } from '../lib/step-cli-choice.js';
 import { loadOpenPlanAdvisories, OPEN_PLAN_TASK_STATES } from '../lib/plan-advisories.js';
-import { enqueuePlanMirrorRefresh, pullPlanMirror, savePlanMirror } from '../lib/plan-mirror.js';
+import {
+  discardUnownedPlanMerge,
+  enqueuePlanMirrorRefresh,
+  pullPlanMirror,
+  savePlanMirror,
+} from '../lib/plan-mirror.js';
 import { cancelTaskIfOpen, enqueueCancelJob } from '../lib/cancel-task.js';
 import { stopActiveCliInvocations } from '../lib/task-control.js';
 import { auditCancelledTaskPause } from './tasks/_helpers.js';
@@ -1433,7 +1442,7 @@ planRoutes.post('/:id/plan/merge', requireNewWorkAllowed, async (c) => {
  *  outcomes: an older conversation retried later can fail after a newer one succeeded.
  *  A cancellation does not resolve a failure, and message copy never determines state. */
 planRoutes.get('/:id/plan/merge', async (c) => {
-  const { repositoryId } = await requireOwnedRepo(c);
+  const { repositoryId, repo } = await requireOwnedRepo(c);
   const [task, latestOutcome] = await Promise.all([
     findOpenPlanMerge(repositoryId),
     latestPlanMergeOutcome(repositoryId),
@@ -1447,7 +1456,22 @@ planRoutes.get('/:id/plan/merge', async (c) => {
           completedAt: latestOutcome.completedAt,
         }
       : null;
-  if (!task) return c.json({ merge: null, failedMerge });
+  if (!task) {
+    const root = repo.storagePath ?? repo.localPath;
+    // This poll is advisory. Only the worker decides whether the same scratch
+    // can still be discarded, under the checkout lease and merge lock.
+    let scratch = null;
+    if (root) {
+      try {
+        await requireCheckoutAccess(getDb(), repositoryId, { mode: 'read' });
+        const refusal = await planScratchRefusal(getDb(), repositoryId, root);
+        if (refusal?.reason === 'plan_merge_unowned') scratch = refusal;
+      } catch (err) {
+        if (!(err instanceof CheckoutUnavailableError)) throw err;
+      }
+    }
+    return c.json({ merge: null, failedMerge, scratch });
+  }
   const rows = await getDb()
     .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
     .from(schema.taskEvents)
@@ -1476,6 +1500,28 @@ planRoutes.get('/:id/plan/merge', async (c) => {
     },
     failedMerge,
   });
+});
+
+// A distinct endpoint keeps a stale Discard from falling through to task cancellation.
+planRoutes.delete('/:id/plan/merge/unowned', requireNewWorkAllowed, async (c) => {
+  const { userId, repositoryId } = await requireOwnedRepo(c);
+  const scratchId = z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .parse(c.req.query('scratchId'));
+  await requireCheckoutAccess(getDb(), repositoryId, { mode: 'mutation' });
+  await refuseWhileMergeOpen(repositoryId);
+  await admitUnderFence(getDb());
+  try {
+    if (await discardUnownedPlanMerge({ repositoryId, userId, scratchId }))
+      return c.json({ ok: true });
+  } catch {
+    throw new HttpError(409, 'Could not confirm the discard. Refresh the plan and try again.');
+  }
+  throw new HttpError(
+    409,
+    'The saved merge could not be discarded. Check its status and try again.',
+  );
 });
 
 /** Abandon it. Cancels the task; the worker then removes the scratch worktree unless another

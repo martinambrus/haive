@@ -8,10 +8,12 @@ import {
   PLAN_MERGE_STEP_ID,
   api,
   discardPlanMerge,
+  discardUnownedPlanMerge,
   submitPlanMergeTurn,
   type ApiError,
   type PlanMergeState,
   type PlanMergeFailure,
+  type PlanMergeResponse,
   type Task,
   type TaskStep,
 } from '@/lib/api-client';
@@ -67,6 +69,7 @@ export function PlanMergePanel({
   repositoryId,
   merge,
   failedMerge,
+  scratch,
   onChanged,
   onSettled,
   reportActivity,
@@ -79,6 +82,7 @@ export function PlanMergePanel({
   merge: PlanMergeState | null;
   /** Durable outcome polled by the page. Null clears a superseded local failure notice. */
   failedMerge?: PlanMergeFailure | null;
+  scratch?: PlanMergeResponse['scratch'];
   /** Re-read the merge (new turns in the transcript). */
   onChanged: () => void;
   /** Called when an end is polled or recovered, or a discard settles (including when
@@ -285,6 +289,47 @@ export function PlanMergePanel({
       if (!isStaleReply(merge.taskId)) setBusy(false);
     }
   }
+
+  async function discardUnowned(scratchId: string): Promise<void> {
+    if (
+      !window.confirm(
+        'Discard the saved merge and all changes in its scratch worktree? Your checkout and branch will stay as they are.',
+      )
+    )
+      return;
+    setBusy(true);
+    setError(null);
+    try {
+      await discardUnownedPlanMerge(repositoryId, scratchId);
+    } catch (e) {
+      if (!displayedTaskIdRef.current)
+        setError((e as ApiError).message ?? 'Could not discard the saved merge.');
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  }
+
+  if (!merge && scratch?.reason === 'plan_merge_unowned')
+    return (
+      <>
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
+        >
+          <InlineMarkdown body="Haive could not match the saved merge to a task. Discard removes the saved answer and its scratch worktree. Your checkout and branch stay as they are." />
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            onClick={() => void discardUnowned(scratch.scratchId)}
+          >
+            Discard
+          </Button>
+        </div>
+        <FormError message={error} />
+      </>
+    );
 
   const shownNotice =
     merge === null && failedMerge !== undefined

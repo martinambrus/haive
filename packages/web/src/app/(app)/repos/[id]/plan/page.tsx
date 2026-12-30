@@ -44,6 +44,7 @@ import {
   type PlanMergeConflict,
   type PlanMergeState,
   type PlanMergeFailure,
+  type PlanMergeResponse,
   type CliProvider,
   type CliProvidersResponse,
   getPlanBuildClis,
@@ -172,6 +173,7 @@ export default function PlanPage() {
   const [busy, setBusy] = useState(false);
   const [snapshotBusy, setSnapshotBusy] = useState(false);
   const [merge, setMerge] = useState<PlanMergeState | null>(null);
+  const [scratch, setScratch] = useState<PlanMergeResponse['scratch']>(null);
   const [failedMerge, setFailedMerge] = useState<PlanMergeFailure | null>(null);
   const [conflict, setConflict] = useState<PlanMergeConflict | null>(null);
   const [startingMerge, setStartingMerge] = useState(false);
@@ -357,6 +359,7 @@ export default function PlanPage() {
     try {
       const res = await getPlanMerge(repositoryId);
       setMerge(res.merge);
+      setScratch(res.scratch ?? null);
       setFailedMerge(res.failedMerge ?? null);
     } catch {
       /* a merge state that will not load must not break the page */
@@ -1017,6 +1020,7 @@ export default function PlanPage() {
         repositoryId={repositoryId}
         merge={merge}
         failedMerge={failedMerge}
+        scratch={scratch}
         onChanged={() => void refreshMerge()}
         onSettled={() => {
           setConflict(null);

@@ -108,6 +108,20 @@ export async function enqueuePlanMirrorRefresh(
   );
 }
 
+export async function discardUnownedPlanMerge(args: {
+  repositoryId: string;
+  userId: string;
+  scratchId: string;
+}): Promise<boolean> {
+  const job = await boundedAdd(() =>
+    getPlanMirrorQueue().add(PLAN_MIRROR_JOB_NAMES.DISCARD_UNOWNED_MERGE, args, {
+      removeOnComplete: 100,
+      removeOnFail: 100,
+    }),
+  );
+  return (await job.waitUntilFinished(getPlanMirrorQueueEvents(), 120_000)) === true;
+}
+
 /** Pull is synchronous for the same reason Save is, and for one more: it is the
  *  only direction that CHANGES the local plan from outside, so the user has to
  *  see what it did before they do anything else. */
