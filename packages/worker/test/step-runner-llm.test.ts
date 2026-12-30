@@ -2700,32 +2700,47 @@ describe('advanceStep LLM phase', () => {
     },
   );
 
-  it('drops the repair request when detection fails before the fixer can run', async () => {
-    const state = freshState();
-    Object.assign(state.taskStepRow, {
-      status: 'running',
-      aiFixContext: { priorError: 'old failure', priorOutput: '' },
-    });
-    const enqueueCliInvocation = vi.fn(async () => {});
-    const result = await advanceStep({
-      db: makeMockDb(state),
-      taskId: 'task-1',
-      userId: 'user-1',
-      repoPath: '/tmp',
-      workspacePath: '/tmp',
-      cliProviderId: 'prov-1',
-      stepDef: {
-        ...baseStep(),
-        async detect() {
-          throw new Error('detection failed');
-        },
-      },
-      providers: [makeProvider()],
-      deps: { enqueueCliInvocation },
-    });
-    expect(result).toMatchObject({ status: 'failed', error: 'detection failed' });
+  it.each([true, false])(
+    'repairs a detection failure once and detects again after the repair (recovered: %s)',
+    async (recovered) => {
+      const step = baseStep();
+      delete step.llm;
+      const detect = vi.fn(async () => {
+        throw new Error('detection failed');
+      });
+      step.detect = detect;
+      const { state, advance, enqueueCliInvocation } = retryFixture(step);
+      state.taskStepRow.detectOutput = null;
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(state.cliInvocationRow!.prompt).toContain('detection failed');
+      expect(state.cliInvocationRow!.prompt).not.toContain('old failure');
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(detect).toHaveBeenCalledOnce();
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0 });
+      if (recovered) step.detect = async () => ({ recovered: true });
+      const result = await advance();
+      if (recovered)
+        expect(result).toMatchObject({
+          status: 'done',
+          row: { detectOutput: { recovered: true } },
+        });
+      else expect(result).toMatchObject({ status: 'failed', error: 'detection failed' });
+      expect(
+        enqueueCliInvocation.mock.calls.filter(([job]) => job.taskStepId === 'ts-1'),
+      ).toHaveLength(1);
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+    },
+  );
+
+  it('does not send a cancellation during detection to the repair agent', async () => {
+    const step = baseStep();
+    step.detect = async () => {
+      throw new TaskCancelledError();
+    };
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('failed');
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
-    expect(state.taskStepRow.aiFixContext).toBeNull();
   });
 
   it("threads a step's toolProfile onto the retry_ai fix agent's payload too", async () => {

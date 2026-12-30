@@ -4379,6 +4379,19 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     const heldSessionNotice = await heldAppSessionNotice(db, current);
     let reopenNotice = heldAtStart?.notice ?? heldSessionNotice;
     const runPipeline = async (): Promise<AdvanceStepResult> => {
+      // --- AI-fix phase (retry_ai recovery) ---
+      // Repair before the step's own generator, including one that prepares the form.
+      // The DAG executor owns aiFixContext to resolve a merge conflict inside the integration
+      // worktree (the generic agent would run at the repo root and would also mis-consume
+      // a completed coder invocation). See resolveDagPhase.
+      const repair = async (): Promise<AdvanceStepResult | null> => {
+        if (stepDef.dagExecute || stepDef.mergeResolve) return null;
+        const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params);
+        if (!fixResult.resolved) return fixResult.result;
+        current = fixResult.current;
+        return null;
+      };
+
       // The checkpoint atomically cleared the old schema. An unanswered schema
       // saved while its generation-bound hold remains is this pass's completed
       // form, even if the worker died before the separate waiting_form write.
@@ -4389,7 +4402,45 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         // Re-running detection could create a different merge tree from the one that failed.
         if (current.aiFixContext && stepDef.llm?.worktreeRel)
           return (await failDispatch(db, current, MISSING_REPAIR_WORKTREE)).result;
-        detected = stepDef.detect ? await stepDef.detect(ctx) : null;
+        // A repair dispatched from a failed detection has no saved output. Settle
+        // it before probing the tree again, including on a duplicate advance.
+        if (current.aiFixContext?.invocationId) {
+          const parked = await repair();
+          if (parked) return parked;
+        }
+        try {
+          detected = stepDef.detect ? await stepDef.detect(ctx) : null;
+        } catch (err) {
+          throwIfCancelled();
+          // Admission, cancellation and ownership signals keep their normal handlers.
+          if (
+            !current.aiFixContext ||
+            stepDef.dagExecute ||
+            stepDef.mergeResolve ||
+            err instanceof TaskCancelledError ||
+            err instanceof StepSupersededError ||
+            err instanceof RuntimeAdmissionDeferredError ||
+            err instanceof IntegrationBlockedError ||
+            err instanceof UnresolvedStepError ||
+            err instanceof ConfigUnavailableError ||
+            err instanceof CliAuthRetryableError ||
+            err instanceof CliLoginRequiredError ||
+            err instanceof CliAuthProbeExhaustedError ||
+            err instanceof DataEdgePlanError ||
+            err instanceof StepOutputContractInvalidError
+          )
+            throw err;
+          current = {
+            ...current,
+            aiFixContext: {
+              ...current.aiFixContext,
+              priorError: scrubWorkerErrorPaths(safeErrorMessage(err)),
+            },
+          };
+          const parked = await repair();
+          if (parked) return parked;
+          throw err;
+        }
         current = await updateRow(db, current.id, {
           detectOutput: detected,
           detectCliProviderId: ctx.cliProviderId ?? null,
@@ -4435,18 +4486,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         detected = current.detectOutput;
       }
 
-      // --- AI-fix phase (retry_ai recovery) ---
-      // Repair before the step's own generator, including one that prepares the form.
-      // The DAG executor owns aiFixContext to resolve a merge conflict inside the integration
-      // worktree (the generic agent would run at the repo root and would also mis-consume
-      // a completed coder invocation). See resolveDagPhase.
-      const repair = async (): Promise<AdvanceStepResult | null> => {
-        if (stepDef.dagExecute || stepDef.mergeResolve) return null;
-        const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params);
-        if (!fixResult.resolved) return fixResult.result;
-        current = fixResult.current;
-        return null;
-      };
       if (stepDef.llm?.preForm && current.aiFixContext) {
         const parked = await repair();
         if (parked) return parked;
