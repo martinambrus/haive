@@ -27,7 +27,8 @@ vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', () => ({
 }));
 vi.mock('../src/repo/worktree-git-boundary.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  resolveInvocationWorkerTree: async () => '/tmp',
+  resolveInvocationWorkerTree: async (_db: Database, _task: string, rel?: string) =>
+    rel ? `/tmp/${rel}` : '/tmp',
 }));
 import {
   beginFixTestCapture,
@@ -99,6 +100,7 @@ import { AGENT_RULES_MARKER } from '../src/orchestrator/agent-rules.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../src/step-engine/steps/_untrusted-repo.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalPlanSyncStep } from '../src/step-engine/steps/workflow/01f-external-plan-sync.js';
+import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
 import * as attachmentsContext from '../src/step-engine/attachments-context.js';
 import * as archiveExpansion from '../src/attachments/expand-archives.js';
@@ -2495,6 +2497,69 @@ describe('advanceStep LLM phase', () => {
       });
     return { state, advance, enqueueCliInvocation };
   }
+
+  it('uses the saved plan merge working copy for repair dispatch, capture and enqueue', async () => {
+    const worktreeRel = '.haive/worktrees/plan-merge';
+    const step = baseStep();
+    const resolver = vi.fn(planMergeStep.llm!.worktreeRel!);
+    step.llm!.worktreeRel = resolver;
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    const detectOutput = { worktreeRelPath: worktreeRel };
+    const formValues = { choice: 'keep' };
+    Object.assign(state.taskStepRow, { detectOutput, formValues });
+    const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
+    try {
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(resolver).toHaveBeenCalledWith({ detected: detectOutput, formValues });
+      expect(dispatch.mock.calls[0]![2]).toMatchObject({
+        worktreeRel,
+        invokeOpts: { cwd: `/tmp/${worktreeRel}` },
+      });
+      expect(beginFixTestCapture).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ workspace: `/tmp/${worktreeRel}`, worktreeRel }),
+      );
+      expect(enqueueCliInvocation.mock.calls[0]![0]).toMatchObject({ worktreeRel });
+      expect(state.cliInvocationRow!.prompt).toContain('Diagnose the root cause');
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
+  it('releases the repair reservation if the working copy belongs to another task', async () => {
+    const step = baseStep();
+    step.llm!.worktreeRel = () => '.haive/worktrees/plan-merge';
+    step.llm!.prepareWorkspace = async () => {
+      throw new Error('The merge worktree belongs to another task.');
+    };
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: 'The merge worktree belongs to another task.',
+    });
+    expect(state.cliInvocationRow).toBeNull();
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+  });
+
+  it.each([null, {}, { worktreeRelPath: '' }, { worktreeRelPath: '.' }])(
+    'refuses a root repair when the saved working copy is missing (%j)',
+    async (detectOutput) => {
+      const step = baseStep();
+      step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+      const detect = vi.fn(async () => ({ worktreeRelPath: '.haive/worktrees/plan-merge' }));
+      step.detect = detect;
+      const { state, advance, enqueueCliInvocation } = retryFixture(step);
+      state.taskStepRow.detectOutput = detectOutput;
+      expect(await advance()).toMatchObject({
+        status: 'failed',
+        error: "Retry with AI could not find this step's working copy, so use Retry to continue.",
+      });
+      expect(detect).not.toHaveBeenCalled();
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      expect(state.cliInvocationRow).toBeNull();
+      expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
 
   it('waits for the recorded repair even with a newer stale result on the same step', async () => {
     const { state, advance, enqueueCliInvocation } = retryFixture();

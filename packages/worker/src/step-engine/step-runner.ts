@@ -814,7 +814,7 @@ async function failDispatch(
   db: Database,
   current: TaskStepRow,
   message: string,
-): Promise<LlmResolved> {
+): Promise<Extract<LlmResolved, { resolved: false }>> {
   const failed = await updateRow(db, current.id, {
     status: 'failed',
     errorMessage: message,
@@ -1598,6 +1598,9 @@ async function resolveLlmPhase(
   return { resolved: false, result: { status: 'waiting_cli', row: updated } };
 }
 
+const MISSING_REPAIR_WORKTREE =
+  "Retry with AI could not find this step's working copy, so use Retry to continue.";
+
 /** AI-assisted retry: when the retry_ai action set `aiFixContext` on the step,
  *  run a diagnose-and-fix agent once (reusing the cli-invocation lifecycle), then
  *  clear the marker so apply re-runs against the fixed workspace. Designed for
@@ -1687,6 +1690,23 @@ async function resolveAiFixPhase(
     };
   }
 
+  const detected = current.detectOutput;
+  const formValues = (current.formValues ?? {}) as FormValues;
+  const worktreeRel = stepDef.llm?.worktreeRel?.({ detected, formValues });
+  let workspace: string | null = null;
+  if (stepDef.llm?.worktreeRel) {
+    // An empty override explicitly mounts the checkout. A missing one selects the task default.
+    if (
+      typeof worktreeRel !== 'string' ||
+      !worktreeRel.trim() ||
+      worktreeRel.split('/').some((part) => !part || part === '.' || part === '..')
+    )
+      return failDispatch(db, current, MISSING_REPAIR_WORKTREE);
+    workspace = await resolveInvocationWorkerTree(db, params.taskId, worktreeRel);
+    if (!workspace || workspace === params.repoPath)
+      return failDispatch(db, current, MISSING_REPAIR_WORKTREE);
+  }
+
   // It edits the task's files like any fixer, so it is told what later tasks already changed there.
   const claimChanges = await loadClaimChangesBlock(db, params.taskId);
   // The ledger but no attachments notice: this agent repairs the workspace, not the task's work.
@@ -1730,6 +1750,7 @@ async function resolveAiFixPhase(
     providers: roundProvider ? [roundProvider] : params.providers,
     preferredProviderId,
     savedPreference,
+    worktreeRel,
     input: { kind: 'prompt', prompt, capabilities: ['tool_use', 'file_write'] },
     // Same step, so the same declared surface: a fix agent for a report-only step
     // must not be told it has tools the step never gets.
@@ -1740,10 +1761,13 @@ async function resolveAiFixPhase(
       stepDef.loop?.resolveRole?.(stepIterationsAsRecords(current).length) ?? 'default',
       undefined,
       stepDef.llm?.requiredCapabilities,
-      promptStepNamedText(stepDef, current.detectOutput, (current.formValues ?? {}) as FormValues),
+      promptStepNamedText(stepDef, detected, formValues),
       await isPinnedFixConsumer(ctx, stepDef),
     ),
-    invokeOpts: { cwd: params.workspacePath, effortLevel: preferredEffort ?? undefined },
+    invokeOpts: {
+      cwd: workspace ?? params.workspacePath,
+      effortLevel: preferredEffort ?? undefined,
+    },
   });
   if (plan.mode === 'skip' || !plan.invocation) {
     const failed = await updateRow(db, current.id, {
@@ -1813,6 +1837,18 @@ async function resolveAiFixPhase(
     );
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
+  // A shared merge tree must still belong to this task before a repair can edit it.
+  if (worktreeRel && stepDef.llm?.prepareWorkspace) {
+    try {
+      await stepDef.llm.prepareWorkspace({ ctx, detected, formValues, invocationId: invRow.id });
+    } catch (err) {
+      await db
+        .update(schema.cliInvocations)
+        .set({ supersededAt: new Date() })
+        .where(eq(schema.cliInvocations.id, invRow.id));
+      throw err;
+    }
+  }
   try {
     if (TAMPER_OBSERVE_ENABLED)
       await beginFixTestCapture(db, {
@@ -1824,7 +1860,8 @@ async function resolveAiFixPhase(
         pass: stepIterationsAsRecords(current).length,
         repairPass: false,
         epoch: ctx.epoch,
-        workspace: await resolveInvocationWorkerTree(db, params.taskId),
+        workspace: workspace ?? (await resolveInvocationWorkerTree(db, params.taskId, worktreeRel)),
+        worktreeRel,
       });
   } catch (err) {
     if (err instanceof StepSupersededError) throw err;
@@ -1845,6 +1882,7 @@ async function resolveAiFixPhase(
     // cli-exec wires the FULL MCP surface while the prompt it runs describes the step's
     // narrowed one — the prompt and the tools disagree, silently.
     toolProfile: stepDef.llm?.toolProfile,
+    worktreeRel,
     spec: plan.invocation.spec,
     timeoutMs: fixBudget.timeoutMs,
   });
@@ -4334,6 +4372,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       const heldFormReady = heldAtStart !== null && current.formSchema != null;
       let detected = heldAtStart?.decisionForm && !heldFormReady ? null : current.detectOutput;
       if (detected === null || detected === undefined) {
+        // Re-running detection could create a different merge tree from the one that failed.
+        if (current.aiFixContext && stepDef.llm?.worktreeRel)
+          return (await failDispatch(db, current, MISSING_REPAIR_WORKTREE)).result;
         detected = stepDef.detect ? await stepDef.detect(ctx) : null;
         current = await updateRow(db, current.id, {
           detectOutput: detected,
