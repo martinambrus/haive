@@ -513,6 +513,33 @@ it('lists the first replaced resolution when Revise follows a dropped legacy lan
   expect(await replacedResolutions(wt, { sha, head })).toContain('README.md');
 });
 
+it.each([false, true])(
+  'refuses partial checkout reflog evidence after a dropped landing (advanced: %s)',
+  async (advanced) => {
+    const { local, remote, ctx, wt } = await parkedAnswer();
+    const base = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    const first = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+    await git(local, ['merge', '--ff-only', first]);
+    await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+    await planMergeStep.detect!(ctx);
+    const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await git(local, ['reset', '--hard', base]);
+    // Drop both sides of the move while retaining older evidence in the checkout.
+    await git(local, ['reflog', 'delete', 'HEAD@{0}']);
+    await git(local, ['reflog', 'delete', 'HEAD@{0}']);
+    if (advanced) await git(local, ['commit', '--allow-empty', '-m', 'new checkout work']);
+    const log = await git(local, ['reflog', 'show', '--format=%H', 'HEAD']);
+    expect(log).toContain(base);
+    expect(log).not.toContain(first);
+    expect(await git(wt, ['reflog', 'show', '--format=%H', 'HEAD'])).toContain(first);
+    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    await expect(planConfirmationTip(local, head, answer, {})).rejects.toThrow(
+      /checkout moved back/i,
+    );
+  },
+);
+
 it('confirms legacy stacked answers on an unmoved checkout', async () => {
   const { local, remote, ctx, wt } = await parkedAnswer();
   await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
