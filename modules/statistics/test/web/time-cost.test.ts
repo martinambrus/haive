@@ -26,6 +26,11 @@ describe('report measurements', () => {
     expect(reportCheckCoverage(summary)).toContain('2 incomplete');
     expect(reportCheckCoverage(summary)).not.toContain('100%');
   });
+  it('omits the execution hint when no task had a test step', () => {
+    expect(reportTestExecution({ ran: 0, not_run: 0, unrecorded: 0 })).toBeUndefined();
+    expect(reportTestExecution({ ran: 0, not_run: 1, unrecorded: 0 })).toContain('0 of 1');
+  });
+
   it('states command coverage for a mixed population without implying all tasks ran tests', () => {
     expect(reportTestExecution({ ran: 8, not_run: 120, unrecorded: 13 })).toBe(
       '8 of 141 tasks ran a test command · 120 not run · 13 execution not recorded',
@@ -38,6 +43,8 @@ describe('report measurements', () => {
     expect(reportTestPhase(60_000, 'not_run')).toBe('1m 0s · not run');
     expect(reportTestPhase(60_000, 'unrecorded')).toBe('1m 0s · execution not recorded');
     expect(reportTestPhase(null, 'unrecorded')).toBe('— · execution not recorded');
+    expect(reportTestPhase(null, null)).toBe('—');
+    expect(reportTestPhase(60_000, null)).toBe('1m 0s');
     expect(reportTestPhase(60_000, 'ran')).toBe('1m 0s · command ran');
   });
   it('keeps entity colours legible on the report surface', () => {

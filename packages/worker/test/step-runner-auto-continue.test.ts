@@ -14,6 +14,8 @@ import {
   FIX_LOOP_ACTION_FIELD,
   type FormSchema,
 } from '@haive/shared';
+import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
+import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
@@ -26,6 +28,7 @@ import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-rea
 import { runConfigStep } from '../src/step-engine/steps/workflow/06-run-config.js';
 import { staleSubmitAction } from '../src/queues/_advance-guards.js';
 import * as activation from '../src/modules/activation.js';
+import * as dagExecutor from '../src/step-engine/dag-executor.js';
 import * as dispatcher from '../src/orchestrator/dispatcher.js';
 import { advanceStep, checkpointPreFormContinuation } from '../src/step-engine/step-runner.js';
 import { randomUUID } from 'node:crypto';
@@ -1020,6 +1023,217 @@ describe('advanceStep auto-continue', () => {
     const checkbox = schema.fields.find((f) => f.id === 'flag');
     expect(radio && 'default' in radio ? radio.default : undefined).toBe('skip');
     expect(checkbox && 'default' in checkbox ? checkbox.default : undefined).toBe(false);
+  });
+
+  it.each([
+    ['workflow', 1, 'Provider unavailable'],
+    ['onboarding', 0, 'empty response'],
+  ] as const)(
+    'clears the previous model when the new %s canary fails',
+    async (pipeline, exitCode, reason) => {
+      const step = makeModelHealthStep(pipeline) as StepDefinition;
+      const state = freshState();
+      state.taskRow = {
+        id: 'task-1',
+        userId: 'user-1',
+        status: 'running',
+        currentStepId: step.metadata.id,
+        currentRound: 0,
+        orchestrationEpoch: 2,
+        autoContinue: false,
+        modelIdentity: { served: 'previous-model' },
+      };
+      Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+      state.invocation = {
+        id: 'inv-2',
+        cliProviderId: 'new-provider',
+        endedAt: new Date(),
+        exitCode,
+        errorMessage: exitCode === 0 ? null : reason,
+        rawOutput: '',
+      };
+
+      expect(await run(state, step, undefined, { epoch: 2 })).toMatchObject({
+        status: 'failed',
+        row: { errorMessage: expect.stringContaining(reason) },
+      });
+      expect(state.taskRow.modelIdentity).toBeNull();
+    },
+  );
+
+  it.each([
+    ['another step', 'other-llm-step', 2],
+    ['a canary pass without an epoch', null, undefined],
+  ] as const)('keeps the task model for %s', async (_label, stepId, epoch) => {
+    const health = makeModelHealthStep('workflow') as StepDefinition;
+    const step = stepId ? { ...health, metadata: { ...health.metadata, id: stepId } } : health;
+    const state = freshState();
+    state.taskRow = {
+      id: 'task-1',
+      userId: 'user-1',
+      status: 'running',
+      currentStepId: step.metadata.id,
+      currentRound: 0,
+      orchestrationEpoch: 2,
+      autoContinue: false,
+      modelIdentity: { served: 'previous-model' },
+    };
+    Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+    state.invocation = {
+      id: 'inv-2',
+      cliProviderId: 'new-provider',
+      endedAt: new Date(),
+      exitCode: 1,
+      errorMessage: 'Provider unavailable',
+      rawOutput: '',
+    };
+
+    await run(state, step, undefined, epoch === undefined ? {} : { epoch });
+    expect(state.taskRow.modelIdentity).toEqual({ served: 'previous-model' });
+    expect(
+      state.updates.some((u) => u.table === 'tasks' && 'modelIdentity' in (u.patch as object)),
+    ).toBe(false);
+  });
+
+  it.each(['workflow', 'onboarding'])(
+    'reports a failed %s health call without a second confirmation when auto-continue is switched off',
+    async (pipeline) => {
+      const step = makeModelHealthStep(pipeline) as StepDefinition;
+      const state = freshState();
+      state.taskRow = { id: 'task-1', autoContinue: false };
+      Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+      state.invocation = {
+        id: 'inv-1',
+        endedAt: new Date(),
+        exitCode: 1,
+        errorMessage: 'Provider unavailable',
+      };
+
+      expect(await run(state, step)).toMatchObject({
+        status: 'failed',
+        row: { errorMessage: 'cli invocation failed: Provider unavailable', formSchema: null },
+      });
+    },
+  );
+
+  it.each([false, true])(
+    'validates the completed canary reply immediately with auto-continue %s',
+    async (autoContinue) => {
+      const step = makeModelHealthStep('workflow') as StepDefinition;
+      const state = freshState();
+      state.taskRow = { id: 'task-1', autoContinue };
+      Object.assign(state.taskStepRow, { stepId: step.metadata.id, status: 'waiting_cli' });
+      state.invocation = { id: 'inv-1', endedAt: new Date(), exitCode: 0, rawOutput: '' };
+
+      expect(await run(state, step)).toMatchObject({
+        status: 'failed',
+        row: { errorMessage: expect.stringContaining('empty response'), formSchema: null },
+      });
+    },
+  );
+
+  it('explains what Continue starts before a fresh manual model health check', async () => {
+    const step = makeModelHealthStep('workflow') as StepDefinition;
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: false };
+    state.taskStepRow.stepId = step.metadata.id;
+    step.shouldRun = async () => true;
+    expect(await run(state, step)).toMatchObject({
+      status: 'waiting_form',
+      row: { waitingStartedAt: expect.any(Date) },
+      formSchema: { submitLabel: 'Continue', description: expect.stringContaining('Continue') },
+    });
+  });
+
+  it('keeps driving the DAG after auto-continue is switched off and surfaces its failure', async () => {
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: false };
+    state.taskStepRow.status = 'waiting_cli';
+    const step = makeStep({});
+    step.dagExecute = { requiredCapabilities: [], buildCoderPrompt: () => 'code' };
+    const phase = vi
+      .spyOn(dagExecutor, 'resolveDagPhase')
+      .mockImplementationOnce(async (_db, _step, row) => ({
+        resolved: false,
+        result: { status: 'waiting_cli', row },
+      }))
+      .mockImplementationOnce(async (_db, _step, row) => ({
+        resolved: false,
+        result: { status: 'failed', row, error: 'coder failed' },
+      }));
+    try {
+      expect(await run(state, step)).toMatchObject({
+        status: 'waiting_cli',
+        row: { formSchema: null },
+      });
+      expect(await run(state, step)).toMatchObject({ status: 'failed', error: 'coder failed' });
+      expect(phase).toHaveBeenCalledTimes(2);
+    } finally {
+      phase.mockRestore();
+    }
+  });
+
+  it.each([
+    { exitCode: 1, errorMessage: null, failed: true },
+    { exitCode: 0, errorMessage: 'private diagnostic', failed: true },
+    { exitCode: 0, errorMessage: null, failed: false },
+  ])(
+    'explains only a failed optional plan call on Continue ($exitCode, $errorMessage)',
+    async ({ exitCode, errorMessage, failed }) => {
+      const state = freshState();
+      const step = planReconcileStep as StepDefinition;
+      state.taskRow = { id: 'task-1', autoContinue: false };
+      Object.assign(state.taskStepRow, {
+        stepId: step.metadata.id,
+        status: 'waiting_cli',
+        detectOutput: {
+          repositoryId: 'repo',
+          planRead: { nodes: [], edges: [], codeLinks: [] },
+          nodeCount: 1,
+          changedPaths: ['src/example.ts'],
+        },
+      });
+      state.invocation = {
+        id: 'inv-1',
+        endedAt: new Date(),
+        exitCode,
+        errorMessage,
+        parsedOutput: { ops: [] },
+        rawOutput: 'private output',
+      };
+
+      expect(await run(state, step)).toMatchObject({
+        status: 'waiting_form',
+        row: { waitingStartedAt: expect.any(Date), errorMessage: null },
+        formSchema: { fields: [], submitLabel: 'Continue' },
+      });
+      const { description } = state.taskStepRow.formSchema as FormSchema;
+      if (failed) {
+        expect(description).toMatch(/optional .*failed.*continue.*without/i);
+        expect(description).not.toContain('private');
+      } else {
+        expect(description).toBe(step.metadata.description);
+      }
+      expect(await run(state, step, {})).toMatchObject({
+        status: 'done',
+        output: {
+          applied: 0,
+          summary: failed
+            ? expect.stringContaining('skipped')
+            : expect.stringContaining('already describes'),
+        },
+      });
+    },
+  );
+
+  it('still offers manual confirmation after a pre-form call', async () => {
+    const state = freshState();
+    state.taskRow = { id: 'task-1', autoContinue: false };
+    state.taskStepRow.status = 'waiting_cli';
+    state.invocation = { id: 'inv-1', endedAt: new Date(), exitCode: 0, rawOutput: 'ok' };
+    const step = makeStep({});
+    step.llm = { preForm: true, requiredCapabilities: [], buildPrompt: () => '' };
+    expect((await run(state, step)).status).toBe('waiting_form');
   });
 
   it('manual mode pauses formless steps on a synthesized Continue schema', async () => {

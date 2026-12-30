@@ -59,7 +59,7 @@ import { fixTestReviewNotice } from './steps/workflow/_fix-test-edits.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { upgradeRunConfigSchema, normalizeStepFormValues } from '@haive/shared/schemas';
 import { pollTaskCancellation } from './task-cancellation.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
   and,
@@ -86,6 +86,7 @@ import {
   FIX_LOOP_ACTION_FIELD,
   IN_STACK_OLLAMA_HOSTS,
   IN_STACK_OLLAMA_URL,
+  MODEL_HEALTH_STEP_IDS,
   STEP_CAPABILITIES,
   configService,
   rethrowIfConfigUnavailable,
@@ -509,6 +510,7 @@ type LlmResolved =
       llmInvocationId: string | null;
       current: TaskStepRow;
       decisionForm?: true;
+      optionalInvocationFailed?: true;
       /** Explicit prepare:false, distinct from optional degradation and test bypass. */
       prepareRefused?: true;
     }
@@ -845,6 +847,28 @@ async function resolveLlmPhase(
 
   const llmSpec = stepDef.llm!;
 
+  // A failed CLI never reaches apply, and a bad reply fails validation before
+  // apply can record the new identity. Invalidate the previous answer on both
+  // dispatch and recovery, while this pass still owns the task.
+  if (ctx.epoch != null && MODEL_HEALTH_STEP_IDS.includes(stepDef.metadata.id)) {
+    try {
+      await db
+        .update(schema.tasks)
+        .set({ modelIdentity: null, updatedAt: new Date() })
+        .where(
+          and(
+            continuationTaskTarget(ctx, stepDef.metadata.id),
+            isNotNull(schema.tasks.modelIdentity),
+          ),
+        );
+    } catch (err) {
+      ctx.logger.warn(
+        { ...safeErrorDetails(err), taskId: ctx.taskId },
+        'could not clear the previous canary identity',
+      );
+    }
+  }
+
   // Filter out CONSUMED invocations as well as superseded ones. A
   // consumed row is one whose output the runner has already incorporated
   // into a prior apply pass — only relevant when the step has a loop hook
@@ -892,7 +916,13 @@ async function resolveLlmPhase(
       // on re-entry (no re-dispatch) so downstream phases fall back to defaults.
       if (llmSpec.optional) {
         ctx.logger.warn({ phase: 'llm' }, 'optional llm invocation failed; degrading to null');
-        return { resolved: true, llmOutput: null, llmInvocationId: invocation.id, current };
+        return {
+          resolved: true,
+          llmOutput: null,
+          llmInvocationId: invocation.id,
+          optionalInvocationFailed: true,
+          current,
+        };
       }
       const rawTail = invocation.rawOutput?.trim().slice(-1000) ?? '';
       const message =
@@ -4303,6 +4333,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // --- Pre-form LLM phase ---
       let decisionFormRequired = heldAtStart?.decisionForm === true;
+      let optionalInvocationFailed = false;
       let llmOutput: unknown = decisionFormRequired ? null : undefined;
       // The invocation llmOutput came from, so a step that records review findings can
       // attribute them durably (review_findings.cli_invocation_id). Tracks llmOutput at every
@@ -4347,6 +4378,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           llmOutput = llmResult.llmOutput;
           llmInvocationId = llmResult.llmInvocationId;
           current = llmResult.current;
+          optionalInvocationFailed = llmResult.optionalInvocationFailed === true;
           if (llmResult.decisionForm) {
             decisionFormRequired = true;
             const deferred = await refreshDecisionDetection();
@@ -4397,6 +4429,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               llmOutput = reroll.llmOutput;
               llmInvocationId = reroll.llmInvocationId;
               current = reroll.current;
+              optionalInvocationFailed = reroll.optionalInvocationFailed === true;
               if (reroll.decisionForm) {
                 decisionFormRequired = true;
                 const deferred = await refreshDecisionDetection();
@@ -4610,12 +4643,27 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             ? withoutHumanOnlyFields(params.formValues, stepDef.humanOnlyFormFields)
             : params.formValues;
 
-      // Manual mode: EVERY step pauses before apply. Formless steps get a
-      // synthesized confirm-only schema so the existing waiting_form plumbing
-      // (submit endpoint, events, idle bookkeeping, web renderer) works
-      // unchanged; submitting it posts {} which validates against zero fields.
-      if (!persistedSchema && !autoContinue && !current.formValues && !submitted) {
-        persistedSchema = synthesizeConfirmSchema(meta.title, meta.description);
+      // Post-form work has already passed confirmation. Each agent completion must
+      // reach its barrier or failure handler even if auto-continue was switched off.
+      // A pre-form call still owes its first pause after the call succeeds.
+      const resumingPostFormWork = current.status === 'waiting_cli' && !stepDef.llm?.preForm;
+      // Formless steps use the normal waiting_form plumbing. Continue posts {}
+      // which validates against zero fields.
+      if (
+        !persistedSchema &&
+        !autoContinue &&
+        !current.formValues &&
+        !submitted &&
+        !resumingPostFormWork
+      ) {
+        // A failed optional call and a successful empty proposal can both leave
+        // nothing to review. Only the failed call needs an explanation.
+        persistedSchema = synthesizeConfirmSchema(
+          meta.title,
+          optionalInvocationFailed
+            ? 'The optional CLI call failed. Select Continue to proceed without its result.'
+            : meta.description,
+        );
         current = await updateRow(db, current.id, { formSchema: persistedSchema });
       }
 
@@ -7186,9 +7234,10 @@ function overlayPreAnswerDefaults(schema: FormSchema, pre: Record<string, unknow
   };
 }
 
-/** Confirm-only schema for manual mode (task.autoContinue=false): formless
- *  steps pause on this so the user can review the run before apply. Submitting
- *  posts {} which validates against zero fields. */
+/** Manual mode offers Continue when a formless step reaches the form phase
+ *  without saved or submitted answers, unless it is resuming post-form work
+ *  from waiting_cli. A reopened pre-form continuation can also use this
+ *  boundary. Continue submits {} against zero fields. */
 function synthesizeConfirmSchema(title: string, description: string): FormSchema {
   return {
     title,
