@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { KB_DIR } from '@haive/shared/knowledge-paths';
 import * as kb from './_kb-commit.js';
 import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
@@ -197,6 +198,95 @@ describe('partial KB reviews', () => {
   );
 });
 
+describe('a KB review that did not finish', () => {
+  async function prepare(llmOutput: unknown, dirty: boolean) {
+    const { db, stamps } = fakeDb();
+    const worktreePath = await scratch();
+    const knowledgeDiffArtifactPath = path.join(worktreePath, '.haive', 'external-kb-diff.json');
+    const d = detect({ worktreePath, knowledgeDiffArtifactPath });
+    const file = KB_DIR + '/draft.md';
+    if (dirty) {
+      await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+      await writeFile(path.join(worktreePath, file), 'unfinished');
+    }
+    vi.spyOn(kb, 'gitRun').mockImplementation(async (_cwd, args) => ({
+      code: 0,
+      stderr: '',
+      stdout: args.includes('status') && dirty ? '?? ' + file + '\0' : '',
+    }));
+    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+      committed: true,
+      commitSha: 'kept',
+      message: 'sync',
+    });
+    await externalKbSyncStep.prepareForm!(ctx(db), d, llmOutput);
+    const schema = externalKbSyncStep.form!(ctx(db), d, llmOutput);
+    expect(revert).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+    return { db, stamps, schema, d, commit, revert, knowledgeDiffArtifactPath };
+  }
+
+  it.each([null, 'unreadable', '{"changes":[', { changes: [null] }])(
+    'parks on the actual diff after a failed or unreadable review (%j)',
+    async (llmOutput) => {
+      const { schema, knowledgeDiffArtifactPath } = await prepare(llmOutput, true);
+      expect(
+        JSON.parse(await readFile(knowledgeDiffArtifactPath, 'utf8')).files[0].newContent,
+      ).toBe('unfinished');
+      expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+      expect(schema?.description).toMatch(/may.*failed run/i);
+      expect(schema?.description).toContain('watermark');
+      expect(externalKbSyncStep.metadata.alwaysWaitForUser).toBe(true);
+    },
+  );
+
+  it('does not park on a clean tree or act without an answer', async () => {
+    const { db, d, schema, commit, revert } = await prepare(null, false);
+    expect(schema).toBeNull();
+    await apply(d, { llmOutput: null }, db);
+    expect(commit).not.toHaveBeenCalled();
+    expect(revert).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'uses the submitted decision after detect reload (%s)',
+    async (applyKbSync) => {
+      const { db, stamps, d, commit, revert } = await prepare(null, true);
+      // The runner saves the form, but any transient flags on the detection are lost on reload.
+      const reloaded = detect({
+        worktreePath: d.worktreePath,
+        knowledgeDiffArtifactPath: d.knowledgeDiffArtifactPath,
+      });
+      const out = await apply(reloaded, { llmOutput: null, formValues: { applyKbSync } }, db);
+      expect(commit).toHaveBeenCalledTimes(applyKbSync ? 1 : 0);
+      expect(revert).toHaveBeenCalledTimes(applyKbSync ? 0 : 1);
+      expect(out).toMatchObject({
+        commitsReviewed: 0,
+        reviewedThrough: null,
+        committed: applyKbSync,
+        commitSha: applyKbSync ? 'kept' : null,
+      });
+      expect(out.summary).toMatch(/may.*failed run/i);
+      expect(out.summary).toContain('watermark');
+      expect(stamps).toHaveLength(0);
+    },
+  );
+
+  it('leaves dirty files alone when no decision was submitted', async () => {
+    const { db, d, commit, revert } = await prepare('unreadable', true);
+    await apply(
+      d,
+      { llmOutput: 'unreadable', autoSubmitted: true, formValues: { applyKbSync: false } },
+      db,
+    );
+    const out = await apply(d, { llmOutput: 'unreadable' }, db);
+    expect(commit).not.toHaveBeenCalled();
+    expect(revert).not.toHaveBeenCalled();
+    expect(out.summary).toMatch(/may.*failed run/i);
+  });
+});
+
 describe('apply', () => {
   it('does not stamp a watermark when the range could not be measured', async () => {
     const { db, stamps } = fakeDb();
@@ -239,7 +329,7 @@ describe('apply', () => {
         committed: false,
         commitSha: null,
       });
-      expect(out.summary).toContain('review did not run');
+      expect(out.summary).toContain('review did not finish');
       expect(out.summary).toContain('watermark');
     },
   );

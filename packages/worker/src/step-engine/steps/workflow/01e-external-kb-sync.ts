@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { CONFIG_KEYS, configService, type FormSchema, type FormValues } from '@haive/shared';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
@@ -62,6 +63,8 @@ export interface ExternalKbSyncDetect {
    *  pre-form seam (step-runner.ts), so a path assigned in `prepareForm` would never
    *  reach the browser. The file itself is written there, where the agent's edits exist. */
   knowledgeDiffArtifactPath: string | null;
+  /** Only prepareForm and form share this observation. A saved form carries its own decision. */
+  kbDirty?: boolean;
 }
 
 export interface ExternalKbSyncApply {
@@ -124,12 +127,22 @@ export function parseKbReview(llmOutput: unknown): KbReview | null {
   return selected.review;
 }
 
-function partialReviewNotice(review: KbReview): string {
-  if (!review.unreadable) return '';
-  return (
-    `Could not read change entries ${review.unreadable.join(', ')} because they lack a file name. ` +
-    'The watermark is unchanged so the next run can review the same commits.'
-  );
+function reviewStatus(output: unknown, dirty: boolean) {
+  const review = parseKbReview(output);
+  if (review && !review.unreadable) return { ...review, complete: true };
+  const reason = review?.unreadable
+    ? `Could not read change entries ${review.unreadable.join(', ')} because they lack a file name.`
+    : output
+      ? 'The knowledge-base review is incomplete because the agent’s reply could not be read.'
+      : 'The knowledge-base review did not finish because the agent returned no result.';
+  const summary = [
+    reason,
+    dirty ? 'These knowledge-base changes may come from the failed run.' : '',
+    'The watermark is unchanged so the next run can review the same commits.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return { changes: review?.changes ?? [], summary, complete: false };
 }
 
 function buildPrompt(d: ExternalKbSyncDetect): string {
@@ -206,6 +219,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     requiresCli: true,
     // A knowledge base one task behind is a smaller problem than a task that cannot run.
     allowSkip: true,
+    // A preset cannot tell which uncommitted edits belong to a failed call.
+    alwaysWaitForUser: true,
   },
 
   async shouldRun(): Promise<boolean> {
@@ -248,9 +263,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // needs the full surface to do it.
     timeoutMs: 30 * 60 * 1000,
     preForm: true,
-    // A catch-up that could not run must never block the task it rides. The runner
-    // degrades to `llmOutput = null`, the form finds no changes, and the watermark simply
-    // does not move — so the next task tries the same range again.
+    // A failed call holds the watermark. Only a dirty KB needs a decision in that case.
     optional: true,
     skipIf: (args) => {
       const d = args.detected as ExternalKbSyncDetect | null;
@@ -270,9 +283,15 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       await buildKnowledgeDiffArtifact(detected.worktreePath, gitRun, [], {
         pathspecs: [KB_DIR],
         artifactName: EXTERNAL_KB_DIFF_ARTIFACT_NAME,
+        onStatus: (dirty) => {
+          detected.kbDirty = dirty;
+        },
       });
     } catch (err) {
-      ctx.logger.warn({ err }, 'failed to build external knowledge-base diff artifact');
+      ctx.logger.warn(
+        { taskId: ctx.taskId, cause: safeErrorDetails(err) },
+        'failed to build external knowledge-base diff artifact',
+      );
     }
   },
 
@@ -280,8 +299,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Nothing landed, nothing measurable, or tracking starts here — all three are silent.
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
-    const review = parseKbReview(llmOutput);
-    if (!review?.changes.length) return null;
+    const review = reviewStatus(llmOutput, detected.kbDirty === true);
+    if (!review.changes.length && (review.complete || !detected.kbDirty)) return null;
 
     const n = detected.commits.length;
     return {
@@ -289,13 +308,16 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       description: [
         `${n} commit${n === 1 ? '' : 's'} reached this repository outside the workflow` +
           (detected.commitsOmitted > 0 ? ` (+${detected.commitsOmitted} not listed)` : '') +
-          '. The knowledge-base edits below bring it back in line.',
+          (review.complete ? '. The knowledge-base edits below bring it back in line.' : '.'),
         '',
         externalCommitBlock(detected),
         '',
-        partialReviewNotice(review),
+        review.complete ? '' : review.summary,
         ...review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`),
         '',
+        !review.complete
+          ? 'Approval commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base edits, including your own.'
+          : '',
         detected.knowledgeDiffArtifactPath
           ? 'Review the diff below — it can be edited inline before it is committed.'
           : '',
@@ -380,27 +402,26 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
 
-    const review = parseKbReview(args.llmOutput);
-    if (!review) {
-      const reason = args.llmOutput
-        ? 'The knowledge-base review is incomplete because the agent’s reply could not be read.'
-        : 'The knowledge-base review did not run because the agent returned no result.';
-      return {
-        ...base,
-        decision: 'not_reviewed',
-        summary:
-          reason + ' The watermark is unchanged so the next run can review the same commits.',
-      };
-    }
-
-    const { changes, summary } = review;
     const values = (args.formValues ?? {}) as FormValues;
-    const hold = partialReviewNotice(review);
+    // The runner reloads the original detection on submit. The checkbox survives that reload,
+    // while the status seen by prepareForm does not. A formless continuation has no checkbox.
+    const submitted = args.autoSubmitted ? undefined : values.applyKbSync;
+    const review = reviewStatus(
+      args.llmOutput,
+      d.kbDirty === true || typeof submitted === 'boolean',
+    );
+    const answer = review.complete && !review.changes.length ? undefined : submitted;
     // A saved answer survives a deploy even when the original form omitted the bad entries.
     // Only an explicit decline authorises discarding files.
-    if (changes.length && values.applyKbSync === false) {
+    if (answer === false) {
       await revertKnowledgeBase(d.worktreePath);
-      if (hold) return { ...base, decision: 'declined', summary: `Declined the updates. ${hold}` };
+      if (!review.complete) {
+        return {
+          ...base,
+          decision: 'declined',
+          summary: `Declined the updates. ${review.summary}`,
+        };
+      }
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
       // nagging failure mode, and the step's own Retry is the escape hatch for the other
@@ -416,7 +437,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const result =
-      changes.length > 0 && values.applyKbSync === true
+      answer === true
         ? await commitKnowledgeTrees({
             workspace: d.worktreePath,
             message:
@@ -428,13 +449,15 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           })
         : { committed: false, commitSha: null, message: 'nothing to commit' };
 
-    if (hold) {
+    if (!review.complete) {
       return {
         ...base,
         decision: 'not_reviewed',
         committed: result.committed,
         commitSha: result.commitSha,
-        summary: result.committed ? `Committed the approved updates. ${hold}` : hold,
+        summary: result.committed
+          ? `Committed the approved updates. ${review.summary}`
+          : review.summary,
       };
     }
 
@@ -446,8 +469,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       committed: result.committed,
       commitSha: result.commitSha,
       summary:
-        summary ||
-        `Reviewed ${d.commits.length} external commit(s) and updated ${changes.length} knowledge-base file(s).`,
+        review.summary ||
+        `Reviewed ${d.commits.length} external commit(s) and updated ${review.changes.length} knowledge-base file(s).`,
     };
   },
 };
