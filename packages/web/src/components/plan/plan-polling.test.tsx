@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import { PLAN_CHAT_STEP_ID, PLAN_MERGE_STEP_ID, type PlanMergeState } from '@/lib/api-client';
+import {
+  PLAN_CHAT_STEP_ID,
+  PLAN_MERGE_STEP_ID,
+  type PlanMergeState,
+  type PlanMergeResponse,
+} from '@/lib/api-client';
 import { PlanChat } from './plan-chat';
 import { PlanMergePanel } from './plan-merge-panel';
 import { FormError } from '@/components/ui';
@@ -663,19 +668,20 @@ describe('PlanMergePanel with a merge task', () => {
     onSettled.mockReset();
     reportActivity.mockReset();
     respondWith(response);
-    const mounted = mount(PlanMergePanel, {
+    const mounted = mount<Parameters<typeof PlanMergePanel>[0]>(PlanMergePanel, {
       repositoryId: 'repo-1',
-      merge: merge as PlanMergeState | null,
+      merge,
       onChanged,
       onSettled,
       reportActivity,
     });
     unmount = mounted;
     await settle();
-    return (next: PlanMergeState | null) =>
+    return (next: PlanMergeState | null, scratch: PlanMergeResponse['scratch'] = null) =>
       mounted.rerender({
         repositoryId: 'repo-1',
         merge: next,
+        scratch,
         onChanged,
         onSettled,
         reportActivity,
@@ -988,6 +994,19 @@ describe('PlanMergePanel with a merge task', () => {
 
     expect(onSettled).toHaveBeenCalledTimes(2);
     expect(shown().find((el) => el.props.role === 'status')).toBeUndefined();
+  });
+
+  it('keeps a confirmed Discard quiet while its scratch cleanup is pending', async () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    net.discardPlanMerge.mockResolvedValue({ ok: true, cancelled: true });
+    const rerender = await open(taskResponse(PLAN_MERGE_STEP_ID, { parked: true }));
+    await press('Discard');
+    rerender(null, { reason: 'plan_merge_cancelled', taskId: merge.taskId, finished: false });
+    await settle();
+    expect(shown().find((el) => el.props.role === 'status')).toBeUndefined();
+    rerender(null, { reason: 'plan_merge_cancelled', taskId: 'different', finished: false });
+    await settle();
+    expect(shown().find((el) => el.props.role === 'status')).toBeDefined();
   });
 
   it('announces the next end after a locally discarded merge is revived', async () => {

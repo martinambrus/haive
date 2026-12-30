@@ -344,6 +344,14 @@ export function PlanMergePanel({
       </>
     );
 
+  // The cancel job may still be removing the scratch after our own Discard.
+  if (
+    !merge &&
+    scratch?.reason === 'plan_merge_cancelled' &&
+    scratch.taskId === discardRequestedRef.current
+  )
+    return null;
+
   // A cancellation can leave an older failure visible while its own answer
   // still blocks Retry. Only the scratch holder can explain that refusal.
   let shownNotice = notice;
