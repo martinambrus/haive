@@ -5254,5 +5254,13 @@
     "value": "@roles",
     "count": 1,
     "reason": "The verification stamp reads each check result through the role adapter, as gate 2 does; no role is used as a predicate."
+  },
+  {
+    "file": "packages/api/src/lib/step-flags.ts",
+    "symbol": "canRetryWithAi",
+    "context": "ExclamationEqualsEqualsToken",
+    "value": "@roles",
+    "count": 1,
+    "reason": "Retry with AI eligibility: only the DAG step reads its held merge conflict; every other step answers from the catalog flag."
   }
 ]
