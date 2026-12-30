@@ -130,3 +130,53 @@ it.each([
     );
   },
 );
+
+it('tracks the probe before spawn and between version and auth effects', async () => {
+  const { pendingCodexAuthEffects } = await import('../src/sandbox/codex-auth-effect.js');
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const row = { ...provider('subscription'), userId: crypto.randomUUID() };
+  const scope = cliAuthScope(row);
+  const trace: [string, number][] = [];
+  const record = (phase: string) => trace.push([phase, pendingCodexAuthEffects(scope).length]);
+  let enter!: () => void;
+  let resume!: () => void;
+  const entered = new Promise<void>((r) => {
+    enter = r;
+  });
+  const barrier = new Promise<void>((r) => {
+    resume = r;
+  });
+  seam.factory.mockImplementationOnce(() => record('before spawn'));
+  seam.spawn.mockImplementationOnce(async () => {
+    record('version in flight');
+    enter();
+    await barrier;
+    return {
+      exitCode: 0,
+      get stdout() {
+        record('between version and auth');
+        return 'codex fixture';
+      },
+      stderr: '',
+    };
+  });
+  seam.spawn.mockImplementationOnce(async () => {
+    record('auth in flight');
+    return { exitCode: 1, stdout: '', stderr: 'synthetic stop' };
+  });
+  const pending = probeCliPath(db, cliAdapterRegistry.get('codex'), row);
+  await entered;
+  record('version barrier');
+  resume();
+  await pending;
+  record('settled');
+  process.stdout.write(`probe lifetime trace: ${JSON.stringify(trace)}\n`);
+  expect(trace).toEqual([
+    ['before spawn', 1],
+    ['version in flight', 2],
+    ['version barrier', 2],
+    ['between version and auth', 1],
+    ['auth in flight', 2],
+    ['settled', 0],
+  ]);
+});
