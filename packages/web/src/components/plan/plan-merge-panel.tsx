@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { usePlanPending, type PlanActivityReporter } from './plan-activity';
 import Link from 'next/link';
+import type { FormSchema } from '@haive/shared';
 import {
   PLAN_MERGE_STEP_ID,
   api,
@@ -27,13 +28,20 @@ const ENDED_MERGE_STATUSES = new Set<Task['status']>(['completed', 'cancelled', 
 
 type MergeNotice = { taskId: string; text: string; retry?: boolean };
 
-function mergeOutcome(taskId: string, task: Pick<Task, 'status'>): MergeNotice | null {
+function mergeOutcome(
+  taskId: string,
+  task: Pick<Task, 'status'>,
+  steps: TaskStep[] = [],
+): MergeNotice | null {
   if (!ENDED_MERGE_STATUSES.has(task.status)) return null;
+  const warning = steps.find(
+    (step) => step.stepId === PLAN_MERGE_STEP_ID && step.status === 'done',
+  )?.warningMessage;
   return {
     taskId,
     text:
       task.status === 'completed'
-        ? 'The remote was merged into your checkout and pushed.'
+        ? 'The remote was merged into your checkout and pushed.' + (warning ? ' ' + warning : '')
         : task.status === 'cancelled'
           ? 'This merge was cancelled elsewhere. Its scratch worktree may be discarded unless another merge holds it. This does not undo changes already merged into your checkout.'
           : 'The merge failed. Save and Pull keep any unconfirmed answer. Open the task and choose Retry to resume or Cancel to discard it.',
@@ -143,9 +151,9 @@ export function PlanMergePanel({
       const recover = async (): Promise<void> => {
         attempts++;
         try {
-          const res = await api.get<{ task: Task }>(`/tasks/${previousTaskId}`);
+          const res = await api.get<{ task: Task; steps: TaskStep[] }>(`/tasks/${previousTaskId}`);
           if (cancelled || isTaskDead(res.task)) return;
-          const outcome = mergeOutcome(previousTaskId, res.task);
+          const outcome = mergeOutcome(previousTaskId, res.task, res.steps);
           if (outcome) {
             setNotice(outcome);
             onSettledRef.current();
@@ -177,7 +185,7 @@ export function PlanMergePanel({
         if (settled) {
           if (ended) {
             if (discardRequestedRef.current !== taskId) {
-              setNotice(mergeOutcome(taskId, res.task));
+              setNotice(mergeOutcome(taskId, res.task, res.steps));
             }
             onSettledRef.current();
           }
@@ -201,6 +209,12 @@ export function PlanMergePanel({
   }, [merge?.messages.length]);
 
   const parked = !discarding && !dead && isAwaitingFormInput(liveStep);
+  const form = liveStep?.formSchema as FormSchema | null | undefined;
+  const decision = form?.fields.find((field) => field.id === 'decision');
+  // Manual mode pauses before the agent runs. That form accepts no revision or confirmation.
+  const manualPause = parked && !decision;
+  const canConfirm =
+    decision?.type === 'select' && decision.options.some((option) => option.value === 'confirm');
   const working = merge !== null && !parked && !dead;
   usePlanPending(reportActivity, busy || working);
 
@@ -350,20 +364,26 @@ export function PlanMergePanel({
           </div>
         )}
 
-        {parked && (
+        {parked && decision && (
           <>
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               rows={2}
               disabled={busy}
-              placeholder="Optional — say what to do differently, then press Change something"
+              placeholder={
+                canConfirm
+                  ? 'Optional — say what to do differently, then press Change something'
+                  : 'Give the agent new instructions to try again'
+              }
               className="w-full rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-neutral-100 disabled:opacity-50"
             />
             <div className="flex gap-2">
-              <Button size="sm" disabled={busy} onClick={() => void answer('confirm')}>
-                {busy ? 'Working…' : 'Confirm — merge in and push'}
-              </Button>
+              {canConfirm && (
+                <Button size="sm" disabled={busy} onClick={() => void answer('confirm')}>
+                  {busy ? 'Working…' : 'Confirm — merge in and push'}
+                </Button>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
@@ -378,17 +398,19 @@ export function PlanMergePanel({
 
         <FormError message={error} />
         <p className="text-[11px] text-neutral-500">
-          Confirm merges the prepared result into your checkout and pushes it. If your branch
-          advanced, Confirm adds a merge with the new checkout commits and pushes them too. The
-          conversation runs as a task,{' '}
+          {manualPause
+            ? 'The agent is waiting for you to continue.'
+            : parked && !canConfirm
+              ? 'The merge still needs work. Give the agent new instructions or discard the merge.'
+              : 'Confirm merges the prepared result into your checkout and pushes it. If your branch advanced, Confirm adds a merge with the new checkout commits and pushes them too.'}{' '}
           <Link
             href={`/tasks/${merge.taskId}`}
             onClick={() => rememberTaskOrigin(`/tasks/${merge.taskId}`, planOrigin(repositoryId))}
             className="text-indigo-300 underline"
           >
-            open it
-          </Link>{' '}
-          to watch the agent work.
+            {manualPause ? 'Continue on the task page' : 'Open the task to watch the agent work'}
+          </Link>
+          .
         </p>
       </div>
     </>

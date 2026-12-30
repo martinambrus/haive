@@ -123,6 +123,16 @@ describe('the previous answer, read from the commit', () => {
     expect(text).toContain('(1 earlier turns of this conversation are not shown)');
   });
 
+  it('tells a conflict pass to resolve what git shows now and a review pass to work from the files', () => {
+    const prior = { sha: 'x', entries: [], more: 0 };
+    const conflict = priorResolutionLines([], prior).join('\n');
+    expect(conflict).toContain('resolve what git shows now, not what it showed then');
+    expect(conflict).toContain('where it does not change a decision, keep that decision');
+    const review = priorResolutionLines([], prior, true).join('\n');
+    expect(review).not.toMatch(/resolve what git shows/i);
+    expect(review).toContain('work from the current files');
+  });
+
   it('keeps only the newest whole turns of a long conversation', () => {
     const turn = 'z'.repeat(PRIOR_HISTORY_MAX_CHARS / 4);
     const transcript = Array.from({ length: 10 }, (_, i) => ({

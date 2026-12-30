@@ -78,6 +78,16 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('Haive data actions and status', () => {
+  it('shows the upstream warning after a successful data push', async () => {
+    const upstreamError = 'Git could not set the upstream.';
+    h.post.mockResolvedValue(saved({ pushed: true, upstreamError }));
+    const view = createRenderer(() => <HaiveDataPanel repositoryId="repo" />);
+    await settle(view);
+    await pushAndConfirm(view);
+    expect(textOf(view.tree())).toContain('Pushed to origin.');
+    expect(textOf(view.tree())).toContain(upstreamError);
+  });
+
   it('sends an explicit JSON object, waits for the worker, then refreshes status', async () => {
     let finish!: (result: HaiveDataSaveResult) => void;
     h.post.mockReturnValueOnce(

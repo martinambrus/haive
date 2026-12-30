@@ -123,6 +123,9 @@ function SaveResult({
       <MarkdownView
         body={`${result.committed ? 'Committed' : 'No new commit'}. ${result.pushed ? 'Pushed to origin.' : 'Not pushed by this action.'}`}
       />
+      {result.pushed && result.upstreamError && (
+        <MarkdownView body={result.upstreamError} className="text-amber-300" />
+      )}
       {result.commitSha && <code className="block break-all text-xs">{result.commitSha}</code>}
       {result.branch && (
         <div className="text-sm text-neutral-400">

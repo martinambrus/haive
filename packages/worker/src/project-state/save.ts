@@ -332,8 +332,13 @@ async function saveHaiveDataInScope(payload: HaiveDataSavePayload): Promise<Haiv
       onLanded(sha) {
         result = { ...result, committed: true, commitSha: sha };
       },
-      onPushed(sha) {
-        result = { ...result, pushed: true, commitSha: sha };
+      onPushed(sha, upstreamError) {
+        result = {
+          ...result,
+          pushed: true,
+          commitSha: sha,
+          ...(upstreamError ? { upstreamError } : {}),
+        };
       },
       async prepare() {
         const facts = await factsAt(db, repo, payload);

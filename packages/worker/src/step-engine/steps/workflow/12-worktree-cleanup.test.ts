@@ -4759,6 +4759,35 @@ describe("merge of origin/main: Haive's own files merge before any agent", () =>
     }
   });
 
+  it('stops a symlink conflict before dispatch and names the path for terminal resolution', async () => {
+    const { parent } = await setupWorktree();
+    try {
+      await git(parent, ['checkout', '-b', 'origin-side']);
+      for (const target of ['theirs', 'ours']) {
+        await symlink(target, path.join(parent, 'link'));
+        await git(parent, ['add', 'link']);
+        await git(parent, ['commit', '-m', target]);
+        if (target === 'theirs') {
+          await git(parent, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+          await git(parent, ['checkout', 'main']);
+        }
+      }
+      const { out, dispatched } = await mergeOrigin(parent);
+      expect(dispatched).toBe(0);
+      expect(out).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(
+            /link.*undone.*repository terminal.*merge.*origin\/main.*into.*main.*commit.*retry/i,
+          ),
+        },
+      });
+      expect(await gitCode(parent, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('a mixed conflict sends the fixer only the other file, with the leave-alone line', async () => {
     const { parent } = await setupWorktree(planFiles('Base'));
     try {

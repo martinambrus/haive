@@ -128,6 +128,7 @@ export interface HaiveDataSaveResult {
   files: string[];
   skipped: string[];
   pushed: boolean;
+  upstreamError?: string;
   branch: string | null;
   refusal: HaiveDataRefusal | null;
   failure?: HaiveDataFailure;

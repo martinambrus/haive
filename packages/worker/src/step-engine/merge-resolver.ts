@@ -57,6 +57,7 @@ import {
   abortOtherMerge,
   captureFixBaseline,
   completeMergeHostSide,
+  mergeFixBlocker,
   fixerIndexHeldNote,
   fixerLeftoversWarning,
   incomingMarkerNote,
@@ -2625,6 +2626,24 @@ async function resolveMergePhaseInMove(
       await putBack(repositoryId, dir);
       await settleGivenUp(db, current, params, state);
       return haltRefused(db, ctx, current, params, state, reopened.detail);
+    }
+    const blocker = await mergeFixBlocker(dir);
+    if (blocker) {
+      const aborted = await mergeSection(repositoryId, dir, () => abortMerge(dir));
+      if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, blocker);
+      await settleGivenUp(db, current, params, state);
+      const recovery =
+        state.mode === 'same-branch'
+          ? 'From the repository terminal,'
+          : `Ask someone with Git access to the worktree at ${code(relUnder(ctx.repoPath, dir))} on the worker to`;
+      return haltFailed(
+        db,
+        current,
+        params,
+        state,
+        `${blocker} The merge was undone. ${recovery} merge ${code(feature)} into ${code(state.baseBranch)} by hand, resolve the conflict and commit. Then choose Retry.`,
+        'manual merge required',
+      );
     }
     const fixBaseline = reopened.fixBaseline;
     const guidance = await loadOutstandingMergeGuidance(db, params.taskId);

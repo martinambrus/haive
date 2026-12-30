@@ -192,6 +192,11 @@ const taskResponse = (
       status: opts.parked ? 'waiting_form' : 'running',
       waitingStartedAt: opts.parked ? '2026-10-14T08:30:00.000Z' : null,
       statusMessage: 'Working',
+      formSchema: {
+        fields: [
+          { type: 'select', id: 'decision', options: [{ value: 'confirm' }, { value: 'revise' }] },
+        ],
+      },
       preferredCliProviderId: null,
     },
   ],
@@ -648,6 +653,10 @@ describe('PlanMergePanel with a merge task', () => {
   };
   const onChanged = vi.fn();
   const onSettled = vi.fn();
+  const panelText = () =>
+    shown()
+      .flatMap((el) => (el.type === 'p' ? el.props.children : []))
+      .join(' ');
   const reportActivity = vi.fn();
   const open = async (response: unknown) => {
     onChanged.mockReset();
@@ -724,6 +733,22 @@ describe('PlanMergePanel with a merge task', () => {
     await open(taskResponse(PLAN_MERGE_STEP_ID, { dead: true }));
     expect(onSettled).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    'shows the upstream warning after completion (recovered: %s)',
+    async (recovered) => {
+      const rerender = await open(taskResponse(PLAN_MERGE_STEP_ID, { parked: recovered }));
+      const response = taskResponse(PLAN_MERGE_STEP_ID, { status: 'completed' });
+      const warningMessage = 'Git could not set the upstream.';
+      Object.assign(response.steps[0]!, { status: 'done', warningMessage });
+      respondWith(response);
+      if (recovered) {
+        rerender(null);
+        await settle();
+      } else await vi.advanceTimersByTimeAsync(2000);
+      expect(shown().some((el) => String(el.props.body).includes(warningMessage))).toBe(true);
+    },
+  );
 
   const CONFIRM = 'Confirm — merge in and push';
   const NOTICE =
@@ -1250,6 +1275,38 @@ describe('PlanMergePanel with a merge task', () => {
     expect(pulsing()).toBe(true);
     expect(host('textarea')).toBeUndefined();
     expect(labelled(CONFIRM)).toBeUndefined();
+  });
+
+  it('links a manual merge pause to the task without offering a decision or a draft', async () => {
+    const response = taskResponse(PLAN_MERGE_STEP_ID, { parked: true });
+    response.steps[0]!.formSchema.fields = [];
+    response.steps[0]!.statusMessage = 'The merge still needs work';
+    await open(response);
+
+    const link = labelled('Continue on the task page');
+    expect(link?.type).toBe(Link);
+    expect(link?.props.href).toBe('/tasks/task-1');
+    expect(labelled(CONFIRM)).toBeUndefined();
+    expect(labelled('Change something')).toBeUndefined();
+    expect(host('textarea')).toBeUndefined();
+    expect(panelText()).not.toContain('still needs work');
+    expect(labelled('Discard')?.props.disabled).toBe(false);
+  });
+
+  it('withholds Confirm when the parked decision offers only revision', async () => {
+    const response = taskResponse(PLAN_MERGE_STEP_ID, { parked: true });
+    const step = response.steps[0]!;
+    step.statusMessage = 'Ready to confirm';
+    step.formSchema.fields = [
+      { type: 'select', id: 'another', options: [{ value: 'confirm' }] },
+      { type: 'select', id: 'decision', options: [{ value: 'revise' }] },
+    ];
+    await open(response);
+    expect(labelled(CONFIRM)).toBeUndefined();
+    expect(labelled('Change something')).toBeDefined();
+    expect(labelled('Continue on the task page')).toBeUndefined();
+    expect(panelText()).toContain('still needs work');
+    expect(labelled('Discard')).toBeDefined();
   });
 
   it('offers a merge parked on its form the answer buttons', async () => {
