@@ -1687,9 +1687,10 @@ Undo: revert the change; the column is ignored by the older release
 Decisions 164-165 (2026-12-28): a Codex task or repository terminal will own its login for the shell's life, so
 agents on that login wait, and its copy is published back when the shell closes or after a crash. PR 1 added the
 durable record and the guards that honour it; PR 2a keeps every competing credential writer visible until it has
-really finished. No production code creates a claim yet (PR 2b-2d add storage, the producer, recovery and the admin
-discard action, PR 3 turns it on; board T994 item 32), so with no claim row every path reaches the outcome it reached
-before.
+really finished; PR 2b-1 moves the credential copy checks and the private-home copy and link script into
+`codex-copy-verification.ts` and `private-home-preparation.ts`, unchanged, for the terminal storage to reuse. No
+production code creates a claim yet (PR 2b-2 to 2d add storage, the producer, recovery and the admin discard action,
+PR 3 turns it on; board T994 item 32), so with no claim row every path reaches the outcome it reached before.
 
 - **Record.** `codex_terminal_auth` (migration 0268) holds at most one unreleased row per `cliAuthScope` (partial
   unique index on `scope` where `state <> 'released'`). It names the terminal, its owner, the source and credential
@@ -1699,7 +1700,7 @@ before.
   (`terminalTransitionAllowed`, `worker/src/sandbox/codex-terminal-auth.ts`). Any live state may go to `blocked`, which
   records a `reason_code`; `blocked` goes back to `stopping` with a new `generation`. `released` needs a proof:
   `published` from `publishing`, `never_exposed` from `draining`, `discarded_after_writer_removal` from `blocked` (the
-  admin "Discard terminal copy and log in again" action, PR 2). `transitionCodexTerminalClaim` compares id, generation
+  admin "Discard terminal copy and log in again" action, PR 2d). `transitionCodexTerminalClaim` compares id, generation
   and state in one update, so a late callback of an earlier pass changes nothing and is told apart as `busy`, `stale`
   or `invalid`.
 - **Readers.** `codexTerminalScopeAllows` (`@haive/shared/cli-auth-state`) allows when there is no claim or it is
@@ -1743,6 +1744,7 @@ before.
 - **Undo.** Revert the commit. Both migrations are additive: an empty table and a null column change nothing, and
   rollback is roll-forward (see [Database migrations](migrations.md)).
 - **Undo of PR 2a.** Revert its squash commit while no claim row exists; no migration or stored data.
+- **Undo of PR 2b-1.** Revert its squash commit; it moves code without changing behaviour.
 
 ## Version and package tokens in generated Dockerfiles
 
