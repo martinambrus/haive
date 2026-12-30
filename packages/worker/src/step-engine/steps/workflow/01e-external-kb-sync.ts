@@ -8,7 +8,7 @@ import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
-import { commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
+import { KB_PATHSPECS, commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
 import { EXTERNAL_KB_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
 import {
   externalCommitBlock,
@@ -283,7 +283,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     if (!detected.knowledgeDiffArtifactPath) return;
     try {
       await buildKnowledgeDiffArtifact(detected.worktreePath, gitRun, [], {
-        pathspecs: [KB_DIR],
+        pathspecs: KB_PATHSPECS,
         artifactName: EXTERNAL_KB_DIFF_ARTIFACT_NAME,
         onStatus: (dirty) => {
           detected.kbDirty = dirty;
@@ -329,7 +329,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
             'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base edits, including your own. Either way the watermark stays where it is.',
           ]),
       ...(detected.knowledgeDiffArtifactPath
-        ? ['Review the diff below — it can be edited inline before it is committed.']
+        ? [
+            'Review all knowledge-base and learning edits below — both trees will be committed and the diff can be edited inline.',
+          ]
         : []),
     ];
     return {

@@ -247,6 +247,12 @@ describe('a KB review that did not finish', () => {
     },
   );
 
+  it('previews both trees committed by approval', async () => {
+    await prepare(CHANGES, true);
+    expect(
+      vi.mocked(kb.gitRun).mock.calls.find(([, args]) => args.includes('status'))?.[1],
+    ).toContain('.haive-data/learnings');
+  });
   it('does not park on a clean tree or act without an answer', async () => {
     const { db, d, schema, commit, revert } = await prepare(null, false);
     expect(schema).toBeNull();
