@@ -1164,3 +1164,84 @@ it.each([0, 1])(
     }
   },
 );
+
+it.each(['read', 'lock'] as const)(
+  'retires a resumed marker on a final admission %s failure',
+  async (phase) => {
+    const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+    const row = {
+      ...makeProviderRow({ name: 'codex' }),
+      authGeneration: 'same',
+      authSignOutScope: '',
+    };
+    const scope = cliAuthScope({ ...row, name: 'codex' });
+    row.authSignOutScope = scope;
+    const calls: DbCalls = { updateSet: null };
+    const db = makeDb(row, calls);
+    const original = new Error('admission failed');
+    if (phase === 'read')
+      db.query.cliProviders.findFirst = vi
+        .fn()
+        .mockRejectedValueOnce(original)
+        .mockResolvedValue(row);
+    else lock.acquire.mockRejectedValueOnce(original);
+    await expect(
+      handleSignOutJob(
+        db,
+        { providerId: row.id, userId: row.userId, authGeneration: 'same' },
+        makeRunner(),
+        {
+          data: { signOutStarted: true, signOutScope: scope },
+          attemptsMade: 0,
+          opts: { attempts: 1 },
+        } as never,
+      ),
+    ).rejects.toBe(original);
+    expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
+    expect(lock.acquire).toHaveBeenLastCalledWith(db, scope);
+    expect(lock.release).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(['retry', 'generation', 'user', 'scope', 'busy', 'deferred'] as const)(
+  'keeps a resumed marker on admission %s',
+  async (mode) => {
+    const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+    const row = {
+      ...makeProviderRow({ name: 'codex' }),
+      authGeneration: 'same',
+      authSignOutScope: '',
+    };
+    const scope = cliAuthScope({ ...row, name: 'codex' });
+    row.authSignOutScope = mode === 'scope' ? 'another-marker' : scope;
+    const calls: DbCalls = { updateSet: null };
+    const db = makeDb(row, calls);
+    const original = new Error('admission failed');
+    if (mode === 'deferred') lock.acquire.mockResolvedValueOnce(null);
+    else lock.acquire.mockRejectedValueOnce(original);
+    if (mode === 'busy') lock.acquire.mockResolvedValueOnce(null);
+    const job = {
+      data: { signOutStarted: true, signOutScope: scope },
+      attemptsMade: 0,
+      opts: { attempts: mode === 'retry' ? 2 : 1 },
+      token: 'token',
+      updateData: async () => {},
+      moveToDelayed: vi.fn(async () => {}),
+    };
+    const result = await handleSignOutJob(
+      db,
+      {
+        providerId: row.id,
+        userId: mode === 'user' ? 'another-user' : row.userId,
+        authGeneration: mode === 'generation' ? 'old' : 'same',
+      },
+      makeRunner(),
+      job as never,
+    ).catch((e) => e);
+    if (mode === 'user') expect(result).toMatchObject({ ok: false });
+    else expect(result.name).toBe(mode === 'deferred' ? 'DelayedError' : 'Error');
+    expect(calls.updateSet).toBeNull();
+    expect(lock.acquire.mock.calls.length).toBeLessThanOrEqual(2);
+    if (mode === 'deferred') expect(job.moveToDelayed).toHaveBeenCalledOnce();
+  },
+);

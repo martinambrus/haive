@@ -1914,6 +1914,38 @@ export async function handleSignOutJob(
   return runSignOutJob(db, payload, runner, job);
 }
 
+async function retireFailedResumedSignOut(
+  db: Database,
+  payload: CliSignOutJobPayload,
+  job: Job,
+): Promise<void> {
+  const scope = job.data.signOutScope;
+  if (typeof scope !== 'string') return;
+  let lock: CliAuthLock | null = null;
+  try {
+    const row = await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, payload.providerId),
+    });
+    if (
+      !row ||
+      row.userId !== payload.userId ||
+      row.authSignOutScope !== scope ||
+      (payload.authGeneration !== undefined && payload.authGeneration !== row.authGeneration)
+    )
+      return;
+    lock = await tryCliAuthLock(db, scope);
+    if (lock) await retireSignOutMarker(db, payload, scope, row.authGeneration, lock);
+  } catch (err) {
+    log.error({ err, providerId: payload.providerId, scope }, 'sign-out marker retirement failed');
+  } finally {
+    try {
+      await lock?.();
+    } catch (err) {
+      log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
+    }
+  }
+}
+
 async function runSignOutJob(
   db: Database,
   payload: CliSignOutJobPayload,
@@ -1930,41 +1962,59 @@ async function runSignOutJob(
     if (deadline !== undefined && Date.now() >= deadline)
       throw new UnrecoverableError(CLI_SIGN_OUT_EXPIRED_MESSAGE);
   };
-  assertInWindow();
-  let provider = await db.query.cliProviders.findFirst({
-    where: eq(schema.cliProviders.id, payload.providerId),
-  });
-  if (!provider) return { ok: false, removed: [], failed: [] };
-  if (provider.userId !== payload.userId) {
-    return { ok: false, removed: [], failed: [] };
-  }
+  let provider: typeof schema.cliProviders.$inferSelect | undefined;
+  let lockedScope: string;
+  let release: CliAuthLock | null;
+  let contended = false;
+  try {
+    assertInWindow();
+    provider = await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, payload.providerId),
+    });
+    if (!provider) return { ok: false, removed: [], failed: [] };
+    if (provider.userId !== payload.userId) {
+      return { ok: false, removed: [], failed: [] };
+    }
 
-  const lockedScope = cliAuthScope(provider);
-  const release = await tryCliAuthLock(db, lockedScope);
-  if (!release) {
-    if (!job) throw new Error('CLI authentication is busy');
-    const startedAt = enqueuedAt ?? Date.now();
-    const waitedMs = Date.now() - startedAt;
-    const attempt = (job.data?.authContentionAttempts ?? 0) + 1;
-    const delayMs = Math.min(2_000 * 2 ** Math.min(attempt - 1, 3), 15_000);
-    log.debug(
-      { providerId: provider.id, scope: cliAuthScope(provider), attempt, waitedMs, delayMs },
-      'cli sign-out deferred: a sign-in or credential update holds authentication',
-    );
-    await deferJob(
-      job,
-      delayMs,
-      job.token!,
-      () =>
-        job.updateData({
-          ...job.data,
-          authContentionStartedAt: startedAt,
-          authContentionAttempts: attempt,
-          signOutWaitReason: 'auth_busy',
-        }),
-      deadline,
-    );
-    throw new DelayedError();
+    lockedScope = cliAuthScope(provider);
+    release = await tryCliAuthLock(db, lockedScope);
+    if (!release) {
+      contended = true;
+      if (!job) throw new Error('CLI authentication is busy');
+      const startedAt = enqueuedAt ?? Date.now();
+      const waitedMs = Date.now() - startedAt;
+      const attempt = (job.data?.authContentionAttempts ?? 0) + 1;
+      const delayMs = Math.min(2_000 * 2 ** Math.min(attempt - 1, 3), 15_000);
+      log.debug(
+        { providerId: provider.id, scope: cliAuthScope(provider), attempt, waitedMs, delayMs },
+        'cli sign-out deferred: a sign-in or credential update holds authentication',
+      );
+      await deferJob(
+        job,
+        delayMs,
+        job.token!,
+        () =>
+          job.updateData({
+            ...job.data,
+            authContentionStartedAt: startedAt,
+            authContentionAttempts: attempt,
+            signOutWaitReason: 'auth_busy',
+          }),
+        deadline,
+      );
+      throw new DelayedError();
+    }
+  } catch (err) {
+    if (
+      resuming &&
+      job &&
+      !contended &&
+      !(err instanceof DelayedError) &&
+      (err instanceof UnrecoverableError || job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
+    ) {
+      await retireFailedResumedSignOut(db, payload, job);
+    }
+    throw err;
   }
   const markerScope = resuming ? job?.data?.signOutScope : lockedScope;
   let markerGeneration = provider.authGeneration;
