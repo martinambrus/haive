@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import path from 'node:path';
@@ -28,6 +29,9 @@ export const KB_COMMIT_DIFF_ARTIFACT_NAME = 'kb-commit-diff.json';
  *  for the same two reasons the commit gate has one: the three gates must not overwrite
  *  each other's diff, and the web viewer's collapsed state is keyed on the basename. */
 export const EXTERNAL_KB_DIFF_ARTIFACT_NAME = 'external-kb-diff.json';
+
+/** A failed status cannot establish that the knowledge trees are clean. */
+export class KnowledgeStatusError extends Error {}
 
 /** Builds the knowledge diff and writes it to
  *  `<workspacePath>/.haive/learning-knowledge-diff.json`.
@@ -73,11 +77,13 @@ export async function buildKnowledgeDiffArtifact(
     '--untracked-files=all',
     '--',
     ...pathspecs,
-  ]);
+  ]).catch((err: unknown) => {
+    throw new KnowledgeStatusError(safeErrorMessage(err), { cause: err });
+  });
   if (statusRes.code !== 0) {
     // Preserve the status error even if clearing the stale artifact fails.
     await removeNoFollow(wa.anchor, `${wa.prefix}.haive/${name}`).catch(() => undefined);
-    throw new Error(
+    throw new KnowledgeStatusError(
       `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
     );
   }

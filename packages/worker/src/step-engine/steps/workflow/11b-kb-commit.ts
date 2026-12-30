@@ -2,7 +2,11 @@ import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { parsePorcelainZ } from './_commit-diff.js';
-import { KB_COMMIT_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
+import {
+  KB_COMMIT_DIFF_ARTIFACT_NAME,
+  buildKnowledgeDiffArtifact,
+  KnowledgeStatusError,
+} from './_knowledge-diff.js';
 import { KB_PATHSPECS, commitKnowledgeTrees, gitRun } from './_kb-commit.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 
@@ -136,6 +140,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         artifactName: KB_COMMIT_DIFF_ARTIFACT_NAME,
       });
     } catch (err) {
+      if (err instanceof KnowledgeStatusError) throw err;
       ctx.logger.warn({ err }, 'failed to build kb-commit knowledge diff artifact');
     }
     return {
