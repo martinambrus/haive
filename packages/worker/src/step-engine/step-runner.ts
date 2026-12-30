@@ -1672,6 +1672,20 @@ async function resolveAiFixPhase(
     // the fix didn't help, apply fails again and re-surfaces the error.
     const updated = await db.transaction(async (tx) => {
       await markCompletedInvocationConsumed(tx, current.id, invocation.id);
+      // Keep the repair id after clearing the request. Superseding a completed repair
+      // would hide its terminal and usage, and consumed generators still cost an attempt.
+      if (stepDef.llm?.retry) {
+        await tx
+          .insert(schema.taskEvents)
+          .values({
+            id: invocation.id,
+            taskId: current.taskId,
+            taskStepId: current.id,
+            eventType: 'step.ai_fix_consumed',
+            payload: { invocationId: invocation.id },
+          })
+          .onConflictDoNothing();
+      }
       return updateOwnedStep(tx, current.id, { aiFixContext: null });
     });
     return { resolved: true, current: updated };
@@ -6729,10 +6743,9 @@ async function markLatestInvocationConsumed(
   else await consume(db);
 }
 
-/** Count the LLM invocations already spent on this step (non-superseded,
- *  non-agent_mining). Drives the llm.retry attempt cap; durable across worker
- *  restarts because every attempt — including consumed prior ones — is its own
- *  cli_invocations row. */
+/** Count the generator invocations already spent on this step (non-superseded,
+ *  non-agent_mining, excluding Retry with AI repairs). The llm.retry cap survives
+ *  restarts because every attempt, including consumed ones, has its own row. */
 async function countLlmAttempts(db: Database, taskStepId: string): Promise<number> {
   const rows = await db
     .select({ id: schema.cliInvocations.id })
@@ -6742,6 +6755,9 @@ async function countLlmAttempts(db: Database, taskStepId: string): Promise<numbe
         eq(schema.cliInvocations.taskStepId, taskStepId),
         isNull(schema.cliInvocations.supersededAt),
         ne(schema.cliInvocations.mode, 'agent_mining'),
+        sql`not exists (select 1 from ${schema.taskEvents}
+          where ${schema.taskEvents.id} = ${schema.cliInvocations.id}
+            and ${schema.taskEvents.eventType} = 'step.ai_fix_consumed')`,
       ),
     );
   return rows.length;

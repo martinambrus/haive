@@ -184,14 +184,23 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
             from: (table: unknown) => {
               const tableName = tableNameOf(table);
               // Every row of the table, for the un-limited/un-ordered form of the query.
-              const allRows = async () =>
-                tableName === 'task_steps' && state.taskStepRow.id
-                  ? [state.taskStepRow]
-                  : tableName === 'cli_invocations'
-                    ? invocations().filter(
-                        (run) => !run.supersededAt && run.mode !== 'agent_mining',
-                      )
-                    : [];
+              const allRows = async (condition: SQL) => {
+                if (tableName === 'task_steps' && state.taskStepRow.id) return [state.taskStepRow];
+                if (tableName !== 'cli_invocations') return [];
+                const { sql } = new PgDialect().sqlToQuery(condition);
+                const rows = invocations().filter(
+                  (run) => !run.supersededAt && run.mode !== 'agent_mining',
+                );
+                if (!sql.includes('step.ai_fix_consumed')) return rows;
+                expect(sql).toContain('not exists');
+                expect(sql).toContain('"task_events"."id" = "cli_invocations"."id"');
+                const repairs = new Set(
+                  state.inserts
+                    .filter(({ row }) => row.eventType === 'step.ai_fix_consumed')
+                    .map(({ row }) => row.id),
+                );
+                return rows.filter((run) => !repairs.has(run.id));
+              };
               return {
                 where: (_cond: SQL) => ({
                   limit: async (_n: number) => {
@@ -250,7 +259,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
                   // without this the await yielded the builder object itself — not iterable, so
                   // the dispatch threw and the step came back `failed`.
                   then: (onOk: (r: unknown) => unknown, onErr?: (e: unknown) => unknown) =>
-                    allRows().then(onOk, onErr),
+                    allRows(_cond).then(onOk, onErr),
                   // The lock a run is recorded under: the row, while it is still the pass's own.
                   for: async () =>
                     tableName === 'task_steps' &&
@@ -2560,6 +2569,37 @@ describe('advanceStep LLM phase', () => {
       expect(enqueueCliInvocation).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps both Gate 3 message attempts after a repair across advances', async () => {
+    const { state, advance, enqueueCliInvocation } = retryFixture(gate3CommitStep);
+    state.taskStepRow.detectOutput = {
+      hasGit: true,
+      workspacePath: '/tmp',
+      dirtyFiles: 1,
+      diffSummary: 'a.txt | 1 +',
+      diffArtifactPath: null,
+      changedFileCount: 1,
+      diffArtifactTruncated: false,
+    };
+    expect((await advance()).status).toBe('waiting_cli');
+    const repairId = state.cliInvocationRow!.id;
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      rawOutput: 'fixed',
+    });
+    expect((await advance()).status).toBe('waiting_cli');
+    expect(state.taskStepRow.aiFixContext).toBeNull();
+    expect(state.cliInvocationHistory).toContainEqual(
+      expect.objectContaining({ id: repairId, consumedAt: expect.any(Date) }),
+    );
+    for (const status of ['waiting_cli', 'waiting_form']) {
+      expect(state.cliInvocationRow!.prompt).toContain('Write a git commit message');
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+      expect((await advance()).status).toBe(status);
+    }
+    expect(enqueueCliInvocation).toHaveBeenCalledTimes(3);
+  });
 
   it('waits for the recorded repair even with a newer stale result on the same step', async () => {
     const { state, advance, enqueueCliInvocation } = retryFixture();
