@@ -1,5 +1,9 @@
 import { gitTemplate } from '../../../../test/support/git-template.js';
-import { ensurePlanMergeWorktree, planConfirmationTip } from '../../../plan/merge.js';
+import {
+  ensurePlanMergeWorktree,
+  planConfirmationTip,
+  replacedResolutions,
+} from '../../../plan/merge.js';
 import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -490,6 +494,23 @@ it('does not cross an unpushed legacy landing after a checkout reset', async () 
     /checkout moved back/i,
   );
   expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(answer);
+});
+
+it('lists the first replaced resolution when Revise follows a dropped legacy landing', async () => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const first = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await git(local, ['merge', '--ff-only', first]);
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  await planMergeStep.detect!(ctx);
+  const sha = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect((await git(wt, ['rev-parse', 'HEAD^1'])).trim()).toBe(first);
+  await git(local, ['reset', '--hard', head]);
+  await git(wt, ['reset', '--hard', head]);
+  // The new merge took the incoming README cleanly, replacing the first answer.
+  await git(wt, ['restore', '--staged', '--source=origin/main', 'README.md']);
+  expect(await replacedResolutions(wt, { sha, head })).toContain('README.md');
 });
 
 it('confirms legacy stacked answers on an unmoved checkout', async () => {
