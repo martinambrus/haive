@@ -331,7 +331,9 @@ function buildPrompt(d: PlanMergeDetect): string {
           '',
         ]
       : []),
-    ...(d.priorResolution ? [...priorResolutionLines(d.transcript, d.priorResolution), ''] : []),
+    ...(d.priorResolution
+      ? [...priorResolutionLines(d.transcript, d.priorResolution, conflictTotal(d) === 0), '']
+      : []),
     ...(conflictTotal(d)
       ? [
           'Resolve EVERY conflict by EDITING those files: remove the <<<<<<< / ======= / >>>>>>>',
@@ -585,7 +587,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
       const blocker = await mergeFixBlocker(d.worktreePath);
       if (blocker) {
         throw new Error(
-          `${blocker} The conflict is in ${code(d.worktreeRelPath)}. Discard this merge or choose Cancel on the task page. ` +
+          `${blocker} The conflict is in ${code(d.worktreeRelPath)}. Choose Cancel on the task page. ` +
             `From the repository terminal, merge ${code(`refs/remotes/origin/${d.branch}`)} into ${code(d.branch)} in the checkout, resolve the conflict and commit. Then choose Save or Pull.`,
         );
       }

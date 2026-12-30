@@ -170,7 +170,7 @@ describe('plan merge: the answer pass', () => {
     const detected = await planMergeStep.detect!(ctx);
     expect(detected.conflicts).toContain('vendor/lib');
     await expect(planMergeStep.llm!.prepare!({ ctx, detected, formValues: {} })).rejects.toThrow(
-      /vendor\/lib.*\.haive\/worktrees\/plan-merge.*discard.*cancel.*repository terminal.*merge.*checkout.*Save or Pull/i,
+      /vendor\/lib.*\.haive\/worktrees\/plan-merge.*Cancel on the task page.*repository terminal.*merge.*checkout.*Save or Pull/i,
     );
   });
 

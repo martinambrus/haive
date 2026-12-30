@@ -187,6 +187,8 @@ function entryLines(e: PriorEntry): string[] {
 export function priorResolutionLines(
   transcript: { role: string; body: string }[],
   prior: PriorResolution,
+  /** A pass with no conflict reviews what Git merged cleanly; it has nothing to resolve. */
+  reviewOnly = false,
 ): string[] {
   const history = recentTurns(transcript, PRIOR_HISTORY_MAX_CHARS, { keepNewest: false });
   const shown = prior.entries.filter((e) => isListableName(e.path));
@@ -200,8 +202,16 @@ export function priorResolutionLines(
     '## Your previous resolution',
     'REFERENCE ONLY. This is how you resolved these files before the user asked for a change. It is',
     'not the merge in front of you. Review the current files, including any that Git merged',
-    "cleanly. The user's guidance above takes priority. Keep earlier decisions where that",
-    'guidance still allows them. The remote may have changed, so work from the current files.',
+    ...(reviewOnly
+      ? [
+          "cleanly. The user's guidance above takes priority. Keep earlier decisions where that",
+          'guidance still allows them. The remote may have changed, so work from the current files.',
+        ]
+      : [
+          "cleanly. The user's guidance above takes",
+          'priority; where it does not change a decision, keep that decision. The remote may also have',
+          'moved since, so resolve what git shows now, not what it showed then.',
+        ]),
     '',
     ...(prior.unavailable
       ? [
