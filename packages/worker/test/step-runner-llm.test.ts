@@ -101,7 +101,12 @@ import { gate3CommitStep } from '../src/step-engine/steps/workflow/10-gate-3-com
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { PromptTooLargeError } from '../src/cli-adapters/prompt-delivery.js';
 import { AGENT_RULES_MARKER } from '../src/orchestrator/agent-rules.js';
-import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../src/step-engine/steps/_untrusted-repo.js';
+import { HAIVE_OWN_FILES_LINE } from '../src/step-engine/git-merge.js';
+import {
+  REPO_IS_DATA_MERGE_LINES,
+  UNTRUSTED_CLOSE,
+  UNTRUSTED_OPEN,
+} from '../src/step-engine/steps/_untrusted-repo.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalPlanSyncStep } from '../src/step-engine/steps/workflow/01f-external-plan-sync.js';
 import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
@@ -2593,6 +2598,24 @@ describe('advanceStep LLM phase', () => {
     expect(state.cliInvocationRow).toBeNull();
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
   });
+
+  it.each(['plan_merge', 'onboarding'] as const)(
+    'guards the worktree repair prompt for %s',
+    async (workflowType) => {
+      const step = baseStep();
+      step.metadata.workflowType = workflowType;
+      step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+      const { state, advance } = await worktreeFixture(step);
+      expect((await advance()).status).toBe('waiting_cli');
+      const prompt = String(state.cliInvocationRow!.prompt);
+      for (const guard of [REPO_IS_DATA_MERGE_LINES.join('\n'), HAIVE_OWN_FILES_LINE]) {
+        if (workflowType === 'plan_merge') {
+          expect(prompt).toContain(guard);
+          expect(prompt.indexOf(guard)).toBeLessThan(prompt.indexOf('Failure error:'));
+        } else expect(prompt).not.toContain(guard);
+      }
+    },
+  );
 
   it('releases the repair reservation if the working copy belongs to another task', async () => {
     const step = baseStep();
