@@ -1262,11 +1262,14 @@ it('defers a final resumed provider-read failure behind a busy retirement lock a
   const entered = Promise.withResolvers<void>();
   const failRead = Promise.withResolvers<void>();
   const original = new Error('original provider read failure');
-  vi.spyOn(db.query.cliProviders, 'findFirst').mockImplementationOnce(async () => {
-    entered.resolve();
-    await failRead.promise;
-    throw original;
-  });
+  db.query.cliProviders.findFirst = vi
+    .fn()
+    .mockResolvedValue(row)
+    .mockImplementationOnce(async () => {
+      entered.resolve();
+      await failRead.promise;
+      throw original;
+    });
   const job = {
     data: { signOutStarted: true, signOutScope: scope },
     timestamp: Date.now(),
