@@ -75,7 +75,13 @@ export interface ExternalPlanSyncDetect {
 
 export interface ExternalPlanSyncApply {
   decision:
-    'applied' | 'declined' | 'nothing_to_review' | 'tracking_started' | 'not_measured' | 'conflict';
+    | 'applied'
+    | 'declined'
+    | 'nothing_to_review'
+    | 'tracking_started'
+    | 'not_measured'
+    | 'conflict'
+    | 'not_reviewed';
   commitsReviewed: number;
   reviewedThrough: string | null;
   proposed: number;
@@ -403,6 +409,18 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
       };
     }
     const values = (args.formValues ?? {}) as FormValues;
+    // Only the proposal form has applyOps. Continue on a fallback confirm has none.
+    // An empty array is the person's explicit decline; absence is no review.
+    if (ops.length > 0 && (args.autoSubmitted || !Array.isArray(values.applyOps))) {
+      warnHold('proposals_not_shown');
+      return {
+        ...base,
+        decision: 'not_reviewed',
+        proposed: ops.length,
+        summary:
+          'The proposed plan changes were not shown for approval. No changes were applied; the watermark is held.',
+      };
+    }
     const ticked = new Set(
       Array.isArray(values.applyOps)
         ? values.applyOps.filter((v): v is string => typeof v === 'string')
