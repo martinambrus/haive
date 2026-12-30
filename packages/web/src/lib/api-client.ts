@@ -2017,6 +2017,7 @@ export interface PlanMergeFailure {
 
 export interface PlanMergeResponse {
   scratch?:
+    | { reason: 'plan_merge_shared' }
     | { reason: 'plan_merge_unowned'; scratchId: string }
     | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
     | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string }

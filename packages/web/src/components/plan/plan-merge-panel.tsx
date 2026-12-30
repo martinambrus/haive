@@ -310,6 +310,16 @@ export function PlanMergePanel({
     }
   }
 
+  if (!merge && scratch?.reason === 'plan_merge_shared')
+    return (
+      <div
+        role="status"
+        className="rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
+      >
+        <InlineMarkdown body="Another repository using this folder holds the merge. Resolve it from that repository first." />
+      </div>
+    );
+
   if (!merge && scratch?.reason === 'plan_merge_unowned')
     return (
       <>

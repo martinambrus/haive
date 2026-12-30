@@ -1503,13 +1503,18 @@ planRoutes.get('/:id/plan/merge', async (c) => {
 
 // A distinct endpoint keeps a stale Discard from falling through to task cancellation.
 planRoutes.delete('/:id/plan/merge/unowned', requireNewWorkAllowed, async (c) => {
-  const { userId, repositoryId } = await requireOwnedRepo(c);
+  const { userId, repositoryId, repo } = await requireOwnedRepo(c);
   const scratchId = z
     .string()
     .regex(/^[a-f0-9]{64}$/)
     .parse(c.req.query('scratchId'));
   await requireCheckoutAccess(getDb(), repositoryId, { mode: 'mutation' });
   await refuseWhileMergeOpen(repositoryId);
+  const root = repo.storagePath ?? repo.localPath;
+  const scratch = root ? await planScratchRefusal(getDb(), repositoryId, root) : null;
+  if (scratch && scratch.reason !== 'plan_merge_unowned') throw new PlanMergeConflictError(scratch);
+  if (!scratch || scratch.scratchId !== scratchId)
+    throw new HttpError(409, 'The saved merge changed. Refresh the plan before discarding it.');
   await admitUnderFence(getDb());
   try {
     if (await discardUnownedPlanMerge({ repositoryId, userId, scratchId }))

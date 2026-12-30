@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
-import { schema, type DbTx } from '@haive/database';
+import { canonicalUuid, schema, type DbTx } from '@haive/database';
 import {
   isResourceLimitError,
   lstatNoFollow,
@@ -12,6 +12,7 @@ import {
 } from '../fs-safe.js';
 import { hardenGitArgs } from '../git-args.js';
 import { PLAN_MERGE_LIVE_STATUSES } from '../schemas/tasks.js';
+import { lockPlanMerge } from './merge-lock.js';
 import { WORKTREE_SUBDIR } from '../task-worktree.js';
 
 const exec = promisify(execFile);
@@ -107,6 +108,7 @@ export async function checkPlanScratchOwner(root: string, taskId: string) {
 
 export type PlanScratchRefusal =
   | { reason: 'plan_merge_unowned'; scratchId: string }
+  | { reason: 'plan_merge_shared' }
   | { reason: 'plan_merge_unverified' }
   | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
   | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string };
@@ -134,6 +136,31 @@ async function unownedAnswer(root: string, state: string): Promise<PlanScratchRe
   return { reason: 'plan_merge_unowned', scratchId: digest.digest('hex') };
 }
 
+// Ready local imports publish the same path in both columns. Different users
+// can import the same folder and the stored spellings can include dot segments.
+async function scratchRepositories(tx: Pick<DbTx, 'query'>, root: string) {
+  const resolved = path.resolve(root);
+  const rows = await tx.query.repositories.findMany({
+    columns: { id: true, storagePath: true, localPath: true },
+  });
+  return rows
+    .filter((row) =>
+      [row.storagePath, row.localPath].some((value) => value && path.resolve(value) === resolved),
+    )
+    .map((row) => row.id)
+    .sort();
+}
+
+// A discard must exclude starts and revivals under every alias. The order
+// must be independent of which import requested cleanup.
+export async function lockPlanScratch(tx: DbTx, repositoryId: string, root: string) {
+  const ids = await scratchRepositories(tx, root);
+  if (!ids.includes(canonicalUuid(repositoryId)))
+    throw new Error('The repository folder changed. Refresh the plan and try again.');
+  for (const id of ids) await lockPlanMerge(tx, id);
+  return ids;
+}
+
 // The caller holds lockPlanMerge through the start, revival or discard. Legacy scratches
 // predate the owner file. Cancellation time alone cannot identify their owner.
 export async function planScratchRefusal(
@@ -142,21 +169,6 @@ export async function planScratchRefusal(
   root: string,
   reviving?: string,
 ): Promise<PlanScratchRefusal | null> {
-  const scope = and(
-    eq(schema.tasks.repositoryId, repositoryId),
-    eq(schema.tasks.type, 'plan_merge'),
-  );
-  if (reviving) {
-    const live = await tx.query.tasks.findFirst({
-      where: and(
-        scope,
-        ne(schema.tasks.id, reviving),
-        inArray(schema.tasks.status, [...PLAN_MERGE_LIVE_STATUSES]),
-      ),
-      columns: { id: true },
-    });
-    if (live) return { reason: 'plan_merge_open', taskId: live.id };
-  }
   let scratch: Awaited<ReturnType<typeof scratchState>>;
   try {
     scratch = await scratchState(root);
@@ -167,13 +179,34 @@ export async function planScratchRefusal(
     // A refusal, not a server error, so the person learns what to check.
     return { reason: 'plan_merge_unverified' };
   }
+  if (!scratch && !reviving) return null;
+  const ids = await scratchRepositories(tx, root);
+  const own = canonicalUuid(repositoryId);
+  if (!ids.includes(own)) return { reason: 'plan_merge_unverified' };
+  const scope = and(inArray(schema.tasks.repositoryId, ids), eq(schema.tasks.type, 'plan_merge'));
+  const live = await tx.query.tasks.findFirst({
+    where: and(
+      scope,
+      reviving ? ne(schema.tasks.id, reviving) : undefined,
+      inArray(schema.tasks.status, [...PLAN_MERGE_LIVE_STATUSES]),
+    ),
+    columns: { id: true, repositoryId: true },
+  });
+  if (live)
+    return live.repositoryId === own
+      ? { reason: 'plan_merge_open', taskId: live.id }
+      : { reason: 'plan_merge_shared' };
   if (!scratch || !(await holdsAnswer(root, scratch))) return null;
   const candidates = await tx.query.tasks.findMany({
     where: and(scope, scratch.owner ? eq(schema.tasks.id, scratch.owner) : undefined),
-    columns: { id: true, status: true, createdAt: true, completedAt: true },
+    columns: { id: true, repositoryId: true, status: true, createdAt: true, completedAt: true },
     orderBy: [desc(schema.tasks.createdAt), desc(schema.tasks.id)],
   });
   let holder = candidates[0];
+  // A sibling may belong to another user. Never expose its task id or
+  // enqueue its cancellation, even when its conversation already ended.
+  if (scratch.owner && holder && holder.repositoryId !== own)
+    return { reason: 'plan_merge_shared' };
   if (!scratch.owner) {
     // An unmarked scratch predates the owner record, and only task history can name its
     // holder. With no conversation at all, none left it. Otherwise only the latest
@@ -193,6 +226,8 @@ export async function planScratchRefusal(
             : latest,
         undefined,
       );
+      if (holder && holder.repositoryId !== own && holder.status !== 'completed')
+        return { reason: 'plan_merge_shared' };
       if (
         holder?.status !== 'failed' &&
         !(holder?.status === 'cancelled' && holder.id === newest.id)

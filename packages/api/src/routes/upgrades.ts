@@ -1074,6 +1074,7 @@ export async function refuseReviveBesideLive(tx: DbTx, taskId: string): Promise<
   if ('refusal' in verdict) {
     const refusal = verdict.refusal;
     switch (refusal.reason) {
+      case 'plan_merge_shared':
       case 'plan_merge_unowned':
       case 'plan_merge_unverified':
       case 'plan_merge_cancelled':

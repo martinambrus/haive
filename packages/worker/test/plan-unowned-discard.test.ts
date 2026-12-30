@@ -23,6 +23,59 @@ const checkout = gitTemplate(async (root) => {
   git(root, 'commit', '--allow-empty', '-m', 'base');
 });
 
+it.each(['running', 'failed', 'completed', 'cancelled'])(
+  'protects another import’s %s scratch from a stale Discard',
+  async (status) => {
+    const { dir: root } = await checkout.copy();
+    const scratch = join(root, '.haive/worktrees/plan-merge');
+    git(root, 'worktree', 'add', '--detach', scratch);
+    git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+    const repositoryId = randomUUID(),
+      userId = randomUUID(),
+      alias = randomUUID(),
+      owner = randomUUID();
+    const fake = createFakeDb({
+      repositories: schema.repositories,
+      tasks: schema.tasks,
+      taskEvents: schema.taskEvents,
+    });
+    const db = fake.db as unknown as Database;
+    h.db = db;
+    const repo = {
+      status: 'ready',
+      source: 'local_path',
+      writable: false,
+      localPath: root,
+      storagePath: root,
+    };
+    fake.insert(schema.repositories, { ...repo, id: repositoryId, userId });
+    await writeFile(join(root, '.git/worktrees/plan-merge/haive-plan-task'), owner);
+    const old = await planScratchRefusal(db, repositoryId, root);
+    if (old?.reason !== 'plan_merge_unowned') throw new Error('Expected an unowned answer');
+    const otherUser = randomUUID();
+    fake.insert(schema.repositories, { ...repo, id: alias, userId: otherUser });
+    fake.insert(schema.tasks, {
+      id: owner,
+      type: 'plan_merge',
+      title: 'Merge',
+      repositoryId: alias,
+      userId: otherUser,
+      status,
+    });
+    expect
+      .soft(await planScratchRefusal(db, repositoryId, root))
+      .toEqual({ reason: 'plan_merge_shared' });
+    const result = discardUnownedPlanMerge({
+      repositoryId,
+      userId,
+      scratchId: old.scratchId,
+    });
+    if (status === 'running') await expect.soft(result).rejects.toThrow(/open/i);
+    else await expect.soft(result).resolves.toBe(false);
+    expect(git(root, 'worktree', 'list', '--porcelain')).toContain(scratch);
+  },
+);
+
 it('discards only the shown unowned detached scratch under the checkout lease and merge lock', async () => {
   const { dir: root } = await checkout.copy();
   const scratch = join(root, '.haive/worktrees/plan-merge');
@@ -50,7 +103,7 @@ it('discards only the shown unowned detached scratch under the checkout lease an
     source: 'local_path',
     writable: false,
     localPath: root,
-    storagePath: null,
+    storagePath: root,
   });
   const task = { repositoryId, userId, type: 'plan_merge', title: 'Merge' };
   const id = randomUUID();
@@ -92,6 +145,7 @@ it('discards only the shown unowned detached scratch under the checkout lease an
   // A second read-only import of this folder shares the same physical scratch.
   const alias = randomUUID();
   const live = randomUUID();
+  const stale = await shown();
   fake.insert(schema.repositories, {
     id: alias,
     userId,
@@ -99,11 +153,18 @@ it('discards only the shown unowned detached scratch under the checkout lease an
     source: 'local_path',
     writable: false,
     localPath: root,
-    storagePath: null,
+    storagePath: root,
   });
   fake.insert(schema.tasks, { ...task, id: live, repositoryId: alias, status: 'running' });
-  await expect(discard(await shown())).rejects.toThrow(/open/i);
-  fake.patch(schema.tasks, live, { status: 'completed' });
+  await expect(planScratchRefusal(db, repositoryId, root)).resolves.toEqual({
+    reason: 'plan_merge_shared',
+  });
+  await expect(discard(stale)).rejects.toThrow(/open/i);
+  fake.patch(schema.tasks, live, {
+    status: 'completed',
+    createdAt: new Date(0),
+    completedAt: new Date(0),
+  });
   expect(await discard(await shown())).toBe(true);
   expect(git(root, 'worktree', 'list', '--porcelain')).not.toContain(scratch);
   expect(git(root, 'worktree', 'list', '--porcelain')).toContain(other);

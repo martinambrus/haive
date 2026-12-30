@@ -22,7 +22,7 @@ import {
   type PlanMirrorJobResult,
 } from '@haive/shared';
 import { lockPlanMerge } from '@haive/shared/plan';
-import { planScratchRefusal } from '@haive/shared/plan-merge-admission';
+import { lockPlanScratch, planScratchRefusal } from '@haive/shared/plan-merge-admission';
 import { safeErrorDetails, safeErrorForTransport } from '@haive/shared/logger';
 import type {
   HaiveDataFailure,
@@ -536,23 +536,8 @@ export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Pr
       });
       const root = repo?.storagePath ?? repo?.localPath;
       if (!repo || !root) return false;
-      // Two read-only imports can share this scratch. Lock their conversations
-      // in the same order so neither can start while the other discards.
-      const repositories = repo.storagePath
-        ? [{ id: repositoryId }]
-        : await tx.query.repositories.findMany({
-            where: and(
-              isNull(schema.repositories.storagePath),
-              eq(schema.repositories.localPath, root),
-            ),
-            columns: { id: true },
-            orderBy: [asc(schema.repositories.id)],
-          });
-      if (!repositories.length) return false;
-      for (const { id } of repositories) {
-        await lockPlanMerge(tx, id);
-        await refuseOpenPlanMerge(tx, id);
-      }
+      const ids = await lockPlanScratch(tx, repositoryId, root);
+      for (const id of ids) await refuseOpenPlanMerge(tx, id);
       const refusal = await planScratchRefusal(tx, repositoryId, root);
       if (refusal?.reason !== 'plan_merge_unowned' || refusal.scratchId !== scratchId) return false;
       const scratch = planMergeWorktreePath(root);

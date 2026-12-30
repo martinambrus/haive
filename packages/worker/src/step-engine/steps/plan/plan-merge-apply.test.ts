@@ -126,6 +126,7 @@ function fakeDb() {
         findMany: async () => flags.others,
       },
       repositories: {
+        findMany: async () => [{ id: 'r1', storagePath: flags.repoPath }],
         findFirst: async () => ({ credentialsSecretId: null, storagePath: flags.repoPath }),
       },
       users: {

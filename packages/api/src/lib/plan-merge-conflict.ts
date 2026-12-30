@@ -9,6 +9,8 @@ function message(refusal: PlanScratchRefusal) {
       return `Failed merge task ${refusal.taskId} may still hold an answer. Retry or Cancel it before starting another merge.`;
     case 'plan_merge_open':
       return `Merge task ${refusal.taskId} is already open for this repository.`;
+    case 'plan_merge_shared':
+      return 'Another repository using this folder holds the merge. Resolve it from that repository first.';
     case 'plan_merge_unowned':
       return 'Haive cannot tell which merge task left the saved merge in `.haive/worktrees/plan-merge`. To remove it, open the Plan page and choose Discard. Then try again. Save and Pull still work.';
     case 'plan_merge_unverified':

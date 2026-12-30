@@ -179,6 +179,51 @@ describe('plan merge admission after a failed conversation', () => {
     },
   );
 
+  it.each(['running', 'failed'])(
+    'blocks GET and DELETE for a shared folder with a %s owner',
+    async (status) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-shared-'));
+      try {
+        await cp(template, root, { recursive: true });
+        const scratch = path.join(root, '.haive/worktrees/plan-merge');
+        git(root, 'worktree', 'add', '--detach', scratch);
+        git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+        const alias = randomUUID(),
+          owner = randomUUID(),
+          otherUser = randomUUID();
+        await writeFile(path.join(root, '.git/worktrees/plan-merge/haive-plan-task'), owner);
+        const repo = { source: 'local_path', writable: false, localPath: root, storagePath: root };
+        fake.patch(schema.repositories, REPO, repo);
+        const url = '/' + REPO + '/plan/merge';
+        const old = (await (await app.request(url)).json()) as { scratch: { scratchId: string } };
+        fake.insert(schema.repositories, {
+          ...repo,
+          storagePath: root + '/.',
+          id: alias,
+          status: 'ready',
+          userId: otherUser,
+        });
+        fake.insert(schema.tasks, {
+          id: owner,
+          repositoryId: alias,
+          userId: otherUser,
+          type: 'plan_merge',
+          title: 'Merge',
+          status,
+        });
+        const state = (await (await app.request(url)).json()) as { scratch: unknown };
+        expect.soft(state.scratch).toEqual({ reason: 'plan_merge_shared' });
+        const response = await app.request(url + '/unowned?scratchId=' + old.scratch.scratchId, {
+          method: 'DELETE',
+        });
+        expect.soft(await response.json()).toMatchObject({ code: 'plan_merge_shared' });
+        expect(discardUnownedPlanMerge).not.toHaveBeenCalled();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   // An unmarked scratch: only task history can name its holder.
   it.each([
     [
