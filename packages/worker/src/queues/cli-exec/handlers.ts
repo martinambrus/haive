@@ -1907,7 +1907,13 @@ export async function handleSignOutJob(
         log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
       }
     }
-    if (!retired && (await deferSignOutRetirement(job!, retirement))) throw new DelayedError();
+    if (!retired) {
+      if (await deferSignOutRetirement(job!, retirement)) throw new DelayedError();
+      log.warn(
+        { providerId: payload.providerId, scope: retirement.scope },
+        'sign-out marker left: retirement deadline passed or deferral failed',
+      );
+    }
     if (retirement.error !== undefined) throw new UnrecoverableError(retirement.error);
     return retirement.result!;
   }
@@ -1918,10 +1924,13 @@ async function retireFailedResumedSignOut(
   db: Database,
   payload: CliSignOutJobPayload,
   job: Job,
+  failure: unknown,
 ): Promise<void> {
   const scope = job.data.signOutScope;
   if (typeof scope !== 'string') return;
   let lock: CliAuthLock | null = null;
+  let retirement: SignOutRetirement | undefined;
+  let retired = false;
   try {
     const row = await db.query.cliProviders.findFirst({
       where: eq(schema.cliProviders.id, payload.providerId),
@@ -1933,8 +1942,19 @@ async function retireFailedResumedSignOut(
       (payload.authGeneration !== undefined && payload.authGeneration !== row.authGeneration)
     )
       return;
+    retirement = {
+      scope,
+      generation: row.authGeneration,
+      deadline:
+        (job.timestamp ?? job.data.authContentionStartedAt ?? Date.now()) +
+        CLI_SIGN_OUT_AUTH_WAIT_MS,
+      error: safeErrorMessage(failure),
+    };
     lock = await tryCliAuthLock(db, scope);
-    if (lock) await retireSignOutMarker(db, payload, scope, row.authGeneration, lock);
+    if (lock) {
+      await retireSignOutMarker(db, payload, scope, row.authGeneration, lock);
+      retired = true;
+    }
   } catch (err) {
     log.error({ err, providerId: payload.providerId, scope }, 'sign-out marker retirement failed');
   } finally {
@@ -1943,6 +1963,17 @@ async function retireFailedResumedSignOut(
     } catch (err) {
       log.warn({ err, providerId: payload.providerId }, 'sign-out lock release failed');
     }
+  }
+  if (retirement && !retired) {
+    log.warn(
+      { err: failure, providerId: payload.providerId, jobId: job.id },
+      'sign-out failed; marker retirement deferred',
+    );
+    if (await deferSignOutRetirement(job, retirement)) throw new DelayedError();
+    log.warn(
+      { providerId: payload.providerId, scope },
+      'sign-out marker left: retirement deadline passed or deferral failed',
+    );
   }
 }
 
@@ -2012,7 +2043,7 @@ async function runSignOutJob(
       !(err instanceof DelayedError) &&
       (err instanceof UnrecoverableError || job.attemptsMade + 1 >= (job.opts?.attempts ?? 1))
     ) {
-      await retireFailedResumedSignOut(db, payload, job);
+      await retireFailedResumedSignOut(db, payload, job, err);
     }
     throw err;
   }
@@ -2309,25 +2340,27 @@ async function runSignOutJob(
         }
       }
     }
-    if (
-      deferRetirement &&
-      !markerRetired &&
-      job &&
-      (await deferSignOutRetirement(job, {
-        scope: markerScope!,
-        generation: markerGeneration,
-        deadline: (enqueuedAt ?? Date.now()) + CLI_SIGN_OUT_AUTH_WAIT_MS,
-        ...outcome,
-      }))
-    ) {
-      // The DelayedError replaces the job's error, so the original one is logged here or nowhere.
+    if (deferRetirement && !markerRetired && job) {
+      // The DelayedError replaces the job's error, so log it before deferring.
       if (failure !== undefined) {
         log.warn(
           { err: failure, providerId: payload.providerId, jobId: job.id },
           'sign-out failed; marker retirement deferred',
         );
       }
-      throw new DelayedError();
+      if (
+        await deferSignOutRetirement(job, {
+          scope: markerScope!,
+          generation: markerGeneration,
+          deadline: (enqueuedAt ?? Date.now()) + CLI_SIGN_OUT_AUTH_WAIT_MS,
+          ...outcome,
+        })
+      )
+        throw new DelayedError();
+      log.warn(
+        { providerId: payload.providerId, scope: markerScope },
+        'sign-out marker left: retirement deadline passed or deferral failed',
+      );
     }
   }
 }

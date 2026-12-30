@@ -1239,9 +1239,161 @@ it.each(['retry', 'generation', 'user', 'scope', 'busy', 'deferred'] as const)(
       job as never,
     ).catch((e) => e);
     if (mode === 'user') expect(result).toMatchObject({ ok: false });
-    else expect(result.name).toBe(mode === 'deferred' ? 'DelayedError' : 'Error');
+    else
+      expect(result.name).toBe(mode === 'deferred' || mode === 'busy' ? 'DelayedError' : 'Error');
     expect(calls.updateSet).toBeNull();
     expect(lock.acquire.mock.calls.length).toBeLessThanOrEqual(2);
-    if (mode === 'deferred') expect(job.moveToDelayed).toHaveBeenCalledOnce();
+    if (mode === 'deferred' || mode === 'busy') expect(job.moveToDelayed).toHaveBeenCalledOnce();
   },
 );
+
+it('defers a final resumed provider-read failure behind a busy retirement lock and replays its safe error', async () => {
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const { safeErrorMessage } = await import('@haive/shared');
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'same',
+    authSignOutScope: '',
+  };
+  const scope = cliAuthScope({ ...row, name: 'codex' });
+  row.authSignOutScope = scope;
+  const calls: DbCalls = { updateSet: null };
+  const db = makeDb(row, calls);
+  const entered = Promise.withResolvers<void>();
+  const failRead = Promise.withResolvers<void>();
+  const original = new Error('original provider read failure');
+  vi.spyOn(db.query.cliProviders, 'findFirst').mockImplementationOnce(async () => {
+    entered.resolve();
+    await failRead.promise;
+    throw original;
+  });
+  const job = {
+    data: { signOutStarted: true, signOutScope: scope },
+    timestamp: Date.now(),
+    token: 'token',
+    attemptsMade: 0,
+    opts: { attempts: 1 },
+    updateData: vi.fn(async (data: any) => {
+      job.data = data;
+    }),
+    moveToDelayed: vi.fn(async () => {}),
+  };
+  const runner = makeRunner();
+  runner.volumeExists = vi.fn();
+  const warning = vi.spyOn(log, 'warn');
+  try {
+    const pending = handleSignOutJob(
+      db,
+      { providerId: row.id, userId: row.userId },
+      runner,
+      job as never,
+    );
+    const outcome = pending.catch((err) => err);
+    await entered.promise;
+    lock.acquire.mockResolvedValueOnce(null);
+    failRead.resolve();
+    expect(await outcome).toMatchObject({ name: 'DelayedError' });
+    expect(job.data).toMatchObject({
+      signOutRetirement: {
+        scope,
+        generation: 'same',
+        error: safeErrorMessage(original),
+        deadline: job.timestamp + CLI_SIGN_OUT_AUTH_WAIT_MS,
+      },
+    });
+    expect(job.moveToDelayed).toHaveBeenCalledOnce();
+    expect(calls.updateSet).toBeNull();
+    expect(warning).toHaveBeenCalledWith(
+      expect.objectContaining({ err: original, providerId: row.id }),
+      'sign-out failed; marker retirement deferred',
+    );
+    expect(warning.mock.invocationCallOrder[0]).toBeLessThan(
+      job.updateData.mock.invocationCallOrder[0]!,
+    );
+    await expect(
+      handleSignOutJob(db, { providerId: row.id, userId: row.userId }, runner, job as never),
+    ).rejects.toMatchObject({ name: 'UnrecoverableError', message: safeErrorMessage(original) });
+    expect(calls.updateSet).toEqual({ authSignOutScope: null });
+    expect(runner.volumeExists).not.toHaveBeenCalled();
+  } finally {
+    failRead.resolve();
+    warning.mockRestore();
+  }
+});
+
+it.each([
+  ['resumed', 'deadline'],
+  ['resumed', 'defer-failed'],
+  ['main', 'deadline'],
+  ['main', 'defer-failed'],
+  ['replay', 'deadline'],
+  ['replay', 'defer-failed'],
+] as const)('warns when %s retirement leaves a marker after %s', async (path, reason) => {
+  vi.useFakeTimers();
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const { CliAuthLockLostError } = await import('@haive/database');
+  const row = {
+    ...makeProviderRow({ name: 'codex' }),
+    authGeneration: 'same',
+    authSignOutScope: '',
+  };
+  const scope = cliAuthScope({ ...row, name: 'codex' });
+  row.authSignOutScope = scope;
+  const calls: DbCalls = { updateSet: null };
+  const db = makeDb(row, calls);
+  const original = new Error('original failure');
+  const job = {
+    data: { signOutStarted: true, signOutScope: scope } as Record<string, unknown>,
+    timestamp: reason === 'deadline' ? Date.now() - CLI_SIGN_OUT_AUTH_WAIT_MS - 1 : Date.now(),
+    token: 'token',
+    attemptsMade: 0,
+    opts: { attempts: 1 },
+    updateData: vi.fn(async (data: any) => {
+      job.data = data;
+    }),
+    moveToDelayed: vi.fn(async () => {
+      throw new Error('defer refused');
+    }),
+  };
+  const runner = makeRunner();
+  if (path === 'resumed') {
+    vi.spyOn(db.query.cliProviders, 'findFirst').mockRejectedValueOnce(original);
+    lock.acquire.mockResolvedValueOnce(null);
+  } else if (path === 'main') {
+    runner.volumeExists = async () => {
+      lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
+      throw original;
+    };
+    lock.acquire.mockResolvedValueOnce(lock.release).mockResolvedValueOnce(null);
+  } else {
+    job.data.signOutRetirement = {
+      scope,
+      generation: 'same',
+      deadline: job.timestamp + CLI_SIGN_OUT_AUTH_WAIT_MS,
+      error: original.message,
+    };
+    lock.acquire.mockResolvedValueOnce(null);
+  }
+  const warning = vi.spyOn(log, 'warn');
+  try {
+    const result = handleSignOutJob(
+      db,
+      { providerId: row.id, userId: row.userId },
+      runner,
+      job as never,
+    ).catch((err) => err);
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({ message: original.message });
+    expect(warning).toHaveBeenCalledWith(
+      { providerId: row.id, scope },
+      'sign-out marker left: retirement deadline passed or deferral failed',
+    );
+    if (reason === 'deadline') expect(job.moveToDelayed).not.toHaveBeenCalled();
+    else expect(job.moveToDelayed).toHaveBeenCalled();
+    expect(calls.updateSet?.authSignOutScope).not.toBeNull();
+  } finally {
+    warning.mockRestore();
+    lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
+    vi.useRealTimers();
+  }
+});
