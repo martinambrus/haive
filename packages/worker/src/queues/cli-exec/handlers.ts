@@ -2026,6 +2026,7 @@ async function runSignOutJob(
   let markerRetired = false;
   let retireMarker = false;
   let outcome: Pick<SignOutRetirement, 'result' | 'error'> = {};
+  let failure: unknown;
   try {
     // The read before the lock is only for its namespace. A login may have completed
     // while it was being acquired, so judge the generation only from this fresh row.
@@ -2248,6 +2249,7 @@ async function runSignOutJob(
         job.attemptsMade + 1 >= (job.opts?.attempts ?? 1)
       );
     outcome.error = safeErrorMessage(err);
+    failure = err;
     throw err;
   } finally {
     let released = false;
@@ -2317,8 +2319,16 @@ async function runSignOutJob(
         deadline: (enqueuedAt ?? Date.now()) + CLI_SIGN_OUT_AUTH_WAIT_MS,
         ...outcome,
       }))
-    )
+    ) {
+      // The DelayedError replaces the job's error, so the original one is logged here or nowhere.
+      if (failure !== undefined) {
+        log.warn(
+          { err: failure, providerId: payload.providerId, jobId: job.id },
+          'sign-out failed; marker retirement deferred',
+        );
+      }
       throw new DelayedError();
+    }
   }
 }
 

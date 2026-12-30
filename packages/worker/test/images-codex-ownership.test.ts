@@ -170,7 +170,6 @@ it('tracks the probe before spawn and between version and auth effects', async (
   resume();
   await pending;
   record('settled');
-  process.stdout.write(`probe lifetime trace: ${JSON.stringify(trace)}\n`);
   expect(trace).toEqual([
     ['before spawn', 1],
     ['version in flight', 2],
