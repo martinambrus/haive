@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
 import { ConfigUnavailableError } from '@haive/shared';
 import type { ClaimDeferredUnit } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from './task-claims.js';
@@ -1728,7 +1730,12 @@ async function resolveAiFixPhase(
     )
       return failDispatch(db, current, MISSING_REPAIR_WORKTREE);
     workspace = await resolveInvocationWorkerTree(db, params.taskId, worktreeRel);
-    if (!workspace || workspace === params.repoPath)
+    // Save or Pull can discard an idle scratch while the failed step retains its path.
+    if (
+      workspace !== join(params.repoPath, worktreeRel) ||
+      (await lstatNoFollow(params.repoPath, worktreeRel, { rethrow: RESOURCE_LIMITS }))?.kind !==
+        'directory'
+    )
       return failDispatch(db, current, MISSING_REPAIR_WORKTREE);
   }
 

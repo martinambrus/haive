@@ -12,12 +12,16 @@ vi.mock('../src/step-engine/steps/workflow/_check-tamper-store.js', () => ({
 }));
 import { loadTamperHistory } from '../src/step-engine/steps/workflow/_check-tamper-store.js';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as boundary from '../src/repo/worktree-git-boundary.js';
 import {
   MAX_AUTH_PROBE_UNKNOWNS,
   CliAuthRetryableError,
   CliLoginRequiredError,
 } from '../src/sandbox/cli-auth-errors.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { StepPrepareParkError, TaskCancelledError } from '@haive/shared/step';
 vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', () => ({
@@ -2490,6 +2494,7 @@ describe('advanceStep LLM phase', () => {
   function retryFixture(
     stepDef = baseStep(),
     providers: CliProviderRecord[] | null = [makeProvider()],
+    repoPath = '/tmp',
   ) {
     const state = freshState();
     state.cliInvocationHistory = [];
@@ -2505,8 +2510,8 @@ describe('advanceStep LLM phase', () => {
         db: makeMockDb(state),
         taskId: 'task-1',
         userId: 'user-1',
-        repoPath: '/tmp',
-        workspacePath: '/tmp',
+        repoPath,
+        workspacePath: repoPath,
         cliProviderId: 'prov-1',
         stepDef,
         providers: providers ?? undefined,
@@ -2515,12 +2520,38 @@ describe('advanceStep LLM phase', () => {
     return { state, advance, enqueueCliInvocation };
   }
 
+  const worktreeRel = '.haive/worktrees/plan-merge';
+  async function worktreeFixture(step: StepDefinition, exists = true) {
+    const root = await mkdtemp(join(tmpdir(), 'repair-'));
+    const workspace = join(root, worktreeRel);
+    const resolve = vi.spyOn(boundary, 'resolveInvocationWorkerTree').mockResolvedValue(workspace);
+    onTestFinished(async () => {
+      resolve.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    });
+    if (exists) await mkdir(workspace, { recursive: true });
+    const fixture = retryFixture(step, undefined, root);
+    fixture.state.taskStepRow.detectOutput = { worktreeRelPath: worktreeRel };
+    return { ...fixture, workspace };
+  }
+
+  it('refuses a repair after the saved working copy was removed', async () => {
+    const step = baseStep();
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    const { state, advance, enqueueCliInvocation } = await worktreeFixture(step, false);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: "Retry with AI could not find this step's working copy, so use Retry to continue.",
+    });
+    expect(state.cliInvocationRow).toBeNull();
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+  });
+
   it('uses the saved plan merge working copy for repair dispatch, capture and enqueue', async () => {
-    const worktreeRel = '.haive/worktrees/plan-merge';
     const step = baseStep();
     const resolver = vi.fn(planMergeStep.llm!.worktreeRel!);
     step.llm!.worktreeRel = resolver;
-    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    const { state, advance, enqueueCliInvocation, workspace } = await worktreeFixture(step);
     const detectOutput = { worktreeRelPath: worktreeRel };
     const formValues = { choice: 'keep' };
     Object.assign(state.taskStepRow, { detectOutput, formValues });
@@ -2530,11 +2561,11 @@ describe('advanceStep LLM phase', () => {
       expect(resolver).toHaveBeenCalledWith({ detected: detectOutput, formValues });
       expect(dispatch.mock.calls[0]![2]).toMatchObject({
         worktreeRel,
-        invokeOpts: { cwd: `/tmp/${worktreeRel}` },
+        invokeOpts: { cwd: workspace },
       });
       expect(beginFixTestCapture).toHaveBeenLastCalledWith(
         expect.anything(),
-        expect.objectContaining({ workspace: `/tmp/${worktreeRel}`, worktreeRel }),
+        expect.objectContaining({ workspace, worktreeRel }),
       );
       expect(enqueueCliInvocation.mock.calls[0]![0]).toMatchObject({ worktreeRel });
       expect(state.cliInvocationRow!.prompt).toContain('Diagnose the root cause');
@@ -2549,7 +2580,7 @@ describe('advanceStep LLM phase', () => {
     step.llm!.prepareWorkspace = async () => {
       throw new Error('The merge worktree belongs to another task.');
     };
-    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    const { state, advance, enqueueCliInvocation } = await worktreeFixture(step);
     expect(await advance()).toMatchObject({
       status: 'failed',
       error: 'The merge worktree belongs to another task.',
