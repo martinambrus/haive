@@ -594,14 +594,20 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     },
     // Each fixer starts from the tree the merge left, whatever an earlier one that failed, was
     // stopped or was re-dispatched left behind.
-    prepareWorkspace: async ({ ctx, detected }) => {
+    prepareWorkspace: async ({ ctx, detected, repair }) => {
       const d = detected as PlanMergeDetect;
       await checkPlanScratchOwner(ctx.repoPath, ctx.taskId);
+      // A collect pass can force-remove the scratch without another fixer. Only an
+      // answer pass with a usable baseline can preserve a repair's stray edits.
+      const refusal =
+        'Retry with AI cannot safely preserve edits in this merge working copy, so use Retry to continue.';
+      if (repair && (!d.fixBaseline || 'unavailable' in d.fixBaseline || !needsAgentPass(d)))
+        throw new Error(refusal);
       if (!d.fixBaseline) return;
       // One git could not record has nothing to report before a first fixer, but one an earlier pass
       // recorded may already hold what its fixer changed.
       if ('unavailable' in d.fixBaseline && !d.fixBaselineReused) return;
-      await moveAsideFixerLeftovers(
+      const leftovers = await moveAsideFixerLeftovers(
         ctx.db,
         d.worktreePath,
         {
@@ -612,6 +618,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         },
         `origin/${d.branch}`,
       );
+      if (repair && leftovers?.unchecked) throw new Error(refusal);
     },
     buildPrompt: ({ detected }) => buildPrompt(detected as PlanMergeDetect),
     bypassStub: () => 'test bypass — no change',

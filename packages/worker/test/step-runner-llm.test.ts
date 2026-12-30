@@ -2574,6 +2574,26 @@ describe('advanceStep LLM phase', () => {
     }
   });
 
+  it('refuses a repair on a plan merge collect pass before it can leave unreported edits', async () => {
+    const step = baseStep();
+    step.metadata.workflowType = 'plan_merge';
+    step.llm = planMergeStep.llm;
+    const { state, advance, enqueueCliInvocation, workspace } = await worktreeFixture(step);
+    state.taskStepRow.detectOutput = {
+      worktreeRelPath: worktreeRel,
+      worktreePath: workspace,
+      conflicts: [],
+      attempts: 0,
+    };
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error:
+        'Retry with AI cannot safely preserve edits in this merge working copy, so use Retry to continue.',
+    });
+    expect(state.cliInvocationRow).toBeNull();
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+  });
+
   it('releases the repair reservation if the working copy belongs to another task', async () => {
     const step = baseStep();
     step.llm!.worktreeRel = () => '.haive/worktrees/plan-merge';

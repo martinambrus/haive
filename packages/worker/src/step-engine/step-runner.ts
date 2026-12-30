@@ -1869,7 +1869,13 @@ async function resolveAiFixPhase(
   // A shared merge tree must still belong to this task before a repair can edit it.
   if (worktreeRel && stepDef.llm?.prepareWorkspace) {
     try {
-      await stepDef.llm.prepareWorkspace({ ctx, detected, formValues, invocationId: invRow.id });
+      await stepDef.llm.prepareWorkspace({
+        ctx,
+        detected,
+        formValues,
+        invocationId: invRow.id,
+        repair: true,
+      });
     } catch (err) {
       await db
         .update(schema.cliInvocations)

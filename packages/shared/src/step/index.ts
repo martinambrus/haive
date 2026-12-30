@@ -286,7 +286,7 @@ export interface LlmInvocationSpec {
    *  StepPrepareFormError requires allowPreFormDecisionFallback and refuses only this
    *  fresh unqueued reservation, retaining its charge and requiring a real form. */
   prepareWorkspace?: (
-    args: LlmBuildArgs & { ctx: StepContext; invocationId?: string },
+    args: LlmBuildArgs & { ctx: StepContext; invocationId?: string; repair?: true },
   ) => Promise<void>;
   /** Retry the LLM phase when apply() throws — for steps whose output is a strict
    *  JSON contract a flaky model intermittently misses (emits prose, an empty turn,
