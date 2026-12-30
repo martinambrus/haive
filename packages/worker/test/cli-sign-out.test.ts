@@ -994,6 +994,44 @@ it.each(['changed', 'raced', 'failure', 'lost'] as const)(
     }
   },
 );
+it.each(['available', 'deadline', 'lock-error'] as const)(
+  'preserves a saved sign-out result on retirement delivery: %s',
+  async (mode) => {
+    const result = {
+      ok: false,
+      removed: ['already-removed'],
+      failed: [{ name: 'remaining', stderr: 'refused' }],
+    };
+    const calls: DbCalls = { updateSet: null };
+    const db = makeDb(makeProviderRow({ name: 'codex' }), calls);
+    const runner = makeRunner();
+    runner.volumeExists = vi.fn(async () => {
+      throw new Error('removal must not run again');
+    });
+    const job = {
+      data: {
+        signOutRetirement: {
+          scope: 'old-scope',
+          generation: 'same',
+          deadline: Date.now() - 1,
+          result,
+        },
+      },
+      moveToDelayed: vi.fn(async () => {}),
+    };
+    if (mode === 'deadline') lock.acquire.mockResolvedValueOnce(null);
+    if (mode === 'lock-error')
+      lock.acquire.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(
+      handleSignOutJob(db, { providerId: 'provider', userId: 'user' }, runner, job as never),
+    ).resolves.toEqual(result);
+    expect(lock.acquire).toHaveBeenCalledOnce();
+    expect(runner.volumeExists).not.toHaveBeenCalled();
+    expect(job.moveToDelayed).not.toHaveBeenCalled();
+    expect(calls.updateSet).toEqual(mode === 'available' ? { authSignOutScope: null } : null);
+  },
+);
+
 it('does not reassert a lost lock after sign-out has committed marker retirement', async () => {
   const row = {
     ...makeProviderRow({ name: 'codex' }),
@@ -1034,54 +1072,63 @@ it('a cleanup failure preserves the original operation error', async () => {
   }
 });
 
-it('keeps final settlement pending until a contended cleanup scope can retire its resumed marker', async () => {
+it('delays contended marker retirement and replays its saved failure without removing again', async () => {
   vi.useFakeTimers();
+  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
+  const { CliAuthLockLostError } = await import('@haive/database');
   const row = {
     ...makeProviderRow({ name: 'codex' }),
     authGeneration: 'same',
     authSignOutScope: '',
   };
-  const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
   const scope = cliAuthScope({ ...row, name: 'codex' });
   row.authSignOutScope = scope;
   const calls: DbCalls = { updateSet: null };
-  const runner = makeRunner();
+  const db = makeDb(row, calls);
   const original = new Error('original volume failure');
-  runner.volumeExists = async () => {
-    lock.release.assertHeld.mockRejectedValueOnce(
-      new (await import('@haive/database')).CliAuthLockLostError(),
-    );
+  const runner = makeRunner();
+  runner.volumeExists = vi.fn(async () => {
+    lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
     throw original;
+  });
+  const job = {
+    data: { signOutStarted: true, signOutScope: scope },
+    timestamp: Date.now(),
+    token: 'token',
+    attemptsMade: 0,
+    opts: { attempts: 1 },
+    updateData: vi.fn(async (data: any) => {
+      job.data = data;
+    }),
+    moveToDelayed: vi.fn(async () => {}),
   };
   lock.acquire
     .mockResolvedValueOnce(lock.release)
     .mockResolvedValueOnce(null)
-    .mockResolvedValueOnce(null)
     .mockResolvedValue(lock.release);
-  let settled = false;
-  const result = handleSignOutJob(
-    makeDb(row, calls),
-    { providerId: row.id, userId: row.userId, authGeneration: row.authGeneration },
-    runner,
-    {
-      data: { signOutStarted: true, signOutScope: scope },
-      attemptsMade: 0,
-      opts: { attempts: 1 },
-    } as never,
-  )
-    .catch((err: unknown) => err)
-    .finally(() => {
-      settled = true;
-    });
   try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(await result).toBe(original);
+    const result = handleSignOutJob(
+      db,
+      { providerId: row.id, userId: row.userId, authGeneration: 'same' },
+      runner,
+      job as never,
+    ).catch((e) => e);
+    await vi.runAllTimersAsync();
+    expect((await result).name).toBe('DelayedError');
+    expect(lock.acquire).toHaveBeenCalledTimes(2);
+    expect(job.moveToDelayed).toHaveBeenCalledOnce();
+    expect(calls.updateSet).toMatchObject({ authSignOutScope: scope });
+    await expect(
+      handleSignOutJob(
+        db,
+        { providerId: row.id, userId: row.userId, authGeneration: 'same' },
+        runner,
+        job as never,
+      ),
+    ).rejects.toThrow(original.message);
+    expect(runner.volumeExists).toHaveBeenCalledOnce();
     expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
   } finally {
-    await vi.runAllTimersAsync();
-    await result;
     lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
     vi.useRealTimers();
   }
