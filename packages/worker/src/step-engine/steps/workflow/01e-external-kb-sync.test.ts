@@ -2,8 +2,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
-import { KB_DIR } from '@haive/shared/knowledge-paths';
+import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import * as kb from './_kb-commit.js';
+import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
 import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
@@ -259,6 +260,35 @@ describe('a KB review that did not finish', () => {
     expect(out.reviewedThrough).toBeNull();
     expect(stamps).toHaveLength(0);
   });
+  it('removes a declined learnings-only leftover in a real repository', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    const identity = {
+      GIT_AUTHOR_NAME: 'T',
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 'T',
+      GIT_COMMITTER_EMAIL: 't@example.com',
+    };
+    for (const args of [
+      ['init', '-q'],
+      ['commit', '--allow-empty', '-qm', 'init'],
+    ]) {
+      expect((await gitRun(worktreePath, args, identity)).code).toBe(0);
+    }
+    const file = path.join(worktreePath, LEARNINGS_DIR, 'lesson.md');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'earlier unapproved edit');
+    const d = detect({
+      worktreePath,
+      knowledgeDiffArtifactPath: path.join(worktreePath, '.haive', 'external-kb-diff.json'),
+    });
+    const { db } = fakeDb();
+    await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
+    expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).not.toBeNull();
+    await apply(d, { llmOutput: { changes: [] }, formValues: { applyKbSync: false } }, db);
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('previews both trees committed by approval', async () => {
     await prepare(CHANGES, true);
     expect(
@@ -473,6 +503,7 @@ describe('apply', () => {
   });
 
   it('reverts and still stamps when the developer declines', async () => {
+    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
     const { db, stamps } = fakeDb();
     const dir = await scratch();
     const out = await apply(

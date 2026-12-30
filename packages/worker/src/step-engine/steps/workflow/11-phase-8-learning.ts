@@ -1949,7 +1949,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       const kbHasChanges = (kbSync?.changes.length ?? 0) > 0;
       let kbReverted = false;
       if (kbHasChanges && values.keepKbSync === false) {
-        await revertKnowledgeBase(worktreePath);
+        await revertKnowledgeBase(worktreePath, [KB_DIR]);
         kbReverted = true;
         ctx.logger.info({ files: kbSync!.changes.length }, 'feature KB sync reverted by reviewer');
       }

@@ -455,7 +455,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       const keep = typeof kept === 'boolean' ? kept : approved;
       // Only an explicit decline authorises discarding files.
       if (keep === false) {
-        await revertKnowledgeBase(d.worktreePath);
+        await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
         return {
           ...base,
           decision: 'declined',
@@ -504,7 +504,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Continue dispatched the agent) is reverted and held, never stamped as reviewed.
     if (hasEdits && typeof approved !== 'boolean') {
       warnHold('edits_not_shown');
-      await revertKnowledgeBase(d.worktreePath);
+      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
       return {
         ...base,
         decision: 'not_reviewed',
@@ -512,7 +512,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
     if (approved === false && hasEdits) {
-      await revertKnowledgeBase(d.worktreePath);
+      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
       // nagging failure mode, and the step's own Retry is the escape hatch for the other
