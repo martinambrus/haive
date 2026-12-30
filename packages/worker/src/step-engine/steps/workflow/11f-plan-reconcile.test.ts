@@ -358,6 +358,7 @@ describe('unseen proposals control', () => {
     async (formValues) => {
       const out = await apply({ llmOutput: OPS, formValues });
       expect(out.summary).toContain('not shown for approval');
+      expect(out.summary).toContain('Retry this step');
       expect(out.decision).not.toBe('declined');
       expect(out.applied).toBe(0);
     },

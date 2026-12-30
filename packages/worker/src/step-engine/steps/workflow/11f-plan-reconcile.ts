@@ -381,7 +381,7 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     if (ops.length > 0 && (args.autoSubmitted || !Array.isArray(values.applyOps))) {
       result.decision = 'not_reviewed';
       result.summary =
-        'The proposed plan changes were not shown for approval. No plan changes were applied.';
+        'The proposed plan changes were not shown for approval. No plan changes were applied. Retry this step to offer the proposals again.';
       return result;
     }
     const ticked = new Set(
