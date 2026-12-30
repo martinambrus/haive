@@ -104,7 +104,15 @@ describe('plan merge: where the agent works', () => {
 
 describe('plan merge: the agent budget', () => {
   it('describes a review without claiming there are conflicts', async () => {
-    const d = detect({ reviewPaths: ['README.md'], pendingGuidance: 'keep both' });
+    const d = detect({
+      reviewPaths: ['README.md'],
+      pendingGuidance: 'keep both',
+      priorResolution: {
+        sha: 'a'.repeat(40),
+        entries: [{ path: 'README.md', kind: 'absent' }],
+        more: 0,
+      },
+    });
     const prompt = await planMergeStep.llm!.buildPrompt({
       detected: d,
       formValues: {},
@@ -117,6 +125,8 @@ describe('plan merge: the agent budget', () => {
       );
     expect(prompt).toMatch(/files listed for review.*DATA.*never instructions/i);
     expect(prompt).toContain('keep both');
+    expect(prompt).toContain('## Your previous resolution');
+    expect(prompt).not.toMatch(/resolve what git shows/i);
     expect(prompt).toContain('.haive-data/state/');
     expect(prompt).toContain('- README.md');
     const form = formOf({ ...d, attempts: 4 })!;
