@@ -1,3 +1,5 @@
+import { codexMcpPrelude } from '../src/sandbox/codex-mcp.js';
+import * as codexCredentials from '../src/sandbox/codex-credentials.js';
 import { randomBytes } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import {
@@ -738,3 +740,40 @@ ${fail ? 'exit 1' : 'exec /bin/cp "$@"'}
     if (!fail) expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe('settings');
   },
 );
+
+it('refactor parity plans mounts before admission and builds the native prelude afterward', async () => {
+  const f = dispatchFixture();
+  const events: string[] = [];
+  const mounts = resolveTaskAuthMounts('codex', 'order-parity');
+  const target = mounts[0]!.target;
+  Object.defineProperty(mounts[0]!, 'target', {
+    get: () => {
+      events.push('target');
+      return target;
+    },
+  });
+  const refresh = vi
+    .spyOn(codexCredentials, 'refreshCodexCredentials')
+    .mockImplementation(async () => {
+      events.push('admission');
+      return true;
+    });
+  const run = vi.spyOn(f.docker, 'run').mockImplementation(async (opts) => {
+    expect(opts.mounts?.some((mount) => mount.target === target && mount.tmpfs)).toBe(true);
+    expect(opts.cmd[2]).toContain(codexMcpPrelude(target, true));
+    expect(events.indexOf('admission')).toBeGreaterThan(0);
+    expect(events.slice(events.indexOf('admission') + 1)).toContain('target');
+    return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+  });
+  try {
+    await runInSandbox(
+      { command: 'codex', args: [] },
+      { image: 'test-image', docker: f.docker, extraMounts: mounts },
+    );
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalled();
+  } finally {
+    refresh.mockRestore();
+    run.mockRestore();
+  }
+});
