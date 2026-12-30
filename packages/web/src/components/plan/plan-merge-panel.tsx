@@ -211,6 +211,8 @@ export function PlanMergePanel({
   const parked = !discarding && !dead && isAwaitingFormInput(liveStep);
   const form = liveStep?.formSchema as FormSchema | null | undefined;
   const decision = form?.fields.find((field) => field.id === 'decision');
+  // Manual mode pauses before the agent runs. That form accepts no revision or confirmation.
+  const manualPause = parked && !decision;
   const canConfirm =
     decision?.type === 'select' && decision.options.some((option) => option.value === 'confirm');
   const working = merge !== null && !parked && !dead;
@@ -362,7 +364,7 @@ export function PlanMergePanel({
           </div>
         )}
 
-        {parked && (
+        {parked && decision && (
           <>
             <textarea
               value={draft}
@@ -396,18 +398,19 @@ export function PlanMergePanel({
 
         <FormError message={error} />
         <p className="text-[11px] text-neutral-500">
-          {parked && !canConfirm
-            ? 'The merge still needs work. Give the agent new instructions or discard the merge.'
-            : 'Confirm merges the prepared result into your checkout and pushes it. If your branch advanced, Confirm adds a merge with the new checkout commits and pushes them too.'}{' '}
-          The conversation runs as a task,{' '}
+          {manualPause
+            ? 'The agent is waiting for you to continue.'
+            : parked && !canConfirm
+              ? 'The merge still needs work. Give the agent new instructions or discard the merge.'
+              : 'Confirm merges the prepared result into your checkout and pushes it. If your branch advanced, Confirm adds a merge with the new checkout commits and pushes them too.'}{' '}
           <Link
             href={`/tasks/${merge.taskId}`}
             onClick={() => rememberTaskOrigin(`/tasks/${merge.taskId}`, planOrigin(repositoryId))}
             className="text-indigo-300 underline"
           >
-            open it
-          </Link>{' '}
-          to watch the agent work.
+            {manualPause ? 'Continue on the task page' : 'Open the task to watch the agent work'}
+          </Link>
+          .
         </p>
       </div>
     </>

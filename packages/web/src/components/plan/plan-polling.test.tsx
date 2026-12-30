@@ -653,6 +653,10 @@ describe('PlanMergePanel with a merge task', () => {
   };
   const onChanged = vi.fn();
   const onSettled = vi.fn();
+  const panelText = () =>
+    shown()
+      .flatMap((el) => (el.type === 'p' ? el.props.children : []))
+      .join(' ');
   const reportActivity = vi.fn();
   const open = async (response: unknown) => {
     onChanged.mockReset();
@@ -1273,6 +1277,22 @@ describe('PlanMergePanel with a merge task', () => {
     expect(labelled(CONFIRM)).toBeUndefined();
   });
 
+  it('links a manual merge pause to the task without offering a decision or a draft', async () => {
+    const response = taskResponse(PLAN_MERGE_STEP_ID, { parked: true });
+    response.steps[0]!.formSchema.fields = [];
+    response.steps[0]!.statusMessage = 'The merge still needs work';
+    await open(response);
+
+    const link = labelled('Continue on the task page');
+    expect(link?.type).toBe(Link);
+    expect(link?.props.href).toBe('/tasks/task-1');
+    expect(labelled(CONFIRM)).toBeUndefined();
+    expect(labelled('Change something')).toBeUndefined();
+    expect(host('textarea')).toBeUndefined();
+    expect(panelText()).not.toContain('still needs work');
+    expect(labelled('Discard')?.props.disabled).toBe(false);
+  });
+
   it('withholds Confirm when the parked decision offers only revision', async () => {
     const response = taskResponse(PLAN_MERGE_STEP_ID, { parked: true });
     const step = response.steps[0]!;
@@ -1284,6 +1304,8 @@ describe('PlanMergePanel with a merge task', () => {
     await open(response);
     expect(labelled(CONFIRM)).toBeUndefined();
     expect(labelled('Change something')).toBeDefined();
+    expect(labelled('Continue on the task page')).toBeUndefined();
+    expect(panelText()).toContain('still needs work');
     expect(labelled('Discard')).toBeDefined();
   });
 
