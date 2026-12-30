@@ -7,7 +7,12 @@ import {
   admitUnderFence,
   withAdmittedCheckoutMutation,
 } from '../lib/admitted-checkout-mutation.js';
-import { scrubErrorPaths } from '@haive/shared/logger';
+import {
+  QueueAddTimeoutError,
+  QueueOutcomeUnknownError,
+  QueueUnavailableError,
+} from '../lib/queue-bounded.js';
+import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { access } from 'node:fs/promises';
@@ -1519,8 +1524,18 @@ planRoutes.delete('/:id/plan/merge/unowned', requireNewWorkAllowed, async (c) =>
   try {
     if (await discardUnownedPlanMerge({ repositoryId, userId, scratchId }))
       return c.json({ ok: true });
-  } catch {
-    throw new HttpError(409, 'Could not confirm the discard. Refresh the plan and try again.');
+  } catch (err) {
+    if (err instanceof QueueUnavailableError) throw err;
+    logger.warn({ repositoryId, ...safeErrorDetails(err) }, 'plan merge discard did not complete');
+    if (err instanceof QueueAddTimeoutError) throw new QueueOutcomeUnknownError();
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(
+      409,
+      err instanceof Error
+        ? scrubErrorPaths(err)
+        : 'Could not confirm the discard. Refresh the plan and try again.',
+      'plan_merge_discard_failed',
+    );
   }
   throw new HttpError(
     409,

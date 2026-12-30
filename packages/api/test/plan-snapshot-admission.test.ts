@@ -1,14 +1,18 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
-const h = vi.hoisted(() => ({ db: undefined as unknown, lock: vi.fn() }));
+const h = vi.hoisted(() => ({ db: undefined as unknown, lock: vi.fn(), add: vi.fn() }));
 vi.mock('../src/lib/cancel-task.js', () => ({
   enqueueCancelJob: vi.fn(),
   cancelTaskIfOpen: vi.fn(),
 }));
 import { enqueueCancelJob } from '../src/lib/cancel-task.js';
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
-vi.mock('../src/queues.js', () => ({ getTaskQueue: vi.fn() }));
+vi.mock('../src/queues.js', () => ({
+  getTaskQueue: vi.fn(),
+  getPlanMirrorQueue: () => ({ add: h.add }),
+  getPlanMirrorQueueEvents: () => ({}),
+}));
 vi.mock('../src/lib/plan-mirror.js', () => ({
   enqueuePlanMirrorRefresh: vi.fn(),
   pullPlanMirror: vi.fn(),
@@ -39,7 +43,7 @@ import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { configService } from '@haive/shared';
+import { configService, logger } from '@haive/shared';
 import { discardUnownedPlanMerge, pullPlanMirror, savePlanMirror } from '../src/lib/plan-mirror.js';
 import { planRoutes } from '../src/routes/plan.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -219,6 +223,70 @@ describe('plan merge admission after a failed conversation', () => {
         expect.soft(await response.json()).toMatchObject({ code: 'plan_merge_shared' });
         expect(discardUnownedPlanMerge).not.toHaveBeenCalled();
       } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    ['worker', 409, 'plan_merge_discard_failed', /checkout is busy/],
+    ['enqueue', 503, 'queue_outcome_unknown', /may still complete/i],
+    ['wait', 503, 'plan_merge_discard_timeout', /timed out/i],
+    ['offline', 503, 'queue_unavailable', /unavailable/i],
+  ] as const)(
+    'reports a discard %s failure without logging remote text',
+    async (stage, status, code, message) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-discard-'));
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      try {
+        await cp(template, root, { recursive: true });
+        const scratch = path.join(root, '.haive/worktrees/plan-merge');
+        git(root, 'worktree', 'add', '--detach', scratch);
+        git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+        await writeFile(path.join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        const url = '/' + REPO + '/plan/merge';
+        const state = (await (await app.request(url)).json()) as { scratch: { scratchId: string } };
+        const actual = await vi.importActual<typeof import('../src/lib/plan-mirror.js')>(
+          '../src/lib/plan-mirror.js',
+        );
+        vi.mocked(discardUnownedPlanMerge).mockImplementationOnce(actual.discardUnownedPlanMerge);
+        const waiting = Promise.withResolvers<void>();
+        const stalled = () => {
+          waiting.resolve();
+          return new Promise(() => {});
+        };
+        h.add.mockImplementationOnce(async () => {
+          if (stage === 'enqueue') return stalled();
+          if (stage === 'offline') throw new Error('private redis details');
+          return {
+            waitUntilFinished: () => {
+              if (stage === 'wait') return stalled();
+              throw new Error('The checkout is busy at /private/repo');
+            },
+          };
+        });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const pending = app.request(url + '/unowned?scratchId=' + state.scratch.scratchId, {
+          method: 'DELETE',
+        });
+        if (stage === 'enqueue' || stage === 'wait') {
+          await waiting.promise;
+          await vi.advanceTimersByTimeAsync(120_000);
+        }
+        const res =
+          stage === 'wait' ? await Promise.race([pending, Promise.resolve(null)]) : await pending;
+        expect(res?.status).toBe(status);
+        const body = await res!.json();
+        expect(body).toMatchObject({ code, error: expect.stringMatching(message) });
+        expect(JSON.stringify(body)).not.toContain('private');
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ repositoryId: REPO, name: expect.any(String) }),
+          expect.any(String),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|checkout is busy/);
+      } finally {
+        warn.mockRestore();
         await rm(root, { recursive: true, force: true });
       }
     },

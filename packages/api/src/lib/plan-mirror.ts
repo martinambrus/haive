@@ -1,4 +1,11 @@
-import { boundedAdd, addBestEffort } from './queue-bounded.js';
+import { HttpError } from '../context.js';
+import { safeErrorDetails } from '@haive/shared/logger';
+import {
+  boundedAdd,
+  addBestEffort,
+  QueueAddTimeoutError,
+  QueueUnavailableError,
+} from './queue-bounded.js';
 import { randomUUID } from 'node:crypto';
 import {
   PLAN_MIRROR_JOB_NAMES,
@@ -118,8 +125,41 @@ export async function discardUnownedPlanMerge(args: {
       removeOnComplete: 100,
       removeOnFail: 100,
     }),
-  );
-  return (await job.waitUntilFinished(getPlanMirrorQueueEvents(), 120_000)) === true;
+  ).catch((err: unknown) => {
+    if (err instanceof QueueAddTimeoutError) throw err;
+    logger.warn(
+      { repositoryId: args.repositoryId, ...safeErrorDetails(err) },
+      'plan discard enqueue failed',
+    );
+    throw new QueueUnavailableError();
+  });
+  // BullMQ rejects both timeouts and worker refusals with a plain Error.
+  // Own the deadline and leave its timer as a backstop to remove listeners.
+  const waitMs = 120_000;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new HttpError(
+              503,
+              'Timed out waiting for the discard. It may still complete. Refresh the plan to check.',
+              'plan_merge_discard_timeout',
+            ),
+          ),
+        waitMs,
+      );
+    });
+    return (
+      (await Promise.race([
+        job.waitUntilFinished(getPlanMirrorQueueEvents(), waitMs + 1000),
+        timeout,
+      ])) === true
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Pull is synchronous for the same reason Save is, and for one more: it is the
