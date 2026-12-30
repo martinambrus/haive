@@ -313,7 +313,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     const paragraphs = [
       `${n} commit${n === 1 ? '' : 's'} reached this repository outside the workflow` +
         (detected.commitsOmitted > 0 ? ` (+${detected.commitsOmitted} not listed)` : '') +
-        (review.complete ? '. The knowledge-base edits below bring it back in line.' : '.'),
+        (review.complete && review.changes.length
+          ? '. The knowledge-base edits below bring it back in line.'
+          : '.'),
       externalCommitBlock(detected),
       ...(review.complete
         ? []
@@ -326,10 +328,15 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
+      ...(review.complete && !review.changes.length
+        ? [
+            'These edits may come from an earlier run. Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
+          ]
+        : []),
       ...(review.complete
         ? []
         : [
-            'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base edits, including your own. Either way the watermark stays where it is.',
+            'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base and learnings edits, including your own. Either way the watermark stays where it is.',
           ]),
       ...(detected.knowledgeDiffArtifactPath
         ? [
@@ -500,10 +507,15 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         throw new Error('Knowledge-base status could not be read; tracking is held.');
       hasEdits = status.stdout.length > 0;
     }
-    // A complete review whose edits no form showed (the form was built for another run, or
-    // Continue dispatched the agent) is reverted and held, never stamped as reviewed.
+    // Hold edits no form showed. Revert changes the run reported; preserve other edits
+    // for approval on Retry because they may belong to the person.
     if (hasEdits && typeof approved !== 'boolean') {
       warnHold('edits_not_shown');
+      if (review.changes.length === 0) {
+        throw new Error(
+          'Knowledge-base or learning edits appeared that no form showed. Retry this step to show them for approval; tracking is held.',
+        );
+      }
       await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
       return {
         ...base,
@@ -511,8 +523,16 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         summary: `The proposed knowledge-base edits were not shown for approval, so they were reverted. ${WATERMARK_HELD}`,
       };
     }
-    if (approved === false && hasEdits) {
+    if (approved === false) {
       await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
+      if (review.changes.length === 0) {
+        warnHold('leftover_edits_declined');
+        return {
+          ...base,
+          decision: 'declined',
+          summary: `Reverted the uncommitted knowledge-base and learnings edits. The nothing to change verdict was judged with those edits present. ${WATERMARK_HELD}`,
+        };
+      }
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
       // nagging failure mode, and the step's own Retry is the escape hatch for the other

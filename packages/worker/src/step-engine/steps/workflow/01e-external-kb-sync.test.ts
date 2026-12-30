@@ -256,8 +256,10 @@ describe('a KB review that did not finish', () => {
     const prior = await prepare(null, true);
     const { schema, d, db, stamps } = await prepare({ changes: [] }, true, prior.d.worktreePath);
     expect(schema?.fields.map((f) => f.id)).toContain('applyKbSync');
-    const out = await apply(d, { llmOutput: { changes: [] } }, db);
-    expect(out.reviewedThrough).toBeNull();
+    await expect(apply(d, { llmOutput: { changes: [] } }, db)).rejects.toThrow(
+      /edits.*no form showed.*Retry/i,
+    );
+    expect(vi.mocked(kb.revertKnowledgeBase)).not.toHaveBeenCalled();
     expect(stamps).toHaveLength(0);
   });
   it('removes a declined learnings-only leftover in a real repository', async () => {
@@ -282,11 +284,41 @@ describe('a KB review that did not finish', () => {
       worktreePath,
       knowledgeDiffArtifactPath: path.join(worktreePath, '.haive', 'external-kb-diff.json'),
     });
-    const { db } = fakeDb();
+    const { db, stamps } = fakeDb();
+    await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
+    const form = externalKbSyncStep.form!(ctx(db), d, { changes: [] });
+    expect(form?.description).toMatch(/earlier run/i);
+    expect(form?.description).toMatch(
+      /every uncommitted knowledge-base and learnings edit.*including your own/i,
+    );
+    const out = await apply(
+      d,
+      { llmOutput: { changes: [] }, formValues: { applyKbSync: false } },
+      db,
+    );
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(stamps).toHaveLength(0);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
+  });
+
+  it('preserves personal edits appearing after a formless empty review', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    const d = detect({ worktreePath });
+    const { db, stamps } = fakeDb();
+    expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).toBeNull();
+    const file = path.join(worktreePath, KB_DIR, 'personal.md');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'personal edit');
+    await expect(apply(d, { llmOutput: { changes: [] } }, db)).rejects.toThrow(
+      /edits.*no form showed.*Retry/i,
+    );
+    expect(await readFile(file, 'utf8')).toBe('personal edit');
+    expect(stamps).toHaveLength(0);
     await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
     expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).not.toBeNull();
-    await apply(d, { llmOutput: { changes: [] }, formValues: { applyKbSync: false } }, db);
-    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('previews both trees committed by approval', async () => {
@@ -500,6 +532,23 @@ describe('apply', () => {
     const out = await apply(detect(), { llmOutput }, db);
     expect(out.summary).toBe(summary);
     expect(stamps).toHaveLength(1);
+  });
+
+  it('holds a declined empty review even if the shown leftovers were already removed', async () => {
+    const { db, stamps } = fakeDb();
+    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    const out = await apply(
+      detect(),
+      {
+        llmOutput: { changes: [] },
+        formValues: { applyKbSync: false },
+      },
+      db,
+    );
+    expect(stamps).toHaveLength(0);
+    expect(revert).toHaveBeenCalledWith('/tmp', kb.KB_PATHSPECS);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
   });
 
   it('reverts and still stamps when the developer declines', async () => {
