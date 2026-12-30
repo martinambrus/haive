@@ -356,8 +356,9 @@ export default function PlanPage() {
       const res = await getPlanMerge(repositoryId);
       setMerge(res.merge);
       setScratch(res.scratch ?? null);
-      if (res.scratch !== undefined || res.merge)
-        setError((current) => (typeof current === 'string' ? current : null));
+      // An empty read can mean cleanup just finished or the checkout is
+      // unavailable. Neither explains why the person's start was refused.
+      if (res.merge) setError((current) => (typeof current === 'string' ? current : null));
       setFailedMerge(res.failedMerge ?? null);
     } catch {
       /* a merge state that will not load must not break the page */
@@ -1018,6 +1019,7 @@ export default function PlanPage() {
         repositoryId={repositoryId}
         merge={merge}
         failedMerge={error && typeof error !== 'string' ? null : failedMerge}
+        onDiscard={() => setError((current) => (typeof current === 'string' ? current : null))}
         scratch={scratch}
         onChanged={() => void refreshMerge()}
         onSettled={() => {
@@ -1086,7 +1088,7 @@ export default function PlanPage() {
                 )
                   .catch((e) => {
                     const message = e instanceof Error ? e.message : 'Could not start';
-                    // Keep the task with its refusal until the next successful merge read.
+                    // Keep the recovery advice even when the panel also names the holder.
                     const refusal = e as ApiError | null;
                     const taskId =
                       typeof refusal?.code === 'string' && refusal.code.startsWith('plan_merge_')

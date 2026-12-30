@@ -70,6 +70,7 @@ export function PlanMergePanel({
   merge,
   failedMerge,
   scratch,
+  onDiscard,
   onChanged,
   onSettled,
   reportActivity,
@@ -83,6 +84,7 @@ export function PlanMergePanel({
   /** Durable outcome polled by the page. Null clears a superseded local failure notice. */
   failedMerge?: PlanMergeFailure | null;
   scratch?: PlanMergeResponse['scratch'];
+  onDiscard?: () => void;
   /** Re-read the merge (new turns in the transcript). */
   onChanged: () => void;
   /** Called when an end is polled or recovered, or a discard settles (including when
@@ -297,6 +299,7 @@ export function PlanMergePanel({
       )
     )
       return;
+    onDiscard?.();
     setBusy(true);
     setError(null);
     try {
