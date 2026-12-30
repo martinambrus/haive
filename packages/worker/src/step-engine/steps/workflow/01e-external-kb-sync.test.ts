@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import * as kb from './_kb-commit.js';
 import * as probe from '../../workspace-probe.js';
@@ -39,6 +39,10 @@ vi.mock('../../workspace-probe.js', async (importOriginal) => {
 });
 
 const made: string[] = [];
+beforeEach(() => {
+  vi.spyOn(kb, 'gitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
+});
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
@@ -205,9 +209,9 @@ describe('partial KB reviews', () => {
 });
 
 describe('a KB review that did not finish', () => {
-  async function prepare(llmOutput: unknown, dirty: boolean) {
+  async function prepare(llmOutput: unknown, dirty: boolean, priorPath?: string) {
     const { db, stamps } = fakeDb();
-    const worktreePath = await scratch();
+    const worktreePath = priorPath ?? (await scratch());
     const knowledgeDiffArtifactPath = path.join(worktreePath, '.haive', 'external-kb-diff.json');
     const d = detect({ worktreePath, knowledgeDiffArtifactPath });
     const file = KB_DIR + '/draft.md';
@@ -247,6 +251,14 @@ describe('a KB review that did not finish', () => {
     },
   );
 
+  it('requires approval for failed-run edits after an empty retry reply', async () => {
+    const prior = await prepare(null, true);
+    const { schema, d, db, stamps } = await prepare({ changes: [] }, true, prior.d.worktreePath);
+    expect(schema?.fields.map((f) => f.id)).toContain('applyKbSync');
+    const out = await apply(d, { llmOutput: { changes: [] } }, db);
+    expect(out.reviewedThrough).toBeNull();
+    expect(stamps).toHaveLength(0);
+  });
   it('previews both trees committed by approval', async () => {
     await prepare(CHANGES, true);
     expect(

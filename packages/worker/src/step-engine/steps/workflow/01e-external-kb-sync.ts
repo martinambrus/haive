@@ -307,7 +307,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
     const review = reviewStatus(llmOutput);
-    if (!review.changes.length && (review.complete || !detected.kbDirty)) return null;
+    if (!review.changes.length && !detected.kbDirty) return null;
 
     const n = detected.commits.length;
     const paragraphs = [
@@ -484,9 +484,25 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           (review.complete ? WATERMARK_HELD : review.summary),
       };
     }
+    // Retry can report no changes because an earlier unapproved run already edited disk.
+    // Re-read here: prepareForm's transient observation is lost on a submitted-form reload.
+    let hasEdits = review.changes.length > 0;
+    if (!hasEdits) {
+      const status = await gitRun(d.worktreePath, [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+        '--',
+        ...KB_PATHSPECS,
+      ]);
+      if (status.code !== 0)
+        throw new Error('Knowledge-base status could not be read; tracking is held.');
+      hasEdits = status.stdout.length > 0;
+    }
     // A complete review whose edits no form showed (the form was built for another run, or
     // Continue dispatched the agent) is reverted and held, never stamped as reviewed.
-    if (review.changes.length && typeof approved !== 'boolean') {
+    if (hasEdits && typeof approved !== 'boolean') {
       warnHold('edits_not_shown');
       await revertKnowledgeBase(d.worktreePath);
       return {
@@ -495,7 +511,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         summary: `The proposed knowledge-base edits were not shown for approval, so they were reverted. ${WATERMARK_HELD}`,
       };
     }
-    if (approved === false && review.changes.length) {
+    if (approved === false && hasEdits) {
       await revertKnowledgeBase(d.worktreePath);
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
@@ -512,7 +528,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const result =
-      approved === true && review.changes.length
+      approved === true && hasEdits
         ? await commitKnowledgeTrees({
             workspace: d.worktreePath,
             message:
