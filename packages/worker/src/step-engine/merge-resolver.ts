@@ -1160,7 +1160,11 @@ async function noteOwnFileFallbacks(
   warnings: string[],
 ): Promise<TaskStepRow> {
   if (warnings.length === 0) return current;
-  ctx.logger.warn({ dir, warnings }, "merge fell back on a side of Haive's own files");
+  // A fallback's reason can carry git output: log the count, the step warning keeps the text.
+  ctx.logger.warn(
+    { dir, count: warnings.length },
+    "merge fell back on a side of Haive's own files",
+  );
   return appendStepWarning(
     db,
     current.id,

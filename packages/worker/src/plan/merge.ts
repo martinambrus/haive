@@ -527,7 +527,8 @@ export async function mergeOriginInto(
   }
   const { resolved: autoResolved, warnings } = await resolveHaiveProjectionConflicts(worktreePath);
   if (warnings.length > 0)
-    logger.warn({ worktreePath, warnings }, 'plan merge fell back on a file');
+    // A fallback's reason can carry git output: log the count, the merge result keeps the text.
+    logger.warn({ worktreePath, count: warnings.length }, 'plan merge fell back on a file');
   const left = await conflictedPaths(worktreePath);
   return {
     clean: conflictCount(left) === 0,
