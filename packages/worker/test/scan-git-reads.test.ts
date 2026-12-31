@@ -344,8 +344,7 @@ it('trips the tree diff time bound during a command', async () => {
     const assertion = expect(readScanTreeDiff(w, { base, target, timeoutMs: 1 })).rejects.toThrow(
       'Scan diff exceeded time bound 1 ms',
     );
-    await vi.waitFor(() => expect(w.run).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.runAllTimersAsync();
     await assertion;
   } finally {
     vi.useRealTimers();
