@@ -1,3 +1,4 @@
+import { beginApplyEffect, finishApplyEffect, withReceipt } from '../../apply-receipt.js';
 import { ToolOutputError } from '../../../tool-output-error.js';
 import {
   previewStagedCredentials,
@@ -45,6 +46,7 @@ import {
   persistVerificationStamp,
 } from './_commit-verification.js';
 import { appendVerificationTrailer } from '../../verification-trailer.js';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { readGateSignalMode, type FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -285,10 +287,11 @@ async function persistCommitOutcome(
   workspace: string,
   commitSha: string | null,
   keepStoredSha: boolean,
+  revision: string,
 ): Promise<string[]> {
   const notes: string[] = [];
   try {
-    const names = await readLanded(workspace, ['show', '--name-only', '-z', '--format=', 'HEAD']);
+    const names = await readLanded(workspace, ['show', '--name-only', '-z', '--format=', revision]);
     if (gitGaveNoAnswer(names)) {
       notes.push(
         "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list.",
@@ -315,6 +318,141 @@ async function persistCommitOutcome(
     ctx.logger.warn({ err }, 'failed to persist commit outcome (sha / changed paths)');
   }
   return notes;
+}
+
+interface CommitIntent {
+  generation: number;
+  message: string;
+  verificationStamp: Awaited<ReturnType<typeof loadVerificationStamp>>;
+  excludedRepositories: string[];
+  credentialScan: StagedCredentialScan;
+}
+
+type Receipt = NonNullable<typeof schema.taskSteps.$inferSelect.applyReceipt>;
+const COMMIT_KIND = 'gate3-commit';
+// A git reflog label, not a Docker or Postgres resource name, so it stays out of the naming module.
+const reflogAction = (receipt: Receipt) => `${COMMIT_KIND}-${receipt.id}`;
+
+// Git writes the action with the ref update, even if the worker never sees git commit return.
+// A terminal edit may have moved HEAD again, so read the marked revision's paths on recovery.
+async function resumeCommit(
+  ctx: StepContext,
+  workspace: string,
+  receipt: Receipt,
+): Promise<CommitGateApply> {
+  if (receipt.kind !== COMMIT_KIND) throw new StepSupersededError(ctx.taskStepId);
+  const intent = JSON.parse(receipt.input) as CommitIntent;
+  if (intent.generation !== (ctx.rerunGeneration ?? 0))
+    throw new StepSupersededError(ctx.taskStepId);
+  if (receipt.result) {
+    // Boot can clear the warning column even when it preserves the receipt.
+    const { output, notes } = receipt.result as { output: CommitGateApply; notes: string[] };
+    if (output.committed) await commitWarnings(ctx, intent.credentialScan, notes);
+    return output;
+  }
+  const landed = await readLanded(workspace, [
+    'log',
+    '-g',
+    '-1',
+    '--format=%H',
+    '--grep-reflog=^' + reflogAction(receipt) + ':',
+    'HEAD',
+  ]);
+  const sha = landed.stdout.trim();
+  // A reset or amend leaves the original action in the reflog even after HEAD loses the commit.
+  if (
+    landed.code !== 0 ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ||
+    (await readLanded(workspace, ['merge-base', '--is-ancestor', sha, 'HEAD'])).code !== 0
+  )
+    throw new Error(
+      'Could not confirm the previous commit in the current HEAD history. An amended commit also cannot be confirmed. Inspect the worktree and Git history before retrying Gate 3.',
+    );
+  return finishCommit(ctx, workspace, intent, receipt, sha);
+}
+
+async function saveCommitResult(
+  ctx: StepContext,
+  receipt: Receipt,
+  result: CommitGateApply,
+  notes: string[] = [],
+) {
+  try {
+    await finishApplyEffect(ctx, receipt, { output: result, notes });
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
+    ctx.logger.warn(
+      { taskStepId: ctx.taskStepId, cause: safeErrorDetails(err) },
+      'Could not save the commit receipt',
+    );
+  }
+  return result;
+}
+
+async function commitWarnings(
+  ctx: StepContext,
+  credentialScan: StagedCredentialScan,
+  notes: string[],
+) {
+  const credentialWarning = stagedCredentialsWarning(credentialScan);
+  if (credentialWarning) {
+    try {
+      await warnStep(ctx, [credentialWarning]);
+    } catch (error) {
+      if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+      ctx.logger.warn(
+        'Could not save staged-credential locations; scan counts and coverage remain in step output.',
+      );
+    }
+  }
+  await warnStep(ctx, notes);
+}
+
+async function finishCommit(
+  ctx: StepContext,
+  workspace: string,
+  intent: CommitIntent,
+  receipt: Receipt,
+  recoveredSha?: string,
+): Promise<CommitGateApply> {
+  const { message, verificationStamp, excludedRepositories, credentialScan } = intent;
+  await persistVerificationStamp(ctx, verificationStamp);
+  const sha = recoveredSha
+    ? { code: 0, stdout: recoveredSha, stderr: '' }
+    : await readLanded(workspace, ['rev-parse', 'HEAD']);
+  const commitSha = sha.code === 0 ? sha.stdout.trim() : null;
+  ctx.logger.info({ commitSha }, 'workflow commit finalised');
+  const notes = await persistCommitOutcome(
+    ctx,
+    workspace,
+    commitSha,
+    gitGaveNoAnswer(sha),
+    recoveredSha ?? 'HEAD',
+  );
+  if (gitGaveNoAnswer(sha)) {
+    notes.unshift(
+      "The commit landed, but git gave no answer when its id was read, so this task's recorded commit id is not updated.",
+    );
+  }
+  await commitWarnings(ctx, credentialScan, notes);
+  await recordDeliveredSize(ctx, workspace, true);
+  return saveCommitResult(
+    ctx,
+    receipt,
+    {
+      committed: true,
+      credentialScan: {
+        candidates: credentialScan.hits.length + credentialScan.omitted,
+        omitted: credentialScan.omitted,
+        files: credentialScan.files,
+        incomplete: credentialScan.incomplete,
+      },
+      commitSha,
+      message,
+      ...(excludedRepositories.length ? { excludedRepositories } : {}),
+    },
+    notes,
+  );
 }
 
 export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> = {
@@ -791,6 +929,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       return { ...summary, committed: false, commitSha: null, message: 'no git repo' };
     }
     const workspace = args.detected.workspacePath;
+    const previous = await withReceipt(ctx, async (receipt) => receipt);
+    if (previous) return { ...summary, ...(await resumeCommit(ctx, workspace, previous)) };
     let message = (values.commitMessage ?? generatedCommitMessage(args.llmOutput) ?? '').trim();
     if (!message) throw new Error('Enter a commit message before committing.');
     // Before `add`, so a refused commit leaves the index as it was.
@@ -837,53 +977,38 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     ctx.throwIfCancelled();
     const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-    if (!(await gitCommitStaged(workspace, message, commitEnv))) {
+    const intent: CommitIntent = {
+      generation: ctx.rerunGeneration ?? 0,
+      message,
+      verificationStamp,
+      excludedRepositories,
+      credentialScan,
+    };
+    const { receipt, fresh } = await beginApplyEffect(ctx, COMMIT_KIND, JSON.stringify(intent));
+    if (!fresh) return { ...summary, ...(await resumeCommit(ctx, workspace, receipt)) };
+    // Keep an installation's command-scope Git settings and enable the marker even
+    // when the checkout normally disables reflogs.
+    const count = Number(process.env.GIT_CONFIG_COUNT ?? 0);
+    const env = {
+      ...commitEnv,
+      GIT_REFLOG_ACTION: reflogAction(receipt),
+      GIT_CONFIG_COUNT: String(count + 1),
+      ['GIT_CONFIG_KEY_' + count]: 'core.logAllRefUpdates',
+      ['GIT_CONFIG_VALUE_' + count]: 'true',
+    };
+    if (!(await gitCommitStaged(workspace, message, env))) {
       await recordDeliveredSize(ctx, workspace, false);
       return {
         ...summary,
-        committed: false,
-        commitSha: null,
-        message: 'nothing to commit',
-        ...(excludedRepositories.length ? { excludedRepositories } : {}),
+        ...(await saveCommitResult(ctx, receipt, {
+          committed: false,
+          commitSha: null,
+          message: 'nothing to commit',
+          ...(excludedRepositories.length ? { excludedRepositories } : {}),
+        })),
       };
     }
-    await persistVerificationStamp(ctx, verificationStamp);
-    const sha = await readLanded(workspace, ['rev-parse', 'HEAD']);
-    const commitSha = sha.code === 0 ? sha.stdout.trim() : null;
-    ctx.logger.info({ commitSha, message }, 'workflow commit finalised');
-    const notes = await persistCommitOutcome(ctx, workspace, commitSha, gitGaveNoAnswer(sha));
-    const credentialWarning = stagedCredentialsWarning(credentialScan);
-    if (credentialWarning) {
-      try {
-        await warnStep(ctx, [credentialWarning]);
-      } catch (error) {
-        if (error instanceof TaskCancelledError || error instanceof StepSupersededError)
-          throw error;
-        ctx.logger.warn(
-          'Could not save staged-credential locations; scan counts and coverage remain in step output.',
-        );
-      }
-    }
-    if (gitGaveNoAnswer(sha)) {
-      notes.unshift(
-        "The commit landed, but git gave no answer when its id was read, so this task's recorded commit id is not updated.",
-      );
-    }
-    await warnStep(ctx, notes);
-    await recordDeliveredSize(ctx, workspace, true);
-    return {
-      ...summary,
-      committed: true,
-      credentialScan: {
-        candidates: credentialScan.hits.length + credentialScan.omitted,
-        omitted: credentialScan.omitted,
-        files: credentialScan.files,
-        incomplete: credentialScan.incomplete,
-      },
-      commitSha,
-      message,
-      ...(excludedRepositories.length ? { excludedRepositories } : {}),
-    };
+    return { ...summary, ...(await finishCommit(ctx, workspace, intent, receipt)) };
   },
   reviseLoop: {
     evaluate(output) {

@@ -1,3 +1,4 @@
+import '../../../../test/support/single-gate-submit.js';
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 vi.mock('./_fix-test-store.js', () => ({ loadFixTestRecords: vi.fn(async () => []) }));
 import { execFile } from 'node:child_process';

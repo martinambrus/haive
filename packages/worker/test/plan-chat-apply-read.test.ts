@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { PlanPatchError } from '@haive/shared/plan';
 import { eq } from 'drizzle-orm';
 import { applyAgentPatch } from '../src/step-engine/steps/plan/_plan-prompt.js';
 import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
@@ -16,6 +17,8 @@ async function fixture() {
   const fake = createFakeDb({
     repositories: schema.repositories,
     tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    cliInvocations: schema.cliInvocations,
     planNodes: schema.planNodes,
     planNodeEdges: schema.planNodeEdges,
     planNodeMessages: schema.planNodeMessages,
@@ -26,6 +29,11 @@ async function fixture() {
     id: id(90),
     userId: id(91),
     repositoryId: id(92),
+    currentStepId: '01-plan-chat',
+    currentRound: 0,
+    status: 'running',
+    orchestrationEpoch: 0,
+    deadAt: null,
     metadata: { planNodeId: id(2) },
   });
   const base = {
@@ -83,10 +91,187 @@ async function fixture() {
     const turns = await db.select().from(schema.planNodeMessages);
     return { result, last: turns.at(-1) };
   };
-  return { db, detected, node, answer, ctx };
+  return { db, detected, node, answer, ctx, fake };
 }
 
 describe('plan chat patches use the dispatch read', () => {
+  async function replayFixture() {
+    const { ctx, detected, fake } = await fixture();
+    const warn = vi.spyOn(ctx.logger, 'warn');
+    const taskStepId = id(95);
+    const llmInvocationId = id(96);
+    fake.insert(schema.taskSteps, {
+      id: taskStepId,
+      taskId: ctx.taskId,
+      stepId: '01-plan-chat',
+      round: 0,
+      status: 'waiting_cli',
+      rerunGeneration: 0,
+      applyReceipt: null,
+    });
+    fake.insert(schema.cliInvocations, {
+      id: llmInvocationId,
+      taskId: ctx.taskId,
+      taskStepId,
+      cliProviderId: id(97),
+      endedAt: new Date(),
+      supersededAt: null,
+      consumedAt: null,
+    });
+    const answer = () =>
+      planChatStep.apply(
+        {
+          ...ctx,
+          taskStepId,
+          round: 0,
+          epoch: 0,
+          rerunGeneration: 0,
+          throwIfCancelled() {},
+        } as never,
+        {
+          detected,
+          formValues: {},
+          llmInvocationId,
+          iteration: 0,
+          previousIterations: [],
+          llmOutput: {
+            reply: 'Added a queue.',
+            ops: [{ op: 'upsert', nodeRef: 'q', title: 'Queue', parentRef: id(1), ordinal: 1 }],
+            taskProposal: {
+              nodeRefs: ['q'],
+              title: 'Build it',
+              description: '',
+              reason: '',
+              role: 'implements',
+            },
+          },
+        },
+      );
+    const queues = () => fake.rows(schema.planNodes).filter((n) => n.title === 'Queue');
+    return { fake, answer, queues, db: ctx.db, warn, taskStepId };
+  }
+
+  it('keeps a refused turn refused after a crash before done', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table === schema.planNodes) throw new PlanPatchError('conflict', 'Plan changed');
+    };
+    const refusal = await answer();
+    expect(refusal).toMatchObject({
+      applied: false,
+      error: 'Plan changed',
+      continueRequested: true,
+    });
+    fake.hooks.beforeInsert = null;
+    expect(await answer()).toEqual(refusal);
+    expect(queues()).toHaveLength(0);
+    expect(fake.rows(schema.planNodeMessages).filter((m) => m.role === 'assistant')).toEqual([
+      expect.objectContaining({
+        body: expect.stringContaining('Plan changed'),
+        patchJson: expect.objectContaining({ outcome: { applied: 0 } }),
+      }),
+    ]);
+  });
+
+  it('takes the repository task key before the step so delete cannot wait on the claim', async () => {
+    const { fake, answer } = await replayFixture();
+    const order: string[] = [];
+    fake.hooks.beforeLock = (key) => {
+      if (key === 'onboarding-upgrade:' + id(92)) order.push('key');
+    };
+    fake.hooks.beforeRead = (table) => {
+      if (table === schema.taskSteps) order.push('step');
+    };
+    await answer();
+    expect(order.slice(0, 2)).toEqual(['key', 'step']);
+  });
+
+  it('reports a rollback safely and logs the step and database code only once', async () => {
+    const { fake, answer, queues, warn, taskStepId } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table === schema.planNodes)
+        throw Object.assign(new Error('query with private value'), {
+          params: ['private'],
+          cause: Object.assign(new Error('private driver detail'), { code: '23503' }),
+        });
+    };
+    const failure = await answer();
+    expect(failure).toMatchObject({
+      applied: false,
+      error: 'Database operation failed',
+      continueRequested: true,
+    });
+    fake.hooks.beforeInsert = null;
+    expect(await answer()).toEqual(failure);
+    expect(queues()).toHaveLength(0);
+    expect(fake.rows(schema.planNodeMessages).at(-1)?.body).toContain('Database operation failed');
+    expect(warn.mock.calls).toEqual([
+      [{ taskStepId, cause: { name: 'Error', code: '23503' } }, expect.any(String)],
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  });
+
+  it('publishes no failure when the commit acknowledgement is lost', async () => {
+    const { db, fake, answer, queues } = await replayFixture();
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementationOnce(async (fn) => {
+      await transaction(fn);
+      throw new Error('lost acknowledgement');
+    });
+    await expect(answer()).rejects.toThrow('lost acknowledgement');
+    expect(queues()).toHaveLength(1);
+    expect(fake.rows(schema.planNodeMessages)).toHaveLength(1);
+    expect(await answer()).toMatchObject({ applied: true, created: 1 });
+    expect(queues()).toHaveLength(1);
+  });
+
+  it('publishes no failure when the receipt cannot be re-read', async () => {
+    const { fake, answer } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table !== schema.planNodes) return;
+      fake.hooks.beforeRead = (read) => {
+        if (read === schema.taskSteps) throw new Error('unreadable receipt');
+      };
+      throw new Error('patch failed');
+    };
+    await expect(answer()).rejects.toThrow(/unreadable receipt|patch failed/);
+    expect(fake.rows(schema.planNodeMessages)).toHaveLength(1);
+  });
+
+  it('rolls back the new node when the patch receipt cannot be saved', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeUpdate = (table) => {
+      if (table === schema.taskSteps) throw new Error('lost receipt');
+    };
+    await expect(answer()).rejects.toThrow('lost receipt');
+    expect(queues()).toHaveLength(0);
+  });
+
+  it('recovers a crash between the patch and the assistant reply', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table === schema.planNodeMessages) throw new Error('lost reply');
+    };
+    await expect(answer()).rejects.toThrow('lost reply');
+    fake.hooks.beforeInsert = null;
+    expect(queues()).toHaveLength(1);
+    const first = queues()[0]!.id;
+    const replay = await answer();
+    expect(queues()).toHaveLength(1);
+    expect(replay).toMatchObject({ applied: true, created: 1, proposedTaskNodes: 1, error: null });
+    expect(await answer()).toEqual(replay);
+    expect(fake.rows(schema.planNodeMessages).filter((m) => m.role === 'assistant')).toEqual([
+      expect.objectContaining({
+        body: 'Added a queue.',
+        cliProviderId: id(97),
+        patchJson: expect.objectContaining({
+          outcome: { applied: 1 },
+          taskProposal: expect.objectContaining({ nodeRefs: [first] }),
+        }),
+      }),
+    ]);
+  });
+
   it('recovers the whole original from durable history after clearing all step output', async () => {
     const f = await fixture();
     const original = 'original '.repeat(2300);

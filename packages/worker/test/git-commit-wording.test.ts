@@ -1,3 +1,4 @@
+import './support/single-gate-submit.js';
 import { gitTemplate } from './support/git-template.js';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';

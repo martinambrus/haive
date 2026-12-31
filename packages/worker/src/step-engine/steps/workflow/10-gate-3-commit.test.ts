@@ -1,3 +1,4 @@
+import '../../../../test/support/single-gate-submit.js';
 vi.mock('./_check-tamper-store.js', () => ({ loadTamperHistory: vi.fn(async () => undefined) }));
 import { loadTamperHistory } from './_check-tamper-store.js';
 import { createFakeDb } from '@haive/database/testing';

@@ -129,7 +129,7 @@ import * as dispatchEngine from '../src/orchestrator/dispatcher.js';
 import * as guidanceContext from '../src/step-engine/guidance-context.js';
 import * as taskLedger from '../src/step-engine/task-ledger.js';
 import * as planOps from '../src/step-engine/steps/workflow/_plan-ops.js';
-import * as patchRetry from '../src/plan/patch-retry.js';
+import * as plan from '@haive/shared/plan';
 import * as planMirror from '../src/plan/mirror.js';
 import * as externalDrift from '../src/step-engine/steps/workflow/_external-drift.js';
 
@@ -170,6 +170,14 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
     return row ? [row, ...history.filter((run) => run.id !== row.id)] : history;
   }
   const db = {
+    // The plan receipt uses the repository task key in the same transaction.
+    execute: async (stmt: SQL) => {
+      expect(inTransaction).toBe(true);
+      expect(new PgDialect().sqlToQuery(stmt).sql).toMatch(
+        /^SET LOCAL lock_timeout|pg_advisory_xact_lock/,
+      );
+      return [];
+    },
     select: (projection?: Record<string, unknown>) =>
       projection?.authUnknownCount
         ? {
@@ -284,11 +292,15 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
                     allRows(_cond).then(onOk, onErr),
                   // The lock a run is recorded under: the row, while it is still the pass's own.
                   for: async () =>
-                    tableName === 'task_steps' &&
-                    state.taskStepRow.id &&
-                    !['pending', 'skipped', 'failed'].includes(String(state.taskStepRow.status))
-                      ? [{ id: state.taskStepRow.id }]
-                      : [],
+                    tableName === 'tasks'
+                      ? [{ id: 'task-1' }]
+                      : tableName === 'task_steps' &&
+                          state.taskStepRow.id &&
+                          !['pending', 'skipped', 'failed'].includes(
+                            String(state.taskStepRow.status),
+                          )
+                        ? [{ id: state.taskStepRow.id }]
+                        : [],
                 }),
               };
             },
@@ -426,7 +438,10 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       },
       // resolveTaskDispatch resolves the invocation's MCP surface so the prompt can
       // state it; that reads the step-04 tooling output and the env template.
-      taskSteps: { findFirst: async () => undefined },
+      taskSteps: {
+        findFirst: async (opts?: { columns?: { applyReceipt?: boolean } }) =>
+          opts?.columns?.applyReceipt ? state.taskStepRow : undefined,
+      },
       taskEvents: {
         // The repair lookup requests only an id. The gate's separate insight history is empty.
         findFirst: async ({ where, columns }: { where: SQL; columns?: { id?: boolean } }) => {
@@ -1614,7 +1629,7 @@ describe('plan writers through the real runner dispatch', () => {
         codeLinks: [],
       };
       vi.spyOn(planOps, 'readPlanSnapshot').mockResolvedValue(read as never);
-      const patch = vi.spyOn(patchRetry, 'applyPlanPatchWithRetry').mockResolvedValue({
+      const patch = vi.spyOn(plan, 'applyPlanPatch').mockResolvedValue({
         created: [],
         updated: [id],
         deleted: [],
@@ -1702,6 +1717,10 @@ describe('plan writers through the real runner dispatch', () => {
         dropped: [expect.stringContaining('read version')],
       });
       expect(patch.mock.lastCall?.[1]).toMatchObject({ ops: [valid] });
+      expect(state.taskStepRow.applyReceipt).toMatchObject({
+        id: state.cliInvocationRow!.id,
+        result: { patch: { updated: [id] } },
+      });
       expect(planOps.readPlanSnapshot).toHaveBeenCalledOnce();
       expect(stepDef.detect).not.toHaveBeenCalled();
     },

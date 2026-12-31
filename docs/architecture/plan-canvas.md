@@ -17,9 +17,10 @@ order: they acquire no earlier node/conflict row and cannot form this cross-row 
 
 | Writer                                                                | Lock order                                                                                                                                           |
 | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Canvas edits, workflow proposals, advisory decisions, task completion | optional ancestry P → repository KEY SHARE → plan rows in op order → mirror outbox                                                                   |
+| Canvas edits, advisory decisions, task completion                     | optional ancestry P → repository KEY SHARE → plan rows in op order → mirror outbox                                                                   |
 | Clarify, build/10_8, coverage, agent sequence folds                   | mining claim → optional P → repository KEY SHARE → plan rows → mirror outbox → claim note, all in one transaction                                    |
-| Deterministic sequence, plan chat                                     | ordinary patch transaction; chat transcript follows commit                                                                                           |
+| Deterministic sequence                                                | ordinary patch transaction                                                                                                                           |
+| Plan chat and approved workflow proposals (with an LLM invocation ID) | task key → step FOR UPDATE → task FOR SHARE → optional P → repository KEY SHARE → plan rows → mirror outbox → receipt; chat reply follows commit     |
 | Task creation's taskable flag                                         | pool-backed patch after task creation commits; no admission row remains held                                                                         |
 | Plan question answer                                                  | plan merge → project state → plan mirror → repository KEY SHARE → conflict → node → base/conflict/outbox                                             |
 | Code-link staleness                                                   | repository KEY SHARE → code links → mirror outbox; flush follows commit                                                                              |
@@ -33,8 +34,12 @@ The mining-claim → repository edge crosses onboarding/upgrade Retry and reviva
 the repository FOR UPDATE before deleting agent rows. Those folds explicitly pass
 `repositoryLockTimeoutMs: LATE_LOCK_WAIT_MS` (250 ms) through `applyAgentPatch` to
 `applyPlanPatch`. Answers after the mirror lock, and mirror/set-aside operations, retain the
-250 ms helper default. Pool-backed patches (canvas edits, chat and non-mining worker writes)
-and code-link staleness hold no earlier row and use `TASK_START_LOCK_TIMEOUT_MS` (5 s).
+250 ms helper default. With an invocation ID, plan chat and approved 11f and 01f proposals
+take the repository task key before locking the step FOR UPDATE. They use the same 250 ms
+repository row bound and save the invocation ID and patch result in the step's apply receipt
+in the patch transaction. A chat replay can then save the reply once under that ID.
+Pool-backed patches (including canvas edits) and code-link staleness hold no earlier row
+and use `TASK_START_LOCK_TIMEOUT_MS` (5 s).
 Both bounds use `boundedLockWait`'s LOCAL `lock_timeout` around repository acquisition only.
 The API/worker plan pools set no `statement_timeout` in code and inherit the database/role
 setting (PostgreSQL's default is 0, disabled); the PostgreSQL control sets a 10 s statement

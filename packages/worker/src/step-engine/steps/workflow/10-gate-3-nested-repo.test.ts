@@ -1,3 +1,4 @@
+import '../../../../test/support/single-gate-submit.js';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {

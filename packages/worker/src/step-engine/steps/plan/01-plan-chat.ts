@@ -1,11 +1,15 @@
 import { createHash } from 'node:crypto';
-import { retryPlanPatch } from '../../../plan/patch-retry.js';
+import { applyInvocationPatchOnce } from './_plan-patch-receipt.js';
 import { asc, eq, and } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { CONFIG_KEYS, configService, type FormSchema } from '@haive/shared';
 import { PlanPatchError, loadPlanNodes, loadPlanEdges } from '@haive/shared/plan';
 import { PLAN_CHAT_MESSAGE_MAX_CHARS, PLAN_CHAT_MESSAGE_LIMIT_TEXT } from '@haive/shared/schemas';
-import type { StepDefinition } from '../../step-definition.js';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { TaskCancelledError } from '../../step-definition.js';
+import { withReceipt } from '../../apply-receipt.js';
+import { StepSupersededError } from '../../step-ownership.js';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { writePlanMirror } from '../../../plan/mirror.js';
 import {
   chatPlanContext,
@@ -174,6 +178,25 @@ function buildChatPrompt(d: PlanChatDetect, maxChars = PLAN_EXPANSION_CONTEXT_MA
 
 function needsEdit(d: PlanChatDetect): boolean {
   return (d.pendingQuestion?.length ?? 0) > PLAN_CHAT_MESSAGE_MAX_CHARS;
+}
+
+function applyChatPatch(
+  ctx: StepContext,
+  repositoryId: string,
+  invocationId: string | null | undefined,
+  patch: Parameters<typeof applyAgentPatch>[1],
+) {
+  return applyInvocationPatchOnce(
+    ctx,
+    { kind: 'plan-chat', invocationId, repositoryId, input: repositoryId },
+    (db, repositoryLockTimeoutMs) =>
+      applyAgentPatch(db, patch, {
+        repositoryId,
+        sourceTaskId: ctx.taskId,
+        requireAllUpdateVersions: true,
+        repositoryLockTimeoutMs,
+      }),
+  );
 }
 
 export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
@@ -404,23 +427,20 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
         result.summary = patch.summary ?? '';
         try {
           if (patch.ops.length > 0) {
-            const repositoryId = d.repositoryId;
-            const res = await retryPlanPatch(() =>
-              applyAgentPatch(ctx.db, patch, {
-                repositoryId,
-                sourceTaskId: ctx.taskId,
-                requireAllUpdateVersions: true,
-              }),
-            );
-            result.applied = true;
-            dropped = res.dropped;
-            strippedCodeLinks = res.strippedCodeLinks;
-            landed = patch.ops.length - res.dropped.length;
-            result.created = res.created.length;
-            result.updated = res.updated.length;
-            result.deleted = res.deleted.length;
-            result.linked = res.linked;
-            proposal = resolveTaskProposal(patch.taskProposal, res.refs);
+            const res = await applyChatPatch(ctx, d.repositoryId, args.llmInvocationId, patch);
+            if ('refusal' in res) {
+              result.error = res.refusal;
+            } else {
+              result.applied = true;
+              dropped = res.dropped;
+              strippedCodeLinks = res.strippedCodeLinks;
+              landed = patch.ops.length - res.dropped.length;
+              result.created = res.created.length;
+              result.updated = res.updated.length;
+              result.deleted = res.deleted.length;
+              result.linked = res.linked;
+              proposal = resolveTaskProposal(patch.taskProposal, res.refs);
+            }
           } else {
             // No ops means no new nodes, so every ref must already be a uuid the
             // agent copied out of the plan it was shown. An empty map says
@@ -437,10 +457,26 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             }
           }
         } catch (err) {
+          if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
           if (err instanceof PlanPatchError && err.kind === 'repository_gone') throw err;
           // A conflict is reported to the USER rather than retried: the plan moved
           // under the agent, and the next turn re-reads it anyway.
-          result.error = err instanceof Error ? err.message : String(err);
+          const refusal = safeErrorMessage(err);
+          const id = args.llmInvocationId;
+          const input = d.repositoryId;
+          if (id) {
+            // A lost acknowledgement or a concurrent pass can leave a committed result.
+            // Claim a refusal only if a fresh locked read proves there is no receipt.
+            await withReceipt(ctx, async (receipt, write) => {
+              if (receipt) throw err;
+              await write({ kind: 'plan-chat', id, input, result: { refusal } });
+            });
+          }
+          ctx.logger.warn(
+            { taskStepId: ctx.taskStepId, cause: safeErrorDetails(err) },
+            'plan chat patch failed',
+          );
+          result.error = refusal;
         }
       }
 
@@ -471,7 +507,8 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             .where(eq(schema.cliInvocations.id, args.llmInvocationId))
             .limit(1)
         : [];
-      await ctx.db.insert(schema.planNodeMessages).values({
+      const reply = ctx.db.insert(schema.planNodeMessages).values({
+        ...(args.llmInvocationId ? { id: args.llmInvocationId } : {}),
         nodeId: d.nodeId,
         taskId: ctx.taskId,
         cliProviderId: invocation?.cliProviderId ?? null,
@@ -496,6 +533,11 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             }
           : null,
       });
+
+      // A lost done write can also replay a turn whose transcript insert succeeded.
+      if (args.llmInvocationId)
+        await reply.onConflictDoNothing({ target: schema.planNodeMessages.id });
+      else await reply;
 
       try {
         await writePlanMirror(ctx.db, d.repositoryId, ctx.repoPath);

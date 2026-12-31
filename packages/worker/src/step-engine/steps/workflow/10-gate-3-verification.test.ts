@@ -1,14 +1,16 @@
+import { eq } from 'drizzle-orm';
 import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { createFakeDb } from '@haive/database/testing';
 import { schema } from '@haive/database';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { squashMergeCommit } from '../../git-merge.js';
 import { buildSquashCommitMessage } from '../../squash-message.js';
 import type { StepContext } from '../../step-definition.js';
+import * as commits from '../../../repo/git-commit.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 
 const exec = promisify(execFile);
@@ -65,6 +67,10 @@ async function setup(enabled: boolean) {
     type: 'workflow',
     status: 'running',
     title: 'Add the change',
+    currentStepId: '10-gate-3-commit',
+    currentRound: 0,
+    orchestrationEpoch: 0,
+    deadAt: null,
     changedPaths: [],
     verificationStamp: null,
   });
@@ -72,7 +78,10 @@ async function setup(enabled: boolean) {
     fake.insert(schema.taskSteps, { taskId: TASK, stepId, round: 0, status: 'done', ...extra });
   step('01-worktree-setup', { output: { worktreePath: dir, baseBranch: 'main' } });
   step('08d-adversarial-qa', { output: { ran: true } });
+  step('10-gate-3-commit', { id: ROW, status: 'running', rerunGeneration: 0 });
   const ctx = {
+    epoch: 0,
+    rerunGeneration: 0,
     repoPath: dir,
     workspacePath: dir,
     userId: USER,
@@ -89,11 +98,109 @@ async function setup(enabled: boolean) {
       formValues: { commit: true, commitMessage: 'feat: add the change' },
     } as never);
   const stored = () => fake.rows(schema.tasks)[0] as { verificationStamp: unknown };
-  return { dir, base: data.base, fake, apply, stored };
+  return { dir, base: data.base, fake, apply, stored, ctx };
 }
 const message = (dir: string) => git(dir, 'log', '-1', '--format=%B');
 
 describe('gate 3 and the squash merge with the verification trailer', () => {
+  it('recovers a crash immediately after Git lands without a trailer', async () => {
+    const t = await setup(false);
+    const commit = commits.gitCommitStaged;
+    const spy = vi.spyOn(commits, 'gitCommitStaged').mockImplementationOnce(async (...args) => {
+      expect(await commit(...args)).toBe(true);
+      throw new Error('lost commit response');
+    });
+    try {
+      await expect(t.apply()).rejects.toThrow('lost commit response');
+      const sha = (await git(t.dir, 'rev-parse', 'HEAD')).trim();
+      expect(t.stored().verificationStamp).toBeNull();
+      // Recovery takes the epoch without authorizing another commit.
+      await t.fake.db
+        .update(schema.tasks)
+        .set({ orchestrationEpoch: 1 })
+        .where(eq(schema.tasks.id, TASK));
+      t.ctx.epoch = 1;
+      const replay = await t.apply();
+      expect(replay).toMatchObject({
+        committed: true,
+        commitSha: sha,
+        message: 'feat: add the change',
+        credentialScan: { candidates: 0 },
+      });
+      expect(t.stored()).toMatchObject({
+        commitSha: sha,
+        changedPaths: ['change'],
+        verificationStamp: { checks: { qa: 'passed' } },
+      });
+      await writeFile(path.join(t.dir, 'later'), 'unreviewed');
+      expect(await t.apply()).toEqual(replay);
+      expect(spy).toHaveBeenCalledOnce();
+      expect((await git(t.dir, 'rev-list', '--count', t.base + '..HEAD')).trim()).toBe('1');
+      expect(await git(t.dir, 'status', '--porcelain')).toBe('?? later\n');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['reset', 'amend', 'advance'])(
+    'checks ancestry after a lost commit response and a subsequent %s',
+    async (move) => {
+      const t = await setup(false);
+      const commit = commits.gitCommitStaged;
+      const spy = vi.spyOn(commits, 'gitCommitStaged').mockImplementationOnce(async (...args) => {
+        expect(await commit(...args)).toBe(true);
+        throw new Error('lost commit response');
+      });
+      try {
+        await expect(t.apply()).rejects.toThrow('lost commit response');
+        const sha = (await git(t.dir, 'rev-parse', 'HEAD')).trim();
+        if (move === 'reset') await git(t.dir, 'reset', 'HEAD~1');
+        else if (move === 'amend') await git(t.dir, 'commit', '--amend', '-m', 'amended');
+        else await git(t.dir, 'commit', '--allow-empty', '-m', 'later');
+        if (move === 'advance') {
+          expect(await t.apply()).toMatchObject({ committed: true, commitSha: sha });
+        } else {
+          await expect(t.apply()).rejects.toThrow(/Could not confirm.*amend/i);
+          expect(t.stored().verificationStamp).toBeNull();
+        }
+        expect(spy).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('logs only safe diagnostics when saving the commit result fails', async () => {
+    const t = await setup(false);
+    const warn = vi.spyOn(t.ctx.logger, 'warn');
+    t.fake.hooks.beforeUpdate = (table) => {
+      if (table === schema.taskSteps && t.stored().verificationStamp)
+        throw Object.assign(new TypeError('private detail'), { code: '40001' });
+    };
+    expect((await t.apply()).committed).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      { taskStepId: ROW, cause: { name: 'TypeError', code: '40001' } },
+      'Could not save the commit receipt',
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private detail');
+  });
+
+  it('never adopts a foreign commit or retries an unconfirmed intent', async () => {
+    const t = await setup(true);
+    const spy = vi
+      .spyOn(commits, 'gitCommitStaged')
+      .mockRejectedValueOnce(new Error('interrupted'));
+    try {
+      await expect(t.apply()).rejects.toThrow('interrupted');
+      await git(t.dir, 'commit', '-m', 'feat: add the change');
+      await expect(t.apply()).rejects.toThrow(/Could not confirm/);
+      expect(t.stored().verificationStamp).toBeNull();
+      expect(spy).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('commits it, stores the stamp, and the squash carries it', async () => {
     const t = await setup(true);
     expect((await t.apply()).committed).toBe(true);
