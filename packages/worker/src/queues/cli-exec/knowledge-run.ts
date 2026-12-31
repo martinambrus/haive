@@ -4,6 +4,7 @@ import type { CliExecJobPayload } from '@haive/shared';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import {
   fingerprintKnowledge,
+  snapshotFailure,
   knowledgeRunBaseline,
   KB_PATHSPECS,
   type KnowledgeReview,
@@ -39,8 +40,17 @@ export async function measureKnowledgeRun<T>(
   };
   if (detected.kbSyncSkipped) return execute();
   const roots = row.stepId === '01e-external-kb-sync' ? KB_PATHSPECS : [KB_DIR];
-  const read = () => fingerprintKnowledge(detected.worktreePath, roots);
-  const kbBaseline = knowledgeRunBaseline(detected, await read());
+  let kbSnapshotError = detected.kbSnapshotError;
+  const read = async () => {
+    try {
+      return await fingerprintKnowledge(detected.worktreePath, roots);
+    } catch (error) {
+      kbSnapshotError ??= snapshotFailure(error, roots);
+      return null;
+    }
+  };
+  const start = await read();
+  const kbBaseline = start ? knowledgeRunBaseline(detected, start) : undefined;
   try {
     return await execute();
   } finally {
@@ -48,7 +58,10 @@ export async function measureKnowledgeRun<T>(
     const kbAfter = await read();
     await db
       .update(step)
-      .set({ detectOutput: { ...detected, kbBaseline, kbAfter }, updatedAt: new Date() })
+      .set({
+        detectOutput: { ...detected, kbBaseline, kbAfter, kbSnapshotError },
+        updatedAt: new Date(),
+      })
       .where(owned);
   }
 }

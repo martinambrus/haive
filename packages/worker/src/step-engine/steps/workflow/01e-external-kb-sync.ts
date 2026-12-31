@@ -11,7 +11,7 @@ import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import {
   KB_PATHSPECS,
   commitKnowledgeTrees,
-  fingerprintKnowledge,
+  captureKnowledge,
   type KnowledgeReview,
   gitRun,
   revertKnowledgeBase,
@@ -262,10 +262,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       pathsOmitted: drift.pathsOmitted,
       reason: drift.reason,
       hasKbDir,
-      kbBaseline:
-        drift.repositoryId && hasKbDir && drift.commits.length > 0
-          ? await fingerprintKnowledge(worktreePath, KB_PATHSPECS)
-          : undefined,
+      ...(drift.repositoryId && hasKbDir && drift.commits.length > 0
+        ? await captureKnowledge(worktreePath, KB_PATHSPECS)
+        : {}),
       knowledgeDiffArtifactPath:
         hasKbDir && drift.commits.length > 0
           ? path.join(worktreePath, '.haive', EXTERNAL_KB_DIFF_ARTIFACT_NAME)

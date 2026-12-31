@@ -57,7 +57,7 @@ import {
 } from './_knowledge-diff.js';
 import { readDiffContent } from './_commit-diff.js';
 import {
-  fingerprintKnowledge,
+  captureKnowledge,
   KnowledgeRevertError,
   type KnowledgeReview,
   revertKnowledgeBase,
@@ -1429,8 +1429,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         ? path.join(worktreePath, '.haive', KNOWLEDGE_DIFF_ARTIFACT_NAME)
         : null,
       kbSyncSkipped,
-      kbBaseline:
-        hasGit && !kbSyncSkipped ? await fingerprintKnowledge(worktreePath, [KB_DIR]) : undefined,
+      ...(hasGit && !kbSyncSkipped ? await captureKnowledge(worktreePath, [KB_DIR]) : {}),
     };
   },
 

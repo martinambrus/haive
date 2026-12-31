@@ -228,6 +228,24 @@ async function worktreeIdentity(worktree: string, file: string): Promise<string>
   }
 }
 
+class KnowledgeSnapshotError extends Error {}
+
+/** A missing fingerprint blocks destructive decisions only. Never persist
+ * diagnostics supplied by a Git child or a filesystem exception. */
+export async function captureKnowledge(worktree: string, roots: readonly string[]) {
+  try {
+    return { kbBaseline: await fingerprintKnowledge(worktree, roots) };
+  } catch (error) {
+    return { kbSnapshotError: snapshotFailure(error, roots) };
+  }
+}
+
+export function snapshotFailure(error: unknown, roots: readonly string[]) {
+  return error instanceof KnowledgeSnapshotError
+    ? error.message
+    : 'Cannot measure knowledge files in ' + fileList(roots);
+}
+
 /** HEAD identifies every clean path. For dirty paths porcelain v2 supplies both
  * modes and blob ids, but unstaged and untracked bytes need their own digest.
  * Disable rename pairing so each side has its own identity and literal path. */
@@ -237,15 +255,17 @@ export async function fingerprintKnowledge(
 ): Promise<KnowledgeBaseline> {
   // Never let Git walk up into the parent checkout after a worktree disappears.
   if ((await gitWorkspaceStatus(worktree)) !== 'ok')
-    throw new Error('Cannot verify the knowledge-base worktree.');
+    throw new KnowledgeSnapshotError('Cannot verify the knowledge-base worktree.');
   // A clean status cannot stand in for HEAD when Git ignores changes to a tracked file.
   const tagged = await gitRun(worktree, ['ls-files', '-v', '-z', '--', ...pathspecs]);
-  if (
-    tagged.code !== 0 ||
-    tagged.stdout.split('\0').some((record) => record && !record.startsWith('H '))
-  )
-    throw new Error(
-      'Cannot verify hidden or unmerged knowledge-base files. Check the index before syncing.',
+  if (tagged.code !== 0) throw new KnowledgeSnapshotError('Cannot read the knowledge index.');
+  const hidden = tagged.stdout
+    .split('\0')
+    .filter((record) => record && !record.startsWith('H '))
+    .map((record) => record.slice(2));
+  if (hidden.length)
+    throw new KnowledgeSnapshotError(
+      'Cannot verify hidden or unmerged knowledge-base files. ' + fileList(hidden),
     );
   const status = await gitRun(
     worktree,
@@ -265,23 +285,33 @@ export async function fingerprintKnowledge(
     undefined,
     { encoding: 'latin1' },
   );
-  const data = decodeUtf8Strict(Buffer.from(status.stdout, 'latin1'));
-  if (status.code !== 0 || status.stderr || !data?.endsWith('\0'))
-    throw new Error('Knowledge-base revert status could not be read. Retry this step.');
+  if (status.code !== 0 || status.stderr || !status.stdout.endsWith('\0'))
+    throw new KnowledgeSnapshotError('Knowledge-base revert status could not be read.');
   const paths = new Map<string, KnowledgePath>();
   let head = '';
-  for (const record of data.split('\0')) {
+  for (const record of status.stdout.split('\0')) {
     if (record.startsWith('# branch.oid ')) head = record.slice(13);
     if (!record || record.startsWith('# ')) continue;
     // A staged deletion with a replacement on disk has two records for one path.
     const fields = record.split(' ', 8);
     const ordinary = fields[0] === '1';
     if (!ordinary && fields[0] !== '?' && fields[0] !== '!')
-      throw new Error('Resolve knowledge-base conflicts before syncing.');
+      throw new KnowledgeSnapshotError('Resolve knowledge-base conflicts before syncing.');
     const metadata = ordinary ? fields.join(' ') : record[0]!;
-    const path = record.slice(metadata.length + 1);
+    const bytes = Buffer.from(record.slice(metadata.length + 1), 'latin1');
+    const path = decodeUtf8Strict(bytes);
+    if (path === null) {
+      const escaped = bytes
+        .toString('latin1')
+        .replace(/[^\x20-\x7e]/g, (c) => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+      throw new KnowledgeSnapshotError(
+        'Cannot verify a non-UTF-8 knowledge path. ' + JSON.stringify(escaped),
+      );
+    }
     if (!pathspecs.some((root) => path.startsWith(root + '/')) || path.endsWith('/'))
-      throw new Error('Cannot verify a knowledge-base path.');
+      throw new KnowledgeSnapshotError(
+        'Cannot verify the knowledge-base path ' + JSON.stringify(path),
+      );
     const entry = paths.get(path) ?? { path, identity: '', tracked: false, indexed: false };
     entry.identity += metadata + '\n';
     if (ordinary) {
@@ -290,9 +320,17 @@ export async function fingerprintKnowledge(
     }
     paths.set(path, entry);
   }
-  if (!/^[a-f0-9]{40,64}$/.test(head)) throw new Error('Cannot determine knowledge-base HEAD.');
-  for (const entry of paths.values())
-    entry.identity += await worktreeIdentity(worktree, entry.path);
+  if (!/^[a-f0-9]{40,64}$/.test(head))
+    throw new KnowledgeSnapshotError('Cannot determine knowledge-base HEAD.');
+  for (const entry of paths.values()) {
+    try {
+      entry.identity += await worktreeIdentity(worktree, entry.path);
+    } catch {
+      throw new KnowledgeSnapshotError(
+        'Cannot verify the knowledge-base file ' + JSON.stringify(entry.path),
+      );
+    }
+  }
   return { head, dirty: [...paths.values()] };
 }
 
@@ -324,7 +362,14 @@ export async function revertKnowledgeBase(
   const paths = proposalPaths(before, after);
   const prior = byPath(before);
   const end = byPath(after);
-  const current = await fingerprintKnowledge(worktree, pathspecs);
+  const checkedSnapshot = async () => {
+    try {
+      return await fingerprintKnowledge(worktree, pathspecs);
+    } catch (error) {
+      throw refuse(snapshotFailure(error, pathspecs));
+    }
+  };
+  const current = await checkedSnapshot();
   if (before.head !== after.head || before.head !== current.head)
     throw refuse('Knowledge-base HEAD changed since sync. ' + fileList(paths));
   const now = byPath(current);
@@ -364,7 +409,7 @@ export async function revertKnowledgeBase(
   );
   await run(['clean', '-fq'], added);
   if (paths.length) {
-    const checked = await fingerprintKnowledge(worktree, pathspecs);
+    const checked = await checkedSnapshot();
     const remaining = byPath(checked);
     if (checked.head !== before.head || paths.some((file) => remaining.has(file)))
       throw refuse(
