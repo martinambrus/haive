@@ -229,3 +229,89 @@ it('binds scratch snapshot and diff reads to the captured owner and task', async
   f.repo.userId = randomUUID();
   await expect(f.host.readScanLineDiff({ ...input, paths: [] })).rejects.toThrow('ownership');
 });
+
+it('runs real diff reads through the owner-bound signal wrapper and rejects foreign tasks', async () => {
+  const actual = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
+  vi.mocked(diffReads.readScanLineDiff).mockImplementation(actual.readScanLineDiff);
+  const run = vi.fn(async (args: string[], io?: { signal?: AbortSignal }) => {
+    expect(io?.signal).toBeInstanceOf(AbortSignal);
+    return { code: 0, stderr: '', stdout: args.includes('cat-file') ? 'commit\n' : 'M\0text\0' };
+  });
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) => use({ run }));
+  const f = setup();
+  const input = { base: 'a'.repeat(40), target: 'b'.repeat(40) };
+  expect(await f.host.readScanTreeDiff(input)).toEqual({
+    ok: true,
+    value: [{ path: 'text', status: 'modified' }],
+  });
+  expect(await f.host.readScanLineDiff(input as never)).toEqual({
+    ok: false,
+    reason: 'Scan line diff refused invalid paths',
+  });
+  f.task.userId = randomUUID();
+  run.mockClear();
+  await expect(f.host.readScanTreeDiff(input)).rejects.toThrow('ownership');
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('cancels a real diff read through the host signal wrapper', async () => {
+  const actual = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
+  const f = setup();
+  let started!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let observed = false;
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) =>
+    use({
+      run: async (_args, io) => {
+        started();
+        return new Promise((resolve) =>
+          io!.signal!.addEventListener(
+            'abort',
+            () => {
+              observed = true;
+              resolve({ code: -1, noExit: 'ABORT_ERR', stdout: '', stderr: '' });
+            },
+            { once: true },
+          ),
+        );
+      },
+    }),
+  );
+  const pending = f.host.readScanTreeDiff({ base: 'a'.repeat(40), target: 'b'.repeat(40) });
+  const assertion = expect(pending).rejects.toBeInstanceOf(TaskCancelledError);
+  await entered;
+  f.controller.abort();
+  await assertion;
+  expect(observed).toBe(true);
+});
+
+it('enforces a real diff command deadline through the host wrapper', async () => {
+  const actual = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) =>
+    use({
+      run: async (_args, io) => {
+        expect(io!.timeout).toBeLessThanOrEqual(1);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { code: 124, stdout: '', stderr: '' };
+      },
+    }),
+  );
+  expect(
+    await setup().host.readScanTreeDiff({
+      base: 'a'.repeat(40),
+      target: 'b'.repeat(40),
+      timeoutMs: 1,
+    }),
+  ).toEqual({ ok: false, reason: 'Scan diff exceeded time bound 1 ms' });
+});

@@ -1074,8 +1074,9 @@ kills the command but retains the section until child exit.
 ### Scratch snapshots and bounded diffs
 
 `issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,
-`omissions`) for a commit already present in this task's scratch store. Fetch/deepen
-or ancestry must return before issuance: each call acquires its own non-reentrant
+`omissions`) for a commit already present in this task's scratch store. Objects reach
+scratch only through R3/R4 reads such as `isAncestor`; there is no direct fetch host
+service. That read must return before issuance: each call acquires its own non-reentrant
 task section, and issuance never runs inside a scan callback. It returns the same
 `CommittedSnapshotRef` as HEAD issuance, with the same `SNAPSHOT_INVALID` refusal
 classes and inventory/materialization limits (256 MiB, 50,000 entries, 300 s).
@@ -1086,8 +1087,9 @@ listed omissions. The scratch reader uses hardened host Git as the worker user,
 with no ambient configuration, and validates the private scratch store's minimal
 config and exact alternate. Object-directory refusals remain generic.
 
-Resolution automatically uses the retained scan store when present, including when
-rebuilding a missing tree for a mining mount. It verifies the recorded inventory
+Resolution uses host-written metadata in the snapshot anchor to select the original
+reader for a HEAD ref and the retained scan store only for a scratch-issued ref,
+including when rebuilding a missing tree for a mining mount. It verifies the recorded inventory
 and ownership before returning either mount; `readSnapshotFile` accepts these refs
 unchanged. No path, URL, object-store selector or owner is accepted from a module.
 The existing scratch reaper owns both artifacts and objects.
@@ -1107,7 +1109,9 @@ empty tree; unexpected scratch `info/attributes` refuses the read. The live
 checkout's attributes and config are never read. Ready files include the raw patch,
 binary disclosure, all new-side `hunks` and old-side `removed` ranges, including
 zero-count anchors. Both sides use shared `parseDiffHunks`, without its presentation
-layer's 20-range cap. File overflow returns `{path, status: 'too-large',
+layer's 20-range cap. A directory on either side returns `{path, status: 'not-a-file'}`;
+a path absent from both commits returns `{path, status: 'absent-in-both'}`. Other paths
+still return their results. File overflow returns `{path, status: 'too-large',
 bound: 'file_bytes', limit}` with no partial patch. Aggregate byte, path and time
 bounds refuse the call with a named reason. Oversized file reads count toward the
 total budget too. These services use R4's captured task/owner binding and cancellation

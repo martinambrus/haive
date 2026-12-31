@@ -255,7 +255,10 @@ export function createStepHostServices(
       );
     },
     readScanLineDiff(input) {
-      const captured = { ...input, paths: [...input.paths] };
+      const captured = {
+        ...input,
+        paths: Array.isArray(input.paths) ? [...input.paths] : input.paths,
+      };
       return scanRead(
         (w, source) =>
           readScanLineDiff(

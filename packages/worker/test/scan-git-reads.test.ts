@@ -1,4 +1,6 @@
+import * as childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
+import { Transform } from 'node:stream';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, rm, cp, chmod, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,10 +11,15 @@ import { fetchScanRefs } from '../src/repo/scan-git-fetch.js';
 import { adminGitOwner } from './support/git-owner.js';
 import {
   issueScanCommittedSnapshot,
+  issueCommittedSnapshot,
   resolveCommittedSnapshots,
   readTaskSnapshotFile,
 } from '../src/repo/committed-snapshot.js';
 import { readScanTreeDiff, readScanLineDiff } from '../src/repo/scan-git-reads.js';
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>();
+  return { ...actual, spawn: vi.fn(actual.spawn) };
+});
 vi.mock('../src/sandbox/sandbox-kill.js', () => ({ listCliSandboxesForTask: async () => [] }));
 let template: string, root: string, base: string, target: string;
 const scope = { userId: randomUUID(), taskId: randomUUID(), repositoryId: randomUUID() };
@@ -73,8 +80,11 @@ const opts = () => ({ scope, storageRoot: root, repositoryRoot: path.join(root, 
 const use = <T>(fn: Parameters<typeof withScanGitWorkspace<T>>[1]) =>
   withScanGitWorkspace({ ...scope, repositoryRoot: opts().repositoryRoot }, fn);
 it('issues fetched non-HEAD object bytes and resolves both mining mounts without checkout filters or replacements', async () => {
+  git(opts().repositoryRoot, 'fetch', path.join(root, 'source'), 'main');
   git(opts().repositoryRoot, 'config', 'filter.hostile.smudge', 'false');
+  git(opts().repositoryRoot, 'config', 'filter.hostile.required', 'true');
   await writeFile(path.join(opts().repositoryRoot, '.gitattributes'), '* filter=hostile\n');
+  expect(() => git(opts().repositoryRoot, 'cat-file', '--filters', `${target}:added`)).toThrow();
   const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
   git(scan, 'replace', target, base);
   const expectedTracked = git(path.join(root, 'source'), 'ls-tree', '-r', '--name-only', target)
@@ -128,6 +138,9 @@ it('refuses snapshot byte, entry and time bounds using the existing refusal clas
   for (const [limits, code] of [
     [{ maxBytes: 1 }, 'byte_limit'],
     [{ maxEntries: 1 }, 'entry_limit'],
+    [{ maxDepth: 0 }, 'depth_limit'],
+    [{ maxInventoryBytes: 512 }, 'inventory_limit'],
+    [{ maxEntries: 0 }, 'object_limit'],
     [{ timeoutMs: 0 }, 'time_limit'],
   ] as const)
     await expect(issueScanCommittedSnapshot(target, { ...opts(), limits })).rejects.toMatchObject({
@@ -153,13 +166,26 @@ it('lists plain added, modified, deleted paths and refuses complete-list bounds'
   );
 });
 it('ignores binary attributes, retains >20 new/removed ranges and names per-file/total limits', async () => {
+  const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
+  git(scan, 'update-ref', 'HEAD', target);
+
   const input = { base, target, paths: ['text', 'gone', 'added'] };
-  const lines = await use((w) => readScanLineDiff(w, input));
+  const lines = await use((w) =>
+    readScanLineDiff({ run: (args, io) => w.run(['-c', 'attr.tree=HEAD', ...args], io) }, input),
+  );
   expect(lines[0]).toMatchObject({ path: 'text', status: 'ready' });
   if (lines[0]!.status === 'ready') {
     expect(lines[0]!.hunks).toHaveLength(34);
     expect(lines[0]!.removed).toHaveLength(34);
   }
+  expect(lines[1]).toMatchObject({
+    removed: [{ start: 1, count: 1 }],
+    hunks: [{ start: 0, count: 0 }],
+  });
+  expect(lines[2]).toMatchObject({
+    removed: [{ start: 0, count: 0 }],
+    hunks: [{ start: 1, count: 1 }],
+  });
   expect(await use((w) => readScanLineDiff(w, { ...input, maxFileBytes: 1 }))).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ path: 'text', status: 'too-large', bound: 'file_bytes' }),
@@ -187,9 +213,9 @@ it('refuses generic object-directory corruption and scratch permissions', async 
   expect(error.message).not.toContain('/private/path');
 });
 it('refuses a directory path and unexpected high-priority attributes', async () => {
-  await expect(
-    use((w) => readScanLineDiff(w, { base, target, paths: ['nested'] })),
-  ).rejects.toThrow('subtree');
+  expect(await use((w) => readScanLineDiff(w, { base, target, paths: ['nested'] }))).toEqual([
+    { path: 'nested', status: 'not-a-file' },
+  ]);
   const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
   await mkdir(path.join(scan, 'info'), { recursive: true });
   await writeFile(path.join(scan, 'info', 'attributes'), '* binary\n');
@@ -204,3 +230,230 @@ it('names time bounds without returning a partial result', async () => {
     'time bound',
   );
 });
+
+it('uses one batch process per scratch issuance independent of object count', async () => {
+  const spawn = vi.spyOn(childProcess, 'spawn');
+  spawn.mockClear();
+  try {
+    await issueScanCommittedSnapshot(target, opts());
+    const batches = spawn.mock.calls.filter(
+      ([cmd, args]) => cmd === 'git' && args?.includes('cat-file'),
+    );
+    expect(batches).toHaveLength(1);
+    expect(batches[0]![1]).toContain('--batch-command');
+  } finally {
+    spawn.mockRestore();
+  }
+});
+it.each(['complete', 'partial'])(
+  'HEAD refs retain their original reader with a %s scan store',
+  async (kind) => {
+    git(opts().repositoryRoot, 'fetch', path.join(root, 'source'), 'main');
+    const ref = await issueCommittedSnapshot(target, opts());
+    const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
+    if (kind === 'partial') await rm(path.join(scan, 'objects/info/alternates'));
+    const spawn = vi.spyOn(childProcess, 'spawn');
+    spawn.mockClear();
+    try {
+      expect(
+        (await resolveCommittedSnapshots({ snapshotRef: ref }, opts()))!.target.tracked.has('text'),
+      ).toBe(true);
+      expect(spawn.mock.calls.filter(([, args]) => args?.includes('cat-file'))).toHaveLength(1);
+      expect(spawn.mock.calls.find(([, args]) => args?.includes('cat-file'))![0]).toBe('sh');
+    } finally {
+      spawn.mockRestore();
+    }
+  },
+);
+it('returns per-path statuses for file/directory swaps and absent paths while retaining other results', async () => {
+  const source = path.join(root, 'source');
+  await rm(path.join(source, 'added'));
+  await mkdir(path.join(source, 'added'));
+  await writeFile(path.join(source, 'added/child'), 'child\n');
+  git(source, 'add', '.');
+  git(source, 'commit', '-qm', 'swap');
+  const swapped = git(source, 'rev-parse', 'HEAD');
+  await use((w) =>
+    fetchScanRefs(w, {
+      source: 'local_path',
+      localPath: source,
+      repositoryRoot: opts().repositoryRoot,
+      owner: adminGitOwner,
+      refs: [{ kind: 'branch', name: 'main' }],
+      until: { commit: swapped },
+    }),
+  );
+  expect(
+    await use((w) =>
+      readScanLineDiff(w, {
+        base: target,
+        target: swapped,
+        paths: ['added', 'absent', 'added/child'],
+      }),
+    ),
+  ).toEqual([
+    { path: 'added', status: 'not-a-file' },
+    { path: 'absent', status: 'absent-in-both' },
+    expect.objectContaining({ path: 'added/child', status: 'ready' }),
+  ]);
+});
+it('names invalid diff bounds and refuses missing paths', async () => {
+  await expect(use((w) => readScanTreeDiff(w, { base, target, timeoutMs: 0 }))).rejects.toThrow(
+    'Scan diff refused invalid bound',
+  );
+  await expect(use((w) => readScanLineDiff(w, { base, target } as never))).rejects.toThrow(
+    'Scan line diff refused invalid paths',
+  );
+});
+
+it('counts two individually bounded files toward the total byte limit', async () => {
+  const paths = ['added', 'gone'];
+  const results = await use((w) => readScanLineDiff(w, { base, target, paths }));
+  const sizes = results.map((r) => (r.status === 'ready' ? Buffer.byteLength(r.diff) : 0));
+  expect(Math.min(...sizes)).toBeGreaterThan(0);
+  await expect(
+    use((w) =>
+      readScanLineDiff(w, {
+        base,
+        target,
+        paths,
+        maxFileBytes: Math.max(...sizes) + 1,
+        maxTotalBytes: sizes.reduce((a, b) => a + b) - 1,
+      }),
+    ),
+  ).rejects.toThrow('total_bytes');
+});
+it('trips the tree diff time bound during a command', async () => {
+  const w = {
+    run: vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return { code: 0, stdout: 'commit', stderr: '' };
+    }),
+  };
+  await expect(readScanTreeDiff(w, { base, target, timeoutMs: 1 })).rejects.toThrow(
+    'Scan diff exceeded time bound 1 ms',
+  );
+});
+it.each(['symlink', 'gitlink'])('retains all old ranges for file to %s changes', async (kind) => {
+  const source = path.join(root, 'source');
+  await rm(path.join(source, 'text'));
+  if (kind === 'symlink') {
+    await symlink('added', path.join(source, 'text'));
+    git(source, 'add', 'text');
+  } else git(source, 'update-index', '--cacheinfo', `160000,${base},text`);
+  git(source, 'commit', '-qm', 'type change');
+  const changed = git(source, 'rev-parse', 'HEAD');
+  await use((w) =>
+    fetchScanRefs(w, {
+      source: 'local_path',
+      localPath: source,
+      repositoryRoot: opts().repositoryRoot,
+      owner: adminGitOwner,
+      refs: [{ kind: 'branch', name: 'main' }],
+      until: { commit: changed },
+    }),
+  );
+  const [result] = await use((w) =>
+    readScanLineDiff(w, { base: target, target: changed, paths: ['text'] }),
+  );
+  expect(result).toMatchObject({
+    status: 'ready',
+    removed: expect.arrayContaining([{ start: 1, count: 100 }]),
+  });
+});
+it('reports spawn failure and signal death as generic snapshot refusals', async () => {
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  for (const fail of ['spawn', 'signal']) {
+    vi.mocked(childProcess.spawn).mockImplementationOnce(
+      (...args: Parameters<typeof childProcess.spawn>) => {
+        const proc =
+          fail === 'spawn' ? actual.spawn('/nonexistent/scan-git') : actual.spawn(...args);
+        if (fail === 'signal') proc.kill('SIGKILL');
+        return proc;
+      },
+    );
+    const error = await issueScanCommittedSnapshot(target, opts()).catch((e) => e);
+    expect(error.message).toContain('SNAPSHOT_INVALID');
+    expect(error.refusal).toBeUndefined();
+  }
+});
+it('identifies binary output through numstat structure', async () => {
+  const w = {
+    run: vi.fn(async (args: string[]) => ({
+      code: 0,
+      stderr: '',
+      stdout: args.includes('hash-object')
+        ? 'a'.repeat(40) + '\n'
+        : args.includes('-t')
+          ? args.at(-1)!.includes(':')
+            ? 'blob\n'
+            : 'commit\n'
+          : args.includes('--numstat')
+            ? '-\t-\ttext\0'
+            : 'localized binary output\n',
+    })),
+  };
+  expect(await readScanLineDiff(w, { base, target, paths: ['text'] })).toMatchObject([
+    { status: 'ready', binary: true },
+  ]);
+});
+
+it('uses invalid_object for a blob exceeding its inventoried size', async () => {
+  const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+  vi.mocked(childProcess.spawn).mockImplementationOnce(
+    (...args: Parameters<typeof childProcess.spawn>) => {
+      const proc = actual.spawn(...args);
+      let changed = false;
+      const stream = new Transform({
+        transform(chunk, _encoding, done) {
+          const raw = chunk.toString('latin1');
+          if (!changed && /^[0-9a-f]+ blob [0-9]+\n$/.test(raw)) {
+            changed = true;
+            done(null, Buffer.from(raw.replace(/blob [0-9]+/, 'blob 0'), 'latin1'));
+          } else done(null, chunk);
+        },
+      });
+      Object.defineProperty(proc, 'stdout', { value: proc.stdout!.pipe(stream) });
+      return proc;
+    },
+  );
+  await expect(issueScanCommittedSnapshot(target, opts())).rejects.toMatchObject({
+    refusal: { code: 'invalid_object' },
+  });
+});
+// Requested scale measurement: real materialization of thousands of files exceeds the usual 5 s file budget.
+it('issues a few thousand files with one process well within the production time bound', async () => {
+  const source = path.join(root, 'source');
+  await mkdir(path.join(source, 'many'));
+  await Promise.all(
+    Array.from({ length: 2048 }, (_, i) =>
+      writeFile(path.join(source, 'many', String(i)), String(i)),
+    ),
+  );
+  git(source, 'add', '.');
+  git(source, 'commit', '-qm', 'many files');
+  const many = git(source, 'rev-parse', 'HEAD');
+  await use((w) =>
+    fetchScanRefs(w, {
+      source: 'local_path',
+      localPath: source,
+      repositoryRoot: opts().repositoryRoot,
+      owner: adminGitOwner,
+      refs: [{ kind: 'branch', name: 'main' }],
+      until: { commit: many },
+    }),
+  );
+  const spawn = vi.mocked(childProcess.spawn);
+  spawn.mockClear();
+  const started = Date.now();
+  const result = await issueScanCommittedSnapshot(many, opts());
+  const elapsed = Date.now() - started;
+  expect(result.tracked.length).toBeGreaterThanOrEqual(2048);
+  expect(
+    spawn.mock.calls.filter(([cmd, args]) => cmd === 'git' && args?.includes('cat-file')),
+  ).toHaveLength(1);
+  expect(elapsed).toBeLessThan(30_000);
+  process.stdout.write(
+    `SCALE files=${result.tracked.length} batch_processes=1 elapsed_ms=${elapsed} production_limit_ms=300000\n`,
+  );
+}, 30_000);

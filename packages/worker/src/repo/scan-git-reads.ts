@@ -6,7 +6,7 @@ import type {
   ScanLineDiffInput,
   ScanLineDiff,
 } from '@haive/shared/step';
-import { SHA, limit } from './scan-git-fetch.js';
+import { SHA } from './scan-git-fetch.js';
 import { ScanGitRefusalError, type ScanGitWorkspace } from './scan-git-workspace.js';
 
 export const SCAN_DIFF_LIMITS = {
@@ -17,6 +17,12 @@ export const SCAN_DIFF_LIMITS = {
   maxFileBytes: 1024 * 1024,
   maxTotalBytes: 16 * 1024 * 1024,
 };
+function limit(value: number | undefined, ceiling: number): number {
+  if (value === undefined) return ceiling;
+  if (!Number.isSafeInteger(value) || value <= 0 || value > ceiling)
+    throw new ScanGitRefusalError('Scan diff refused invalid bound');
+  return value;
+}
 function reader(workspace: ScanGitWorkspace, input: ScanDiffInput) {
   if (!SHA.test(input.base) || !SHA.test(input.target))
     throw new ScanGitRefusalError('Scan diff refused invalid commit SHA');
@@ -103,10 +109,13 @@ export async function readScanLineDiff(
   const maxPaths = limit(input.maxPaths, SCAN_DIFF_LIMITS.maxPaths);
   const maxFileBytes = limit(input.maxFileBytes, SCAN_DIFF_LIMITS.maxFileBytes);
   const maxTotalBytes = limit(input.maxTotalBytes, SCAN_DIFF_LIMITS.maxTotalBytes);
+  if (!Array.isArray(input.paths))
+    throw new ScanGitRefusalError('Scan line diff refused invalid paths');
   if (input.paths.length > maxPaths)
     throw new ScanGitRefusalError(`Scan line diff exceeded path bound ${maxPaths}`);
   for (const p of input.paths)
     if (
+      typeof p !== 'string' ||
       !p ||
       p.includes('\0') ||
       p.includes('\\') ||
@@ -123,10 +132,18 @@ export async function readScanLineDiff(
   const output: ScanLineDiff[] = [];
   let bytes = 0;
   for (const path of input.paths) {
+    const kinds: string[] = [];
     for (const oid of [input.base, input.target]) {
       const kind = await r.run(['cat-file', '-t', `${oid}:${path}`], 128, undefined, true);
-      if (kind?.trim() === 'tree')
-        throw new ScanGitRefusalError('Scan line diff path must name a file, not a subtree');
+      kinds.push(kind?.trim() ?? '');
+    }
+    if (kinds.includes('tree')) {
+      output.push({ path, status: 'not-a-file' });
+      continue;
+    }
+    if (kinds.every((kind) => !kind)) {
+      output.push({ path, status: 'absent-in-both' });
+      continue;
     }
     const diff = await r.run(
       [
@@ -155,11 +172,17 @@ export async function readScanLineDiff(
     const hunks = [...parseDiffHunks(diff).values()].flatMap((f) => f.hunks);
     const reversed = diff.replace(/^@@ -(\d+(?:,\d+)?) \+(\d+(?:,\d+)?) @@/gm, '@@ -$2 +$1 @@');
     const removed = [...parseDiffHunks(reversed).values()].flatMap((f) => f.hunks);
+    const numstat = await r.run(
+      [...common, '--numstat', '-z', input.base, input.target, '--', `:(literal)${path}`],
+      4096,
+      attributeSource,
+    );
+    if (numstat === null) throw new ScanGitRefusalError('Scan line diff refused oversized numstat');
     output.push({
       path,
       status: 'ready',
       diff,
-      binary: diff.includes('\nBinary files '),
+      binary: numstat.startsWith('-\t-\t'),
       hunks,
       removed,
     });

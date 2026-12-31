@@ -1097,6 +1097,7 @@ export interface ScanLineDiffInput extends ScanDiffInput {
   maxTotalBytes?: number;
 }
 export type ScanLineDiff =
+  | { path: string; status: 'not-a-file' | 'absent-in-both' }
   | { path: string; status: 'too-large'; bound: 'file_bytes'; limit: number }
   | {
       path: string;
@@ -1113,12 +1114,14 @@ export interface ScanSnapshot {
 }
 
 export interface StepHostServices {
-  /** Commit already present in this task's scan store. Call after fetch/ancestry returns.
+  /** Commit already present in this task's scan store through R3/R4 reads such as isAncestor.
+   * No direct fetch service is exposed; call after the read returns. HEAD refs keep the original reader.
    * Throws the same SNAPSHOT_INVALID refusals as issueHeadSnapshot. */
   issueScanSnapshot(commitOid: string): Promise<ScanSnapshot>;
   /** Complete plain-path changes, rename detection disabled. Named bound refusals, no partial list. */
   readScanTreeDiff(input: ScanTreeDiffInput): Promise<ScanGitRead<ScanTreeChange[]>>;
-  /** Raw bounded patches and uncapped +/- hunks. File overflow is explicit; aggregate overflow refuses. */
+  /** Raw bounded patches and uncapped +/- hunks. Per-path not-a-file, absent-in-both and
+   * too-large statuses are explicit; aggregate overflow refuses. */
   readScanLineDiff(input: ScanLineDiffInput): Promise<ScanGitRead<ScanLineDiff[]>>;
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
   listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;
