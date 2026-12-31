@@ -2520,6 +2520,27 @@ describe('access snapshot live pin', () => {
     expect(verbs()).not.toContain('rm');
   });
 
+  it.each([75, 1])('classifies the unpinned access snapshot exit %i', async (exitCode) => {
+    simulate('match');
+    const spawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((bin: string, args: string[]) => {
+      if (!args.at(-1)?.includes('node -e')) return spawn(bin, args);
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: () => {},
+      });
+      setImmediate(() => child.emit('close', exitCode));
+      return child;
+    });
+
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(saves()).toHaveLength(1);
+    expect(error).toHaveProperty('message', expect.stringMatching(/database snapshot failed/i));
+    expect(error instanceof DdevRunnerStartError).toBe(exitCode === 75);
+    expect(verbs()).not.toContain('rm');
+  });
+
   it.each(['access', 'mounts'])(
     'pins the live engine and series before changing %s',
     async (change) => {

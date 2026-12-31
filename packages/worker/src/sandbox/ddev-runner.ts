@@ -3138,6 +3138,9 @@ async function snapshotOverride(
   }
 }
 
+const SNAPSHOT_LOCK_BUSY =
+  'The DDEV lifecycle lock is busy. Retry after the active operation finishes.';
+
 async function snapshotInTurn(
   handle: DdevRunnerHandle,
   snapshot: () => Promise<RunnerExecResult>,
@@ -3151,7 +3154,7 @@ async function snapshotInTurn(
     return {
       exitCode: 75,
       runnerRefused: true,
-      output: 'The DDEV lifecycle lock is busy. Retry after the active operation finishes.',
+      output: SNAPSHOT_LOCK_BUSY,
     };
   if (!pin) return snapshot();
   const result = await backupWithOverrideInTurn(handle, pin, snapshot);
@@ -4656,6 +4659,8 @@ async function reconcileDdevAccess(
       const refusal = outdated
         ? 'Cannot recreate the DDEV runner with updated mounts: database snapshot failed. The runner and its database were kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since.'
         : 'Cannot change DDEV browser access: database snapshot failed.';
+      // The access program maps every failed child to exit 1, so only flock returns 75.
+      if (snapshot.exitCode === 75) throw runnerStartFailure(`${refusal} ${SNAPSHOT_LOCK_BUSY}`);
       if (snapshot.runnerRefused) throw runnerStartFailure(`${refusal} ${snapshot.output}`);
       throw new ToolOutputError(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
