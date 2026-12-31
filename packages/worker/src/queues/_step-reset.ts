@@ -271,12 +271,7 @@ export async function resetStepAndDownstream(
           .update(schema.taskSteps)
           .set({
             status: 'pending',
-            detectOutput:
-              recovery && r.applyReceipt
-                ? r.detectOutput
-                : r.id === target.id
-                  ? knowledgeRetry(r)
-                  : null,
+            detectOutput: recovery && r.applyReceipt ? r.detectOutput : knowledgeRetry(r),
             formSchema: recovery && r.applyReceipt ? r.formSchema : null,
             formValues: recovery && r.applyReceipt ? r.formValues : null,
             output: null,

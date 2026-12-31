@@ -4545,9 +4545,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             detected &&
             typeof detected === 'object' &&
             'worktreePath' in detected &&
-            detected.worktreePath === retry.worktreePath
+            detected.worktreePath === retry.worktreePath &&
+            retry.kbBaseline &&
+            (detected as { kbBaseline?: { head: string } }).kbBaseline?.head ===
+              retry.kbBaseline.head
           ) {
-            detected = { ...detected, kbBaseline: retry.kbBaseline };
+            const { kbBaseline, kbAfter, kbSnapshotError } = retry;
+            detected = { ...detected, kbBaseline, kbAfter, kbSnapshotError };
           }
           detectedNow = stepDef.detect !== undefined;
         } catch (err) {

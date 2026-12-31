@@ -41,10 +41,15 @@ export function knowledgeRetry(row: {
     row.stepId === '11-phase-8-learning' &&
     (row.output as { refineRequested?: boolean } | null)?.refineRequested === true;
   if (row.status === 'skipped' || (row.status === 'done' && !revising)) return null;
-  const prior = row.detectOutput as { worktreePath?: string; kbBaseline?: unknown } | null;
-  return prior?.kbBaseline && prior.worktreePath
-    ? { kbRetry: true, worktreePath: prior.worktreePath, kbBaseline: prior.kbBaseline }
-    : null;
+  const prior = row.detectOutput as {
+    worktreePath?: string;
+    kbBaseline?: { head: string };
+    kbAfter?: unknown;
+    kbSnapshotError?: string;
+  } | null;
+  if (!prior?.worktreePath || (!prior.kbBaseline && prior.kbAfter === undefined)) return null;
+  const { worktreePath, kbBaseline, kbAfter, kbSnapshotError } = prior;
+  return { kbRetry: true, worktreePath, kbBaseline, kbAfter, kbSnapshotError };
 }
 
 /** Where knowledge lived before `.haive-data/` — and still lives in any repo whose KB

@@ -478,7 +478,7 @@ export async function resetRowsForRerun(
       .update(schema.taskSteps)
       .set({
         status: 'pending',
-        detectOutput: recheck ? r.detectOutput : r.id === opts.retryId ? knowledgeRetry(r) : null,
+        detectOutput: recheck ? r.detectOutput : knowledgeRetry(r),
         formSchema: recheck ? r.formSchema : null,
         formValues: recheck ? r.formValues : null,
         ...(cleanupRetry ? { pauseFormOnRetry: true } : {}),
