@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import {
+  link,
   mkdir,
   mkdtemp,
   readdir,
@@ -316,6 +317,21 @@ function setupFeature(root: string) {
   return { ctx, fake, warn, parent, dir, apply, savedPath };
 }
 
+it('refuses a locked feature checkout through step 01 without moving it', async () => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, fake } = setupFeature(root);
+    await git(root, ['worktree', 'add', '-b', 'feat', dir]);
+    await git(root, ['worktree', 'lock', dir]);
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    await expect(apply()).rejects.toThrow(/feat.*locked.*retry/is);
+    expect(await readFile(path.join(dir, 'notes'), 'utf8')).toBe('keep');
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('retires the saved gitfile before Git reuses its administrative directory', async () => {
   const root = await setupRepo();
   try {
@@ -356,7 +372,7 @@ it('warns and finishes setup when the saved gitfile destination is taken', async
     expect(await readFile(path.join(saved, '.git.set-aside'), 'utf8')).toBe('keep');
     const row = await fake.db.query.taskSteps.findFirst();
     expect(applyWarningPatch(null, row?.warningMessage)).toMatch(
-      /git commands.*may act on the task branch/i,
+      /git commands.*may act on the task branch.*secret.mask/i,
     );
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -366,13 +382,15 @@ it('warns and finishes setup when the saved gitfile destination is taken', async
 it.each(['directory', 'link'])('leaves a saved .git %s alone', async (kind) => {
   const root = await setupRepo();
   try {
-    const { dir, apply, savedPath } = setupFeature(root);
+    const { dir, apply, savedPath, fake } = setupFeature(root);
     await mkdir(dir, { recursive: true });
     const dotGit = path.join(dir, '.git');
     if (kind === 'directory') await mkdir(dotGit);
     else await symlink('f.txt', dotGit);
     await apply();
     const saved = await savedPath();
+    const row = await fake.db.query.taskSteps.findFirst();
+    expect(applyWarningPatch(null, row?.warningMessage)).not.toMatch(/git commands|secret.mask/i);
     expect(await readdir(saved)).toEqual(['.git']);
     if (kind === 'link') expect(await readlink(path.join(saved, '.git'))).toBe('f.txt');
   } finally {
@@ -385,6 +403,7 @@ it('keeps the saved path in Activity when add fails and Retry clears the warning
   try {
     const { ctx, dir, apply, savedPath, fake } = setupFeature(root);
     await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'notes'), 'keep');
     await expect(apply('missing-base')).rejects.toThrow(/git worktree add failed/);
     const saved = path.relative(root, await savedPath());
     await ctx.db
@@ -434,16 +453,21 @@ it.each(['before', 'after'])('recovers a setup interrupted %s the rename', async
       expect(await readFile(path.join(await savedPath(), '.git'), 'utf8')).toBe('old pointer');
     }
     const target = move.mock.calls[0]![2];
-    expect.soft(fake.rows(schema.taskEvents)).toMatchObject([
-      {
-        taskId: ctx.taskId,
-        taskStepId: ctx.taskStepId,
-        eventType: 'worktree.set_aside',
-        payload: { worktreePath: '.haive/worktrees/feat', saved: target },
-      },
-    ]);
+    const events = fake.rows(schema.taskEvents);
+    expect.soft(events[0]).toMatchObject({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'worktree.set_aside',
+      payload: { worktreePath: '.haive/worktrees/feat', saved: target },
+    });
 
     if (when === 'before') {
+      expect.soft(events[1]).toMatchObject({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: 'worktree.set_aside_failed',
+        payload: { worktreePath: '.haive/worktrees/feat', saved: target },
+      });
       fake.patch(schema.taskSteps, ctx.taskStepId, { warningMessage: null });
     } else {
       ctx.taskStepId = '00000000-0000-4000-8000-000000000003';
@@ -466,15 +490,42 @@ it.each(['before', 'after'])('recovers a setup interrupted %s the rename', async
   }
 });
 
+it('says nothing was saved when moving the orphan fails', async () => {
+  const root = await setupRepo();
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    const { dir, apply, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    move.mockRejectedValueOnce(new Error('interrupted'));
+    let warning: string | null = null;
+    fake.hooks.beforeCommit = () => {
+      warning = applyWarningPatch(warning, fake.rows(schema.taskSteps)[0]?.warningMessage);
+    };
+    await expect(apply()).rejects.toThrow(/could not move.*aside/i);
+    expect(warning).toMatch(/could not move.*nothing was saved/is);
+    expect(warning).not.toContain('Check the saved copy');
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('leaves the source in place if committing the intent fails', async () => {
   const root = await setupRepo();
   try {
     const { dir, apply, fake, parent } = setupFeature(root);
     await mkdir(dir, { recursive: true });
     fake.hooks.beforeCommit = () => {
+      const [intent] = fake.rows(schema.taskEvents);
+      expect(intent?.eventType).toBe('worktree.set_aside');
+      const saved = (intent?.payload as { saved: string }).saved;
+      expect(applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage)).toContain(
+        saved,
+      );
       throw new Error('commit failed');
     };
     await expect(apply()).rejects.toThrow('commit failed');
+    expect(fake.rows(schema.taskSteps)[0]?.warningMessage).toBeFalsy();
     expect(fake.rows(schema.taskEvents)).toHaveLength(0);
     expect(await readdir(parent)).toEqual(['feat']);
   } finally {
@@ -581,7 +632,15 @@ it('sets successive orphans aside with their files and warns before reusing the 
     move.mockRejectedValueOnce(
       Object.assign(new Error('private rename diagnostic'), { code: 'EEXIST' }),
     );
-    await expect(apply()).rejects.toThrow(/\.haive\/worktrees\/feat.*check.*remove.*move.*Retry/is);
+    fake.hooks.beforeCommit = () => {
+      const last = fake.rows(schema.taskEvents).at(-1);
+      const note = applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage);
+      if (note?.includes('could not move'))
+        expect.soft(last?.eventType).toBe('worktree.set_aside_failed');
+    };
+    await expect(apply()).rejects.toThrow(
+      /\.haive\/worktrees\/feat`\. Check.*remove.*move.*Retry/is,
+    );
     expect(await readFile(path.join(dir, 'personal.txt'), 'utf8')).toBe('third');
     expect(warn).toHaveBeenLastCalledWith(
       {
@@ -625,6 +684,126 @@ it('keeps an orphan directory while a named snapshot is owed', async () => {
     await expect(
       writeFile(path.join(dir, 'saved'), 'overwrite', { flag: 'wx' }),
     ).rejects.toMatchObject({ code: 'EEXIST' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('finishes retiring a saved gitfile interrupted between link and unlink', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake } = setupFeature(root);
+    const saved = path.relative(root, dir) + '.set-aside-20261231T000000000Z~12345678';
+    const file = path.join(root, saved, '.git');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'old pointer');
+    await link(file, file + '.set-aside');
+    fake.insert(schema.taskEvents, {
+      taskId: ctx.taskId,
+      eventType: 'worktree.set_aside',
+      payload: { worktreePath: path.relative(root, dir), saved, intent: true },
+    });
+    await apply();
+    expect(await readFile(file + '.set-aside', 'utf8')).toBe('old pointer');
+    expect(await readdir(path.dirname(file))).toEqual(['.git.set-aside']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['remount', 'legacy reservation'])(
+  'recovers set-aside intents after a %s',
+  async (kind) => {
+    const root = await setupRepo();
+    try {
+      const { ctx, dir, apply, fake } = setupFeature(root);
+      const worktreePath = path.relative(root, dir);
+      const saved = worktreePath + '.set-aside-20261231T000000000Z~12345678';
+      const target = path.join(root, saved);
+      await mkdir(target, { recursive: true });
+      const remount = kind === 'remount';
+      const stats = (await fsSafe.lstatNoFollow(root, saved, { bigint: true }))!.stats;
+      const identity = remount ? { sourceId: String(stats.dev + 1n) + ':' + stats.ino } : {};
+      if (remount) await writeFile(path.join(target, '.git'), 'old pointer');
+      fake.insert(schema.taskEvents, {
+        taskId: ctx.taskId,
+        eventType: 'worktree.set_aside',
+        payload: { worktreePath, saved, intent: true, ...identity },
+      });
+      await apply();
+      const warning = applyWarningPatch(
+        null,
+        fake.rows(schema.taskSteps)[0]?.warningMessage ?? null,
+      );
+      if (remount) {
+        expect(await readdir(target)).toEqual(['.git.set-aside']);
+        expect(warning).toContain(saved);
+      } else {
+        expect(warning ?? '').not.toContain(saved);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+it('does not recover an empty reservation as a saved directory after a crash', async () => {
+  const root = await setupRepo();
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    const { ctx, dir, apply, fake, warn } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    move.mockImplementationOnce(async (anchor, _source, target) => {
+      await mkdir(path.join(anchor, target));
+      throw new Error('interrupted');
+    });
+    warn.mockImplementationOnce(() => {
+      throw new Error('worker stopped');
+    });
+    await expect(apply()).rejects.toThrow('worker stopped');
+    const reserved = move.mock.calls[0]![2];
+    fake.patch(schema.taskSteps, ctx.taskStepId, { warningMessage: null });
+    fake.hooks.beforeCommit = () => {
+      const current = applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage);
+      expect.soft(current).not.toContain(reserved);
+    };
+    await apply();
+    const actual = move.mock.calls[1]![2];
+    expect(await readFile(path.join(root, actual, 'notes'), 'utf8')).toBe('keep');
+    const warning = applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage);
+    expect(warning).toContain(actual);
+    expect(warning).not.toContain(reserved);
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['bad path', 'link', 'superseded'])('guards set-aside recovery (%s)', async (kind) => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake, parent } = setupFeature(root);
+    const worktreePath = path.relative(root, dir);
+    const saved =
+      worktreePath +
+      '.set-aside-' +
+      (kind === 'bad path' ? 'invalid' : '20261231T000000000Z~12345678');
+    const folder = kind === 'link' ? path.join(parent, 'target') : path.join(root, saved);
+    await mkdir(folder, { recursive: true });
+    if (kind === 'link') await symlink(folder, path.join(root, saved));
+    await writeFile(path.join(folder, '.git'), 'untouched');
+    fake.insert(schema.taskEvents, {
+      taskId: ctx.taskId,
+      eventType: 'worktree.set_aside',
+      payload: { worktreePath, saved, intent: true },
+    });
+    if (kind === 'superseded') {
+      fake.patch(schema.taskSteps, ctx.taskStepId, { status: 'pending' });
+      await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
+    } else await apply();
+    expect(await readFile(path.join(folder, '.git'), 'utf8')).toBe('untouched');
+    expect(fake.rows(schema.taskSteps)[0]?.warningMessage).toBeFalsy();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

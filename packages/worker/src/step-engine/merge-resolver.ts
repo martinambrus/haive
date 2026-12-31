@@ -54,6 +54,7 @@ import {
   assertWorktreePathAvailable,
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
+  UnusableWorktreeError,
 } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import {
@@ -141,7 +142,7 @@ import { resolvePreferredCli, TRUNCATION_RETRY_NOTICE } from './step-runner.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { overrideOr } from './dispatch-timeout.js';
 import { workspaceAnchor, worktreeDirName, worktreeDirPaths } from '../repo/worktree-paths.js';
-import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readdirNoFollow, readTextNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { MergeResolveSpec, StepContext, StepDefinition } from './step-definition.js';
@@ -435,6 +436,85 @@ async function baseWorktreeId(repo: string, dir: string): Promise<string | undef
   return `${dev}:${ino}:${ctimeNs}`;
 }
 
+// Only a checkout that holds nothing but its `.git` file is recovered. Comparing copied
+// files against HEAD goes through attributes (info/attributes, core.attributesFile:
+// clean filters, ident, eol) and case folding, each able to read local work as clean, so
+// a stop after git began copying files leaves the checkout to a person.
+async function holdsOnlyGitfile(repoPath: string, dir: string): Promise<boolean> {
+  const entries = await readdirNoFollow(repoPath, relUnder(repoPath, dir), { maxEntries: 2 });
+  return entries?.length === 1 && entries[0]!.name === '.git' && entries[0]!.isFile();
+}
+
+// The shared name alone proves no ownership. Only this step row's first setup under the
+// merge-dir claim, before it recorded a fixer run, can retry an interrupted add.
+async function interruptedBase(
+  ctx: StepContext,
+  state: MergeResolveState,
+  reason: NonNullable<UnusableWorktreeError['interrupted']>,
+): Promise<boolean> {
+  const { repoPath } = ctx;
+  const { mergeDir: dir, baseBranch } = state;
+  if (
+    state.mode !== 'cross-branch' ||
+    state.phase !== 'pending' ||
+    state.baseWorktreeId ||
+    state.baseShaBefore ||
+    state.preMergeBaseSha ||
+    state.merged ||
+    state.fixInvocationId ||
+    state.fixBaseline ||
+    state.conflictRetries !== 0 ||
+    dir !== baseWorktreePaths(ctx, baseBranch).worktreePath
+  )
+    return false;
+  const id = await baseWorktreeId(repoPath, dir);
+  if (!id) return false;
+  const located = await gitRun(dir, ['rev-parse', '--absolute-git-dir']);
+  if (located.code !== 0 || !located.stdout.trim()) return false;
+  const admin = relUnder(repoPath, located.stdout.trim());
+  if (path.dirname(admin) !== '.git/worktrees') return false;
+  const gitfile = path.join(dir, '.git');
+  const backlink = await readTextNoFollow(repoPath, `${admin}/gitdir`, {
+    strict: true,
+    maxBytes: 4096,
+  });
+  if (!backlink || path.resolve(repoPath, admin, backlink.trimEnd()) !== gitfile) return false;
+  const branch = await gitRun(dir, ['symbolic-ref', '-q', 'HEAD']);
+  if (
+    branch.code !== 0 ||
+    branch.stdout.trim() !== `refs/heads/${baseBranch}` ||
+    (await gitOperationInProgress(dir, repoPath))
+  )
+    return false;
+
+  const opts = { strict: true, bigint: true } as const;
+  const index = await lstatNoFollow(repoPath, `${admin}/index`, opts);
+  if (index) {
+    // An initializing lock written after checkout could be a person's lock.
+    // Git writes its own before it installs the gitfile.
+    if (reason !== 'initializing' || index.kind !== 'file') return false;
+    const lock = await lstatNoFollow(repoPath, `${admin}/locked`, opts);
+    const file = await lstatNoFollow(repoPath, relUnder(repoPath, gitfile), opts);
+    if (
+      !lock ||
+      !file ||
+      lock.stats.ctimeNs > file.stats.ctimeNs ||
+      (await readUncommittedChanges(dir))?.count !== 0
+    )
+      return false;
+  } else {
+    // Git records HEAD once at registration and again after checkout. A
+    // missing index on a previously populated tree is not an abandoned add.
+    const log = await gitRun(dir, ['reflog', 'show', '-2', '--format=%H', 'HEAD']);
+    if (log.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(log.stdout.trim())) return false;
+  }
+  if (!(await holdsOnlyGitfile(repoPath, dir)) || (await baseWorktreeId(repoPath, dir)) !== id)
+    return false;
+  // A second --force would override a new lock too. Recheck it after the file scan.
+  const lock = await readTextNoFollow(repoPath, `${admin}/locked`, { strict: true, maxBytes: 64 });
+  return reason === 'initializing' ? lock?.trimEnd() === 'initializing' : lock === null;
+}
+
 /** Add (or reuse) a worktree checked out on the base branch. Safe only when base is
  *  NOT checked out elsewhere — guaranteed here because this runs only when the parent
  *  checkout is on a DIFFERENT branch. Mirrors createIssueWorktree in dag-executor. */
@@ -442,7 +522,37 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
   const { mergeDir: worktreePath, baseBranch: base } = state;
   try {
     await pruneWorktreesBeforeAdd(ctx.repoPath);
-    const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
+    let created: boolean;
+    try {
+      created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
+    } catch (error) {
+      if (
+        !(error instanceof UnusableWorktreeError) ||
+        !error.interrupted ||
+        !(await interruptedBase(ctx, state, error.interrupted).catch((checkErr: unknown) => {
+          ctx.logger.warn(
+            { ...safeErrorDetails(checkErr), worktreePath },
+            'interrupted base checkout not recovered: its state could not be checked',
+          );
+          return false;
+        }))
+      )
+        throw error;
+      // Only a second --force removes Git's initialization lock.
+      const removed = await gitRun(ctx.repoPath, [
+        'worktree',
+        'remove',
+        '--force',
+        '--force',
+        worktreePath,
+      ]);
+      if (removed.code !== 0) throw error;
+      ctx.logger.info(
+        { worktreePath, reason: error.interrupted },
+        'removed an interrupted base checkout no fixer used, to recreate it',
+      );
+      created = true;
+    }
     if (created) {
       await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
       // Git would detach the worktree if we passed the full ref here.
@@ -548,9 +658,16 @@ async function mergeStartTip(state: MergeResolveState, head: string): Promise<st
  *  while `baseShaBefore` is unset, so a state that has one has none to drop. */
 async function withoutUnmergedTip(state: MergeResolveState): Promise<MergeResolveState | null> {
   if (!state.preMergeBaseSha || state.baseShaBefore) return null;
-  return (await revParse(state.mergeDir, 'HEAD')) === state.preMergeBaseSha
-    ? { ...state, preMergeBaseSha: undefined }
-    : null;
+  // Setup can halt with no base checkout, or with a directory where Git
+  // would discover the parent's HEAD. An unreadable branch proves nothing.
+  const tip =
+    state.mode === 'cross-branch'
+      ? await revParse(
+          workspaceAnchor(state.mergeDir).anchor,
+          `refs/heads/${state.baseBranch}^{commit}`,
+        ).catch(() => null)
+      : await revParse(state.mergeDir, 'HEAD');
+  return tip === state.preMergeBaseSha ? { ...state, preMergeBaseSha: undefined } : null;
 }
 
 async function taskRepositoryId(db: Database, taskId: string): Promise<string | null> {
@@ -1279,6 +1396,15 @@ async function dispatchFixAgent(
   return { kind: 'ok', invId };
 }
 
+/** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
+ *  halt's own transaction: its status write fences out every write of this pass that follows it. */
+const forgetTipBeforeHalt =
+  (current: TaskStepRow, from: MergeResolveState) =>
+  async (tx: DbHandle): Promise<void> => {
+    const cleared = await withoutUnmergedTip(from);
+    if (cleared) await saveMergeState(tx, current.id, cleared);
+  };
+
 type BeforeHalt = (tx: Tx, canRetireBase: boolean) => Promise<void>;
 
 async function halt(
@@ -1319,9 +1445,13 @@ async function halt(
     const entry = await lstatNoFollow(anchor, relUnder(anchor, state.mergeDir), {
       strict: true,
     }).catch(() => undefined);
-    // Git in a partially created directory can report the parent checkout's
-    // merge state. Only proven absence permits release after setup fails.
-    if (message instanceof BaseWorktreeSetupFailed && entry !== null) {
+    // A partial checkout can report the parent's merge state. Even with no
+    // directory, Git may have committed the merge before the worker stopped.
+    if (
+      message instanceof BaseWorktreeSetupFailed &&
+      (entry !== null ||
+        (await featureLanded(anchor, state, params.stepDef.metadata.id, current.id)) !== false)
+    ) {
       await beforeRecord?.(tx, false);
       return record(tx);
     }
@@ -1560,6 +1690,7 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
             error.state,
             error,
             'base worktree setup failed',
+            forgetTipBeforeHalt(args[2], error.state),
           );
         if (!(error instanceof ForeignIntegrationMerge)) throw error;
         return haltRefused(args[0], args[3], args[2], args[4], error.state, error.message);
@@ -1994,15 +2125,6 @@ async function resolveMergePhaseInMove(
   const checkPush = state.phase === 'pushing' && state.pushAfterMerge && !state.pushed;
   if (retryUpdate && !checkPush) await saveMergeState(db, current.id, retryUpdate);
 
-  /** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
-   *  halt's own transaction: its status write fences out every write of this pass that follows it. */
-  const forgetTipBeforeHalt =
-    (from: MergeResolveState) =>
-    async (tx: DbHandle): Promise<void> => {
-      const cleared = await withoutUnmergedTip(from);
-      if (cleared) await saveMergeState(tx, current.id, cleared);
-    };
-
   if (state.phase !== 'done') {
     const claim = await claimMergeDir(db, {
       mergeDir: state.mergeDir,
@@ -2018,7 +2140,7 @@ async function resolveMergePhaseInMove(
         null,
         `${checkoutName(ctx, state.mergeDir)} is in use. Task "${claim.holder.title}" (${claim.holder.id}) is still merging into ${state.baseBranch}, so retry once it finishes.`,
         'merge dir in use',
-        forgetTipBeforeHalt(state),
+        forgetTipBeforeHalt(current, state),
       );
     }
   }
@@ -2043,7 +2165,7 @@ async function resolveMergePhaseInMove(
       ctx,
       pending,
       worktreePath,
-      forgetTipBeforeHalt(pending),
+      forgetTipBeforeHalt(current, pending),
     );
     if ('halted' in putBackFirst) return putBackFirst.halted;
     current = putBackFirst.current;

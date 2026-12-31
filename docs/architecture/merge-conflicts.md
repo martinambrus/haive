@@ -81,8 +81,8 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   cancelled task without it still holds, since its fixer may still be running, until the stalled sweep gives its teardown up and writes the event with `abandoned: true` ([worker restarts](worker-restarts.md)). A
   failed task keeps the claim while its own merge is open (`MERGE_HEAD` is the step's) or has landed
   and is not yet pushed, since its Retry resumes it. It also keeps the claim on a failed Git read unless the worker confirms the
-  directory is absent. A failed `git worktree add` halts the step the same way: the claim is released when the
-  base directory is absent, and kept when the add left a directory behind. A crashed worker's claim stays held until boot re-drives the step.
+  directory is absent. A failed `git worktree add` halts the step the same way: the claim is released only when the
+  base directory is absent and the repository confirms the feature has not landed. A crashed worker's claim stays held until boot re-drives the step.
   A Retry takes the claim again at every phase but `done`.
   Every host-side write to the dir in `merge-resolver.ts` runs in `withMergeDirSection` except the
   network-bound ones (the pre-push fetch and the push, below) and the re-sync of Haive's own files
@@ -298,8 +298,11 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   beside it), so a relocation a restart cut short, or one whose event was never written, is reported
   by the task's next relocation. A pass refused at the save that follows the move writes the event
   and leaves the mark off, since it puts no warning, so the next relocation names that move in one.
-  Haive removes only a base worktree it can prove it created, without `--force`, so one still
-  holding something git will not discard is kept and named. The plan merge's agent pass (`01-plan-merge`) is
+  Cleanup removes only a base worktree Haive can prove it created, without `--force`, and
+  setup uses `--force --force` only to recreate an interrupted base checkout
+  before this step row recorded a fixer run, after verifying the registration, and only while the checkout holds
+  nothing but its `.git` file: once git began copying files, comparing them with HEAD goes through attributes and case
+  folding, which can read local work as clean, so that checkout is left to a person with the command to run. The plan merge's agent pass (`01-plan-merge`) is
   handled the same way, its note going into the conversation rather than a step warning, since the
   revise loop resets the row every turn. Its recorded tree is kept for the whole merge rather than
   spent, as a `plan_merge.fix_baseline` task event beside the transcript, since a Retry resets the

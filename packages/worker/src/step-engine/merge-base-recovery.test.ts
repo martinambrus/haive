@@ -434,6 +434,180 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     expect(claimFake.released).toEqual([]);
   });
 
+  it.each(['landed', 'unknown'])(
+    'keeps the missing base claim after a stop (landing=%s)',
+    async (when) => {
+      const f = await setup({ cross: true, squash: true, push: true });
+      const { mergeDir } = f.stored();
+      await stopAfterLanding(f);
+      await rm(mergeDir, { recursive: true });
+      if (when === 'unknown') await git(f.dir, 'branch', '-D', 'feature');
+      h.failAdd = 'absent';
+      expect(await f.run()).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringContaining('git worktree add (base) failed'),
+        },
+      });
+      expect(f.stored().preMergeBaseSha).toBe(f.data.before);
+      expect(claimFake.claims.get(mergeDir)?.stepId).toBe(f.stepId);
+      expect(claimFake.released).toEqual([]);
+      expect(h.pushes).toEqual([]);
+    },
+  );
+
+  it.each(['absent', 'partial'] as const)(
+    'forgets the untouched base tip after setup fails (%s)',
+    async (failure) => {
+      const f = await setup({ cross: true, squash: true, push: true });
+      const { mergeDir } = f.stored();
+      h.crashBeforeMerge = true;
+      await expect(f.run()).rejects.toThrow('worker died before the merge');
+      expect(f.stored().preMergeBaseSha).toBe(f.data.before);
+      await rm(mergeDir, { recursive: true });
+      await git(f.dir, 'commit', '--allow-empty', '-m', 'unrelated checkout change');
+      h.failAdd = failure;
+      expect(await f.run()).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringContaining('git worktree add (base) failed'),
+        },
+      });
+      expect(f.stored().preMergeBaseSha).toBeUndefined();
+      expect(claimFake.claims.has(mergeDir)).toBe(failure === 'partial');
+    },
+  );
+
+  it.each(['initializing', 'unlocked'])(
+    'recreates an interrupted base checkout (%s) before merging',
+    async (kind) => {
+      const f = await setup({ cross: true, squash: false, push: false });
+      const { mergeDir } = f.stored();
+      await git(f.dir, 'worktree', 'add', '--no-checkout', mergeDir, 'main');
+      if (kind !== 'unlocked')
+        await git(f.dir, 'worktree', 'lock', '--reason', 'initializing', mergeDir);
+      expect((await f.run()).resolved).toBe(true);
+      expect(await git(f.dir, 'show', 'main:feature')).toBe('feature');
+      expect(await git(f.dir, 'worktree', 'list', '--porcelain')).not.toContain(mergeDir);
+    },
+  );
+
+  // Once git began copying files, comparing them with HEAD would go through attributes and
+  // case folding, so even an interrupted copy that matches HEAD byte for byte is left to a person.
+  it.each(['partial', 'locked after checkout'])(
+    'leaves an interrupted base checkout that holds files to a person (%s)',
+    async (kind) => {
+      const f = await setup({ cross: true, squash: false, push: false });
+      const { mergeDir } = f.stored();
+      if (kind === 'locked after checkout') {
+        await git(f.dir, 'worktree', 'add', '--lock', '--reason', 'initializing', mergeDir, 'main');
+      } else {
+        await git(f.dir, 'worktree', 'add', '--no-checkout', mergeDir, 'main');
+        await git(f.dir, 'worktree', 'lock', '--reason', 'initializing', mergeDir);
+      }
+      if (kind === 'partial') {
+        await writeFile(path.join(mergeDir, 'base'), 'base\n');
+        const admin = await git(mergeDir, 'rev-parse', '--absolute-git-dir');
+        await writeFile(path.join(admin, 'index.lock'), '');
+      }
+      expect(await f.run()).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/git worktree (unlock|remove).*main--base/is),
+        },
+      });
+      expect(await git(f.dir, 'rev-parse', 'main')).toBe(f.data.before);
+      expect(await git(f.dir, 'worktree', 'list', '--porcelain')).toContain(mergeDir);
+      expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('base\n');
+    },
+  );
+
+  it.each([
+    'user lock',
+    'agent checkout',
+    'completed checkout',
+    'missing index with edits',
+    'wrong branch',
+    'case-variant file',
+    'clean filter',
+  ])('preserves an unsafe base checkout and names the recovery command (%s)', async (kind) => {
+    const f = await setup({ cross: true, squash: false, push: false });
+    const { mergeDir } = f.stored();
+    const prior = kind === 'completed checkout';
+    await git(
+      f.dir,
+      'worktree',
+      'add',
+      ...(prior ? [] : ['--no-checkout']),
+      mergeDir,
+      kind === 'wrong branch' ? 'feature' : 'main',
+    );
+    if (prior) {
+      const admin = await git(mergeDir, 'rev-parse', '--absolute-git-dir');
+      await rm(path.join(admin, 'index'));
+    }
+    if (kind === 'agent checkout') {
+      await f.db
+        .update(schema.taskSteps)
+        .set({
+          mergeResolveState: { ...f.stored(), fixInvocationId: randomUUID(), conflictRetries: 1 },
+        })
+        .where(eq(schema.taskSteps.id, f.stepId));
+    }
+    if (kind === 'user lock') await git(f.dir, 'worktree', 'lock', '--reason', 'keep', mergeDir);
+    if (kind === 'missing index with edits') await writeFile(path.join(mergeDir, 'base'), 'edited');
+    if (kind === 'case-variant file') {
+      await git(f.dir, 'config', 'core.ignorecase', 'true');
+      await writeFile(path.join(mergeDir, 'BASE'), 'kept');
+    }
+    if (kind === 'clean filter') {
+      // A filter that drops LOCAL lines makes the edited file read as clean.
+      await git(f.dir, 'config', 'filter.local.clean', "sed '/^LOCAL:/d'");
+      await mkdir(path.join(f.dir, '.git', 'info'), { recursive: true });
+      await writeFile(path.join(f.dir, '.git', 'info', 'attributes'), 'base filter=local\n');
+      await writeFile(path.join(mergeDir, 'base'), 'base\nLOCAL: kept\n');
+    }
+    expect(await f.run()).toMatchObject({
+      result: {
+        status: 'failed',
+        error: expect.stringMatching(/git worktree (unlock|remove).*main--base/is),
+      },
+    });
+    expect(await git(f.dir, 'rev-parse', 'main')).toBe(f.data.before);
+    expect(await git(f.dir, 'worktree', 'list', '--porcelain')).toContain(mergeDir);
+    if (kind === 'missing index with edits')
+      expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('edited');
+    if (kind === 'case-variant file')
+      expect(await readFile(path.join(mergeDir, 'BASE'), 'utf8')).toBe('kept');
+    if (kind === 'clean filter')
+      expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('base\nLOCAL: kept\n');
+  });
+
+  it('refuses an initializing base worktree before merging into a partial checkout', async () => {
+    const f = await setup({ cross: true, squash: true, push: true });
+    const { mergeDir } = f.stored();
+    await git(
+      f.dir,
+      'worktree',
+      'add',
+      '--lock',
+      '--reason',
+      'initializing',
+      '--no-checkout',
+      mergeDir,
+      'main',
+    );
+    await writeFile(path.join(mergeDir, 'notes'), 'keep');
+    expect(await f.run()).toMatchObject({
+      result: { status: 'failed', error: expect.stringMatching(/main--base.*locked.*retry/is) },
+    });
+    expect(await git(f.dir, 'rev-parse', 'main')).toBe(f.data.before);
+    expect(await readFile(path.join(mergeDir, 'notes'), 'utf8')).toBe('keep');
+    expect(f.stored().preMergeBaseSha).toBeUndefined();
+    expect(claimFake.claims.get(mergeDir)?.stepId).toBe(f.stepId);
+    expect(h.pushes).toEqual([]);
+  });
+
   it('releases the claim for a missing base directory whose locked registration survives prune', async () => {
     const f = await setup({ cross: true, squash: false, push: false });
     const { mergeDir } = f.stored();
