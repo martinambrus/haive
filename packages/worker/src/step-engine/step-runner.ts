@@ -6025,8 +6025,10 @@ async function advanceStepWithinNonce(
     // Leave the owned row at its last durable checkpoint, just as a crash
     // would. The queue fences redelivery before another pass can take it.
     const retry = !cancelled && retryPass(err);
-    if (retry) {
-      if (retry !== 'handoff' && !replay.verifyBeforeRetry) params.onRetryStep?.(row.id, 'open');
+    // After work that cannot be replayed, only a confirmed hand-off can retry.
+    // A later phase that throws must close the row through ordinary failure handling.
+    if (retry && (retry === 'handoff' || !replay.verifyBeforeRetry)) {
+      if (retry !== 'handoff') params.onRetryStep?.(row.id, 'open');
       throw err;
     }
     // A done fix-loop row stores the diagnosis for reclassification on recovery. Preserve

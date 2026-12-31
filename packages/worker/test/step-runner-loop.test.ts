@@ -637,6 +637,38 @@ describe('advanceStep loop hook', () => {
     expect(state.cliInvocationRows[0]!.consumedAt).not.toBeNull();
   });
 
+  it('fails the loop row when the next enqueue throws transiently after apply', async () => {
+    const state = freshState();
+    const stepDef = loopStep({ maxIterations: 2, shouldContinue: () => true });
+    const apply = vi.spyOn(stepDef, 'apply');
+    const enqueue = vi.fn();
+    const params = {
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef,
+      providers: [makeProvider()],
+      canRetry: true,
+      deps: { enqueueCliInvocation: enqueue },
+    };
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    completeLatestInvocation(state, { findings: ['err'] });
+    const error = Object.assign(new Error('next enqueue failed'), { code: 'ECONNRESET' });
+    enqueue.mockRejectedValueOnce(error);
+
+    expect((await advanceStep(params)).status).toBe('failed');
+    expect(apply).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledTimes(2);
+    expect(state.taskStepRow).toMatchObject({
+      status: 'failed',
+      errorMessage: error.message,
+      iterationCount: 1,
+    });
+  });
+
   it('enqueues a fresh invocation and re-enters waiting_cli when shouldContinue=true with budget left', async () => {
     const state = freshState();
     state.taskStepRow = {
