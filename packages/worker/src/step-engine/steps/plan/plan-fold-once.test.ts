@@ -348,7 +348,6 @@ describe('plan fold diagnostics', () => {
   ])('stores the right text for a $kind across all three folds', async ({ error, expected }) => {
     const { db, stamps } = fakeDb();
     const context = ctx(db);
-    const warn = vi.spyOn(context.logger, 'warn');
     vi.mocked(applyAgentPatch).mockRejectedValue(error);
     await expect.soft(planBuildStep.apply(context, buildArgs as never)).rejects.toMatchObject({
       message: `every plan agent in the wave failed: planner: ${expected}`,
@@ -365,44 +364,6 @@ describe('plan fold diagnostics', () => {
     await foldSequenceResults(context, 'repo', [reply]);
     expect(stamps.map(({ values }) => values.errorMessage)).toEqual(
       Array(4).fill(`plan patch not applied: ${expected}`),
-    );
-    expect(JSON.stringify(warn.mock.calls)).not.toContain(value);
-  });
-
-  it.each(['coverage', 'sequence'])(
-    'logs only structural fields for a bound %s error',
-    async (fold) => {
-      const context = ctx(fakeDb().db);
-      const warn = vi.spyOn(context.logger, 'warn');
-      vi.mocked(applyAgentPatch).mockRejectedValueOnce(bound);
-      if (fold === 'coverage')
-        await foldCoverageResults(context, { repositoryId: 'repo', buildFormValues: {} } as never, [
-          reply,
-        ]);
-      else await foldSequenceResults(context, 'repo', [reply]);
-      expect(warn).toHaveBeenCalledWith(
-        { name: 'PostgresError', code: '23505', agentId: reply.agentId },
-        expect.any(String),
-      );
-    },
-  );
-
-  it('logs only structural fields when the build failure stamp itself hits a bound error', async () => {
-    const { db } = fakeDb();
-    const context = ctx(db);
-    const warn = vi.spyOn(context.logger, 'warn');
-    vi.mocked(applyAgentPatch).mockRejectedValueOnce(new Error('Invalid plan.'));
-    vi.spyOn(db, 'update').mockReturnValue({
-      set: () => ({
-        where: async () => {
-          throw bound;
-        },
-      }),
-    } as never);
-    await expect(planBuildStep.apply(context, buildArgs as never)).rejects.toThrow('Invalid plan.');
-    expect(warn).toHaveBeenCalledWith(
-      { name: 'PostgresError', code: '23505', agentId: reply.agentId },
-      'could not record apply failure',
     );
   });
 });

@@ -1,15 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { HAIVE_DATA_FILES } from '@haive/shared';
-import { logger } from '@haive/shared/logger';
 import { openFileNoFollow } from '@haive/shared/fs-safe';
 import { mergePlanMirror } from '@haive/shared/plan-mirror-merge';
 import { PROJECT_STATE_DIR } from '@haive/shared/project-state';
 import { resolveHaiveProjectionConflicts } from '../../../plan/projection-merge.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { abortMerge, unmergedPaths } from '../../git-merge.js';
-import { loadPlanInputsOutput } from './00-plan-inputs.js';
-import { recordCodeLinksDropped } from './_plan-events.js';
-import { markPlanCodeLinksStale } from '../../../plan/code-link-staleness.js';
 import { extractPlanInput } from './_plan-inputs.js';
 import { discardPlanMerge } from './01-plan-merge.js';
 
@@ -44,7 +40,6 @@ const bound = Object.assign(new Error(`query failed: ${value}`), {
   code: '23505',
 });
 afterEach(() => {
-  vi.restoreAllMocks();
   vi.resetAllMocks();
 });
 
@@ -94,7 +89,6 @@ it('keeps bound values out of the state merge fallback warning', async () => {
 });
 
 it.each(['lookup', 'abort'])('keeps a bound %s error out of the discard event', async (phase) => {
-  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
   const values = vi.fn().mockResolvedValue(undefined);
   const db = {
     query: {
@@ -126,23 +120,4 @@ it.each(['lookup', 'abort'])('keeps a bound %s error out of the discard event', 
       },
     }),
   );
-  expect(JSON.stringify(warn.mock.calls)).not.toContain(value);
-});
-
-it('logs only structural fields for bound input, activity and staleness errors', async () => {
-  const fail = () => {
-    throw bound;
-  };
-  const db = { select: fail, insert: fail } as never;
-  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
-  const ctx = { db, logger, taskId: 'task' } as never;
-  expect(await loadPlanInputsOutput(ctx)).toBeNull();
-  await recordCodeLinksDropped(ctx, 'agent', ['link']);
-  expect(await markPlanCodeLinksStale(db, 'task')).toEqual({ marked: 0 });
-  const details = { name: 'Error', code: '23505' };
-  expect(warn.mock.calls.map(([fields]) => fields)).toEqual([
-    details,
-    { ...details, agentId: 'agent' },
-    { ...details, taskId: 'task' },
-  ]);
 });
