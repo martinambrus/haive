@@ -672,6 +672,12 @@ and `findingFingerprint` from `@haive/shared/step/review`. The review entry is s
 fingerprinting uses `node:crypto`; its default line-range cap remains 20, and the worker collector's
 file cap remains 100. These helpers perform no database or git work.
 
+`@haive/shared/step` also exports `classifyDagIssue`, `DagIssueState`, `DagIssueReason`,
+`issueNoChange`, `issueBlocked`, `issueFinalFailure`, the three `DAG_*_MARKER` constants and
+`PROVIDER_CONTENT_FILTER_HEADLINE`. The classifier reads structural columns only, including
+host-owned markers and the host-written refusal prefix; modules and worker outcome counts
+use the same per-issue precedence without interpreting agent prose.
+
 Host plumbing, not part of the module contract, is exported through these same entries:
 the prompts entry exposes the banner constants, `UNTRUSTED_OPEN` and `UNTRUSTED_CLOSE`, plus
 `fenceSafe` and `LINE_BREAK`; the review entry exposes `isListableName`, the uncapped
