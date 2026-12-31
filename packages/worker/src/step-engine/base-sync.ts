@@ -244,6 +244,8 @@ export function fastForwardRefusal(result: GitRunResult) {
       reason: 'no_exit',
       message: 'Git refused the fast-forward. The operation was interrupted.',
     };
+  if (/is at \w+ but expected/.test(output)) return { reason: 'ref_moved', message: 'Ref moved.' };
+  if (/\/index\.lock':/.test(output)) return { reason: 'index_lock', message: 'Index lock error.' };
   if (/cannot lock ref|unable to lock ref|could not lock ref/i.test(output))
     return {
       reason: 'ref_lock',
@@ -259,7 +261,7 @@ export function fastForwardRefusal(result: GitRunResult) {
       reason: 'local_changes',
       message: 'Git refused the fast-forward. Local changes would be overwritten.',
     };
-  return { reason: 'other', message: 'Git refused the fast-forward.' };
+  return { reason: 'other', message: 'Git refused the fast-forward. Check for local changes.' };
 }
 
 type BaseMoveResult =

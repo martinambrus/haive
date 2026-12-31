@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { safeErrorMessage, serializeError } from '@haive/shared/logger';
 import { ToolOutputError } from '../src/tool-output-error.js';
-import { fetchOrigin } from '../src/step-engine/base-sync.js';
+import { fastForwardRefusal, fetchOrigin } from '../src/step-engine/base-sync.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as credentials from '../src/repo/credentials.js';
 import * as git from '../src/repo/git-push.js';
@@ -38,6 +38,17 @@ const refused = {
   stderr: 'fatal: Not possible to fast-forward, aborting.',
   after: before,
 };
+
+it.each([
+  ["fatal: cannot lock ref 'refs/heads/main': is at abc but expected def", 'ref_moved', /moved/i],
+  ["fatal: Unable to create '/private/.git/index.lock': File exists.", 'index_lock', /index/i],
+  ['fatal: unknown refusal', 'other', /Check for local changes/],
+] as const)('explains a %s refusal without quoting Git', (stderr, reason, message) => {
+  const refusal = fastForwardRefusal({ code: 128, stdout: '', stderr });
+  expect(refusal.reason).toBe(reason);
+  expect(refusal.message).toMatch(message);
+  expect(refusal.message).not.toContain(stderr);
+});
 
 async function shallowSync(bound: boolean) {
   const warn = vi.fn();
