@@ -28,7 +28,8 @@ import { loadRoleTaskPin } from '../src/step-engine/role-task-pin.js';
 vi.mock('../src/step-engine/task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
 
 vi.mock('../src/step-engine/task-ledger.js', () => ({ recordLedgerEntry: async () => {} }));
-vi.mock('../src/repo/git-exec.js', () => ({
+vi.mock('../src/repo/git-exec.js', async (original) => ({
+  ...(await original<object>()),
   gitExec: async (args: string[]) => ({
     stdout: args.includes('status') ? ' M src/measured.ts\0' : '',
     stderr: '',
