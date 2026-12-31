@@ -487,8 +487,8 @@ async function onlyCheckoutFiles(dir: string): Promise<boolean> {
   }
 }
 
-// The shared name alone proves no ownership. Only a first setup under the
-// merge-dir claim can retry an interrupted add, before any fixer used the tree.
+// The shared name alone proves no ownership. Only this step row's first setup under the
+// merge-dir claim, before it recorded a fixer run, can retry an interrupted add.
 async function interruptedBase(
   ctx: StepContext,
   state: MergeResolveState,
@@ -570,7 +570,13 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
       if (
         !(error instanceof UnusableWorktreeError) ||
         !error.interrupted ||
-        !(await interruptedBase(ctx, state, error.interrupted).catch(() => false))
+        !(await interruptedBase(ctx, state, error.interrupted).catch((checkErr: unknown) => {
+          ctx.logger.warn(
+            { ...safeErrorDetails(checkErr), worktreePath },
+            'interrupted base checkout not recovered: its state could not be checked',
+          );
+          return false;
+        }))
       )
         throw error;
       // Only a second --force removes Git's initialization lock.
@@ -582,6 +588,10 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
         worktreePath,
       ]);
       if (removed.code !== 0) throw error;
+      ctx.logger.info(
+        { worktreePath, reason: error.interrupted },
+        'removed an interrupted base checkout no fixer used, to recreate it',
+      );
       created = true;
     }
     if (created) {
