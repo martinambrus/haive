@@ -14,6 +14,7 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./_fix-test-store.js', () => ({ loadFixTestRecords: vi.fn(async () => []) }));
 import { loadFixTestRecords } from './_fix-test-store.js';
+import { serializeError } from '@haive/shared/logger';
 import { readFileNoFollow } from '@haive/shared/fs-safe';
 import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
@@ -1544,6 +1545,26 @@ describe('10-gate-3-commit while a git operation is open', () => {
     expect((await finalise(mkCtx(repo))).committed).toBe(true);
 
     expect(await parents(repo)).toBe(2);
+  });
+
+  it('keeps git status stderr for the owner alone on submit', async () => {
+    const ctx = mkCtx(await seedRepo());
+    const detected = await gate3CommitStep.detect!(ctx);
+    const shim = await failGit(['--no-optional-locks', 'status'], { stderr: 'PRIVATE_STDERR' });
+    try {
+      const failure = await gate3CommitStep
+        .apply(ctx, {
+          detected,
+          formValues: { commit: true, commitMessage: 'fix: finalize' },
+          iteration: 0,
+          previousIterations: [],
+        })
+        .catch((err: unknown) => err);
+      expect(failure).toMatchObject({ message: 'git status failed: PRIVATE_STDERR' });
+      expect(serializeError(failure)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+    } finally {
+      await shim.restore();
+    }
   });
 
   it('refuses when the unmerged paths cannot be listed', async () => {

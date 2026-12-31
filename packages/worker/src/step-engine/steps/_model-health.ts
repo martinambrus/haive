@@ -1,7 +1,8 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { configService, CONFIG_KEYS, type ModelIdentity } from '@haive/shared';
-import { LOG_DETAILS_ONLY, safeErrorDetails } from '@haive/shared/logger';
+import { safeErrorDetails } from '@haive/shared/logger';
+import { withToolOutput } from '../../tool-output-error.js';
 import type { StepContext, StepDefinition } from '../step-definition.js';
 import { extractFencedJson } from './_fenced-json.js';
 import {
@@ -46,7 +47,11 @@ function tail(raw: string): string {
 // Keep it out of structured logs even when another error wraps this one.
 class CanaryValidationError extends Error {
   readonly code = 'canary_validation_failed';
-  readonly [LOG_DETAILS_ONLY] = true;
+
+  constructor(message: string) {
+    super(message);
+    withToolOutput(this);
+  }
 }
 
 /**

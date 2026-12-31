@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { kbFilesPrompt } from '../onboarding/_kb-prompt.js';
 import {
   fencedAgentBlock,
@@ -288,7 +289,7 @@ async function reportedChanged(worktree: string, rels: string[]): Promise<string
     ...literal(rels),
   ]);
   if (status.code !== 0) {
-    throw new Error(`git status read failed: ${status.stderr || status.stdout}`);
+    throw new ToolOutputError(`git status read failed: ${status.stderr || status.stdout}`);
   }
   const reported = new Set(status.stdout.split('\0').map((entry) => entry.slice(3)));
   return rels.filter((rel) => reported.has(rel));
@@ -323,7 +324,7 @@ async function commitSkillSync(
   const usable = (rel: string) => !linked.some((dir) => rel.startsWith(dir));
   const head = await gitRun(worktree, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
   if (head.code !== 0 && head.code !== 1) {
-    throw new Error(`git HEAD read failed: ${head.stderr || head.stdout}`);
+    throw new ToolOutputError(`git HEAD read failed: ${head.stderr || head.stdout}`);
   }
   const roots = changes.roots.filter((root) => usable(`${root}/`));
   const plan: StagePlan = {

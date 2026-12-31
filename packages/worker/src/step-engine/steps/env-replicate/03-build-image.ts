@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
 import { imageRepo } from '@haive/shared';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -273,14 +274,8 @@ export function createBuildImageStep(
           dockerfilePath,
           tag: imageTag,
           labels: { 'haive.apply-id': receipt.id },
-          onStdoutChunk: (chunk) => {
-            ctx.logger.debug({ chunk }, 'docker stdout');
-            trackLine(chunk);
-          },
-          onStderrChunk: (chunk) => {
-            ctx.logger.debug({ chunk }, 'docker stderr');
-            trackLine(chunk);
-          },
+          onStdoutChunk: trackLine,
+          onStderrChunk: trackLine,
           signal: ctx.signal,
         });
         if (buildResult.exitCode !== 0) {
@@ -289,7 +284,7 @@ export function createBuildImageStep(
             .set({ status: 'failed', updatedAt: new Date() })
             .where(eq(schema.envTemplates.id, detected.envTemplateId));
           const tail = buildResult.stderr.slice(-2000);
-          throw new Error(
+          throw new ToolOutputError(
             `docker build failed with exit ${buildResult.exitCode}: ${tail || buildResult.error || 'no stderr'}`,
           );
         }
@@ -334,7 +329,7 @@ export function createBuildImageStep(
             );
           } else {
             ctx.logger.warn(
-              { oldImageId: detected.currentImageId, stderr: rm.stderr },
+              { oldImageId: detected.currentImageId, envTemplateId: detected.envTemplateId },
               'superseded env image removal failed (left dangling)',
             );
           }

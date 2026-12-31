@@ -1,3 +1,4 @@
+import { withToolOutput } from '../../../tool-output-error.js';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -83,8 +84,10 @@ export async function buildKnowledgeDiffArtifact(
   if (statusRes.code !== 0) {
     // Preserve the status error even if clearing the stale artifact fails.
     await removeNoFollow(wa.anchor, `${wa.prefix}.haive/${name}`).catch(() => undefined);
-    throw new KnowledgeStatusError(
-      `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+    throw withToolOutput(
+      new KnowledgeStatusError(
+        `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+      ),
     );
   }
   const entries = parsePorcelainZ(statusRes.stdout);

@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import type { FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -55,7 +56,9 @@ async function knowledgeStatus(workspace: string) {
     ...KB_PATHSPECS,
   ]);
   if (status.code !== 0) {
-    throw new Error(`git status failed in ${workspace}: ${status.stderr || status.stdout}`);
+    throw new ToolOutputError(
+      `git status failed in ${workspace}: ${status.stderr || status.stdout}`,
+    );
   }
   return parsePorcelainZ(status.stdout);
 }

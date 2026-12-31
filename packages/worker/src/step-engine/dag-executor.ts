@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   batchIssues,
   selectClaimBatch,
@@ -312,7 +313,9 @@ async function createIssueWorktree(
         : ['worktree', 'add', '-b', branchName, worktreePath, integration.branch];
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
-      throw new Error(`git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`);
+      throw new ToolOutputError(
+        `git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`,
+      );
     }
   }
   // Always check reused worktrees too: retry/recovery can encounter one created
@@ -581,7 +584,7 @@ async function commitIssueWork(
     '-uall',
   ]);
   if (pending.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git status failed for DAG issue ${issue.issueKey}: ${(pending.stderr || pending.stdout).trim()}`,
     );
   }
@@ -611,7 +614,7 @@ async function commitIssueWork(
   }
   const add = await gitRun(worktreePath, stageAllArgs());
   if (add.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git add failed for DAG issue ${issue.issueKey}: ${(add.stderr || add.stdout).trim()}`,
     );
   }
@@ -634,7 +637,7 @@ async function commitIssueWork(
     return;
   }
   if (staged.code !== 1) {
-    throw new Error(
+    throw new ToolOutputError(
       `git staged read failed for DAG issue ${issue.issueKey}: ${(staged.stderr || staged.stdout).trim()}`,
     );
   }
@@ -644,7 +647,7 @@ async function commitIssueWork(
     gitEnv,
   );
   if (res.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git commit failed for DAG issue ${issue.issueKey}: ${(res.stderr || res.stdout).trim()}`,
     );
   }
@@ -658,7 +661,7 @@ async function issueBranchHasChanges(ctx: StepContext, issue: DagIssueRow): Prom
 
   const subject = await gitRun(ctx.repoPath, ['show', '-s', '--format=%s', issue.branchName]);
   if (subject.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `failed to inspect DAG branch ${issue.branchName}: ${subject.stderr || subject.stdout}`,
     );
   }
@@ -673,7 +676,7 @@ async function issueBranchHasChanges(ctx: StepContext, issue: DagIssueRow): Prom
   ]);
   if (diff.code === 0) return false;
   if (diff.code === 1) return true;
-  throw new Error(
+  throw new ToolOutputError(
     `failed to inspect changes on DAG branch ${issue.branchName}: ${diff.stderr || diff.stdout}`,
   );
 }

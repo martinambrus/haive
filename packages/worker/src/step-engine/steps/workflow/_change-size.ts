@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { createHash } from 'node:crypto';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -404,7 +405,8 @@ export async function recordDeliveredSize(
       const signal = AbortSignal.any([ctx.signal, deadline]);
       const git = async (args: string[]) => {
         const result = await gitRun(worktreePath, args, undefined, { signal });
-        if (result.code !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+        if (result.code !== 0)
+          throw new ToolOutputError(`git ${args.join(' ')} failed: ${result.stderr}`);
         return result.stdout;
       };
       headSha = (await git(['rev-parse', '--verify', 'HEAD'])).trim();

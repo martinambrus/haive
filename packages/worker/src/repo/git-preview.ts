@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -52,7 +53,8 @@ export async function gitPreview(
       scratch ? env : undefined,
       { maxBuffer: GIT_MAX_BUFFER, input },
     );
-    if (result.code !== 0) throw new Error(`git preview failed: ${result.stderr || result.stdout}`);
+    if (result.code !== 0)
+      throw new ToolOutputError(`git preview failed: ${result.stderr || result.stdout}`);
     return result.stdout.trim();
   };
   try {
@@ -72,7 +74,7 @@ export async function gitPreview(
         { maxBuffer: GIT_MAX_BUFFER },
       );
       if (status.code !== 0)
-        throw new Error(`git preview status failed: ${status.stderr || status.stdout}`);
+        throw new ToolOutputError(`git preview status failed: ${status.stderr || status.stdout}`);
       selected = [
         ...new Set(
           parsePorcelainZ(status.stdout).flatMap((entry) =>
@@ -126,7 +128,7 @@ export async function gitPreview(
       { maxBuffer: GIT_MAX_BUFFER },
     );
     if (listed.code !== 0)
-      throw new Error(`git preview paths failed: ${listed.stderr || listed.stdout}`);
+      throw new ToolOutputError(`git preview paths failed: ${listed.stderr || listed.stdout}`);
     return { head, ref, tree, paths: listed.stdout.split('\0').filter(Boolean) };
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);
@@ -143,7 +145,7 @@ export async function gitPreviewWasCommitted(
   if (!preview.paths.length) return false;
   const read = await gitRun(cwd, ['show', '-s', '--format=%P%n%T', commit]);
   if (read.code !== 0)
-    throw new Error(`git preview commit read failed: ${read.stderr || read.stdout}`);
+    throw new ToolOutputError(`git preview commit read failed: ${read.stderr || read.stdout}`);
   const [parents, tree] = read.stdout.trim().split('\n');
   return parents === preview.head && tree === preview.tree;
 }
@@ -192,7 +194,8 @@ export async function commitGitPreview(
     ['commit-tree', preview.tree, '-p', preview.head, '-m', message],
     identity,
   );
-  if (made.code !== 0) throw new Error(`git preview commit failed: ${made.stderr || made.stdout}`);
+  if (made.code !== 0)
+    throw new ToolOutputError(`git preview commit failed: ${made.stderr || made.stdout}`);
   // Git has no atomic HEAD + named-ref CAS. The parent CAS protects the previewed branch;
   // the second HEAD check below stops an intervening switch from resetting the new index.
   await assertGitPreviewBranch(cwd, preview);
@@ -206,7 +209,7 @@ export async function commitGitPreview(
         throw new Error(BRANCH_CHANGED);
       }
     }
-    throw new Error(
+    throw new ToolOutputError(
       `git update-ref failed: ${moved.stderr || moved.stdout || `exit ${moved.code}`}`,
     );
   }
@@ -221,7 +224,7 @@ export async function commitGitPreview(
     ...preview.paths.map((p) => `:(top,literal)${p}`),
   ]);
   if (restore.code !== 0)
-    throw new Error(
+    throw new ToolOutputError(
       `The reviewed commit landed, but its index could not be refreshed: ${restore.stderr || restore.stdout}`,
     );
   return true;

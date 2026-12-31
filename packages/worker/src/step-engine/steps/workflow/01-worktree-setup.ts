@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
 import { stageAllArgs } from '../../../repo/git-stage.js';
 import { initialGitlinkWarnings } from './_gitlink-registration.js';
@@ -166,11 +167,11 @@ async function initGitRepo(
   await initialGitlinkWarnings(ctx);
   const add = await gitRun(ctx.repoPath, stageAllArgs());
   if (add.code !== 0) {
-    throw new Error(`git add -A failed (exit ${add.code}): ${add.stderr || add.stdout}`);
+    throw new ToolOutputError(`git add -A failed (exit ${add.code}): ${add.stderr || add.stdout}`);
   }
   const before = await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
   if (before.code !== 0 && before.code !== 1) {
-    throw new Error(
+    throw new ToolOutputError(
       `git HEAD read failed (exit ${before.code}): ${before.stderr || before.stdout}`,
     );
   }
@@ -183,11 +184,16 @@ async function initGitRepo(
     // With malformed .gitmodules, git can fail after updating HEAD while inspecting the new gitlink.
     const after = await gitRun(ctx.repoPath, ['rev-parse', '-q', '--verify', 'HEAD']);
     if (after.code !== 0 || (before.code === 0 && after.stdout.trim() === before.stdout.trim())) {
-      throw new Error(`git commit failed (exit ${commit.code}): ${commit.stderr || commit.stdout}`);
+      throw new ToolOutputError(
+        `git commit failed (exit ${commit.code}): ${commit.stderr || commit.stdout}`,
+      );
     }
     const exited = `The initial commit landed, but git commit exited ${commit.code}:`;
     const detail = scrubErrorPaths((commit.stderr || commit.stdout).trim());
-    ctx.logger.warn(`${exited} ${detail}`);
+    ctx.logger.warn(
+      { taskId: ctx.taskId, code: commit.code },
+      'initial commit landed with a nonzero exit',
+    );
     try {
       await warnStep(ctx, [`${exited} ${literal(detail)}`]);
     } catch (err) {
@@ -403,7 +409,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       // value (older tasks) then the parent's current branch.
       const known = args.detected.syncedBase ?? values.baseBranch ?? args.detected.currentBranch;
       if ((known === null || known === undefined) && args.detected.currentBranchError) {
-        throw new Error(baseUnreadableText(args.detected.currentBranchError));
+        throw new ToolOutputError(baseUnreadableText(args.detected.currentBranchError));
       }
       base = (await recordedBranch(ctx.repoPath, known ?? null)) ?? 'main';
     }
@@ -459,7 +465,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       }
       const result = await gitRun(ctx.repoPath, addArgs);
       if (result.code !== 0) {
-        throw new Error(
+        throw new ToolOutputError(
           `git worktree add failed (exit ${result.code}): ${result.stderr || result.stdout}`,
         );
       }

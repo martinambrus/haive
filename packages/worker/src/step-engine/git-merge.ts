@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   FlattenedRepositoryError,
   unregisteredGitlinks,
@@ -61,14 +62,14 @@ export async function mergeCommitted(worktreePath: string, branch: string): Prom
 
   const status = await gitRun(worktreePath, ['--no-optional-locks', 'status', '--porcelain']);
   if (status.code !== 0) {
-    throw new Error(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
+    throw new ToolOutputError(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
   }
   const unmerged = status.stdout.split('\n').some((l) => /^(DD|AU|UD|UA|DU|AA|UU) /.test(l));
   if (unmerged) return false;
   const ancestor = await gitRun(worktreePath, ['merge-base', '--is-ancestor', branch, 'HEAD']);
   if (ancestor.code === 0) return true;
   if (ancestor.code === 1) return false;
-  throw new Error(`git merge-base failed in ${worktreePath}: ${gitDetail(ancestor)}`);
+  throw new ToolOutputError(`git merge-base failed in ${worktreePath}: ${gitDetail(ancestor)}`);
 }
 
 function nulPaths(out: string): string[] {
@@ -107,7 +108,8 @@ export async function unmergedPaths(dir: string, required = false): Promise<stri
     LISTING_BUFFER,
   );
   if (res.code === 0) return nulPaths(res.stdout);
-  if (required) throw new Error(`git diff --diff-filter=U failed in ${dir}: ${gitDetail(res)}`);
+  if (required)
+    throw new ToolOutputError(`git diff --diff-filter=U failed in ${dir}: ${gitDetail(res)}`);
   return null;
 }
 
@@ -138,9 +140,11 @@ export async function revParse(
     const { anchor, prefix } = workspaceAnchor(dir);
     if ((await lstatNoFollow(anchor, prefix.replace(/\/$/, ''))) === null) return null;
   }
-  throw new Error(`git rev-parse ${spec} failed in ${dir}: ${(res.stderr || res.stdout).trim()}`, {
-    cause: new GitReadError('rev-parse', res.code),
-  });
+  throw withToolOutput(
+    new Error(`git rev-parse ${spec} failed in ${dir}: ${(res.stderr || res.stdout).trim()}`, {
+      cause: new GitReadError('rev-parse', res.code),
+    }),
+  );
 }
 
 export async function isCommitAncestor(
@@ -211,7 +215,7 @@ export async function openMerge(
   if (priorTheirs !== null && target !== null) {
     const ancestor = await gitRun(dir, ['merge-base', '--is-ancestor', priorTheirs, target]);
     if (ancestor.code !== 0 && ancestor.code !== 1) {
-      throw new Error(
+      throw new ToolOutputError(
         `git merge-base failed in ${dir}: ${(ancestor.stderr || ancestor.stdout).trim()}`,
       );
     }
@@ -279,7 +283,7 @@ async function differingFrom(dir: string, ref: string, tip?: string): Promise<st
     LISTING,
   );
   if (res.code === 0) return nulPaths(res.stdout);
-  throw new Error(`git diff failed in ${dir}: ${(res.stderr || res.stdout).trim()}`);
+  throw new ToolOutputError(`git diff failed in ${dir}: ${(res.stderr || res.stdout).trim()}`);
 }
 
 /** Display-only verification for a refused fast-forward. A failed listing
@@ -734,7 +738,8 @@ async function stagedTree(dir: string): Promise<TreeResult> {
 async function resolvingPaths(dir: string, unmerged: string[]): Promise<string[]> {
   if (unmerged.length === 0) return [];
   const listed = await gitRun(dir, ['ls-files', '-u', '-z'], undefined, LISTING_BUFFER);
-  if (listed.code !== 0) throw new Error(`git ls-files failed in ${dir}: ${gitDetail(listed)}`);
+  if (listed.code !== 0)
+    throw new ToolOutputError(`git ls-files failed in ${dir}: ${gitDetail(listed)}`);
   const stages = new Map<string, Map<string, string>>();
   for (const record of listed.stdout.split('\0')) {
     const tab = record.indexOf('\t');
@@ -760,7 +765,7 @@ async function resolvingPaths(dir: string, unmerged: string[]): Promise<string[]
         LISTING_BUFFER,
       );
       if (siblings.code !== 0)
-        throw new Error(`git ls-tree failed in ${dir}: ${gitDetail(siblings)}`);
+        throw new ToolOutputError(`git ls-tree failed in ${dir}: ${gitDetail(siblings)}`);
       for (const entry of siblings.stdout.split('\0')) {
         const tab = entry.indexOf('\t');
         if (tab === -1) continue;
@@ -770,7 +775,7 @@ async function resolvingPaths(dir: string, unmerged: string[]): Promise<string[]
         if (base === undefined) {
           const found = await gitRun(dir, ['merge-base', 'HEAD', 'MERGE_HEAD']);
           if (found.code !== 0 && found.code !== 1)
-            throw new Error(`git merge-base failed in ${dir}: ${gitDetail(found)}`);
+            throw new ToolOutputError(`git merge-base failed in ${dir}: ${gitDetail(found)}`);
           base = found.code === 0 ? found.stdout.trim() : null;
         }
         if (base !== null) {
@@ -780,7 +785,8 @@ async function resolvingPaths(dir: string, unmerged: string[]): Promise<string[]
         const otherObject = await revParse(dir, `${other}:${sibling}`);
         if (otherObject === null) continue;
         const kind = await gitRun(dir, ['cat-file', '-t', otherObject]);
-        if (kind.code !== 0) throw new Error(`git cat-file failed in ${dir}: ${gitDetail(kind)}`);
+        if (kind.code !== 0)
+          throw new ToolOutputError(`git cat-file failed in ${dir}: ${gitDetail(kind)}`);
         if (kind.stdout.trim() === 'tree') partners.add(sibling);
       }
     }
@@ -1516,7 +1522,7 @@ export async function completeMergeHostSide(
     LISTING,
   );
   if (listed.code !== 0)
-    throw new Error(`git diff failed in ${worktreePath}: ${gitDetail(listed)}`);
+    throw new ToolOutputError(`git diff failed in ${worktreePath}: ${gitDetail(listed)}`);
   const files: string[] = [];
   for (const name of nulPaths(listed.stdout)) {
     const decoded = utf8Name(name);
@@ -1574,7 +1580,7 @@ export async function completeMergeHostSide(
       '-uall',
     ]);
     if (status.code !== 0)
-      throw new Error(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
+      throw new ToolOutputError(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
     let orphans: string[];
     try {
       orphans = await unregisteredGitlinks(worktreePath, status.stdout, [], resolving);
@@ -1596,11 +1602,12 @@ export async function completeMergeHostSide(
       ['add', '-A', '--', ...resolving.slice(i, i + PATHSPEC_CHUNK)],
       { GIT_LITERAL_PATHSPECS: '1' },
     );
-    if (add.code !== 0) throw new Error(`git add failed in ${worktreePath}: ${gitDetail(add)}`);
+    if (add.code !== 0)
+      throw new ToolOutputError(`git add failed in ${worktreePath}: ${gitDetail(add)}`);
   }
   const commit = await gitRun(worktreePath, ['commit', '--no-edit'], gitEnv);
   if (commit.code !== 0)
-    throw new Error(`git commit failed in ${worktreePath}: ${gitDetail(commit)}`);
+    throw new ToolOutputError(`git commit failed in ${worktreePath}: ${gitDetail(commit)}`);
   return mergeCommitted(worktreePath, branch);
 }
 
@@ -1615,7 +1622,7 @@ export async function landedFeatureMerge(
 ): Promise<string | null> {
   const parents = await gitRun(dir, ['rev-list', '--parents', '-n', '1', 'HEAD']);
   if (parents.code !== 0) {
-    throw new Error(`git rev-list HEAD failed in ${dir}: ${gitDetail(parents)}`);
+    throw new ToolOutputError(`git rev-list HEAD failed in ${dir}: ${gitDetail(parents)}`);
   }
   const commits = parents.stdout.trim().split(/\s+/);
   if (commits.length !== 3 || commits[1] !== base) return null;
@@ -1731,7 +1738,7 @@ export async function squashMergeCommit(
   }
   const index = await gitRun(worktreePath, ['write-tree']);
   if (index.code !== 0) {
-    throw new Error(`git write-tree failed: ${index.stderr || index.stdout}`.trim());
+    throw new ToolOutputError(`git write-tree failed: ${index.stderr || index.stdout}`.trim());
   }
   if (!mergedTree || index.stdout.trim() !== mergedTree) {
     const baseTree = resetAlready ? await revParse(worktreePath, `${baseShaBefore}^{tree}`) : null;
@@ -1749,7 +1756,7 @@ export async function squashMergeCommit(
       return skip('the feature merge has an empty net diff', 'restore the feature merge');
     const reset = await gitRun(worktreePath, ['reset', '--soft', baseShaBefore]);
     if (reset.code !== 0) {
-      throw new Error(
+      throw new ToolOutputError(
         `git reset --soft ${baseShaBefore} failed: ${reset.stderr || reset.stdout}`.trim(),
       );
     }
@@ -1757,11 +1764,13 @@ export async function squashMergeCommit(
 
   const commit = await gitRun(worktreePath, ['commit', '-m', message], gitEnv);
   if (commit.code !== 0) {
-    throw new Error(`git commit (squash) failed: ${commit.stderr || commit.stdout}`.trim());
+    throw new ToolOutputError(
+      `git commit (squash) failed: ${commit.stderr || commit.stdout}`.trim(),
+    );
   }
   const sha = await gitRun(worktreePath, ['rev-parse', 'HEAD']);
   if (sha.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git rev-parse HEAD failed in ${worktreePath}: ${(sha.stderr || sha.stdout).trim()}`,
     );
   }

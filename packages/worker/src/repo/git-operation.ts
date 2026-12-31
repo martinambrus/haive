@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
@@ -42,9 +43,11 @@ export async function gitOperationMarker(
     const located = await gitRun(gitCwd, ['rev-parse', '--git-path', ref]);
     if (located.code !== 0) {
       if ((await gitWorkspaceStatus(repoPath)) === 'absent') return null;
-      throw new GitOperationUnreadableError(
-        `git rev-parse --git-path ${ref} failed in ${repoPath}: ${(located.stderr || located.stdout).trim().slice(0, 500)}`,
-        ref,
+      throw withToolOutput(
+        new GitOperationUnreadableError(
+          `git rev-parse --git-path ${ref} failed in ${repoPath}: ${(located.stderr || located.stdout).trim().slice(0, 500)}`,
+          ref,
+        ),
       );
     }
     const path = located.stdout.trim();

@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { originTrackingArgs } from '../repo/git-fetch.js';
 import { redactGitText } from '@haive/shared/schemas';
 import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
@@ -483,7 +484,7 @@ export async function fastForwardBase(
     }
     if (res.code !== 0) {
       if (headMoved)
-        throw new Error(
+        throw new ToolOutputError(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
       // A ref fetch can return remote output through the same result.

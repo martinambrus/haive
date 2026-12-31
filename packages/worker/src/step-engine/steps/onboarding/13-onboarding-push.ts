@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { originTrackingArgs } from '../../../repo/git-fetch.js';
 import { eq } from 'drizzle-orm';
 import { schema, type MergeResolveState } from '@haive/database';
@@ -107,7 +108,7 @@ async function countCommits(repoPath: string, range: string): Promise<number> {
   const res = await gitRun(repoPath, ['rev-list', '--count', range]);
   const n = Number.parseInt(res.stdout.trim(), 10);
   if (res.code !== 0 || !Number.isFinite(n))
-    throw new Error(
+    throw new ToolOutputError(
       `git rev-list --count ${range} failed in ${repoPath}: ${(res.stderr || res.stdout).trim()}`,
     );
   return n;
@@ -158,7 +159,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
     };
 
     const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
-    if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
+    if (error) throw new ToolOutputError(`could not read the checkout's current branch: ${error}`);
     if (currentBranch === null) return empty;
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
     let originUrl: string | null;
@@ -187,7 +188,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
     const originRef = `refs/remotes/origin/${base}`;
     const originRead = await gitRun(ctx.repoPath, ['rev-parse', '--verify', '--quiet', originRef]);
     if (originRead.code !== 0 && originRead.code !== 1) {
-      throw new Error(
+      throw new ToolOutputError(
         `git rev-parse origin/${base} failed in ${ctx.repoPath}: ${(originRead.stderr || originRead.stdout).trim()}`,
       );
     }

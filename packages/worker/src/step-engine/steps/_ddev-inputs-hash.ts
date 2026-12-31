@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../tool-output-error.js';
 // Content hash over the AUTHORED `.ddev/` input set — everything under `.ddev/`
 // that git does not ignore. Shared by 01c-ddev-env (baseline) and 07c-ddev-reconcile
 // (target) to decide whether the post-implementation DDEV inputs drifted from the
@@ -53,7 +54,7 @@ export async function hashDdevInputs(workspace: string): Promise<string | null> 
     '.ddev',
   ]);
   if (gitGaveNoAnswer(ls)) {
-    throw new Error(
+    throw new ToolOutputError(
       `git ls-files .ddev gave no answer in ${workspace}: ${(ls.stderr || ls.stdout).trim()}`,
     );
   }

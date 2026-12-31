@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { restoreOptions } from '../../../sandbox/ddev-restore-guidance.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -154,7 +155,7 @@ export const saveDatabaseStep: StepDefinition<Detected, { outcome: string; snaps
             timeoutMs: 30_000,
           });
           if (config.exitCode !== 0)
-            throw new Error(
+            throw new ToolOutputError(
               `Cannot read the running DDEV configuration: ${config.output.slice(-1000)}`,
             );
           const omitted = ddevConfigOmitsDatabase(config.output);

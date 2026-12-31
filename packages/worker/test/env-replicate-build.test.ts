@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { serializeError } from '@haive/shared/logger';
 import { logger } from '@haive/shared';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { createBuildImageStep } from '../src/step-engine/steps/env-replicate/03-build-image.js';
@@ -144,8 +145,8 @@ describe('createBuildImageStep.apply', () => {
     });
     const step = createBuildImageStep(stubRunner);
     const { ctx, updates } = makeStubCtx();
-    await expect(
-      step.apply(ctx, {
+    const failure = await step
+      .apply(ctx, {
         iteration: 0,
         previousIterations: [],
         detected: {
@@ -157,8 +158,12 @@ describe('createBuildImageStep.apply', () => {
           status: 'pending',
         },
         formValues: { imageTag: 'haive-env:bad', forceRebuild: true },
-      }),
-    ).rejects.toThrow(/docker build failed with exit 1/);
+      })
+      .catch((err: unknown) => err);
+    expect(failure).toMatchObject({
+      message: 'docker build failed with exit 1: build failed: package not found',
+    });
+    expect(serializeError(failure)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
     expect(updates).toHaveLength(2);
     expect(updates[0]!.status).toBe('building');
     expect(updates[1]!.status).toBe('failed');

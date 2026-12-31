@@ -63,7 +63,7 @@ import { fixTestReviewNotice } from './steps/workflow/_fix-test-edits.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { upgradeRunConfigSchema, normalizeStepFormValues } from '@haive/shared/schemas';
 import { pollTaskCancellation } from './task-cancellation.js';
-import { boundQueryError, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
   and,
@@ -5953,13 +5953,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     if (cancelled) {
       log.info({ stepId: meta.id, taskId }, 'step aborted by task cancel');
     } else {
-      // A step diagnosis can quote model replies or tool output. Bound queries
-      // already have a safe serializer that also retains the query structure.
-      const { name, code } = safeErrorDetails(err);
-      log.error(
-        { err: boundQueryError(err) ? err : { type: name, code }, stepId: meta.id, taskId },
-        'step runner failed',
-      );
+      log.error({ err, stepId: meta.id, taskId }, 'step runner failed');
     }
     // A pass that threw before opening its row left it pending, which updateRow refuses.
     const writeEnd = (patch: UpdatePatch): Promise<TaskStepRow | null> =>

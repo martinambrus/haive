@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { updateFileNoFollow } from '@haive/shared/fs-safe';
 import { gitRun } from './git-push.js';
 
@@ -48,7 +49,7 @@ export async function ensureGitExcludeEntry(
 export async function initGitWorkspace(repoPath: string, branch: string): Promise<void> {
   const init = await gitRun(repoPath, ['init', '-b', branch]);
   if (init.code !== 0) {
-    throw new Error(`git init failed (exit ${init.code}): ${init.stderr || init.stdout}`);
+    throw new ToolOutputError(`git init failed (exit ${init.code}): ${init.stderr || init.stdout}`);
   }
   await ensureGitExcludeEntry(repoPath);
 }

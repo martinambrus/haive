@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { originTrackingArgs } from '../../../repo/git-fetch.js';
 import { originGitRun, scrubSecret } from '../../../repo/git-push.js';
 import { bundleGitAuth, type BundleGitBinding } from '../../../repo/bundle-git.js';
@@ -50,12 +51,12 @@ async function fetchRemoteHead(
   );
   if (fetched.code !== 0) {
     const msg = scrubSecret(fetched.stderr, auth.secret).trim();
-    throw new Error(`git fetch failed (exit ${fetched.noExit ?? fetched.code}): ${msg}`);
+    throw new ToolOutputError(`git fetch failed (exit ${fetched.noExit ?? fetched.code}): ${msg}`);
   }
   const ref = branch ? `origin/${branch}` : 'origin/HEAD';
   const rev = await gitRun(cwd, ['rev-parse', ref]);
   if (rev.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git rev-parse ${ref} failed (exit ${rev.noExit ?? rev.code}): ${rev.stderr.trim()}`,
     );
   }

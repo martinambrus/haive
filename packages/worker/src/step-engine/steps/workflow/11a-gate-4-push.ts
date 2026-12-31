@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import {
   isLockNotAvailable,
@@ -335,7 +336,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     }
 
     const { branch, error } = await readCheckoutBranch(workspacePath);
-    if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
+    if (error) throw new ToolOutputError(`could not read the checkout's current branch: ${error}`);
 
     let origin: OriginSnapshot = { originUrl: null };
     let originError: string | null = null;
@@ -350,7 +351,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const logRes =
       branch === null ? null : await gitRun(workspacePath, ['log', '--oneline', '-10']);
     if (logRes && logRes.code !== 0) {
-      throw new Error(
+      throw new ToolOutputError(
         `git log failed in ${workspacePath}: ${(logRes.stderr || logRes.stdout).trim()}`,
       );
     }

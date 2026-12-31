@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { posix } from 'node:path';
 import { inspectPhpPluginTree, PHP_PLUGIN_BASE } from '../../../lsp/php-plugin-tree.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../../../repo/worktree-git-boundary.js';
@@ -435,7 +436,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
           { taskId: ctx.taskId, taskStepId: ctx.taskStepId, exitCode: result.exitCode },
           'plugin install command failed',
         );
-        throw new Error(
+        throw new ToolOutputError(
           `Plugin install failed (${cmd.description}): exit ${result.exitCode ?? 'unknown'}. ${stderrTail || stdoutTail || 'no output'}`,
         );
       }

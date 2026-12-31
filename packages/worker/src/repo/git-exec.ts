@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { assertPlanCheckoutOwner } from './checkout-access-scope.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -394,6 +395,7 @@ export async function gitExec(
   } catch (err) {
     const e = err as Error & { killed?: boolean; signal?: string; code?: unknown };
     if (timeout > 0 && killedByTimeout(e)) e.message = timedOutLine(argv, timeout);
+    if (err instanceof Error && ('stdout' in err || 'stderr' in err)) throw withToolOutput(err);
     throw err;
   }
   if (plan.after) {
@@ -421,7 +423,7 @@ function asExecError(error: unknown, signal?: AbortSignal): unknown {
     });
   }
   const { code, noExit, stdout, stderr } = error.result;
-  return Object.assign(new Error(`Command failed: git\n${stderr}`), {
+  return Object.assign(withToolOutput(new Error(`Command failed: git\n${stderr}`)), {
     code: noExit ?? code,
     stdout,
     stderr,

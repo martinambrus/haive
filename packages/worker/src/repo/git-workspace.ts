@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import path from 'node:path';
 import { isPathContainmentError, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from './worktree-paths.js';
@@ -66,7 +67,7 @@ export async function gitWorkspaceStatus(dir: string): Promise<GitWorkspaceStatu
 export async function requireUsableGit(dir: string): Promise<boolean> {
   const { status, detail } = await probe(dir);
   if (status === 'broken') {
-    throw new Error(
+    throw new ToolOutputError(
       `${dir} has a .git entry but git cannot use it${detail ? `: ${detail}` : ''}. ` +
         'The repository or worktree gitfile is corrupt; refusing to treat it as an empty tree.',
     );
@@ -81,7 +82,7 @@ export async function isWorktreeRegistered(
 ): Promise<boolean> {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain']);
   if (list.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git worktree list failed in ${repoPath}: ${(list.stderr || list.stdout).trim().slice(0, 500)}`,
     );
   }
@@ -91,7 +92,7 @@ export async function isWorktreeRegistered(
 async function listedWorktrees(repoPath: string, branchRef?: string) {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
   if (list.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git worktree list failed in ${repoPath}: ${(list.stderr || list.stdout).trim().slice(0, 500)}`,
     );
   }
@@ -153,7 +154,7 @@ export async function worktreesHoldingBranch(
 export async function isWorktreeLocked(repoPath: string, worktreePath: string): Promise<boolean> {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
   if (list.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git worktree list failed in ${repoPath}: ${(list.stderr || list.stdout).trim().slice(0, 500)}`,
     );
   }

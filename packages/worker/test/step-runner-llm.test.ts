@@ -15,6 +15,9 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as gitExec from '../src/repo/git-exec.js';
+import { gitCommitStaged } from '../src/repo/git-commit.js';
+import { AppRelaunchError } from '../src/sandbox/app-relaunch-error.js';
 import * as boundary from '../src/repo/worktree-git-boundary.js';
 import {
   MAX_AUTH_PROBE_UNKNOWNS,
@@ -574,17 +577,66 @@ describe('step failure diagnostics', () => {
     'keeps tool output in the failure shown to the owner only during %s',
     async (phase) => {
       const step = baseStep();
-      step[phase] = async () => {
-        throw new Error('git status failed: PRIVATE_STDERR');
-      };
-      const { result, lines } = await failStep(step, phase === 'apply' ? '{}' : undefined);
-      expect(result).toMatchObject({
-        status: 'failed',
-        error: 'git status failed: PRIVATE_STDERR',
+      const git = vi.spyOn(gitExec, 'gitRun').mockResolvedValue({
+        code: 128,
+        stderr: 'PRIVATE_STDERR',
+        stdout: '',
       });
+      onTestFinished(() => git.mockRestore());
+      step[phase] = async () => gitCommitStaged('/tmp', 'test');
+      const { result, state, lines } = await failStep(step, phase === 'apply' ? '{}' : undefined);
+      const error = 'git staged read failed: PRIVATE_STDERR';
+      expect(result).toMatchObject({ status: 'failed', error });
+      expect(state.taskStepRow.errorMessage).toBe(error);
       expect(lines.join('')).not.toContain('PRIVATE_STDERR');
+      expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+        expect.objectContaining({
+          msg: 'step runner failed',
+          err: { type: 'ToolOutputError', code: 'tool_failed' },
+        }),
+      );
     },
   );
+
+  it('logs the message and stack of a programming error', async () => {
+    const step = baseStep();
+    const error = new TypeError('missing step input');
+    step.detect = async () => {
+      throw error;
+    };
+    const { result, lines } = await failStep(step);
+    expect(result).toMatchObject({ status: 'failed', error: error.message });
+    expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        msg: 'step runner failed',
+        err: expect.objectContaining({
+          type: 'TypeError',
+          message: error.message,
+          stack: error.stack,
+        }),
+      }),
+    );
+  });
+
+  it('uses the relaunch error’s safe cause in the failure log', async () => {
+    const step = baseStep();
+    step.detect = async () => {
+      throw new AppRelaunchError('boot failed', {
+        cause: Object.assign(new Error('spawn failed'), { code: 'ENOENT', env: 'PRIVATE_ENV' }),
+      });
+    };
+    const { lines } = await failStep(step);
+    expect(lines.join('')).not.toContain('PRIVATE_ENV');
+    expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        msg: 'step runner failed',
+        err: expect.objectContaining({
+          type: 'AppRelaunchError',
+          cause: expect.objectContaining({ code: 'ENOENT' }),
+        }),
+      }),
+    );
+  });
 
   it.each([
     ['prose', 'PRIVATE_REPLY'],

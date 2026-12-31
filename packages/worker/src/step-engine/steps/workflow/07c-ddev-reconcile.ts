@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../../../tool-output-error.js';
 import { isRenameBackup } from '@haive/shared/database-restore';
 import { and, desc, eq, inArray, like, ne, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -633,7 +634,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
             renamed.output,
           );
           if (renamed.restoreFailed) throw new DdevSnapshotRestoreError(message, renamed.exitCode);
-          throw new Error(message);
+          throw new ToolOutputError(message);
         }
         rename = {
           action: 'restart',
@@ -1176,10 +1177,12 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
               );
             });
           }
-          throw new AdvisedStepError(
-            message,
-            diagnosis,
-            'Keep the database block in `.ddev/config.yaml` as implemented and fix the cause of the failed migration.',
+          throw withToolOutput(
+            new AdvisedStepError(
+              message,
+              diagnosis,
+              'Keep the database block in `.ddev/config.yaml` as implemented and fix the cause of the failed migration.',
+            ),
           );
         }
         const result = await runnerExec(handle, probe.shell, { timeoutMs: probe.hostTimeoutMs });
@@ -1217,8 +1220,10 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
         { initialLine: 'stopping containers…' },
       );
       if (r.exitCode !== 0)
-        throw migrationRefusal(
-          await ddevFailureMessage(handle, 'ddev restart after migrate failed', r.output),
+        throw withToolOutput(
+          migrationRefusal(
+            await ddevFailureMessage(handle, 'ddev restart after migrate failed', r.output),
+          ),
         );
       await stampDatabase();
       return {
@@ -1241,7 +1246,7 @@ export const ddevReconcileStep: StepDefinition<ReconcileDetect, ReconcileApply> 
       { initialLine: 'stopping containers…' },
     );
     if (r.exitCode !== 0)
-      throw new Error(await ddevFailureMessage(handle, 'ddev restart failed', r.output));
+      throw new ToolOutputError(await ddevFailureMessage(handle, 'ddev restart failed', r.output));
     await stampDatabase();
     return {
       action: 'restart',

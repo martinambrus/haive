@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import {
   previewStagedCredentials,
   scanStagedCredentials,
@@ -416,7 +417,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       '--untracked-files=all',
     ]);
     if (status.code !== 0) {
-      throw new Error(
+      throw new ToolOutputError(
         `git status failed in ${workspacePath}: ${status.stderr.trim() || status.stdout.trim()}`,
       );
     }
@@ -804,7 +805,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       '-z',
       '-uall',
     ]);
-    if (status.code !== 0) throw new Error(`git status failed: ${status.stderr || status.stdout}`);
+    if (status.code !== 0)
+      throw new ToolOutputError(`git status failed: ${status.stderr || status.stdout}`);
     const excludedRepositories = await unbornRepositories(workspace, status.stdout);
     await assertDependencyCommitSafe(ctx, workspace, excludedRepositories);
     const orphans = await unregisteredGitlinks(workspace, status.stdout, excludedRepositories);
@@ -826,7 +828,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       message = appendVerificationTrailer(message, verificationStamp);
     const add = await gitRun(workspace, stageAllArgs(excludedRepositories));
     if (add.code !== 0) {
-      throw new Error(`git add failed: ${add.stderr || add.stdout}`);
+      throw new ToolOutputError(`git add failed: ${add.stderr || add.stdout}`);
     }
     const credentialScan = await scanStagedCredentials(workspace, {
       signal: ctx.signal,

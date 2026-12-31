@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -27,7 +28,7 @@ export { stageAllArgs } from '../../../repo/git-stage.js';
 
 function failure(what: string, res: GitRunResult): Error {
   const line = res.stderr.trim().split('\n', 1)[0] ?? '';
-  return new Error(`${what} failed (exit ${res.code})${line ? `: ${line}` : ''}`);
+  return new ToolOutputError(`${what} failed (exit ${res.code})${line ? `: ${line}` : ''}`);
 }
 
 function expectOk(what: string, res: GitRunResult): void {
