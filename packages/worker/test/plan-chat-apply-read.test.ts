@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { PlanPatchError } from '@haive/shared/plan';
 import { eq } from 'drizzle-orm';
 import { applyAgentPatch } from '../src/step-engine/steps/plan/_plan-prompt.js';
 import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
@@ -148,6 +149,28 @@ describe('plan chat patches use the dispatch read', () => {
     const queues = () => fake.rows(schema.planNodes).filter((n) => n.title === 'Queue');
     return { fake, answer, queues };
   }
+
+  it('keeps a refused turn refused after a crash before done', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table === schema.planNodes) throw new PlanPatchError('conflict', 'Plan changed');
+    };
+    const refusal = await answer();
+    expect(refusal).toMatchObject({
+      applied: false,
+      error: 'Plan changed',
+      continueRequested: true,
+    });
+    fake.hooks.beforeInsert = null;
+    expect(await answer()).toEqual(refusal);
+    expect(queues()).toHaveLength(0);
+    expect(fake.rows(schema.planNodeMessages).filter((m) => m.role === 'assistant')).toEqual([
+      expect.objectContaining({
+        body: expect.stringContaining('Plan changed'),
+        patchJson: expect.objectContaining({ outcome: { applied: 0 } }),
+      }),
+    ]);
+  });
 
   it('rolls back the new node when the patch receipt cannot be saved', async () => {
     const { fake, answer, queues } = await replayFixture();

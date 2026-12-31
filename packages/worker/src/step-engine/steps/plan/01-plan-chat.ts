@@ -199,10 +199,11 @@ function applyChatPatch(
         if (
           receipt.kind !== 'plan-chat' ||
           receipt.id !== invocationId ||
-          receipt.input !== repositoryId ||
-          !receipt.result?.patch
+          receipt.input !== repositoryId
         )
           throw new StepSupersededError(ctx.taskStepId);
+        if (typeof receipt.result?.refusal === 'string') return { refusal: receipt.result.refusal };
+        if (!receipt.result?.patch) throw new StepSupersededError(ctx.taskStepId);
         return receipt.result.patch as ApplyPlanPatchResult;
       }
       const applied = await applyAgentPatch(tx, patch, {
@@ -450,15 +451,19 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
         try {
           if (patch.ops.length > 0) {
             const res = await applyChatPatch(ctx, d.repositoryId, args.llmInvocationId, patch);
-            result.applied = true;
-            dropped = res.dropped;
-            strippedCodeLinks = res.strippedCodeLinks;
-            landed = patch.ops.length - res.dropped.length;
-            result.created = res.created.length;
-            result.updated = res.updated.length;
-            result.deleted = res.deleted.length;
-            result.linked = res.linked;
-            proposal = resolveTaskProposal(patch.taskProposal, res.refs);
+            if ('refusal' in res) {
+              result.error = res.refusal;
+            } else {
+              result.applied = true;
+              dropped = res.dropped;
+              strippedCodeLinks = res.strippedCodeLinks;
+              landed = patch.ops.length - res.dropped.length;
+              result.created = res.created.length;
+              result.updated = res.updated.length;
+              result.deleted = res.deleted.length;
+              result.linked = res.linked;
+              proposal = resolveTaskProposal(patch.taskProposal, res.refs);
+            }
           } else {
             // No ops means no new nodes, so every ref must already be a uuid the
             // agent copied out of the plan it was shown. An empty map says
@@ -481,7 +486,18 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
           if (err instanceof PlanPatchError && err.kind === 'repository_gone') throw err;
           // A conflict is reported to the USER rather than retried: the plan moved
           // under the agent, and the next turn re-reads it anyway.
-          result.error = err instanceof Error ? err.message : String(err);
+          const refusal = err instanceof Error ? err.message : String(err);
+          const id = args.llmInvocationId;
+          const input = d.repositoryId;
+          if (id) {
+            // The failed patch rolled back. Claim its refusal before publishing the reply,
+            // unless another pass committed a result while we were releasing the locks.
+            await withReceipt(ctx, async (receipt, write) => {
+              if (receipt) throw err;
+              await write({ kind: 'plan-chat', id, input, result: { refusal } });
+            });
+          }
+          result.error = refusal;
         }
       }
 
