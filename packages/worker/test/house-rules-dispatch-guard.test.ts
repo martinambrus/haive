@@ -136,7 +136,7 @@ describe('every resolveTaskDispatch call says whether it is shown the house rule
         (a) =>
           /resolveRole\?\.\(stepIterationsAsRecords\(current\)\.length\)/.test(a) &&
           /await isPinnedFixConsumer\(ctx, stepDef\)/.test(a) &&
-          /stepDef\.llm\?\.requiredCapabilities,\s*promptStepNamedText\(\s*stepDef,\s*current\.detectOutput,/.test(
+          /stepDef\.llm\?\.requiredCapabilities,\s*promptStepNamedText\(\s*stepDef,\s*(?:current\.detectOutput|detected),/.test(
             a,
           ),
       ),
