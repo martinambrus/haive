@@ -395,11 +395,6 @@ async function withScanObjects<T>(
         '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectFormat = sha256\n'
     )
       throw new CommittedSnapshotError();
-    const env = Object.fromEntries(
-      Object.keys(process.env)
-        .filter((k) => k.startsWith('GIT_'))
-        .map((k) => [k, undefined]),
-    );
     const child = spawn(
       'git',
       hardenGitArgs([
@@ -419,7 +414,6 @@ async function withScanObjects<T>(
         env: {
           PATH: process.env.PATH,
           LANG: 'C',
-          ...env,
           ...STORED_OBJECTS_GIT_ENV,
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_CONFIG_GLOBAL: '/dev/null',
