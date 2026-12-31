@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { randomBytes } from 'node:crypto';
 const h = vi.hoisted(() => ({
   classify: vi.fn(),
   rebuild: vi.fn(),
@@ -538,19 +539,33 @@ describe('the ensure job reports runtime progress on the job', () => {
   });
 });
 
-it('reports a failed restore command without exposing runner output', async () => {
-  const { DdevSnapshotRestoreError } = await import('../sandbox/ddev-runner.js');
-  startRuntimeEnsureWorker();
-  const run = h.worker.mock.calls[0]![0];
-  const restore = { ...payload, action: 'restore', eventId: 'event' };
-  h.resolve.mockRejectedValueOnce(new DdevSnapshotRestoreError('private output'));
-  const result = await run({ name: 'resolve-restore', data: { ...payload, restore } });
-  expect(result.restoreRefusal).toMatchObject({
-    reason: 'restore_failed',
-    message: expect.stringMatching(/restore command failed/i),
-  });
-  expect(result.restoreRefusal.message).not.toContain('private output');
-});
+// Only a command exit is a failed restore command; the other codes say what stopped it.
+it.each([
+  [1, /restore command failed/i],
+  ['restore_unverified', /restore ran, but the database is still empty/i],
+  [undefined, /could not confirm the database type and version/i],
+  ['restore_lock_unconfirmed', /stopped before running the DDEV snapshot restore/i],
+  ['snapshot_preparation_failed', /stopped before running the DDEV snapshot restore/i],
+  ['database_not_empty_or_unknown', /stopped before running the DDEV snapshot restore/i],
+  ['backup_override_io_failed', /stopped before running the DDEV snapshot restore/i],
+] as const)(
+  'reports a restore failure coded %s without exposing runner output',
+  async (code, wording) => {
+    const { DdevSnapshotRestoreError } = await import('../sandbox/ddev-runner.js');
+    startRuntimeEnsureWorker();
+    const run = h.worker.mock.calls[0]![0];
+    const restore = { ...payload, action: 'restore', eventId: 'event' };
+    const output = randomBytes(8).toString('hex');
+    h.resolve.mockRejectedValueOnce(new DdevSnapshotRestoreError(output, code));
+    const result = await run({ name: 'resolve-restore', data: { ...payload, restore } });
+    expect(result.restoreRefusal).toMatchObject({
+      reason: 'restore_failed',
+      retryable: true,
+      message: expect.stringMatching(wording),
+    });
+    expect(result.restoreRefusal.message).not.toContain(output);
+  },
+);
 
 it('discards an ended rename without a workspace or runtime lookup', async () => {
   startRuntimeEnsureWorker();
