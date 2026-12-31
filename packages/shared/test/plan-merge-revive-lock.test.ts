@@ -5,6 +5,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { schema, type DbTx } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { lockPlanScratch } from '../src/plan/merge-admission.js';
 import { reviveRefusal } from '../src/onboarding-admission.js';
 
 const USER = '00000000-0000-4000-8000-0000000000a1';
@@ -12,6 +13,56 @@ const REPO = '00000000-0000-4000-8000-0000000000b1';
 const TASK = '00000000-0000-4000-8000-0000000000c1';
 
 describe('reviving a task', () => {
+  it('excludes a writable copy of the same source from Retry and cleanup locks', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'plan-copy-'));
+    try {
+      const fake = createFakeDb({
+        modules: schema.modules,
+        tasks: schema.tasks,
+        repositories: schema.repositories,
+      });
+      const copy = '00000000-0000-4000-8000-0000000000b2';
+      const other = '00000000-0000-4000-8000-0000000000a2';
+      const repo = { name: 'repo', source: 'local_path', localPath: root, status: 'ready' };
+      fake.insert(schema.repositories, {
+        ...repo,
+        id: REPO,
+        userId: USER,
+        writable: false,
+        storagePath: root,
+      });
+      fake.insert(schema.repositories, {
+        ...repo,
+        id: copy,
+        userId: other,
+        writable: true,
+        storagePath: path.join(root, 'private'),
+      });
+      const task = { type: 'plan_merge', title: 'Merge' };
+      fake.insert(schema.tasks, {
+        ...task,
+        id: TASK,
+        userId: USER,
+        repositoryId: REPO,
+        status: 'failed',
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: '00000000-0000-4000-8000-0000000000c2',
+        userId: other,
+        repositoryId: copy,
+        status: 'running',
+      });
+      await fake.db.transaction(async (tx) => {
+        const db = tx as unknown as DbTx;
+        expect.soft(await reviveRefusal(db, TASK)).toBeNull();
+        expect(await lockPlanScratch(db, REPO, root)).toEqual([REPO]);
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('refuses another task while the answer belongs to a cancelled merge', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'plan-revive-'));
     try {

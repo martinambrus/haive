@@ -136,17 +136,18 @@ async function unownedAnswer(root: string, state: string): Promise<PlanScratchRe
   return { reason: 'plan_merge_unowned', scratchId: digest.digest('hex') };
 }
 
-// Ready local imports publish the same path in both columns. Different users
-// can import the same folder and the stored spellings can include dot segments.
+// A writable import keeps the source in localPath but uses its private copy.
+// Different users can import the same folder with different dot segments.
 async function scratchRepositories(tx: Pick<DbTx, 'query'>, root: string) {
   const resolved = path.resolve(root);
   const rows = await tx.query.repositories.findMany({
     columns: { id: true, storagePath: true, localPath: true },
   });
   return rows
-    .filter((row) =>
-      [row.storagePath, row.localPath].some((value) => value && path.resolve(value) === resolved),
-    )
+    .filter((row) => {
+      const checkout = row.storagePath ?? row.localPath;
+      return checkout && path.resolve(checkout) === resolved;
+    })
     .map((row) => row.id)
     .sort();
 }

@@ -298,7 +298,33 @@ it('discards only the shown unowned detached scratch under the checkout lease an
     createdAt: new Date(0),
     completedAt: new Date(0),
   });
-  expect(await discard(await shown())).toBe(true);
+  const beforeCopy = await shown();
+  // A writable import of this source has its own checkout, even for a failed merge.
+  const copy = randomUUID();
+  const otherUser = randomUUID();
+  fake.insert(schema.repositories, {
+    id: copy,
+    userId: otherUser,
+    status: 'ready',
+    source: 'local_path',
+    writable: true,
+    localPath: root,
+    storagePath: join(root, 'private'),
+  });
+  fake.insert(schema.tasks, {
+    ...task,
+    id: randomUUID(),
+    repositoryId: copy,
+    userId: otherUser,
+    status: 'failed',
+    createdAt: new Date(5),
+    completedAt: new Date(6),
+  });
+  expect(await planScratchRefusal(db, repositoryId, root)).toEqual({
+    reason: 'plan_merge_unowned',
+    scratchId: beforeCopy,
+  });
+  expect(await discard(beforeCopy)).toBe(true);
   expect(git(root, 'worktree', 'list', '--porcelain')).not.toContain(scratch);
   expect(git(root, 'worktree', 'list', '--porcelain')).toContain(other);
   expect(git(root, 'rev-parse', 'main', 'keep-branch')).toBe(head + '\n' + head);
