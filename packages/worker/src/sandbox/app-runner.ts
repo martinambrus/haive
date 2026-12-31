@@ -13,7 +13,12 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { ACCESS_FAILURE_REASON_MAX, bootFailureReason, scrubAppOutput } from './boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  bootFailureReason,
+  runnerFailureDetails,
+  scrubAppOutput,
+} from './boot-failure.js';
 import {
   findTaskRunner,
   runnerIdForAccessUrls,
@@ -360,7 +365,7 @@ export async function startAppRunner(params: {
 
   await injectBrowserAssets(name, createdId).catch((err) => {
     log.warn(
-      { err: err instanceof Error ? err.message : String(err), name },
+      { taskId: params.taskId, container: name, ...runnerFailureDetails(err) },
       'browser asset injection failed (app runs, but no live browser desktop)',
     );
   });

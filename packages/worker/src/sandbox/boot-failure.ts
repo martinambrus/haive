@@ -44,6 +44,13 @@ export function bootCommandDetails(err: unknown) {
   return { reason: 'spawn_failed' };
 }
 
+// A probe can wrap the Docker error. Preserve its exit status without copying
+// either message, even when the exception has no command fields.
+export function runnerFailureDetails(err: unknown) {
+  const command = !isBootCommandError(err) && err instanceof Error ? err.cause : err;
+  return { ...safeErrorDetails(err), ...bootCommandDetails(command) };
+}
+
 // A completed job has no failed-job log. Preserve command termination details
 // here because the message and stack can both echo the command and its output.
 export function serializeBootError(err: unknown) {
