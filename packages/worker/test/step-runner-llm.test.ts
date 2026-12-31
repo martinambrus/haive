@@ -110,6 +110,8 @@ import {
   UNTRUSTED_OPEN,
 } from '../src/step-engine/steps/_untrusted-repo.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
+import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
+import * as kb from '../src/step-engine/steps/workflow/_kb-commit.js';
 import { externalPlanSyncStep } from '../src/step-engine/steps/workflow/01f-external-plan-sync.js';
 import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
@@ -302,6 +304,10 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       const tableName = tableNameOf(table);
       return {
         values: (v: Record<string, unknown>) => ({
+          then: (resolve: (value: unknown) => unknown) => {
+            if (tableName === 'task_events') state.inserts.push({ table: tableName, row: v });
+            return Promise.resolve().then(resolve);
+          },
           returning: async () => {
             const id = `mock-${nextId++}`;
             const row = { id, createdAt: new Date(), ...v };
@@ -417,6 +423,18 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
         // The repair lookup requests only an id. The gate's separate insight history is empty.
         findFirst: async ({ where, columns }: { where: SQL; columns?: { id?: boolean } }) => {
           if (!columns?.id) return undefined;
+          const query = new PgDialect().sqlToQuery(where);
+          if (query.params.includes('step.optional_call_unavailable')) {
+            expect(query.sql).toContain("->>'rerunGeneration'");
+            return state.inserts.find(
+              ({ table, row }) =>
+                table === 'task_events' &&
+                row.taskStepId === query.params[0] &&
+                row.eventType === query.params[1] &&
+                String((row.payload as { rerunGeneration: number }).rerunGeneration) ===
+                  query.params[2],
+            )?.row;
+          }
           const params = detectionRepairQuery(where, state.taskStepRow.id);
           return state.inserts.find(
             ({ table, row }) =>
@@ -483,6 +501,7 @@ function freshState(): MockState {
       id: 'ts-1',
       taskId: 'task-1',
       stepId: 'test-llm-step',
+      rerunGeneration: 0,
       stepIndex: 0,
       title: 'test',
       status: 'pending',
@@ -952,6 +971,80 @@ describe('step attachment context through the real runner', () => {
   );
 });
 
+describe('manual external knowledge-base review', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function parkReview(dirty: boolean) {
+    const state = freshState();
+    state.autoContinue = false;
+    state.taskStepRow.stepId = externalKbSyncStep.metadata.id;
+    const enqueue = vi.fn();
+    const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+      committed: true,
+      commitSha: 'approved',
+      message: 'sync',
+    });
+    const advance = (providers?: CliProviderRecord[]) =>
+      advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        providers,
+        deps: { enqueueCliInvocation: enqueue },
+        stepDef: {
+          ...externalKbSyncStep,
+          shouldRun: async () => true,
+          detect: async () => ({
+            repositoryId: 'repo-1',
+            worktreePath: '/tmp',
+            hasKbDir: true,
+            kbDirty: dirty,
+            branchPoint: 'a'.repeat(40),
+            since: 'b'.repeat(40),
+            firstRun: false,
+            measured: true,
+            commits: [{ sha: 'a'.repeat(40), subject: 'External edit' }],
+            changedPaths: ['src/change.ts'],
+            commitsOmitted: 0,
+            pathsOmitted: 0,
+            reason: null,
+          }),
+        } as StepDefinition,
+      });
+    const parked = await advance();
+    return { state, parked, commit, enqueue, resume: () => advance([makeProvider()]) };
+  }
+
+  it('applies only the KB edits shown before a provider became available', async () => {
+    const { state, parked, commit, enqueue, resume } = await parkReview(true);
+    expect(parked).toMatchObject({
+      status: 'waiting_form',
+      formSchema: {
+        submitLabel: 'Apply',
+        fields: [{ id: 'keepKbEdits' }, { id: 'commitMessage' }],
+      },
+    });
+    expect(commit).not.toHaveBeenCalled();
+    Object.assign(state.taskStepRow, {
+      formValues: { keepKbEdits: true, commitMessage: 'Approved edits' },
+      waitingStartedAt: null,
+    });
+    const result = await resume();
+    expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ taskStepId: 'ts-1' }));
+    expect(state.cliInvocationRow).toBeNull();
+    expect(result).toMatchObject({
+      status: 'done',
+      output: { decision: 'not_reviewed', commitSha: 'approved', reviewedThrough: null },
+    });
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'Approved edits' }),
+    );
+  });
+});
+
 describe('plan writers through the real runner dispatch', () => {
   afterEach(() => vi.restoreAllMocks());
   const run = async (
@@ -1145,6 +1238,50 @@ describe('plan writers through the real runner dispatch', () => {
   describe.each([planReconcileStep, externalPlanSyncStep])(
     '$metadata.id manual Continue',
     (writer) => {
+      it.each(['no provider', 'refused'] as const)(
+        'replays the unavailable result on a running redrive (%s)',
+        async (mode) => {
+          const { state, result, resume, enqueue } = await run(
+            false,
+            writer as StepDefinition,
+            undefined,
+            mode,
+          );
+          expect(result.status).toBe('waiting_form');
+          // Submit pickup persisted the answer and changed status before the worker was lost.
+          Object.assign(state.taskStepRow, {
+            status: 'running',
+            formValues: {},
+            waitingStartedAt: null,
+          });
+          expect((await resume()).status).toBe('done');
+          expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ taskStepId: 'ts-1' }));
+        },
+      );
+
+      it.each([false, true])(
+        'replays after a boot reset but dispatches on Retry (retry=%s)',
+        async (retry) => {
+          const { state, result, resume, enqueue } = await run(
+            false,
+            writer as StepDefinition,
+            undefined,
+            'refused',
+          );
+          expect(result.status).toBe('waiting_form');
+          Object.assign(state.taskStepRow, {
+            status: 'pending',
+            formSchema: null,
+            formValues: null,
+            detectOutput: null,
+            waitingStartedAt: null,
+            rerunGeneration: retry ? 1 : 0,
+          });
+          expect((await resume()).status).toBe(retry ? 'waiting_cli' : 'waiting_form');
+          expect(enqueue).toHaveBeenCalledTimes(retry ? 1 : 0);
+        },
+      );
+
       it.each(['failed', 'no provider', 'refused'] as const)(
         'proceeds without another optional call (%s)',
         async (mode) => {

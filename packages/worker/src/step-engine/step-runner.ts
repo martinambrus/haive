@@ -89,6 +89,7 @@ import {
   IN_STACK_OLLAMA_HOSTS,
   IN_STACK_OLLAMA_URL,
   MODEL_HEALTH_STEP_IDS,
+  OPTIONAL_CALL_UNAVAILABLE_EVENT,
   STEP_CAPABILITIES,
   configService,
   rethrowIfConfigUnavailable,
@@ -1084,15 +1085,36 @@ async function resolveLlmPhase(
     optionalFailure: 'unavailable' as const,
     current,
   });
-  // An unavailable call left no invocation to replay. Once its empty confirm has
-  // parked, Continue must still apply without a result even if a provider is now ready.
+  // Recovery can clear the form and detection, but only a new attempt advances the
+  // generation. A boundary confirm or a deliberate prepare:false has no such event.
   if (
     llmSpec.optional &&
-    llmSpec.preForm &&
-    current.status === 'waiting_form' &&
-    (current.formSchema as FormSchema | null)?.fields.length === 0
+    (await db.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskStepId, current.id),
+        eq(schema.taskEvents.eventType, OPTIONAL_CALL_UNAVAILABLE_EVENT),
+        sql`${schema.taskEvents.payload}->>'rerunGeneration' = ${String(current.rerunGeneration)}`,
+        eq(schema.taskEvents.taskId, current.taskId),
+      ),
+      columns: { id: true },
+    }))
   )
     return unavailable();
+
+  // No invocation exists to replay. Record the outcome before a person can approve
+  // the current files, so a later provider cannot change them behind that approval.
+  const recordUnavailable = async () => {
+    await db.transaction(async (tx) => {
+      await assertOwnsStep(tx, current.id);
+      await tx.insert(schema.taskEvents).values({
+        taskId: current.taskId,
+        taskStepId: current.id,
+        eventType: OPTIONAL_CALL_UNAVAILABLE_EVENT,
+        payload: { rerunGeneration: current.rerunGeneration },
+      });
+    });
+    return unavailable();
+  };
 
   const heldContinuation = await heldPreFormContinuation(db, stepDef, current);
   if (heldContinuation) {
@@ -1103,7 +1125,7 @@ async function resolveLlmPhase(
   // No invocation exists yet — dispatch one
   if (!params.providers || !params.deps) {
     // Best-effort LLM with no providers available: skip rather than fail.
-    if (llmSpec.optional) return unavailable();
+    if (llmSpec.optional) return recordUnavailable();
     const failed = await updateRow(db, current.id, {
       status: 'failed',
       errorMessage: 'step requires CLI invocation but no providers or deps supplied',
@@ -1337,21 +1359,24 @@ async function resolveLlmPhase(
     ),
   }).catch((err: unknown) => {
     if (!llmSpec.optional || !(err instanceof PromptBudgetExceededError)) throw err;
-    ctx.logger.warn({ err }, 'optional llm prompt cannot fit whole; degrading to null');
+    ctx.logger.warn(
+      safeErrorDetails(err),
+      'optional llm prompt cannot fit whole; degrading to null',
+    );
     return null;
   });
 
-  if (!plan) return unavailable();
+  if (!plan) return recordUnavailable();
   if (plan.mode === 'skip' || !plan.invocation) {
     // The worker supplies providers/deps even when every provider is disabled or
     // incompatible. Optional enrichment must degrade here just as it does when
     // dependencies are absent or an invocation fails.
     if (llmSpec.optional && !roundProvider && plan.personaFailure === undefined) {
       ctx.logger.warn(
-        { reason: plan.reason },
+        { taskStepId: current.id },
         'optional llm dispatch unavailable; degrading to null',
       );
-      return unavailable();
+      return recordUnavailable();
     }
     const failed = await updateRow(db, current.id, {
       status: 'failed',

@@ -4638,6 +4638,25 @@ describe('approved apply pre-form continuation', () => {
     expect(h.enqueue).not.toHaveBeenCalled();
   });
 
+  it('dispatches an optional call after a rerunPreForm boundary confirm', async () => {
+    const h = fixture();
+    h.def.llm!.optional = true;
+    h.def.llm!.prepare = async () => false;
+    h.def.form = () => null;
+    h.def.apply = vi.fn(async () => {
+      throw new ReopenStepFormError('boundary', { rerunPreForm: true });
+    });
+    expect(await h.advance({})).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [], submitLabel: 'Continue' },
+    });
+    h.def.llm!.prepare = async () => undefined;
+    h.state.taskStepRow.formValues = {};
+    expect((await h.advance({})).status).toBe('waiting_cli');
+    expect(h.enqueue).toHaveBeenCalledOnce();
+    expect(h.def.apply).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     'detect',
     'form',
