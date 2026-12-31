@@ -532,12 +532,47 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
-  it.each([
+  const runApprovals = [
     ['01e-external-kb-sync', { applyKbSync: true }],
     ['11-phase-8-learning', { keepKbSync: true, writeFiles: true }],
     ['08-knowledge-acquisition', { selectedTopics: ['auth'] }],
-    ['00b-estimate', { estimatedHours: 2 }],
-  ] as const)('AI retry respects the file review boundary for %s', async (stepId, formValues) => {
+  ] as const;
+
+  it.each(runApprovals)(
+    'CLI switch discards the failed run approval for %s',
+    async (stepId, formValues) => {
+      const t = setup({
+        stepId,
+        status: 'failed',
+        iterationCount: 0,
+        detectOutput: { stale: true },
+        detectCliProviderId: USER,
+        formSchema: { title: 'Old review', fields: [] },
+        formValues,
+        pauseFormOnRetry: false,
+        aiFixContext: { priorError: 'apply failed', priorOutput: '' },
+      });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const res = await app.request(`/${TASK}/steps/${stepId}/cli-provider`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cliProviderId: null }),
+      });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({
+        status: 'pending',
+        aiFixContext: null,
+        detectOutput: null,
+        detectCliProviderId: null,
+        formSchema: null,
+        formValues: null,
+        pauseFormOnRetry: true,
+      });
+    },
+  );
+
+  const retries = [...runApprovals, ['00b-estimate', { estimatedHours: 2 }]] as const;
+  it.each(retries)('AI retry respects run approval for %s', async (stepId, formValues) => {
     const snapshots = {
       worktreePath: '/fixture',
       kbBaseline: { head: 'a'.repeat(40), dirty: [] },

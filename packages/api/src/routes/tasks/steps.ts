@@ -292,6 +292,14 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
     : null;
 }
 
+// A new run can replace what the person reviewed. A failure before the
+// form was built has no approval to discard.
+function resetRunReview(row: typeof schema.taskSteps.$inferSelect) {
+  if (row.formSchema == null && row.formValues == null) return null;
+  const step = CLI_DISPATCH_STEPS.find((entry) => entry.id === row.stepId);
+  return step?.writesFilesBeforeForm ? resetFileReviewForAiRetry(row) : null;
+}
+
 // Switching providers does not authorize replaying cleanup. Re-detect the
 // worktree and keep the choices only as editable defaults.
 // Null when the row is not a cleanup step; otherwise whether the form must pause.
@@ -2192,10 +2200,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'running',
-          ...(CLI_DISPATCH_STEPS.find((entry) => entry.id === held.stepId)?.writesFilesBeforeForm &&
-          (held.formSchema != null || held.formValues != null)
-            ? resetFileReviewForAiRetry(held)
-            : {}),
+          ...resetRunReview(held),
           // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
@@ -2828,7 +2833,6 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'pending',
-          detectOutput: knowledgeRetry(held),
           applyReceipt: null,
           // A parked step still owes its requested repair on the newly selected CLI.
           ...(held.status === 'failed' ? { aiFixContext: null } : {}),
@@ -2837,8 +2841,11 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
             ? { guardState: null }
             : {}),
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
-          formSchema: null,
-          formValues: withoutGateAnswer,
+          ...(resetRunReview(held) ?? {
+            detectOutput: knowledgeRetry(held),
+            formSchema: null,
+            formValues: withoutGateAnswer,
+          }),
           ...(cleanupPause === null
             ? {}
             : { detectOutput: null, formSchema: null, formValues: null }),
