@@ -32,15 +32,15 @@ function database(rows = dagIssueCases.map(({ issue }) => issue), hasPlan = true
 
 it('counts the control rows with the existing worker precedence', async () => {
   expect(await loadDagOutcomeCounts(database(), 'task')).toEqual({
-    total: 19,
+    total: 24,
     split: 1,
-    merged: 2,
+    merged: 3,
     blocked: 1,
-    noChange: 2,
+    noChange: 3,
     skipped: 1,
     refused: 1,
-    failed: 4,
-    unconfirmed: 7,
+    failed: 6,
+    unconfirmed: 8,
   });
 });
 

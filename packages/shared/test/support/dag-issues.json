@@ -245,5 +245,70 @@
       "cliInvocationId": null,
       "errorMessage": "details: Provider refused the prompt (content filter)"
     }
+  },
+  {
+    "name": "merged before skipped",
+    "reason": "merged",
+    "issue": {
+      "outcome": "completed",
+      "resolution": "skipped",
+      "concerns": null,
+      "mergeStatus": "clean",
+      "mergedAt": "1970-01-01T00:00:00.000Z",
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "approved no-change",
+    "reason": "noChange",
+    "issue": {
+      "outcome": "completed",
+      "resolution": "approved",
+      "concerns": "DAG_HOST_NO_CHANGE",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "no-change marker with a merge time is not no-change",
+    "reason": "unconfirmed",
+    "issue": {
+      "outcome": "completed",
+      "resolution": "approved",
+      "concerns": "DAG_HOST_NO_CHANGE",
+      "mergeStatus": null,
+      "mergedAt": "1970-01-01T00:00:00.000Z",
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "blocked marker on a failed outcome without the failed resolution",
+    "reason": "failed",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": null,
+      "concerns": "DAG_HOST_BLOCKED_BY:[\"A\"]",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "blocked marker with the failed resolution on another outcome",
+    "reason": "failed",
+    "issue": {
+      "outcome": "pending",
+      "resolution": "failed_unrecoverable",
+      "concerns": "DAG_HOST_BLOCKED_BY:[\"A\"]",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
   }
 ]
