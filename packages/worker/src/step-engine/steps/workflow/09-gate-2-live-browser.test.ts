@@ -103,7 +103,12 @@ import { withDdevBootCancellation } from '../../../sandbox/ddev-boot-cancellatio
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
-import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
+import { RestoreChanged } from '../../../repo/database-restore.js';
+import {
+  DdevRestoreRefused,
+  DdevRunnerStartError,
+  DdevSnapshotRestoreError,
+} from '../../../sandbox/ddev-runner.js';
 import { RunnerCollisionError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -528,6 +533,40 @@ describe('gate-2 live browser bring-up', () => {
     expect(output.runtimeErrors).toContain(reason);
     expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
   });
+
+  it.each([
+    'backup_override_io_failed',
+    'snapshot_preparation_failed',
+    'restore_lock_unconfirmed',
+    'restore_changed_under_lock',
+    'restore_changed_during_count',
+    'database_not_empty_or_unknown',
+    'table_count_failed_after_repair',
+  ] as const)('keeps the restore guard %s out of Reject', async (code) => {
+    const reason = 'The backup was kept.';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevSnapshotRestoreError(reason, code));
+    await expectAcquisitionFailure(reason);
+  });
+
+  it('keeps a stale restore receipt out of Reject', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new RestoreChanged());
+    await expectAcquisitionFailure();
+  });
+
+  it.each([1, 'restore_unverified', undefined] as const)(
+    'keeps a possible project restore failure (%s) in Reject',
+    async (code) => {
+      const reason = 'The snapshot did not restore the expected tables.';
+      m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevSnapshotRestoreError(reason, code));
+      const detected = await detect();
+      expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+      const output = await gate2VerifyApprovalStep.apply(ctx, {
+        detected,
+        formValues: { decision: 'reject' },
+      } as never);
+      expect(output.runtimeErrors).toContain(reason);
+    },
+  );
 
   it('keeps a failed serving replay out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(

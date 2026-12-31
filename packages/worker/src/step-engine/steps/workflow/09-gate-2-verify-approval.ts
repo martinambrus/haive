@@ -74,9 +74,11 @@ import {
   withToolingHint,
   type VerifySlotName,
 } from './08-phase-5-verify.js';
+import { RestoreChanged } from '../../../repo/database-restore.js';
 import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
   DdevRestoreRefused,
+  DdevSnapshotRestoreError,
   DdevRunnerStartError,
   startBrowserDesktop,
   stopBrowserDesktop as stopDdevBrowserDesktop,
@@ -626,6 +628,22 @@ function formatRejectDiagnosis(
   return parts.join('\n');
 }
 
+// These guards protect Haive's recovery files and refuse an unsafe dispatch or retry.
+// A command exit or an empty database after restore can still implicate the project's dump.
+function restoreGuardFailed(error: unknown): boolean {
+  if (error instanceof RestoreChanged) return true;
+  return (
+    error instanceof DdevSnapshotRestoreError &&
+    (error.code === 'backup_override_io_failed' ||
+      error.code === 'snapshot_preparation_failed' ||
+      error.code === 'restore_lock_unconfirmed' ||
+      error.code === 'restore_changed_under_lock' ||
+      error.code === 'restore_changed_during_count' ||
+      error.code === 'database_not_empty_or_unknown' ||
+      error.code === 'table_count_failed_after_repair')
+  );
+}
+
 // Gate 2 can relaunch even an unhealthy 01a container. Share its exact boot
 // conditions with admission, since classifyRuntime requires a healthy launch.
 async function gateBrowserTarget(ctx: Pick<StepContext, 'db' | 'taskId' | 'repoPath'>) {
@@ -978,7 +996,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const acquisitionFailed =
         collision ||
         useGenericReason ||
-        (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || runnerRefused));
+        (acquiring === 'ddev' &&
+          (err instanceof DdevRunnerStartError || runnerRefused || restoreGuardFailed(err)));
       liveBrowser = {
         available: false,
         appUrl: null,

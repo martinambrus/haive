@@ -1545,6 +1545,7 @@ describe('cold restore series', () => {
       if (command.includes(backupOverride)) {
         if (command.includes('set -C')) {
           events.push('write');
+          if (fault === 'write') throw Object.assign(new Error('failed'), { code: 2 });
           if (command.includes('type: mariadb\n  version: "10.11"')) version = '10.11';
         } else if (command.includes('rm -f --')) {
           events.push('remove');
@@ -1553,6 +1554,8 @@ describe('cold restore series', () => {
         }
       }
       if (command.includes('ddev describe -j')) {
+        if (fault === 'pinned describe' && version === '10.11')
+          throw Object.assign(new Error('failed'), { code: 1 });
         if (fault === 'describe')
           throw Object.assign(new Error('private command'), { code: 9, stderr: 'private stderr' });
         if (fault === 'invalid') return { stdout: 'private output', stderr: '' };
@@ -1572,6 +1575,8 @@ describe('cold restore series', () => {
         return { stdout: omitted, stderr: '' };
       if (command.includes('ddev start')) events.push('start ' + version);
       if (command.includes('ddev snapshot restore ' + name)) {
+        if (fault === 'prepare')
+          throw Object.assign(new Error('failed'), { code: 1, stdout: 'RHAIVE_PREPARE_FAILED' });
         events.push('restore ' + version);
         if (fault === 'restore' || (fault === 'check-label' && version !== '10.11'))
           throw Object.assign(new Error('failed'), { code: 1 });
@@ -2128,6 +2133,29 @@ describe('cold restore series', () => {
     await expect(ensureDdevStarted(task, subpath)).rejects.toBe(cause);
   });
 
+  it.each([
+    ['write', 'backup_override_io_failed'],
+    ['remove', 'backup_override_io_failed'],
+    ['prepare', 'snapshot_preparation_failed'],
+    ['confirm', undefined],
+    ['pinned describe', undefined],
+  ])('distinguishes Haive restore work from merged configuration (%s)', async (fault, code) => {
+    simulate('mariadb_10.11.zst', fault);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(error).toMatchObject({ code });
+  });
+
+  it('distinguishes a missing restore handshake from a failed project command', async () => {
+    simulate('mariadb_11.4.zst');
+    h.locked.mockReturnValueOnce('unconfirmed');
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+      constructor: DdevSnapshotRestoreError,
+      code: 'restore_lock_unconfirmed',
+    });
+    expect(ran('ddev snapshot restore')).toBe(false);
+  });
+
   it('keeps a failed project restore command out of runner acquisition failures', async () => {
     simulate('mariadb_11.4.zst', 'restore');
     const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
@@ -2452,6 +2480,16 @@ describe('access snapshot live pin', () => {
       await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
       expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
       expect(ran('database:\n  type: mysql\n  version: "8.0"')).toBe(true);
+    },
+  );
+
+  it.each(['remove', 'timeout', 'confirm'])(
+    'attributes only the access snapshot lock and override file failures to Haive (%s)',
+    async (fault) => {
+      simulate(fault);
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof DdevRunnerStartError).toBe(fault !== 'confirm');
     },
   );
 

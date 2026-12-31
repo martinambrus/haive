@@ -3047,17 +3047,22 @@ async function backupWithOverrideInTurn<T>(
   { type, series }: BackupPin,
   backup: () => Promise<T>,
   migrationName?: string,
-): Promise<{ value: T } | { refusal: string }> {
+): Promise<{ value: T } | { refusal: string; code?: 'backup_override_io_failed' }> {
   const retry =
     migrationName === undefined ? 'Check DDEV and retry.' : 'Nothing was migrated. Retry the step.';
   const refuse = (exitCode: number, refusal: string) => {
     log.warn({ taskId: handle.taskId, exitCode }, refusal);
     return { refusal };
   };
+  // Haive owns the pin file. A failed describe or a conflicting merged version
+  // can come from the project's other configuration files.
   const override = ddevOverride(handle, DDEV_BACKUP_OVERRIDE);
   const write = await override.write(`database:\n  type: ${type}\n  version: "${series}"`);
   if (write.exitCode !== 0)
-    return refuse(write.exitCode, `Could not write the DDEV backup override. ${retry}`);
+    return {
+      ...refuse(write.exitCode, `Could not write the DDEV backup override. ${retry}`),
+      code: 'backup_override_io_failed',
+    };
   let removalCode: number;
   let value: T;
   try {
@@ -3081,7 +3086,10 @@ async function backupWithOverrideInTurn<T>(
   }
   if (removalCode !== 0) {
     const kept = migrationName === undefined ? '' : ` Backup ${migrationName} was kept.`;
-    return { refusal: `Could not remove the DDEV backup override.${kept} ${retry}` };
+    return {
+      refusal: `Could not remove the DDEV backup override.${kept} ${retry}`,
+      code: 'backup_override_io_failed',
+    };
   }
   return { value };
 }
@@ -3132,18 +3140,20 @@ async function snapshotInTurn(
   snapshot: () => Promise<RunnerExecResult>,
   waitSeconds = DDEV_LIFECYCLE_WAIT_SECONDS,
   signal?: AbortSignal,
-): Promise<RunnerExecResult> {
+): Promise<RunnerExecResult & { runnerRefused?: true }> {
   const pin = await snapshotOverride(handle, waitSeconds, signal);
   // The probe may have waited out the lifecycle lock; a Stop during it ends here.
   if (signal?.aborted) throw new DdevBootAbortedError();
   if (pin === 'busy')
     return {
       exitCode: 75,
+      runnerRefused: true,
       output: 'The DDEV lifecycle lock is busy. Retry after the active operation finishes.',
     };
   if (!pin) return snapshot();
   const result = await backupWithOverrideInTurn(handle, pin, snapshot);
-  return 'refusal' in result ? { exitCode: 1, output: result.refusal } : result.value;
+  if (!('refusal' in result)) return result.value;
+  return { exitCode: 1, output: result.refusal, ...(result.code && { runnerRefused: true }) };
 }
 
 // Like the URL probe, tolerate log lines around the describe record. A conflicting
@@ -4292,7 +4302,7 @@ async function ensureDdevStartedInner(
     if (!pin) await startAndRestore();
     else {
       const result = await backupWithOverrideInTurn(handle, pin, startAndRestore);
-      if ('refusal' in result) throw new DdevSnapshotRestoreError(result.refusal);
+      if ('refusal' in result) throw new DdevSnapshotRestoreError(result.refusal, result.code);
     }
     return handle;
 
@@ -4631,6 +4641,7 @@ async function reconcileDdevAccess(
       const refusal = outdated
         ? 'Cannot recreate the DDEV runner with updated mounts: database snapshot failed. The runner and its database were kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since.'
         : 'Cannot change DDEV browser access: database snapshot failed.';
+      if (snapshot.runnerRefused) throw runnerStartFailure(`${refusal} ${snapshot.output}`);
       throw new ToolOutputError(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
     // The marker is written by Haive after the project's snapshot command succeeds.
@@ -4969,6 +4980,9 @@ export class DdevSnapshotRestoreError extends Error {
     message: string,
     readonly code?:
       | number
+      | 'backup_override_io_failed'
+      | 'snapshot_preparation_failed'
+      | 'restore_lock_unconfirmed'
       | 'restore_changed_under_lock'
       | 'table_count_failed_after_repair'
       | 'database_not_empty_or_unknown'
@@ -5075,6 +5089,7 @@ export async function ddevSnapshotRestore(
         if (err.stdout === 'RHAIVE_PREPARE_FAILED')
           throw new DdevSnapshotRestoreError(
             'Could not prepare the DDEV snapshot for restore. The backup was kept. Retry the step.',
+            'snapshot_preparation_failed',
           );
         return {
           exitCode: typeof err.code === 'number' ? err.code : 1,
@@ -5088,9 +5103,15 @@ export async function ddevSnapshotRestore(
     if (!(await Promise.race([ready.promise, finished.then(() => false)]))) {
       stdin!.end();
       const result = await finished;
+      // No receipt was sent. Keep the legacy probe result while distinguishing
+      // this refusal from exit 1 of an authorized restore.
       return result.exitCode === 75
         ? result
-        : { exitCode: 1, output: 'Could not confirm the DDEV restore lock.' };
+        : {
+            exitCode: 1,
+            output: 'Could not confirm the DDEV restore lock.',
+            lockUnconfirmed: true,
+          };
     }
     let receipt: string | null = null;
     try {
@@ -5259,7 +5280,7 @@ async function restoreDatabaseSnapshot(
     if (restored.exitCode !== 0) {
       throw new DdevSnapshotRestoreError(
         `DDEV database snapshot ${snapshot} could not be restored: ${scrubBootOutput(restored.output, handle.projectDir).slice(-1500)}`,
-        restored.exitCode,
+        'lockUnconfirmed' in restored ? 'restore_lock_unconfirmed' : restored.exitCode,
       );
     }
     // The exact receipt also covers 07c's unique rename dump. A second listing
