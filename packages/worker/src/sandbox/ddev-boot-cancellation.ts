@@ -1,3 +1,6 @@
+import { logger, safeErrorDetails } from '@haive/shared/logger';
+import { withToolOutput } from '../tool-output-error.js';
+
 export class DdevBootAbortedError extends Error {
   constructor() {
     super('DDEV startup was stopped');
@@ -161,8 +164,21 @@ export async function withDdevBootCancellation<T>(
     scope.throwIfAborted();
     return result;
   } catch (err) {
-    removeOwnedRunner();
-    if (teardown) await teardown;
+    try {
+      removeOwnedRunner();
+      if (teardown) await teardown;
+    } catch (cause) {
+      logger.warn(
+        { containerId, cause: safeErrorDetails(cause) },
+        'could not remove incomplete DDEV runner',
+      );
+      // A clean Stop lets waiters boot again. Failed removal must block that retry.
+      // Otherwise keep the original boot failure so Gate 2 can classify it.
+      if (signal?.aborted) {
+        if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+        throw cause;
+      }
+    }
     if (signal?.aborted) throw new DdevBootAbortedError();
     throw err;
   } finally {

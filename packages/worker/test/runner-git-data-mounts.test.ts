@@ -126,7 +126,12 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
     h.maskDirs.push(rel);
     return actual.ensureDirNoFollow(anchor, rel, opts);
   };
-  return { ...actual, lstatNoFollow, ensureDirNoFollow };
+  return {
+    ...actual,
+    lstatNoFollow,
+    ensureDirNoFollow: vi.fn(ensureDirNoFollow),
+    writeFileNoFollow: vi.fn(actual.writeFileNoFollow),
+  };
 });
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
@@ -174,7 +179,13 @@ vi.mock('../src/sandbox/_browser-access.js', () => ({
 
 import { appRunnerName, configService, ddevRunnerName, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { ensureAppRunnerStarted, startAppRunner } from '../src/sandbox/app-runner.js';
-import { ensureDdevStarted, startDdevRunner } from '../src/sandbox/ddev-runner.js';
+import { ensureDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { serializeError } from '@haive/shared/logger';
+import {
+  DdevRunnerStartError,
+  ensureDdevStarted,
+  startDdevRunner,
+} from '../src/sandbox/ddev-runner.js';
 import { runDdevControl } from '../src/queues/ddev-control-queue.js';
 import { buildRunnerRepoMounts } from '../src/sandbox/runner-mounts.js';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
@@ -225,6 +236,25 @@ describe.each(starters)('the %s runner mounts', (_kind, start) => {
     expect(specFor(args, `${base}/.haive/worktrees`)).toContain('readonly');
     expect(args.some((a) => a.startsWith('haive.runner.mounts='))).toBe(true);
   });
+
+  it.each([
+    ['directory creation', ensureDirNoFollow],
+    ['file write', writeFileNoFollow],
+  ] as const)(
+    'classifies a failed mask %s as runner startup failure',
+    async (_stage, operation) => {
+      const cause = Object.assign(new Error('No space left on device'), { code: 'ENOSPC' });
+      vi.mocked(operation).mockRejectedValueOnce(cause);
+      const error = await start(TREE_SUBPATH).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect(error).toMatchObject({ message: cause.message, cause });
+      expect(serializeError(error)).toEqual({
+        type: 'DdevRunnerStartError',
+        code: 'ENOSPC',
+      });
+      expect(h.runs).toEqual([]);
+    },
+  );
 
   it('an empty read-only file over the gitfile of a worktree', async () => {
     await expect(start(TREE_SUBPATH)).rejects.toThrow('cold boot reached');

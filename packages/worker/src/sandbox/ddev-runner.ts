@@ -10,6 +10,7 @@ import {
   type RestoreChoice,
   type PendingDatabaseRestore,
 } from '@haive/shared/database-restore';
+import { DdevRunnerStartError, runnerStartFailure } from './runner-start-error.js';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -402,19 +403,12 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
   return upload ? upload.rel : null;
 }
 
-/** The runtime could not provide a runner, its Docker daemon or a required port. */
-export class DdevRunnerStartError extends Error {}
+export { DdevRunnerStartError };
 
 // The caller may retain the command error as a cause or log it directly.
 function rethrowDockerFailure(cause: unknown): never {
   if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
   throw cause;
-}
-
-function runnerStartFailure(message: string, cause: unknown): DdevRunnerStartError {
-  // A caller can log the retained cause separately from the step's diagnosis.
-  if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
-  return withToolOutput(new DdevRunnerStartError(message, { cause }));
 }
 
 function failRunnerStart(cause: unknown): never {
