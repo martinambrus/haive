@@ -440,6 +440,18 @@ describe('core composable catalog', () => {
   });
 
   it('does not promise a clean tree after a scoped knowledge commit', () => {
+    expect(
+      validateComposition(
+        ['01-worktree-setup', '11-phase-8-learning', '11b-kb-commit', '12-no-change-cleanup'],
+        catalog,
+      ),
+    ).toContainEqual(
+      expect.objectContaining({
+        kind: 'unmet-need',
+        stepId: '12-no-change-cleanup',
+        needs: 'clean-tree',
+      }),
+    );
     expect(catalog.get('11b-kb-commit')!.provides).not.toContain('clean-tree');
     for (const id of ['11a-gate-4-push', '12-worktree-cleanup'])
       expect(catalog.get(id)!.requires.map((r) => r.needs)).not.toContain('clean-tree');
