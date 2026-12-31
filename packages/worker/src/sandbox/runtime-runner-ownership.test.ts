@@ -15,6 +15,8 @@ vi.mock('./checkout-identity.js', () => ({
   checkoutIdentity: async () => '1:2',
   runnerCheckoutMatches: async () => true,
 }));
+import { randomBytes } from 'node:crypto';
+import { serializeError } from '@haive/shared/logger';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
@@ -43,6 +45,7 @@ const h = vi.hoisted(() => ({
   task: undefined as Record<string, unknown> | undefined,
   repository: undefined as Record<string, unknown> | undefined,
   dockerFails: null as string | null,
+  dockerOutput: '',
   findTask: vi.fn(),
   restore: vi.fn(),
   removeMasks: vi.fn(),
@@ -63,7 +66,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   const { promisify } = await import('node:util');
   const run = async (_command: string, args: string[]) => {
     h.calls.push(args);
-    if (args[0] === h.dockerFails) throw new Error(`docker ${args[0]} refused`);
+    if (args[0] === h.dockerFails)
+      throw Object.assign(new Error(`docker ${args[0]} refused ${h.dockerOutput}`), {
+        code: 1,
+        stderr: h.dockerOutput,
+      });
     const out = (stdout = '') => ({ stdout, stderr: '' });
     if (args[0] === 'ps') {
       const filters = args.filter((_, i) => args[i - 1] === '--filter');
@@ -226,6 +233,7 @@ beforeEach(() => {
   h.calls.length = 0;
   h.restore.mockReset();
   h.dockerFails = null;
+  h.dockerOutput = '';
   h.info.mockClear();
   h.removeMasks.mockClear();
   h.down.mockClear();
@@ -430,12 +438,21 @@ describe('label-selected task-end cleanup', () => {
   );
 });
 
-it.each(['ps', 'rm'])(
+it.each(['ps', 'inspect', 'rm'])(
   'task-end DDEV cleanup rejects when docker %s fails, so no removal is assumed',
   async (command) => {
     h.containers.set('rio-own', container(installId(), true, 'haive.ddev'));
     h.dockerFails = command;
-    await expect(killTaskDdevRunners(TASK)).rejects.toThrow(`docker ${command} refused`);
+    h.dockerOutput = randomBytes(16).toString('hex');
+    if (command === 'inspect') {
+      h.task = { ...terminal, status: 'failed', repositoryId: REPO };
+      h.restore.mockResolvedValue({ payload: { restored: false, snapshot: 'saved' } });
+    }
+    const result = killTaskDdevRunners(TASK);
+    await expect(result).rejects.toThrow(`docker ${command} refused`);
+    const logged = serializeError(await result.catch((err: unknown) => err));
+    expect(JSON.stringify(logged)).not.toContain(h.dockerOutput);
+    expect(logged).toEqual({ type: 'Error', code: 1 });
   },
 );
 

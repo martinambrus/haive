@@ -4423,7 +4423,7 @@ async function ddevDataVolume(id: string): Promise<string> {
       id,
     ],
     { timeout: 8000 },
-  );
+  ).catch(rethrowDockerFailure);
   if (!stdout.trim()) throw new Error('Cannot identify the DDEV data volume. The runner was kept.');
   return stdout.trim();
 }
@@ -5321,7 +5321,7 @@ export async function ddevHoldsUnrestoredWork(
         runner,
       ],
       { timeout: 8000 },
-    );
+    ).catch(rethrowDockerFailure);
     const [status, startedAt, subpath] = stdout.trim().split('|');
     // Docker can leave a created container after port allocation failed. Only
     // a never-started one proves no project could have written to its volume.
@@ -6226,7 +6226,7 @@ export async function ensureDdevDbForward(
  *  Safe to call for any task; returns the number removed. Rejects when docker cannot list or
  *  remove them, so a resolved call means they are gone. */
 export async function killTaskDdevRunners(taskId: string): Promise<number> {
-  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId);
+  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId).catch(rethrowDockerFailure);
   let failure: unknown;
   if (ids.length > 0) {
     // A refusal must reject so task cleanup retains the access snapshots too.
@@ -6238,6 +6238,6 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
   }
   const name = ddevRunnerName(taskId);
   await cleanupAbsentRunner(name, { removeMasks: true });
-  if (failure) throw failure;
+  if (failure) rethrowDockerFailure(failure);
   return ids.length;
 }
