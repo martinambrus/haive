@@ -122,7 +122,30 @@ export type PlanScratchRefusal =
   | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
   | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string };
 
+// Status never sees an edit to a file git was told not to check (assume-unchanged, which
+// core.ignoreStat sets, or skip-worktree), nor one inside a populated submodule. The token
+// cannot bind either, so such a scratch is unverifiable, as in `repo/worktree-changes.ts`.
+async function hasUncheckedEntries(root: string): Promise<boolean | null> {
+  const listed = await gitRead(path.join(root, rel), [
+    '--no-optional-locks',
+    'ls-files',
+    '-v',
+    '-s',
+    '-z',
+  ]);
+  if (!listed.ok) return null;
+  for (const entry of listed.stdout.split('\0')) {
+    if (!entry) continue;
+    if (/^([a-z]|S) /.test(entry)) return true;
+    const link = /^. 160000 [0-9a-f]+ \d\t([\s\S]+)$/.exec(entry);
+    if (link && (await lstatNoFollow(root, `${rel}/${link[1]}/.git`, { strict: true })))
+      return true;
+  }
+  return false;
+}
+
 async function scratchChanges(root: string): Promise<string[] | null> {
+  if ((await hasUncheckedEntries(root)) !== false) return null;
   // A poll must not refresh the index whose identity it is about to check.
   // Disabling rename detection keeps each path in a single NUL-delimited record.
   const status = await gitRead(path.join(root, rel), [

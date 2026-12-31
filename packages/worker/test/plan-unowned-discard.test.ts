@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
@@ -256,6 +256,40 @@ it('reads the scratch token when git config shows the stash in status', async ()
   // `# stash 1` is a header line, not a path: it must not make the answer unverifiable.
   expect((await planScratchRefusal(db, repositoryId, root))?.reason).toBe('plan_merge_unowned');
 });
+
+it.each(['--assume-unchanged', '--skip-worktree', 'a populated submodule'])(
+  'offers no Discard while the scratch has %s',
+  async (flag) => {
+    const { dir: root } = await checkout.copy();
+    const scratch = join(root, '.haive/worktrees/plan-merge');
+    git(root, 'worktree', 'add', '--detach', scratch);
+    await writeFile(join(scratch, 'my answer'), 'saved');
+    git(scratch, 'add', 'my answer');
+    git(scratch, 'commit', '-m', 'answer');
+    if (flag === 'a populated submodule') {
+      // A gitlink entry whose directory holds a checkout: its own edits never reach status.
+      const head = git(scratch, 'rev-parse', 'HEAD').toString().trim();
+      git(scratch, 'update-index', '--add', '--cacheinfo', `160000,${head},sub`);
+      await mkdir(join(scratch, 'sub'));
+      await writeFile(join(scratch, 'sub/.git'), 'gitdir: elsewhere');
+    } else git(scratch, 'update-index', flag, 'my answer');
+    await writeFile(join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+    const repositoryId = randomUUID();
+    const fake = createFakeDb({ repositories: schema.repositories, tasks: schema.tasks });
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId: randomUUID(),
+      status: 'ready',
+      storagePath: root,
+    });
+    const db = fake.db as unknown as Database;
+    h.db = db;
+    // Status would never list a later edit to that file, so the token could not change.
+    expect((await planScratchRefusal(db, repositoryId, root))?.reason).toBe(
+      'plan_merge_unverified',
+    );
+  },
+);
 
 it('offers no Discard while the scratch holds an untracked nested repository', async () => {
   const { dir: root } = await checkout.copy();
