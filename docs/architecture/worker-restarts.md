@@ -570,8 +570,8 @@ leaves it on the step that failed, so under a pause the advance START queues for
 already `done` read the chain as moved and was dropped, leaving a `running` task nothing drove. A
 START that throws before its claim retries a transient error while attempts remain and the
 retry can be fenced. Otherwise it fails the task only while it is still `queued` at
-the epoch it read, since a Retry can re-queue the task in between, and fails nothing when it could
-not read the task at all; `markTaskFailed` never writes over `cancelled` or `completed` from any
+the epoch it read, since a Retry can re-queue the task in between. It fails nothing without
+a carried or observed epoch. `markTaskFailed` never writes over `cancelled` or `completed` from any
 caller. After a successful claim, an infrastructure retry saves the first step and epoch on
 START. Redelivery takes the advance hold and resumes that step at the original epoch with the
 remaining attempts. A form already parked on a still-running task needs only its task hand-off,

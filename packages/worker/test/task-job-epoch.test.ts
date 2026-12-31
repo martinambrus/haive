@@ -762,6 +762,16 @@ describe('infrastructure failures in a task job', () => {
     },
   );
 
+  it('fails immediately on a wrapped unique violation and hides the bound values', async () => {
+    const error = new DrizzleQueryError('select $1', ['private'], fault('23505'));
+    failQuery(error);
+    await expect(deliver(job())).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(h.state.landedTaskPatches).toEqual([
+      expect.objectContaining({ status: 'failed', errorMessage: 'Database operation failed' }),
+    ]);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
   function failQuery(error: Error) {
     vi.spyOn(db, 'select').mockImplementationOnce(() => {
       throw error;
@@ -870,7 +880,9 @@ describe('infrastructure failures in a task job', () => {
   );
 
   it.each(['Stop', 'Retry'])('drops a stamped advance after %s during backoff', async (action) => {
-    const advance = job();
+    // A parked answer would pass the ordinary failed-task guard without the retry check.
+    const advance = job({ stepId, epoch: 5, formValues: { accepted: true } });
+    h.state.existingRow = { status: 'waiting_form', id: 'ts-1', round: 0 };
     const error = fault('40P01');
     failQuery(error);
     await expect(deliver(advance)).rejects.toBe(error);
