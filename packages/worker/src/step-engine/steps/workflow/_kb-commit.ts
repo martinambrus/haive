@@ -37,7 +37,7 @@ export interface KbCommitResult {
 }
 
 export const displayKnowledgePath = (file: string) => code(toolingDisplayJson(file));
-const MAX_NAMED_PATHS = 8;
+export const MAX_NAMED_PATHS = 8;
 export function listKnowledgePaths(paths: string[], limit = MAX_NAMED_PATHS) {
   const shown = paths.slice(0, limit).map(displayKnowledgePath).join(', ');
   return paths.length > limit ? shown + ' and ' + (paths.length - limit) + ' more' : shown;

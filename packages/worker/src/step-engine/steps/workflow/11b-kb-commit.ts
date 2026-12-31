@@ -21,6 +21,7 @@ import {
 } from './_knowledge-diff.js';
 import {
   KB_PATHSPECS,
+  MAX_NAMED_PATHS,
   commitKnowledgeTrees,
   gitRun,
   fingerprintKnowledge,
@@ -212,9 +213,15 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       snapshot && !snapshot.warning
         ? await knowledgeChoices(ctx, workspacePath, snapshot)
         : { automatic: [] };
-    const lines = entries.map((e) =>
-      e.oldPath === undefined ? `${e.x}${e.y} ${e.path}` : `${e.x}${e.y} ${e.oldPath} -> ${e.path}`,
-    );
+    const lines = entries
+      .slice(0, MAX_NAMED_PATHS)
+      .map((e) =>
+        e.oldPath === undefined
+          ? `${e.x}${e.y} ${e.path}`
+          : `${e.x}${e.y} ${e.oldPath} -> ${e.path}`,
+      );
+    if (entries.length > lines.length)
+      lines.push('and ' + (entries.length - lines.length) + ' more');
     const dirtyFiles = entries.map((e) => e.path);
     // Over BOTH knowledge trees: unlike the learning gate, by this step the
     // learnings are ordinary written files. Best-effort — losing the diff costs
@@ -245,9 +252,16 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
 
   form(_ctx, detected): FormSchema {
     const automatic = new Set(detected.automatic);
-    const options = (detected.snapshot?.dirty ?? [])
-      .filter((entry) => !automatic.has(entry.path))
-      .map(({ path }) => ({ value: path, label: displayPath(path) }));
+    // Give inline corrections the first slots so an unrelated file cannot
+    // displace them from the confirmation list.
+    const offered = new Set(detected.changedProposal);
+    for (const { path } of detected.snapshot?.dirty ?? []) {
+      if (!automatic.has(path)) offered.add(path);
+    }
+    const options = [...offered]
+      .slice(0, MAX_NAMED_PATHS)
+      .map((path) => ({ value: path, label: displayPath(path) }));
+    const omitted = offered.size - options.length;
     return {
       title: 'Commit knowledge base',
       description: [
@@ -259,6 +273,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         options.length
           ? 'Select any other files you want to commit. Unchecked files stay in the working copy.'
           : '',
+        omitted ? omitted + ' more files are outside this list and will stay uncommitted.' : '',
         detected.knowledgeDiffArtifactPath
           ? 'Review the changes below. The form will reopen if an included file changes or another knowledge file becomes dirty.'
           : '',

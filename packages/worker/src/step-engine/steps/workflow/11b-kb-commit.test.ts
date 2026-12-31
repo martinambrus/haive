@@ -337,7 +337,10 @@ describe('11b knowledge changes', () => {
     const detected = await kbCommitStep.detect!(ctx);
     const form = kbCommitStep.form!(ctx, detected)!;
     const field = form.fields.find((f) => f.id === 'additionalPaths');
-    expect(field?.type === 'multi-select' && field.options).toHaveLength(10);
+    expect(field?.type === 'multi-select' && field.options).toHaveLength(8);
+    expect(form.description).toContain('2 more');
+    expect(form.description).not.toContain('mine-9.md');
+    expect(detected.statusSummary).not.toContain('mine-9.md');
     vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
     const result = await kbCommitStep.apply(stubCtx, {
       ...applyArgs(detected, extractFormDefaults(form)),
