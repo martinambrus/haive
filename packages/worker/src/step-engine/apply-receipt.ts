@@ -10,9 +10,11 @@ type Receipt = NonNullable<typeof schema.taskSteps.$inferSelect.applyReceipt>;
 export async function withReceipt<T>(
   ctx: StepContext,
   fn: (receipt: Receipt | null, write: (receipt: Receipt) => Promise<void>, tx: DbTx) => Promise<T>,
+  beforeStep?: (tx: DbTx) => Promise<void>,
 ): Promise<T> {
   ctx.throwIfCancelled();
   return ctx.db.transaction(async (tx) => {
+    if (beforeStep) await beforeStep(tx);
     await assertOwnsStep(tx, ctx.taskStepId);
     const [task] = await tx
       .select({ id: schema.tasks.id })

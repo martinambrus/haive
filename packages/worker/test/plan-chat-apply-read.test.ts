@@ -172,6 +172,19 @@ describe('plan chat patches use the dispatch read', () => {
     ]);
   });
 
+  it('takes the repository task key before the step so delete cannot wait on the claim', async () => {
+    const { fake, answer } = await replayFixture();
+    const order: string[] = [];
+    fake.hooks.beforeLock = (key) => {
+      if (key === 'onboarding-upgrade:' + id(92)) order.push('key');
+    };
+    fake.hooks.beforeRead = (table) => {
+      if (table === schema.taskSteps) order.push('step');
+    };
+    await answer();
+    expect(order.slice(0, 2)).toEqual(['key', 'step']);
+  });
+
   it('reports an applier rollback in the reply without exposing bound values', async () => {
     const { fake, answer, queues } = await replayFixture();
     fake.hooks.beforeInsert = (table) => {

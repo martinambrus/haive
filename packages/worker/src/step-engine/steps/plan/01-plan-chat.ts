@@ -1,7 +1,15 @@
 import { createHash } from 'node:crypto';
 import { retryPlanPatch } from '../../../plan/patch-retry.js';
 import { asc, eq, and } from 'drizzle-orm';
-import { schema, LATE_LOCK_WAIT_MS } from '@haive/database';
+import {
+  boundedLockWait,
+  isLockNotAvailable,
+  LATE_LOCK_WAIT_MS,
+  lockRepositoryTasksKey,
+  schema,
+  TASK_START_LOCK_TIMEOUT_MS,
+  type DbTx,
+} from '@haive/database';
 import { CONFIG_KEYS, configService, type FormSchema } from '@haive/shared';
 import {
   PlanPatchError,
@@ -185,6 +193,21 @@ function needsEdit(d: PlanChatDetect): boolean {
   return (d.pendingQuestion?.length ?? 0) > PLAN_CHAT_MESSAGE_MAX_CHARS;
 }
 
+// Delete takes the task key and repository row before the step. Taking the same key
+// first keeps it out of the interval between our step claim and the patch's KEY SHARE.
+async function lockPlanTaskKey(tx: DbTx, repositoryId: string) {
+  try {
+    await boundedLockWait(
+      tx,
+      () => lockRepositoryTasksKey(tx, repositoryId),
+      TASK_START_LOCK_TIMEOUT_MS,
+    );
+  } catch (err) {
+    if (!isLockNotAvailable(err)) throw err;
+    throw new PlanPatchError('busy', 'The repository is busy. Try again.');
+  }
+}
+
 // The runner needs the unconsumed invocation to supply the same reply on recovery.
 // Claim it on the locked step instead, retaining the generated node ids and partial results.
 function applyChatPatch(
@@ -196,31 +219,36 @@ function applyChatPatch(
   const options = { repositoryId, sourceTaskId: ctx.taskId, requireAllUpdateVersions: true };
   if (!invocationId) return retryPlanPatch(() => applyAgentPatch(ctx.db, patch, options));
   return retryPlanPatch(() =>
-    withReceipt(ctx, async (receipt, write, tx) => {
-      if (receipt) {
-        if (
-          receipt.kind !== 'plan-chat' ||
-          receipt.id !== invocationId ||
-          receipt.input !== repositoryId
-        )
-          throw new StepSupersededError(ctx.taskStepId);
-        if (typeof receipt.result?.refusal === 'string') return { refusal: receipt.result.refusal };
-        if (!receipt.result?.patch) throw new StepSupersededError(ctx.taskStepId);
-        return receipt.result.patch as ApplyPlanPatchResult;
-      }
-      const applied = await applyAgentPatch(tx, patch, {
-        ...options,
-        // A repository delete can already hold the repository while waiting for this step.
-        repositoryLockTimeoutMs: LATE_LOCK_WAIT_MS,
-      });
-      await write({
-        kind: 'plan-chat',
-        id: invocationId,
-        input: repositoryId,
-        result: { patch: applied },
-      });
-      return applied;
-    }),
+    withReceipt(
+      ctx,
+      async (receipt, write, tx) => {
+        if (receipt) {
+          if (
+            receipt.kind !== 'plan-chat' ||
+            receipt.id !== invocationId ||
+            receipt.input !== repositoryId
+          )
+            throw new StepSupersededError(ctx.taskStepId);
+          if (typeof receipt.result?.refusal === 'string')
+            return { refusal: receipt.result.refusal };
+          if (!receipt.result?.patch) throw new StepSupersededError(ctx.taskStepId);
+          return receipt.result.patch as ApplyPlanPatchResult;
+        }
+        const applied = await applyAgentPatch(tx, patch, {
+          ...options,
+          // Keep the late-lock bound because the step and task rows are already held.
+          repositoryLockTimeoutMs: LATE_LOCK_WAIT_MS,
+        });
+        await write({
+          kind: 'plan-chat',
+          id: invocationId,
+          input: repositoryId,
+          result: { patch: applied },
+        });
+        return applied;
+      },
+      (tx) => lockPlanTaskKey(tx, repositoryId),
+    ),
   );
 }
 
