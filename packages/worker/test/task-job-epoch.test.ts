@@ -1,3 +1,5 @@
+import * as dispatcher from '../src/orchestrator/dispatcher.js';
+import * as cliJobs from '../src/queues/cli-invocation-jobs.js';
 import * as kbSkip from '../src/queues/kb-skip.js';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
@@ -680,6 +682,42 @@ describe('infrastructure failures in a task job', () => {
       expect(apply).toHaveBeenCalledOnce();
     },
   );
+
+  it('retries a CLI park hand-off without dispatching a second run', async ({ onTestFinished }) => {
+    const step = realPass(stepId);
+    stepRegistry.override({
+      ...step,
+      attachmentContext: 'none',
+      llm: { requiredCapabilities: [], toolProfile: 'none', buildPrompt: () => 'fixture' },
+    });
+    onTestFinished(() => stepRegistry.override(step));
+    vi.spyOn(dispatcher, 'resolveTaskDispatch').mockResolvedValue({
+      mode: 'cli',
+      providerId: 'provider-1',
+      invocation: { kind: 'cli', spec: { command: 'fixture', args: [] } },
+    } as never);
+    const run = { id: 'run-1', endedAt: null };
+    vi.spyOn(stepOwnership, 'insertOwnedRun').mockResolvedValue(run as never);
+    const enqueue = vi.spyOn(cliJobs, 'enqueueCliInvocation').mockImplementation(async () => {
+      // The next delivery can see the queued invocation before it starts.
+      h.state.endedRuns = [run];
+    });
+    const error = fault('08006');
+    h.state.onTaskWrite = () => {
+      if (h.state.existingRow?.status !== 'waiting_cli') return;
+      h.state.onTaskWrite = () => {};
+      throw error;
+    };
+
+    const advance = job();
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(h.state.existingRow).toMatchObject({ status: 'waiting_cli', waitingStartedAt: null });
+    expect(h.state.taskStatus).toBe('running');
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.events).toContain('step.waiting_cli');
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(cleanup).not.toHaveBeenCalled();
+  });
 
   describe.each(['START', 'ADVANCE'])('%s after apply succeeds', (kind) => {
     it.each(['open', 'unreadable', 'failed', 'done'])(

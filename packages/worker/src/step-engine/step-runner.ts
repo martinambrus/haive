@@ -4286,7 +4286,19 @@ export async function advanceStep(
     const result = await withPersonaNonce(mintPersonaNonce(), () =>
       runFencedPass(params.taskId, params.epoch, () => advanceStepWithinNonce(params, replay)),
     );
-    return params.canRetry && replay.verifyBeforeRetry ? { ...result, ...replay } : result;
+    // Even a failed result can carry the original open row when writeEnd lost its write.
+    // A normal park resumes through its usual barriers. The hand-off itself may still
+    // owe the wait marker, so requiring that marker would prevent its own retry.
+    switch (result.status) {
+      case 'done':
+      case 'skipped':
+      case 'failed':
+      case 'loop_back':
+      case 'revise':
+        return params.canRetry ? { ...result, verifyBeforeRetry: result.row.id } : result;
+      default:
+        return result;
+    }
   } catch (err) {
     // Failure handling can itself throw before there is a result to hand off.
     if (params.canRetry && replay.verifyBeforeRetry)
@@ -6100,7 +6112,7 @@ async function advanceStepWithinNonce(
     if (!failed) return supersededPass(row);
     return { status: 'failed', row: failed, error: storedError };
   } finally {
-    // Even a failed result can carry the original open row when writeEnd lost its write.
+    // A throw outside a retryable phase also needs proof that the pass ended.
     if (retryPhase === null) replay.verifyBeforeRetry = row.id;
     cancellation.dispose();
   }
