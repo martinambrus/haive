@@ -50,7 +50,11 @@ import {
 import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
 import { recordedBranch } from '../repo/checkout-head.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
-import { isWorktreeRegistered } from '../repo/git-workspace.js';
+import {
+  assertWorktreePathAvailable,
+  isWorktreeRegistered,
+  pruneWorktreesBeforeAdd,
+} from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import {
   abortFailureNote,
@@ -409,12 +413,13 @@ function baseWorktreePaths(
   return worktreeDirPaths(ctx.repoPath, ctx.sandboxWorkdir, `${worktreeDirName(base)}--base`);
 }
 
-class BaseWorktreeAddFailed extends Error {
+class BaseWorktreeSetupFailed extends Error {
   constructor(
     readonly state: MergeResolveState,
-    detail: string,
+    error: unknown,
   ) {
-    super(`git worktree add (base) failed: ${detail}`);
+    super(`Could not prepare the base worktree. ${safeErrorMessage(error)}`);
+    withToolOutput(this);
   }
 }
 
@@ -435,18 +440,27 @@ async function baseWorktreeId(repo: string, dir: string): Promise<string | undef
  *  checkout is on a DIFFERENT branch. Mirrors createIssueWorktree in dag-executor. */
 async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): Promise<void> {
   const { mergeDir: worktreePath, baseBranch: base } = state;
-  await gitRun(ctx.repoPath, ['worktree', 'prune']);
-  const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
-  if (created) {
-    // Git would detach the worktree if we passed the full ref here.
-    const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
-    if (res.code !== 0) {
-      throw withToolOutput(new BaseWorktreeAddFailed(state, res.stderr || res.stdout));
+  try {
+    await pruneWorktreesBeforeAdd(ctx.repoPath);
+    const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
+    if (created) {
+      await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
+      // Git would detach the worktree if we passed the full ref here.
+      const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
+      if (res.code !== 0) {
+        throw withToolOutput(
+          new Error(`git worktree add (base) failed: ${res.stderr || res.stdout}`),
+        );
+      }
     }
+    await ensureSandboxWritableTree(ctx.repoPath, relUnder(ctx.repoPath, worktreePath));
+    // Permission repair can change the gitfile's ctime under a root worker.
+    if (created) state.baseWorktreeId = await baseWorktreeId(ctx.repoPath, worktreePath);
+  } catch (error) {
+    // The claim predates even the first Git read. Halt outside this section so
+    // the owner can release it if the directory is still absent.
+    throw new BaseWorktreeSetupFailed(state, error);
   }
-  await ensureSandboxWritableTree(ctx.repoPath, relUnder(ctx.repoPath, worktreePath));
-  // Permission repair can change the gitfile's ctime under a root worker.
-  if (created) state.baseWorktreeId = await baseWorktreeId(ctx.repoPath, worktreePath);
 }
 
 async function warnKeptBase(
@@ -1268,7 +1282,7 @@ async function halt(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string | BaseWorktreeAddFailed | BaseCheckoutError,
+  message: string | BaseWorktreeSetupFailed | BaseCheckoutError,
   beforeRecord?: BeforeHalt,
 ): Promise<TaskStepRow> {
   const record = async (conn: Tx, note?: string) => {
@@ -1302,8 +1316,8 @@ async function halt(
       strict: true,
     }).catch(() => undefined);
     // Git in a partially created directory can report the parent checkout's
-    // merge state. Only proven absence permits release after a failed add.
-    if (message instanceof BaseWorktreeAddFailed && entry !== null) {
+    // merge state. Only proven absence permits release after setup fails.
+    if (message instanceof BaseWorktreeSetupFailed && entry !== null) {
       await beforeRecord?.(tx, false);
       return record(tx);
     }
@@ -1367,7 +1381,7 @@ export async function haltFailed(
   current: TaskStepRow,
   params: AdvanceStepParams,
   state: MergeResolveState | null,
-  message: string | BaseWorktreeAddFailed | BaseCheckoutError,
+  message: string | BaseWorktreeSetupFailed | BaseCheckoutError,
   fallback: string,
   beforeRecord?: BeforeHalt,
 ): Promise<MergeResolved> {
@@ -1534,14 +1548,14 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
             'base checkout unavailable',
           );
         // The failed section must release its lock before the halt takes it again.
-        if (error instanceof BaseWorktreeAddFailed)
+        if (error instanceof BaseWorktreeSetupFailed)
           return haltFailed(
             args[0],
             args[2],
             args[4],
             error.state,
             error,
-            'base worktree add failed',
+            'base worktree setup failed',
           );
         if (!(error instanceof ForeignIntegrationMerge)) throw error;
         return haltRefused(args[0], args[3], args[2], args[4], error.state, error.message);

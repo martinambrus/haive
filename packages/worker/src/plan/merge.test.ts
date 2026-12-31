@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { failGit, type FakeGit } from '../../test/support/fake-git.js';
+import { expectPrivateWorktreeError } from '../../test/support/worktree-error.js';
 import { planMirrorPayloadSchema } from '@haive/shared/schemas';
 import { renderPlanMarkdownFromMirror, serializePlanMirror } from '@haive/shared/plan';
 import { mergePlanMirror } from '@haive/shared/plan-mirror-merge';
@@ -265,6 +266,16 @@ describe('ensurePlanMergeWorktree', () => {
     await expect(ensurePlanMergeWorktree(local)).resolves.toBe(first);
   });
 
+  it('keeps an unregistered non-empty plan directory and explains how to Retry', async () => {
+    const { local } = await unrelatedPair();
+    const wt = planMergeWorktreePath(local);
+    await write(wt, 'notes', 'keep');
+    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(
+      /\.haive\/worktrees\/plan-merge.*check.*remove.*move.*Retry/is,
+    );
+    expect(await readFile(path.join(wt, 'notes'), 'utf8')).toBe('keep');
+  });
+
   it('moves a clean stale scratch checkout to HEAD and preserves local work', async () => {
     const { local } = await unrelatedPair();
     const wt = await ensurePlanMergeWorktree(local);
@@ -380,13 +391,34 @@ async function openMerge(): Promise<{ local: string; wt: string }> {
   return { local, wt };
 }
 
-describe('ensurePlanMergeWorktree on a failed worktree list', () => {
+describe('ensurePlanMergeWorktree on a failed worktree prune or list', () => {
+  it('keeps the plan worktree add diagnosis out of logs', async () => {
+    const { local } = await unrelatedPair();
+    shim = await failGit(['worktree', 'add'], { stderr: 'private git diagnostic' });
+    const error = await ensurePlanMergeWorktree(local).catch((err: unknown) => err);
+    expectPrivateWorktreeError(error);
+  });
+
+  it('stops on a failed worktree prune before reusing a stale registration', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    await rm(wt, { recursive: true });
+    shim = await failGit(['worktree', 'prune'], { stderr: 'private git diagnostic' });
+    const check = ensurePlanMergeWorktree(local);
+    await expect(check).rejects.toThrow(
+      /^git worktree prune failed.*private git diagnostic.*retry/is,
+    );
+    expectPrivateWorktreeError(await check.catch((err: unknown) => err));
+  });
+
   it('rejects and leaves the existing scratch worktree and its files alone', async () => {
     const { local } = await unrelatedPair();
     const wt = await ensurePlanMergeWorktree(local);
     await write(wt, 'marker.txt', 'uncommitted\n');
-    shim = await failGit(['worktree', 'list']);
-    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(/^git worktree list failed in /);
+    shim = await failGit(['worktree', 'list'], { stderr: 'private git diagnostic' });
+    const check = ensurePlanMergeWorktree(local);
+    await expect(check).rejects.toThrow(/^git worktree list failed in /);
+    expectPrivateWorktreeError(await check.catch((err: unknown) => err));
     await shim.restore();
     shim = null;
     expect(await readFile(path.join(wt, 'marker.txt'), 'utf8')).toBe('uncommitted\n');

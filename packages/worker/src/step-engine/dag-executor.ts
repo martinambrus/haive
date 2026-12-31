@@ -1,4 +1,4 @@
-import { ToolOutputError } from '../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   batchIssues,
   selectClaimBatch,
@@ -178,7 +178,11 @@ import type {
   WorkerDeps,
 } from './step-runner.js';
 import { gitRun } from '../repo/git-exec.js';
-import { isWorktreeRegistered } from '../repo/git-workspace.js';
+import {
+  assertWorktreePathAvailable,
+  isWorktreeRegistered,
+  pruneWorktreesBeforeAdd,
+} from '../repo/git-workspace.js';
 import { code } from './markdown-literal.js';
 
 // Drives the persisted DAG (Phase 3) by logical level, or by runnable batch
@@ -293,14 +297,9 @@ async function createIssueWorktree(
   branchName: string,
 ): Promise<void> {
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
-  await gitRun(ctx.repoPath, ['worktree', 'prune']);
+  await pruneWorktreesBeforeAdd(ctx.repoPath);
   if (!(await isWorktreeRegistered(ctx.repoPath, worktreePath))) {
-    // Anchored on the repository root with the worktree walked below it — the same split the
-    // `ensureSandboxWritableTree` call below already makes. A LINK planted at that path still
-    // answers true and is still removed: a name taken is not free space.
-    if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, worktreePath))) {
-      await gitRun(ctx.repoPath, ['worktree', 'remove', '--force', worktreePath]);
-    }
+    await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
     const branchExists = await gitRun(ctx.repoPath, [
       'show-ref',
       '--verify',
@@ -313,8 +312,11 @@ async function createIssueWorktree(
         : ['worktree', 'add', '-b', branchName, worktreePath, integration.branch];
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
-      throw new ToolOutputError(
-        `git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`,
+      throw withToolOutput(
+        Object.assign(
+          new Error(`git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`),
+          { code: res.code },
+        ),
       );
     }
   }

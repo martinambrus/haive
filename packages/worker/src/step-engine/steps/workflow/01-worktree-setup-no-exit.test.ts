@@ -1,14 +1,16 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { worktreeSetupFixture } from '../../../../test/support/worktree-setup-repo.js';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { worktreeSetupStep } from './01-worktree-setup.js';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import { failGit } from '../../../../test/support/fake-git.js';
+import { expectPrivateWorktreeError } from '../../../../test/support/worktree-error.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
 
 const exec = promisify(execFile);
@@ -36,16 +38,12 @@ async function git(dir: string, args: string[]): Promise<void> {
   await exec('git', args, { cwd: dir, env: GIT_ENV });
 }
 
+const copyRepo = worktreeSetupFixture(git);
+
 async function mkRepo(commit: boolean): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'wt-setup-noexit-'));
   roots.push(root);
-  await git(root, ['init', '-b', 'main']);
-  await git(root, ['config', 'gc.auto', '0']);
-  if (commit) {
-    await writeFile(path.join(root, 'f.txt'), 'one\n', 'utf8');
-    await git(root, ['add', '-A']);
-    await git(root, ['commit', '-m', 'one']);
-  }
+  await copyRepo(root, commit);
   return root;
 }
 
@@ -185,6 +183,7 @@ function mkApplyCtx(root: string): StepContext {
               ? null
               : { title: 'Add DDEV', description: null, metadata: null, repositoryId: 'r1' },
         },
+        taskEvents: { findMany: async () => [] },
         repositories: { findFirst: async () => null },
       },
       select: () => ({
@@ -349,4 +348,51 @@ it('exit 128 without a recorded base warns on the form and refuses apply', async
     worktreeSetupStep.apply(mkApplyCtx(root), applyArgs(d as unknown as Record<string, unknown>)),
   ).rejects.toThrow(/recorded no base branch/);
   await expectNothingCreated(root);
+});
+
+it('keeps the feature worktree add diagnosis out of logs', async () => {
+  const root = await mkRepo(true);
+  shim = await failGit(['worktree', 'add'], { stderr: 'private git diagnostic' });
+  const result = worktreeSetupStep.apply(mkApplyCtx(root), applyArgs({ currentBranch: 'main' }));
+  expectPrivateWorktreeError(await result.catch((err: unknown) => err));
+});
+
+it('feature setup refuses a linked parent before Git writes through it', async () => {
+  const root = await mkRepo(true);
+  const target = path.join(root, 'target');
+  await mkdir(target);
+  await symlink(target, path.join(root, '.haive'));
+  await expect(
+    worktreeSetupStep.apply(mkApplyCtx(root), applyArgs({ currentBranch: 'main' })),
+  ).rejects.toThrow(/`\.haive`.*check.*remove.*move.*Retry/is);
+  expect(await readdir(target)).toEqual([]);
+});
+
+it('feature setup stops before moving an orphan on a failed prune', async () => {
+  const root = await mkRepo(true);
+  const dir = path.join(root, '.haive/worktrees/feature-x');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'notes'), 'keep');
+  shim = await failGit(['worktree', 'prune'], { stderr: 'private git diagnostic' });
+  const ctx = mkApplyCtx(root);
+  Object.assign(ctx.db.query, {
+    taskEvents: { findFirst: async () => null, findMany: async () => [] },
+  });
+  Object.assign(ctx.db.query.tasks, { findMany: async () => [] });
+  await expect(worktreeSetupStep.apply(ctx, applyArgs({ currentBranch: 'main' }))).rejects.toThrow(
+    /git worktree prune failed.*private git diagnostic.*retry/is,
+  );
+  expect(await readdir(dir)).toEqual(['notes']);
+});
+
+it('prunes a stale feature registration before deciding whether to reuse the checkout', async () => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const root = await mkRepo(true);
+  const dir = path.join(root, '.haive/worktrees/feature-x');
+  await git(root, ['worktree', 'add', '-b', 'feature/x', dir, 'main']);
+  await rm(dir, { recursive: true });
+  await expect(
+    worktreeSetupStep.apply(mkApplyCtx(root), applyArgs({ currentBranch: 'main' })),
+  ).resolves.toMatchObject({ worktreePath: dir });
+  expect(await gitOut(dir, ['symbolic-ref', 'HEAD'])).toBe('refs/heads/feature/x');
 });

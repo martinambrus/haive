@@ -1,10 +1,26 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect, vi } from 'vitest';
+import { worktreeSetupFixture } from '../../../../test/support/worktree-setup-repo.js';
+import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { HIDDEN_ACTIVITY_EVENT_TYPES } from '@haive/shared/constants';
+import { StepSupersededError } from '../../step-ownership.js';
+import * as fsSafe from '@haive/shared/fs-safe';
+import { isBranchName } from '@haive/shared/git-args';
 import { createFakeDb } from '@haive/database/testing';
 import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
 import { nextFreeBranchName, worktreeSetupStep } from './01-worktree-setup.js';
@@ -24,13 +40,12 @@ async function git(dir: string, args: string[]): Promise<void> {
   await exec('git', args, { cwd: dir, env: GIT_ENV });
 }
 
+const copyRepo = worktreeSetupFixture(git);
+
 /** A repo on `main` with one commit. */
 async function setupRepo(): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'wt-setup-'));
-  await git(root, ['init', '-b', 'main']);
-  await writeFile(path.join(root, 'f.txt'), 'one\n', 'utf8');
-  await git(root, ['add', '-A']);
-  await git(root, ['commit', '-m', 'one']);
+  await copyRepo(root);
   return root;
 }
 
@@ -53,6 +68,7 @@ function mkCtx(
     logger,
     db: {
       query: {
+        taskEvents: { findMany: async () => [] },
         tasks: {
           findFirst: async () => {
             taskCalls += 1;
@@ -227,11 +243,7 @@ it.each([false, true])(
   async (malformed) => {
     const root = await mkdtemp(path.join(tmpdir(), 'wt-nested-init-'));
     try {
-      await mkdir(path.join(root, 'nested'));
-      await git(path.join(root, 'nested'), ['init', '-b', 'main']);
-      await writeFile(path.join(root, 'nested/inner.txt'), 'inner\n');
-      await git(path.join(root, 'nested'), ['add', '-A']);
-      await git(path.join(root, 'nested'), ['commit', '-m', 'inner']);
+      await copyRepo(path.join(root, 'nested'));
       if (malformed) await writeFile(path.join(root, '.gitmodules'), '[broken\n');
       const ctx = mkCtx(root);
       const fake = createFakeDb({ taskSteps: schema.taskSteps, tasks: schema.tasks });
@@ -271,6 +283,323 @@ it.each([false, true])(
   },
 );
 
+function setupFeature(root: string) {
+  const ctx = mkCtx(root);
+  const fake = createFakeDb({
+    taskSteps: schema.taskSteps,
+    tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
+  });
+  ctx.taskId = '00000000-0000-4000-8000-000000000002';
+  ctx.taskStepId = '00000000-0000-4000-8000-000000000001';
+  fake.insert(schema.taskSteps, { id: ctx.taskStepId, status: 'running' });
+  Object.assign(ctx.db.query.tasks, { findMany: async () => [] });
+  Object.assign(ctx.db.query, {
+    taskEvents: { findFirst: async () => null, findMany: fake.db.query.taskEvents.findMany },
+    taskSteps: fake.db.query.taskSteps,
+  });
+  Object.assign(ctx.db, { update: fake.db.update, transaction: fake.db.transaction });
+  const warn = vi.fn();
+  ctx.logger = { ...logger, warn } as never;
+  const parent = path.join(root, '.haive/worktrees');
+  const dir = path.join(parent, 'feat');
+  const apply = (base = 'main') =>
+    worktreeSetupStep.apply(ctx, {
+      detected: { hasGit: true, currentBranch: 'main', syncedBase: base },
+      formValues: { branchName: 'feat' },
+    } as never);
+  const savedPath = async () => {
+    const names = (await readdir(parent)).filter((name) => name.startsWith('feat.set-aside-'));
+    expect(names).toHaveLength(1);
+    return path.join(parent, names[0]!);
+  };
+  return { ctx, fake, warn, parent, dir, apply, savedPath };
+}
+
+it('retires the saved gitfile before Git reuses its administrative directory', async () => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, savedPath } = setupFeature(root);
+    await git(root, ['worktree', 'add', '-b', 'old', dir, 'main']);
+    const pointer = await readFile(path.join(dir, '.git'), 'utf8');
+    await writeFile(path.join(dir, 'f.txt'), 'local edits');
+    // Simulate a checkout that was missing when Git pruned its registration.
+    const away = path.join(root, 'away');
+    await rename(dir, away);
+    await git(root, ['worktree', 'prune', '--expire=now']);
+    await rename(away, dir);
+    await apply();
+    const saved = await savedPath();
+    expect(await readFile(path.join(dir, '.git'), 'utf8')).toBe(pointer);
+    const status = await exec('git', ['-C', saved, 'status', '--short', '--branch'], {
+      env: GIT_ENV,
+    });
+    expect(status.stdout).not.toContain('## feat');
+    expect(await readdir(saved)).not.toContain('.git');
+    expect(await readFile(path.join(saved, '.git.set-aside'), 'utf8')).toBe(pointer);
+    expect(await readFile(path.join(saved, 'f.txt'), 'utf8')).toBe('local edits');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('warns and finishes setup when the saved gitfile destination is taken', async () => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, savedPath, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, '.git'), 'old pointer');
+    await writeFile(path.join(dir, '.git.set-aside'), 'keep');
+    expect((await apply()).worktreePath).toBe(dir);
+    const saved = await savedPath();
+    expect(await readFile(path.join(saved, '.git'), 'utf8')).toBe('old pointer');
+    expect(await readFile(path.join(saved, '.git.set-aside'), 'utf8')).toBe('keep');
+    const row = await fake.db.query.taskSteps.findFirst();
+    expect(applyWarningPatch(null, row?.warningMessage)).toMatch(
+      /git commands.*may act on the task branch/i,
+    );
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['directory', 'link'])('leaves a saved .git %s alone', async (kind) => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, savedPath } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    const dotGit = path.join(dir, '.git');
+    if (kind === 'directory') await mkdir(dotGit);
+    else await symlink('f.txt', dotGit);
+    await apply();
+    const saved = await savedPath();
+    expect(await readdir(saved)).toEqual(['.git']);
+    if (kind === 'link') expect(await readlink(path.join(saved, '.git'))).toBe('f.txt');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps the saved path in Activity when add fails and Retry clears the warning', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, savedPath, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await expect(apply('missing-base')).rejects.toThrow(/git worktree add failed/);
+    const saved = path.relative(root, await savedPath());
+    await ctx.db
+      .update(schema.taskSteps)
+      .set({ warningMessage: null })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await apply();
+    const events = fake.rows(schema.taskEvents);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'worktree.set_aside',
+      payload: { saved, worktreePath: '.haive/worktrees/feat' },
+    });
+    const row = await fake.db.query.taskSteps.findFirst();
+    expect(applyWarningPatch(null, row?.warningMessage)).toContain(saved);
+    expect(HIDDEN_ACTIVITY_EVENT_TYPES).not.toContain(events[0]!.eventType);
+    expect(JSON.stringify(events)).not.toContain(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['before', 'after'])('recovers a setup interrupted %s the rename', async (when) => {
+  const root = await setupRepo();
+  const { ctx, dir, apply, savedPath, fake, warn } = setupFeature(root);
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, '.git'), 'old pointer');
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    if (when === 'before') {
+      move.mockRejectedValueOnce(new Error('interrupted'));
+      await expect(apply()).rejects.toThrow(/could not move.*aside/i);
+      const row = await fake.db.query.taskSteps.findFirst();
+      expect
+        .soft(applyWarningPatch(null, row?.warningMessage ?? null))
+        .toMatch(/could not move.*aside/i);
+      expect(await readFile(path.join(dir, 'notes'), 'utf8')).toBe('keep');
+    } else {
+      // The first log after the move is still before the gitfile retirement.
+      warn.mockImplementationOnce(() => {
+        throw new Error('interrupted');
+      });
+      await expect(apply()).rejects.toThrow('interrupted');
+      expect(await readFile(path.join(await savedPath(), '.git'), 'utf8')).toBe('old pointer');
+    }
+    const target = move.mock.calls[0]![2];
+    expect.soft(fake.rows(schema.taskEvents)).toMatchObject([
+      {
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: 'worktree.set_aside',
+        payload: { worktreePath: '.haive/worktrees/feat', saved: target },
+      },
+    ]);
+
+    if (when === 'before') {
+      fake.patch(schema.taskSteps, ctx.taskStepId, { warningMessage: null });
+    } else {
+      ctx.taskStepId = '00000000-0000-4000-8000-000000000003';
+      fake.insert(schema.taskSteps, { id: ctx.taskStepId, status: 'running' });
+    }
+    await apply();
+    const saved = await savedPath();
+    const row = await fake.db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, ctx.taskStepId),
+    });
+    const warning = applyWarningPatch(null, row?.warningMessage ?? null);
+    expect.soft(warning).toContain(path.relative(root, saved));
+    if (when === 'before') expect(warning).not.toContain(target);
+    expect(await readFile(path.join(saved, 'notes'), 'utf8')).toBe('keep');
+    expect(await readdir(saved)).not.toContain('.git');
+    expect(await readFile(path.join(saved, '.git.set-aside'), 'utf8')).toBe('old pointer');
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('leaves the source in place if committing the intent fails', async () => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, fake, parent } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    fake.hooks.beforeCommit = () => {
+      throw new Error('commit failed');
+    };
+    await expect(apply()).rejects.toThrow('commit failed');
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+    expect(await readdir(parent)).toEqual(['feat']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('checks ownership again when Retry takes the step after the intent', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake, parent } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    fake.hooks.beforeCommit = () => {
+      fake.patch(schema.taskSteps, ctx.taskStepId, { status: 'pending' });
+    };
+    await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
+    expect(fake.rows(schema.taskEvents)).toHaveLength(1);
+    expect(await readdir(parent)).toEqual(['feat']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not publish the saved path for a superseded step', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await ctx.db
+      .update(schema.taskSteps)
+      .set({ status: 'pending' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+    expect(await readdir(path.dirname(dir))).toEqual(['feat']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('logs the branch decision, base and reuse without absolute paths', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, apply, dir } = setupFeature(root);
+    const info = vi.fn();
+    ctx.logger = { ...logger, info } as never;
+    const fields = {
+      taskId: ctx.taskId,
+      worktreePath: '.haive/worktrees/feat',
+      branchName: 'feat',
+    };
+    await apply();
+    await apply();
+    await git(root, ['worktree', 'remove', dir]);
+    await apply();
+    expect(info).toHaveBeenCalledWith(
+      { ...fields, branchExists: false },
+      'worktree branch resolved',
+    );
+    expect(info).toHaveBeenCalledWith(
+      { ...fields, branchExists: true },
+      'worktree branch resolved',
+    );
+    expect(info).toHaveBeenCalledWith({ ...fields, base: 'main' }, 'worktree created');
+    expect(info).toHaveBeenCalledWith(fields, 'reusing existing worktree');
+    expect(JSON.stringify(info.mock.calls)).not.toContain(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('sets successive orphans aside with their files and warns before reusing the path', async () => {
+  const root = await setupRepo();
+  const { ctx, fake, warn, parent, dir, apply } = setupFeature(root);
+  const saved = new Map<string, string>();
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    for (const contents of ['first', 'second']) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'personal.txt'), contents);
+      expect((await apply()).worktreePath).toBe(dir);
+      expect(await readFile(path.join(dir, 'f.txt'), 'utf8')).toBe('one\n');
+      const names = (await readdir(parent)).filter((name) => name !== 'feat' && !saved.has(name));
+      expect(names).toHaveLength(1);
+      const name = names[0]!;
+      saved.set(name, contents);
+      expect(isBranchName(name)).toBe(false);
+      const rel = '.haive/worktrees/' + name;
+      expect(move).toHaveBeenCalledWith(root, '.haive/worktrees/feat', rel, { noReplace: true });
+      const row = await fake.db.query.taskSteps.findFirst();
+      const note = applyWarningPatch(null, row?.warningMessage);
+      expect(note).toContain(rel);
+      expect(note).toMatch(/check.*remov|remov.*check/i);
+      expect(note).not.toContain(root);
+      expect(JSON.stringify(warn.mock.calls)).toContain(rel);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(root);
+      await git(root, ['worktree', 'remove', dir]);
+    }
+    for (const [name, contents] of saved) {
+      expect(await readFile(path.join(parent, name, 'personal.txt'), 'utf8')).toBe(contents);
+    }
+    await mkdir(dir);
+    await writeFile(path.join(dir, 'personal.txt'), 'third');
+    move.mockRejectedValueOnce(
+      Object.assign(new Error('private rename diagnostic'), { code: 'EEXIST' }),
+    );
+    await expect(apply()).rejects.toThrow(/\.haive\/worktrees\/feat.*check.*remove.*move.*Retry/is);
+    expect(await readFile(path.join(dir, 'personal.txt'), 'utf8')).toBe('third');
+    expect(warn).toHaveBeenLastCalledWith(
+      {
+        taskId: ctx.taskId,
+        worktreePath: '.haive/worktrees/feat',
+        saved: move.mock.calls.at(-1)![2],
+        cause: { name: 'Error', code: 'EEXIST' },
+      },
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private rename diagnostic');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(root);
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('keeps an orphan directory while a named snapshot is owed', async () => {
   const root = await setupRepo();
   try {
@@ -279,7 +608,10 @@ it('keeps an orphan directory while a named snapshot is owed', async () => {
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'saved'), 'backup');
     Object.assign(ctx.db.query, {
-      taskEvents: { findFirst: async () => ({ id: 'owed', payload: { snapshot: 'saved' } }) },
+      taskEvents: {
+        findMany: async () => [],
+        findFirst: async () => ({ id: 'owed', payload: { snapshot: 'saved' } }),
+      },
     });
     Object.assign(ctx.db, { insert: () => ({ values: async () => {} }) });
     await expect(

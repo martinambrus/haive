@@ -2438,6 +2438,9 @@ export interface RenameOptions extends EnsureDirOptions {
    *  the name is CLAIMED first — `link` for a non-directory, `mkdir` for a directory — both of which
    *  answer EEXIST for any existing entry, a dangling link included. */
   noReplace?: boolean;
+  /** Check the source again under its held parent. With noReplace, link also refuses a
+   *  directory swapped in after this check. */
+  regularFileOnly?: boolean;
   /** Create the destination's missing parents, refusing a link in the chain rather than following it. */
   createParents?: boolean;
 }
@@ -2476,6 +2479,9 @@ export async function renameNoFollow(
     const src = await lstat(at(fromDir.fh.fd, fromLeaf));
     if (src.isSymbolicLink()) {
       throw new PathContainmentError('link', anchor, fromRel, safeFrom);
+    }
+    if (opts.regularFileOnly && !src.isFile()) {
+      throw new PathContainmentError('not-regular-file', anchor, fromRel, safeFrom);
     }
     const toDir = await walkDir(
       toAnchor,

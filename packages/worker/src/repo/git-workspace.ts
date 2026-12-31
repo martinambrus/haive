@@ -1,8 +1,16 @@
-import { ToolOutputError } from '../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import path from 'node:path';
-import { isPathContainmentError, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  errno,
+  isPathContainmentError,
+  lstatNoFollow,
+  readdirNoFollow,
+  readFileNoFollow,
+  relUnder,
+} from '@haive/shared/fs-safe';
+import { code } from '../step-engine/markdown-literal.js';
 import { workspaceAnchor } from './worktree-paths.js';
-import { gitExec, gitRun } from './git-exec.js';
+import { gitExec, gitRun, type GitRunResult } from './git-exec.js';
 
 /** `absent` — no `.git` entry: a legitimate in-place / no-git workspace.
  *  `broken` — a `.git` entry exists but is not usable, either because git refuses it (a linked
@@ -75,27 +83,75 @@ export async function requireUsableGit(dir: string): Promise<boolean> {
   return status === 'ok';
 }
 
-/** Whether `worktreePath` is one of the worktrees git lists for `repoPath`. A list git could not give is no answer and throws: read as "not registered" it sends the caller to remove a worktree that is. */
+// Git still lists a missing checkout until pruning clears its registration.
+export async function pruneWorktreesBeforeAdd(repoPath: string): Promise<void> {
+  const prune = await gitRun(repoPath, ['worktree', 'prune']);
+  if (prune.code === 0) return;
+  const detail = (prune.stderr.trim() || prune.stdout.trim()).slice(0, 500);
+  throw withToolOutput(
+    Object.assign(
+      new Error(
+        `git worktree prune failed (exit ${prune.code})${detail ? ': ' + detail : '.'} ` +
+          'Check the worktree registrations with git worktree list, fix the reported problem, then retry.',
+      ),
+      { code: prune.code },
+    ),
+  );
+}
+
+function worktreeListError(repoPath: string, list: GitRunResult): Error {
+  const detail = (list.stderr || list.stdout).trim().slice(0, 500);
+  return withToolOutput(
+    Object.assign(new Error(`git worktree list failed in ${repoPath}: ${detail}`), {
+      code: list.code,
+    }),
+  );
+}
+
+/** Whether `worktreePath` is one of the worktrees git lists for `repoPath`. A list git could not give is no answer and throws: read as "not registered" it could send setup to move a registered worktree aside. */
 export async function isWorktreeRegistered(
   repoPath: string,
   worktreePath: string,
 ): Promise<boolean> {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain']);
-  if (list.code !== 0) {
-    throw new ToolOutputError(
-      `git worktree list failed in ${repoPath}: ${(list.stderr || list.stdout).trim().slice(0, 500)}`,
+  if (list.code !== 0) throw worktreeListError(repoPath, list);
+  return list.stdout.split('\n').some((l) => l === `worktree ${worktreePath}`);
+}
+
+export function blockedWorktreePath(reason: string): Error {
+  return new Error(
+    `${reason} Check it for work you want to keep, then remove it or move it away. Retry the operation.`,
+  );
+}
+
+export function rethrowWorktreePathError(error: unknown): never {
+  if (isPathContainmentError(error, 'link') || isPathContainmentError(error, 'not-directory')) {
+    const kind = error.reason === 'link' ? 'a symbolic link' : 'not a directory';
+    throw blockedWorktreePath(`${code(error.at)} is ${kind}.`);
+  }
+  throw error;
+}
+
+/** An unregistered directory may hold someone's work. Git accepts an empty one,
+ * so stop at the first entry without reading or logging any names. */
+export async function assertWorktreePathAvailable(
+  repoPath: string,
+  worktreePath: string,
+): Promise<void> {
+  const relative = relUnder(repoPath, worktreePath);
+  try {
+    await readdirNoFollow(repoPath, relative, { strict: true, maxEntries: 0 });
+  } catch (error) {
+    if (errno(error) !== 'EDIRENTRYLIMIT') rethrowWorktreePathError(error);
+    throw blockedWorktreePath(
+      `The directory ${code(relative)} is not empty and Git does not list it as a worktree.`,
     );
   }
-  return list.stdout.split('\n').some((l) => l === `worktree ${worktreePath}`);
 }
 
 async function listedWorktrees(repoPath: string, branchRef?: string) {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
-  if (list.code !== 0) {
-    throw new ToolOutputError(
-      `git worktree list failed in ${repoPath}: ${(list.stderr || list.stdout).trim().slice(0, 500)}`,
-    );
-  }
+  if (list.code !== 0) throw worktreeListError(repoPath, list);
   const holders: string[] = [];
   let worktree = '';
   const detached: string[] = [];
@@ -153,11 +209,7 @@ export async function worktreesHoldingBranch(
 /** A locked registration survives prune even when its directory is gone. */
 export async function isWorktreeLocked(repoPath: string, worktreePath: string): Promise<boolean> {
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
-  if (list.code !== 0) {
-    throw new ToolOutputError(
-      `git worktree list failed in ${repoPath}: ${(list.stderr || list.stdout).trim().slice(0, 500)}`,
-    );
-  }
+  if (list.code !== 0) throw worktreeListError(repoPath, list);
   let listedPath = '';
   for (const field of list.stdout.split('\0')) {
     if (field.startsWith('worktree ')) listedPath = field.slice(9);

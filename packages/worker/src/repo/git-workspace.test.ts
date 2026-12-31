@@ -4,7 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { gitWorkspaceStatus, requireUsableGit } from './git-workspace.js';
+import {
+  assertWorktreePathAvailable,
+  gitWorkspaceStatus,
+  requireUsableGit,
+} from './git-workspace.js';
 
 const exec = promisify(execFile);
 const GIT_ENV = {
@@ -103,5 +107,24 @@ describe('requireUsableGit', () => {
     const linked = await tmp('gw-linked-');
     await symlink(path.join(repo, '.git'), path.join(linked, '.git'));
     await expect(requireUsableGit(linked)).rejects.toThrow(/git cannot use it/);
+  });
+});
+
+describe('assertWorktreePathAvailable', () => {
+  const relative = '.haive/worktrees/main--base';
+  it.each([
+    ['file', relative],
+    ['symlink', relative],
+    ['file', '.haive'],
+    ['symlink', '.haive'],
+  ] as const)('names the blocking %s at %s and gives recovery steps', async (kind, at) => {
+    const repo = await tmp('gw-blocked-');
+    const blocked = path.join(repo, at);
+    await mkdir(path.dirname(blocked), { recursive: true });
+    if (kind === 'file') await writeFile(blocked, 'keep');
+    else await symlink(await tmp('gw-target-'), blocked);
+    const check = assertWorktreePathAvailable(repo, path.join(repo, relative));
+    await expect(check).rejects.toThrow('`' + at + '`');
+    await expect(check).rejects.toThrow(/check.*remove.*move.*Retry/is);
   });
 });

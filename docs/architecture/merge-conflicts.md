@@ -557,8 +557,8 @@ A named DDEV restore protects the entire worktree, including ignored
 probe can refer to a legacy snapshot. For either, a bounded, anchored listing that finds
 no task backup allows cleanup unless workflow cleanup, no-change cleanup or PR finalization would end the task
 that owes the restore. An unreadable directory keeps the tree.
-Workflow cleanup, PR finalization, orphan removal during setup and task worktree removal
-read the latest restore event immediately before removal. No-change cleanup checks before
+Workflow cleanup, PR finalization and task worktree removal read the latest restore event
+immediately before removal, and setup reads it before moving an unregistered worktree aside. No-change cleanup checks before
 staging and before deleting the staged tree, including on Cancel. A refusal records
 `worktree.removal_refused` with the restore event ID, obligation ID and snapshot.
 Cancel retains the tree and writes `task.cancel_finished`. A later confirmed rename

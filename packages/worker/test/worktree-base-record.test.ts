@@ -96,6 +96,7 @@ function mkCtx(): StepContext {
           );
         },
       },
+      taskEvents: { findMany: async () => [] },
       repositories: { findFirst: async () => null },
     },
     select: () => ({
