@@ -1373,8 +1373,9 @@ async function resolveLlmPhase(
     // incompatible. Optional enrichment must degrade here just as it does when
     // dependencies are absent or an invocation fails.
     if (llmSpec.optional && !roundProvider && plan.personaFailure === undefined) {
+      // The reason is Haive's own dispatch message (skipPlan), never tool output.
       ctx.logger.warn(
-        { taskStepId: current.id },
+        { taskStepId: current.id, reason: plan.reason },
         'optional llm dispatch unavailable; degrading to null',
       );
       return recordUnavailable();
