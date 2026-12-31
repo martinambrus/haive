@@ -273,10 +273,16 @@ export async function ensureShellContainer(
     },
     { writable: true },
   );
+  // Grok rotates single-use refresh tokens; Amp's credential behavior is unmeasured.
+  // Codex login and logout revoke the stored grant.
+  // These shells get no stored login, even read-only or as a private copy.
+  // Other api_key rows still withhold logins made for elsewhere.
+  const withoutStoredLogin =
+    provider.name === 'codex' || provider.name === 'grok' || provider.name === 'amp';
   // Read before the check: a login can replace a volume until a container holds it.
   const replaced = await watchLogin(db, provider, storedMounts);
-  // Keep the destination refusal before any container is reused or made.
-  const refusal = await storedLoginRefusal(db, provider);
+  // Check destinations before reusing or making a shell that mounts the stored login.
+  const refusal = withoutStoredLogin ? null : await storedLoginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
   if (
     provider.name === 'codex' &&
@@ -302,12 +308,6 @@ export async function ensureShellContainer(
   const containerName = buildShellContainerName(userId, scope, scopeId, providerId);
   const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
 
-  // Grok rotates single-use refresh tokens; Amp's credential behavior is unmeasured.
-  // Codex login and logout revoke the stored grant.
-  // These shells get no stored login, even read-only or as a private copy.
-  // Other api_key rows still withhold logins made for elsewhere.
-  const withoutStoredLogin =
-    provider.name === 'codex' || provider.name === 'grok' || provider.name === 'amp';
   const authMounts: DockerVolumeMount[] = withoutStoredLogin
     ? storedMounts.map((mount) => ({
         ...mount,

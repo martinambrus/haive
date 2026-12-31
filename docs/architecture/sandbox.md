@@ -206,7 +206,7 @@ login volume therefore carries a Docker-owned `haive.login-destinations` label: 
 made through connects, plus the vendor that issued it, except for amp, which signs in at `AMP_URL` so
 that its login reaches that server only (`loginDestinations`, `sandbox/login-destinations.ts`). A volume
 with no label, made before this, counts as the vendor's only, so a row with a custom address logs in
-once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal refuse
+once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal that mounts it refuse
 and ask for a new login. An `api_key` row is not refused: a volume holding a login made for elsewhere
 is left out of its run, Test and terminal, which get an empty directory in its place and run on the
 row's key alone (`withholdsLogin`). A volume holding only settings is still mounted, except in a codex, grok

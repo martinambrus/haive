@@ -247,6 +247,42 @@ describe('terminal of a private-copy CLI', () => {
 });
 
 describe('terminals without the stored login', () => {
+  afterEach(() => {
+    held.clear();
+    labels.clear();
+  });
+
+  it.each(
+    SCOPES.flatMap((scope) =>
+      (['codex', 'grok', 'amp'] as const).map((name) => [scope, name] as const),
+    ),
+  )('%s %s subscription terminal ignores a non-covering login label', async (scope, name) => {
+    const envVars = {
+      OPENAI_BASE_URL: 'https://gateway.test',
+      AMP_URL: 'https://gateway.test',
+    };
+    const { open, auth, created } = harness(name, 0, { envVars });
+    for (const mount of auth) {
+      held.add(mount.source);
+      labels.set(mount.source, JSON.stringify(['https://other.test']));
+    }
+    expect((await open(scope)).created).toBe(true);
+    expect(created[0]!.HostConfig.Binds).toEqual([]);
+    expect(Object.keys(created[0]!.HostConfig.Tmpfs ?? {})).toEqual(auth.map((m) => m.target));
+  });
+
+  it.each(SCOPES)('%s antigravity terminal refuses a non-covering login label', async (scope) => {
+    const { open, auth, created } = harness('antigravity', 0, {
+      envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
+    });
+    for (const mount of auth) {
+      held.add(mount.source);
+      labels.set(mount.source, JSON.stringify(['https://other.test']));
+    }
+    await expect(open(scope)).rejects.toThrow(/not made for the address/);
+    expect(created).toHaveLength(0);
+  });
+
   it.each(
     SCOPES.flatMap((scope) =>
       (['codex', 'grok', 'amp'] as const).flatMap((name) =>
