@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { applyPlanPatchWithRetry as applyPlanPatch } from '../../../plan/patch-retry.js';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
@@ -732,7 +733,7 @@ export async function foldSequenceResults(
       // Busy retries are exhausted; fail this pass before classifying the reply as unusable.
       if (err instanceof PlanPatchError && (err.kind === 'busy' || err.kind === 'repository_gone'))
         throw err;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = safeErrorMessage(err);
       ctx.logger.warn({ err, agentId: result.agentId }, 'plan sequencing patch failed');
       await stampMiningError(ctx, result.agentId, `${APPLY_FAILURE_PREFIX} ${message}`);
     }

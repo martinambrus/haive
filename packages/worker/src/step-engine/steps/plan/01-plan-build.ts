@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { and, eq } from 'drizzle-orm';
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
 import {
@@ -903,7 +904,7 @@ export function createPlanBuildStep(
           )
             throw err;
           notApplied += 1;
-          const message = err instanceof Error ? err.message : String(err);
+          const message = safeErrorMessage(err);
           failures.push(`${result.agentTitle ?? result.agentId}: ${message}`);
           // Durable, on the agent's OWN row. `failures` is local to this apply
           // pass and the next wave rebuilds it, so a wave that lost nodes

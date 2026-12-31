@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import { planInputSidecarName, taskUploadsRel } from '@haive/shared';
@@ -493,7 +494,7 @@ export async function extractPlanInput(
         error: `timed out after ${EXTRACT_TIMEOUT_MS / 1000}s`,
       };
     }
-    const message = err instanceof Error ? err.message : String(err);
+    const message = safeErrorMessage(err);
     const exitCode = err instanceof Error && 'exitCode' in err ? err.exitCode : undefined;
     return {
       markdown: '',

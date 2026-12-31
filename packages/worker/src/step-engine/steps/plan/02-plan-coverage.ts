@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { createHash } from 'node:crypto';
 import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
@@ -803,7 +804,7 @@ export async function foldCoverageResults(
       )
         throw err;
       hadFailure = true;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = safeErrorMessage(err);
       ctx.logger.warn({ err, agentId: result.agentId }, 'coverage decomposition patch failed');
       await stampMiningError(ctx, result.agentId, `${APPLY_FAILURE_PREFIX} ${message}`);
     }
