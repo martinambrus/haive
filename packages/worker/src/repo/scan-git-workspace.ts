@@ -62,7 +62,8 @@ export async function withScanGitWorkspace<T>(
       await checkSource();
       const storage = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
       const rel = taskScratchSubpath(userId, taskId);
-      await ensureDirNoFollow(storage, rel);
+      // An explicit mode, so the private check below never depends on the process umask.
+      await ensureDirNoFollow(storage, rel, { mode: 0o755 });
       scratch = await openDirNoFollow(storage, rel);
       const anchor = `/proc/self/fd/${scratch.fd}`;
       const uid = process.getuid!();

@@ -339,6 +339,26 @@ it('refuses writable scratch before creating Git metadata', async () => {
   await expect(mod.withScanGitWorkspace(opts(), async () => {})).rejects.toThrow('non-private');
   await expect(stat(store())).rejects.toMatchObject({ code: 'ENOENT' });
 });
+it('refuses scratch another user owns before creating Git metadata', async () => {
+  const uid = process.getuid!();
+  const spy = vi.spyOn(process, 'getuid').mockReturnValue(uid + 1);
+  try {
+    await expect(mod.withScanGitWorkspace(opts(), async () => {})).rejects.toThrow('non-private');
+  } finally {
+    spy.mockRestore();
+  }
+  await expect(stat(store())).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('creates its scratch directory private under a group-writable umask', async () => {
+  const previous = process.umask(0o002);
+  try {
+    await mod.withScanGitWorkspace(opts(), async (handle) => {
+      expect((await handle.run(['cat-file', '-t', oid])).code).toBe(0);
+    });
+  } finally {
+    process.umask(previous);
+  }
+});
 it('runs git through the held store after its name is replaced by another repository', async () => {
   await mod.withScanGitWorkspace(opts(), async (handle) => {
     expect((await handle.run(['update-ref', 'refs/heads/held', oid])).code).toBe(0);
