@@ -340,6 +340,56 @@ describe('plan merge admission after a failed conversation', () => {
     }
   });
 
+  it('links an older failure hidden by a later completed merge when the folder is shared', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-hidden-'));
+    try {
+      await cp(template, root, { recursive: true });
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      git(root, 'worktree', 'add', '--detach', scratch);
+      git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+      const repo = { source: 'local_path', writable: false, localPath: root, status: 'ready' };
+      const alias = randomUUID();
+      fake.patch(schema.repositories, REPO, repo);
+      fake.insert(schema.repositories, { ...repo, id: alias, userId: USER });
+      const task = { type: 'plan_merge', title: 'Merge', userId: USER };
+      const failed = randomUUID();
+      // The fake ignores orderBy, so rows go in newest first, as the real order reads them.
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'cancelled',
+        repositoryId: alias,
+        createdAt: new Date(5),
+        completedAt: new Date(6),
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'completed',
+        repositoryId: REPO,
+        createdAt: new Date(3),
+        completedAt: new Date(4),
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: failed,
+        status: 'failed',
+        repositoryId: REPO,
+        createdAt: new Date(1),
+        completedAt: new Date(2),
+      });
+      const res = await app.request('/' + REPO + '/plan/merge');
+      expect(await res.json()).toMatchObject({
+        merge: null,
+        failedMerge: { taskId: failed, status: 'failed' },
+        scratch: { reason: 'plan_merge_shared' },
+      });
+      expect(enqueueCancelJob).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   // An unmarked scratch: only task history can name its holder.
   it.each([
     [

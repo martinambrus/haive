@@ -531,6 +531,26 @@ function latestPlanMergeOutcome(
   });
 }
 
+/** This repository's latest merge that is still failed, whatever ended after it. */
+function latestFailedPlanMerge(
+  repositoryId: string,
+  db: Pick<ReturnType<typeof getDb>, 'query'> = getDb(),
+) {
+  return db.query.tasks.findFirst({
+    where: and(
+      eq(schema.tasks.repositoryId, repositoryId),
+      eq(schema.tasks.type, 'plan_merge'),
+      eq(schema.tasks.status, 'failed'),
+    ),
+    orderBy: [
+      desc(sql`coalesce(${schema.tasks.completedAt}, ${schema.tasks.createdAt})`),
+      desc(schema.tasks.createdAt),
+      desc(schema.tasks.id),
+    ],
+    columns: { id: true, status: true, createdAt: true, completedAt: true },
+  });
+}
+
 async function refuseWhileMergeOpen(repositoryId: string): Promise<void> {
   const open = await findOpenPlanMerge(repositoryId);
   if (open) {
@@ -1473,6 +1493,23 @@ planRoutes.get('/:id/plan/merge', async (c) => {
       } catch (err) {
         if (!(err instanceof CheckoutUnavailableError)) throw err;
       }
+    }
+    // A failure on any import of the folder keeps its answer, and a merge that completed here
+    // after this repository's own failure hides that failure above. Link it anyway: its task's
+    // Cancel is then the way out, which the shared notice alone would not offer.
+    if (!failedMerge && scratch?.reason === 'plan_merge_shared') {
+      const failed = await latestFailedPlanMerge(repositoryId);
+      if (failed)
+        return c.json({
+          merge: null,
+          failedMerge: {
+            taskId: failed.id,
+            status: failed.status,
+            createdAt: failed.createdAt,
+            completedAt: failed.completedAt,
+          },
+          scratch,
+        });
     }
     return c.json({ merge: null, failedMerge, scratch });
   }
