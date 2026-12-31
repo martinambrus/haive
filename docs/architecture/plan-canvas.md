@@ -34,10 +34,12 @@ The mining-claim → repository edge crosses onboarding/upgrade Retry and reviva
 the repository FOR UPDATE before deleting agent rows. Those folds explicitly pass
 `repositoryLockTimeoutMs: LATE_LOCK_WAIT_MS` (250 ms) through `applyAgentPatch` to
 `applyPlanPatch`. Answers after the mirror lock, and mirror/set-aside operations, retain the
-250 ms helper default. Plan chat locks the step and saves the invocation ID and patch result in its apply receipt
-in the patch transaction with the same 250 ms repository bound, so replay can save the reply
-once under that ID, while pool-backed patches (canvas edits and other non-mining worker writes)
-and code-link staleness hold no earlier row and use `TASK_START_LOCK_TIMEOUT_MS` (5 s).
+250 ms helper default. With an invocation ID, plan chat and approved 11f and 01f proposals
+take the repository task key before locking the step FOR UPDATE. They use the same 250 ms
+repository row bound and save the invocation ID and patch result in the step's apply receipt
+in the patch transaction. A chat replay can then save the reply once under that ID.
+Pool-backed patches (including canvas edits) and code-link staleness hold no earlier row
+and use `TASK_START_LOCK_TIMEOUT_MS` (5 s).
 Both bounds use `boundedLockWait`'s LOCAL `lock_timeout` around repository acquisition only.
 The API/worker plan pools set no `statement_timeout` in code and inherit the database/role
 setting (PostgreSQL's default is 0, disabled); the PostgreSQL control sets a 10 s statement
