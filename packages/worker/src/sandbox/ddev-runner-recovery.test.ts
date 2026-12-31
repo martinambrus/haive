@@ -19,6 +19,8 @@ const h = vi.hoisted(() => ({
   snapshot: vi.fn(),
   upload: vi.fn(),
   acquire: vi.fn(),
+  caps: vi.fn(),
+  weight: vi.fn(),
   release: vi.fn(),
   stale: false,
   held: false,
@@ -89,14 +91,21 @@ vi.mock('./runtime-admission.js', () => ({
   markBrowserDesktopDown: h.down,
 }));
 vi.mock('./runtime-caps.js', () => ({
-  resolveRunnerCaps: async () => null,
+  RUNTIME_WEIGHT_LABEL: 'haive.runtime.weight.mb',
+  resolveRunnerCaps: h.caps,
+  resolveRuntimeWeightMb: h.weight,
   buildResourceLimitArgs: vi.fn(),
 }));
-vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => false }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
 import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
-import { configService, logger, RUNNER_SUBPATH_LABEL } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  ConfigUnavailableError,
+  configService,
+  logger,
+  RUNNER_SUBPATH_LABEL,
+} from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { bootFailureDetails } from './boot-failure.js';
 import { RunnerProbeError } from './runner-probe.js';
@@ -149,6 +158,9 @@ beforeEach(() => {
   h.down.mockClear();
   h.acquire.mockReset().mockResolvedValue(h.release);
   h.release.mockReset();
+  h.caps.mockReset().mockResolvedValue(null);
+  h.weight.mockReset();
+  vi.spyOn(configService, 'getFresh').mockResolvedValue('false');
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   failAt = undefined;
   failure = undefined;
@@ -483,6 +495,45 @@ describe('cold DDEV runner acquisition', () => {
     },
   );
 
+  it.each(['browser', 'task choice', 'database', 'registry', 'caps', 'weight', 'recheck'])(
+    'attributes the DDEV runner setting to Haive (%s)',
+    async (read) => {
+      const cause = new Error('Cannot read ' + read);
+      const browser = vi.mocked(configService.getFresh);
+      if (read === 'browser' || read === 'recheck') {
+        if (read === 'recheck') presence = 'running';
+        browser.mockRejectedValueOnce(cause);
+      } else if (read === 'task choice') {
+        browser.mockResolvedValueOnce('true');
+        h.task.mockResolvedValueOnce(null).mockRejectedValueOnce(cause);
+      } else if (read === 'caps') h.caps.mockRejectedValueOnce(cause);
+      else if (read === 'weight') {
+        h.caps.mockResolvedValueOnce({});
+        h.weight.mockRejectedValueOnce(cause);
+      } else {
+        const key =
+          read === 'database'
+            ? CONFIG_KEYS.DB_DIRECT_ACCESS
+            : CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED;
+        vi.mocked(configService.getBoolean).mockImplementation(async (name) => {
+          if (name === key) throw cause;
+          return false;
+        });
+      }
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect(bootFailureReason(error)).toBe(cause.message);
+      expect(mutations()).toEqual([]);
+    },
+  );
+
+  it('keeps a configuration outage eligible for runtime deferral', async () => {
+    const outage = new ConfigUnavailableError('get');
+    vi.mocked(configService.getBoolean).mockRejectedValueOnce(outage);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(outage);
+  });
+
   it.each(['image build', 'daemon', 'pull after name conflict', 'port with access off'])(
     'reports a failure of the outer runner (%s) with its cause',
     async (stage) => {
@@ -638,6 +689,11 @@ describe('boot panels', () => {
       expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(123);
     },
   );
+
+  it('keeps a failed project import hook as a cold start diagnosis', async () => {
+    const output = 'post-start hook failed: ddev import-db failed: invalid SQL';
+    expect(await failedStart(output, true)).toBe(output);
+  });
 
   it.each([12, 123])(
     'keeps the full warm-start hint in the VNC frame for line %i',

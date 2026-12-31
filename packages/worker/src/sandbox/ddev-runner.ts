@@ -47,6 +47,7 @@ import { promisify } from 'node:util';
 import { parse as parseYaml } from 'yaml';
 import {
   CONFIG_KEYS,
+  ConfigUnavailableError,
   INSTALL_LABEL,
   RUNNER_SUBPATH_LABEL,
   SHARED_VOLUME,
@@ -411,7 +412,9 @@ function rethrowDockerFailure(cause: unknown): never {
   throw cause;
 }
 
-function failRunnerStart(cause: unknown): never {
+export function failRunnerStart(cause: unknown): never {
+  // A configuration outage already defers acquisition before Gate 2 offers a decision.
+  if (cause instanceof ConfigUnavailableError) throw cause;
   // A probe controls retries and a collision must still refuse ownership.
   if (
     cause instanceof RunnerProbeError ||
@@ -469,35 +472,39 @@ export async function startDdevRunner(params: {
   // below. resolveTaskDirectAccess => the 01d-browser-access opt-in (chosen BEFORE this
   // boot) AND the global flag; OFF/default => no -p and DDEV keeps its portless 80/443
   // router (VNC-only) — the robust default + the rollback.
-  const directAccess = await resolveTaskDirectAccess(params.taskId);
+  const directAccess = await resolveTaskDirectAccess(params.taskId).catch(failRunnerStart);
   // Direct database access (default on): like the app ports, this gates ONLY the
   // create-time RESERVATION of a loopback host port (slot 2), never the per-task opt-in.
   // 01c boots the runner before the opt-in is chosen at 06, and DDEV recovery reuses the
   // runner without recreating, so the port must be reserved up front; the per-task opt-in
   // later starts a socat hop onto it (maybeExposeDdevDbPort). The reserved port refuses
   // connections until that listener exists, so a non-opted-in task stays fully closed.
-  const dbAccess = await configService.getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true);
+  const dbAccess = await configService
+    .getBoolean(CONFIG_KEYS.DB_DIRECT_ACCESS, true)
+    .catch(failRunnerStart);
   // Route the runner's nested dockerd Hub pulls through the shared pull-through cache
   // (when enabled) so DDEV base images come from the local mirror instead of a fresh
   // Hub pull per task. Read at runner START like the access flags above; the mirror is
   // ensured here (idempotent) so flipping the flag on takes effect on the next task
   // with no worker restart. OFF => no env => clean dockerd, direct pulls.
-  const registryCacheEnabled = await configService.getBoolean(
-    CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED,
-    true,
-  );
+  const registryCacheEnabled = await configService
+    .getBoolean(CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED, true)
+    .catch(failRunnerStart);
   if (registryCacheEnabled) await ensureDdevRegistryCache();
   const registryEnv = registryCacheEnabled
     ? ['-e', `DDEV_REGISTRY_DAEMON_JSON=${buildRegistryDaemonJson(ddevRegistryMirrorUrl())}`]
     : [];
   const caMount = ddevCaMountArgs();
   // Per-container resource caps (machine-aware; null when the governor is disabled).
-  const runnerCaps = await resolveRunnerCaps(params.taskId);
+  const runnerCaps = await resolveRunnerCaps(params.taskId).catch(failRunnerStart);
   const limitArgs = runnerCaps ? buildResourceLimitArgs(runnerCaps) : [];
   // Planning weight this runner is budgeted at, stamped so the admission gate reads occupancy
   // off `docker ps` — NOT the same number as the --memory ceiling above.
   const weightArgs = runnerCaps
-    ? ['--label', `${RUNTIME_WEIGHT_LABEL}=${await resolveRuntimeWeightMb(params.taskId, 'ddev')}`]
+    ? [
+        '--label',
+        `${RUNTIME_WEIGHT_LABEL}=${await resolveRuntimeWeightMb(params.taskId, 'ddev').catch(failRunnerStart)}`,
+      ]
     : [];
   const buildRunArgs = (
     attempt: number,
@@ -4549,7 +4556,7 @@ async function reconcileDdevAccess(
   scope: DdevBootScope,
 ): Promise<DdevRunnerHandle> {
   const onPhase = opts.onPhase ?? opts.onProgress;
-  const directAccess = await resolveTaskDirectAccess(taskId);
+  const directAccess = await resolveTaskDirectAccess(taskId).catch(failRunnerStart);
   const id = await taskRunnerId(handle);
   const ports = await readDdevPublishedPorts(id, { strict: true });
   scope.throwIfAborted();
