@@ -2063,6 +2063,20 @@ status: DONE #1940 (merged 2026-12-31T21:05:03Z, 0406b0454; TASKS_02, T1031u: a 
 
 1. PRE-EXISTING, consequential on installs reached over plain HTTP from another host (dev sign-in works there: cookies are `secure` only in production, `packages/api/src/auth/cookies.ts` ~:62-66). `packages/web/src/components/terminal/CliStreamViewer.tsx` ~:257 calls `crypto.randomUUID()` before the `try` in `sendSteer`; the browser only defines it in a secure context, so a steer throws and is never posted. Fix direction: build a v4 UUID from `crypto.getRandomValues` (the steer route expects a UUID), as `lib/active-time/use-active-time.ts` ~:44 and `lib/sidebar-tree.ts` ~:380 already guard; a unit test with `randomUUID` undefined.
 
+### T1032 · FNF[host-form-contract] · host form schema, renderer and server validation disagree in three places (+2)
+
+status: open · filed 2026-12-31 by TASKS_01 from the T957 R14 review (triage form); each item checked in the code by TASKS_01. The R14 module form works around all three.
+
+1. PRE-EXISTING, latent (no host form gates an accordion today). Server validation recurses into an accordion's leaves without testing the accordion's own `visibleWhen` (`packages/shared/src/step-engine/schemas.ts` ~:55-61); the browser validator does test it (`packages/web/src/components/form-validation.ts` ~:22). A required leaf with no `visibleWhen` of its own inside a hidden accordion passes the browser and then fails the step on the server. Fix: skip a hidden accordion's leaves in `processField` as the browser does, with a test on both validators.
+2. PRE-EXISTING, minor. A `note` field's `label` is never rendered, only its `body` (`packages/web/src/components/form-renderer.tsx` ~:567-579), so a step that puts a heading in the label shows a bare paragraph. Fix: render the label as the note's heading, or drop `label` from the note schema and move existing labels into bodies.
+3. PRE-EXISTING, minor. `text` and `textarea` fields have no maximum length in the schema (`packages/shared/src/schemas/form.ts` ~:44-50), so an oversize answer passes submission and fails the step at apply. Fix: an optional `maxLength` the renderer and both validators enforce.
+
+### T1033 · design · a radio or select with no `default` submits its first option
+
+status: open · filed 2026-12-31 by TASKS_01 from the T957 R14 review; checked in the code by TASKS_01.
+
+PRE-EXISTING, consequential for any radio meant to stay unanswered. The web renderer gives a `radio` or `select` with no `default` its first option (`packages/web/src/components/form-renderer.tsx` ~:213-214), renders it checked and submits it, while server validation treats an absent value as unanswered. A person who never touched the field has answered it. The R14 triage form sets explicit defaults, so its coherence side question works; other host forms may rely on the first-option behaviour. Fix direction (needs a decision): no selection without an explicit `default`, after an audit of every host radio and select that has none; or a schema flag for "no preselection".
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
