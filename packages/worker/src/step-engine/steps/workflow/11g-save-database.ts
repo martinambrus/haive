@@ -64,13 +64,13 @@ export function databaseSaveForm(d: Detected): FormSchema | null {
               id: 'checkpoint',
               type: 'note' as const,
               label: 'Database checkpoint',
-              body: `**Database checkpoint:** \`${checkpointName}\``,
+              body: `\`${checkpointName}\``,
             },
             {
               id: 'sourceTask',
               type: 'note' as const,
               label: 'Checkpoint saved by',
-              body: `**Saved by task:**\n\n${current.sourceTaskTitle}${current.sourceTaskId ? `\n\n[Open source task](/tasks/${current.sourceTaskId})` : ''}`,
+              body: `${current.sourceTaskTitle}${current.sourceTaskId ? `\n\n[Open source task](/tasks/${current.sourceTaskId})` : ''}`,
             },
           ]
         : []),

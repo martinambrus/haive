@@ -32,11 +32,11 @@ describe('database save decisions', () => {
     });
     expect(form.fields.find((f) => f.id === 'checkpoint')).toMatchObject({
       type: 'note',
-      body: '**Database checkpoint:** `2026-10-05T00:00:00.000Z · postgres 17`',
+      body: '`2026-10-05T00:00:00.000Z · postgres 17`',
     });
     expect(form.fields.find((f) => f.id === 'sourceTask')).toMatchObject({
       type: 'note',
-      body: '**Saved by task:**\n\nDrupal installation\n\n[Open source task](/tasks/task-A)',
+      body: 'Drupal installation\n\n[Open source task](/tasks/task-A)',
     });
     expect(form.description).toContain('deletes');
     expect(saveDatabaseStep.metadata.alwaysWaitForUser).toBe(true);
@@ -84,10 +84,10 @@ describe('database save decisions', () => {
       view({ current: { ...view().current!, sourceTaskId: null, engineVersion: null } }),
     )!;
     expect(form.fields.find((f) => f.id === 'sourceTask')).toMatchObject({
-      body: '**Saved by task:**\n\nDrupal installation',
+      body: 'Drupal installation',
     });
     expect(form.fields.find((f) => f.id === 'checkpoint')).toMatchObject({
-      body: '**Database checkpoint:** `2026-10-05T00:00:00.000Z · postgres`',
+      body: '`2026-10-05T00:00:00.000Z · postgres`',
     });
   });
 });
