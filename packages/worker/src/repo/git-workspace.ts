@@ -87,7 +87,15 @@ export async function requireUsableGit(dir: string): Promise<boolean> {
 // Git still lists a missing checkout until pruning clears its registration.
 export async function pruneWorktreesBeforeAdd(repoPath: string): Promise<void> {
   const prune = await gitRun(repoPath, ['worktree', 'prune']);
-  if (prune.code !== 0) throw new Error(`git worktree prune failed (exit ${prune.code}).`);
+  if (prune.code === 0) return;
+  const detail = (prune.stderr.trim() || prune.stdout.trim()).slice(0, 500);
+  throw Object.assign(
+    new Error(
+      `git worktree prune failed (exit ${prune.code})${detail ? ': ' + detail : '.'} ` +
+        'Check the worktree registrations with git worktree list, fix the reported problem, then retry.',
+    ),
+    { code: prune.code, [LOG_DETAILS_ONLY]: true },
+  );
 }
 
 function worktreeListError(repoPath: string, list: GitRunResult): Error {
@@ -98,7 +106,7 @@ function worktreeListError(repoPath: string, list: GitRunResult): Error {
   });
 }
 
-/** Whether `worktreePath` is one of the worktrees git lists for `repoPath`. A list git could not give is no answer and throws: read as "not registered" it sends the caller to remove a worktree that is. */
+/** Whether `worktreePath` is one of the worktrees git lists for `repoPath`. A list git could not give is no answer and throws: read as "not registered" it could send setup to move a registered worktree aside. */
 export async function isWorktreeRegistered(
   repoPath: string,
   worktreePath: string,

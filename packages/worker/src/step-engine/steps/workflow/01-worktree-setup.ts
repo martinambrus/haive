@@ -30,6 +30,7 @@ import { gitRun } from '../../../repo/git-exec.js';
 import {
   blockedWorktreePath,
   isWorktreeRegistered,
+  pruneWorktreesBeforeAdd,
   rethrowWorktreePathError,
 } from '../../../repo/git-workspace.js';
 import { code, literal } from '../../markdown-literal.js';
@@ -434,6 +435,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     ]);
 
     const relative = relUnder(ctx.repoPath, worktreePath);
+    await pruneWorktreesBeforeAdd(ctx.repoPath);
     const isRegistered = await isWorktreeRegistered(ctx.repoPath, worktreePath);
 
     if (isRegistered) {
@@ -445,7 +447,6 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       if (entry?.kind === 'symlink')
         throw blockedWorktreePath(`${code(relative)} is a symbolic link.`);
       if (entry) {
-        await gitRun(ctx.repoPath, ['worktree', 'prune']);
         const kept = await assertWorktreeRestored(ctx.db, ctx.taskId, {
           anchor: ctx.repoPath,
           rel: relative,

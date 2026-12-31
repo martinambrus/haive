@@ -369,3 +369,30 @@ it('feature setup refuses a linked parent before Git writes through it', async (
   ).rejects.toThrow(/`\.haive`.*check.*remove.*move.*Retry/is);
   expect(await readdir(target)).toEqual([]);
 });
+
+it('feature setup stops before moving an orphan on a failed prune', async () => {
+  const root = await mkRepo(true);
+  const dir = path.join(root, '.haive/worktrees/feature-x');
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, 'notes'), 'keep');
+  shim = await failGit(['worktree', 'prune'], { stderr: 'private git diagnostic' });
+  const ctx = mkApplyCtx(root);
+  Object.assign(ctx.db.query, { taskEvents: { findFirst: async () => null } });
+  Object.assign(ctx.db.query.tasks, { findMany: async () => [] });
+  await expect(worktreeSetupStep.apply(ctx, applyArgs({ currentBranch: 'main' }))).rejects.toThrow(
+    /git worktree prune failed.*private git diagnostic.*retry/is,
+  );
+  expect(await readdir(dir)).toEqual(['notes']);
+});
+
+it('prunes a stale feature registration before deciding whether to reuse the checkout', async () => {
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const root = await mkRepo(true);
+  const dir = path.join(root, '.haive/worktrees/feature-x');
+  await git(root, ['worktree', 'add', '-b', 'feature/x', dir, 'main']);
+  await rm(dir, { recursive: true });
+  await expect(
+    worktreeSetupStep.apply(mkApplyCtx(root), applyArgs({ currentBranch: 'main' })),
+  ).resolves.toMatchObject({ worktreePath: dir });
+  expect(await gitOut(dir, ['symbolic-ref', 'HEAD'])).toBe('refs/heads/feature/x');
+});

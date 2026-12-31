@@ -393,15 +393,16 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
       const { mergeDir } = f.stored();
       const shim = await failGit(['worktree', operation], { stderr: 'private git diagnostic' });
       try {
-        const result =
-          operation === 'list'
-            ? await runWithPrivateFailure(f, 'private git diagnostic')
-            : await f.run();
+        const result = await runWithPrivateFailure(f, 'private git diagnostic');
         expect(result).toMatchObject({
           resolved: false,
           result: {
             status: 'failed',
             row: { errorMessage: expect.stringContaining(`git worktree ${operation} failed`) },
+            error:
+              operation === 'prune'
+                ? expect.stringMatching(/private git diagnostic.*retry/is)
+                : expect.stringContaining('private git diagnostic'),
           },
         });
       } finally {

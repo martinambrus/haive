@@ -404,7 +404,11 @@ describe('ensurePlanMergeWorktree on a failed worktree prune or list', () => {
     const wt = await ensurePlanMergeWorktree(local);
     await rm(wt, { recursive: true });
     shim = await failGit(['worktree', 'prune'], { stderr: 'private git diagnostic' });
-    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(/^git worktree prune failed/);
+    const check = ensurePlanMergeWorktree(local);
+    await expect(check).rejects.toThrow(
+      /^git worktree prune failed.*private git diagnostic.*retry/is,
+    );
+    expectPrivateWorktreeError(await check.catch((err: unknown) => err));
   });
 
   it('rejects and leaves the existing scratch worktree and its files alone', async () => {
