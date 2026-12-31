@@ -1,0 +1,331 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { cp, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { readTextNoFollow } from '@haive/shared/fs-safe';
+import { startGitHttpServer } from './support/git-http-fixture.js';
+import { adminGitOwner } from './support/git-owner.js';
+import {
+  fetchScanRefs,
+  SCAN_FETCH_MAX_DEPTH,
+  SCAN_FETCH_DEEPEN_STEP,
+} from '../src/repo/scan-git-fetch.js';
+import type { ScanGitWorkspace } from '../src/repo/scan-git-workspace.js';
+
+vi.mock('../src/sandbox/sandbox-kill.js', () => ({ listCliSandboxesForTask: async () => [] }));
+const auth = vi.hoisted(() => ({ host: '', secret: '' }));
+vi.mock('../src/repo/credentials.js', () => ({
+  getDecryptedCredentials: async () => ({
+    username: 'fixture',
+    host: auth.host,
+    secret: auth.secret,
+  }),
+}));
+let template: string;
+let root: string;
+let commits: string[];
+let workspace: typeof import('../src/repo/scan-git-workspace.js');
+const taskId = '11111111-1111-4111-8111-111111111111';
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  }).trim();
+beforeAll(async () => {
+  template = await mkdtemp(path.join(tmpdir(), 'scan-fetch-template-'));
+  git(template, 'init', '-b', 'main');
+  git(template, 'config', 'maintenance.auto', 'false');
+  commits = [];
+  for (let i = 0; i < 6; i++) {
+    git(
+      template,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '-m',
+      `commit ${i}`,
+    );
+    commits.push(git(template, 'rev-parse', 'HEAD'));
+  }
+  git(template, 'branch', '+topic');
+  git(template, 'tag', 'release');
+  git(template, 'tag', 'tree', git(template, 'rev-parse', 'HEAD^{tree}'));
+  git(template, 'branch', 'side', commits[1]!);
+});
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'scan-fetch-'));
+  await cp(template, path.join(root, 'source'), { recursive: true });
+  vi.stubEnv('REPO_STORAGE_ROOT', root);
+  workspace = await import('../src/repo/scan-git-workspace.js');
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+const binding = () => ({
+  source: 'local_path' as const,
+  localPath: path.join(root, 'source'),
+  repositoryRoot: path.join(root, 'source'),
+  owner: adminGitOwner,
+});
+const use = <T>(fn: (w: ScanGitWorkspace) => Promise<T>) =>
+  workspace.withScanGitWorkspace(
+    { userId: 'owner', taskId, repositoryRoot: binding().repositoryRoot },
+    fn,
+  );
+const branch = (name = 'main') => ({ kind: 'branch' as const, name });
+
+it.each([
+  '--upload-pack=bad',
+  '-x',
+  'a:b',
+  'a..b',
+  'a.lock',
+  'a/.b',
+  'a b',
+  'a@{b',
+  'a\\b',
+  'a//b',
+])('refuses %s before any git run', async (name) => {
+  const run = vi.fn();
+  await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch(name)] })).rejects.toThrow(
+    'ref',
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+it('fetches +topic and tags into owned refs, after the terminator, at depth one', async () => {
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const res = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('+topic'), { kind: 'tag', name: 'release' }],
+    });
+    expect(res.tips.map((t) => t.sha)).toEqual([commits[5], commits[5]]);
+    for (const [argv] of spy.mock.calls.filter(([a]) => a.includes('fetch'))) {
+      expect(argv).toContain('--depth=1');
+      const refspecs = argv.slice(argv.indexOf('--end-of-options') + 2);
+      expect(refspecs.every((r) => /^refs\/(heads|tags)\/.+:refs\/scan\//.test(r))).toBe(true);
+    }
+    expect(
+      await readTextNoFollow(root, `owner/_scratch/${taskId}/scan.git/shallow`, { strict: true }),
+    ).toContain(commits[5]);
+  });
+});
+it('refuses a tree tag at commit resolution and a missing ref by name', async () => {
+  await use(async (w) => {
+    await expect(
+      fetchScanRefs(w, { ...binding(), refs: [{ kind: 'tag', name: 'tree' }] }),
+    ).rejects.toThrow('tree');
+    await expect(fetchScanRefs(w, { ...binding(), refs: [branch('absent')] })).rejects.toThrow(
+      'absent',
+    );
+  });
+});
+it('deepens to reachable commit, even if alternates already hold it, and refuses past the bound', async () => {
+  expect(SCAN_FETCH_MAX_DEPTH).toBe(1001);
+  expect(SCAN_FETCH_DEEPEN_STEP).toBe(50);
+  await use(async (w) => {
+    const res = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch()],
+      until: { commit: commits[2]! },
+      deepenStep: 2,
+      maxDepth: 5,
+    });
+    expect(res.depth).toBe(5);
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch()],
+        until: { commit: commits[0]! },
+        deepenStep: 2,
+        maxDepth: 3,
+      }),
+    ).rejects.toThrow('depth 3');
+  });
+});
+it('deepens both sides until their merge base is visible', async () => {
+  await use(async (w) => {
+    const res = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch(), branch('side')],
+      until: { mergeBase: [0, 1] },
+      deepenStep: 2,
+      maxDepth: 5,
+    });
+    expect(res.base).toBe(commits[1]);
+    expect(res.depth).toBe(5);
+  });
+});
+it('requires named-ref reachability for a SHA and refuses invalid SHAs before git', async () => {
+  const run = vi.fn();
+  await expect(
+    fetchScanRefs({ run }, { ...binding(), refs: [], until: { commit: commits[0]! } }),
+  ).rejects.toThrow('named ref');
+  await expect(
+    fetchScanRefs({ run }, { ...binding(), refs: [branch()], until: { commit: 'ABC' } }),
+  ).rejects.toThrow('SHA');
+  expect(run).not.toHaveBeenCalled();
+});
+async function contentInventory(at: string): Promise<unknown[]> {
+  return Promise.all(
+    (await readdir(at, { withFileTypes: true }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(async (e) => [
+        e.name,
+        e.isDirectory()
+          ? await contentInventory(path.join(at, e.name))
+          : (await readFile(path.join(at, e.name))).toString('base64'),
+      ]),
+  );
+}
+it('preserves the read-only folder bytes and ignores ambient routing set after workspace opens', async () => {
+  const before = await contentInventory(binding().repositoryRoot);
+  await use(async (w) => {
+    vi.stubEnv('GIT_DIR', path.join(root, 'redirect'));
+    vi.stubEnv('GIT_OBJECT_DIRECTORY', path.join(root, 'redirect'));
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'core.bare');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'false');
+    await fetchScanRefs(w, { ...binding(), refs: [branch()] });
+  });
+  expect(await contentInventory(binding().repositoryRoot)).toEqual(before);
+});
+it('uses own storage without a remote', async () => {
+  await use(async (w) => {
+    expect(
+      (
+        await fetchScanRefs(w, {
+          ...binding(),
+          source: 'upload',
+          localPath: null,
+          refs: [branch()],
+        })
+      ).tips[0]!.sha,
+    ).toBe(commits[5]);
+  });
+});
+it('authenticates HTTP via the existing helper with no token in argv, results or failures', async () => {
+  auth.secret = randomBytes(24).toString('hex');
+  const server = await startGitHttpServer(root, { username: 'fixture', password: auth.secret });
+  const remoteUrl = server.httpOrigin(binding().repositoryRoot);
+  auth.host = new URL(remoteUrl).host;
+  try {
+    const shallow = path.join(root, 'shallow');
+    git(root, 'clone', '--depth=1', `file://${binding().repositoryRoot}`, shallow);
+    await workspace.withScanGitWorkspace(
+      { userId: 'owner', taskId, repositoryRoot: shallow },
+      async (w) => {
+        const spy = vi.spyOn(w, 'run');
+        const options = {
+          ...binding(),
+          source: 'clone',
+          remoteUrl,
+          credentialsId: 'cred',
+          refs: [branch()],
+        };
+        const result = await fetchScanRefs(w, {
+          ...options,
+          until: { commit: commits[1]! },
+          deepenStep: 2,
+          maxDepth: 5,
+        });
+        expect(result.depth).toBe(5);
+        expect(JSON.stringify(result).includes(auth.secret)).toBe(false);
+        expect(JSON.stringify(spy.mock.calls.map(([args]) => args)).includes(auth.secret)).toBe(
+          false,
+        );
+        expect(await server.authCount()).toBeGreaterThan(0);
+        await expect(fetchScanRefs(w, { ...options, refs: [branch('absent')] })).rejects.toThrow(
+          'absent',
+        );
+        const failure = await fetchScanRefs(w, {
+          ...options,
+          remoteUrl: remoteUrl.replace('http://', `http://fixture:${auth.secret}@`),
+        }).catch((e: Error) => e.message);
+        expect(typeof failure).toBe('string');
+        expect(JSON.stringify(failure).includes(auth.secret)).toBe(false);
+      },
+    );
+  } finally {
+    await server.close();
+  }
+});
+it('names only the missing object on a failed history walk', async () => {
+  const missing = randomBytes(20).toString('hex');
+  const run = vi.fn(async (args: readonly string[]) =>
+    args.includes('fetch') || args.includes('cat-file')
+      ? { code: 0, stdout: '', stderr: '' }
+      : args.includes('rev-parse')
+        ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
+        : { code: 128, stdout: '', stderr: `error: Could not read ${missing}` },
+  );
+  await expect(
+    fetchScanRefs({ run }, { ...binding(), refs: [branch()], until: { commit: commits[0]! } }),
+  ).rejects.toThrow(missing);
+});
+
+it('keeps command bounds on every call and withholds raw failed-fetch output', async () => {
+  const secret = randomBytes(24).toString('hex');
+  const run = vi.fn<ScanGitWorkspace['run']>(async () => ({
+    code: 124,
+    stdout: secret,
+    stderr: secret,
+  }));
+  const failure = await fetchScanRefs(
+    { run },
+    { ...binding(), refs: [branch()], timeoutMs: 20, maxOutputBytes: 128 },
+  ).catch((e: Error) => e.message);
+  expect(JSON.stringify(failure).includes(secret)).toBe(false);
+  expect(run.mock.calls[0]![1]).toMatchObject({ timeout: 20, maxBuffer: 128 });
+});
+
+it('retains the workspace source checks on the fetch path and refuses credential routing overrides', async () => {
+  await use(async (w) => {
+    await expect(
+      w.run(['rev-parse', '--git-dir'], { env: { GIT_DIR: '/redirect' } }),
+    ).rejects.toThrow('environment override');
+    const { writeFileNoFollow } = await import('@haive/shared/fs-safe');
+    await writeFileNoFollow(
+      binding().repositoryRoot,
+      '.git/objects/info/alternates',
+      '/redirect\n',
+    );
+    await expect(fetchScanRefs(w, { ...binding(), refs: [branch()] })).rejects.toThrow(
+      'could not complete',
+    );
+  });
+});
+
+it('withholds a credential even when an error formats it as an object id', async () => {
+  auth.secret = randomBytes(20).toString('hex');
+  auth.host = 'example.test';
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('merge-base'))
+      return { code: 128, stdout: '', stderr: `Could not read ${auth.secret}` };
+    return { code: 0, stdout: args.includes('rev-parse') ? commits[5]! : '', stderr: '' };
+  });
+  const error = await fetchScanRefs(
+    { run },
+    {
+      ...binding(),
+      source: 'clone',
+      remoteUrl: 'https://example.test/repo',
+      credentialsId: 'cred',
+      refs: [branch()],
+      until: { commit: commits[0]! },
+    },
+  ).catch((e: Error) => e.message);
+  expect(typeof error).toBe('string');
+  expect(JSON.stringify(error).includes(auth.secret)).toBe(false);
+});

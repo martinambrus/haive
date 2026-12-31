@@ -17,6 +17,7 @@ function unvalidatedOriginCalls(
   definesClone = false,
   definesLocalFetch = false,
   definesBundleFetch = false,
+  definesScanFetch = false,
 ): number[] {
   const file = ts.createSourceFile('source.ts', text, ts.ScriptTarget.Latest, true);
   const bindings = new Map<ts.Node, Map<string, ts.Node[]>>();
@@ -213,6 +214,54 @@ function unvalidatedOriginCalls(
       fds.initializer.elements[0]?.getText(file) === bundle.text
     );
   }
+  function insideScanFetch(node: ts.CallExpression): boolean {
+    if (
+      !definesScanFetch ||
+      node.expression.getText(file) !== 'run' ||
+      node.arguments.length !== 2 ||
+      node.arguments[1]?.kind !== ts.SyntaxKind.TrueKeyword
+    )
+      return false;
+    const argv = node.arguments[0];
+    if (!argv || !ts.isArrayLiteralExpression(argv)) return false;
+    const fixed = [
+      'fetch',
+      null,
+      '--no-tags',
+      '--refmap=',
+      '--no-recurse-submodules',
+      '--no-write-fetch-head',
+      '--end-of-options',
+    ];
+    if (
+      argv.elements.length !== 11 ||
+      fixed.some(
+        (value, i) =>
+          value !== null &&
+          (!ts.isStringLiteralLike(argv.elements[i + 2]!) ||
+            (argv.elements[i + 2] as ts.StringLiteral).text !== value),
+      )
+    )
+      return false;
+    if (
+      argv.elements[9]?.getText(file) !== 'source.address' ||
+      !/^\.\.\.refs\.map\(\(r\) => `\$\{r\.source\}:\$\{r\.destination\}`\)$/.test(
+        argv.elements[10]!.getText(file),
+      )
+    )
+      return false;
+    let owner: ts.Node | undefined = node.parent;
+    while (owner && !(ts.isFunctionDeclaration(owner) && owner.name?.text === 'fetchScanRefs'))
+      owner = owner.parent;
+    if (!owner || !ts.isFunctionDeclaration(owner)) return false;
+    const text = owner.getText(file);
+    return (
+      text.includes('options.refs.map(checkedRef)') &&
+      text.includes('storedFetchSource(options)') &&
+      text.includes('gitRemoteGuardArgs(options.owner, [source.address])') &&
+      text.includes('gitRemoteIdentity(source.address) !== source.address')
+    );
+  }
   function check(node: ts.Node) {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
@@ -255,6 +304,7 @@ function unvalidatedOriginCalls(
         !safe &&
         !insideClone(node) &&
         !insideBundleFetch(node) &&
+        !insideScanFetch(node) &&
         !localFetch &&
         !dockerPull &&
         transport
@@ -268,6 +318,24 @@ function unvalidatedOriginCalls(
 }
 
 describe('origin network operations', () => {
+  it('reserves scan fetch for the stored, guarded source and owned refspec after the terminator', async () => {
+    const text = await readFile(
+      path.join(ROOT, 'packages/worker/src/repo/scan-git-fetch.ts'),
+      'utf8',
+    );
+    const scan = (source: string) =>
+      unvalidatedOriginCalls(source, false, false, false, false, true);
+    expect(scan(text)).toEqual([]);
+    for (const [from, to] of [
+      ["'--end-of-options'", "'--'"],
+      ['options.refs.map(checkedRef)', 'options.refs'],
+      ['gitRemoteGuardArgs(options.owner, [source.address])', 'uncheckedGuard()'],
+      ['storedFetchSource(options)', 'uncheckedSource()'],
+      ['${r.source}:${r.destination}', '${r.name}'],
+    ])
+      expect(scan(text.replace(from!, to!)).length, from).toBeGreaterThan(0);
+    expect(scan(text + "\ngitRun(cwd, ['fetch', url]);").length).toBeGreaterThan(0);
+  });
   it('reserves the descriptor bundle exception for its validated helper and pinned transport', () => {
     const body = `async function fetchGitBundle(gitDir, bundle, ref, options) {
       assertBundleRef(ref);
@@ -420,6 +488,7 @@ describe('origin network operations', () => {
           name === 'packages/worker/src/repo/clone.ts',
           name === 'packages/worker/src/repo/refresh.ts',
           name === 'packages/worker/src/repo/git-tool.ts',
+          name === 'packages/worker/src/repo/scan-git-fetch.ts',
         ))
           offenders.push(`${name}:${line}`);
         if (/\boriginGitRun\(/.test(text)) {
