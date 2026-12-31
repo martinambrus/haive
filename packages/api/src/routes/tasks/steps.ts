@@ -1,4 +1,4 @@
-import { knowledgeRetry, resetRunApprovalForRetry } from '@haive/shared/knowledge-paths';
+import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import {
   assertClaimRevivalPrepared,
@@ -294,10 +294,12 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
 
 // A new run can replace what the person reviewed. A failure before the
 // form was built has no approval to discard.
-function resetRunReview(row: typeof schema.taskSteps.$inferSelect) {
-  if (row.formSchema == null && row.formValues == null) return null;
+// The patch mirrors `resetRunApprovalForRetry` (shared/knowledge-paths), spelled out at each
+// caller so the usage-stamp ratchet can read its status.
+function approvesRunOutput(row: typeof schema.taskSteps.$inferSelect): boolean {
+  if (row.formSchema == null && row.formValues == null) return false;
   const step = CLI_DISPATCH_STEPS.find((entry) => entry.id === row.stepId);
-  return step?.formApprovesRunOutput ? resetRunApprovalForRetry(row) : null;
+  return step?.formApprovesRunOutput === true;
 }
 
 // Switching providers does not authorize replaying cleanup. Re-detect the
@@ -2200,7 +2202,15 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'running',
-          ...resetRunReview(held),
+          ...(approvesRunOutput(held)
+            ? {
+                detectOutput: knowledgeRetry(held),
+                detectCliProviderId: null,
+                formSchema: null,
+                formValues: null,
+                pauseFormOnRetry: true,
+              }
+            : {}),
           // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
@@ -2841,11 +2851,19 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
             ? { guardState: null }
             : {}),
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
-          ...(resetRunReview(held) ?? {
-            detectOutput: knowledgeRetry(held),
-            formSchema: null,
-            formValues: withoutGateAnswer,
-          }),
+          ...(approvesRunOutput(held)
+            ? {
+                detectOutput: knowledgeRetry(held),
+                detectCliProviderId: null,
+                formSchema: null,
+                formValues: null,
+                pauseFormOnRetry: true,
+              }
+            : {
+                detectOutput: knowledgeRetry(held),
+                formSchema: null,
+                formValues: withoutGateAnswer,
+              }),
           ...(cleanupPause === null
             ? {}
             : { detectOutput: null, formSchema: null, formValues: null }),
