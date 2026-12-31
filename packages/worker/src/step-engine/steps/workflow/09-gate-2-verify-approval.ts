@@ -962,10 +962,10 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       );
       // DDEV also boots the project during acquisition. Reject can report a project
       // failure even when it would not qualify for an automatic repair round.
+      // A collision names the runner the owner needs to check.
+      const collision = err instanceof RunnerCollisionError;
       const useGenericReason =
-        acquiring === 'app' ||
-        err instanceof RunnerProbeError ||
-        err instanceof RunnerCollisionError;
+        !collision && (acquiring === 'app' || err instanceof RunnerProbeError);
       // A busy or unreadable lifecycle lock, unverified runner ownership and a failed
       // database replay all block acquisition before the browser can test the app.
       const runnerRefused =
@@ -975,6 +975,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           err.reason === 'foreign-runner' ||
           err.reason === 'restore_failed');
       const acquisitionFailed =
+        collision ||
         useGenericReason ||
         (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || runnerRefused));
       liveBrowser = {

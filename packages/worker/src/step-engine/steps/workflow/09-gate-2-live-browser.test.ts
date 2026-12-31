@@ -132,7 +132,7 @@ const rejection = (run: () => Promise<unknown>) =>
     (e: unknown) => e,
   );
 
-async function expectAcquisitionFailure() {
+async function expectAcquisitionFailure(reason?: string) {
   const detected = await detect();
   expect(detected.liveBrowser).toMatchObject({ available: false, acquisitionFailed: true });
   const green = { ran: true, passed: true, output: '' };
@@ -149,6 +149,13 @@ async function expectAcquisitionFailure() {
     formValues: { decision: 'reject' },
   } as never);
   expect(output.runtimeErrors).toBe('');
+  if (reason)
+    expect(form.infoSections).toContainEqual(
+      expect.objectContaining({
+        title: 'Live browser unavailable',
+        body: expect.stringContaining(reason),
+      }),
+    );
 }
 
 // The gate renders ordinary bring-up failures in `liveBrowser.reason`. A Stop or
@@ -519,8 +526,9 @@ describe('gate-2 live browser bring-up', () => {
   });
 
   it('keeps a runner ownership collision out of the Reject diagnosis', async () => {
-    m.ensureDdevWithProgress.mockRejectedValueOnce(new RunnerCollisionError('ddev'));
-    await expectAcquisitionFailure();
+    const collision = new RunnerCollisionError('haive-ddev-task-1');
+    m.ensureDdevWithProgress.mockRejectedValueOnce(collision);
+    await expectAcquisitionFailure(collision.message);
   });
 
   it('keeps a failed DDEV runner probe out of the Reject diagnosis', async () => {
@@ -636,6 +644,12 @@ describe('gate-2 live browser on the app-runner', () => {
       await expectAcquisitionFailure();
     },
   );
+
+  it('names the colliding app runner without blaming the project on Reject', async () => {
+    const collision = new RunnerCollisionError('haive-app-task-1');
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(collision);
+    await expectAcquisitionFailure(collision.message);
+  });
 
   it('defers an app-runner refusal before offering a decision', async () => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(new ConfigUnavailableError('get'));
