@@ -410,8 +410,8 @@ export interface WorkerDeps {
 export interface AdvanceStepParams {
   /** Only a task job with another delivery left can leave the pass unfinished. */
   canRetry?: boolean;
-  /** The queue needs the exact open row if it cannot save the retry epoch. */
-  onRetryStep?: (rowId: string) => void;
+  /** A throw can leave an open pass for retry or require proof that the pass ended. */
+  onRetryStep?: (rowId: string, action: 'open' | 'verify') => void;
   /** Internal release continuation adapter; ordinary merge steps omit these fields. */
   claimIntegrationSync?: { pinnedCommit: string; branch: string };
   claimContinuationFence?: (
@@ -4270,16 +4270,35 @@ const AUTH_LEDGER_PRESS_EVENTS = [
  *  upcoming step) there is no row. */
 const AUTH_LEDGER_SWITCH_EVENT = 'step.cli_provider_preference_changed';
 
+interface StepReplayGuard {
+  /** Redelivery needs a durable outcome for this exact step row. */
+  verifyBeforeRetry?: string;
+}
+
 /** One persona nonce per advance: every prompt this advance builds is sealed with it and every
  *  dispatch it makes trusts only it (`persona-seal.ts`). It never crosses the queue: the dispatcher
  *  rewrites a sealed marker before the job is enqueued, and what is stored is the canonical form. */
-export function advanceStep(params: AdvanceStepParams): Promise<AdvanceStepResult> {
-  return withPersonaNonce(mintPersonaNonce(), () =>
-    runFencedPass(params.taskId, params.epoch, () => advanceStepWithinNonce(params)),
-  );
+export async function advanceStep(
+  params: AdvanceStepParams,
+): Promise<AdvanceStepResult & StepReplayGuard> {
+  const replay: StepReplayGuard = {};
+  try {
+    const result = await withPersonaNonce(mintPersonaNonce(), () =>
+      runFencedPass(params.taskId, params.epoch, () => advanceStepWithinNonce(params, replay)),
+    );
+    return params.canRetry && replay.verifyBeforeRetry ? { ...result, ...replay } : result;
+  } catch (err) {
+    // Failure handling can itself throw before there is a result to hand off.
+    if (params.canRetry && replay.verifyBeforeRetry)
+      params.onRetryStep?.(replay.verifyBeforeRetry, 'verify');
+    throw err;
+  }
 }
 
-async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<AdvanceStepResult> {
+async function advanceStepWithinNonce(
+  params: AdvanceStepParams,
+  replay: StepReplayGuard,
+): Promise<AdvanceStepResult> {
   const { db, stepDef, taskId } = params;
   const meta = stepDef.metadata;
   const round = params.round ?? 0;
@@ -4351,6 +4370,12 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
   type RetryPhase = 'admission' | 'detect' | 'form' | 'continuation' | 'generator' | 'handoff';
   const continuation = () => (current.status === 'waiting_cli' ? 'continuation' : null);
   let retryPhase: RetryPhase | null = row.status === 'pending' ? 'admission' : continuation();
+  // A later detect, form or generator can be retryable on its own even though
+  // redelivering the whole pass would repeat work it has already performed.
+  const requireOutcome = () => {
+    retryPhase = null;
+    replay.verifyBeforeRetry = row.id;
+  };
   const retryPass = (error: unknown): RetryPhase | null =>
     params.canRetry &&
     !signal.aborted &&
@@ -4536,7 +4561,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         phase: 'detect' | 'step' = 'step',
       ): Promise<AdvanceStepResult | null> => {
         if (stepDef.dagExecute || stepDef.mergeResolve) return null;
-        retryPhase = null;
+        requireOutcome();
         const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params, phase);
         if (!fixResult.resolved) return fixResult.result;
         current = fixResult.current;
@@ -4658,6 +4683,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           })
         : null;
       if (recoveredCheckpoint) {
+        requireOutcome();
         if (!recoveredCheckpoint.resumeSubmission)
           return {
             status: 'waiting_form',
@@ -5228,7 +5254,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // Released agents can look like settled replies. DAG and merge work can
       // also leave claims or repository writes that cannot simply be repeated.
-      retryPhase = null;
+      requireOutcome();
       // --- Agent mining phase (fan-out N CLI jobs, wait for all) ---
       let agentMiningResults: AgentMiningResult[] | undefined;
       let newAgentMiningResults: AgentMiningResult[] | undefined;
@@ -5988,7 +6014,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     // would. The queue fences redelivery before another pass can take it.
     const retry = !cancelled && retryPass(err);
     if (retry) {
-      if (retry !== 'handoff') params.onRetryStep?.(row.id);
+      if (retry !== 'handoff' && !replay.verifyBeforeRetry) params.onRetryStep?.(row.id, 'open');
       throw err;
     }
     // A done fix-loop row stores the diagnosis for reclassification on recovery. Preserve
@@ -6074,6 +6100,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     if (!failed) return supersededPass(row);
     return { status: 'failed', row: failed, error: storedError };
   } finally {
+    // Even a failed result can carry the original open row when writeEnd lost its write.
+    if (retryPhase === null) replay.verifyBeforeRetry = row.id;
     cancellation.dispose();
   }
 }

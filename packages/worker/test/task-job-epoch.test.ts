@@ -681,6 +681,48 @@ describe('infrastructure failures in a task job', () => {
     },
   );
 
+  describe.each(['START', 'ADVANCE'])('%s after apply succeeds', (kind) => {
+    it.each(['open', 'unreadable', 'failed', 'done'])(
+      'retries a lost hand-off only with a durable outcome (%s)',
+      async (outcome) => {
+        const start = kind === 'START';
+        const step = realPass(start ? 'epoch-chain-first' : stepId);
+        if (start) h.state.taskStatus = 'queued';
+        else Object.assign(h.state.existingRow!, { status: 'waiting_cli', detectOutput: {} });
+        const attempt = start ? job({}, TASK_JOB_NAMES.START) : job();
+        const apply = vi.spyOn(step, 'apply');
+        const writeError = fault('CONNECTION_CLOSED');
+        const handoffError = fault('08006');
+        h.state.onStepWrite = (patch) => {
+          if (patch.status === 'done' && outcome !== 'done') throw writeError;
+          if (patch.status !== 'failed' && patch.status !== 'done') return;
+          vi.spyOn(db.query.tasks, 'findFirst').mockImplementationOnce(async () => {
+            if (outcome === 'unreadable') failQuery(writeError);
+            throw handoffError;
+          });
+          if (patch.status === 'failed') {
+            // A lost acknowledgement makes writeEnd return the original row even on commit.
+            if (outcome === 'failed') h.state.existingRow = { ...h.state.existingRow, ...patch };
+            throw writeError;
+          }
+        };
+
+        if (outcome === 'done' || outcome === 'failed') {
+          await expect(deliver(attempt)).rejects.toBe(handoffError);
+          expect(h.state.existingRow!.status).toBe(outcome);
+          await deliver({ ...attempt, attemptsMade: 1 } as Job);
+          expect(h.state.events).toContain(`step.${outcome}`);
+        } else {
+          await expect(deliver(attempt)).rejects.toBeInstanceOf(UnrecoverableError);
+          expect(attempt.updateData).not.toHaveBeenCalled();
+          expect(h.state.taskStatus).toBe('failed');
+          expect(cleanup).toHaveBeenCalledOnce();
+        }
+        expect(apply).toHaveBeenCalledOnce();
+      },
+    );
+  });
+
   it('fails and settles a real step once on the final attempt with its original message', async () => {
     const step = realPass(stepId);
     const error = fault('CONNECTION_CLOSED');

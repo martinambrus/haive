@@ -319,6 +319,8 @@ interface HeldTask {
   lastAttempt: boolean;
   /** Only the runner can identify a step it left open for redelivery. */
   retryStepRowId?: string;
+  /** A hand-off error must not send an unfinished side effect through the runner again. */
+  verifyBeforeRetry?: string;
   /** The original enqueue time distinguishes a later Stop from an answer sent after failure. */
   retryTimestamp?: number;
   expectedEpoch?: number;
@@ -327,8 +329,9 @@ interface HeldTask {
 function stepRetryOptions(held: HeldTask) {
   return {
     canRetry: !held.lastAttempt,
-    onRetryStep(rowId: string) {
-      held.retryStepRowId = rowId;
+    onRetryStep(rowId: string, action: 'open' | 'verify') {
+      if (action === 'verify') held.verifyBeforeRetry = rowId;
+      else held.retryStepRowId = rowId;
     },
   };
 }
@@ -3881,6 +3884,7 @@ async function handleStartTask(
       epoch: ctx.orchestrationEpoch,
       moduleDeactivation,
     });
+    held.verifyBeforeRetry = result.verifyBeforeRetry;
     await handleResult(db, ctx, first.metadata.id, result);
   } finally {
     release();
@@ -4798,6 +4802,7 @@ async function handleAdvanceStep(
       epoch: ctx.orchestrationEpoch,
       moduleDeactivation: moduleDecision,
     });
+    held.verifyBeforeRetry = result.verifyBeforeRetry;
     await handleResult(db, ctx, payload.stepId, result);
   } finally {
     // Drop the slot reservation this step's admission took. The boot path already releases it
@@ -5855,6 +5860,30 @@ export async function processTaskJob(job: Job<TaskWorkerPayload>, token?: string
   }
 }
 
+async function hasDurableStepOutcome(db: Database, rowId: string): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({
+        status: schema.taskSteps.status,
+        waitingStartedAt: schema.taskSteps.waitingStartedAt,
+      })
+      .from(schema.taskSteps)
+      .where(eq(schema.taskSteps.id, rowId))
+      .limit(1);
+    if (!row) return false;
+    return (
+      row.status === 'done' ||
+      row.status === 'failed' ||
+      row.status === 'skipped' ||
+      (row.waitingStartedAt != null &&
+        (row.status === 'waiting_form' || row.status === 'waiting_cli' || row.status === 'pending'))
+    );
+  } catch (err) {
+    logger.warn({ rowId, ...safeErrorDetails(err) }, 'could not confirm step outcome for retry');
+    return false;
+  }
+}
+
 async function fenceTaskRetry(
   job: Job<TaskWorkerPayload>,
   payload: TaskJobPayload,
@@ -6005,6 +6034,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): 
       !deadTask &&
       !held.lastAttempt &&
       retryableTaskError(err) &&
+      (!held.verifyBeforeRetry || (await hasDurableStepOutcome(db, held.verifyBeforeRetry))) &&
       (await fenceTaskRetry(job, payload, held))
     ) {
       logger.error({ taskId, jobName: job.name, err }, 'task job failed; retrying');

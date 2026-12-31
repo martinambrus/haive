@@ -639,7 +639,9 @@ long before a holder's apply does. The hold is
 taken outside the job's own catch, since that
 catch can fail the task, and it is per process, like the queue's single worker. START and advance
 jobs use the backoff above for coded connection losses, configuration store outages,
-serialization failures, deadlocks and database shutdowns that reach the job catch.
+serialization failures, deadlocks and database shutdowns that reach the job catch, but after a
+phase that cannot be replayed, the job retries only if a fresh read confirms a terminal step
+or a park with its wait marker.
 Before retrying an unstamped job that read the task, the worker saves its pickup epoch on
 the job. If that save fails after the runner left a step open for retry, one transaction
 locks the step first and fails both rows at the pickup epoch with the original sanitized
