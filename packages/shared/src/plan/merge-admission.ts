@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { canonicalUuid, schema, type DbTx } from '@haive/database';
 import {
+  decodeUtf8Strict,
   isResourceLimitError,
   lstatNoFollow,
   readTextNoFollow,
@@ -22,7 +23,8 @@ export async function gitRead(
   args: string[],
 ): Promise<{ ok: boolean; stdout: string; code: number | null }> {
   try {
-    const { stdout } = await exec('git', hardenGitArgs(args), {
+    const { stdout, stderr } = await exec('git', hardenGitArgs(args), {
+      encoding: 'buffer',
       cwd,
       timeout: 5_000,
       env: {
@@ -31,6 +33,13 @@ export async function gitRead(
         GIT_CEILING_DIRECTORIES: path.dirname(cwd),
       },
     });
+    // A warning can mean Git skipped an unreadable directory. Never use a partial
+    // listing or substitute a different filename for undecodable bytes.
+    if (args.includes('-z')) {
+      const listing = decodeUtf8Strict(stdout);
+      if (listing === null || stderr.length) return { ok: false, stdout: '', code: null };
+      return { ok: true, stdout: listing, code: 0 };
+    }
     return { ok: true, stdout: stdout.toString().trim(), code: 0 };
   } catch (err) {
     const e = err as { stdout?: string; code?: unknown };
@@ -113,8 +122,42 @@ export type PlanScratchRefusal =
   | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
   | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string };
 
+async function scratchChanges(root: string): Promise<string[] | null> {
+  // A poll must not refresh the index whose identity it is about to check.
+  // Disabling rename detection keeps each path in a single NUL-delimited record.
+  const status = await gitRead(path.join(root, rel), [
+    '--no-optional-locks',
+    'status',
+    '--porcelain=v2',
+    '-z',
+    '--untracked-files=all',
+    '--no-renames',
+  ]);
+  if (!status.ok) return null;
+  const records = status.stdout.split('\0');
+  if (records.pop() !== '') return null;
+  const paths: string[] = [];
+  for (const record of records) {
+    if (record.startsWith('? ')) {
+      paths.push(record.slice(2));
+      continue;
+    }
+    // Ordinary records have eight fields before the path, unmerged ones ten.
+    // Only the second status letter describes the working tree.
+    const fields = record.startsWith('1 ') ? 8 : record.startsWith('u ') ? 10 : 0;
+    if (!fields) return null;
+    let start = 0;
+    for (let i = 0; i < fields; i++) {
+      start = record.indexOf(' ', start) + 1;
+      if (!start) return null;
+    }
+    if (record[3] !== '.') paths.push(record.slice(start));
+  }
+  return paths.sort();
+}
+
 // Discard can sit in a tab or a queue while the answer changes. Bind it to
-// this registration and its Git state, including answers only in the index.
+// this registration, its Git state and changes outside the index.
 async function unownedAnswer(root: string, state: string): Promise<PlanScratchRefusal> {
   const admin = path.dirname(state);
   const digest = createHash('sha256');
@@ -128,6 +171,19 @@ async function unownedAnswer(root: string, state: string): Promise<PlanScratchRe
       if (entry.kind !== 'file') return { reason: 'plan_merge_unverified' };
       const { ino, ctimeNs } = entry.stats;
       digest.update(`${file}:${ino}:${ctimeNs}\n`);
+    }
+    const changes = await scratchChanges(root);
+    if (!changes) return { reason: 'plan_merge_unverified' };
+    for (const file of changes) {
+      const entry = await lstatNoFollow(root, rel + '/' + file, { strict: true, bigint: true });
+      // Deleted paths have no inode. NUL separates even names containing newlines.
+      digest.update(file + '\0');
+      if (!entry) {
+        digest.update('missing\0');
+        continue;
+      }
+      const { ino, ctimeNs, size } = entry.stats;
+      digest.update(`${ino}:${ctimeNs}:${size}\0`);
     }
   } catch (err) {
     if (isResourceLimitError(err)) throw err;

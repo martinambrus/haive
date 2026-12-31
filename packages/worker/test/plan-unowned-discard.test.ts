@@ -231,6 +231,47 @@ it('logs discard refusals and the removed commit and gives a next step for a loc
   }
 });
 
+it.each(['an unstaged edit', 'a second edit', 'a new untracked file'])(
+  'refuses a stale Discard after %s in the scratch',
+  async (change) => {
+    const { dir: root } = await checkout.copy();
+    const scratch = join(root, '.haive/worktrees/plan-merge');
+    git(root, 'worktree', 'add', '--detach', scratch);
+    const tracked = join(scratch, 'my answer');
+    await writeFile(tracked, 'saved');
+    git(scratch, 'add', 'my answer');
+    git(scratch, 'commit', '-m', 'answer');
+    await writeFile(join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+    const repositoryId = randomUUID();
+    const userId = randomUUID();
+    const fake = createFakeDb({ repositories: schema.repositories, tasks: schema.tasks });
+    fake.insert(schema.repositories, {
+      id: repositoryId,
+      userId,
+      status: 'ready',
+      storagePath: root,
+    });
+    const db = fake.db as unknown as Database;
+    h.db = db;
+    const read = () => planScratchRefusal(db, repositoryId, root);
+    if (change === 'a second edit') await writeFile(tracked, 'first');
+    const before = await read();
+    if (before?.reason !== 'plan_merge_unowned') throw new Error('Expected an unowned answer');
+    expect(await read()).toEqual(before);
+
+    const file = change === 'a new untracked file' ? join(scratch, ' new\nnotes ') : tracked;
+    await writeFile(file, 'later');
+    const after = await read();
+    expect(after?.reason).toBe('plan_merge_unowned');
+    expect.soft(after).not.toEqual(before);
+    expect(await read()).toEqual(after);
+    expect(
+      await discardUnownedPlanMerge({ repositoryId, userId, scratchId: before.scratchId }),
+    ).toBe(false);
+    expect(await readFile(file, 'utf8')).toBe('later');
+  },
+);
+
 it('discards only the shown unowned detached scratch under the checkout lease and merge lock', async () => {
   const { dir: root } = await checkout.copy();
   const scratch = join(root, '.haive/worktrees/plan-merge');

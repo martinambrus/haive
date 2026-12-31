@@ -183,6 +183,34 @@ describe('plan merge admission after a failed conversation', () => {
     },
   );
 
+  it('refuses a stale Discard after a scratch edit and withholds the token if status fails', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-edit-'));
+    try {
+      await cp(template, root, { recursive: true });
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      git(root, 'worktree', 'add', '--detach', scratch);
+      await writeFile(path.join(scratch, 'answer'), 'staged');
+      git(scratch, 'add', 'answer');
+      const admin = path.join(root, '.git/worktrees/plan-merge');
+      await writeFile(path.join(admin, 'haive-plan-task'), randomUUID());
+      fake.patch(schema.repositories, REPO, { storagePath: root });
+      const url = '/' + REPO + '/plan/merge';
+      const get = async () =>
+        (await (await app.request(url)).json()) as { scratch: { scratchId: string } };
+      const before = await get();
+      await writeFile(path.join(scratch, 'answer'), 'unstaged');
+      const res = await app.request(url + '/unowned?scratchId=' + before.scratch.scratchId, {
+        method: 'DELETE',
+      });
+      expect.soft(res.status).toBe(409);
+      expect.soft(discardUnownedPlanMerge).not.toHaveBeenCalled();
+      await writeFile(path.join(admin, 'index'), 'broken');
+      expect((await get()).scratch).toEqual({ reason: 'plan_merge_unverified' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['running', 'failed'])(
     'blocks GET and DELETE for a shared folder with a %s owner',
     async (status) => {
