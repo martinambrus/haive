@@ -455,6 +455,39 @@ describe('revertKnowledgeBase', () => {
     expect(await show('diff', '--cached', '--name-only')).toBe(KB_DIR + '/added.md\n');
   });
 
+  it('restores a staged version that a competing commit did not take', async ({
+    onTestFinished,
+  }) => {
+    await makeRepo(true);
+    // A person staged their own version, then put the file back as HEAD has it.
+    await writeFile(tracked(), 'person staged\n');
+    await git(repo, ['add', '--', selected]);
+    await writeFile(tracked(), 'original\n');
+    const run = gitExec.gitRun;
+    const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1][0] === 'update-ref')
+        await git(repo, ['commit', '--allow-empty', '--only', '-qm', 'other']);
+      return run(...args);
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const empty = { findFirst: async () => null };
+    const review = await fingerprintKnowledge(repo, KB_PATHSPECS, 'commit');
+    await expect(
+      commitKnowledgeTrees({
+        workspace: repo,
+        paths: [selected, KB_DIR + '/added.md'],
+        expected: new Map(review.dirty.map((entry) => [entry.path, entry])),
+        message: 'sync',
+        db: { query: { users: empty, tasks: empty } } as never,
+        taskId: 't',
+        userId: 'u',
+      }),
+    ).rejects.toThrow(/HEAD/);
+    expect(await show('show', ':' + selected)).toBe('person staged\n');
+  });
+
   it('reopens without staging a revert when a plain commit takes the knowledge entries', async ({
     onTestFinished,
   }) => {

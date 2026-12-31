@@ -138,7 +138,8 @@ async function restoreKnowledgeIndex(
   // A plain commit can take our staged entries without changing the index.
   // Restoring one that now matches HEAD would stage a revert of that commit.
   const head = await knowledgeHead(workspace);
-  let pending: Set<string> | undefined;
+  // Only a path the competing commit changed, and whose index entry it now holds, was taken.
+  let taken: Set<string> | undefined;
   if (head && head !== parent) {
     const diff = await gitRun(
       workspace,
@@ -147,7 +148,25 @@ async function restoreKnowledgeIndex(
       { encoding: 'latin1' },
     );
     if (diff.code !== 0) throw new Error('Cannot check the knowledge index against the new HEAD.');
-    pending = new Set(diff.stdout.split('\0'));
+    const pending = new Set(diff.stdout.split('\0'));
+    const moved = await gitRun(
+      workspace,
+      [
+        'diff-tree',
+        '--no-commit-id',
+        '-r',
+        '--no-renames',
+        '--name-only',
+        '-z',
+        ...(parent ? [parent, head] : ['--root', head]),
+        '--',
+        ...roots,
+      ],
+      STORED_OBJECTS_GIT_ENV,
+      { encoding: 'latin1' },
+    );
+    if (moved.code !== 0) throw new Error('Cannot read what the new HEAD changed.');
+    taken = new Set(moved.stdout.split('\0').filter((path) => path && !pending.has(path)));
   }
   const records: string[] = [];
   const intent: string[] = [];
@@ -156,7 +175,7 @@ async function restoreKnowledgeIndex(
     const added = staged.get(path);
     // Do not roll back a later index write from the terminal.
     if (old === added || current.get(path) !== added) continue;
-    if (pending && !pending.has(path)) continue;
+    if (taken?.has(path)) continue;
     if (old?.startsWith('intent ')) {
       intent.push(path);
       if (!added) continue;
