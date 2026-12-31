@@ -4,6 +4,7 @@ import { cp, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { TaskCancelledError } from '@haive/shared';
 import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { startGitHttpServer } from './support/git-http-fixture.js';
 import { adminGitOwner } from './support/git-owner.js';
@@ -125,9 +126,9 @@ it('refuses a tree tag at commit resolution and a missing ref by name', async ()
   await use(async (w) => {
     await expect(
       fetchScanRefs(w, { ...binding(), refs: [{ kind: 'tag', name: 'tree' }] }),
-    ).rejects.toThrow('tree');
+    ).rejects.toThrow('Scan fetch refused ref tree: not a commit');
     await expect(fetchScanRefs(w, { ...binding(), refs: [branch('absent')] })).rejects.toThrow(
-      'absent',
+      'Scan fetch refused missing ref absent',
     );
   });
 });
@@ -302,7 +303,7 @@ it('retains the workspace source checks on the fetch path and refuses credential
       '/redirect\n',
     );
     await expect(fetchScanRefs(w, { ...binding(), refs: [branch()] })).rejects.toThrow(
-      'could not complete',
+      'Scan git refused source objects/info/alternates',
     );
   });
 });
@@ -328,4 +329,137 @@ it('withholds a credential even when an error formats it as an object id', async
   ).catch((e: Error) => e.message);
   expect(typeof error).toBe('string');
   expect(JSON.stringify(error).includes(auth.secret)).toBe(false);
+});
+
+const commit = (cwd: string, message: string) => {
+  git(
+    cwd,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'commit',
+    '--allow-empty',
+    '-m',
+    message,
+  );
+  return git(cwd, 'rev-parse', 'HEAD');
+};
+it('updates retained branch refs after an advance and a rewrite, and moved tags', async () => {
+  await use(async (w) => {
+    const options = { ...binding(), refs: [branch(), { kind: 'tag' as const, name: 'release' }] };
+    await fetchScanRefs(w, options);
+    const advanced = commit(binding().repositoryRoot, 'advanced');
+    expect((await fetchScanRefs(w, options)).tips[0]!.sha).toBe(advanced);
+    git(binding().repositoryRoot, 'reset', '--hard', commits[1]!);
+    const rewritten = commit(binding().repositoryRoot, 'rewritten');
+    git(binding().repositoryRoot, 'tag', '-f', 'release', rewritten);
+    expect((await fetchScanRefs(w, options)).tips.map((t) => t.sha)).toEqual([
+      rewritten,
+      rewritten,
+    ]);
+  });
+});
+it('refuses a retained a versus a/b conflict naming both refs', async () => {
+  const source = binding().repositoryRoot;
+  git(source, 'branch', 'a');
+  await use(async (w) => {
+    await fetchScanRefs(w, { ...binding(), refs: [branch('a')] });
+    git(source, 'branch', '-D', 'a');
+    git(source, 'branch', 'a/b');
+    await expect(fetchScanRefs(w, { ...binding(), refs: [branch('a/b')] })).rejects.toThrow(
+      'Scan fetch refused conflicting refs refs/scan/heads/a/b and refs/scan/heads/a',
+    );
+  });
+});
+it.each(['GIT_OBJECT_DIRECTORY', 'GIT_CONFIG_PARAMETERS', 'GIT_ALLOW_PROTOCOL'])(
+  'refuses caller environment override %s',
+  async (key) => {
+    await use(async (w) => {
+      await expect(
+        w.run(['rev-parse', '--git-dir'], {
+          env: { [key]: key === 'GIT_ALLOW_PROTOCOL' ? 'ext:file' : '/redirect' },
+        }),
+      ).rejects.toThrow('Scan git refused environment override');
+    });
+  },
+);
+it('refuses remote guard objects instead of allowing an environment bypass', async () => {
+  await use(async (w) => {
+    await expect(
+      w.run(['rev-parse', '--git-dir'], {
+        guardedRemote: { GIT_OBJECT_DIRECTORY: '/redirect' } as unknown as boolean,
+      }),
+    ).rejects.toThrow('Scan git refused environment override');
+  });
+});
+it('names main-fix rather than the existing main when a ref is missing', async () => {
+  await use(async (w) => {
+    await expect(
+      fetchScanRefs(w, { ...binding(), refs: [branch(), branch('main-fix')] }),
+    ).rejects.toThrow('Scan fetch refused missing ref main-fix');
+  });
+});
+it('stops unrelated three-commit histories at the depth actually reached', async () => {
+  const source = binding().repositoryRoot;
+  git(source, 'checkout', '--orphan', 'unrelated');
+  for (let i = 0; i < 3; i++) commit(source, `unrelated ${i}`);
+  git(source, 'branch', '-f', 'main', commits[2]!);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch(), branch('unrelated')],
+        until: { mergeBase: [0, 1] },
+        deepenStep: 2,
+      }),
+    ).rejects.toThrow('Scan history refused at depth 3: merge base not reachable from named refs');
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch'))).toHaveLength(2);
+  });
+});
+it('surfaces cancellation before starting git and after a child returns', async () => {
+  for (const before of [true, false]) {
+    const controller = new AbortController();
+    if (before) controller.abort();
+    const run = vi.fn<ScanGitWorkspace['run']>(async () => {
+      controller.abort();
+      return { code: -1, stdout: '', stderr: '' };
+    });
+    await expect(
+      fetchScanRefs(
+        { run },
+        {
+          ...binding(),
+          refs: [branch()],
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    if (before) expect(run).not.toHaveBeenCalled();
+  }
+});
+it.each(['cat-file', 'rev-parse'])('does not treat a killed %s as absence', async (command) => {
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes(command) ? -1 : 0,
+    stdout: args.includes('rev-parse') ? commits[5]! : '',
+    stderr: '',
+  }));
+  await expect(
+    fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch()],
+        until: { commit: commits[0]! },
+      },
+    ),
+  ).rejects.toThrow('Scan git gave no answer');
+});
+it('names a fetch timeout explicitly without probing refs', async () => {
+  const run = vi.fn<ScanGitWorkspace['run']>(async () => ({ code: 124, stdout: '', stderr: '' }));
+  await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch()] })).rejects.toThrow(
+    'Scan fetch timed out',
+  );
+  expect(run).toHaveBeenCalledTimes(1);
 });
