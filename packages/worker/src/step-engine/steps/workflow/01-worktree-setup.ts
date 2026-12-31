@@ -461,8 +461,9 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     await pruneWorktreesBeforeAdd(ctx.repoPath);
     const isRegistered = await isWorktreeRegistered(ctx.repoPath, worktreePath);
 
+    const branchLog = { taskId: ctx.taskId, worktreePath: relative, branchName };
     if (isRegistered) {
-      ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'reusing existing worktree');
+      ctx.logger.info(branchLog, 'reusing existing worktree');
     } else {
       const entry = await lstatNoFollow(ctx.repoPath, relative, { strict: true }).catch(
         rethrowWorktreePathError,
@@ -534,7 +535,10 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
           { code: result.code, [LOG_DETAILS_ONLY]: true },
         );
       }
-      ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'worktree branch resolved');
+      ctx.logger.info(
+        { ...branchLog, branchExists: branchExists.code === 0 },
+        'worktree branch resolved',
+      );
     }
 
     let baseCommit: string | null;
@@ -580,7 +584,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     await carryUntrackedForTask(ctx.db, ctx.taskId, ctx.repoPath, worktreePath);
 
     const sandboxWorktree = sandboxWorktreePath(ctx.sandboxWorkdir, branchName);
-    ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'worktree created');
+    ctx.logger.info({ ...branchLog, base }, 'worktree created');
     return {
       mode: 'worktree',
       worktreePath,

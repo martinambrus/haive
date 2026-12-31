@@ -426,6 +426,37 @@ it('does not publish the saved path for a superseded step', async () => {
   }
 });
 
+it('logs the branch decision, base and reuse without absolute paths', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, apply, dir } = setupFeature(root);
+    const info = vi.fn();
+    ctx.logger = { ...logger, info } as never;
+    const fields = {
+      taskId: ctx.taskId,
+      worktreePath: '.haive/worktrees/feat',
+      branchName: 'feat',
+    };
+    await apply();
+    await apply();
+    await git(root, ['worktree', 'remove', dir]);
+    await apply();
+    expect(info).toHaveBeenCalledWith(
+      { ...fields, branchExists: false },
+      'worktree branch resolved',
+    );
+    expect(info).toHaveBeenCalledWith(
+      { ...fields, branchExists: true },
+      'worktree branch resolved',
+    );
+    expect(info).toHaveBeenCalledWith({ ...fields, base: 'main' }, 'worktree created');
+    expect(info).toHaveBeenCalledWith(fields, 'reusing existing worktree');
+    expect(JSON.stringify(info.mock.calls)).not.toContain(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('sets successive orphans aside with their files and warns before reusing the path', async () => {
   const root = await setupRepo();
   const { ctx, fake, warn, parent, dir, apply } = setupFeature(root);
