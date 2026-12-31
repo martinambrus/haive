@@ -1018,6 +1018,26 @@ describe('manual external knowledge-base review', () => {
     return { state, parked, commit, enqueue, resume: () => advance([makeProvider()]) };
   }
 
+  it('explains an unavailable optional call before Continue on a clean KB', async () => {
+    const { state, parked, commit, enqueue, resume } = await parkReview(false);
+    expect(parked).toMatchObject({
+      status: 'waiting_form',
+      formSchema: {
+        fields: [],
+        submitLabel: 'Continue',
+        description:
+          'The optional CLI call was unavailable. Select Continue to proceed without its result.',
+      },
+    });
+    Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+    expect(await resume()).toMatchObject({
+      status: 'done',
+      output: { decision: 'not_reviewed', reviewedThrough: null },
+    });
+    expect(commit).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ taskStepId: 'ts-1' }));
+  });
+
   it('applies only the KB edits shown before a provider became available', async () => {
     const { state, parked, commit, enqueue, resume } = await parkReview(true);
     expect(parked).toMatchObject({
@@ -1051,7 +1071,7 @@ describe('plan writers through the real runner dispatch', () => {
     broken = false,
     writer: StepDefinition = planChatStep as StepDefinition,
     maxChars = writer.metadata.id === '01-plan-chat' ? 18_000 : 32_000,
-    manual?: 'failed' | 'no provider' | 'refused',
+    manual?: 'failed' | 'no provider' | 'refused' | 'budget',
   ) => {
     const state = freshState();
     if (manual) state.autoContinue = false;
@@ -1281,6 +1301,29 @@ describe('plan writers through the real runner dispatch', () => {
           expect(enqueue).toHaveBeenCalledTimes(retry ? 1 : 0);
         },
       );
+
+      it('explains the unavailable call in manual mode when the prompt exceeds its budget', async () => {
+        const { result, enqueue, resume, state } = await run(
+          false,
+          writer as StepDefinition,
+          8_000,
+          'budget',
+        );
+        expect(result).toMatchObject({
+          status: 'waiting_form',
+          formSchema: {
+            fields: [],
+            submitLabel: 'Continue',
+            description:
+              'The optional CLI call was unavailable. Select Continue to proceed without its result.',
+          },
+        });
+        Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+        const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
+        expect((await resume()).status).toBe('done');
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+      });
 
       it.each(['failed', 'no provider', 'refused'] as const)(
         'proceeds without another optional call (%s)',
