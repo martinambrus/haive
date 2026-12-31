@@ -191,7 +191,9 @@ describe('logging in through a row', () => {
     docker.inUse.add(userVolume);
     const result = await attempt(row(GATEWAY));
     expect(result).toMatchObject({ ok: false });
-    expect((result as { error: string }).error).toMatch(/in use/);
+    expect((result as { error: string }).error).toBe(
+      'codex: the login stored for another address is still in use by agent runs or terminals; stop or close them, then log in again.',
+    );
     expect(login.create).not.toHaveBeenCalled();
   });
 

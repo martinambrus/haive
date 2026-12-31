@@ -226,7 +226,7 @@ export async function prepareLoginVolumes(
           await runner.removeStoppedContainersUsingVolume?.(volume);
           const removed = await runner.volumeRemove(volume);
           if (!removed.ok) {
-            return `${row.name}: the login stored for another address is still in use. Close the terminals using it, then log in again.`;
+            return `${row.name}: the login stored for another address is still in use by agent runs or terminals; stop or close them, then log in again.`;
           }
         }
         const wanted = JSON.stringify(madeFor);
