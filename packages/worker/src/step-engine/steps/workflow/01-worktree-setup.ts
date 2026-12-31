@@ -243,7 +243,12 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     const currentBranchError = error
       ? `could not read the checkout's current branch: ${error}`
       : null;
-    const status = await gitRun(ctx.repoPath, ['--no-optional-locks', 'status', '--porcelain']);
+    const status = await gitRun(ctx.repoPath, [
+      '--no-optional-locks',
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+    ]);
     // Never PROPOSE a name that already exists here. `git worktree add <path> <branch>`
     // adopts an existing branch and its commits instead of forking the base 00a-sync-base
     // freshened, and when that branch's worktree is still registered the new task silently

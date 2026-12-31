@@ -88,6 +88,18 @@ describe('nextFreeBranchName', () => {
 });
 
 describe('01 worktree setup detect', () => {
+  it('reports a dirty checkout even when status.showUntrackedFiles is no', async () => {
+    const root = await setupRepo();
+    try {
+      await git(root, ['config', 'status.showUntrackedFiles', 'no']);
+      expect((await worktreeSetupStep.detect!(mkCtx(root))).isClean).toBe(true);
+      await writeFile(path.join(root, 'new.txt'), 'new\n');
+      expect((await worktreeSetupStep.detect!(mkCtx(root))).isClean).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('proposes the plain title-derived name when the branch is free', async () => {
     const root = await setupRepo();
     try {
