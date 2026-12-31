@@ -328,6 +328,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
+      ...(review.complete && review.changes.length
+        ? [
+            'Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own.',
+          ]
+        : []),
       ...(review.complete && !review.changes.length
         ? [
             'These edits may come from an earlier run. Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
@@ -466,7 +471,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         return {
           ...base,
           decision: 'declined',
-          summary: `Reverted the uncommitted knowledge-base edits. ${review.complete ? WATERMARK_HELD : review.summary}`,
+          summary: `Reverted the uncommitted knowledge-base and learnings edits. ${review.complete ? WATERMARK_HELD : review.summary}`,
         };
       }
       const keptResult =

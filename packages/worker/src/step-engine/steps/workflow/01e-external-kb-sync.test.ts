@@ -168,6 +168,9 @@ describe('form', () => {
     expect(schema?.description).toContain('teammate: add billing export');
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+    expect(schema?.description).toMatch(
+      /Unticking reverts every uncommitted knowledge-base and learnings edit.*including your own/,
+    );
   });
 });
 
