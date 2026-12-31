@@ -193,6 +193,36 @@ describe('gate-2 live browser bring-up', () => {
     warn.mockClear();
   });
 
+  function failBrowserOutput(error: Error) {
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, step) => {
+      // The earlier browser role read can use the same step. Fail only the address lookup.
+      if (step === '08a-browser-verify' && m.hasWorkspaceEntry.mock.calls.length) throw error;
+      return null;
+    });
+  }
+
+  it.each(['view', 'target', 'output'])(
+    'keeps a failed browser state read (%s) out of Reject',
+    async (stage) => {
+      const error = Object.assign(new Error('private bound value'), {
+        code: '08006',
+        params: ['private bound value'],
+      });
+      if (stage === 'view') m.resolveTaskBrowserView.mockRejectedValueOnce(error);
+      else if (stage === 'target') m.resolveDdevWorkspace.mockRejectedValueOnce(error);
+      else failBrowserOutput(error);
+      await expectAcquisitionFailure('Database operation failed');
+      expect(m.ensureDdevWithProgress).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith({ errorClass: 'Error', code: '08006' }, expect.any(String));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private bound value');
+    },
+  );
+
+  it('defers a refusal while reading the browser output', async () => {
+    failBrowserOutput(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+  });
+
   it.each([m.resolveTaskBrowserView, m.ensureDdevWithProgress])(
     'defers a refusal before gate 2 can hand it to the implementer (case %#)',
     async (read) => {

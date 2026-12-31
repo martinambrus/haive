@@ -886,7 +886,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // runner and the non-DDEV app-runner. Admission waits should retry before
     // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
-    let acquiring: 'app' | 'ddev' | null = null;
+    // The browser choice, target and saved address come from Haive before either runner starts.
+    let acquiring: 'state' | 'app' | 'ddev' | null = 'state';
     let directChosen = false;
     let directAccess = false;
     try {
@@ -909,7 +910,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           ctx.db,
           ctx.taskId,
           '08a-browser-verify',
-        );
+        ).catch(deferRuntimeRefusal);
         const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
         const setupUrls = browserSetupUrls(setup);
         if (target.kind === 'ddev') {
@@ -975,8 +976,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
         throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
+      const { name: errorClass, code } = safeErrorDetails(err);
       ctx.logger.warn(
-        { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
+        { errorClass, code, ...bootFailureDetails(err) },
         'gate-2 live browser bring-up failed',
       );
       // DDEV also boots the project during acquisition. Reject can report a project
@@ -994,6 +996,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           err.reason === 'foreign-runner' ||
           err.reason === 'restore_failed');
       const acquisitionFailed =
+        acquiring === 'state' ||
         collision ||
         useGenericReason ||
         (acquiring === 'ddev' &&
