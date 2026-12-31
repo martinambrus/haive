@@ -36,7 +36,11 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { appOutputFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
+import {
+  appOutputFailureReason,
+  runnerFailureDetails,
+  scrubBootOutput,
+} from '../../../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
@@ -619,7 +623,7 @@ async function maybeWireDdevXdebug(
     });
   } catch (err) {
     rtLog.warn(
-      { taskId: ctx.taskId, err: err instanceof Error ? err.message : String(err) },
+      { taskId: ctx.taskId, container: handle.container, ...runnerFailureDetails(err) },
       'xdebug wiring failed (app unaffected)',
     );
   }
@@ -667,7 +671,7 @@ async function maybeExposeDdevDbPort(
     await ensureDdevDbForward(handle, ctx.taskId, engine);
   } catch (err) {
     rtLog.warn(
-      { taskId: ctx.taskId, err: err instanceof Error ? err.message : String(err) },
+      { taskId: ctx.taskId, container: handle.container, ...runnerFailureDetails(err) },
       'db-port exposure failed (app unaffected)',
     );
   }

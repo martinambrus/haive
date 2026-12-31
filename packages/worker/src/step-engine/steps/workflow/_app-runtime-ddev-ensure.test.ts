@@ -7,6 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn, info: vi.fn() }) },
+}));
+const wireXdebug = vi.hoisted(() => vi.fn());
+const forwardDb = vi.hoisted(() => vi.fn());
+import { configService } from '@haive/shared';
+
 const { ensureDdevStarted, ddevPrimaryUrl, passThrough } = vi.hoisted(() => ({
   ensureDdevStarted: vi.fn(),
   ddevPrimaryUrl: vi.fn(),
@@ -36,6 +45,8 @@ vi.mock('node:timers/promises', async (original) => ({
 vi.mock('../../../sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../sandbox/ddev-runner.js')>()),
   ensureDdevStarted,
+  ensureDdevXdebug: wireXdebug,
+  ensureDdevDbForward: forwardDb,
   ddevPrimaryUrl,
 }));
 vi.mock('../../../sandbox/ddev-config-yaml-guard.js', passThrough('checkDdevConfigYaml'));
@@ -83,6 +94,40 @@ const ctx = {
 describe('ensureDdevWithProgress', () => {
   beforeEach(() => {
     ensureDdevStarted.mockReset();
+  });
+
+  it('logs only termination details for Xdebug and database wiring failures', async () => {
+    const output = randomBytes(16).toString('hex');
+    const failure = Object.assign(new Error(output), { code: 17, stderr: output });
+    wireXdebug.mockRejectedValueOnce(failure);
+    forwardDb.mockRejectedValueOnce(failure);
+    const enabled = vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+    const findFirst = async () => ({ debugMode: true, exposeDbPort: true });
+    const db = { query: { tasks: { findFirst } } } as unknown as Database;
+    ensureDdevStarted.mockImplementationOnce(async (_task, _subpath, opts) => {
+      await opts.onReady(HANDLE);
+      return HANDLE;
+    });
+    warn.mockClear();
+    try {
+      await expect(ensureDdevWithProgress({ taskId: 'task-1', db }, SUBPATH)).resolves.toBe(HANDLE);
+    } finally {
+      enabled.mockRestore();
+    }
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+    for (const message of ['xdebug wiring', 'db-port exposure']) {
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          taskId: 'task-1',
+          container: HANDLE.container,
+          name: 'Error',
+          code: 17,
+          exitCode: 17,
+          reason: 'nonzero_exit',
+        }),
+        expect.stringContaining(message),
+      );
+    }
   });
 
   it('forwards the project check inside the ensure with its progress callbacks', async () => {
