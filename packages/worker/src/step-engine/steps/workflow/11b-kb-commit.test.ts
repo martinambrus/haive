@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -276,6 +276,85 @@ describe('11b knowledge changes', () => {
     await expect(
       kbCommitStep.apply(ctx, applyArgs(detected, { commit: true })),
     ).rejects.toMatchObject({ notice: true, reuseFormValues: true });
+  });
+
+  it.for(['automatic', 'ticked'])(
+    'refuses a credential in the %s file and restores the index',
+    async (mode, { onTestFinished }) => {
+      const { dir, ctx, fake } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      const value = randomBytes(24).toString('hex');
+      await write(dir, mine, 'staged personal edit');
+      await git(dir, ['add', '--', mine]);
+      await write(dir, mine, 'password = "' + value + '"');
+      await write(dir, revised, 'clean');
+      const automatic = mode === 'automatic';
+      fake.insert(schema.taskSteps, {
+        id: randomUUID(),
+        taskId: ctx.taskId,
+        stepId: '11-phase-8-learning',
+        round: 1,
+        status: 'done',
+        output: { written: automatic ? [mine, revised] : [revised] },
+      });
+      const detected = await kbCommitStep.detect!(ctx);
+      const before = await git(dir, ['ls-files', '-s']);
+      const personalIndex = await git(dir, ['ls-files', '-s', '--', mine]);
+      const head = await git(dir, ['rev-parse', 'HEAD']);
+      if (!automatic)
+        fake.insert(schema.taskEvents, {
+          id: randomUUID(),
+          taskId: ctx.taskId,
+          taskStepId: ctx.taskStepId,
+          eventType: 'step.form_submitted',
+          createdAt: new Date(),
+        });
+      const result = kbCommitStep.apply(ctx, {
+        ...applyArgs(detected, { commit: true, additionalPaths: automatic ? [] : [mine] }),
+        autoSubmitted: automatic ? true : undefined,
+      });
+      await expect(result).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true });
+      await expect(result).rejects.toThrow(mine);
+      await expect(result).rejects.toThrow('credential assignment');
+      await expect(result).rejects.not.toThrow(value);
+      expect(await git(dir, ['ls-files', '-s'])).toBe(before);
+      expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+      const next = await kbCommitStep.detect!(ctx);
+      const form = kbCommitStep.form!(ctx, next)!;
+      expect(form.fields.find((f) => f.id === 'additionalPaths')).toMatchObject({
+        options: expect.arrayContaining([expect.objectContaining({ value: mine })]),
+      });
+      vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+      await kbCommitStep.apply(
+        stubCtx,
+        applyArgs(next, { commit: true, additionalPaths: [revised] }),
+      );
+      expect((await git(dir, ['show', '--format=', '--name-only'])).trim()).toBe(revised);
+      expect(await git(dir, ['ls-files', '-s', '--', mine])).toBe(personalIndex);
+    },
+  );
+
+  it('warns without blocking on incomplete coverage and ignores unrelated staged credentials', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await write(dir, mine, 'password = "' + randomBytes(24).toString('hex') + '"');
+    await git(dir, ['add', '--', mine]);
+    await write(dir, proposal, 'binary\0content');
+    const detected = await kbCommitStep.detect!(ctx);
+    const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    await expect(
+      kbCommitStep.apply(
+        stubCtx,
+        applyArgs(detected, {
+          commit: true,
+          additionalPaths: [proposal],
+        }),
+      ),
+    ).resolves.toMatchObject({ committed: true });
+    expect(warn).toHaveBeenCalledWith(stubCtx, [expect.stringContaining('INCOMPLETE')]);
+    expect((await git(dir, ['show', '--format=', '--name-only'])).trim()).toBe(proposal);
   });
 
   it('commits a ticked path without expanding a measured wildcard filename', async ({

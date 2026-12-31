@@ -23,6 +23,8 @@ import {
   KB_PATHSPECS,
   MAX_NAMED_PATHS,
   commitKnowledgeTrees,
+  KnowledgeCredentialError,
+  warnKnowledgeScan,
   gitRun,
   fingerprintKnowledge,
   measuredKnowledgePaths,
@@ -47,6 +49,8 @@ interface KbCommitDetect {
   /** A parked form must remember both the choices it offered and the exact versions shown. */
   snapshot?: KnowledgeBaseline;
   automatic?: string[];
+  /** A refused selection stays individually editable across further reopens. */
+  explicitSelection?: boolean;
   measured?: string[];
   changedProposal?: string[];
   /** A prior answer on this same row must not count for a refreshed form. */
@@ -193,7 +197,13 @@ async function latestSubmissionId(ctx: StepContext) {
 
 // A reopen reuses this pass's context, but the runner removes human-only
 // answers before reconciliation. Only the refreshed, parked form may inherit ticks.
-const reviewTicks = new WeakMap<StepContext, Map<string, string>>();
+const reviewTicks = new WeakMap<
+  StepContext,
+  {
+    ticks: Map<string, string>;
+    explicitSelection?: boolean;
+  }
+>();
 
 export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   humanOnlyFormFields: ['additionalPaths'],
@@ -282,6 +292,9 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       dirtyFiles,
       snapshot,
       ...choices,
+      ...(reviewTicks.get(ctx)?.explicitSelection
+        ? { automatic: [], explicitSelection: true }
+        : {}),
       priorSubmissionId: await latestSubmissionId(ctx),
       statusSummary: lines.join('\n') || 'No knowledge-base changes pending.',
       knowledgeDiffArtifactPath,
@@ -349,7 +362,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   // The runner strips human-only answers before reusing them. Offer inline fixes
   // only on the fresh, parked review, never in the unattended answer it saves.
   async reconcileReusedFormValues(ctx, detected, prior) {
-    const ticks = reviewTicks.get(ctx);
+    const ticks = reviewTicks.get(ctx)?.ticks;
     if (ticks) {
       reviewTicks.delete(ctx);
       const automatic = new Set(detected.automatic);
@@ -385,17 +398,17 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         summary: (result.committed ? 'Committed the selected knowledge changes. ' : '') + note,
       };
     };
-    function reopen(message: string): never {
-      if (!autoSubmitted && snapshot) {
-        const selected = new Set(values.additionalPaths);
-        reviewTicks.set(
-          ctx,
-          new Map(
+    function reopen(message: string, refused?: string[]): never {
+      if (snapshot && (!autoSubmitted || refused)) {
+        const selected = new Set(refused ?? values.additionalPaths);
+        reviewTicks.set(ctx, {
+          explicitSelection: !!refused || args.detected.explicitSelection,
+          ticks: new Map(
             snapshot.dirty
               .filter(({ path }) => selected.has(path))
               .map(({ path, identity }) => [path, identity]),
           ),
-        );
+        });
       }
       throw new ReopenStepFormError(message, { notice: true, reuseFormValues: true });
     }
@@ -500,7 +513,13 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       db: ctx.db,
       userId: ctx.userId,
       taskId: ctx.taskId,
+      signal: ctx.signal,
+    }).catch((error: unknown) => {
+      // Even automatic paths need a checkbox so a reviewer can exclude a finding.
+      if (error instanceof KnowledgeCredentialError) reopen(error.message, paths);
+      throw error;
     });
+    await warnKnowledgeScan(ctx, result);
     if (result.committed) {
       ctx.logger.info(
         { commitSha: result.commitSha, taskId: ctx.taskId },

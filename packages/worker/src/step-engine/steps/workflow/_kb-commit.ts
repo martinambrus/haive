@@ -2,6 +2,14 @@ import { toolingDisplayJson } from '@haive/shared/tooling-context';
 import { code } from '../../markdown-literal.js';
 
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
+import {
+  ReopenStepFormError,
+  StepSupersededError,
+  TaskCancelledError,
+  type StepContext,
+} from '../../step-definition.js';
+import { warnStep } from '../../../project-state/branch-revert.js';
+import { scanStagedCredentials, stagedCredentialsWarning } from './_staged-credentials.js';
 import type { Database } from '@haive/database';
 import { createHash } from 'node:crypto';
 import {
@@ -34,6 +42,20 @@ export interface KbCommitResult {
   commitSha: string | null;
   message: string;
   left?: string[];
+  credentialWarning?: string;
+}
+
+export class KnowledgeCredentialError extends ReopenStepFormError {}
+
+// Like gate 3, incomplete coverage is a best-effort warning after the commit.
+export async function warnKnowledgeScan(ctx: StepContext, result: KbCommitResult) {
+  if (!result.credentialWarning) return;
+  try {
+    await warnStep(ctx, [result.credentialWarning]);
+  } catch (error) {
+    if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+    ctx.logger.warn({ taskId: ctx.taskId }, 'Could not save knowledge credential scan warning');
+  }
 }
 
 export const displayKnowledgePath = (file: string) => code(toolingDisplayJson(file));
@@ -172,6 +194,7 @@ export async function commitKnowledgeTrees(
     db: Database;
     userId: string;
     taskId: string;
+    signal?: AbortSignal;
   } & ({ paths: readonly string[] } | { review: KnowledgeReview }),
 ): Promise<KbCommitResult> {
   const { workspace, message } = opts;
@@ -208,6 +231,7 @@ export async function commitKnowledgeTrees(
   if (!roots.length) return empty;
   const before = await knowledgeIndex(workspace, roots);
   let staged: Map<string, string> | undefined;
+  let credentialWarning: string | null = null;
   try {
     // The commit snapshot already excluded recovery files. Combining the exclusions with
     // a single literal file can make Git silently skip an untracked addition.
@@ -216,6 +240,15 @@ export async function commitKnowledgeTrees(
     staged = await knowledgeIndex(workspace, roots);
     const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
+    const scan = await scanStagedCredentials(workspace, { pathspecs: scope, signal: opts.signal });
+    credentialWarning = stagedCredentialsWarning(scan);
+    if (scan.hits.length || scan.omitted) {
+      throw new KnowledgeCredentialError(
+        'Commit refused. Remove the possible credentials or deselect the affected changes and submit again.\n\n' +
+          credentialWarning,
+        { notice: true, reuseFormValues: true },
+      );
+    }
     if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
   } catch (error) {
     await restoreKnowledgeIndex(
@@ -227,7 +260,12 @@ export async function commitKnowledgeTrees(
     throw error;
   }
   const sha = await gitRun(workspace, ['rev-parse', 'HEAD']);
-  return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, message };
+  return {
+    committed: true,
+    commitSha: sha.code === 0 ? sha.stdout.trim() : null,
+    message,
+    ...(credentialWarning ? { credentialWarning } : {}),
+  };
 }
 
 interface KnowledgePath {

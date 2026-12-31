@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { resolveExternalDrift } from './_external-drift.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -394,6 +395,52 @@ describe('a KB review that did not finish', () => {
       );
     },
   );
+
+  it('reopens 01e approval on a credential without advancing tracking or losing the proposal', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    const run = async (...args: string[]) => {
+      const result = await gitRun(worktreePath, args);
+      expect(result.code).toBe(0);
+      return result.stdout.trim();
+    };
+    await run('init', '-q');
+    await run(
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.com',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'base',
+    );
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const file = KB_DIR + '/billing.md';
+    const value = randomBytes(24).toString('hex');
+    await writeFile(path.join(worktreePath, file), 'password = "' + value + '"');
+    const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const { db, stamps } = fakeDb();
+    const context = ctx(db);
+    const result = externalKbSyncStep.apply(context, {
+      detected: detect({ worktreePath, kbBaseline, kbAfter }),
+      llmOutput: CHANGES,
+      formValues: { applyKbSync: true },
+      iteration: 0,
+      previousIterations: [],
+    });
+    await expect(result).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true });
+    await expect(result).rejects.toThrow(file);
+    await expect(result).rejects.toThrow('credential assignment');
+    await expect(result).rejects.not.toThrow(value);
+    expect(stamps).toHaveLength(0);
+    expect(await run('ls-files', '-s')).toBe('');
+    const next = await externalKbSyncStep.detect!(context);
+    expect(next).toMatchObject({ kbBaseline, kbAfter });
+    await apply(next, { llmOutput: CHANGES, formValues: { applyKbSync: false } }, db);
+    expect(await run('status', '--porcelain')).toBe('');
+  });
 
   it.each([true, false])('names unmeasured files left on disk (complete=%s)', async (complete) => {
     vi.restoreAllMocks();
