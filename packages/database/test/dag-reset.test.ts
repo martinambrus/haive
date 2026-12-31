@@ -172,7 +172,7 @@ it.each([false, true])(
       true,
       true,
     ]);
-    expect(fake.rows(schema.taskDagIssues)[0].mergeStatus).toBe('clean');
+    expect(fake.rows(schema.taskDagIssues)[0]?.mergeStatus).toBe('clean');
   },
 );
 

@@ -2473,7 +2473,7 @@ it('R6 refuses all remaining levels atomically, preserves merged work and replay
     expect(row.concerns).not.toContain('/private/repo');
     expect(row.concerns.length).toBeLessThan(1100);
   }
-  expect(h.rows[3].resolution).toBe('skipped');
+  expect(h.rows[3]!.resolution).toBe('skipped');
   expect(h.levels.every((l: Row) => l.checkpointedAt !== null)).toBe(true);
   expect(await loadDagOutcomeCounts(h.db, 'task')).toMatchObject({
     total: 4,
@@ -2516,7 +2516,7 @@ it('R6 a superseded hook result writes nothing', async () => {
     }),
   );
   await expect(h.run()).rejects.toBeInstanceOf(StepSupersededError);
-  expect(h.rows[0].outcome).toBe('pending');
+  expect(h.rows[0]!.outcome).toBe('pending');
   expect(h.operations.filter((o) => o.kind === 'write')).toEqual([]);
 });
 
@@ -2545,14 +2545,14 @@ it.each(['throw', 'fail-step', 'omitted'])(
     expect(h.step.errorMessage).toContain(
       kind === 'throw' ? 'ancestry probe fault' : 'record-and-continue',
     );
-    expect(h.rows[0].outcome).toBe('pending');
+    expect(h.rows[0]!.outcome).toBe('pending');
     expect(h.enqueued).toEqual([]);
   },
 );
 
 it('R6 does not call the hook after a coder was dispatched in this level', async () => {
   const h = fixture([issue('A'), issue('B', { outcome: 'pending' })]);
-  h.rows[0].cliInvocationId = 'already-dispatched';
+  h.rows[0]!.cliInvocationId = 'already-dispatched';
   const hook = vi.fn().mockResolvedValue('moved');
   refusalHook(h, hook);
   await h.run();
@@ -2616,8 +2616,8 @@ it('R6 retains a pre-existing worktree path until crash-safe cleanup replays', a
   refusalHook(h, hook);
   vi.mocked(gitRun).mockRejectedValueOnce(new Error('cleanup interrupted'));
   await expect(h.run()).rejects.toThrow('cleanup interrupted');
-  expect(h.rows[0].concerns).toMatch(/^DAG_HOST_DISPATCH_REFUSED:/);
-  expect(h.rows[0].worktreePath).toBe('/repo/A');
+  expect(h.rows[0]!.concerns).toMatch(/^DAG_HOST_DISPATCH_REFUSED:/);
+  expect(h.rows[0]!.worktreePath).toBe('/repo/A');
   expect((await h.run()).resolved).toBe(true);
   expect(hook).toHaveBeenCalledOnce();
   expect(h.enqueued).toEqual([]);
@@ -2642,9 +2642,9 @@ it('R6 explicit Retry evaluates the probe afresh against reopened persisted rows
     issueKey: 'A',
     title: 'A',
     level: 0,
-    outcome: h.rows[0].outcome,
-    resolution: h.rows[0].resolution,
-    concerns: h.rows[0].concerns,
+    outcome: h.rows[0]!.outcome,
+    resolution: h.rows[0]!.resolution,
+    concerns: h.rows[0]!.concerns,
   });
   fake.insert(schema.taskDagLevels, {
     dagPlanId: plan.id,
@@ -2657,17 +2657,17 @@ it('R6 explicit Retry evaluates the probe afresh against reopened persisted rows
       resetDagCurrentLevelForRetry(tx as never, taskId, false, true, [h.step.id]),
     ),
   ).toBe(1);
-  const reopened = fake.rows(schema.taskDagIssues)[0];
-  Object.assign(h.rows[0], {
+  const reopened = fake.rows(schema.taskDagIssues)[0]!;
+  Object.assign(h.rows[0]!, {
     outcome: reopened.outcome,
     resolution: reopened.resolution,
     concerns: reopened.concerns,
   });
-  h.levels[0].checkpointedAt = fake.rows(schema.taskDagLevels)[0].checkpointedAt;
+  h.levels[0]!.checkpointedAt = fake.rows(schema.taskDagLevels)[0]!.checkpointedAt;
   hook.mockResolvedValue('second refusal');
   expect((await h.run()).resolved).toBe(true);
   expect(hook).toHaveBeenCalledTimes(2);
-  expect(h.rows[0].concerns).toBe('DAG_HOST_DISPATCH_REFUSED: second refusal');
+  expect(h.rows[0]!.concerns).toBe('DAG_HOST_DISPATCH_REFUSED: second refusal');
   expect(h.enqueued).toEqual([]);
 });
 
@@ -2707,9 +2707,9 @@ it('R6 boot recovery of an orphaned executor keeps its refusal and never re-prob
     issueKey: 'A',
     title: 'A',
     level: 0,
-    outcome: h.rows[0].outcome,
-    resolution: h.rows[0].resolution,
-    concerns: h.rows[0].concerns,
+    outcome: h.rows[0]!.outcome,
+    resolution: h.rows[0]!.resolution,
+    concerns: h.rows[0]!.concerns,
   });
   await resetStepAndDownstream(
     fake.db as never,
@@ -2721,13 +2721,13 @@ it('R6 boot recovery of an orphaned executor keeps its refusal and never re-prob
     [],
     null,
   );
-  expect(fake.rows(schema.taskSteps)[0].status).toBe('pending');
-  Object.assign(h.rows[0], {
-    outcome: fake.rows(schema.taskDagIssues)[0].outcome,
-    resolution: fake.rows(schema.taskDagIssues)[0].resolution,
-    concerns: fake.rows(schema.taskDagIssues)[0].concerns,
+  expect(fake.rows(schema.taskSteps)[0]!.status).toBe('pending');
+  Object.assign(h.rows[0]!, {
+    outcome: fake.rows(schema.taskDagIssues)[0]!.outcome,
+    resolution: fake.rows(schema.taskDagIssues)[0]!.resolution,
+    concerns: fake.rows(schema.taskDagIssues)[0]!.concerns,
   });
-  h.levels[0].checkpointedAt = fake.rows(schema.taskDagLevels)[0].checkpointedAt;
+  h.levels[0]!.checkpointedAt = fake.rows(schema.taskDagLevels)[0]!.checkpointedAt;
   hook.mockResolvedValue(null);
   expect((await h.run()).resolved).toBe(true);
   expect(hook).toHaveBeenCalledOnce();
@@ -2745,7 +2745,7 @@ it.each(['killed', 'truncated'])(
     expect(h.enqueued).toHaveLength(1);
     // Stamped at the first dispatch itself, before any coder reset could stamp it.
     expect(h.levels[0].mergeState).toMatchObject({ coderDispatched: true });
-    Object.assign(h.invocations[0], {
+    Object.assign(h.invocations[0]!, {
       exitCode: kind === 'killed' ? 137 : 0,
       endedAt: new Date(),
       errorMessage: kind === 'truncated' ? OUTPUT_TRUNCATION_HEADLINE : null,
@@ -2757,12 +2757,12 @@ it.each(['killed', 'truncated'])(
     vi.mocked(resolveTaskDispatch).mockRejectedValueOnce(new Error('redispatch interrupted'));
     await expect(h.run()).rejects.toThrow('redispatch interrupted');
     expect(h.rows[0]).toMatchObject({ outcome: 'pending', cliInvocationId: null });
-    h.invocations[0].supersededAt = new Date();
+    h.invocations[0]!.supersededAt = new Date();
     hook.mockResolvedValue('must not refuse coders that already ran');
     await h.run();
     expect(hook).toHaveBeenCalledOnce();
     expect(h.enqueued).toHaveLength(2);
-    expect(h.rows[0].concerns ?? '').not.toContain('DAG_HOST_DISPATCH_REFUSED:');
+    expect(h.rows[0]!.concerns ?? '').not.toContain('DAG_HOST_DISPATCH_REFUSED:');
   },
 );
 
@@ -2777,10 +2777,10 @@ it('R6 refusal clears stale errors and preserves slashed refs while scrubbing ab
       ),
   );
   await h.run();
-  expect(h.rows[0].errorMessage).toBeNull();
-  expect(h.rows[0].concerns).toContain('origin/main feature/landing and/or');
+  expect(h.rows[0]!.errorMessage).toBeNull();
+  expect(h.rows[0]!.concerns).toContain('origin/main feature/landing and/or');
   for (const path of ['/private/repo', '~/secret/repo', 'C:\\private\\repo', '/var/x', '/var/y'])
-    expect(h.rows[0].concerns).not.toContain(path);
+    expect(h.rows[0]!.concerns).not.toContain(path);
 });
 
 it('R6 a pass that probed before another pass recorded the refusal never stamps that level', async () => {

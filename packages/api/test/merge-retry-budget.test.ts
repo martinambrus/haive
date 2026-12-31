@@ -185,9 +185,9 @@ it.each([STEP, '06c-dag-execute'])(
     expect(
       (await json(`/${TASK}/steps/${clicked}/action`, 'POST', { action: 'retry' })).status,
     ).toBe(200);
-    expect(fake.rows(schema.taskDagIssues)[0].outcome).toBe(
+    expect(fake.rows(schema.taskDagIssues)[0]!.outcome).toBe(
       clicked === STEP ? 'failed_unrecoverable' : 'pending',
     );
-    expect(fake.rows(schema.taskDagLevels)[0].checkpointedAt === null).toBe(clicked !== STEP);
+    expect(fake.rows(schema.taskDagLevels)[0]!.checkpointedAt === null).toBe(clicked !== STEP);
   },
 );
