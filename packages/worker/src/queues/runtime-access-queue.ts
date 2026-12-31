@@ -10,6 +10,7 @@ import {
   logger,
   type RuntimeAccessPayload,
 } from '@haive/shared';
+import { withToolOutput } from '../tool-output-error.js';
 import { getDb } from '../db.js';
 import { getBullRedis, getRedis } from '../redis.js';
 import { pendingDatabaseRestore } from '../repo/database-restore.js';
@@ -318,8 +319,21 @@ async function replaceAppRunner(
   removalGuard: RemovalGuard,
   kept: () => boolean,
 ): Promise<void> {
+  // A failed stop or removal leaves the old runner in doubt. Keep the command
+  // for exit diagnostics, but give the job a safe message before it reaches BullMQ.
+  const guard: RemovalGuard = (remove) =>
+    removalGuard(() =>
+      remove().catch((cause: unknown) => {
+        if (!isBootCommandError(cause)) throw cause;
+        if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+        const container = appRunnerName(taskId);
+        throw Object.assign(new Error(`Could not remove app runner ${container}`, { cause }), {
+          bootDetails: { reason: 'app_start_failed', container },
+        });
+      }),
+    );
   const handle = await withRunnerReplacement(taskId, () =>
-    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard }).catch(
+    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard: guard }).catch(
       (err: unknown) => {
         // The removal guard also runs inside ensure. Preserve its non-command failures by identity.
         if (!isBootCommandError(err)) throw err;

@@ -77,8 +77,7 @@ export function bootFailureDetails(err: unknown) {
     bootDetails?: { reason?: string; container?: string; exitCode?: number };
   };
   if (bootDetails?.reason === 'app_start_failed' || bootDetails?.reason === 'app_relaunch_failed') {
-    const command =
-      bootDetails.reason === 'app_relaunch_failed' && err instanceof Error ? err.cause : err;
+    const command = !isBootCommandError(err) && err instanceof Error ? err.cause : err;
     return {
       container: bootDetails.container,
       reason: bootDetails.reason,

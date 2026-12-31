@@ -944,6 +944,32 @@ describe('a replacement that did not run', () => {
     expect(h.state.owed.size).toBe(0);
   });
 
+  it.each(['stop', 'rm'])('keeps a failed docker %s distinct from relaunch', async (command) => {
+    appRunner();
+    const output = randomBytes(16).toString('hex');
+    const failure = Object.assign(new Error(output), {
+      cmd: `docker ${command}`,
+      stderr: output,
+      code: 1,
+    });
+    h.state.removing.mockRejectedValueOnce(failure);
+    const error = await runRunnerAccessJob(TASK).catch((err: unknown) => err);
+    expect(error).not.toBeInstanceOf(AppRelaunchError);
+    expect(error).toMatchObject({
+      message: `Could not remove app runner ${APP}`,
+      cause: failure,
+      bootDetails: { reason: 'app_start_failed', container: APP },
+    });
+    expect(bootFailureDetails(error)).toEqual({
+      container: APP,
+      reason: 'nonzero_exit',
+      exitCode: 1,
+    });
+    expect(JSON.stringify(serializeError(error))).not.toContain(output);
+    expect(h.state.runners.has(APP)).toBe(true);
+    expect(h.state.owed.has(TASK)).toBe(true);
+  });
+
   it('reports a replacement boot command failure as a relaunch failure', async () => {
     appRunner();
     const output = randomBytes(16).toString('hex');
