@@ -4464,7 +4464,7 @@ async function removeDdevRunner(
       (await countDdevTablesUnknownEngine(pinned)) !== null ||
       !(await lifecycleLockFree(pinned))
     )
-      throw new Error(
+      throw runnerStartFailure(
         `DDEV omits the database but a database or lifecycle operation is still active. Kept ${rename.snapshot} and its runner.`,
       );
   }
@@ -4602,7 +4602,7 @@ async function reconcileDdevAccess(
     // one it is owed.
     if (await ddevHoldsUnrestoredWork(handle, taskId)) {
       if (outdated)
-        throw new Error(
+        throw runnerStartFailure(
           `Cannot recreate the DDEV runner with updated mounts. ${await restoreStore(keepDdevDatabase(taskId))}`,
         );
       log.warn({ taskId }, await restoreStore(keepDdevDatabase(taskId)));
@@ -5335,7 +5335,7 @@ export async function keepDdevDatabase(taskId: string, db = getDb()) {
 
 async function assertDdevRemovalSafe(id: string, taskId: string): Promise<void> {
   if (await ddevHoldsUnrestoredWork(id, taskId))
-    throw new Error(await restoreStore(keepDdevDatabase(taskId)));
+    throw runnerStartFailure(await restoreStore(keepDdevDatabase(taskId)));
 }
 
 /** A database still owed a restore may hold work done since, unless it provably has no tables.

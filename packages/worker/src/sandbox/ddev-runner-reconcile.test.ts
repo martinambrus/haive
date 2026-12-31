@@ -198,6 +198,7 @@ import {
   ddevExec,
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
+  keepDdevDatabase,
   ddevSafeRename,
   ddevSnapshot,
   restoreLatestSnapshot,
@@ -692,7 +693,11 @@ it.each([75, 1])(
     const result = ensureDdevStarted(task, subpath);
     if (code === 75)
       await expect(result).rejects.toMatchObject({ reason: 'busy', retryable: true });
-    else await expect(result).rejects.toThrow(/lifecycle operation/);
+    else
+      await expect(result).rejects.toMatchObject({
+        constructor: DdevRunnerStartError,
+        message: `DDEV omits the database but a database or lifecycle operation is still active. Kept ${renameDump} and its runner.`,
+      });
     expect(h.spawn).toHaveBeenCalledTimes(2);
     expect(verbs()).not.toContain('rm');
     expect(h.detachedVolume).toBeUndefined();
@@ -1220,7 +1225,12 @@ it('refuses to recreate such a runner for updated mounts', async () => {
   h.mounts = 'older';
   counting('12');
 
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  const result = ensureDdevStarted(task, subpath);
+  await expect(result).rejects.toThrow(/Rebuild DDEV/);
+  await expect(result).rejects.toMatchObject({
+    constructor: DdevRunnerStartError,
+    message: `Cannot recreate the DDEV runner with updated mounts. ${await keepDdevDatabase(task)}`,
+  });
 
   expect(verbs()).not.toContain('rm');
 });
@@ -3693,7 +3703,12 @@ it('rechecks the container at a cold boot name conflict', async () => {
     }
     return docker(bin, args);
   });
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  const result = ensureDdevStarted(task, subpath);
+  await expect(result).rejects.toThrow(/Rebuild DDEV/);
+  await expect(result).rejects.toMatchObject({
+    constructor: DdevRunnerStartError,
+    message: await keepDdevDatabase(task),
+  });
   expect(h.presence).toBe('exited');
 });
 
