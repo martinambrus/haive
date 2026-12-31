@@ -249,7 +249,8 @@ describe('a KB review that did not finish', () => {
         JSON.parse(await readFile(knowledgeDiffArtifactPath, 'utf8')).files[0].newContent,
       ).toBe('unfinished');
       expect(schema?.fields.map((f) => f.id)).toEqual(['keepKbEdits', 'commitMessage']);
-      expect(schema?.description).toMatch(/may.*failed run/i);
+      expect(schema?.description).toContain('Uncommitted knowledge-base changes remain');
+      expect(schema?.description).not.toMatch(/failed run|agent returned no result/i);
       expect(schema?.description).toContain('watermark');
       expect(externalKbSyncStep.metadata.alwaysWaitForUser).toBe(true);
     },

@@ -137,7 +137,7 @@ function reviewStatus(output: unknown) {
     ? `Could not read change entries ${review.unreadable.join(', ')} because they lack a file name.`
     : output
       ? 'The knowledge-base review is incomplete because the agent’s reply could not be read.'
-      : 'The knowledge-base review did not finish because the agent returned no result.';
+      : 'The knowledge-base review did not finish because no review result was available.';
   return {
     changes: review?.changes ?? [],
     summary: `${reason} ${WATERMARK_HELD}`,
@@ -322,7 +322,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         : [
             review.summary +
               (detected.kbDirty
-                ? ' Uncommitted knowledge-base changes remain and may come from the failed run.'
+                ? ' Uncommitted knowledge-base changes remain. Review the diff before deciding whether to keep them.'
                 : ''),
           ]),
       ...(review.changes.length

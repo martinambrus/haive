@@ -25,6 +25,7 @@ import { activePersonaNonce, unsealPersonaMarkers } from '../src/step-engine/per
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getTableColumns, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { detectionRepairQuery } from './support/detection-repair.js';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { autoResumeFailedStep } from '../src/queues/_step-reset.js';
@@ -461,7 +462,12 @@ function makeMockDb(state: MockState): Database {
       envTemplates: { findFirst: async () => undefined },
       repositories: { findFirst: async () => undefined },
       // The detection-repair mark a step parked before its form reads; none here.
-      taskEvents: { findFirst: async () => undefined },
+      taskEvents: {
+        findFirst: async ({ where }: { where: SQL }) => {
+          detectionRepairQuery(where, state.taskStepRow.id);
+          return undefined;
+        },
+      },
       // Every fan-out reads what is attached to the task; nothing is, unless a test says so.
       taskAttachments: { findMany: async () => [] },
     },
@@ -1405,8 +1411,12 @@ describe('the barrier a fan-out ends at', () => {
     ]);
     state.autoContinue = false;
     const calls: StepApplyArgs[] = [];
-    expect((await run(makeMockDb(state), noRetryMiningStep(calls), [])).status).toBe('done');
+    const db = makeMockDb(state);
+    const lookup = vi.spyOn(db.query.taskEvents, 'findFirst');
+    expect((await run(db, noRetryMiningStep(calls), [])).status).toBe('done');
     expect(calls).toHaveLength(1);
+    // The saved answer already proves confirmation, so no recovery lookup is needed.
+    expect(lookup).not.toHaveBeenCalled();
   });
 
   it('sweeps the browser tabs agents left once every agent has ended', async () => {

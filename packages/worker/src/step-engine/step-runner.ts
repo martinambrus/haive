@@ -89,6 +89,7 @@ import {
   IN_STACK_OLLAMA_HOSTS,
   IN_STACK_OLLAMA_URL,
   MODEL_HEALTH_STEP_IDS,
+  OPTIONAL_CALL_UNAVAILABLE_EVENT,
   STEP_CAPABILITIES,
   configService,
   rethrowIfConfigUnavailable,
@@ -512,7 +513,7 @@ type LlmResolved =
       llmInvocationId: string | null;
       current: TaskStepRow;
       decisionForm?: true;
-      optionalInvocationFailed?: true;
+      optionalFailure?: 'failed' | 'unavailable';
       /** Explicit prepare:false, distinct from optional degradation and test bypass. */
       prepareRefused?: true;
     }
@@ -555,7 +556,7 @@ async function enforceLocalModelGuard(
   current: TaskStepRow,
   ctx: StepContext,
   plan: DispatchPlan,
-  detectionError?: string,
+  repairError?: string,
 ): Promise<AdvanceStepResult | null> {
   if (!stepDef.metadata.unsafeForLocalModels || !isLocalOllama(plan.provider)) return null;
   // Per-step manual override from the "Override and run" UI button (a retry that
@@ -584,13 +585,14 @@ async function enforceLocalModelGuard(
     );
     return null;
   }
+  const guidance =
+    'Pick a commercial provider or cloud/remote Ollama for this step, use "Override and run" ' +
+    'to proceed on this model anyway, or set ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true to override globally.';
   const msg =
-    detectionError !== undefined
-      ? detectionRepairFailure(detectionError, 'this step is blocked for local Ollama models')
+    repairError !== undefined
+      ? repairStartFailure(repairError, 'this step is blocked for local Ollama models', guidance)
       : `Step "${stepDef.metadata.id}" rewrites long-lived project files and is blocked for ` +
-        `local Ollama models (low reliability for this work). Pick a commercial provider — or ` +
-        `cloud/remote Ollama — for this step, use "Override and run" to proceed on this model ` +
-        `anyway, or set ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true to override globally.`;
+        `local Ollama models (low reliability for this work). ${guidance}`;
   const failed = await updateRow(db, current.id, {
     status: 'failed',
     errorMessage: msg,
@@ -925,7 +927,7 @@ async function resolveLlmPhase(
           resolved: true,
           llmOutput: null,
           llmInvocationId: invocation.id,
-          optionalInvocationFailed: true,
+          optionalFailure: 'failed',
           current,
         };
       }
@@ -1077,6 +1079,44 @@ async function resolveLlmPhase(
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
 
+  const unavailable = () => ({
+    resolved: true as const,
+    llmOutput: null,
+    llmInvocationId: null,
+    optionalFailure: 'unavailable' as const,
+    current,
+  });
+  // Recovery can clear the form and detection, but only a new attempt advances the
+  // generation. A boundary confirm or a deliberate prepare:false has no such event.
+  if (
+    llmSpec.optional &&
+    (await db.query.taskEvents.findFirst({
+      where: and(
+        eq(schema.taskEvents.taskStepId, current.id),
+        eq(schema.taskEvents.eventType, OPTIONAL_CALL_UNAVAILABLE_EVENT),
+        sql`${schema.taskEvents.payload}->>'rerunGeneration' = ${String(current.rerunGeneration)}`,
+        eq(schema.taskEvents.taskId, current.taskId),
+      ),
+      columns: { id: true },
+    }))
+  )
+    return unavailable();
+
+  // No invocation exists to replay. Record the outcome before a person can approve
+  // the current files, so a later provider cannot change them behind that approval.
+  const recordUnavailable = async () => {
+    await db.transaction(async (tx) => {
+      await assertOwnsStep(tx, current.id);
+      await tx.insert(schema.taskEvents).values({
+        taskId: current.taskId,
+        taskStepId: current.id,
+        eventType: OPTIONAL_CALL_UNAVAILABLE_EVENT,
+        payload: { rerunGeneration: current.rerunGeneration },
+      });
+    });
+    return unavailable();
+  };
+
   const heldContinuation = await heldPreFormContinuation(db, stepDef, current);
   if (heldContinuation) {
     const deferred = await deferPreFormContinuation(db, ctx, current);
@@ -1086,9 +1126,7 @@ async function resolveLlmPhase(
   // No invocation exists yet — dispatch one
   if (!params.providers || !params.deps) {
     // Best-effort LLM with no providers available: skip rather than fail.
-    if (llmSpec.optional) {
-      return { resolved: true, llmOutput: null, llmInvocationId: null, current };
-    }
+    if (llmSpec.optional) return recordUnavailable();
     const failed = await updateRow(db, current.id, {
       status: 'failed',
       errorMessage: 'step requires CLI invocation but no providers or deps supplied',
@@ -1322,21 +1360,25 @@ async function resolveLlmPhase(
     ),
   }).catch((err: unknown) => {
     if (!llmSpec.optional || !(err instanceof PromptBudgetExceededError)) throw err;
-    ctx.logger.warn({ err }, 'optional llm prompt cannot fit whole; degrading to null');
+    ctx.logger.warn(
+      safeErrorDetails(err),
+      'optional llm prompt cannot fit whole; degrading to null',
+    );
     return null;
   });
 
-  if (!plan) return { resolved: true, llmOutput: null, llmInvocationId: null, current };
+  if (!plan) return recordUnavailable();
   if (plan.mode === 'skip' || !plan.invocation) {
     // The worker supplies providers/deps even when every provider is disabled or
     // incompatible. Optional enrichment must degrade here just as it does when
     // dependencies are absent or an invocation fails.
     if (llmSpec.optional && !roundProvider && plan.personaFailure === undefined) {
+      // The reason is Haive's own dispatch message (skipPlan), never tool output.
       ctx.logger.warn(
-        { reason: plan.reason },
+        { taskStepId: current.id, reason: plan.reason },
         'optional llm dispatch unavailable; degrading to null',
       );
-      return { resolved: true, llmOutput: null, llmInvocationId: null, current };
+      return recordUnavailable();
     }
     const failed = await updateRow(db, current.id, {
       status: 'failed',
@@ -1603,8 +1645,12 @@ async function resolveLlmPhase(
   return { resolved: false, result: { status: 'waiting_cli', row: updated } };
 }
 
-function detectionRepairFailure(error: string, reason: string): string {
-  return `${error}\n\nRetry with AI could not start a repair (${reason.replace(/\.$/, '')}).`;
+function repairStartFailure(error: string, reason: string, guidance?: string): string {
+  return repairRefused(
+    error,
+    `Retry with AI could not start a repair (${reason.replace(/\.$/, '')}).` +
+      (guidance ? ` ${guidance}` : ''),
+  );
 }
 
 const MISSING_REPAIR_WORKTREE =
@@ -1614,7 +1660,8 @@ const MISSING_REPAIR_WORKTREE =
  *  the retry_ai route moved that error into `aiFixContext`, and failing the step clears it. */
 function repairRefused(priorError: string | null | undefined, refusal: string): string {
   const prior = priorError?.trim();
-  return prior ? `${prior}\n\n${refusal}` : refusal;
+  if (!prior) return refusal;
+  return prior.endsWith(refusal) ? prior : `${prior}\n\n${refusal}`;
 }
 
 /** AI-assisted retry: when the retry_ai action set `aiFixContext` on the step,
@@ -1715,14 +1762,11 @@ async function resolveAiFixPhase(
     return { resolved: true, current: updated };
   }
 
-  const detectionError = phase === 'detect' ? fixCtx.priorError : undefined;
   if (!params.providers || !params.deps) {
     return failDispatch(
       db,
       current,
-      detectionError !== undefined
-        ? detectionRepairFailure(detectionError, 'no CLI provider is available')
-        : 'retry_ai requires a CLI provider but none is available',
+      repairStartFailure(fixCtx.priorError, 'no CLI provider is available'),
     );
   }
 
@@ -1791,6 +1835,28 @@ async function resolveAiFixPhase(
     params.ignoreSavedStepClis ?? false,
     current.round,
   );
+  // The dispatcher can throw while building the command, and the queue can refuse
+  // the reservation. Neither failure replaces the diagnosis that led to this retry.
+  const dispatchFailed = (err: unknown) => {
+    if (
+      err instanceof StepSupersededError ||
+      err instanceof TaskCancelledError ||
+      err instanceof IntegrationBlockedError ||
+      err instanceof UnresolvedStepError ||
+      err instanceof CliAuthRetryableError ||
+      err instanceof CliLoginRequiredError
+    )
+      throw err;
+    log.warn(
+      { ...safeErrorDetails(err), stepId: current.id, taskId: params.taskId },
+      'repair dispatch failed',
+    );
+    return failDispatch(
+      db,
+      current,
+      repairStartFailure(fixCtx.priorError, scrubWorkerErrorPaths(safeErrorMessage(err))),
+    );
+  };
   const plan = await resolveTaskDispatch(db, params.taskId, {
     providers: roundProvider ? [roundProvider] : params.providers,
     preferredProviderId,
@@ -1813,18 +1879,17 @@ async function resolveAiFixPhase(
       cwd: workspace ?? params.workspacePath,
       effortLevel: preferredEffort ?? undefined,
     },
-  });
+  }).catch(dispatchFailed);
+  if ('resolved' in plan) return plan;
   if (plan.mode === 'skip' || !plan.invocation) {
     return failDispatch(
       db,
       current,
-      detectionError !== undefined
-        ? detectionRepairFailure(detectionError, plan.personaFailure ?? plan.reason)
-        : (plan.personaFailure ?? `retry_ai: no cli provider available: ${plan.reason}`),
+      repairStartFailure(fixCtx.priorError, plan.personaFailure ?? plan.reason),
     );
   }
 
-  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan, detectionError);
+  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan, fixCtx.priorError);
   if (fixGuard) return { resolved: false, result: fixGuard };
 
   const fixMode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';
@@ -1930,7 +1995,7 @@ async function resolveAiFixPhase(
       'test capture unavailable; dispatch continues',
     );
   }
-  await enqueueReservedInvocation(db, params.deps, {
+  const failure = await enqueueReservedInvocation(db, params.deps, {
     invocationId: invRow.id,
     taskId: params.taskId,
     taskStepId: current.id,
@@ -1945,7 +2010,8 @@ async function resolveAiFixPhase(
     worktreeRel,
     spec: plan.invocation.spec,
     timeoutMs: fixBudget.timeoutMs,
-  });
+  }).catch(dispatchFailed);
+  if (failure) return failure;
   await noteSavedCliSkip(db, current.id, plan);
   const updated = await updateRow(db, current.id, {
     status: 'waiting_cli',
@@ -4550,7 +4616,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // --- Pre-form LLM phase ---
       let decisionFormRequired = heldAtStart?.decisionForm === true;
-      let optionalInvocationFailed = false;
+      let optionalFailure: 'failed' | 'unavailable' | undefined;
       let llmOutput: unknown = decisionFormRequired ? null : undefined;
       // The invocation llmOutput came from, so a step that records review findings can
       // attribute them durably (review_findings.cli_invocation_id). Tracks llmOutput at every
@@ -4595,7 +4661,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           llmOutput = llmResult.llmOutput;
           llmInvocationId = llmResult.llmInvocationId;
           current = llmResult.current;
-          optionalInvocationFailed = llmResult.optionalInvocationFailed === true;
+          optionalFailure = llmResult.optionalFailure;
           if (llmResult.decisionForm) {
             decisionFormRequired = true;
             const deferred = await refreshDecisionDetection();
@@ -4646,7 +4712,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               llmOutput = reroll.llmOutput;
               llmInvocationId = reroll.llmInvocationId;
               current = reroll.current;
-              optionalInvocationFailed = reroll.optionalInvocationFailed === true;
+              optionalFailure = reroll.optionalFailure;
               if (reroll.decisionForm) {
                 decisionFormRequired = true;
                 const deferred = await refreshDecisionDetection();
@@ -4894,13 +4960,17 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         !submitted &&
         !resumingPostFormWork
       ) {
-        // A failed optional call and a successful empty proposal can both leave
-        // nothing to review. Only the failed call needs an explanation.
+        // A successful empty proposal needs no warning. A missing result does.
+        const oversizedPlanFocus =
+          (meta.id === '01f-external-plan-sync' || meta.id === '11f-plan-reconcile') &&
+          (detected as { focusTooLarge?: boolean } | null)?.focusTooLarge;
         persistedSchema = synthesizeConfirmSchema(
           meta.title,
-          optionalInvocationFailed
-            ? 'The optional CLI call failed. Select Continue to proceed without its result.'
-            : meta.description,
+          optionalFailure
+            ? `The optional CLI call ${optionalFailure === 'failed' ? 'failed' : 'was unavailable'}. Select Continue to proceed without its result.`
+            : oversizedPlanFocus
+              ? 'The plan focus and required evidence exceed the prompt budget. Select Continue to proceed without a plan review.'
+              : meta.description,
         );
         current = await updateRow(db, current.id, { formSchema: persistedSchema });
       }

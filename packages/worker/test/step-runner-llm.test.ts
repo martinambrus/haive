@@ -41,6 +41,7 @@ import {
 } from '../src/step-engine/steps/workflow/_fix-test-store.js';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { detectionRepairQuery } from './support/detection-repair.js';
 
 const composedLock = vi.hoisted(() => ({ ids: null as string[] | null }));
 vi.mock('../src/lsp/configured-lsp.js', async (importOriginal) => {
@@ -103,12 +104,14 @@ import { PromptTooLargeError } from '../src/cli-adapters/prompt-delivery.js';
 import { AGENT_RULES_MARKER } from '../src/orchestrator/agent-rules.js';
 import { HAIVE_OWN_FILES_LINE, HAIVE_OWN_FILES_REVIEW_LINE } from '../src/step-engine/git-merge.js';
 import {
-  mergeReviewGuard,
+  REPO_IS_DATA_ACTING_LINES,
   REPO_IS_DATA_MERGE_LINES,
   UNTRUSTED_CLOSE,
   UNTRUSTED_OPEN,
 } from '../src/step-engine/steps/_untrusted-repo.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
+import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
+import * as kb from '../src/step-engine/steps/workflow/_kb-commit.js';
 import { externalPlanSyncStep } from '../src/step-engine/steps/workflow/01f-external-plan-sync.js';
 import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
@@ -301,6 +304,10 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       const tableName = tableNameOf(table);
       return {
         values: (v: Record<string, unknown>) => ({
+          then: (resolve: (value: unknown) => unknown) => {
+            if (tableName === 'task_events') state.inserts.push({ table: tableName, row: v });
+            return Promise.resolve().then(resolve);
+          },
           returning: async () => {
             const id = `mock-${nextId++}`;
             const row = { id, createdAt: new Date(), ...v };
@@ -413,13 +420,30 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       // state it; that reads the step-04 tooling output and the env template.
       taskSteps: { findFirst: async () => undefined },
       taskEvents: {
-        // Only the detection-repair mark is read through findFirst.
-        findFirst: async () =>
-          state.inserts.find(
-            ({ row }) =>
-              row.eventType === 'step.ai_fix_consumed' &&
+        // The repair lookup requests only an id. The gate's separate insight history is empty.
+        findFirst: async ({ where, columns }: { where: SQL; columns?: { id?: boolean } }) => {
+          if (!columns?.id) return undefined;
+          const query = new PgDialect().sqlToQuery(where);
+          if (query.params.includes('step.optional_call_unavailable')) {
+            expect(query.sql).toContain("->>'rerunGeneration'");
+            return state.inserts.find(
+              ({ table, row }) =>
+                table === 'task_events' &&
+                row.taskStepId === query.params[0] &&
+                row.eventType === query.params[1] &&
+                String((row.payload as { rerunGeneration: number }).rerunGeneration) ===
+                  query.params[2],
+            )?.row;
+          }
+          const params = detectionRepairQuery(where, state.taskStepRow.id);
+          return state.inserts.find(
+            ({ table, row }) =>
+              table === 'task_events' &&
+              row.taskStepId === params[0] &&
+              row.eventType === params[1] &&
               (row.payload as { phase?: string } | undefined)?.phase === 'detect',
-          )?.row,
+          )?.row;
+        },
         findMany: async () => [],
       },
       envTemplates: { findFirst: async () => undefined },
@@ -477,6 +501,7 @@ function freshState(): MockState {
       id: 'ts-1',
       taskId: 'task-1',
       stepId: 'test-llm-step',
+      rerunGeneration: 0,
       stepIndex: 0,
       title: 'test',
       status: 'pending',
@@ -946,17 +971,114 @@ describe('step attachment context through the real runner', () => {
   );
 });
 
+describe('manual external knowledge-base review', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  async function parkReview(dirty: boolean) {
+    const state = freshState();
+    state.autoContinue = false;
+    state.taskStepRow.stepId = externalKbSyncStep.metadata.id;
+    const enqueue = vi.fn();
+    const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
+      committed: true,
+      commitSha: 'approved',
+      message: 'sync',
+    });
+    const advance = (providers?: CliProviderRecord[]) =>
+      advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        providers,
+        deps: { enqueueCliInvocation: enqueue },
+        stepDef: {
+          ...externalKbSyncStep,
+          shouldRun: async () => true,
+          detect: async () => ({
+            repositoryId: 'repo-1',
+            worktreePath: '/tmp',
+            hasKbDir: true,
+            kbDirty: dirty,
+            branchPoint: 'a'.repeat(40),
+            since: 'b'.repeat(40),
+            firstRun: false,
+            measured: true,
+            commits: [{ sha: 'a'.repeat(40), subject: 'External edit' }],
+            changedPaths: ['src/change.ts'],
+            commitsOmitted: 0,
+            pathsOmitted: 0,
+            reason: null,
+          }),
+        } as StepDefinition,
+      });
+    const parked = await advance();
+    return { state, parked, commit, enqueue, resume: () => advance([makeProvider()]) };
+  }
+
+  it('explains an unavailable optional call before Continue on a clean KB', async () => {
+    const { state, parked, commit, enqueue, resume } = await parkReview(false);
+    expect(parked).toMatchObject({
+      status: 'waiting_form',
+      formSchema: {
+        fields: [],
+        submitLabel: 'Continue',
+        description:
+          'The optional CLI call was unavailable. Select Continue to proceed without its result.',
+      },
+    });
+    Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+    expect(await resume()).toMatchObject({
+      status: 'done',
+      output: { decision: 'not_reviewed', reviewedThrough: null },
+    });
+    expect(commit).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ taskStepId: 'ts-1' }));
+  });
+
+  it('applies only the KB edits shown before a provider became available', async () => {
+    const { state, parked, commit, enqueue, resume } = await parkReview(true);
+    expect(parked).toMatchObject({
+      status: 'waiting_form',
+      formSchema: {
+        submitLabel: 'Apply',
+        fields: [{ id: 'keepKbEdits' }, { id: 'commitMessage' }],
+      },
+    });
+    expect(commit).not.toHaveBeenCalled();
+    Object.assign(state.taskStepRow, {
+      formValues: { keepKbEdits: true, commitMessage: 'Approved edits' },
+      waitingStartedAt: null,
+    });
+    const result = await resume();
+    expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ taskStepId: 'ts-1' }));
+    expect(state.cliInvocationRow).toBeNull();
+    expect(result).toMatchObject({
+      status: 'done',
+      output: { decision: 'not_reviewed', commitSha: 'approved', reviewedThrough: null },
+    });
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'Approved edits' }),
+    );
+  });
+});
+
 describe('plan writers through the real runner dispatch', () => {
   afterEach(() => vi.restoreAllMocks());
   const run = async (
     broken = false,
     writer: StepDefinition = planChatStep as StepDefinition,
     maxChars = writer.metadata.id === '01-plan-chat' ? 18_000 : 32_000,
+    manual?: 'failed' | 'no provider' | 'refused' | 'budget' | 'oversized focus',
   ) => {
     const state = freshState();
+    if (manual) state.autoContinue = false;
     state.taskStepRow.stepId = writer.metadata.id;
     const detected = {
       repositoryId: 'repo-1',
+      focusTooLarge: manual === 'oversized focus',
       nodeId: 'focus',
       nodeTitle: 'Focus',
       nodeVersion: 7,
@@ -995,18 +1117,26 @@ describe('plan writers through the real runner dispatch', () => {
       },
     };
     const enqueue = vi.fn();
-    const result = await advanceStep({
-      db: makeMockDb(state),
-      taskId: 'task-1',
-      userId: 'user-1',
-      repoPath: '/tmp',
-      workspacePath: '/tmp',
-      stepDef,
-      cliProviderId: 'prov-1',
-      providers: [makeProvider()],
-      deps: { enqueueCliInvocation: enqueue },
-    });
-    return { result, state, detected, enqueue, buildPrompt, prefix, suffix };
+    const advance = (providers: CliProviderRecord[] | undefined) =>
+      advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        stepDef,
+        cliProviderId: 'prov-1',
+        providers,
+        deps: { enqueueCliInvocation: enqueue },
+      });
+    const resume = () => advance([makeProvider()]);
+    const result =
+      manual === 'no provider'
+        ? await advance(undefined)
+        : manual === 'refused'
+          ? await advance([])
+          : await resume();
+    return { result, state, detected, enqueue, buildPrompt, prefix, suffix, resume };
   };
 
   it.each([planReconcileStep, externalPlanSyncStep])(
@@ -1123,6 +1253,143 @@ describe('plan writers through the real runner dispatch', () => {
       expect(patch.mock.lastCall?.[1]).toMatchObject({ ops: [valid] });
       expect(planOps.readPlanSnapshot).toHaveBeenCalledOnce();
       expect(stepDef.detect).not.toHaveBeenCalled();
+    },
+  );
+
+  describe.each([planReconcileStep, externalPlanSyncStep])(
+    '$metadata.id manual Continue',
+    (writer) => {
+      it.each(['no provider', 'refused'] as const)(
+        'replays the unavailable result on a running redrive (%s)',
+        async (mode) => {
+          const { state, result, resume, enqueue } = await run(
+            false,
+            writer as StepDefinition,
+            undefined,
+            mode,
+          );
+          expect(result.status).toBe('waiting_form');
+          // Submit pickup persisted the answer and changed status before the worker was lost.
+          Object.assign(state.taskStepRow, {
+            status: 'running',
+            formValues: {},
+            waitingStartedAt: null,
+          });
+          expect((await resume()).status).toBe('done');
+          expect(enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ taskStepId: 'ts-1' }));
+        },
+      );
+
+      it.each([false, true])(
+        'replays after a boot reset but dispatches on Retry (retry=%s)',
+        async (retry) => {
+          const { state, result, resume, enqueue } = await run(
+            false,
+            writer as StepDefinition,
+            undefined,
+            'refused',
+          );
+          expect(result.status).toBe('waiting_form');
+          Object.assign(state.taskStepRow, {
+            status: 'pending',
+            formSchema: null,
+            formValues: null,
+            detectOutput: null,
+            waitingStartedAt: null,
+            rerunGeneration: retry ? 1 : 0,
+          });
+          expect((await resume()).status).toBe(retry ? 'waiting_cli' : 'waiting_form');
+          expect(enqueue).toHaveBeenCalledTimes(retry ? 1 : 0);
+        },
+      );
+
+      it('explains the unavailable call in manual mode when the prompt exceeds its budget', async () => {
+        const { result, enqueue, resume, state } = await run(
+          false,
+          writer as StepDefinition,
+          8_000,
+          'budget',
+        );
+        expect(result).toMatchObject({
+          status: 'waiting_form',
+          formSchema: {
+            fields: [],
+            submitLabel: 'Continue',
+            description:
+              'The optional CLI call was unavailable. Select Continue to proceed without its result.',
+          },
+        });
+        Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+        const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
+        expect(await resume()).toMatchObject({
+          status: 'done',
+          output: { summary: expect.stringContaining('prompt did not fit') },
+        });
+        expect(dispatch).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+      });
+
+      it('explains an oversized plan focus before Continue', async () => {
+        const { result, enqueue, state, resume } = await run(
+          false,
+          writer as StepDefinition,
+          undefined,
+          'oversized focus',
+        );
+        expect(result).toMatchObject({
+          status: 'waiting_form',
+          formSchema: {
+            fields: [],
+            submitLabel: 'Continue',
+            description: expect.stringMatching(/plan focus.*exceed.*prompt budget/i),
+          },
+        });
+        Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+        expect((await resume()).status).toBe('done');
+        expect(enqueue).not.toHaveBeenCalled();
+      });
+
+      it.each(['failed', 'no provider', 'refused'] as const)(
+        'proceeds without another optional call (%s)',
+        async (mode) => {
+          const { state, enqueue, result, resume } = await run(
+            false,
+            writer as StepDefinition,
+            undefined,
+            mode,
+          );
+          let parked = result;
+          if (mode === 'failed') {
+            expect(result.status).toBe('waiting_cli');
+            Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 1 });
+            parked = await resume();
+          }
+          expect(parked).toMatchObject({
+            status: 'waiting_form',
+            formSchema: { fields: [], submitLabel: 'Continue' },
+          });
+          const calls = () =>
+            enqueue.mock.calls.filter(([job]) => job.taskStepId === 'ts-1').length;
+          const expected = mode === 'failed' ? 1 : 0;
+          expect(calls()).toBe(expected);
+          // The API saved Continue. A provider may now be available even when none was before.
+          Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+          const done = await resume();
+          expect(calls()).toBe(expected);
+          expect(done).toMatchObject({
+            status: 'done',
+            output: { summary: expect.stringContaining('no agent output was available') },
+          });
+          expect(parked).toMatchObject({
+            formSchema: {
+              description:
+                mode === 'failed'
+                  ? expect.stringMatching(/optional .*failed.*continue.*without/i)
+                  : expect.stringMatching(/optional .*unavailable.*continue.*without/i),
+            },
+          });
+        },
+      );
     },
   );
 
@@ -2564,6 +2831,30 @@ describe('advanceStep LLM phase', () => {
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
   });
 
+  it('keeps a repeated repair refusal once and appends a different refusal', async () => {
+    const step = baseStep();
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    const { state, advance } = await worktreeFixture(step, false);
+    const first = await advance();
+    expect(first.status).toBe('failed');
+    const priorError = first.row.errorMessage;
+    // The retry route moves the last failure into the new request.
+    Object.assign(state.taskStepRow, {
+      status: 'running',
+      errorMessage: null,
+      endedAt: null,
+      aiFixContext: { priorError, priorOutput: '' },
+    });
+    expect(await advance()).toMatchObject({ status: 'failed', error: priorError });
+
+    const next = retryFixture(step, null);
+    next.state.taskStepRow.aiFixContext = { priorError, priorOutput: '' };
+    expect(await next.advance()).toMatchObject({
+      status: 'failed',
+      error: `${priorError}\n\nRetry with AI could not start a repair (no CLI provider is available).`,
+    });
+  });
+
   it('uses the saved plan merge working copy for repair dispatch, capture and enqueue', async () => {
     const step = baseStep();
     const resolver = vi.fn(planMergeStep.llm!.worktreeRel!);
@@ -2615,16 +2906,20 @@ describe('advanceStep LLM phase', () => {
     {
       pass: 'a conflict pass',
       shape: { conflicts: ['a.txt'] },
-      data: REPO_IS_DATA_MERGE_LINES.join('\n'),
       own: HAIVE_OWN_FILES_LINE,
     },
     {
       pass: 'a review-only pass',
       shape: { conflicts: [], reviewPaths: ['a.txt'] },
-      data: mergeReviewGuard(false).join('\n'),
       own: HAIVE_OWN_FILES_REVIEW_LINE,
     },
-  ])('gives a plan merge repair the guards of $pass', async ({ shape, data, own }) => {
+    {
+      pass: 'a review with conflicts',
+      shape: { conflicts: ['b.txt'], reviewPaths: ['a.txt'] },
+      own: HAIVE_OWN_FILES_LINE,
+    },
+  ])('gives a plan merge repair the guards of $pass', async ({ shape, own }) => {
+    const data = REPO_IS_DATA_ACTING_LINES.join('\n');
     const step = baseStep();
     step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
     step.llm!.repairGuard = planMergeStep.llm!.repairGuard;
@@ -2635,11 +2930,10 @@ describe('advanceStep LLM phase', () => {
     expect(prompt).toContain(data);
     expect(prompt).toContain(own);
     expect(prompt.indexOf(data)).toBeLessThan(prompt.indexOf('Failure error:'));
-    if ('reviewPaths' in shape) {
-      // The conflict-only guard would leave the files under review unguarded.
-      expect(prompt).not.toContain(REPO_IS_DATA_MERGE_LINES.join('\n'));
-      expect(prompt).not.toContain(HAIVE_OWN_FILES_LINE);
-    }
+    // The repair receives the failure alone, without the merge prompt's list or guidance.
+    expect(prompt).not.toContain(REPO_IS_DATA_MERGE_LINES.join('\n'));
+    expect(prompt).not.toMatch(/files listed for review|user[’']s (guidance|request)/);
+    if (!shape.conflicts.length) expect(prompt).not.toContain(HAIVE_OWN_FILES_LINE);
   });
 
   it('adds no merge guard to a worktree repair whose step declares none', async () => {
@@ -2832,12 +3126,23 @@ describe('advanceStep LLM phase', () => {
       state.taskStepRow.detectOutput = null;
       expect((await advance()).status).toBe('waiting_cli');
       expect(state.cliInvocationRow!.prompt).toContain('detection failed');
+      const invocationId = state.cliInvocationRow!.id;
       expect(state.cliInvocationRow!.prompt).not.toContain('old failure');
       expect((await advance()).status).toBe('waiting_cli');
       expect(detect).toHaveBeenCalledOnce();
       Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0 });
       if (recovered) step.detect = async () => ({ recovered: true });
       const result = await advance();
+      expect(state.inserts).toContainEqual({
+        table: 'task_events',
+        row: {
+          id: invocationId,
+          taskId: state.taskStepRow.taskId,
+          taskStepId: state.taskStepRow.id,
+          eventType: 'step.ai_fix_consumed',
+          payload: { invocationId, phase: 'detect' },
+        },
+      });
       if (recovered)
         expect(result).toMatchObject({
           status: 'done',
@@ -2893,6 +3198,10 @@ describe('advanceStep LLM phase', () => {
       consumedAt: new Date(),
     });
     Object.assign(state.taskStepRow, { status: 'waiting_cli', aiFixContext: null });
+    // Older consumed work cannot prove this fresh detection has already been confirmed.
+    state.cliInvocationHistory = [
+      { id: 'older', taskStepId: 'ts-1', mode: 'cli', endedAt: new Date(), consumedAt: new Date() },
+    ];
     // The consume transaction wrote the repair's mark with the row it changed.
     state.inserts.push({
       table: 'task_events',
@@ -3023,6 +3332,92 @@ describe('advanceStep LLM phase', () => {
       expect(state.taskStepRow.errorMessage).toMatch(why);
       expect(state.taskStepRow.aiFixContext).toBeNull();
       expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { reason: 'no provider', providers: null, why: /provider/i },
+    { reason: 'skipped dispatch', providers: [], why: /provider/i },
+    { reason: 'persona failure', providers: [makeProvider()], why: /persona unavailable/i },
+    {
+      reason: 'unsafe local model',
+      providers: [{ ...makeProvider(), name: 'ollama' as const, model: 'qwen3-coder:30b' }],
+      why: /local Ollama/i,
+    },
+  ])(
+    'keeps the step error before the repair refusal ($reason)',
+    async ({ reason, providers, why }) => {
+      const step = baseStep();
+      step.metadata.unsafeForLocalModels = true;
+      if (reason === 'persona failure') {
+        const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch').mockResolvedValueOnce({
+          mode: 'skip',
+          providerId: null,
+          providerName: null,
+          adapter: null,
+          provider: null,
+          invocation: null,
+          reason: 'dispatch refused',
+          personaFailure: 'Persona unavailable.',
+        });
+        onTestFinished(() => {
+          dispatch.mockRestore();
+        });
+      }
+      const { state, advance, enqueueCliInvocation } = retryFixture(step, providers);
+      const result = await advance();
+      expect(result).toMatchObject({ status: 'failed', error: state.taskStepRow.errorMessage });
+      expect(state.taskStepRow.errorMessage).toMatch(
+        /^old failure\n\nRetry with AI could not start a repair/,
+      );
+      expect(state.taskStepRow.errorMessage).toMatch(why);
+      if (reason === 'unsafe local model') {
+        expect(state.taskStepRow.errorHint).toMatchObject({ type: 'local_model_destructive' });
+        expect(state.taskStepRow.errorMessage).toMatch(
+          /provider.*Override and run.*ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true/,
+        );
+      }
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['build', 'enqueue'])(
+    'keeps the step error once when repair %s throws',
+    async (stage) => {
+      const failure =
+        stage === 'build'
+          ? new PromptTooLargeError('claude-code', 123456)
+          : new Error('queue unavailable');
+      const build = vi.spyOn(cliAdapterRegistry.get('claude-code'), 'buildCliInvocation');
+      onTestFinished(() => {
+        build.mockRestore();
+      });
+      const refusal =
+        'Retry with AI could not start a repair (' + failure.message.replace(/\.$/, '') + ').';
+      const expected = 'old failure\n\n' + refusal;
+      for (const priorError of ['old failure', expected]) {
+        const { state, advance, enqueueCliInvocation } = retryFixture();
+        state.taskStepRow.aiFixContext = { priorError, priorOutput: '' };
+        if (stage === 'build')
+          build.mockImplementationOnce(() => {
+            throw failure;
+          });
+        else enqueueCliInvocation.mockRejectedValueOnce(failure);
+        expect(await advance()).toMatchObject({
+          status: 'failed',
+          error: expected,
+          row: { errorMessage: expected, aiFixContext: null },
+        });
+        expect(state.cliInvocationRow).toBeNull();
+        if (stage === 'enqueue') {
+          expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+          expect(state.updates).toContainEqual({
+            table: 'cli_invocations',
+            supersededAt: expect.any(Date),
+          });
+        } else expect(enqueueCliInvocation).not.toHaveBeenCalled();
+      }
     },
   );
 

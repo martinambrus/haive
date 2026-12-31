@@ -371,7 +371,7 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
         ...base,
         summary:
           'The external range was not reviewed because no agent output was available ' +
-          '(no provider, failed CLI, or optional dispatch refusal). The watermark is held.',
+          '(no provider, failed CLI, prompt did not fit, or optional dispatch refusal). The watermark is held.',
       };
     }
     const stamp = async (): Promise<void> => {
