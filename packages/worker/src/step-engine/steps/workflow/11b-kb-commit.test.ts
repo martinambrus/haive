@@ -50,7 +50,12 @@ async function initRepo(): Promise<string> {
 const stubCtx = {
   logger: { info: () => {}, warn: () => {} },
   userId: 'u1',
-  db: { query: { users: { findFirst: async () => undefined } } },
+  db: {
+    query: {
+      users: { findFirst: async () => undefined },
+      taskEvents: { findFirst: async () => ({ id: 'human-submit' }) },
+    },
+  },
 } as unknown as StepContext;
 
 function applyArgs(
@@ -118,7 +123,12 @@ describe('11b knowledge changes', () => {
   async function setup(opts: { worktree?: boolean } = {}) {
     const dir = await mkdtemp(path.join(tmpdir(), 'kb-commit-'));
     await cp(seed, dir, { recursive: true });
-    const fake = createFakeDb({ taskSteps: schema.taskSteps, taskEvents: schema.taskEvents });
+    const fake = createFakeDb({
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+      tasks: schema.tasks,
+      users: schema.users,
+    });
     const taskId = randomUUID();
     const worktree = opts.worktree === false ? {} : { worktreePath: dir };
     fake.insert(schema.taskSteps, {
@@ -135,7 +145,14 @@ describe('11b knowledge changes', () => {
       round: 0,
       output: noChange,
     });
-    const ctx = { ...stubCtx, taskId, workspacePath: dir, db: fake.db } as unknown as StepContext;
+    const ctx = {
+      ...stubCtx,
+      taskId,
+      userId: randomUUID(),
+      taskStepId: randomUUID(),
+      workspacePath: dir,
+      db: fake.db,
+    } as unknown as StepContext;
     return { dir, ctx, fake };
   }
 
@@ -271,12 +288,38 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['show', ':' + mine])).toBe('personal index');
   });
 
+  it('still parks for a corrected proposal on redelivery of saved auto answers', async ({
+    onTestFinished,
+  }) => {
+    const { ctx, fake, form, detected } = await review(onTestFinished);
+    const saved = structuredClone(applyArgs(detected, extractFormDefaults(form)));
+    await expect(kbCommitStep.apply(ctx, saved)).rejects.toThrow(revised);
+    fake.insert(schema.taskEvents, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'step.form_submitted',
+      createdAt: new Date(),
+    });
+    await expect(kbCommitStep.apply(ctx, saved)).resolves.toMatchObject({
+      committed: true,
+      summary: expect.stringContaining(revised),
+    });
+  });
+
   it('recognises a redelivered commit only when the selected bytes landed', async ({
     onTestFinished,
   }) => {
     const { dir, apply } = await review(onTestFinished);
     const first = await apply([revised]);
     expect(first.committed).toBe(true);
+    const added = KB + '/late.md';
+    await write(dir, added, 'new edit');
+    await expect(apply([revised])).resolves.toMatchObject({
+      committed: true,
+      commitSha: first.commitSha,
+      summary: expect.stringContaining(added),
+    });
     await expect(apply([revised])).resolves.toMatchObject({
       committed: true,
       commitSha: first.commitSha,
@@ -689,7 +732,7 @@ describe('11b detect', () => {
         ...stubCtx,
         workspacePath: dir,
         taskId: 't1',
-        db: { select: () => chain },
+        db: { select: () => chain, query: { taskEvents: { findFirst: async () => undefined } } },
         logger: { info: () => {}, warn: () => {} },
       } as unknown as StepContext;
 

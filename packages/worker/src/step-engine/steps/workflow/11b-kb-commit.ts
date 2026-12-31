@@ -1,5 +1,5 @@
 import { schema } from '@haive/database';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 
 import type { FormSchema } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
@@ -49,6 +49,8 @@ interface KbCommitDetect {
   automatic?: string[];
   measured?: string[];
   changedProposal?: string[];
+  /** A prior answer on this same row must not count for a refreshed form. */
+  priorSubmissionId?: string | null;
   /** The learning gate's viewer also lets people edit files here. A later edit
    *  needs a fresh review. The path is null if Git or the preview is unavailable. */
   knowledgeDiffArtifactPath: string | null;
@@ -173,6 +175,22 @@ async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: K
   };
 }
 
+// The API saves an event atomically with a person's answer. Auto-continue
+// saves values alone, and the runner's autoSubmitted flag lasts only one pass.
+async function latestSubmissionId(ctx: StepContext) {
+  const events = schema.taskEvents;
+  const event = await ctx.db.query.taskEvents.findFirst({
+    where: and(
+      eq(events.taskId, ctx.taskId),
+      eq(events.taskStepId, ctx.taskStepId),
+      eq(events.eventType, 'step.form_submitted'),
+    ),
+    columns: { id: true },
+    orderBy: [desc(events.createdAt), desc(events.id)],
+  });
+  return event?.id ?? null;
+}
+
 // A reopen reuses this pass's context, but the runner removes human-only
 // answers before reconciliation. Only the refreshed, parked form may inherit ticks.
 const reviewTicks = new WeakMap<StepContext, Map<string, string>>();
@@ -264,6 +282,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       dirtyFiles,
       snapshot,
       ...choices,
+      priorSubmissionId: await latestSubmissionId(ctx),
       statusSummary: lines.join('\n') || 'No knowledge-base changes pending.',
       knowledgeDiffArtifactPath,
     };
@@ -353,7 +372,10 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       commitMessage?: string;
       additionalPaths?: string[];
     };
-    const { snapshot, workspacePath } = args.detected;
+    const { snapshot, workspacePath, priorSubmissionId } = args.detected;
+    const autoSubmitted =
+      args.autoSubmitted ||
+      (priorSubmissionId !== undefined && priorSubmissionId === (await latestSubmissionId(ctx)));
     const finish = async (result: KbCommitApply, left: string[]) => {
       if (!left.length) return result;
       const note = 'Left uncommitted ' + listPaths(left) + '.';
@@ -364,7 +386,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       };
     };
     function reopen(message: string): never {
-      if (!args.autoSubmitted && snapshot) {
+      if (!autoSubmitted && snapshot) {
         const selected = new Set(values.additionalPaths);
         reviewTicks.set(
           ctx,
@@ -400,14 +422,13 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
 
     // Even an unattended skip preset owes a decision on an outstanding correction.
     const checkCorrections =
-      args.autoSubmitted &&
-      (args.detected.changedProposal?.length || args.detected.measured?.length);
+      autoSubmitted && (args.detected.changedProposal?.length || args.detected.measured?.length);
     const current =
       args.detected.hasGit && (values.commit || checkCorrections)
         ? await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit')
         : undefined;
     const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry]));
-    if (args.autoSubmitted && current) {
+    if (autoSubmitted && current) {
       const measured = new Set(args.detected.measured);
       const corrected = new Set(args.detected.changedProposal);
       const edits: string[] = [];
@@ -432,11 +453,11 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       return { committed: false, commitSha: null, message: 'no git repo' };
     }
     if (current.warning && !snapshot?.warning) {
-      if (!args.autoSubmitted) reopen(current.warning + ' Review these files again.');
+      if (!autoSubmitted) reopen(current.warning + ' Review these files again.');
       await warnStep(ctx, [current.warning + ' Nothing is included automatically.']);
     }
     const automatic = new Set(current.warning ? [] : args.detected.automatic);
-    const selected = new Set(args.autoSubmitted ? [] : values.additionalPaths);
+    const selected = new Set(autoSubmitted ? [] : values.additionalPaths);
     const pending = new Set([...automatic, ...selected]);
     const added: string[] = [];
     const paths: string[] = [];
@@ -453,7 +474,6 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     if (
       snapshot &&
       !paths.length &&
-      !added.length &&
       (await knowledgeCommitLanded(workspacePath, snapshot, current, pending))
     ) {
       return finish({ committed: true, commitSha: current.head, message }, left);
@@ -461,7 +481,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
 
     // A reviewed path can disappear from status altogether. Check the whole
     // decision before any file in this submission reaches the index.
-    if (!args.autoSubmitted && (pending.size || added.length)) {
+    if (!autoSubmitted && (pending.size || added.length)) {
       const changed = [...pending].filter((path) => shown.has(path));
       reopen(
         [
