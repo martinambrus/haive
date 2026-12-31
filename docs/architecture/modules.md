@@ -872,6 +872,40 @@ Haive's lines and a person's words outside: insert them as they are and never fe
 again, since a second fence collapses the inner banners and puts those lines inside an
 untrusted fence.
 
+### Scan git host reads
+
+The task-bound host methods `listSourceRefs()`, `resolveSourceTip(branch)` and
+`isAncestor(ancestorOid, descendantOid, refs)` return `ScanGitRead<T>`: either
+`{ok: true, value}` or `{ok: false, reason}`. Identity/ownership failures and cancellation
+still throw the host's control errors. A refused listing leaves the form's ref fields
+free-text. Modules pass only validated branch/tag names and immutable oids; the host
+loads the task's repository and its owner, source and credential from stored rows,
+never a module-supplied path, URL or credential.
+
+`repo/scan-git-ancestry.ts` reuses R3's `withScanGitSource` transport preparation and
+bounded runner for `ls-remote --heads --tags --refs`, including for stored remotes.
+Listings have at most 4096 entries, 1 MiB output and a 30-second command bound.
+Tips return the exact oid observed at the source, without fetching or re-reading a name;
+two calls can return different values. Tags list their direct object oid, without peeled
+duplicates. Ref names use the same R3 validation. The listing value is `{ refs, skipped }`;
+`skipped` counts entries rejected by Haive name validation, while accepted entries remain usable.
+
+Ancestry uses R3's fetch/deepen loop with the caller's bounded named refs (at most 32);
+these supply missing history without permitting bare-SHA fetches. Both operands must
+be commit oids. Exit 0 proves yes. Exit 1 proves no only after every root reachable
+from the descendant is shown to be natural by its raw commit's absent parent headers.
+A shallow boundary with parents keeps deepening in R3's bounded increments; at the bound
+or no progress it refuses "not proven across shallow history" with the depth.
+While shallow, failed walks and missing parents remain unproven and deepen too,
+including R3's `until.commit` reachability check. At the bound or no progress,
+missing objects are refused by oid and depth; complete-history failures refuse immediately. Both oids and the depth
+are included in a successful result. All three host calls hold R2's existing per-task
+scratch section through the read and all fetches, so concurrent calls cannot interleave
+shallow updates. The aggregate clock starts after acquiring that section. Listings and tip reads get
+30 seconds; ancestry gets 630 seconds (21 × 30 seconds: the initial fetch plus 20
+deepen steps to depth 1001). Timeout refusals include the last depth reached. Cancellation
+kills the command but retains the section until child exit.
+
 `issueHeadSnapshot()` takes no argument: the host resolves the task's repository from its rows (a task with no
 repository throws `StepHostBindingError` before any git call), reads the commit at HEAD of the task's bound tree
 (the worktree, else the repository root), and issues a committed snapshot of it from the repository's own `.git`
@@ -1094,32 +1128,7 @@ the helper environment, and remote URLs carrying credential/suffix data are refu
 The workspace accepts only helper credentials, terminal-prompt control and `GIT_ALLOW_PROTOCOL=http:https:ssh`;
 its boolean remote guard supplies `{}` itself, and every run strips ambient `GIT_*` and checks source/private-store guards.
 
-The task-bound host methods `listSourceRefs()`, `resolveSourceTip(branch)` and
-`isAncestor(ancestorOid, descendantOid, refs)` return `ScanGitRead<T>`: either
-`{ok: true, value}` or `{ok: false, reason}`. Identity/ownership failures and cancellation
-still throw the host's control errors. A refused listing leaves the form's ref fields
-free-text. Modules pass only validated branch/tag names and immutable oids; the host
-loads the task's repository and its owner, source and credential from stored rows,
-never a module-supplied path, URL or credential.
-
-`repo/scan-git-ancestry.ts` reuses R3's `withScanGitSource` transport preparation and
-bounded runner for `ls-remote --heads --tags --refs`, including for stored remotes.
-Listings have at most 4096 entries, 1 MiB output and a 30-second command bound.
-Tips return the exact oid observed at the source, without fetching or re-reading a name;
-two calls can return different values. Tags list their direct object oid, without peeled
-duplicates. Ref names use the same R3 validation.
-
-Ancestry uses R3's fetch/deepen loop with the caller's bounded named refs (at most 32);
-these supply missing history without permitting bare-SHA fetches. Both operands must
-be commit oids. Exit 0 proves yes. Exit 1 proves no only after every root reachable
-from the descendant is shown to be natural by its raw commit's absent parent headers.
-A shallow boundary with parents keeps deepening in R3's bounded increments; at the bound
-or no progress it refuses "not proven across shallow history" with the depth.
-Missing objects are refused by oid; other Git exits refuse. Both oids and the depth
-are included in a successful result. All three host calls hold R2's existing per-task
-scratch section through the read and all fetches, so concurrent calls cannot interleave
-shallow updates. A host call also has a 30-second aggregate deadline; cancellation
-kills the command but retains the section until child exit.
+The task-bound source and ancestry services are documented in [Step SDK scan git reads](#scan-git-host-reads).
 
 Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
 Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.
