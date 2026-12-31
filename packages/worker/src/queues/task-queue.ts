@@ -1,3 +1,4 @@
+import { KnowledgeRevertError } from '../step-engine/steps/workflow/_kb-commit.js';
 import { revertSkippedKnowledge } from './kb-skip.js';
 import {
   latestRestoreEvent,
@@ -2592,6 +2593,7 @@ export async function handleResult(
         try {
           if (!(await revertSkippedKnowledge(db, ctx, result.row))) return;
         } catch (error) {
+          if (!(error instanceof KnowledgeRevertError)) throw error;
           await failStepTransition(
             db,
             ctx,

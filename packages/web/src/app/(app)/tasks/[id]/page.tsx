@@ -1612,7 +1612,9 @@ export default function TaskDetailPage() {
             : action === 'skip'
               ? step.stepId === '01-worktree-setup'
                 ? 'Work from the project root (the repo’s current branch) instead of an isolated branch/worktree? You can still commit your edits at the end.'
-                : 'Skip this step and continue to the next step?'
+                : step.stepId === '01e-external-kb-sync'
+                  ? 'Skip this step and remove the finished knowledge proposal? Your own edits stay. Overlapping files need manual review.'
+                  : 'Skip this step and continue to the next step?'
               : action === 'resume'
                 ? (step.agentCounts?.failed ?? 0) > 0
                   ? // Fan-out resume. It must state the cascade: a step that DEGRADED ended
