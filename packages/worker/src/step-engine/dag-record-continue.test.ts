@@ -2766,3 +2766,20 @@ it.each(['killed', 'truncated'])(
     expect(h.rows[0].concerns ?? '').not.toContain('DAG_HOST_DISPATCH_REFUSED:');
   },
 );
+
+it('R6 refusal clears stale errors and preserves slashed refs while scrubbing absolute paths', async () => {
+  const h = fixture([issue('A', { ...unstarted, errorMessage: 'old truncation' })]);
+  refusalHook(
+    h,
+    vi
+      .fn()
+      .mockResolvedValue(
+        'origin/main feature/landing and/or /private/repo ~/secret/repo C:\\private\\repo',
+      ),
+  );
+  await h.run();
+  expect(h.rows[0].errorMessage).toBeNull();
+  expect(h.rows[0].concerns).toContain('origin/main feature/landing and/or');
+  for (const path of ['/private/repo', '~/secret/repo', 'C:\\private\\repo'])
+    expect(h.rows[0].concerns).not.toContain(path);
+});

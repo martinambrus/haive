@@ -3084,9 +3084,8 @@ async function recordDispatchRefusal(
     scrubErrorPaths(reason.slice(0, 8192)),
   )
     .split(/\s+/)
-    .map((token) => (/[\\/]/.test(token) ? '[path]' : token))
+    .map((token) => (/^(?:\/|~\/|[A-Za-z]:[\\/])/.test(token) ? '[path]' : token))
     .join(' ')
-    .replace(/[\r\n\t]+/g, ' ')
     .trim()
     .slice(0, 1024)}`;
   return ownedDagWrite(db, current.id, async (tx) => {
@@ -3122,6 +3121,7 @@ async function recordDispatchRefusal(
           outcome: 'failed_unrecoverable',
           resolution: 'failed_unrecoverable',
           concerns,
+          errorMessage: null,
           cliInvocationId: null,
           endedAt: now,
           updatedAt: now,
