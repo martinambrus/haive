@@ -120,6 +120,7 @@ const h = vi.hoisted(() => {
     requestedEvents: [] as unknown[],
     /** The task's status: a Stop fails it without moving the epoch. */
     taskStatus: 'running',
+    completedAt: null as Date | null,
     /** Set to hold the task on a pause. */
     pausedAt: null as Date | null,
     /** The step row an advance reads before it runs the step. */
@@ -199,6 +200,7 @@ const db = {
           type: h.state.taskType,
           repositoryId: 'repo-1',
           status: h.state.taskStatus,
+          completedAt: h.state.completedAt,
           orchestrationEpoch: h.state.taskEpoch,
           metadata: null,
           cliProviderId: null,
@@ -543,6 +545,7 @@ afterEach(() => {
   h.state.maxFixRounds = undefined;
   h.state.requestedEvents = [];
   h.state.taskStatus = 'running';
+  h.state.completedAt = null;
   h.state.pausedAt = null;
   h.state.existingRow = null;
   h.state.parkRow = {};
@@ -716,6 +719,21 @@ describe('infrastructure failures in a task job', () => {
     });
   });
 
+  it('retries an answer sent after the task failed and lets the form reopen it', async () => {
+    const advance = job({ stepId, formValues: { accepted: true } });
+    h.state.taskStatus = 'failed';
+    h.state.completedAt = new Date(advance.timestamp - 1);
+    h.state.existingRow = { status: 'waiting_form', id: 'ts-1', round: 0 };
+    const error = fault('40001');
+    failQuery(error);
+    await expect(deliver(advance)).rejects.toBe(error);
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.taskStatus).toBe('running');
+    expect(advanceStep).toHaveBeenCalledWith(
+      expect.objectContaining({ formValues: advance.data.formValues, epoch: 5 }),
+    );
+  });
+
   function failQuery(error: Error) {
     vi.spyOn(db, 'select').mockImplementationOnce(() => {
       throw error;
@@ -827,8 +845,10 @@ describe('infrastructure failures in a task job', () => {
     const error = fault('40P01');
     failQuery(error);
     await expect(deliver(advance)).rejects.toBe(error);
-    if (action === 'Stop') h.state.taskStatus = 'failed';
-    else h.state.taskEpoch++;
+    if (action === 'Stop') {
+      h.state.taskStatus = 'failed';
+      h.state.completedAt = new Date(advance.timestamp + 1);
+    } else h.state.taskEpoch++;
     await deliver({ ...advance, attemptsMade: 1 } as Job);
     expect(h.state.taskWrites).toEqual([]);
     expect(h.state.stepPatches).toEqual([]);
@@ -863,8 +883,10 @@ describe('infrastructure failures in a task job', () => {
       expect.objectContaining({ epoch: 5 }),
     );
     h.state.existingRow = { status: 'waiting_form', id: 'ts-1', round: 0 };
-    if (action === 'Stop') h.state.taskStatus = 'failed';
-    else h.state.taskEpoch++;
+    if (action === 'Stop') {
+      h.state.taskStatus = 'failed';
+      h.state.completedAt = new Date(advance.timestamp + 1);
+    } else h.state.taskEpoch++;
     await deliver({ ...advance, attemptsMade: 1 } as Job);
     expect(h.state.taskWrites).toEqual([]);
     expect(h.state.stepPatches).toEqual([]);

@@ -316,7 +316,8 @@ interface HeldTask {
   claimedStepId?: string;
   /** The queue gives this job no further attempt after this one. */
   lastAttempt: boolean;
-  retry: boolean;
+  /** The original enqueue time distinguishes a later Stop from an answer sent after failure. */
+  retryTimestamp?: number;
   expectedEpoch?: number;
 }
 
@@ -344,7 +345,10 @@ async function resolveTaskContext(
     // that lets a fresh submit reopen a failed task, even if its form is still parked.
     if (
       (held.expectedEpoch != null && held.expectedEpoch !== held.readEpoch) ||
-      (held.retry && task.status === 'failed')
+      (held.retryTimestamp != null &&
+        task.status === 'failed' &&
+        task.completedAt != null &&
+        task.completedAt.getTime() > held.retryTimestamp)
     ) {
       logger.info(
         {
@@ -5863,7 +5867,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): 
   const payload = job.data as TaskJobPayload;
   const held: HeldTask = {
     lastAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
-    retry: job.attemptsMade > 0,
+    retryTimestamp: job.attemptsMade > 0 ? job.timestamp : undefined,
     expectedEpoch: payload.epoch,
     claimedStepId,
   };

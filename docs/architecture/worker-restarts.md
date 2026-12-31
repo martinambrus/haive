@@ -1226,7 +1226,9 @@ poller stamps that returned epoch directly: reading it back after commit could a
 concurrent Retry's epoch or lose the stamp on a read failure. A failed transaction retains
 the old epoch and watch, and its caller queues nothing.
 
-A first form submit carries no epoch on purpose. An infrastructure retry after pickup carries the epoch the job read and cannot reopen a failed task. `isStaleSubmit` drops one that
+A first form submit carries no epoch on purpose. An infrastructure retry after pickup carries the epoch the job read.
+It drops an answer if the task failed after the job was queued. An answer sent after failure
+still goes through the usual form and gate checks. `isStaleSubmit` drops one that
 lands on a form parked after the job was queued, such as a form a `ReopenStepFormError` reopened,
 which would otherwise answer the new form with what was typed into the old one.
 
