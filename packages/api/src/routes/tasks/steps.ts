@@ -417,7 +417,13 @@ export async function resetRowsForRerun(
   // the task has no DAG / no stuck issue. Step rows first, as every DAG writer takes them.
   // A late reset already holds step/task rows and leaves the batch journal to the executor,
   // which adopts reopened settled issues.
-  await resetDagCurrentLevelForRetry(tx, taskId, opts.partialClaims ?? false, !opts.rowsHeld);
+  await resetDagCurrentLevelForRetry(
+    tx,
+    taskId,
+    opts.partialClaims ?? false,
+    !opts.rowsHeld,
+    opts.retryId ? ids : [],
+  );
   // The caller's unlocked read can predate a span entry's guard skip; this read is current.
   if (opts.refuseGuardOwnedSkipId) {
     const [current] = await tx

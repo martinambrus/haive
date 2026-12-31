@@ -795,7 +795,8 @@ of this and later levels as `failed_unrecoverable` in outcome and resolution, wi
 The host scrubs paths, strips reserved marker syntax from the reason and bounds it to
 1024 characters (reading at most 8192 characters). Already-final and merged rows are
 untouched. An already-dispatched remaining issue faults rather than being overwritten.
-The same transaction checkpoints the remaining levels. The step reaches apply and its
+The same transaction checkpoints the remaining levels and records the executor's
+`task_steps.id` as `mergeState.dispatchRefusedByStepId` on each refused level. The step reaches apply and its
 `dagOutcomes.dispatchRefused` count distinguishes findings offered no remediation from
 provider refusals and dependency blocks. The shared `issueDispatchRefused` predicate
 requires unmerged state, both failure columns and no invocation; classification precedes
@@ -805,12 +806,14 @@ Re-entry after that transaction neither probes again nor dispatches; a crash bef
 commit re-evaluates the probe. An allowed probe is checked once per level within a pass;
 re-entry before coder dispatch checks it again. Any worktrees left from such an allowed
 pass are removed after commit; their paths remain as cleanup receipts so a crash
-before removal replays cleanup. Retry clears these paths so an allowed retry recreates them. Explicit Retry after the
-completed refusal (or a subsequent apply fault) reopens all dispatch-refused levels,
+before removal replays cleanup. Retry clears these paths so an allowed retry recreates them. Only an explicit user Retry whose reset set contains that executor row reopens
+its dispatch-refused levels,
 clears their markers and budgets, and evaluates the hook afresh; earlier checkpointed
 merged levels and other final outcomes remain intact. This is the narrow exception to
 the ordinary current-level Retry rule above: without it all refusal levels would stay
-checkpointed forever. Both API and worker resets use the database helper.
+checkpointed forever. Both API and worker resets use the database helper; worker-initiated resets,
+including boot recovery, never reopen a refusal. Retrying a downstream step keeps it intact.
+An eligible Retry also resets ordinary stuck failures in the current open level.
 
 No migration is needed. Rollback first disables hooks and new opt-ins and retains a capable
 executor while partial or dispatch-refused tasks can resume; retain the outcome rows and markers for

@@ -6,6 +6,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
   finalizeAttempts: async () => {},
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
+import { resetStepAndDownstream } from '../queues/_step-reset.js';
 import { advanceStep } from './step-runner.js';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -2652,10 +2653,13 @@ it('R6 explicit Retry evaluates the probe afresh against reopened persisted rows
     dagPlanId: plan.id,
     level: 0,
     checkpointedAt: h.levels[0].checkpointedAt,
+    mergeState: h.levels[0].mergeState,
   });
-  expect(await fake.db.transaction((tx) => resetDagCurrentLevelForRetry(tx as never, taskId))).toBe(
-    1,
-  );
+  expect(
+    await fake.db.transaction((tx) =>
+      resetDagCurrentLevelForRetry(tx as never, taskId, false, true, [h.step.id]),
+    ),
+  ).toBe(1);
   const reopened = fake.rows(schema.taskDagIssues)[0];
   Object.assign(h.rows[0], {
     outcome: reopened.outcome,
@@ -2668,4 +2672,68 @@ it('R6 explicit Retry evaluates the probe afresh against reopened persisted rows
   expect(hook).toHaveBeenCalledTimes(2);
   expect(h.rows[0].concerns).toBe('DAG_HOST_DISPATCH_REFUSED: second refusal');
   expect(h.enqueued).toEqual([]);
+});
+
+it('R6 boot recovery of an orphaned executor keeps its refusal and never re-probes or dispatches', async () => {
+  const h = fixture([issue('A', unstarted)]);
+  const hook = vi.fn().mockResolvedValue('moved');
+  refusalHook(h, hook);
+  await h.run();
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    cliInvocations: schema.cliInvocations,
+    taskStepAgentMinings: schema.taskStepAgentMinings,
+    taskDagPlans: schema.taskDagPlans,
+    taskDagLevels: schema.taskDagLevels,
+    taskDagIssues: schema.taskDagIssues,
+    dagAgentRuns: schema.dagAgentRuns,
+  });
+  const task = fake.insert(schema.tasks, { orchestrationEpoch: 0 });
+  const executor = fake.insert(schema.taskSteps, {
+    taskId: task.id,
+    stepId: 'custom.execute',
+    status: 'running',
+    round: 0,
+    runSeq: 0,
+  });
+  const plan = fake.insert(schema.taskDagPlans, { taskId: task.id });
+  fake.insert(schema.taskDagLevels, {
+    dagPlanId: plan.id,
+    level: 0,
+    checkpointedAt: h.levels[0].checkpointedAt,
+    mergeState: { dispatchRefusedByStepId: executor.id },
+  });
+  fake.insert(schema.taskDagIssues, {
+    taskId: task.id,
+    dagPlanId: plan.id,
+    issueKey: 'A',
+    title: 'A',
+    level: 0,
+    outcome: h.rows[0].outcome,
+    resolution: h.rows[0].resolution,
+    concerns: h.rows[0].concerns,
+  });
+  await resetStepAndDownstream(
+    fake.db as never,
+    task.id as string,
+    'custom.execute',
+    0,
+    0,
+    true,
+    [],
+    null,
+  );
+  expect(fake.rows(schema.taskSteps)[0].status).toBe('pending');
+  Object.assign(h.rows[0], {
+    outcome: fake.rows(schema.taskDagIssues)[0].outcome,
+    resolution: fake.rows(schema.taskDagIssues)[0].resolution,
+    concerns: fake.rows(schema.taskDagIssues)[0].concerns,
+  });
+  h.levels[0].checkpointedAt = fake.rows(schema.taskDagLevels)[0].checkpointedAt;
+  hook.mockResolvedValue(null);
+  expect((await h.run()).resolved).toBe(true);
+  expect(hook).toHaveBeenCalledOnce();
+  expect(h.enqueued).toEqual([]);
+  expect(h.invocations).toEqual([]);
 });

@@ -65,13 +65,13 @@ const isStuckFailed = or(
  * the 06c `task_steps` row via `taskStepId`, so the caller's existing invocation-supersede
  * already covers the killed/orphaned coders.
  *
- * A pre-dispatch refusal atomically checkpoints its remaining levels. Explicit Retry
+ * A pre-dispatch refusal atomically checkpoints its remaining levels. Only an explicit user Retry whose reset set includes the recorded executor row
  * reopens those host-marked issues across levels and clears their old worktree paths;
  * earlier merged/checkpointed work remains intact.
  *
- * A no-op (returns 0) when the task has no DAG plan, all levels are checkpointed without
- * dispatch refusals, or the current level has no resettable issue — so both call sites may invoke it unconditionally;
- * it only ever acts on a genuinely wedged (or in-cascade) DAG.
+ * Without that explicit reset set, this only acts on a genuinely wedged (or
+ * in-cascade) current level; checkpointed refusals stay intact under worker and
+ * recovery resets. Returns 0 when there is no eligible issue.
  *
  * Pass the caller's transaction handle so the whole retry is one atomic unit. Returns the
  * number of issues reset. With partialClaims off the original projection and
@@ -85,6 +85,7 @@ export async function resetDagCurrentLevelForRetry(
   taskId: string,
   partialClaims = false,
   writeBatchJournal = true,
+  explicitRetryStepIds: readonly string[] = [],
 ): Promise<number> {
   const plan = await tx.query.taskDagPlans.findFirst({
     where: eq(schema.taskDagPlans.taskId, taskId),
@@ -135,10 +136,24 @@ export async function resetDagCurrentLevelForRetry(
       .orderBy(schema.taskDagLevels.level)
       .limit(1);
   }
-  // A pre-dispatch refusal checkpoints the remainder atomically. Explicit Retry alone
-  // reopens those host-marked rows; ordinary worker re-entry keeps the verdict.
+  // The planner row is not the executor. Only the explicit user Retry reset set
+  // can reopen a refusal, using the executor identity recorded with the verdict.
+  const refusedLevels =
+    explicitRetryStepIds.length > 0
+      ? (
+          await tx
+            .select()
+            .from(schema.taskDagLevels)
+            .where(eq(schema.taskDagLevels.dagPlanId, plan.id))
+        ).filter((l) =>
+          explicitRetryStepIds.includes(
+            (l.mergeState as { dispatchRefusedByStepId?: string } | null)
+              ?.dispatchRefusedByStepId ?? '',
+          ),
+        )
+      : [];
   const refused =
-    !curLevel || partialClaims
+    refusedLevels.length > 0
       ? (
           await tx
             .select()
@@ -146,6 +161,7 @@ export async function resetDagCurrentLevelForRetry(
             .where(eq(schema.taskDagIssues.dagPlanId, plan.id))
         ).filter(
           (i) =>
+            refusedLevels.some((l) => l.level === i.level) &&
             i.outcome === 'failed_unrecoverable' &&
             i.resolution === 'failed_unrecoverable' &&
             i.cliInvocationId === null &&
@@ -154,25 +170,12 @@ export async function resetDagCurrentLevelForRetry(
             i.concerns?.startsWith('DAG_HOST_DISPATCH_REFUSED:') === true,
         )
       : [];
-  if (!curLevel && refused.length === 0) return 0;
-  if (refused.length > 0) {
-    const level = Math.min(...refused.map((i) => i.level));
-    const [row] = await tx
-      .select()
-      .from(schema.taskDagLevels)
-      .where(
-        and(eq(schema.taskDagLevels.dagPlanId, plan.id), eq(schema.taskDagLevels.level, level)),
-      );
-    if (!row) return 0;
-    curLevel = row;
-  }
-  if (!curLevel) return 0;
-
-  const stuck =
-    refused.length > 0
-      ? refused
-      : await tx
-          .select({ id: schema.taskDagIssues.id })
+  // Ordinary current-level failures and authorized refusals are additive. A refusal
+  // must never fall through the ordinary failure predicate on a worker reset.
+  const ordinary = curLevel
+    ? (
+        await tx
+          .select()
           .from(schema.taskDagIssues)
           .where(
             and(
@@ -180,7 +183,10 @@ export async function resetDagCurrentLevelForRetry(
               eq(schema.taskDagIssues.level, curLevel.level),
               isStuckFailed,
             ),
-          );
+          )
+      ).filter((i) => !i.concerns?.startsWith('DAG_HOST_DISPATCH_REFUSED:'))
+    : [];
+  const stuck = [...ordinary, ...refused];
   const ids = stuck.map((r) => r.id);
   if (ids.length === 0) return 0;
 
@@ -219,9 +225,6 @@ export async function resetDagCurrentLevelForRetry(
       filesModified: [],
       debtItems: [],
       concerns: null,
-      ...(refused.length > 0
-        ? { worktreePath: null, sandboxWorktreePath: null, branchName: null }
-        : {}),
       rawOutput: null,
       errorMessage: null,
       mergeStatus: null,
@@ -231,6 +234,17 @@ export async function resetDagCurrentLevelForRetry(
       updatedAt: now,
     })
     .where(inArray(schema.taskDagIssues.id, ids));
+
+  if (refused.length > 0)
+    await tx
+      .update(schema.taskDagIssues)
+      .set({ worktreePath: null, sandboxWorktreePath: null, branchName: null })
+      .where(
+        inArray(
+          schema.taskDagIssues.id,
+          refused.map((i) => i.id),
+        ),
+      );
 
   // A settled batch's worktrees are gone although its level is still open. The executor
   // creates only missing paths, so a reopened issue must not keep the removed one.
@@ -260,10 +274,11 @@ export async function resetDagCurrentLevelForRetry(
       );
 
   // Clear the current level's transient merge cursor so a later re-merge starts clean.
-  await tx
-    .update(schema.taskDagLevels)
-    .set({ phase: 'pending', mergeState: null, updatedAt: now })
-    .where(eq(schema.taskDagLevels.id, curLevel.id));
+  if (curLevel && ordinary.length > 0)
+    await tx
+      .update(schema.taskDagLevels)
+      .set({ phase: 'pending', mergeState: null, updatedAt: now })
+      .where(eq(schema.taskDagLevels.id, curLevel.id));
 
   return ids.length;
 }

@@ -3125,7 +3125,7 @@ async function recordDispatchRefusal(
         .set({
           phase: 'checkpointed',
           checkpointedAt: now,
-          mergeState: null,
+          mergeState: { dispatchRefusedByStepId: current.id },
           updatedAt: now,
         })
         .where(eq(schema.taskDagLevels.id, row.id));
