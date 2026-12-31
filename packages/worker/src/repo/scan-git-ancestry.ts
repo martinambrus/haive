@@ -47,13 +47,15 @@ async function readRefs(
     let skipped = 0;
     const refs: ScanSourceRef[] = [];
     for (const line of lines) {
+      // ls-remote selectors are patterns matched at slash boundaries in every namespace, so a
+      // selector for one branch also returns e.g. refs/original/refs/heads/<name>: keep only the
+      // exact branch.
+      const tab = line.indexOf('\t');
+      if (ref && tab > 0 && line.slice(tab + 1) !== ref.source) continue;
       const match = /^([0-9a-f]{40}|[0-9a-f]{64})\trefs\/(heads|tags)\/(.+)$/.exec(line);
       if (!match) throw new ScanGitRefusalError('Scan source listing refused malformed entry');
       const kind = match[2] === 'heads' ? ('branch' as const) : ('tag' as const);
       const name = match[3]!;
-      // ls-remote selectors are patterns matched at slash boundaries, so a selector for one
-      // branch also returns e.g. refs/heads/refs/heads/<name>: keep only the exact branch.
-      if (ref && (kind !== 'branch' || name !== ref.name)) continue;
       try {
         checkedRef({ kind, name });
       } catch (error) {

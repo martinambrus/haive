@@ -717,9 +717,10 @@ it('R4 resolves moving source tips, refuses missing names and bounds listings', 
 });
 it('R4 resolves a branch exactly when another ref name ends in it', async () => {
   const { resolveSourceTip } = await import('../src/repo/scan-git-ancestry.js');
-  // ls-remote selectors are patterns matched at slash boundaries, so refs/heads/main also
-  // selects refs/heads/refs/heads/main.
+  // ls-remote selectors are patterns matched at slash boundaries in every namespace, so
+  // refs/heads/main also selects refs/heads/refs/heads/main and refs/original/refs/heads/main.
   git(binding().repositoryRoot, 'update-ref', 'refs/heads/refs/heads/main', commits[1]!);
+  git(binding().repositoryRoot, 'update-ref', 'refs/original/refs/heads/main', commits[2]!);
   await use(async (w) => {
     expect((await resolveSourceTip(w, binding(), 'main')).oid).toBe(commits[5]);
   });
