@@ -553,7 +553,7 @@ describe.each(sites)('%s commit decisions', (site) => {
   it('rejects a real commit failure even when its output mentions nothing to commit', async () => {
     await ownChange();
     control.result.mockImplementation((_cwd: string, args: string[]) =>
-      args[0] === (site === 'run-app' ? 'commit-tree' : 'commit')
+      args[0] === (site === 'run-app' || site === 'knowledge trees' ? 'commit-tree' : 'commit')
         ? { code: 128, stdout: '', stderr: 'fatal: nothing to commit is not the failure here' }
         : undefined,
     );

@@ -11,9 +11,14 @@ import {
 import { warnStep } from '../../../project-state/branch-revert.js';
 import { scanStagedCredentials, stagedCredentialsWarning } from './_staged-credentials.js';
 import type { Database } from '@haive/database';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import {
   decodeUtf8Strict,
+  ensureDirNoFollow,
+  removeNoFollow,
   lstatNoFollow,
   openFileNoFollow,
   readLinkNoFollow,
@@ -23,7 +28,7 @@ import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
-import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
+import { gitStageScopedPaths, scopedCommitRefusal } from '../../../repo/git-commit.js';
 
 export const FALLBACK_GIT_IDENTITY = {
   GIT_AUTHOR_NAME: 'Haive',
@@ -204,6 +209,49 @@ async function matchesStagedKnowledge(
   return (await worktreeIdentity(workspace, expected.path)) === version;
 }
 
+async function knowledgeRef(workspace: string) {
+  const ref = await gitRun(workspace, ['symbolic-ref', '-q', 'HEAD']);
+  if (ref.code === 1) return 'HEAD';
+  if (ref.code !== 0) throw new Error('Cannot read the knowledge-base branch.');
+  return ref.stdout.trim();
+}
+
+// Start from the captured parent so no unrelated entry in the real index can
+// enter either the scan or the commit. The empty tree also pins an unborn base.
+async function knowledgeTree(
+  workspace: string,
+  parent: string,
+  scope: string[],
+  staged: ReadonlyMap<string, string>,
+  env: Record<string, string>,
+) {
+  const run = async (args: string[], input?: Buffer) => {
+    const result = await gitRun(workspace, ['-c', 'core.splitIndex=false', ...args], env, {
+      input,
+    });
+    if (result.code !== 0) throw new Error(`git ${args[0]} failed (exit ${result.code})`);
+    return result.stdout.trim();
+  };
+  await run(['read-tree', parent || '--empty']);
+  const base = parent || (await run(['write-tree']));
+  const records = scope.map((spec) => {
+    const key = Buffer.from(spec.slice(':(top,literal)'.length)).toString('latin1');
+    return staged.get(key) ?? `0 ${'0'.repeat(base.length)}\t${key}`;
+  });
+  await run(
+    ['update-index', '-z', '--index-info'],
+    Buffer.from(records.join('\0') + '\0', 'latin1'),
+  );
+  const diff = await gitRun(
+    workspace,
+    ['diff', '--cached', '--quiet', '--ignore-submodules=none', base],
+    env,
+  );
+  if (diff.code !== 0 && diff.code !== 1)
+    throw new Error(`git staged read failed: exit ${diff.code}`);
+  return { base, tree: diff.code === 1 ? await run(['write-tree']) : null };
+}
+
 /**
  * Stage and commit only selected knowledge files in `workspace`.
  *
@@ -270,9 +318,19 @@ export async function commitKnowledgeTrees(
   const roots = [...present, ...absent];
   const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
   if (!roots.length) return empty;
+  const ref = await knowledgeRef(workspace);
+  const head = await gitRun(
+    workspace,
+    ['rev-parse', '-q', '--verify', 'HEAD^{commit}'],
+    STORED_OBJECTS_GIT_ENV,
+  );
+  if (head.code !== 0 && head.code !== 1) throw new Error('Cannot read knowledge-base HEAD.');
+  const parent = head.code === 0 ? head.stdout.trim() : '';
   const before = await knowledgeIndex(workspace, roots);
+  const scratch = 'kb-index-' + randomUUID();
+  const env = { ...STORED_OBJECTS_GIT_ENV, GIT_INDEX_FILE: join(tmpdir(), scratch, 'index') };
+  await ensureDirNoFollow(tmpdir(), scratch, { mode: 0o700 });
   let staged: Map<string, string> | undefined;
-  let credentialWarning: string | null = null;
   try {
     // The commit snapshot already excluded recovery files. Combining the exclusions with
     // a single literal file can make Git silently skip an untracked addition.
@@ -293,16 +351,21 @@ export async function commitKnowledgeTrees(
     if (!scope.length) return empty;
     const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-    const scan = await scanStagedCredentials(workspace, { pathspecs: scope, signal: opts.signal });
-    credentialWarning = stagedCredentialsWarning(scan);
+    const { base, tree } = await knowledgeTree(workspace, parent, scope, staged, env);
+    const scan = await scanStagedCredentials(workspace, {
+      base,
+      env,
+      pathspecs: scope,
+      signal: opts.signal,
+    });
+    const credentialWarning = stagedCredentialsWarning(scan);
     if (scan.hits.length || scan.omitted) {
       throw new KnowledgeCredentialError(
         'Commit refused. Remove the possible credentials from the named files (at the knowledge-base commit step you can also untick them) and submit again.\n\n' +
           credentialWarning,
       );
     }
-    // `git commit --only` takes the worktree bytes, and the scan read the index: a file
-    // written while the scan ran would be committed unscanned.
+    // Reopen for visible concurrent edits even though the tree already pins the scanned bytes.
     const drift = await gitRun(workspace, ['diff', '--name-only', '-z', '--', ...scope]);
     if (drift.code !== 0) throw new Error(`git diff failed (exit ${drift.code})`);
     // A staged deletion can reappear as an untracked file, even one ignored by Git.
@@ -323,7 +386,32 @@ export async function commitKnowledgeTrees(
         listKnowledgePaths([...changed]) +
           ' changed during the scan. Nothing was committed. Review the changes and submit again.',
       );
-    if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
+    const refused = await scopedCommitRefusal(workspace);
+    if (refused) throw new Error(refused);
+    if (!tree) return empty;
+    const identity = { ...STORED_OBJECTS_GIT_ENV, ...commitEnv };
+    const made = await gitRun(
+      workspace,
+      ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message],
+      identity,
+    );
+    if (made.code !== 0) throw new Error(`git commit failed (exit ${made.code})`);
+    const commitSha = made.stdout.trim();
+    if ((await knowledgeRef(workspace)) !== ref)
+      throw new KnowledgeCommitRefusedError(
+        'HEAD switched branches. Review the knowledge changes and submit again.',
+      );
+    const moved = await gitRun(workspace, ['update-ref', ref, commitSha, parent], identity);
+    if (moved.code !== 0)
+      throw new Error(`git update-ref failed for knowledge-base HEAD (exit ${moved.code})`);
+    // The real index supplied these exact entries, including deletions. Resetting
+    // them now could undo a later terminal add, even on one of the selected paths.
+    return {
+      committed: true,
+      commitSha,
+      message,
+      ...(credentialWarning ? { credentialWarning } : {}),
+    };
   } catch (error) {
     await restoreKnowledgeIndex(
       workspace,
@@ -332,14 +420,9 @@ export async function commitKnowledgeTrees(
       staged ?? (await knowledgeIndex(workspace, roots)),
     );
     throw error;
+  } finally {
+    await removeNoFollow(tmpdir(), scratch, { recursive: true }).catch(() => false);
   }
-  const sha = await gitRun(workspace, ['rev-parse', 'HEAD']);
-  return {
-    committed: true,
-    commitSha: sha.code === 0 ? sha.stdout.trim() : null,
-    message,
-    ...(credentialWarning ? { credentialWarning } : {}),
-  };
 }
 
 interface KnowledgePath {
