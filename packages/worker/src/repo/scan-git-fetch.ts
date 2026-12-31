@@ -310,7 +310,11 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           ...until.mergeBase.map((i) => tips[i]!.sha),
         ]);
         const roots = frontier.stdout.trim().split('\n').filter(Boolean);
-        if (frontier.code !== 0 || roots.length === 0 || roots.some((sha) => !SHA.test(sha)))
+        if (frontier.code !== 0) {
+          unproven = true;
+          return false;
+        }
+        if (roots.length === 0 || roots.some((sha) => !SHA.test(sha)))
           throw new ScanGitRefusalError('Scan history could not inspect shallow frontier');
         // At most baseChecks ancestor commands per round (maxDepth rounds).
         // An oversized frontier remains unproven and follows the bounded deepen loop.

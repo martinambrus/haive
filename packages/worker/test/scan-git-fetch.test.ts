@@ -996,3 +996,53 @@ it.each(['bound', 'no progress'] as const)(
     expect(fetches).toBe(2);
   },
 );
+
+it.each(['deepen', 'bound'] as const)(
+  'R4 failed shallow merge-base frontier follows bounded %s',
+  async (stop) => {
+    let fetches = 0;
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+      if (args.includes('fetch')) fetches++;
+      if (args.includes('--max-parents=0'))
+        return {
+          code: 128,
+          stdout: '',
+          stderr: `unavailable ${commits[4]}`,
+        };
+      return {
+        code: 0,
+        stdout: args.includes('--is-shallow-repository')
+          ? fetches === 1
+            ? 'true'
+            : 'false'
+          : args.includes('--count')
+            ? String(fetches * 2 - 1)
+            : args[0] === 'merge-base'
+              ? commits[1]!
+              : args[0] === 'rev-parse'
+                ? commits[5]!
+                : '',
+        stderr: '',
+      };
+    });
+    const result = fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch(), branch('side')],
+        until: { mergeBase: [0, 1] },
+        deepenStep: 2,
+        maxDepth: stop === 'bound' ? 1 : 3,
+      },
+    );
+    if (stop === 'bound') {
+      await expect(result).rejects.toThrow(
+        `Scan history refused missing object ${commits[4]} at depth 1: not proven across shallow history`,
+      );
+      expect(fetches).toBe(1);
+    } else {
+      await expect(result).resolves.toMatchObject({ base: commits[1], depth: 3 });
+      expect(fetches).toBe(2);
+    }
+  },
+);
