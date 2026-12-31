@@ -391,6 +391,46 @@ async function worktreeIdentity(worktree: string, file: string): Promise<string>
   }
 }
 
+// Clean status alone could mean the reviewer discarded the file. Require a
+// new commit on the reviewed parent and the same worktree bytes for each path.
+export async function knowledgeCommitLanded(
+  workspace: string,
+  reviewed: KnowledgeBaseline,
+  current: KnowledgeBaseline,
+  selected: Set<string>,
+): Promise<boolean> {
+  if (
+    !selected.size ||
+    reviewed.head === current.head ||
+    current.dirty.some((entry) => selected.has(entry.path))
+  )
+    return false;
+  const parents = await gitRun(workspace, ['show', '-s', '--format=%P', current.head]);
+  if (parents.code !== 0 || parents.stdout.trim() !== reviewed.head) return false;
+  const diff = await gitRun(workspace, [
+    'diff-tree',
+    '--root',
+    '--no-commit-id',
+    '--no-renames',
+    '--name-only',
+    '-r',
+    '-z',
+    current.head,
+    '--',
+    ...KB_PATHSPECS,
+  ]);
+  if (diff.code !== 0) return false;
+  const landed = new Set(diff.stdout.split('\0').filter(Boolean));
+  const shown = byPath(reviewed);
+  for (const file of selected) {
+    const entry = shown.get(file);
+    if (!entry || !landed.has(file)) return false;
+    const disk = entry.identity.slice(entry.identity.lastIndexOf('\n') + 1);
+    if (disk !== (await worktreeIdentity(workspace, file))) return false;
+  }
+  return true;
+}
+
 class KnowledgeSnapshotError extends Error {}
 
 /** A missing fingerprint blocks destructive decisions only. Never persist

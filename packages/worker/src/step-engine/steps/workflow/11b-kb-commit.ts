@@ -28,6 +28,7 @@ import {
   listKnowledgePaths as listPaths,
   displayKnowledgePath as displayPath,
   matchesKnowledgeWrite,
+  knowledgeCommitLanded,
   type KnowledgeReview,
   type KnowledgeBaseline,
 } from './_kb-commit.js';
@@ -362,6 +363,16 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         left.push(path);
       }
     }
+    const message = (values.commitMessage ?? '').trim() || DEFAULT_KB_COMMIT_MESSAGE;
+    if (
+      snapshot &&
+      !paths.length &&
+      !added.length &&
+      (await knowledgeCommitLanded(workspacePath, snapshot, current, pending))
+    ) {
+      return finish({ committed: true, commitSha: current.head, message }, left);
+    }
+
     if (args.autoSubmitted && pending.size) {
       const measured = new Set(args.detected.measured);
       confirmEdits(left.filter((file) => measured.has(file)));
@@ -381,7 +392,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     const result = await commitKnowledgeTrees({
       workspace: workspacePath,
       paths,
-      message: (values.commitMessage ?? '').trim() || DEFAULT_KB_COMMIT_MESSAGE,
+      message,
       db: ctx.db,
       userId: ctx.userId,
       taskId: ctx.taskId,

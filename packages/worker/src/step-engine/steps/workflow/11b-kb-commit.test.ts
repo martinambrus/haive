@@ -262,6 +262,21 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['show', ':' + mine])).toBe('personal index');
   });
 
+  it('recognises a redelivered commit only when the selected bytes landed', async ({
+    onTestFinished,
+  }) => {
+    const { dir, apply } = await review(onTestFinished);
+    const first = await apply([revised]);
+    expect(first.committed).toBe(true);
+    await expect(apply([revised])).resolves.toMatchObject({
+      committed: true,
+      commitSha: first.commitSha,
+    });
+    await write(dir, revised, 'different');
+    await git(dir, ['commit', '-m', 'other', '--', revised]);
+    await expect(apply([revised])).rejects.toThrow('revised.md');
+  });
+
   it('refuses a tick changed after detect before staging anything', async ({ onTestFinished }) => {
     const { dir, apply } = await review(onTestFinished);
     await write(dir, revised, 'later');
