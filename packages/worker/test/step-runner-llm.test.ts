@@ -41,6 +41,7 @@ import {
 } from '../src/step-engine/steps/workflow/_fix-test-store.js';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { detectionRepairQuery } from './support/detection-repair.js';
 
 const composedLock = vi.hoisted(() => ({ ids: null as string[] | null }));
 vi.mock('../src/lsp/configured-lsp.js', async (importOriginal) => {
@@ -413,13 +414,18 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       // state it; that reads the step-04 tooling output and the env template.
       taskSteps: { findFirst: async () => undefined },
       taskEvents: {
-        // Only the detection-repair mark is read through findFirst.
-        findFirst: async () =>
-          state.inserts.find(
-            ({ row }) =>
-              row.eventType === 'step.ai_fix_consumed' &&
+        // The repair lookup requests only an id. The gate's separate insight history is empty.
+        findFirst: async ({ where, columns }: { where: SQL; columns?: { id?: boolean } }) => {
+          if (!columns?.id) return undefined;
+          const params = detectionRepairQuery(where, state.taskStepRow.id);
+          return state.inserts.find(
+            ({ table, row }) =>
+              table === 'task_events' &&
+              row.taskStepId === params[0] &&
+              row.eventType === params[1] &&
               (row.payload as { phase?: string } | undefined)?.phase === 'detect',
-          )?.row,
+          )?.row;
+        },
         findMany: async () => [],
       },
       envTemplates: { findFirst: async () => undefined },
@@ -2839,12 +2845,23 @@ describe('advanceStep LLM phase', () => {
       state.taskStepRow.detectOutput = null;
       expect((await advance()).status).toBe('waiting_cli');
       expect(state.cliInvocationRow!.prompt).toContain('detection failed');
+      const invocationId = state.cliInvocationRow!.id;
       expect(state.cliInvocationRow!.prompt).not.toContain('old failure');
       expect((await advance()).status).toBe('waiting_cli');
       expect(detect).toHaveBeenCalledOnce();
       Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0 });
       if (recovered) step.detect = async () => ({ recovered: true });
       const result = await advance();
+      expect(state.inserts).toContainEqual({
+        table: 'task_events',
+        row: {
+          id: invocationId,
+          taskId: state.taskStepRow.taskId,
+          taskStepId: state.taskStepRow.id,
+          eventType: 'step.ai_fix_consumed',
+          payload: { invocationId, phase: 'detect' },
+        },
+      });
       if (recovered)
         expect(result).toMatchObject({
           status: 'done',
@@ -2900,6 +2917,10 @@ describe('advanceStep LLM phase', () => {
       consumedAt: new Date(),
     });
     Object.assign(state.taskStepRow, { status: 'waiting_cli', aiFixContext: null });
+    // Older consumed work cannot prove this fresh detection has already been confirmed.
+    state.cliInvocationHistory = [
+      { id: 'older', taskStepId: 'ts-1', mode: 'cli', endedAt: new Date(), consumedAt: new Date() },
+    ];
     // The consume transaction wrote the repair's mark with the row it changed.
     state.inserts.push({
       table: 'task_events',
