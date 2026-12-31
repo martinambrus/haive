@@ -1036,6 +1036,45 @@ otherwise a module that imports the constructor fails to load on a host that
 lacks it, which stops the worker from booting. No schema migration or
 stored-state conversion is required, and paid invocation history is retained.
 
+### Scan Git scratch lifecycle
+
+`repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.
+It creates/reopens `<scratch>/scan.git`, beside `committed-snapshots`, and holds
+`withTaskScratchWorkspace` through the callback and all started Git commands. The handle
+expires on return. The callback holds the non-reentrant per-task section: it must not call
+ensure, cleanup, the snapshot issuer or another scan callback for the same task.
+The normal task cleanup and boot reaper remove it with scratch after a completed/cancelled
+task settles; failed tasks retain it. No separate lock or reaper exists.
+
+The bare store is private (0700, owned by the worker user); a pre-existing store with
+other ownership or permissions is refused. Haive writes its minimal config, without source
+config, hooks, refs or shallow metadata. Source selection is the caller's responsibility:
+use the managed checkout for clones and writable imports, the person's clone for read-only
+imports. Before every Git run, fs-safe no-follow lookups by name refuse links in the source
+`.git/objects` path, non-directory `objects`, `objects/pack` or `objects/info`, and nested
+`objects/info/alternates` or `http-alternates`. The alternate names the validated real source
+objects path; Git reads those objects by name, without copying. This uses the same threat
+model as other hardened host Git: the sandbox masks `.git`, and a folder import is the
+person's own clone. Validation does not close a concurrent host rename/link-swap window.
+Before every run, fs-safe no-follow checks require both `_scratch/<taskId>` and `scan.git`
+to be real directories owned by the worker uid and not writable by group or other. This
+refuses sandbox-owned repo-less task scratch outright. Scratch IO uses fs-safe, and Git
+enters `/proc/self/fd/<held store fd>`; the descriptor remains open until all started runs
+settle, so replacing the store name cannot redirect a command into the replacement.
+Same-uid hostile host processes remain outside this isolation boundary.
+
+Commands use `repo/git-exec.ts` as the worker user with hardened argv, system/global and
+ambient Git config disabled, `STORED_OBJECTS_GIT_ENV`, lazy fetch disabled, and
+`core.commitGraph=false` / `core.multiPackIndex=false`. Output is bounded and each run has a
+default five-minute abort. Started commands are awaited before releasing the section.
+This service supplies lifecycle and a Git handle only; fetch/deepen, ancestry selection and
+snapshot issuance are separate units. A Git command that writes objects can refresh the mtime
+of an object the source already holds (Git's freshen behavior); content is never changed.
+The owner accepted this (2026-12-31), so object-writing commands may run against a borrowed store.
+
+Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
+Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.
+
 ### Core-row writes
 
 `ctx.db` is trusted-module authority over the core database, not a database permission

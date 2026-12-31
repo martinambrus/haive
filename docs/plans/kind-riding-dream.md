@@ -723,13 +723,22 @@ own `.git/config` is never read. That config is not Haive's to trust — a folde
 person's, and a clone's can be written by an agent that had the root mounted — and a denylist of
 the keys that make git run something (`remote.*.uploadpack`, `core.sshCommand`,
 `credential.helper`, `diff.external`, `core.fsmonitor`, hooks) is never complete. The scratch
-repository fetches from the source Haive records rather than from a remote that config names. The
+repository fetches from the source Haive records rather than from a remote that config names.
+Git there runs as hardened host git (`hardenGitArgs`), as the worker user, and reads the borrowed objects
+by path like every other host git call (owner, 2026-12-31: running it as uid 65534 through held
+descriptors was declined, since git rewrites a `/proc/self/fd` alternates entry to the real path and that
+uid cannot enter a 750 home). Before every run it refuses a link in the source's object path, a
+non-directory `objects`, `objects/pack` or `objects/info`, and a source `alternates` or
+`http-alternates`, and it turns commit-graph and multi-pack-index off, since git takes a commit's
+parents from a graph without rehashing the commit. The
 shipped snapshot issuer opens `<root>/.git` and refuses `objects/info/alternates`, so it cannot read
 such a scratch repository: the diff targets need the issuer to accept a host-owned object source.
 The fetch source is the
 stored remote URL with Haive's credential helper, the host folder of a writable folder import
 (the source `repo/refresh.ts` already picks), or the person's own clone for a read-only folder
-import, which is read and never written; a repository with no remote is read from its own storage
+import, which is read and never written (a fetch that writes an object the clone already holds may
+refresh that object file's mtime, git's freshen; its content never changes; accepted by the owner,
+2026-12-31); a repository with no remote is read from its own storage
 the same way. A clone is `git clone --depth 1` (`repo/clone.ts`), which is also single-branch, so
 another branch, a tag, an older commit or a fork point is usually not on disk. The pickers list
 `git ls-remote --heads --tags` against the source, since a clone's local refs would show one
@@ -1017,8 +1026,8 @@ There is none of the archive's kind. The analysis, verification and grouping all
 **the invocation budget chosen at step 1**; Retry or Resume can spend it again, so it is not a
 durable task-wide spend ceiling. The allocator reserves one grouping call and caps the retained
 findings at 500. It does not allocate remediation calls. Core's per-task token and USD budget
-also holds fresh dispatches; how the two relate is an open owner question, and
-repeat scans dedup against recorded findings, so a second run reports what is *new* — and lists what
+also holds fresh dispatches. Both apply (owner, 2026-12-31): either can hold a dispatch, and a triage
+approval never overrides core's limits. Repeat scans dedup against recorded findings, so a second run reports what is *new* — and lists what
 it re-found as still present rather than dropping it (see `scan-record`). No agent is ever penalised
 for finding nothing. A finding a person ignored does not come back (see `scan-verify`), so what
 repeat scans show narrows to what nobody has ruled on. If a "keep going until dry" mode is ever added it must key on *no new findings
@@ -1074,8 +1083,8 @@ Remediation comes later.
 - A pre-dispatch refusal path for `dagExecute` (see `scan-remediate`).
 - A max option on the changed-range formatter, unless the module uses the host-plumbing
   `parseDiffHunks` (see Scan targets).
-- Owner call: whether slice 1's accepted local-CI route stands for remediation, or this module
-  joins host external-module CI, whose recorded configuration covers the translator alone (T808).
+- Module CI (owner, 2026-12-31): slice 1's local-CI route stands for remediation. Local CI runs on
+  each module PR head and a module PR merges on a local pass, until Actions run on the module repository.
 
 **Additional acceptance gates.** Module routes scope all core findings/tasks by the authenticated
 owner's repository; possession of a finding id alone grants nothing. Ignore/lift operations carry
@@ -1092,7 +1101,7 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
 
 **H** = `packages/worker/src/`; **S** = `packages/shared/src/`; **M** = `external-modules/deep-analysis/src/`. Proposed filenames are indicative. Sizes include tests and documentation.
 
-Host units land first. Units within each repository land in table order, with R9a and R9c deferred under the HEAD-only option. Earlier live-check references share R30’s batch; call counts are not additive. A unit that names a consumer landing later ships the helper and its tests: R19 and R21 wire R7c's omission notices and R14b's reservations into the coder and fix dispatches, and R27a mounts R11's ignore views under its nav and pages.
+A module unit lands after the host units it depends on. Units within each repository land in table order. All 37 units are built before remediation is switched on (owner, 2026-12-31: every target mode; the HEAD-only milestone was declined). Earlier live-check references share R30’s batch; call counts are not additive. A unit that names a consumer landing later ships the helper and its tests: R19 and R21 wire R7c's omission notices and R14b's reservations into the coder and fix dispatches, and R27a mounts R11's ignore views under its nav and pages.
 
 | ID | Repo | Delivers | Main files | Depends on | Files; changed lines | Risk | Review | Real CLI check |
 |---|---|---|---|---|---|---|---|---|
@@ -1102,7 +1111,7 @@ Host units land first. Units within each repository land in table order, with R9
 | R4 | host | Bound source-tip and ancestry reads | `H/repo/scan-git-ancestry.ts`, host services, `S/step/` | R3 | 4–6; 300–500 | concurrency | xhigh | No |
 | R5 | host | Scratch-backed snapshot issuance and bounded tree/diff reads | `H/repo/committed-snapshot.ts`, scan-git helpers, `S/step/` | R3–R4 | 4–7; 350–600 | permissions | xhigh | No |
 | R6 | host | Owned pre-dispatch DAG refusal, durable reason and replay | `S/step/index.ts`, DAG executor, runner | R1 | 5–7; 400–650 | recovery | xhigh | R30: refusal; 0 coders |
-| R7 | module | Owner-selected acceptance-check contract and legacy handling | `M/reply.ts`, `findings.ts`, prompt contract | Owner question 1 | 4–6; 350–500 | routine | high | R30: 1 analysis |
+| R7 | module | Owner-selected acceptance-check contract and legacy handling | `M/reply.ts`, `findings.ts`, prompt contract | — (owner, 2026-12-31: scan agents write the check; a person writes it for legacy and fallback findings) | 4–6; 350–500 | routine | high | R30: 1 analysis |
 | R7a | module | Durable logical-seat ledger, reservation identities and owned atomic claims | Module schema/migrations, `M/budget/ledger.ts` | — | 4–6; 300–500 | migration | xhigh | No |
 | R7b | module | Scope ledger initialization, analysis/voter/grouping/synthesis/retry claims and crash reconciliation; actual-run counts | `M/steps/scan-scope.ts`, scan dispatch adapters, `budget/` | R7a | 5–7; 450–700 | recovery | xhigh | R30: retry/recovery, 2–3 calls |
 | R7c | module | Scoped omission notices in analysis, verification, grouping, coder and fix prompts | `M/prompts/`, `verify/lenses.ts`, `group/contract.ts`, omission helpers | — | 4–6; 300–500 | routine | high | R30: omission fixture, 1 analysis |
@@ -1115,7 +1124,7 @@ Host units land first. Units within each repository land in table order, with R9
 | R12 | module | Exact/quorum ignore matching and material-change handling | `M/steps/scan-verify.ts`, ignore matcher | R10 | 4–6; 450–700 | recovery | xhigh | R30: 3–6 votes |
 | R13 | module | Carry-forward rechecks, durable clearing lineage and unsuffixed-text matching of suffixed rows | `M/steps/scan-verify.ts`, `scan-record.ts`, lineage helpers | R8, R9b, R10, R12; full scope also R9a | 5–7; 450–700 | recovery | xhigh | R30: 3–6 votes |
 | R14 | module | Theme/finding triage and authoritative-side/check inputs | `M/steps/scan-triage.ts`, form helpers | R7, R12 | 4–6; 400–650 | routine | high | No |
-| R14b | module | Triage-approved remediation allowance, durable coder/fix reservations and reconciliation | `M/steps/scan-triage.ts`, `budget/`, remediation dispatch adapters | R7b, R14; owner question 2 | 4–6; 300–500 | recovery | xhigh | R30: budget hold/retry, 2–3 calls |
+| R14b | module | Triage-approved remediation allowance, durable coder/fix reservations and reconciliation | `M/steps/scan-triage.ts`, `budget/`, remediation dispatch adapters | R7b, R14 (owner, 2026-12-31: the allowance and core's limits both apply) | 4–6; 300–500 | recovery | xhigh | R30: budget hold/retry, 2–3 calls |
 | R15 | module | Owned triage decisions, dispositions and ignore reconciliation | Triage step, decision store | R10, R14, R14b | 4–6; 350–550 | recovery | xhigh | No |
 | R16 | module | Landing validation, changed-since-scan disclosure and pre-answer merge | Landing helpers, triage step | R4, R5, R15 | 4–6; 350–600 | concurrency | xhigh | No |
 | R17 | module | Indivisible theme splitting and stable overlap levels | `M/remediation/planner.ts` | R14 | 3–5; 400–650 | routine | high | No |
@@ -1134,7 +1143,7 @@ Host units land first. Units within each repository land in table order, with R9
 | R29 | module | No-model recovery, fix-loop, stale-owner and cleanup controls | Integration tests, fixtures | R28 | 3–5; 400–650 | concurrency | xhigh | No |
 | R30 | module | Live scenarios, evidence capture and acceptance record | Fixtures, scripts, runbook | R29; owner go | 3–5; 300–500 | recovery | xhigh | **Yes: about 60–100 total calls** |
 
-The HEAD-only milestone defers R9a and R9c: two units, 750–1,200 lines. R8 exposes HEAD only;
+The HEAD-only milestone, declined on 2026-12-31, would have deferred R9a and R9c: two units, 750–1,200 lines. R8 exposes HEAD only;
 R9b supplies subtree scope without a base snapshot, and R13 rechecks the HEAD tree after ignore
 matching. R5 remains for R16's changed-since-scan tree diff and the bounded diff read behind
 R19's comment-only assertion. Branch,
@@ -1154,8 +1163,8 @@ until R9a and R9c land; their live diff checks run only in the full-scope R30 ba
 Estimate basis: 2026-12-31, approximately **½–1 working day per unit**, including a Codex build
 and one or two review rounds, plus **2–4 working days** for live checks and resulting review.
 Units within each repository land in order; the HEAD-only milestone skips the two deferred units.
-The ledger and triage-approved remediation budget are included; their relation to core's token/USD
-limits remains an owner question. Registry/channel release work is excluded.
+The ledger and triage-approved remediation budget are included; it and core's token/USD limits both
+apply (owner, 2026-12-31). Registry/channel release work is excluded.
 
 ## Critical files (reference, not modification)
 
