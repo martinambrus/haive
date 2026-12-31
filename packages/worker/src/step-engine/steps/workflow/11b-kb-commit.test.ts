@@ -149,6 +149,7 @@ describe('11b knowledge changes', () => {
     onCleanup: (fn: () => Promise<void>) => void,
     status = 'done',
     declined = false,
+    inlineEdit = true,
   ) {
     const { dir, ctx, fake } = await setup();
     onCleanup(() => rm(dir, { recursive: true, force: true }));
@@ -161,7 +162,7 @@ describe('11b knowledge changes', () => {
     await write(dir, proposal, 'agent');
     await write(dir, revised, 'agent');
     const kbAfter = await fingerprintKnowledge(dir, [KB]);
-    await write(dir, revised, 'reviewer');
+    if (inlineEdit) await write(dir, revised, 'reviewer');
     await mkdir(path.dirname(path.join(dir, lesson)), { recursive: true });
     await write(dir, lesson, 'learning');
     fake.insert(schema.taskSteps, {
@@ -187,24 +188,48 @@ describe('11b knowledge changes', () => {
         ...applyArgs(detected, { ...extractFormDefaults(form), additionalPaths }),
         autoSubmitted,
       });
-    return { dir, form, options, apply, warn };
+    return { dir, form, options, apply, warn, detected };
   }
 
-  it('offers personal and subsequently edited paths unticked and keeps both out of auto-continue', async ({
+  it('parks auto-continue for inline fixes and preselects only the changed proposal on reopen', async ({
     onTestFinished,
   }) => {
-    const { dir, form, options, apply, warn } = await review(onTestFinished);
-    expect(options.sort()).toEqual([mine, revised].sort());
+    const { detected, apply, form, dir } = await review(onTestFinished);
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    expect(extractFormDefaults(form).additionalPaths).toEqual([]);
+    await expect(apply([], true)).rejects.toThrow(revised);
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+    const ctx = {
+      db: { query: { tasks: { findFirst: async () => ({ autoContinue: true }) } } },
+    } as unknown as StepContext;
+    expect(
+      await kbCommitStep.reconcileReusedFormValues!(ctx, detected, { commit: true }),
+    ).toMatchObject({ additionalPaths: [revised] });
+  });
+
+  it('also pauses for a measured edit made after automatic detection', async ({
+    onTestFinished,
+  }) => {
+    const { dir, apply } = await review(onTestFinished, 'done', false, false);
+    await write(dir, revised, 'late correction');
+    await expect(apply([], true)).rejects.toThrow(revised);
+  });
+
+  it('offers personal paths unticked and keeps them out of auto-continue', async ({
+    onTestFinished,
+  }) => {
+    const { dir, form, options, apply, warn } = await review(onTestFinished, 'done', false, false);
+    expect(options).toEqual([mine]);
     expect(extractFormDefaults(form)).toMatchObject({ commit: true, additionalPaths: [] });
     expect(kbCommitStep.humanOnlyFormFields).toContain('additionalPaths');
     const result = await apply([mine], true);
     expect(result.summary).toContain(mine);
-    expect(result.summary).toContain(revised);
+    expect(result.summary).not.toContain(revised);
     expect(result.summary).not.toContain(dir);
     expect(warn).toHaveBeenCalledWith(stubCtx, [expect.stringContaining(mine)]);
     expect(
       (await git(dir, ['show', '--format=', '--name-only'])).trim().split('\n').sort(),
-    ).toEqual([proposal, lesson].sort());
+    ).toEqual([proposal, lesson, revised].sort());
     expect(await git(dir, ['show', ':' + mine])).toBe('personal index');
     expect(await git(dir, ['diff', '--name-only'])).toContain(mine);
   });

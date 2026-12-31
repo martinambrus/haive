@@ -61,7 +61,7 @@ private edited body",
     "description": "Task: private task
 Verification: passed
 Bug fix — a knowledge-base investigation was drafted below.
-Review the drafts below. Edit any file inline in the changes view — what you leave there is what gets written, and emptying a file drops it. Leave the instruction box blank and submit to write them (untick anything to skip); or type an instruction to have the agent revise the drafts and show them again, which replaces your edits with its new draft.",
+Review the drafts below. Edit learning drafts inline or clear a draft to drop it. Leave the instruction box blank and submit to write them (untick anything to skip); or type an instruction to have the agent revise the drafts and show them again, which replaces your edits with its new draft.",
     "fields": [
       {
         "default": true,

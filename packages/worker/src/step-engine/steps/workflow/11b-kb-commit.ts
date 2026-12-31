@@ -1,3 +1,6 @@
+import { schema } from '@haive/database';
+import { eq } from 'drizzle-orm';
+
 import type { FormSchema } from '@haive/shared';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
@@ -41,6 +44,8 @@ interface KbCommitDetect {
   /** A parked form must remember both the choices it offered and the exact versions shown. */
   snapshot?: KnowledgeBaseline;
   automatic?: string[];
+  measured?: string[];
+  changedProposal?: string[];
   /** The learning gate's viewer also lets people edit files here. A later edit
    *  needs a fresh review. The path is null if Git or the preview is unavailable. */
   knowledgeDiffArtifactPath: string | null;
@@ -110,14 +115,21 @@ export function hasKbToCommit(out: LearningCommitOutput | null): boolean {
 
 // The agent edits the KB in place. The worker writes approved learnings and the
 // investigation separately, even when the person declined the agent's sync.
-async function automaticPaths(ctx: StepContext, workspace: string, snapshot: KnowledgeBaseline) {
+async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: KnowledgeBaseline) {
   const paths = new Set<string>();
+  const changed = new Set<string>();
+  const measured = new Set<string>();
   const external = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01e-external-kb-sync');
   const learning = await loadPreviousStepOutput(ctx.db, ctx.taskId, '11-phase-8-learning');
   function includeRun(detect: unknown) {
     const review = detect as (KnowledgeReview & { worktreePath: string }) | null;
     if (review?.worktreePath === workspace) {
-      for (const path of measuredKnowledgePaths(review, snapshot)) paths.add(path);
+      const proposal = measuredKnowledgePaths(review, snapshot);
+      for (const path of proposal.matching) {
+        paths.add(path);
+        measured.add(path);
+      }
+      for (const path of proposal.changed) changed.add(path);
     }
   }
   const decision = external?.output as ExternalKbSyncApply | null;
@@ -137,7 +149,11 @@ async function automaticPaths(ctx: StepContext, workspace: string, snapshot: Kno
         paths.add(entry.path);
     }
   }
-  return [...paths];
+  return {
+    automatic: [...paths],
+    measured: [...measured],
+    changedProposal: [...changed].filter((path) => !paths.has(path)),
+  };
 }
 
 export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
@@ -148,13 +164,12 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     index: 11.5,
     title: 'Commit knowledge base',
     description:
-      'Commits the knowledge-base and learning files written by the learning phase onto the feature branch so they push, merge, and travel to a clone. Under auto-continue it commits automatically; otherwise it parks for confirmation.',
+      'Commits the knowledge-base and learning files written by the learning phase onto the feature branch so they push, merge, and travel to a clone. Auto-continue pauses for edits to a measured proposal.',
     requiresCli: false,
     // Local-only / nothing-to-commit cases can be skipped without blocking the
     // task. Keep in sync with SKIPPABLE_STEP_IDS in @haive/shared.
     allowSkip: true,
-    // Honor the description's "commits automatically under auto-continue": submit the
-    // form's defaults (commit ticked + default message) instead of parking. Manual gates.
+    // A changed proposal reopens for confirmation before apply stages anything.
     autoSubmitDefaults: true,
   },
 
@@ -190,7 +205,9 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     const snapshot = entries.length
       ? await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit')
       : undefined;
-    const automatic = snapshot ? await automaticPaths(ctx, workspacePath, snapshot) : [];
+    const choices = snapshot
+      ? await knowledgeChoices(ctx, workspacePath, snapshot)
+      : { automatic: [] };
     const lines = entries.map((e) =>
       e.oldPath === undefined ? `${e.x}${e.y} ${e.path}` : `${e.x}${e.y} ${e.oldPath} -> ${e.path}`,
     );
@@ -216,7 +233,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       workspacePath,
       dirtyFiles,
       snapshot,
-      automatic,
+      ...choices,
       statusSummary: lines.join('\n') || 'No knowledge-base changes pending.',
       knowledgeDiffArtifactPath,
     };
@@ -275,6 +292,17 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     };
   },
 
+  // The runner strips human-only answers before reusing them. Offer inline fixes
+  // only on the fresh, parked review, never in the unattended answer it saves.
+  async reconcileReusedFormValues(ctx, detected, prior) {
+    if (!detected.changedProposal?.length) return prior;
+    const task = await ctx.db.query.tasks.findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+      columns: { autoContinue: true },
+    });
+    return task?.autoContinue ? { ...prior, additionalPaths: detected.changedProposal } : prior;
+  },
+
   async apply(ctx, args): Promise<KbCommitApply> {
     const values = args.formValues as {
       commit?: boolean;
@@ -291,6 +319,17 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         summary: (result.committed ? 'Committed the selected knowledge changes. ' : '') + note,
       };
     };
+    function confirmEdits(files: string[]) {
+      if (!files.length) return;
+      throw new ReopenStepFormError(
+        'Review the files edited after the agent finished. Confirm the selection for ' +
+          listPaths(files) +
+          '.',
+        { notice: true, reuseFormValues: true },
+      );
+    }
+    if (args.autoSubmitted) confirmEdits(args.detected.changedProposal ?? []);
+
     if (!values.commit) {
       return finish(
         { committed: false, commitSha: null, message: 'kb commit skipped' },
@@ -323,6 +362,11 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         left.push(path);
       }
     }
+    if (args.autoSubmitted && pending.size) {
+      const measured = new Set(args.detected.measured);
+      confirmEdits(left.filter((file) => measured.has(file)));
+    }
+
     // A reviewed path can disappear from status altogether. Check the whole
     // decision before any file in this submission reaches the index.
     if (!args.autoSubmitted && (pending.size || added.length)) {

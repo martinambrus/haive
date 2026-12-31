@@ -178,7 +178,7 @@ export async function commitKnowledgeTrees(
   if ('review' in opts) {
     const { review, ...commit } = opts;
     const current = await fingerprintKnowledge(workspace, KB_PATHSPECS, 'commit');
-    const paths = measuredKnowledgePaths(review, current);
+    const { matching: paths } = measuredKnowledgePaths(review, current);
     const result = await commitKnowledgeTrees({ ...commit, paths });
     // The viewer covers both trees, including files an incomplete agent report omitted.
     const committed = new Set(result.committed ? paths : []);
@@ -291,7 +291,9 @@ export function matchesKnowledgeWrite(entry: KnowledgePath, expected: string | n
 export function measuredKnowledgePaths(
   { kbBaseline, kbAfter, kbSnapshotError }: KnowledgeReview,
   current: KnowledgeBaseline,
-): string[] {
+) {
+  const matching: string[] = [];
+  const changed: string[] = [];
   if (
     !kbBaseline ||
     kbBaseline.openRun ||
@@ -299,21 +301,18 @@ export function measuredKnowledgePaths(
     kbSnapshotError ||
     kbBaseline.head !== kbAfter.head
   )
-    return [];
+    return { matching, changed };
   const end = byPath(kbAfter);
   const now = byPath(current);
   const prior = byPath(kbBaseline);
   const overlaps = new Set(kbBaseline.overlaps);
-  return proposalPaths(kbBaseline, kbAfter).filter((file) => {
+  for (const file of proposalPaths(kbBaseline, kbAfter)) {
     const entry = now.get(file);
-    return (
-      entry &&
-      !entry.identity.startsWith('!') &&
-      !prior.has(file) &&
-      !overlaps.has(file) &&
-      entry.identity === end.get(file)?.identity
-    );
-  });
+    if (!entry || entry.identity.startsWith('!') || prior.has(file) || overlaps.has(file)) continue;
+    if (entry.identity === end.get(file)?.identity) matching.push(file);
+    else changed.push(file);
+  }
+  return { matching, changed };
 }
 
 // An unfinished measurement still needs a review decision, but has no reliable count.

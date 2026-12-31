@@ -358,7 +358,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           ]),
       ...(detected.knowledgeDiffArtifactPath
         ? [
-            'Review all knowledge-base and learning edits below. Only unchanged proposal files are committed here. Other edits, including inline changes, can be selected at the knowledge-base commit step.',
+            'Review all knowledge-base and learning edits below. Only unchanged proposal files are committed here. If you edit a measured proposal, auto-continue pauses at the knowledge-base commit step with the edited file selected for confirmation. Other files stay unchecked.',
           ]
         : []),
     ];

@@ -1758,13 +1758,13 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         kbCount === null
           ? 'Feature KB sync — the run could not be fully measured. Review the knowledge base before deciding.'
           : kbCount > 0
-            ? 'Feature KB sync — the agent updated the knowledge base; review the changes below.'
+            ? 'Feature KB sync — review the changes below. If you edit a measured proposal, auto-continue pauses at the knowledge-base commit step with the edited file selected for confirmation.'
             : '',
         skillOps.length > 0
           ? 'Skill sync — the agent proposed skill changes for what this task built/changed/removed; review below.'
           : '',
         entries.length > 0
-          ? 'Review the drafts below. Edit any file inline in the changes view — what you leave there is what gets written, and emptying a file drops it. Leave the instruction box blank and submit to write them (untick anything to skip); or type an instruction to have the agent revise the drafts and show them again, which replaces your edits with its new draft.'
+          ? 'Review the drafts below. Edit learning drafts inline or clear a draft to drop it. Leave the instruction box blank and submit to write them (untick anything to skip); or type an instruction to have the agent revise the drafts and show them again, which replaces your edits with its new draft.'
           : 'Submit to continue, or enter an instruction to request a new draft.',
       ]
         .filter(Boolean)
