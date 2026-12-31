@@ -32,7 +32,12 @@ afterEach(() => vi.restoreAllMocks());
 const secret = 'fixture-password';
 const ok = { code: 0, stdout: '', stderr: '' };
 const before = 'a'.repeat(40);
-const refused = { code: 128, stdout: '', stderr: 'original refusal', after: before };
+const refused = {
+  code: 128,
+  stdout: '',
+  stderr: 'fatal: Not possible to fast-forward, aborting.',
+  after: before,
+};
 
 async function shallowSync(bound: boolean) {
   const warn = vi.fn();
@@ -118,11 +123,11 @@ it('keeps the fast-forward refusal and logs only structured details when deepeni
   });
   expect(await apply()).toMatchObject({
     synced: false,
-    reason: 'fast-forward failed: original refusal',
+    reason: 'fast-forward failed: ' + refused.stderr,
   });
   expect(merge).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({ reason: 'fast_forward_failed' }),
+    expect.objectContaining({ reason: 'not_fast_forward' }),
     expect.any(String),
   );
   expect(warn).toHaveBeenCalledWith(
@@ -152,7 +157,7 @@ it('retains the original refusal when a resumed deepen cannot load its credentia
   decrypt.mockRejectedValueOnce(Object.assign(new Error(secret), { code: 'UNAVAILABLE' }));
   expect(await apply('main', { ...ctx })).toMatchObject({
     synced: false,
-    reason: 'fast-forward failed: original refusal',
+    reason: 'fast-forward failed: ' + refused.stderr,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(
@@ -174,10 +179,14 @@ it('names the cause when a resumed branch fetch cannot load its credential', asy
 
 it('logs which base failed to fast-forward and why it stayed, without git output', async () => {
   const { fetch, warn, apply } = await shallowSync(true);
-  fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
+  fetch.mockResolvedValueOnce({
+    ...ok,
+    code: 128,
+    stderr: 'Your local changes to the following files would be overwritten by merge: ' + secret,
+  });
   await apply('other');
   expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({ base: 'other', unmoved: 'git' }),
+    expect.objectContaining({ base: 'other', unmoved: 'git', reason: 'local_changes' }),
     expect.stringMatching(/fast-forward failed/),
   );
 });
@@ -190,6 +199,10 @@ it('scrubs an echoed credential from the direct branch failure', async () => {
     synced: false,
     reason: 'fast-forward failed: private stderr ***',
   });
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: 'other' }),
+    expect.stringMatching(/fast-forward failed/),
+  );
   expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
 });
 

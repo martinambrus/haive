@@ -28,6 +28,7 @@ import { loadRepositoryRoot } from '../repo/task-worktree.js';
 import {
   baseCheckoutHolders,
   fastForwardBase,
+  fastForwardRefusal,
   fetchOrigin,
   finishBaseMove,
   LandingRecoveryError,
@@ -205,8 +206,10 @@ export async function syncClaimLanding(
             return 'Haive could not set aside the project files.';
           case 'changed':
             return 'The checkout or fetched base changed.';
-          default:
-            return 'Git refused the fast-forward. Check for local changes.';
+          case 'git':
+            return result.reason;
+          case 'origin':
+            return 'The base could not be synchronized with origin.';
         }
       }),
     );
@@ -289,15 +292,21 @@ async function advanceFreeBranch(
     if (hold) return hold;
     ctx.throwIfCancelled();
     assertCheckoutMutationOwner(owner);
-    const move = await gitRun(ctx.repoPath, ['update-ref', '--no-deref', '--stdin'], undefined, {
-      input: Buffer.from(`verify ${tracking} ${tip}\nupdate ${ref} ${tip} ${local}\n`),
-    });
+    const move = await gitRun(
+      ctx.repoPath,
+      ['update-ref', '--no-deref', '--stdin'],
+      { LC_ALL: 'C' },
+      {
+        input: Buffer.from(`verify ${tracking} ${tip}\nupdate ${ref} ${tip} ${local}\n`),
+      },
+    );
     if (move.code === 0) return null;
+    const refusal = fastForwardRefusal(move);
     ctx.logger.warn(
-      { repositoryId, code: move.code, reason: move.noExit ?? 'update_ref_failed' },
+      { repositoryId, code: move.code, noExit: move.noExit, reason: refusal.reason },
       'claim landing update-ref refused, retaining hold',
     );
-    return 'Git refused the fast-forward.';
+    return refusal.message;
   });
 }
 

@@ -109,7 +109,7 @@ it.each(['hand-back', 'resync', 'incomplete resync'])(
 );
 
 it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
-  'logs a structured %s diagnosis only in the worker',
+  'classifies a %s diagnosis without exposing Git output',
   async (failure) => {
     const f = await fixture();
     const cause = 'fixture diagnosis https://alice:private@example.invalid/repo?token=hidden';
@@ -150,16 +150,18 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
     }
     const result = await f.poll();
     expect(result.status).toBe('held');
-    expect(result.reason).not.toContain('fixture diagnosis');
+    expect(result.reason).not.toMatch(/fixture diagnosis|alice|private|hidden|bound-secret/);
     expect(f.warn).toHaveBeenCalledTimes(1);
     const logs = JSON.stringify(f.warn.mock.calls);
     if (failure === 'merge' || failure === 'update-ref')
       expect(f.warn).toHaveBeenCalledWith(
         expect.objectContaining({
-          reason: failure === 'merge' ? 'fast_forward_failed' : 'update_ref_failed',
+          reason: failure === 'merge' ? 'not_fast_forward' : 'ref_lock',
         }),
         expect.any(String),
       );
+    if (failure === 'merge') expect(result.reason).toMatch(/not a fast-forward/i);
+    if (failure === 'update-ref') expect(result.reason).toMatch(/lock the ref/i);
     if (failure === 'fetch' || failure === 'exception') {
       expect(logs).not.toContain('fixture diagnosis');
       expect(f.warn).toHaveBeenCalledWith(

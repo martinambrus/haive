@@ -1,3 +1,4 @@
+import { GIT_TIMED_OUT, type GitRunResult } from '../repo/git-exec.js';
 import { ToolOutputError } from '../tool-output-error.js';
 import { originTrackingArgs } from '../repo/git-fetch.js';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
@@ -229,6 +230,38 @@ type BaseMoveTarget =
       onRefusal: () => Promise<void>;
     };
 
+// The same refusal reaches the worker log and a different task's waiter.
+// Only fixed text can cross that boundary, even when Git names the offending paths.
+export function fastForwardRefusal(result: GitRunResult) {
+  const output = result.stderr || result.stdout;
+  if (result.code === GIT_TIMED_OUT)
+    return {
+      reason: 'timed_out',
+      message: 'Git refused the fast-forward. The operation timed out.',
+    };
+  if (result.noExit)
+    return {
+      reason: 'no_exit',
+      message: 'Git refused the fast-forward. The operation was interrupted.',
+    };
+  if (/cannot lock ref|unable to lock ref|could not lock ref/i.test(output))
+    return {
+      reason: 'ref_lock',
+      message: 'Git refused the fast-forward. It could not lock the ref.',
+    };
+  if (/not possible to fast-forward|non-fast-forward|not a fast-forward/i.test(output))
+    return {
+      reason: 'not_fast_forward',
+      message: 'Git refused the fast-forward. The update is not a fast-forward.',
+    };
+  if (/would be (?:overwritten|removed) by merge|would lose untracked files/i.test(output))
+    return {
+      reason: 'local_changes',
+      message: 'Git refused the fast-forward. Local changes would be overwritten.',
+    };
+  return { reason: 'other', message: 'Git refused the fast-forward.' };
+}
+
 type BaseMoveResult =
   | { kind: 'ff'; reason: null }
   | { kind: 'seed' | 'projection' | 'held' | 'changed' | 'git' | 'origin'; reason: string };
@@ -348,13 +381,11 @@ export async function fastForwardBase(
       if (tip)
         return fastForwardCheckout(ctx.repoPath, { ref: `refs/heads/${base}`, sha: before }, tip);
       const res = landing
-        ? await gitRun(ctx.repoPath, [
-            'merge',
-            '--ff-only',
-            '--no-autostash',
-            '--no-overwrite-ignore',
-            landing.tip,
-          ])
+        ? await gitRun(
+            ctx.repoPath,
+            ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', landing.tip],
+            { LC_ALL: 'C' },
+          )
         : await runBaseFetch(ctx, base, target.repositoryId, 'ref');
       return { ...res, after: onCurrent ? await headCommit(ctx.repoPath) : before };
     };
@@ -479,8 +510,8 @@ export async function fastForwardBase(
         throw new ToolOutputError(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
-      const diagnosis =
-        !res.unmoved && (tip || landing) ? { reason: res.noExit ?? 'fast_forward_failed' } : {};
+      const refusal = res.unmoved ? null : fastForwardRefusal(res);
+      const diagnosis = refusal ? { reason: refusal.reason, noExit: res.noExit } : {};
       if (typeof res.recovery === 'object') {
         ctx.logger.warn(
           { base, code: res.code, taskId: ctx.taskId, ...diagnosis },
@@ -496,11 +527,13 @@ export async function fastForwardBase(
             : res.recovery.hold,
         };
       }
-      if (landing && !res.unmoved)
+      if (landing && refusal) {
         ctx.logger.warn(
           { repositoryId, code: res.code, ...diagnosis },
           'claim landing fast-forward refused, retaining hold',
         );
+        return { kind: 'git', reason: refusal.message };
+      }
       if (!landing)
         ctx.logger.warn(
           // `unmoved` tells a hold, a refused projection and a moved branch from a git refusal;
