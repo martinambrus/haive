@@ -3,6 +3,7 @@ import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-re
 import { stageAllArgs } from '../../../repo/git-stage.js';
 import { initialGitlinkWarnings } from './_gitlink-registration.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -13,7 +14,7 @@ import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
-import { relUnder, removeNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, relUnder, renameNoFollow } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../../../repo/worktree-permissions.js';
 import { ensureGitExcludeEntry, initGitWorkspace } from '../../../repo/git-init.js';
 import { findBranchClaimant } from '../../../repo/worktree-claims.js';
@@ -26,8 +27,8 @@ import {
 } from '../../../repo/worktree-paths.js';
 import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
-import { isWorktreeRegistered } from '../../../repo/git-workspace.js';
-import { literal } from '../../markdown-literal.js';
+import { blockedWorktreePath, isWorktreeRegistered } from '../../../repo/git-workspace.js';
+import { code, literal } from '../../markdown-literal.js';
 
 const FALLBACK_GIT_IDENTITY = {
   GIT_AUTHOR_NAME: 'Haive',
@@ -428,24 +429,35 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       `refs/heads/${branchName}`,
     ]);
 
+    const relative = relUnder(ctx.repoPath, worktreePath);
     const isRegistered = await isWorktreeRegistered(ctx.repoPath, worktreePath);
 
     if (isRegistered) {
-      ctx.logger.info({ worktreePath, branchName }, 'reusing existing worktree');
+      ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'reusing existing worktree');
     } else {
-      // The rel this probe needs is the one the `removeNoFollow` below already builds.
-      if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, worktreePath))) {
+      if (await lstatNoFollow(ctx.repoPath, relative, { strict: true })) {
         await gitRun(ctx.repoPath, ['worktree', 'prune']);
         const kept = await assertWorktreeRestored(ctx.db, ctx.taskId, {
           anchor: ctx.repoPath,
-          rel: relUnder(ctx.repoPath, worktreePath),
+          rel: relative,
         }).catch(keptForSharer);
         if (kept) throw new Error(`${kept.message}. Choose another branch.`);
-        await removeNoFollow(ctx.repoPath, relUnder(ctx.repoPath, worktreePath), {
-          recursive: true,
-          repairPermissions: true,
-        });
-        ctx.logger.warn({ worktreePath }, 'removed orphan worktree directory before re-add');
+        // A lost registration says nothing about uncommitted work. Git forbids ~ in
+        // refs, so no branch can map to this sibling when its slashes are flattened.
+        const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+        const saved = `${relative}.set-aside-${stamp}~${randomUUID().slice(0, 8)}`;
+        try {
+          await renameNoFollow(ctx.repoPath, relative, saved, { noReplace: true });
+        } catch {
+          throw blockedWorktreePath(`Haive could not move ${code(relative)} aside.`);
+        }
+        ctx.logger.warn(
+          { taskId: ctx.taskId, worktreePath: relative, saved },
+          'Moved an unregistered worktree path aside',
+        );
+        await warnStep(ctx, [
+          `${code(saved)} holds what was at ${code(relative)} before setup. You can remove it once you have checked it for work you want to keep.`,
+        ]);
       }
       // Git detaches HEAD if given the full ref of the branch to check out.
       // Only the starting revision for a new branch takes a full ref.
@@ -469,10 +481,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
           `git worktree add failed (exit ${result.code}): ${result.stderr || result.stdout}`,
         );
       }
-      ctx.logger.info(
-        { branchExists: branchExists.code === 0, branchName },
-        'worktree branch resolved',
-      );
+      ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'worktree branch resolved');
     }
 
     let baseCommit: string | null;
@@ -510,7 +519,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     // `git worktree add` runs as the worker (root in compose), while cli-exec
     // runs as uid 1000. Repair both new and reused worktrees and fail before a
     // model call if the ownership cannot be made writable.
-    await ensureSandboxWritableTree(ctx.repoPath, relUnder(ctx.repoPath, worktreePath));
+    await ensureSandboxWritableTree(ctx.repoPath, relative);
 
     // `git worktree add` checks out TRACKED files only, so the repo's untracked runtime
     // files (a test suite's .env, settings.local.php …) exist at the root and nowhere here.
@@ -518,10 +527,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     await carryUntrackedForTask(ctx.db, ctx.taskId, ctx.repoPath, worktreePath);
 
     const sandboxWorktree = sandboxWorktreePath(ctx.sandboxWorkdir, branchName);
-    ctx.logger.info(
-      { worktreePath, sandboxWorktreePath: sandboxWorktree, branchName, base },
-      'worktree created',
-    );
+    ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'worktree created');
     return {
       mode: 'worktree',
       worktreePath,

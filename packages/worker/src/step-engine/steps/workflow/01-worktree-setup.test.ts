@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
+import * as fsSafe from '@haive/shared/fs-safe';
+import { isBranchName } from '@haive/shared/git-args';
 import { createFakeDb } from '@haive/database/testing';
 import { applyWarningPatch } from '../../../../test/support/step-warning-patch.js';
 import { nextFreeBranchName, worktreeSetupStep } from './01-worktree-setup.js';
@@ -270,6 +272,66 @@ it.each([false, true])(
     }
   },
 );
+
+it('sets successive orphans aside with their files and warns before reusing the path', async () => {
+  const root = await setupRepo();
+  const ctx = mkCtx(root);
+  const fake = createFakeDb({ taskSteps: schema.taskSteps, tasks: schema.tasks });
+  ctx.taskId = '00000000-0000-4000-8000-000000000002';
+  ctx.taskStepId = '00000000-0000-4000-8000-000000000001';
+  fake.insert(schema.taskSteps, { id: ctx.taskStepId, status: 'running' });
+  Object.assign(ctx.db.query.tasks, { findMany: async () => [] });
+  Object.assign(ctx.db.query, {
+    taskEvents: { findFirst: async () => null },
+    taskSteps: fake.db.query.taskSteps,
+  });
+  Object.assign(ctx.db, { update: fake.db.update });
+  const warn = vi.fn();
+  ctx.logger = { ...logger, warn } as never;
+  const parent = path.join(root, '.haive/worktrees');
+  const dir = path.join(parent, 'feat');
+  const apply = () =>
+    worktreeSetupStep.apply(ctx, {
+      detected: { hasGit: true, currentBranch: 'main', syncedBase: 'main' },
+      formValues: { branchName: 'feat' },
+    } as never);
+  const saved = new Map<string, string>();
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    for (const contents of ['first', 'second']) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'personal.txt'), contents);
+      expect((await apply()).worktreePath).toBe(dir);
+      expect(await readFile(path.join(dir, 'f.txt'), 'utf8')).toBe('one\n');
+      const names = (await readdir(parent)).filter((name) => name !== 'feat' && !saved.has(name));
+      expect(names).toHaveLength(1);
+      const name = names[0]!;
+      saved.set(name, contents);
+      expect(isBranchName(name)).toBe(false);
+      const rel = '.haive/worktrees/' + name;
+      expect(move).toHaveBeenCalledWith(root, '.haive/worktrees/feat', rel, { noReplace: true });
+      const row = await fake.db.query.taskSteps.findFirst();
+      const note = applyWarningPatch(null, row?.warningMessage);
+      expect(note).toContain(rel);
+      expect(note).toMatch(/check.*remov|remov.*check/i);
+      expect(note).not.toContain(root);
+      expect(JSON.stringify(warn.mock.calls)).toContain(rel);
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(root);
+      await git(root, ['worktree', 'remove', dir]);
+    }
+    for (const [name, contents] of saved) {
+      expect(await readFile(path.join(parent, name, 'personal.txt'), 'utf8')).toBe(contents);
+    }
+    await mkdir(dir);
+    await writeFile(path.join(dir, 'personal.txt'), 'third');
+    move.mockRejectedValueOnce(Object.assign(new Error('collision'), { code: 'EEXIST' }));
+    await expect(apply()).rejects.toThrow(/\.haive\/worktrees\/feat.*check.*remove.*move.*Retry/is);
+    expect(await readFile(path.join(dir, 'personal.txt'), 'utf8')).toBe('third');
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it('keeps an orphan directory while a named snapshot is owed', async () => {
   const root = await setupRepo();

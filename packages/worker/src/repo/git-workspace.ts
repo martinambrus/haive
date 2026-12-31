@@ -108,6 +108,12 @@ export async function isWorktreeRegistered(
   return list.stdout.split('\n').some((l) => l === `worktree ${worktreePath}`);
 }
 
+export function blockedWorktreePath(reason: string): Error {
+  return new Error(
+    `${reason} Check it for work you want to keep, then remove it or move it away. Retry the operation.`,
+  );
+}
+
 /** An unregistered directory may hold someone's work. Git accepts an empty one,
  * so stop at the first entry without reading or logging any names. */
 export async function assertWorktreePathAvailable(
@@ -119,8 +125,8 @@ export async function assertWorktreePathAvailable(
     await readdirNoFollow(repoPath, relative, { strict: true, maxEntries: 0 });
   } catch (error) {
     if (errno(error) !== 'EDIRENTRYLIMIT') throw error;
-    throw new Error(
-      `The directory ${code(relative)} is not empty and Git does not list it as a worktree. Check it for work you want to keep, then remove it or move it away and choose Retry.`,
+    throw blockedWorktreePath(
+      `The directory ${code(relative)} is not empty and Git does not list it as a worktree.`,
     );
   }
 }
