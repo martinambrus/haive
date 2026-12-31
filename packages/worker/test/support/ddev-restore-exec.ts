@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 // a restore only after the worker actually authorizes it on stdin.
 export function withRestoreInput(
   exec: (...args: unknown[]) => unknown,
-  locked?: () => 'busy' | void,
+  locked?: () => 'busy' | 'unconfirmed' | void,
   receipt?: () => string,
 ) {
   return (bin: string, args: string[], opts: unknown) => {
@@ -32,7 +32,12 @@ export function withRestoreInput(
       },
     });
     queueMicrotask(() => {
-      if (locked?.() === 'busy') {
+      const state = locked?.();
+      if (state === 'unconfirmed') {
+        result.reject(Object.assign(new Error('exec failed'), { code: 125 }));
+        return;
+      }
+      if (state === 'busy') {
         result.reject(Object.assign(new Error('lock busy'), { code: 75 }));
         return;
       }

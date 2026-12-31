@@ -74,9 +74,11 @@ import {
   withToolingHint,
   type VerifySlotName,
 } from './08-phase-5-verify.js';
+import { RestoreChanged } from '../../../repo/database-restore.js';
 import { hasDdevConfig, resolveDdevWorkspace, loadAppBootOutput } from './_task-meta.js';
 import {
   DdevRestoreRefused,
+  DdevSnapshotRestoreError,
   DdevRunnerStartError,
   startBrowserDesktop,
   stopBrowserDesktop as stopDdevBrowserDesktop,
@@ -301,6 +303,8 @@ interface VerifyGateDetect {
     mailpitUrl?: string | null;
     reason?: string;
     acquisitionFailed?: boolean;
+    /** The project's database could not be restored: a recommendation never approves past it. */
+    restoreFailed?: boolean;
     consoleErrors?: string[];
     networkErrors?: string[];
   } | null;
@@ -626,6 +630,22 @@ function formatRejectDiagnosis(
   return parts.join('\n');
 }
 
+// These guards protect Haive's recovery files and refuse an unsafe dispatch or retry.
+// A command exit or an empty database after restore can still implicate the project's dump.
+function restoreGuardFailed(error: unknown): boolean {
+  if (error instanceof RestoreChanged) return true;
+  return (
+    error instanceof DdevSnapshotRestoreError &&
+    (error.code === 'backup_override_io_failed' ||
+      error.code === 'snapshot_preparation_failed' ||
+      error.code === 'restore_lock_unconfirmed' ||
+      error.code === 'restore_changed_under_lock' ||
+      error.code === 'restore_changed_during_count' ||
+      error.code === 'database_not_empty_or_unknown' ||
+      error.code === 'table_count_failed_after_repair')
+  );
+}
+
 // Gate 2 can relaunch even an unhealthy 01a container. Share its exact boot
 // conditions with admission, since classifyRuntime requires a healthy launch.
 async function gateBrowserTarget(ctx: Pick<StepContext, 'db' | 'taskId' | 'repoPath'>) {
@@ -868,7 +888,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // runner and the non-DDEV app-runner. Admission waits should retry before
     // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
-    let acquiring: 'app' | 'ddev' | null = null;
+    // The browser choice, target and saved address come from Haive before either runner starts.
+    let acquiring: 'state' | 'app' | 'ddev' | null = 'state';
     let directChosen = false;
     let directAccess = false;
     try {
@@ -891,7 +912,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           ctx.db,
           ctx.taskId,
           '08a-browser-verify',
-        );
+        ).catch(deferRuntimeRefusal);
         const recorded = typedUrl || (browserRuntime?.output as Phase5aOutput | null)?.appUrl;
         const setupUrls = browserSetupUrls(setup);
         if (target.kind === 'ddev') {
@@ -957,8 +978,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
         throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
+      const { name: errorClass, code } = safeErrorDetails(err);
       ctx.logger.warn(
-        { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
+        { errorClass, code, ...bootFailureDetails(err) },
         'gate-2 live browser bring-up failed',
       );
       // DDEV also boots the project during acquisition. Reject can report a project
@@ -967,22 +989,30 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const collision = err instanceof RunnerCollisionError;
       const useGenericReason =
         !collision && (acquiring === 'app' || err instanceof RunnerProbeError);
-      // A busy or unreadable lifecycle lock, unverified runner ownership and a failed
-      // database replay all block acquisition before the browser can test the app.
+      // A lock or ownership refusal blocks acquisition. An owed restore does too,
+      // unless the replay failed in a way the project's dump may have caused.
       const runnerRefused =
         err instanceof DdevRestoreRefused &&
         (err.reason === 'probe-unknown' ||
           err.reason === 'busy' ||
           err.reason === 'foreign-runner' ||
-          err.reason === 'restore_failed');
+          (err.reason === 'restore_failed' && err.replayFailure === undefined));
       const acquisitionFailed =
+        acquiring === 'state' ||
         collision ||
         useGenericReason ||
-        (acquiring === 'ddev' && (err instanceof DdevRunnerStartError || runnerRefused));
+        (acquiring === 'ddev' &&
+          (err instanceof DdevRunnerStartError || runnerRefused || restoreGuardFailed(err)));
+      // A restore that the project's dump may have failed goes to Reject, so it is not approved by default.
+      const restoreFailed =
+        !acquisitionFailed &&
+        ((err instanceof DdevRestoreRefused && err.reason === 'restore_failed') ||
+          err instanceof DdevSnapshotRestoreError);
       liveBrowser = {
         available: false,
         appUrl: null,
         ...(acquisitionFailed && { acquisitionFailed: true }),
+        ...(restoreFailed && { restoreFailed: true }),
         reason: useGenericReason
           ? 'The runner was unavailable. Runtime health was not verified.'
           : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
@@ -1685,6 +1715,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             !cAudit?.incomplete &&
             adversarialOk &&
             !detected.liveBrowser?.acquisitionFailed &&
+            !detected.liveBrowser?.restoreFailed &&
             runtimeSmokeOk &&
             houseRulesOk
               ? 'approve'

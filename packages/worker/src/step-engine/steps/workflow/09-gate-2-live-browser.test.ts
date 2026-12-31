@@ -103,7 +103,12 @@ import { withDdevBootCancellation } from '../../../sandbox/ddev-boot-cancellatio
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
-import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
+import { RestoreChanged } from '../../../repo/database-restore.js';
+import {
+  DdevRestoreRefused,
+  DdevRunnerStartError,
+  DdevSnapshotRestoreError,
+} from '../../../sandbox/ddev-runner.js';
 import { RunnerCollisionError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -186,6 +191,36 @@ describe('gate-2 live browser bring-up', () => {
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     warn.mockClear();
+  });
+
+  function failBrowserOutput(error: Error) {
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, step) => {
+      // The earlier browser role read can use the same step. Fail only the address lookup.
+      if (step === '08a-browser-verify' && m.hasWorkspaceEntry.mock.calls.length) throw error;
+      return null;
+    });
+  }
+
+  it.each(['view', 'target', 'output'])(
+    'keeps a failed browser state read (%s) out of Reject',
+    async (stage) => {
+      const error = Object.assign(new Error('private bound value'), {
+        code: '08006',
+        params: ['private bound value'],
+      });
+      if (stage === 'view') m.resolveTaskBrowserView.mockRejectedValueOnce(error);
+      else if (stage === 'target') m.resolveDdevWorkspace.mockRejectedValueOnce(error);
+      else failBrowserOutput(error);
+      await expectAcquisitionFailure('Database operation failed');
+      expect(m.ensureDdevWithProgress).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith({ errorClass: 'Error', code: '08006' }, expect.any(String));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private bound value');
+    },
+  );
+
+  it('defers a refusal while reading the browser output', async () => {
+    failBrowserOutput(new ConfigUnavailableError('get'));
+    await expect(detect()).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
   });
 
   it.each([m.resolveTaskBrowserView, m.ensureDdevWithProgress])(
@@ -529,7 +564,57 @@ describe('gate-2 live browser bring-up', () => {
     expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
   });
 
-  it('keeps a failed serving replay out of the Reject diagnosis', async () => {
+  it.each([
+    'backup_override_io_failed',
+    'snapshot_preparation_failed',
+    'restore_lock_unconfirmed',
+    'restore_changed_under_lock',
+    'restore_changed_during_count',
+    'database_not_empty_or_unknown',
+    'table_count_failed_after_repair',
+  ] as const)('keeps the restore guard %s out of Reject', async (code) => {
+    const reason = 'The backup was kept.';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevSnapshotRestoreError(reason, code));
+    await expectAcquisitionFailure(reason);
+  });
+
+  it('keeps a stale restore receipt out of Reject', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new RestoreChanged());
+    await expectAcquisitionFailure();
+  });
+
+  it.each([1, 'restore_unverified', undefined] as const)(
+    'keeps a possible project restore failure (%s) in Reject',
+    async (code) => {
+      const reason = 'The snapshot did not restore the expected tables.';
+      m.ensureDdevWithProgress.mockRejectedValueOnce(new DdevSnapshotRestoreError(reason, code));
+      const detected = await detect();
+      expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+      const output = await gate2VerifyApprovalStep.apply(ctx, {
+        detected,
+        formValues: { decision: 'reject' },
+      } as never);
+      expect(output.runtimeErrors).toContain(reason);
+    },
+  );
+
+  it('keeps a restore command exit on a reused runner in Reject', async () => {
+    const reason = 'The DDEV database could not be restored. Retry.';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      new DdevRestoreRefused('restore_failed', reason, 1),
+    );
+    const detected = await detect();
+    expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+    expect(detected.liveBrowser?.restoreFailed).toBe(true);
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(output.runtimeErrors).toContain(reason);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
+  });
+
+  it('keeps a serving refusal without a command exit out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(
       new DdevRestoreRefused('restore_failed', 'The DDEV database could not be restored. Retry.'),
     );

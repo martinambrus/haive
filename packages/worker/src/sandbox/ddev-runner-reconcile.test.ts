@@ -1017,6 +1017,21 @@ describe('serving replay', () => {
     });
   }
 
+  it('keeps an unverified replay on a serving runner marked as a project failure', async () => {
+    h.owed = renameDump;
+    countAfterDispatch('0');
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toMatchObject({ reason: 'restore_failed', replayFailure: 'restore_unverified' });
+  });
+
+  it('keeps a failed replay handshake distinct from a command exit', async () => {
+    h.locked.mockReturnValueOnce('unconfirmed');
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toMatchObject({ reason: 'restore_failed' });
+    expect((error as DdevRestoreRefused).replayFailure).toBeUndefined();
+    expect(ran('ddev snapshot restore saved')).toBe(false);
+  });
+
   it('refuses the running app and keeps the failed restore owed', async () => {
     failReplay();
     const result = await ensureAppServing(servingContext()).catch((error: unknown) => error);
@@ -1171,7 +1186,7 @@ describe('serving replay', () => {
       if (first === 'import') results.reverse();
       expect(results[0]).toMatchObject({
         status: 'rejected',
-        reason: { reason: 'restore_failed' },
+        reason: { reason: 'restore_failed', replayFailure: 1 },
       });
       expect(results[1]).toMatchObject({ status: 'fulfilled', value: { taskId: task } });
       expect(onReady).not.toHaveBeenCalled();
@@ -1545,6 +1560,7 @@ describe('cold restore series', () => {
       if (command.includes(backupOverride)) {
         if (command.includes('set -C')) {
           events.push('write');
+          if (fault === 'write') throw Object.assign(new Error('failed'), { code: 2 });
           if (command.includes('type: mariadb\n  version: "10.11"')) version = '10.11';
         } else if (command.includes('rm -f --')) {
           events.push('remove');
@@ -1553,6 +1569,8 @@ describe('cold restore series', () => {
         }
       }
       if (command.includes('ddev describe -j')) {
+        if (fault === 'pinned describe' && version === '10.11')
+          throw Object.assign(new Error('failed'), { code: 1 });
         if (fault === 'describe')
           throw Object.assign(new Error('private command'), { code: 9, stderr: 'private stderr' });
         if (fault === 'invalid') return { stdout: 'private output', stderr: '' };
@@ -1572,6 +1590,8 @@ describe('cold restore series', () => {
         return { stdout: omitted, stderr: '' };
       if (command.includes('ddev start')) events.push('start ' + version);
       if (command.includes('ddev snapshot restore ' + name)) {
+        if (fault === 'prepare')
+          throw Object.assign(new Error('failed'), { code: 1, stdout: 'RHAIVE_PREPARE_FAILED' });
         events.push('restore ' + version);
         if (fault === 'restore' || (fault === 'check-label' && version !== '10.11'))
           throw Object.assign(new Error('failed'), { code: 1 });
@@ -2044,6 +2064,57 @@ describe('cold restore series', () => {
     expect(bootFailureDetails(error)).toMatchObject({ reason: 'ddev_inspection_failed' });
   });
 
+  it.each(['inspect', 'ports', 'stop', 'stopped', 'force', 'retain-volume'])(
+    'keeps the Docker exit code during runner replacement (%s)',
+    async (stage) => {
+      const inspection = stage === 'inspect' || stage === 'ports';
+      h.checkout = stage === 'ports' || stage === 'force' || stage === 'retain-volume';
+      if (stage === 'inspect') h.owed = 'saved';
+      if (stage === 'stopped') h.presence = 'exited';
+      if (stage === 'retain-volume') {
+        h.owed = renameDump;
+        counting(null);
+      }
+      const cause = Object.assign(new Error('private command'), { code: 125, stderr: 'private' });
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
+        if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
+          return { stdout: 'volume', stderr: '' };
+        if (
+          stage === 'ports' &&
+          args[0] === 'inspect' &&
+          args.at(-2)?.includes('haive.ddev.httpsport')
+        )
+          throw cause;
+        if (args[0] === 'inspect' && args.at(-2)?.includes('.State.Status')) throw cause;
+        if (args[0] === 'stop' || args[0] === 'rm') throw cause;
+        return docker(bin, args);
+      });
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      if (stage === 'ports') {
+        expect(error).toHaveProperty(
+          'message',
+          'Cannot inspect DDEV published ports for runner-id',
+        );
+        expect(((error as Error).cause as Error).cause).toBe(cause);
+      } else expect((error as Error).cause).toBe(cause);
+      expect(bootFailureDetails(error)).toEqual({
+        reason: inspection ? 'ddev_inspection_failed' : 'ddev_removal_failed',
+        container: ddevRunnerName(task),
+        exitCode: 125,
+      });
+      expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
+      expect(serializeError(cause)).toEqual({ type: 'Error', code: 125 });
+      if (inspection) {
+        expect(verbs()).not.toContain('stop');
+        expect(verbs()).not.toContain('rm');
+      }
+      expect(verbs()).not.toContain('run');
+    },
+  );
+
   it('keeps the exit code of a wrapped data volume inspection failure', async () => {
     exitedRunner();
     h.owed = renameDump;
@@ -2126,6 +2197,29 @@ describe('cold restore series', () => {
     const cause = new StepSupersededError('step');
     vi.spyOn(restores, 'oweDatabaseRestore').mockRejectedValueOnce(cause);
     await expect(ensureDdevStarted(task, subpath)).rejects.toBe(cause);
+  });
+
+  it.each([
+    ['write', 'backup_override_io_failed'],
+    ['remove', 'backup_override_io_failed'],
+    ['prepare', 'snapshot_preparation_failed'],
+    ['confirm', undefined],
+    ['pinned describe', undefined],
+  ])('distinguishes Haive restore work from merged configuration (%s)', async (fault, code) => {
+    simulate('mariadb_10.11.zst', fault);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(error).toMatchObject({ code });
+  });
+
+  it('distinguishes a missing restore handshake from a failed project command', async () => {
+    simulate('mariadb_11.4.zst');
+    h.locked.mockReturnValueOnce('unconfirmed');
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+      constructor: DdevSnapshotRestoreError,
+      code: 'restore_lock_unconfirmed',
+    });
+    expect(ran('ddev snapshot restore')).toBe(false);
   });
 
   it('keeps a failed project restore command out of runner acquisition failures', async () => {
@@ -2441,6 +2535,27 @@ describe('access snapshot live pin', () => {
     expect(verbs()).not.toContain('rm');
   });
 
+  it.each([75, 1])('classifies the unpinned access snapshot exit %i', async (exitCode) => {
+    simulate('match');
+    const spawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((bin: string, args: string[]) => {
+      if (!args.at(-1)?.includes('node -e')) return spawn(bin, args);
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+        kill: () => {},
+      });
+      setImmediate(() => child.emit('close', exitCode));
+      return child;
+    });
+
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(saves()).toHaveLength(1);
+    expect(error).toHaveProperty('message', expect.stringMatching(/database snapshot failed/i));
+    expect(error instanceof DdevRunnerStartError).toBe(exitCode === 75);
+    expect(verbs()).not.toContain('rm');
+  });
+
   it.each(['access', 'mounts'])(
     'pins the live engine and series before changing %s',
     async (change) => {
@@ -2452,6 +2567,16 @@ describe('access snapshot live pin', () => {
       await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
       expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
       expect(ran('database:\n  type: mysql\n  version: "8.0"')).toBe(true);
+    },
+  );
+
+  it.each(['remove', 'timeout', 'confirm'])(
+    'attributes only the access snapshot lock and override file failures to Haive (%s)',
+    async (fault) => {
+      simulate(fault);
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof DdevRunnerStartError).toBe(fault !== 'confirm');
     },
   );
 

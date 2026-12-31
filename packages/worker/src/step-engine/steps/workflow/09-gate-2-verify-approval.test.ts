@@ -225,6 +225,19 @@ describe('gate-2 status summary', () => {
     expect(decisionDefault(d)).toBe('reject');
   });
 
+  it('does not default to approve past a failed database restore', () => {
+    const failed = {
+      available: false,
+      appUrl: null,
+      reason: 'restore failed',
+      restoreFailed: true,
+    };
+    expect(decisionDefault(baseDetect({ liveBrowser: failed }))).toBe('reject');
+    // The same unavailable browser without a failed restore keeps the existing default.
+    const { restoreFailed: _drop, ...plain } = failed;
+    expect(decisionDefault(baseDetect({ liveBrowser: plain }))).toBe('approve');
+  });
+
   it('still reports a complete, clean review as OK and defaults to approve', () => {
     const d = baseDetect({ codeReview: cleanReview });
     expect(row(d, 'Code review')?.status).toBe('pass');

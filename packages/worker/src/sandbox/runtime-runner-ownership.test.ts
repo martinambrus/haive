@@ -452,7 +452,11 @@ it.each(['ps', 'inspect', 'rm'])(
     await expect(result).rejects.toThrow(`docker ${command} refused`);
     const logged = serializeError(await result.catch((err: unknown) => err));
     expect(JSON.stringify(logged)).not.toContain(h.dockerOutput);
-    expect(logged).toEqual({ type: 'Error', code: 1 });
+    // The unrestored-work check classifies its inspect as a runner failure; the exit code stays.
+    expect(logged).toEqual({
+      type: command === 'inspect' ? 'DdevRunnerStartError' : 'Error',
+      code: 1,
+    });
   },
 );
 
