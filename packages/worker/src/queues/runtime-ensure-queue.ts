@@ -415,6 +415,18 @@ async function resolveForTask(payload: RuntimeEnsurePayload): Promise<RuntimeEns
   return { ok: true, mode: 'ddev', url: null, restoreOutcome };
 }
 
+// Fixed wording per code: the error's own message can carry runner output.
+function snapshotRestoreText({ code }: DdevSnapshotRestoreError): string {
+  if (typeof code === 'number')
+    return 'The DDEV snapshot restore command failed. The backup was kept. Check the DDEV logs and retry recovery.';
+  if (code === 'restore_unverified')
+    return "The DDEV snapshot restore ran, but the database is still empty or its tables could not be checked. The backup was kept and the restore is still owed. Check the project's database dump and retry recovery.";
+  // Only the pinned backup override's configuration check refuses without a code.
+  if (code === undefined)
+    return 'DDEV could not confirm the database type and version before the restore, so nothing was restored. The backup was kept. Check the DDEV configuration and retry recovery.';
+  return 'Haive stopped before running the DDEV snapshot restore, so nothing was restored. The backup was kept. Retry recovery.';
+}
+
 function restoreFailure(taskId: string, error: unknown): RuntimeEnsureResult {
   const refusal = (
     reason: NonNullable<RuntimeEnsureResult['restoreRefusal']>['reason'],
@@ -432,10 +444,7 @@ function restoreFailure(taskId: string, error: unknown): RuntimeEnsureResult {
   if (error instanceof DdevRestoreRefused)
     return refusal(error.reason, error.message, error.reason !== 'foreign-runner');
   if (error instanceof DdevSnapshotRestoreError)
-    return refusal(
-      'restore_failed',
-      'The DDEV snapshot restore command failed. The backup was kept. Check the DDEV logs and retry recovery.',
-    );
+    return refusal('restore_failed', snapshotRestoreText(error));
   if (error instanceof RunnerProbeError) return refusal('probe-unknown', error.message);
   if (error instanceof RunnerCollisionError)
     return refusal('foreign-runner', 'The runner belongs to another task.', false);
