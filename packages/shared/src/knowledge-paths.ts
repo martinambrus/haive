@@ -61,6 +61,19 @@ export function knowledgeRetry(row: {
   return { kbRetry: true, worktreePath, kbBaseline, kbAfter, kbSnapshotError };
 }
 
+// A fresh agent run can replace the output the person approved (files, proposed changes or a
+// plan). Drop the approval; keep only the measurements needed to tell the unfinished
+// proposal from the person's own edits.
+export function resetRunApprovalForRetry(row: Parameters<typeof knowledgeRetry>[0]) {
+  return {
+    detectOutput: knowledgeRetry(row),
+    detectCliProviderId: null,
+    formSchema: null,
+    formValues: null,
+    pauseFormOnRetry: true,
+  };
+}
+
 /** Where knowledge lived before `.haive-data/` — and still lives in any repo whose KB
  *  predates that move.
  *

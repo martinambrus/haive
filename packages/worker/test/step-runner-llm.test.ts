@@ -113,8 +113,12 @@ import {
   UNTRUSTED_CLOSE,
   UNTRUSTED_OPEN,
 } from '../src/step-engine/steps/_untrusted-repo.js';
+import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
+import { phase8LearningStep } from '../src/step-engine/steps/workflow/11-phase-8-learning.js';
+import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
+import { measureKnowledgeRun } from '../src/queues/cli-exec/knowledge-run.js';
 import * as kb from '../src/step-engine/steps/workflow/_kb-commit.js';
 import { externalPlanSyncStep } from '../src/step-engine/steps/workflow/01f-external-plan-sync.js';
 import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
@@ -1128,6 +1132,174 @@ describe('step attachment context through the real runner', () => {
   );
 });
 
+describe('AI retry after an approved apply fails', () => {
+  async function retryApproval(
+    step: StepDefinition,
+    detected: Record<string, unknown>,
+    previous: unknown,
+    answers: Record<string, unknown>,
+    replacement: unknown,
+    fresh: Record<string, unknown>,
+  ) {
+    const state = freshState();
+    state.autoContinue = false;
+    Object.assign(state.taskStepRow, {
+      stepId: step.metadata.id,
+      status: 'waiting_cli',
+      detectOutput: detected,
+    });
+    state.cliInvocationRow = {
+      id: 'old-run',
+      taskStepId: 'ts-1',
+      mode: 'cli',
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: previous,
+    };
+    // Use the step's real review form and intercept apply before it can write anything.
+    const apply = vi.fn(baseStep().apply).mockRejectedValueOnce(new Error('apply failed'));
+    const params = {
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: vi.fn() },
+      stepDef: {
+        metadata: step.metadata,
+        detect: async () => detected,
+        llm: { ...baseStep().llm!, preForm: step.llm!.preForm },
+        form: step.form,
+        apply,
+      },
+    };
+    const first = await advanceStep(params);
+    // The single-agent sprint form answers itself with {}.
+    if (first.status === 'waiting_form') {
+      Object.assign(state.taskStepRow, { formValues: answers, waitingStartedAt: null });
+      expect((await advanceStep(params)).status).toBe('failed');
+    } else {
+      expect(first.status).toBe('failed');
+    }
+    expect(apply).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        formValues: expect.objectContaining(answers),
+        llmOutput: previous,
+      }),
+    );
+    apply.mockClear();
+
+    // A retry queued by an older API can arrive with both the review and its answers.
+    state.autoContinue = true;
+    Object.assign(state.taskStepRow, {
+      status: 'running',
+      endedAt: null,
+      errorMessage: null,
+      aiFixContext: { priorError: 'apply failed', priorOutput: '' },
+    });
+    state.cliInvocationRow.supersededAt = new Date();
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    expect(state.cliInvocationRow!.prompt).toContain('Diagnose the root cause');
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      rawOutput: 'fixed',
+    });
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: replacement,
+    });
+    const review = await advanceStep({ ...params, formValues: answers });
+    expect(apply.mock.calls).toHaveLength(0);
+    expect(review).toMatchObject({
+      status: 'waiting_form',
+      row: { formValues: null, waitingStartedAt: expect.any(Date) },
+    });
+    expect(JSON.stringify(review.row.formSchema)).toContain('Replacement');
+    Object.assign(state.taskStepRow, { formValues: fresh, waitingStartedAt: null });
+    expect((await advanceStep(params)).status).toBe('done');
+    expect(apply).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        formValues: expect.objectContaining(fresh),
+        llmOutput: replacement,
+      }),
+    );
+  }
+
+  it.each([externalPlanSyncStep, planReconcileStep])(
+    '$metadata.id asks again when operation zero changes',
+    async (step) => {
+      const proposed = (title: string) => ({ ops: [{ op: 'upsert', nodeRef: 'new', title }] });
+      await retryApproval(
+        step as StepDefinition,
+        {
+          repositoryId: 'repo-1',
+          nodeTitles: {},
+          changedPaths: ['src/change.ts'],
+          commits: [{ sha: 'a'.repeat(40), subject: 'External edit' }],
+        },
+        proposed('Old node'),
+        { applyOps: ['0'] },
+        proposed('Replacement node'),
+        { applyOps: [] },
+      );
+    },
+  );
+
+  it.each(['single', 'dag'])('06b asks again when a %s plan is replaced by a DAG', async (mode) => {
+    const dag = (title: string) => ({
+      mode: 'dag',
+      issues: [{ id: 'ISSUE-001', title }],
+      levels: [['ISSUE-001']],
+    });
+    await retryApproval(
+      sprintPlanningStep as StepDefinition,
+      { planOrdering: '' },
+      mode === 'single'
+        ? { mode, rationale: 'Small change', issues: [], levels: [] }
+        : dag('Old issue'),
+      mode === 'single' ? {} : { decision: 'proceed' },
+      dag('Replacement issue'),
+      { decision: 'use_single_agent' },
+    );
+  });
+
+  it('11 asks again before keeping replacement knowledge edits', async () => {
+    const proposed = (summary: string) => ({
+      entries: [],
+      kbSync: { changes: [{ file: 'topic.md', op: 'update', summary }] },
+    });
+    await retryApproval(
+      phase8LearningStep as StepDefinition,
+      { existingSkills: [], worktreePath: '/tmp' },
+      proposed('Old edit'),
+      { keepKbSync: true },
+      proposed('Replacement edit'),
+      { keepKbSync: false },
+    );
+  });
+
+  it('08 asks again before publishing a replacement topic with the same id', async () => {
+    const proposed = (title: string) => ({
+      entries: [{ id: 'auth', title, sections: [{ heading: 'Login', body: title }] }],
+    });
+    await retryApproval(
+      knowledgeAcquisitionStep as StepDefinition,
+      {},
+      proposed('Old topic'),
+      { selectedTopics: ['auth'] },
+      proposed('Replacement topic'),
+      { selectedTopics: [] },
+    );
+  });
+});
+
 describe('manual external knowledge-base review', () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -1174,6 +1346,128 @@ describe('manual external knowledge-base review', () => {
     const parked = await advance();
     return { state, parked, commit, enqueue, resume: () => advance([makeProvider()]) };
   }
+
+  it('AI retry requires a fresh approval before committing a different measured edit', async () => {
+    const state = freshState();
+    state.autoContinue = true;
+    const head = 'a'.repeat(40);
+    const file = '.haive-data/knowledge_base/topic.md';
+    const snapshot = (identity: string) => ({
+      head,
+      dirty: [{ path: file, identity, indexed: false, tracked: false }],
+    });
+    const detected = {
+      repositoryId: 'repo-1',
+      worktreePath: '/tmp',
+      hasKbDir: true,
+      branchPoint: head,
+      since: 'b'.repeat(40),
+      firstRun: false,
+      measured: true,
+      commits: [{ sha: head, subject: 'External edit' }],
+      changedPaths: ['src/change.ts'],
+      commitsOmitted: 0,
+      pathsOmitted: 0,
+      reason: null,
+      kbBaseline: { head, dirty: [] },
+    };
+    const reply = (summary: string) => ({ changes: [{ file, op: 'update', summary }] });
+    const approved = { applyKbSync: true, commitMessage: 'Old approval' };
+    Object.assign(state.taskStepRow, {
+      stepId: externalKbSyncStep.metadata.id,
+      status: 'waiting_form',
+      detectOutput: { ...detected, kbAfter: snapshot('old') },
+      formSchema: { title: 'Old review', fields: [] },
+      formValues: approved,
+    });
+    state.cliInvocationRow = {
+      id: 'old-run',
+      taskStepId: 'ts-1',
+      mode: 'cli',
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: reply('Previous edit'),
+    };
+    const commit = vi
+      .spyOn(kb, 'commitKnowledgeTrees')
+      .mockRejectedValueOnce(new Error('git commit failed'))
+      .mockResolvedValue({ committed: true, commitSha: 'approved', message: 'sync' });
+    vi.spyOn(externalDrift, 'stampExternalWatermark').mockResolvedValue(undefined);
+    const enqueue = vi.fn();
+    const params = {
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: enqueue },
+      stepDef: {
+        ...externalKbSyncStep,
+        shouldRun: async () => true,
+        detect: async () => detected,
+      } as StepDefinition,
+    };
+    expect(await advanceStep(params)).toMatchObject({ status: 'failed' });
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: 'Old approval' }),
+    );
+    commit.mockClear();
+
+    // An AI retry queued before the API upgrade still carries the old answers.
+    Object.assign(state.taskStepRow, {
+      status: 'running',
+      endedAt: null,
+      errorMessage: null,
+      aiFixContext: { priorError: 'git commit failed', priorOutput: '' },
+    });
+    state.cliInvocationRow.supersededAt = new Date();
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    expect(state.cliInvocationRow!.prompt).toContain('Diagnose the root cause');
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      rawOutput: 'fixed',
+    });
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    expect(enqueue.mock.calls[1]![0]).toMatchObject({ knowledgeGeneration: 0 });
+    let disk = snapshot('old');
+    vi.spyOn(kb, 'fingerprintKnowledge').mockImplementation(async () => disk);
+    await measureKnowledgeRun(params.db, enqueue.mock.calls[1]![0], async () => {
+      disk = snapshot('new');
+    });
+    expect(
+      kb.measuredKnowledgePaths(state.taskStepRow.detectOutput as kb.KnowledgeReview, disk)
+        .matching,
+    ).toEqual([file]);
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: reply('Replacement edit'),
+    });
+    const review = await advanceStep({ ...params, formValues: approved });
+    expect(commit).not.toHaveBeenCalled();
+    expect(review).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { description: expect.stringContaining('Replacement edit') },
+      row: { formValues: null },
+    });
+    Object.assign(state.taskStepRow, {
+      formValues: { applyKbSync: true, commitMessage: 'Fresh approval' },
+      waitingStartedAt: null,
+    });
+    expect(await advanceStep(params)).toMatchObject({
+      status: 'done',
+      output: { committed: true, commitSha: 'approved' },
+    });
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        message: 'Fresh approval',
+        review: expect.objectContaining({ kbAfter: snapshot('new') }),
+      }),
+    );
+  });
 
   it('explains an unavailable optional call before Continue on a clean KB', async () => {
     const { state, parked, commit, enqueue, resume } = await parkReview(false);

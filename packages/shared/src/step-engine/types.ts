@@ -40,6 +40,9 @@ export interface StepMetadata {
   title: string;
   description: string;
   requiresCli: boolean;
+  /** The form approves this run's output, including files, proposed changes or a plan.
+   *  Mirror this in CLI_DISPATCH_STEPS so a new agent run cannot reuse the approval. */
+  formApprovesRunOutput?: boolean;
   requiredCapabilities?: StepCapability[];
   /** When set, this step uses multiple CLIs by role (one provider per role).
    *  Mirror the entry in STEP_CLI_ROLES below so api/web can render the
@@ -370,6 +373,7 @@ export interface CliDispatchStep {
   id: string;
   /** StepMetadata.workflowType — the pipeline this step belongs to. */
   workflowType: string;
+  formApprovesRunOutput?: boolean;
   /** StepMetadata.title, verbatim. */
   title: string;
 }
@@ -386,6 +390,7 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     id: '08-knowledge-acquisition',
     workflowType: 'onboarding',
     title: 'Knowledge base acquisition',
+    formApprovesRunOutput: true,
   },
   {
     id: '09-qa',
@@ -416,8 +421,18 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
   { id: '00-triage', workflowType: 'workflow', title: 'Choose execution path' },
   { id: '00b-estimate', workflowType: 'workflow', title: 'Estimate effort' },
   { id: '01a-app-boot', workflowType: 'workflow', title: 'App boot' },
-  { id: '01e-external-kb-sync', workflowType: 'workflow', title: 'Knowledge base catch-up' },
-  { id: '01f-external-plan-sync', workflowType: 'workflow', title: 'Plan catch-up' },
+  {
+    id: '01e-external-kb-sync',
+    workflowType: 'workflow',
+    title: 'Knowledge base catch-up',
+    formApprovesRunOutput: true,
+  },
+  {
+    id: '01f-external-plan-sync',
+    workflowType: 'workflow',
+    title: 'Plan catch-up',
+    formApprovesRunOutput: true,
+  },
   {
     id: '03-phase-0a-discovery',
     workflowType: 'workflow',
@@ -442,7 +457,12 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
   },
   { id: '05a-resolve-spec-warnings', workflowType: 'workflow', title: 'Resolve spec warnings' },
   { id: '06-run-config', workflowType: 'workflow', title: 'Run configuration' },
-  { id: '06b-sprint-planning', workflowType: 'workflow', title: 'Phase 2c: Sprint planning' },
+  {
+    id: '06b-sprint-planning',
+    workflowType: 'workflow',
+    title: 'Phase 2c: Sprint planning',
+    formApprovesRunOutput: true,
+  },
   { id: '06c-dag-execute', workflowType: 'workflow', title: 'Phase 3: DAG implementation' },
   { id: '07-phase-2-implement', workflowType: 'workflow', title: 'Phase 2: Implement' },
   { id: '07a-code-simplify', workflowType: 'workflow', title: 'Phase 3.5: Code simplification' },
@@ -458,9 +478,19 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
   { id: '08d-adversarial-qa', workflowType: 'workflow', title: 'Phase 7: Adversarial QA' },
   { id: '08e-insights-triage', workflowType: 'workflow', title: 'Insight triage' },
   { id: '10-gate-3-commit', workflowType: 'workflow', title: 'Gate 3: Commit' },
-  { id: '11-phase-8-learning', workflowType: 'workflow', title: 'Phase 8: Learning capture' },
+  {
+    id: '11-phase-8-learning',
+    workflowType: 'workflow',
+    title: 'Phase 8: Learning capture',
+    formApprovesRunOutput: true,
+  },
   { id: '11d-skill-sync', workflowType: 'workflow', title: 'Skill sync' },
-  { id: '11f-plan-reconcile', workflowType: 'workflow', title: 'Plan reconcile' },
+  {
+    id: '11f-plan-reconcile',
+    workflowType: 'workflow',
+    title: 'Plan reconcile',
+    formApprovesRunOutput: true,
+  },
   { id: '13-pr-wait', workflowType: 'workflow', title: 'Pull request' },
   // kb-author
   { id: '01-kb-enrich', workflowType: 'kb_author', title: 'Knowledge base enrichment' },

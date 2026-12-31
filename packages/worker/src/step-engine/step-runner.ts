@@ -1,5 +1,5 @@
 import { KnowledgeCommitRefusedError, KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
-import { knowledgeRetry } from '@haive/shared/knowledge-paths';
+import { knowledgeRetry, resetRunApprovalForRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
 import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
 import { retryableTaskError } from '../task-retry.js';
@@ -4542,6 +4542,14 @@ async function advanceStepWithinNonce(
       }
     }
     await assertRequiredRoleInputs(ctx, stepDef);
+    // A repair queued by an older API can still carry the previous run's approval.
+    if (
+      current.aiFixContext &&
+      meta.formApprovesRunOutput &&
+      (current.formSchema != null || current.formValues != null)
+    ) {
+      current = await updateRow(db, current.id, resetRunApprovalForRetry(current));
+    }
     let redetected = false;
     // Detection ran in this advance because none was saved (or a step's detection saves null).
     let detectedNow = false;

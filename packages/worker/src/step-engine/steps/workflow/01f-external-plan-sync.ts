@@ -178,6 +178,7 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
       'Proposes plan updates from commits that reached this repository outside the ' +
       'workflow — status, code links and any new component — for the developer to ' +
       'approve. Applies only what is ticked.',
+    formApprovesRunOutput: true,
     requiresCli: true,
     // Nothing here blocks the task; a plan one round behind is a smaller problem than a
     // task that cannot start.

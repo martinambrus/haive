@@ -1815,6 +1815,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     workflowType: 'onboarding',
     index: 9,
     title: 'Knowledge base acquisition',
+    formApprovesRunOutput: true,
     description:
       'Uses an LLM with tool_use to deeply scan the repository and extract knowledge base entries covering architecture, testing, deployment, conventions, and any other significant topics. Falls back to manual topic entry when no CLI provider is available.',
     requiresCli: true,

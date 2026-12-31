@@ -239,6 +239,7 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     description:
       'Proposes plan updates from what this task changed — status, code links and any new ' +
       'component — for the developer to approve. Applies only what is ticked.',
+    formApprovesRunOutput: true,
     requiresCli: true,
     // Nothing here blocks shipping code; a plan that stays behind one more task
     // is a smaller problem than a task that cannot finish.

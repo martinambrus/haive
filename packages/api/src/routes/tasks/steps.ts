@@ -53,6 +53,7 @@ import {
 } from '@haive/database';
 import { computeFoldContribution } from '@haive/shared/timing';
 import {
+  CLI_DISPATCH_STEPS,
   clarifyStepRequestSchema,
   logger,
   MERGE_CLARIFICATION_ANSWERED_EVENT,
@@ -289,6 +290,16 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
     receipt.result.durabilitySnapshotCompleted === true
     ? receipt
     : null;
+}
+
+// A new run can replace what the person reviewed. A failure before the
+// form was built has no approval to discard.
+// The patch mirrors `resetRunApprovalForRetry` (shared/knowledge-paths), spelled out at each
+// caller so the usage-stamp ratchet can read its status.
+function approvesRunOutput(row: typeof schema.taskSteps.$inferSelect): boolean {
+  if (row.formSchema == null && row.formValues == null) return false;
+  const step = CLI_DISPATCH_STEPS.find((entry) => entry.id === row.stepId);
+  return step?.formApprovesRunOutput === true;
 }
 
 // Switching providers does not authorize replaying cleanup. Re-detect the
@@ -2129,7 +2140,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
   }
 
   if (body.action === 'retry_ai') {
-    // AI-assisted retry keeps the step's detect/form/values.
+    // AI-assisted retry keeps the step's inputs unless the agent can replace reviewed files.
     // Record the failure context and a marker for the worker's repair phase.
     if (step.status !== 'failed') {
       throw new HttpError(409, 'retry_ai is only available on a failed step');
@@ -2191,6 +2202,15 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'running',
+          ...(approvesRunOutput(held)
+            ? {
+                detectOutput: knowledgeRetry(held),
+                detectCliProviderId: null,
+                formSchema: null,
+                formValues: null,
+                pauseFormOnRetry: true,
+              }
+            : {}),
           // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,
@@ -2823,7 +2843,6 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'pending',
-          detectOutput: knowledgeRetry(held),
           applyReceipt: null,
           // A parked step still owes its requested repair on the newly selected CLI.
           ...(held.status === 'failed' ? { aiFixContext: null } : {}),
@@ -2832,8 +2851,19 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
             ? { guardState: null }
             : {}),
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
-          formSchema: null,
-          formValues: withoutGateAnswer,
+          ...(approvesRunOutput(held)
+            ? {
+                detectOutput: knowledgeRetry(held),
+                detectCliProviderId: null,
+                formSchema: null,
+                formValues: null,
+                pauseFormOnRetry: true,
+              }
+            : {
+                detectOutput: knowledgeRetry(held),
+                formSchema: null,
+                formValues: withoutGateAnswer,
+              }),
           ...(cleanupPause === null
             ? {}
             : { detectOutput: null, formSchema: null, formValues: null }),
