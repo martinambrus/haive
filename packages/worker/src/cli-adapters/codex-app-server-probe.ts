@@ -59,6 +59,7 @@ export type CodexAppServerProbeOutcome =
   | { kind: 'supported'; binaryVersion: string | null }
   | {
       kind: 'unsupported';
+      reason?: 'timed_out';
       stage: CodexAppServerStage;
       exitCode?: number | null;
       detail: string;
@@ -67,7 +68,7 @@ export type CodexAppServerProbeOutcome =
   /** Nothing was learned about codex: record no verdict and let the next dispatch probe again. */
   | {
       kind: 'inconclusive';
-      reason: 'turn_ended' | 'timed_out' | 'spawn_failed' | 'docker_failed';
+      reason: 'turn_ended' | 'spawn_failed' | 'docker_failed';
       exitCode?: number | null;
     };
 
@@ -75,7 +76,6 @@ export interface ProbeProcessResult {
   exitCode: number | null;
   stderr: string;
   error?: string;
-  timedOut: boolean;
 }
 
 /** Starts the app-server. Must hand over stdin once it is open, feed every stdout chunk, and
@@ -218,7 +218,13 @@ export async function runCodexAppServerProbe(
   };
 
   const deadline = setTimeout(() => {
-    fail(state.stage, `no answer within ${Math.round(timeoutMs / 1000)} s`);
+    finish({
+      kind: 'unsupported',
+      reason: 'timed_out',
+      stage: state.stage,
+      detail: `no answer within ${Math.round(timeoutMs / 1000)} s`,
+      binaryVersion,
+    });
     abort.abort();
   }, timeoutMs);
 
@@ -236,19 +242,11 @@ export async function runCodexAppServerProbe(
   }
 
   if (!state.outcome) {
-    if (
-      processResult.timedOut ||
-      processResult.error !== undefined ||
-      processResult.exitCode === DOCKER_RUN_FAILED_EXIT
-    ) {
+    if (processResult.error !== undefined || processResult.exitCode === DOCKER_RUN_FAILED_EXIT) {
       state.outcome = {
         kind: 'inconclusive',
         exitCode: processResult.exitCode,
-        reason: processResult.timedOut
-          ? 'timed_out'
-          : processResult.error !== undefined
-            ? 'spawn_failed'
-            : 'docker_failed',
+        reason: processResult.error !== undefined ? 'spawn_failed' : 'docker_failed',
       };
     } else if (state.stage === 'spawn' || state.stage === 'initialize') {
       // The binary exited without answering `initialize`. A codex that has no app-server
@@ -369,6 +367,7 @@ async function probeAndRecord(
         providerId: provider.id,
         status: verdict.status,
         stage: verdict.stage,
+        reason: outcome.kind === 'unsupported' ? outcome.reason : undefined,
         exitCode: outcome.kind === 'unsupported' ? outcome.exitCode : undefined,
       },
       'codex app-server probe recorded a verdict',
