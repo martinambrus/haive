@@ -1,5 +1,6 @@
 import * as kbSkip from '../src/queues/kb-skip.js';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
 import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import { DelayedError, UnrecoverableError, type Job } from 'bullmq';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -733,6 +734,33 @@ describe('infrastructure failures in a task job', () => {
       expect.objectContaining({ formValues: advance.data.formValues, epoch: 5 }),
     );
   });
+
+  it.each([false, true])(
+    'logs a retry with task identity and safe diagnosis (marked %s)',
+    async (marked) => {
+      const key = Object.getOwnPropertySymbols(logger).find(
+        (s) => s.description === 'pino.stream',
+      )!;
+      const stream = (logger as unknown as Record<symbol, { write: (line: string) => void }>)[key]!;
+      const lines: string[] = [];
+      vi.spyOn(stream, 'write').mockImplementation((line) => {
+        lines.push(line);
+      });
+      const error = fault('40P01');
+      if (marked) Object.assign(error, { [LOG_DETAILS_ONLY]: true });
+      failQuery(error);
+      await expect(deliver(job())).rejects.toBe(error);
+      expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+        expect.objectContaining({
+          taskId: 'task-1',
+          err: marked
+            ? { type: 'Error', code: '40P01' }
+            : expect.objectContaining({ message: error.message }),
+        }),
+      );
+      if (marked) expect(lines.join('')).not.toContain(error.message);
+    },
+  );
 
   function failQuery(error: Error) {
     vi.spyOn(db, 'select').mockImplementationOnce(() => {

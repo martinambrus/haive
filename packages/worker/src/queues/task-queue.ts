@@ -49,7 +49,7 @@ import {
   clearIntegrationWaitCause,
   type IntegrationBlock,
 } from '../step-engine/step-integrations.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import { safeProcessor } from './safe-processor.js';
 import { removeNoFollow } from '@haive/shared/fs-safe';
@@ -5943,6 +5943,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): 
       retryableTaskError(err) &&
       (await fenceTaskRetry(job, payload, held))
     ) {
+      logger.error({ taskId, jobName: job.name, err }, 'task job failed; retrying');
       throw err;
     }
     const message = safeErrorMessage(err);
@@ -5986,7 +5987,11 @@ async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): 
     }
     // BullMQ would otherwise deliver permanent failures again, including
     // answers that could reopen the very task this catch just failed.
-    if (advances && !held.lastAttempt) throw new UnrecoverableError(message);
+    if (advances && !held.lastAttempt) {
+      // The original was logged above. Its display copy can contain tool
+      // output and the new BullMQ error no longer carries its log policy.
+      throw Object.assign(new UnrecoverableError(message), { [LOG_DETAILS_ONLY]: true });
+    }
     throw err;
   }
 }
@@ -6007,10 +6012,7 @@ export function startTaskWorker(): Worker<TaskWorkerPayload> {
     logger.info({ jobId: job.id, name: job.name }, 'task job completed');
   });
   worker.on('failed', (job, err) => {
-    logger.warn(
-      { jobId: job?.id, jobName: job?.name, ...safeErrorDetails(err) },
-      'task job failed',
-    );
+    logger.warn({ jobId: job?.id, jobName: job?.name, err }, 'task job failed');
   });
 
   return worker;
