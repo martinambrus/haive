@@ -5284,7 +5284,7 @@ async function restoreDatabaseSnapshot(
     return;
   }
   // Legacy speculative names predate Keep. Never probe a relinquished backup.
-  if ((await durabilityKey(db, taskId)) !== taskId) return;
+  if ((await restoreStore(durabilityKey(db, taskId))) !== taskId) return;
   const exitCodes: number[] = [];
   for (const name of [ddevMigratedSnapshotName(taskId), ddevImportSnapshotName(taskId)]) {
     signal?.throwIfAborted();

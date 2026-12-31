@@ -1949,6 +1949,28 @@ describe('cold restore series', () => {
     expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: '08006' });
   });
 
+  it('attributes the second durability key read before legacy probes to Haive', async () => {
+    h.list.mockResolvedValue([]);
+    const cause = new Error('Cannot read the latest Keep');
+    const key = vi
+      .spyOn(restores, 'durabilityKey')
+      .mockResolvedValueOnce(task)
+      .mockRejectedValueOnce(cause);
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/' + subpath,
+    };
+
+    await expect(restoreLatestSnapshot(handle, task)).rejects.toMatchObject({
+      constructor: DdevRunnerStartError,
+      cause,
+      message: cause.message,
+    });
+    expect(key).toHaveBeenCalledTimes(2);
+    expect(ran('ddev snapshot restore')).toBe(false);
+  });
+
   it.each(['listing', 'kept snapshot', 'selected file'])(
     'attributes the cold recovery snapshot store failure to Haive (%s)',
     async (stage) => {
