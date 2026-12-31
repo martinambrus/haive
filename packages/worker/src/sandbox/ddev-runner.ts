@@ -405,6 +405,12 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
 /** The runtime could not provide a runner, its Docker daemon or a required port. */
 export class DdevRunnerStartError extends Error {}
 
+// The caller may retain the command error as a cause or log it directly.
+function rethrowDockerFailure(cause: unknown): never {
+  if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+  throw cause;
+}
+
 function runnerStartFailure(message: string, cause: unknown): DdevRunnerStartError {
   // A caller can log the retained cause separately from the step's diagnosis.
   if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
@@ -1208,7 +1214,7 @@ async function readPortPairLabels(
         name,
       ],
       { timeout: 8_000 },
-    );
+    ).catch(rethrowDockerFailure);
     const [hs, ht] = stdout.trim().split(',');
     const absent = (value: string | undefined): boolean => value === '' || value === '<no value>';
     if (absent(hs) && absent(ht)) return null;

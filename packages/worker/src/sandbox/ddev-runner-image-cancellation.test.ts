@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { serializeError } from '@haive/shared/logger';
+import { serializeBootError } from './boot-failure.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { run } = vi.hoisted(() => ({ run: vi.fn() }));
@@ -24,6 +27,23 @@ describe('DDEV port-label inspection', () => {
       'Cannot inspect DDEV published ports',
     );
     await expect(readDdevPublishedPorts('runner')).resolves.toBeNull();
+  });
+
+  it('protects the retained cause of a strict port inspection failure', async () => {
+    const output = randomBytes(16).toString('hex');
+    const cause = Object.assign(new Error(output), { stderr: output, code: 1 });
+    run.mockRejectedValueOnce(cause);
+    const error = await readDdevPublishedPorts('runner', { strict: true }).catch(
+      (err: unknown) => err,
+    );
+    expect(error).toMatchObject({
+      message: 'Cannot inspect DDEV published ports for runner',
+      cause,
+    });
+    expect(JSON.stringify([serializeBootError(error), serializeError(cause)])).not.toContain(
+      output,
+    );
+    expect(serializeError(cause)).toEqual({ type: 'Error', code: 1 });
   });
 
   it('reads valid ports and rejects partial or malformed labels in strict mode', async () => {
