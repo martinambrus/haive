@@ -24,16 +24,12 @@ export interface ScanGitWorkspace {
     args: readonly string[],
     options?: Pick<
       GitRunIo,
-      | 'signal'
-      | 'timeout'
-      | 'maxBuffer'
-      | 'input'
-      | 'encoding'
-      | 'allowFileTransport'
-      | 'guardedRemote'
+      'signal' | 'timeout' | 'maxBuffer' | 'input' | 'encoding' | 'allowFileTransport'
     > & {
       /** Trusted host credential-helper environment; routing/config overrides are refused. */
       env?: NodeJS.ProcessEnv;
+      /** Apply remote pins without accepting caller environment overrides. */
+      guardedRemote?: boolean;
     },
   ): Promise<GitRunResult>;
 }
@@ -208,10 +204,17 @@ export async function withScanGitWorkspace<T>(
           const run = (async () => {
             await checkSource();
             await checkStore();
-            const { env: credentialEnv, ...runIo } = io;
+            const { env: credentialEnv, guardedRemote, ...runIo } = io;
             const allowed =
               /^GIT_(?:HAIVE_(?:USER|PASS|HOST|PROTOCOL)|ALLOW_PROTOCOL|TERMINAL_PROMPT)$/;
-            if (Object.keys(credentialEnv ?? {}).some((key) => !allowed.test(key)))
+            if (
+              (guardedRemote !== undefined && typeof guardedRemote !== 'boolean') ||
+              Object.entries(credentialEnv ?? {}).some(
+                ([key, value]) =>
+                  !allowed.test(key) ||
+                  (key === 'GIT_ALLOW_PROTOCOL' && value !== 'http:https:ssh'),
+              )
+            )
               throw new Error('Scan git refused environment override');
             return gitRun(
               gitAnchor,
@@ -229,6 +232,7 @@ export async function withScanGitWorkspace<T>(
               { ...cleanEnv(), ...credentialEnv },
               {
                 ...runIo,
+                guardedRemote: guardedRemote ? {} : undefined,
                 maxBuffer: io.maxBuffer ?? 1024 * 1024,
                 signal: io.signal ?? AbortSignal.timeout(300_000),
               },

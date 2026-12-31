@@ -125,7 +125,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         ...(transport
           ? {
               allowFileTransport: local,
-              guardedRemote: guard.argv.length ? guard.env : undefined,
+              guardedRemote: guard.argv.length > 0,
               env: { ...credential?.env, GIT_TERMINAL_PROMPT: '0' },
             }
           : {}),
