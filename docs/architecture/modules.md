@@ -1069,8 +1069,8 @@ ambient Git config disabled, `STORED_OBJECTS_GIT_ENV`, lazy fetch disabled, and
 default five-minute abort. Started commands are awaited before releasing the section.
 This service supplies lifecycle and a Git handle only; fetch/deepen, ancestry selection and
 snapshot issuance are separate units. A Git command that writes objects can refresh the mtime
-of an object the source already holds (Git's freshen behavior); content is never changed;
-R3 decides whether object-writing commands may run against a borrowed store.
+of an object the source already holds (Git's freshen behavior); content is never changed.
+The owner accepted this (2026-12-31), so object-writing commands may run against a borrowed store.
 
 ### Core-row writes
 
