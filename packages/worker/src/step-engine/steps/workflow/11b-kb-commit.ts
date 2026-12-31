@@ -302,6 +302,13 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     if (!args.detected.hasGit) {
       return { committed: false, commitSha: null, message: 'no git repo' };
     }
+    if (args.detected.dirtyFiles.length && (!snapshot || !args.detected.automatic)) {
+      throw new ReopenStepFormError(
+        'The saved review predates file selection. Review the refreshed knowledge changes before committing.',
+        { notice: true, reuseFormValues: true },
+      );
+    }
+
     const current = await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit');
     const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry.identity]));
     const automatic = new Set(args.detected.automatic);

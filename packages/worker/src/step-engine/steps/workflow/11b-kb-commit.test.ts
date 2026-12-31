@@ -209,6 +209,24 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['diff', '--name-only'])).toContain(mine);
   });
 
+  it('reopens a parked legacy decision before touching the worktree', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await write(dir, mine, 'pending');
+    const detected = {
+      hasGit: true,
+      workspacePath: dir,
+      dirtyFiles: [mine],
+      statusSummary: 'pending',
+      knowledgeDiffArtifactPath: null,
+    };
+    await expect(
+      kbCommitStep.apply(ctx, applyArgs(detected, { commit: true })),
+    ).rejects.toMatchObject({ notice: true, reuseFormValues: true });
+  });
+
   it('commits a ticked path without expanding a measured wildcard filename', async ({
     onTestFinished,
   }) => {
