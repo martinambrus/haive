@@ -1072,6 +1072,20 @@ snapshot issuance are separate units. A Git command that writes objects can refr
 of an object the source already holds (Git's freshen behavior); content is never changed.
 The owner accepted this (2026-12-31), so object-writing commands may run against a borrowed store.
 
+`repo/scan-git-fetch.ts` fetches validated named branches/tags into `refs/scan/` using
+the stored remote and Haive credential helper, the imported host folder (including the
+person's clone for read-only imports), or own storage when no remote exists. It shares
+stored source selection with refresh and never reads the checkout's remote config.
+Each request starts at depth 1, then deepens by at most 50 to a maximum requested depth
+of 1001, with a 30-second deadline and 1 MiB output cap per command. Ref names are checked
+in code before Git; fully qualified refspecs follow `--end-of-options`. Commit peeling
+refuses non-commit tags. Missing refs/objects, moved tips and an unreached base refuse
+explicitly (the latter names the depth); a SHA needs proven reachability through a named
+ref, never a bare-SHA fetch. Raw transport output is withheld, credentials ride only in
+the helper environment, and remote URLs carrying credential/suffix data are refused.
+The workspace's credential-only environment extension and file-transport/remote-pin options
+retain every pre-run source/private-store check and strip ambient `GIT_*` on each run.
+
 Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
 Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.
 
