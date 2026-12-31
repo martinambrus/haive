@@ -4188,13 +4188,13 @@ async function ensureDdevStartedInner(
       // A failed start (including a lost exec or lock deadline) says nothing about the
       // nested store, so the runner and its live DB are kept. The message carries the
       // DDEV output, as the cold boot's does: the fix loop classifies on it.
-      throw ddevStartError(
+      throw await ddevStartError(
         await ddevFailureMessage(
           existing,
           `ddev start failed (runner ${existing.container} and its database kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since)`,
           warm.output,
         ),
-        existing.projectDir,
+        existing,
         warm.output,
         'warm',
       );
@@ -4248,7 +4248,7 @@ async function ensureDdevStartedInner(
       }
       if (start.exitCode !== 0) {
         const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-        throw ddevStartError(message, handle.projectDir, start.output, 'cold');
+        throw await ddevStartError(message, handle, start.output, 'cold');
       }
       // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
       // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -4262,14 +4262,28 @@ async function ensureDdevStartedInner(
   }
 }
 
+async function runnerPortClashed(handle: DdevRunnerHandle, output: string): Promise<boolean> {
+  const bind = /Bind for 127\.0\.0\.1:(\d+) failed: port is already allocated/i.exec(output);
+  if (!bind) return false;
+  const id = await taskRunnerId(handle).catch(() => null);
+  if (!id) return false;
+  const [router, mailpit, db] = await Promise.all([
+    readDdevPublishedPorts(id),
+    readDdevMailpitPorts(id),
+    readDdevDbPort(id),
+  ]);
+  return [router?.https, router?.http, mailpit?.https, mailpit?.http, db].includes(Number(bind[1]));
+}
+
 /** Keep the full error for the fix loop. HTTP-only panels have 200 bytes, and the
  *  VNC close frame only 123 bytes, so put the file and cause first. */
-function ddevStartError(
+async function ddevStartError(
   message: string,
-  projectDir: string,
+  handle: DdevRunnerHandle,
   output: string,
   phase: 'warm' | 'cold',
-): Error {
+): Promise<Error> {
+  const { projectDir } = handle;
   const bootHint = phase === 'warm' ? 'Runner & DB kept. Rebuild DDEV starts over.' : undefined;
   const lines = scrubBootOutput(output, projectDir)
     .split(/[\r\n]+/)
@@ -4290,13 +4304,9 @@ function ddevStartError(
     const reason = parser >= 0 ? diagnosis.slice(parser) : diagnosis.replace(/^[.: ]+/, '');
     if (location && reason) cause = `${location}: ${reason}`;
   }
-  // A nested container can lose its loopback port on any warm start, even
-  // when an earlier ensure already restarted the outer runner.
-  // Project hooks can also report an address in use, so require Docker's bind diagnostic.
-  const Failure =
-    phase === 'warm' && /Bind for 127\.0\.0\.1:\d+ failed: port is already allocated/i.test(output)
-      ? DdevRunnerStartError
-      : Error;
+  // The project can publish its own loopback ports. Only the labels on this
+  // runner prove which ports Haive reserved after any allocation retries.
+  const Failure = (await runnerPortClashed(handle, output)) ? DdevRunnerStartError : Error;
   return Object.assign(withToolOutput(new Failure(message)), {
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,

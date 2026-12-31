@@ -3326,11 +3326,14 @@ it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
 );
 
 it.each([
-  [bindFailure, DdevRunnerStartError],
+  [bindFailure, Error],
+  ['Bind for 127.0.0.1:56101 failed: port is already allocated', DdevRunnerStartError],
+  ['Bind for 127.0.0.1:8080 failed: port is already allocated', Error],
   ['Invalid project configuration in .ddev/config.yaml', Error],
   ['Project hook failed: address already in use', Error],
 ] as const)('classifies a DDEV start failure after resume (%s)', async (stderr, expected) => {
   exitedRunner();
+  h.ports = '56101,56102';
   h.project = 'stopped';
   const docker = h.exec.getMockImplementation()!;
   h.exec.mockImplementation(async (bin: string, args: string[]) => {

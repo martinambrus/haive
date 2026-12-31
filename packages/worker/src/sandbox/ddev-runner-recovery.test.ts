@@ -154,6 +154,9 @@ beforeEach(() => {
         probe = 'identity';
         stdout = h.stale ? '1:3' : '';
       } else if (args.at(-2)?.includes(RUNNER_MOUNTS_LABEL)) stdout = RUNNER_MOUNTS_VERSION;
+      else if (args.at(-2)?.includes('haive.ddev.httpsport')) stdout = '56101,56102';
+      else if (args.at(-2)?.includes('haive.ddev.mailpithttpsport')) stdout = '56104,56105';
+      else if (args.at(-2)?.includes('haive.ddev.dbport')) stdout = '56103';
       else stdout = '<no value>,<no value>';
     } else if (args[0] === 'exec') {
       const command = args.at(-1) ?? '';
@@ -271,7 +274,11 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
   );
 
   it.each([
-    ['Bind for 127.0.0.1:32768 failed: port is already allocated', DdevRunnerStartError],
+    ['Bind for 127.0.0.1:56102 failed: port is already allocated', DdevRunnerStartError],
+    ['Bind for 127.0.0.1:56103 failed: port is already allocated', DdevRunnerStartError],
+    ['Bind for 127.0.0.1:56104 failed: port is already allocated', DdevRunnerStartError],
+    ['Bind for 127.0.0.1:8080 failed: port is already allocated', Error],
+    ['Bind for 127.0.0.1:56106 failed: port is already allocated', Error],
     ['Invalid project configuration in .ddev/config.yaml', Error],
     ['Project hook failed: address already in use', Error],
   ] as const)(
@@ -436,11 +443,16 @@ describe('boot panels', () => {
       return docker(bin, args);
     });
     const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).constructor).toBe(Error);
     expect((error as Error).message).toContain(expected);
     if (expected !== output) expect((error as Error).message).not.toContain(output);
     return bootFailureReason(error);
   }
+
+  it('keeps a fixed project port clash on cold boot in the project diagnosis', async () => {
+    const clash = 'Bind for 127.0.0.1:8080 failed: port is already allocated';
+    expect(await failedStart(clash, true)).toBe(clash);
+  });
 
   it.each([false, true])(
     'keeps the duplicate key and file through VNC (cold = %s)',
