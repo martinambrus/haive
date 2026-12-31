@@ -76,7 +76,7 @@ beforeEach(() => {
     cliProviders: schema.cliProviders,
   });
   fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo', status: 'ready' });
-  // The fake cannot sort by coalesce. Each merge read here has at most one failed or completed task.
+  // The fake cannot sort by coalesce, so a test with several outcomes inserts them newest first.
   const tasks = fake.db.query.tasks!;
   const findFirst = tasks.findFirst.bind(tasks);
   vi.spyOn(tasks, 'findFirst').mockImplementation((opts) =>
@@ -353,7 +353,16 @@ describe('plan merge admission after a failed conversation', () => {
       fake.insert(schema.repositories, { ...repo, id: alias, userId: USER });
       const task = { type: 'plan_merge', title: 'Merge', userId: USER };
       const failed = randomUUID();
-      // The fake ignores orderBy, so rows go in newest first, as the real order reads them.
+      // The fake ignores orderBy, so rows go in newest first, as the real order reads them. The
+      // other import's failure comes first, so only the repository filter keeps it out.
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'failed',
+        repositoryId: alias,
+        createdAt: new Date(7),
+        completedAt: new Date(8),
+      });
       fake.insert(schema.tasks, {
         ...task,
         id: randomUUID(),

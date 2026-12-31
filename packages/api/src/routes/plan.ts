@@ -1495,8 +1495,10 @@ planRoutes.get('/:id/plan/merge', async (c) => {
       }
     }
     // A failure on any import of the folder keeps its answer, and a merge that completed here
-    // after this repository's own failure hides that failure above. Link it anyway: its task's
-    // Cancel is then the way out, which the shared notice alone would not offer.
+    // after this repository's own failure hides that failure above. Link it anyway: when the
+    // answer is held only by task history, its task's Cancel is the way out, which the shared
+    // notice alone would not offer. When a live merge or an owner record on the other import
+    // holds it, the Cancel frees nothing but loses nothing either.
     if (!failedMerge && scratch?.reason === 'plan_merge_shared') {
       const failed = await latestFailedPlanMerge(repositoryId);
       if (failed)
