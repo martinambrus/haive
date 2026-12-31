@@ -380,7 +380,15 @@ async function openMerge(): Promise<{ local: string; wt: string }> {
   return { local, wt };
 }
 
-describe('ensurePlanMergeWorktree on a failed worktree list', () => {
+describe('ensurePlanMergeWorktree on a failed worktree prune or list', () => {
+  it('stops on a failed worktree prune before reusing a stale registration', async () => {
+    const { local } = await unrelatedPair();
+    const wt = await ensurePlanMergeWorktree(local);
+    await rm(wt, { recursive: true });
+    shim = await failGit(['worktree', 'prune'], { stderr: 'private git diagnostic' });
+    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(/^git worktree prune failed/);
+  });
+
   it('rejects and leaves the existing scratch worktree and its files alone', async () => {
     const { local } = await unrelatedPair();
     const wt = await ensurePlanMergeWorktree(local);

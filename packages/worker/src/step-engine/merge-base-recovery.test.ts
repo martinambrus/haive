@@ -9,6 +9,7 @@ import { schema, type Database, type MergeResolveState } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared/logger';
 import { claimFake, mergeDirClaimOverrides } from '../../test/merge-dir-claim-fake.js';
+import { failGit } from '../../test/support/fake-git.js';
 import { gitTemplate } from '../../test/support/git-template.js';
 import { resolveMergePhase } from './merge-resolver.js';
 import type { StepContext, StepDefinition } from './step-definition.js';
@@ -368,6 +369,77 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
       },
     });
     expect(claimFake.claims.get(state.mergeDir)?.stepId).toBe(f.stepId);
+  });
+
+  it.each(['list', 'prune'])(
+    'halts a failed worktree %s before creation, releases in the section and retries',
+    async (operation) => {
+      const f = await setup({ cross: true, squash: false, push: false });
+      const { mergeDir } = f.stored();
+      const shim = await failGit(['worktree', operation], { stderr: 'private git diagnostic' });
+      try {
+        expect(await f.run()).toMatchObject({
+          resolved: false,
+          result: {
+            status: 'failed',
+            row: { errorMessage: expect.stringContaining(`git worktree ${operation} failed`) },
+          },
+        });
+      } finally {
+        await shim.restore();
+      }
+      expect(claimFake.claims.has(mergeDir)).toBe(false);
+      expect(claimFake.released).toEqual([{ mergeDir, inSection: true }]);
+      expect(await git(f.dir, 'rev-parse', 'main')).toBe(f.data.before);
+      await retry(f);
+      expect((await f.run()).resolved).toBe(true);
+      expect(f.stored().phase).toBe('done');
+    },
+  );
+
+  it('keeps the claim when a failed worktree list leaves an existing checkout unknown', async () => {
+    const f = await setup({ cross: true, squash: false, push: false });
+    const { mergeDir } = f.stored();
+    await git(f.dir, 'worktree', 'add', mergeDir, 'main');
+    const shim = await failGit(['worktree', 'list']);
+    try {
+      expect(await f.run()).toMatchObject({
+        resolved: false,
+        result: { status: 'failed', error: expect.stringContaining('git worktree list failed') },
+      });
+    } finally {
+      await shim.restore();
+    }
+    expect(claimFake.claims.get(mergeDir)?.stepId).toBe(f.stepId);
+    expect(claimFake.released).toEqual([]);
+  });
+
+  it('releases the claim for a missing base directory whose locked registration survives prune', async () => {
+    const f = await setup({ cross: true, squash: false, push: false });
+    const { mergeDir } = f.stored();
+    await git(f.dir, 'worktree', 'add', '--lock', mergeDir, 'main');
+    await rm(mergeDir, { recursive: true });
+    expect(await f.run()).toMatchObject({
+      resolved: false,
+      result: { status: 'failed', error: expect.stringContaining('does not exist') },
+    });
+    expect(claimFake.released).toEqual([{ mergeDir, inSection: true }]);
+    await git(f.dir, 'worktree', 'unlock', mergeDir);
+    await retry(f);
+    expect((await f.run()).resolved).toBe(true);
+  });
+
+  it('halts a thrown worktree add failure before creation and releases the claim', async () => {
+    const f = await setup({ cross: true, squash: false, push: false });
+    h.failRead = ([command, action]) => {
+      if (command === 'worktree' && action === 'add') throw new Error('injected exception');
+      return false;
+    };
+    expect(await f.run()).toMatchObject({
+      resolved: false,
+      result: { status: 'failed', error: expect.stringContaining('base worktree') },
+    });
+    expect(claimFake.released).toEqual([{ mergeDir: f.stored().mergeDir, inSection: true }]);
   });
 
   it.each(['tip', 'open', 'partial', 'pushing'])(

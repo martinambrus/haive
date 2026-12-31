@@ -178,7 +178,7 @@ import type {
   WorkerDeps,
 } from './step-runner.js';
 import { gitRun } from '../repo/git-exec.js';
-import { isWorktreeRegistered } from '../repo/git-workspace.js';
+import { isWorktreeRegistered, pruneWorktreesBeforeAdd } from '../repo/git-workspace.js';
 import { code } from './markdown-literal.js';
 
 // Drives the persisted DAG (Phase 3) by logical level, or by runnable batch
@@ -293,7 +293,7 @@ async function createIssueWorktree(
   branchName: string,
 ): Promise<void> {
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
-  await gitRun(ctx.repoPath, ['worktree', 'prune']);
+  await pruneWorktreesBeforeAdd(ctx.repoPath);
   if (!(await isWorktreeRegistered(ctx.repoPath, worktreePath))) {
     // Anchored on the repository root with the worktree walked below it — the same split the
     // `ensureSandboxWritableTree` call below already makes. A LINK planted at that path still

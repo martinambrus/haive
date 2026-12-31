@@ -16,7 +16,11 @@ import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
-import { detachedWorktrees, isWorktreeRegistered } from '../repo/git-workspace.js';
+import {
+  detachedWorktrees,
+  isWorktreeRegistered,
+  pruneWorktreesBeforeAdd,
+} from '../repo/git-workspace.js';
 import {
   abortMerge as abortGitMerge,
   handBackAfterMove,
@@ -85,7 +89,7 @@ export async function preparePlanMergeWorktree(
   options: { conversation?: boolean } = {},
 ): Promise<string | null> {
   const worktreePath = planMergeWorktreePath(repoPath);
-  await gitRun(repoPath, ['worktree', 'prune']);
+  await pruneWorktreesBeforeAdd(repoPath);
   const head = await headCommit(repoPath);
   const created = !(await isWorktreeRegistered(repoPath, worktreePath));
   if (created) {
