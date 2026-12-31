@@ -1687,8 +1687,8 @@ Undo: revert the change; the column is ignored by the older release
 ## Codex terminal login ownership
 
 Owner decision 174 (2026-12-31) stopped the private Codex terminal copy; Codex terminals start
-with an empty home. The claim code was removed, and the empty `codex_terminal_auth` table is
-dropped by a later migration.
+with an empty home. The claim code was removed, and migration 0270 drops the empty
+`codex_terminal_auth` table.
 
 - **Locks.** `withCodexAuthEffect` (`worker/src/sandbox/codex-auth-effect.ts`) takes the scope advisory
   lock before a short credential effect (login volume preparation, the chown helper, the login container create).
