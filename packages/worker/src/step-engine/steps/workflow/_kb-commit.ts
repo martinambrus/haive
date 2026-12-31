@@ -252,21 +252,25 @@ export async function commitKnowledgeTrees(
     }
     // `git commit --only` takes the worktree bytes, and the scan read the index: a file
     // written while the scan ran would be committed unscanned.
-    const drift = await gitRun(workspace, ['diff', '--quiet', '--', ...scope]);
-    if (drift.code !== 0 && drift.code !== 1)
-      throw new Error(`git diff failed (exit ${drift.code})`);
+    const drift = await gitRun(workspace, ['diff', '--name-only', '-z', '--', ...scope]);
+    if (drift.code !== 0) throw new Error(`git diff failed (exit ${drift.code})`);
     // A staged deletion can reappear as an untracked file, even one ignored by Git.
     const recreated = await gitRun(workspace, ['ls-files', '--others', '-z', '--', ...scope]);
     if (recreated.code !== 0) throw new Error(`git ls-files failed (exit ${recreated.code})`);
+    const changed = new Set(
+      [...drift.stdout.split('\0'), ...recreated.stdout.split('\0')].filter(Boolean),
+    );
     // A terminal add can make the worktree look clean against a different index.
     const current = await knowledgeIndex(workspace, roots);
-    const indexChanges: string[] = [];
     for (const path of new Set([...staged.keys(), ...current.keys()])) {
-      if (staged.get(path) !== current.get(path)) indexChanges.push(path);
+      // The index snapshots preserve raw path bytes for rollback.
+      if (staged.get(path) !== current.get(path))
+        changed.add(Buffer.from(path, 'latin1').toString('utf8'));
     }
-    if (drift.code === 1 || recreated.stdout || indexChanges.length)
+    if (changed.size)
       throw new KnowledgeCommitRefusedError(
-        'A knowledge-base file changed while it was being committed. Review it and submit again.',
+        listKnowledgePaths([...changed]) +
+          ' changed during the scan. Nothing was committed. Review the changes and submit again.',
         { notice: true, reuseFormValues: true },
       );
     if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;

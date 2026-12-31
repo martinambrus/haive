@@ -414,9 +414,24 @@ describe('revertKnowledgeBase', () => {
           taskId: 't',
           userId: 'u',
         }),
-      ).rejects.toThrow(/changed while it was being committed/);
+      ).rejects.toMatchObject({
+        name: 'ReopenStepFormError',
+        notice: true,
+        reuseFormValues: true,
+        message: expect.stringContaining(KB_DIR + '/tracked.md'),
+      });
     } finally {
       spy.mockRestore();
+    }
+    const cached = await exec('git', ['-C', repo, 'diff', '--cached', '--name-only']);
+    if (change === 'staged externally') {
+      // Restore our staging of added.md without undoing the later terminal write.
+      expect(cached.stdout.trim()).toBe(KB_DIR + '/tracked.md');
+      expect((await exec('git', ['-C', repo, 'show', ':' + KB_DIR + '/tracked.md'])).stdout).toBe(
+        'written during the scan',
+      );
+    } else {
+      expect(cached.stdout).toBe('');
     }
     expect(await head()).toBe(before);
     expect(await readFile(tracked(), 'utf8')).toBe('written during the scan');
