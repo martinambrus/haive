@@ -154,6 +154,9 @@ async function scratchChanges(root: string): Promise<string[] | null> {
     '--porcelain=v2',
     '-z',
     '--untracked-files=all',
+    // Forced removal deletes ignored files too (a `.env`), so each one is part of the token.
+    // With all untracked files shown, traditional mode lists every file inside ignored directories.
+    '--ignored=traditional',
     '--no-renames',
   ]);
   if (!status.ok) return null;
@@ -163,7 +166,7 @@ async function scratchChanges(root: string): Promise<string[] | null> {
   for (const record of records) {
     // Header lines (`# stash N` under status.showStash) describe no path.
     if (record.startsWith('# ')) continue;
-    if (record.startsWith('? ')) {
+    if (record.startsWith('? ') || record.startsWith('! ')) {
       paths.push(record.slice(2));
       continue;
     }

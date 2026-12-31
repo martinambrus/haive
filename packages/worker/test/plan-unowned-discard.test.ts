@@ -316,7 +316,7 @@ it('offers no Discard while the scratch holds an untracked nested repository', a
   expect((await planScratchRefusal(db, repositoryId, root))?.reason).toBe('plan_merge_unverified');
 });
 
-it.each(['an unstaged edit', 'a second edit', 'a new untracked file'])(
+it.each(['an unstaged edit', 'a second edit', 'a new untracked file', 'a new ignored file'])(
   'refuses a stale Discard after %s in the scratch',
   async (change) => {
     const { dir: root } = await checkout.copy();
@@ -339,12 +339,23 @@ it.each(['an unstaged edit', 'a second edit', 'a new untracked file'])(
     const db = fake.db as unknown as Database;
     h.db = db;
     const read = () => planScratchRefusal(db, repositoryId, root);
+    // The ignore rule is committed before the first read, so only the new file can change it.
+    if (change === 'a new ignored file') {
+      await writeFile(join(scratch, '.gitignore'), '.env\n');
+      git(scratch, 'add', '.gitignore');
+      git(scratch, 'commit', '-m', 'ignore');
+    }
     if (change === 'a second edit') await writeFile(tracked, 'first');
     const before = await read();
     if (before?.reason !== 'plan_merge_unowned') throw new Error('Expected an unowned answer');
     expect(await read()).toEqual(before);
 
-    const file = change === 'a new untracked file' ? join(scratch, ' new\nnotes ') : tracked;
+    const file =
+      change === 'a new untracked file'
+        ? join(scratch, ' new\nnotes ')
+        : change === 'a new ignored file'
+          ? join(scratch, '.env')
+          : tracked;
     await writeFile(file, 'later');
     const after = await read();
     expect(after?.reason).toBe('plan_merge_unowned');
