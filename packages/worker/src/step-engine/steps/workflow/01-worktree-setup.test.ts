@@ -388,6 +388,7 @@ it('keeps the saved path in Activity when add fails and Retry clears the warning
   try {
     const { ctx, dir, apply, savedPath, fake } = setupFeature(root);
     await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'notes'), 'keep');
     await expect(apply('missing-base')).rejects.toThrow(/git worktree add failed/);
     const saved = path.relative(root, await savedPath());
     await ctx.db
@@ -674,6 +675,42 @@ it('finishes retiring a saved gitfile interrupted between link and unlink', asyn
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(['remount', 'legacy reservation'])(
+  'recovers set-aside intents after a %s',
+  async (kind) => {
+    const root = await setupRepo();
+    try {
+      const { ctx, dir, apply, fake } = setupFeature(root);
+      const worktreePath = path.relative(root, dir);
+      const saved = worktreePath + '.set-aside-20261231T000000000Z~12345678';
+      const target = path.join(root, saved);
+      await mkdir(target, { recursive: true });
+      const remount = kind === 'remount';
+      const stats = (await fsSafe.lstatNoFollow(root, saved, { bigint: true }))!.stats;
+      const identity = remount ? { sourceId: String(stats.dev + 1n) + ':' + stats.ino } : {};
+      if (remount) await writeFile(path.join(target, '.git'), 'old pointer');
+      fake.insert(schema.taskEvents, {
+        taskId: ctx.taskId,
+        eventType: 'worktree.set_aside',
+        payload: { worktreePath, saved, intent: true, ...identity },
+      });
+      await apply();
+      const warning = applyWarningPatch(
+        null,
+        fake.rows(schema.taskSteps)[0]?.warningMessage ?? null,
+      );
+      if (remount) {
+        expect(await readdir(target)).toEqual(['.git.set-aside']);
+        expect(warning).toContain(saved);
+      } else {
+        expect(warning ?? '').not.toContain(saved);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it('does not recover an empty reservation as a saved directory after a crash', async () => {
   const root = await setupRepo();

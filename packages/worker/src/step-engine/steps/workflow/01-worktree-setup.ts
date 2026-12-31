@@ -39,6 +39,7 @@ import {
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
   rethrowWorktreePathError,
+  worktreeDirectoryEmpty,
 } from '../../../repo/git-workspace.js';
 import { code, literal } from '../../markdown-literal.js';
 
@@ -287,13 +288,13 @@ async function recoverSetAsides(ctx: StepContext): Promise<void> {
       !saved.includes('~')
     )
       continue;
-    const entry = await lstatNoFollow(ctx.repoPath, saved, { strict: true, bigint: true }).catch(
+    const entry = await lstatNoFollow(ctx.repoPath, saved, { strict: true }).catch(
       rethrowWorktreePathError,
     );
     if (!entry || entry.kind === 'symlink') continue;
-    // A directory rename reserves an empty target first. Only the moved
-    // source has the recorded identity. Older intents have no identity.
-    if (payload?.sourceId !== undefined && payload.sourceId !== sourceId(entry.stats)) continue;
+    // A remount can change the device number. An empty directory holds
+    // nothing to protect, whether it was just reserved or already moved.
+    if (entry.kind === 'directory' && (await worktreeDirectoryEmpty(ctx.repoPath, saved))) continue;
     await ctx.db.transaction(async (tx) => {
       await appendStepWarning(tx, ctx.taskStepId, setAsideNote(worktreePath, saved));
       if (entry.kind === 'directory') await retireSavedGitfile(ctx, tx, saved);
@@ -318,7 +319,7 @@ async function setAsideWorktree(
       taskId: ctx.taskId,
       taskStepId: ctx.taskStepId,
       eventType: SET_ASIDE_EVENT,
-      payload: { worktreePath, saved, intent: true, sourceId: sourceId(source) },
+      payload: { worktreePath, saved, intent: true },
     });
   });
 

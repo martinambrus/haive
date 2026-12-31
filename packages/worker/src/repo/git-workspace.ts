@@ -166,17 +166,24 @@ export function rethrowWorktreePathError(error: unknown): never {
   throw error;
 }
 
-/** An unregistered directory may hold someone's work. Git accepts an empty one,
- * so stop at the first entry without reading or logging any names. */
+/** Stop at the first entry without reading or logging any names. */
+export async function worktreeDirectoryEmpty(repoPath: string, relative: string): Promise<boolean> {
+  try {
+    await readdirNoFollow(repoPath, relative, { strict: true, maxEntries: 0 });
+    return true;
+  } catch (error) {
+    if (errno(error) !== 'EDIRENTRYLIMIT') rethrowWorktreePathError(error);
+    return false;
+  }
+}
+
+/** An unregistered directory may hold someone's work. Git accepts an empty one. */
 export async function assertWorktreePathAvailable(
   repoPath: string,
   worktreePath: string,
 ): Promise<void> {
   const relative = relUnder(repoPath, worktreePath);
-  try {
-    await readdirNoFollow(repoPath, relative, { strict: true, maxEntries: 0 });
-  } catch (error) {
-    if (errno(error) !== 'EDIRENTRYLIMIT') rethrowWorktreePathError(error);
+  if (!(await worktreeDirectoryEmpty(repoPath, relative))) {
     throw blockedWorktreePath(
       `The directory ${code(relative)} is not empty and Git does not list it as a worktree.`,
     );
