@@ -7,7 +7,7 @@ import { assertOwnsStep, StepSupersededError, taskWriteTarget } from './step-own
 type Receipt = NonNullable<typeof schema.taskSteps.$inferSelect.applyReceipt>;
 
 /** Short metadata transactions only: never hold a connection while an external effect runs. */
-async function withReceipt<T>(
+export async function withReceipt<T>(
   ctx: StepContext,
   fn: (receipt: Receipt | null, write: (receipt: Receipt) => Promise<void>) => Promise<T>,
 ): Promise<T> {
@@ -22,8 +22,10 @@ async function withReceipt<T>(
     if (!task) throw new StepSupersededError(ctx.taskStepId);
     const row = await tx.query.taskSteps.findFirst({
       where: eq(schema.taskSteps.id, ctx.taskStepId),
+      columns: { applyReceipt: true, rerunGeneration: true },
     });
-    if (!row) throw new StepSupersededError(ctx.taskStepId);
+    if (!row || (ctx.rerunGeneration != null && row.rerunGeneration !== ctx.rerunGeneration))
+      throw new StepSupersededError(ctx.taskStepId);
     return fn(row.applyReceipt ?? null, async (receipt) => {
       await tx
         .update(schema.taskSteps)

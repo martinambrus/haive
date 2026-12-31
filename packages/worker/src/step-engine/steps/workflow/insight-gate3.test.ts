@@ -1,3 +1,4 @@
+import '../../../../test/support/single-gate-submit.js';
 import * as returns from '../../../queues/insight-gate3-return.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { gate3CommitStep } from './10-gate-3-commit.js';

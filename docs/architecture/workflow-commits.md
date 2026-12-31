@@ -225,7 +225,7 @@ After staging and before the scan, both steps restore the index and reopen the r
 worktree file differs from the version 11b checked at submit or 01e recorded in `kbAfter`,
 a reviewed file is missing from the index, or the index still contains a deleted path or any of its children.
 
-After its commit lands, gate 3 reads the new HEAD sha and the changed files. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
+Gate 3 saves the message, verification stamp, exclusions and credential scan in the step generation’s apply receipt before committing, then records the new HEAD sha and changed files, using the receipt’s unique reflog action to recover an interrupted commit without staging again. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
 
 Run app's Finish commits only what the form showed. The form pins the reviewed paths, their parent
 commit and the tree built from them (`commitPreview`; Haive's projections and atomic-write temp files
