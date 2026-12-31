@@ -2030,7 +2030,7 @@ status: DONE #1910 (merged 2026-12-31T09:52:56Z, 94cd75f6e; TASKS_02; Codex buil
 
 ### T1028 · cleanup · remove the dormant Codex terminal claim feature (decision 174)
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-31T11:41Z (phase 1; brief ready, Codex starts on main once #1916 (T1029) merges; nothing creates a claim in production and the table holds 0 rows, so the removal changes no behaviour) · filed: 2026-12-31T09:59Z by TASKS_01@DESKTOP-IUBG9OP · found: owner decision 174 (T994 item 32: Codex terminals get no stored login; the private terminal copy will not be built) · kind: cleanup · priority: P4 · start after the T994 item 32 small PR (branch t994-32-codex-terminal-no-login) is merged
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-31T11:41Z (phase 1; Codex building on main since 12:10Z; nothing creates a claim in production and the table holds 0 rows, so the removal changes no behaviour) · filed: 2026-12-31T09:59Z by TASKS_01@DESKTOP-IUBG9OP · found: owner decision 174 (T994 item 32: Codex terminals get no stored login; the private terminal copy will not be built) · kind: cleanup · priority: P4 · start after the T994 item 32 small PR (branch t994-32-codex-terminal-no-login) is merged
 
 The private Codex terminal login (T994 item 32, PR 1 and 2b-1) left dormant code and one table that nothing will activate. Two phases, each reversible on its own:
 
@@ -2039,7 +2039,7 @@ The private Codex terminal login (T994 item 32, PR 1 and 2b-1) left dormant code
 
 ### T1029 · FNF[terminal-empty-home-leftovers] · minor leftovers after Codex terminals lost the stored login (T994 item 32, #1913)
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-31T11:24Z (items 1 and 2; item 3 stays latent; PR #1916 open, Codex clean, Greptile 5/5, CI running) · filed: 2026-12-31T10:45Z by TASKS_01@DESKTOP-IUBG9OP · found: Sonnet review of PR #1913 · kind: fix · priority: P4 · PRE-EXISTING
+status: items 1 and 2 DONE #1916 (merged 2026-12-31T12:08Z, 67b84e470; TASKS_01; Codex build, Sonnet review with two minor fixes by the session (watchLogin skipped too; truer busy copy), narrow review PASS, Codex clean, Greptile 5/5, CI 25/25; installed 12:09Z, worker restart, no errors) · item 3 stays open (latent, minor) · filed: 2026-12-31T10:45Z by TASKS_01@DESKTOP-IUBG9OP · found: Sonnet review of PR #1913 · kind: fix · priority: P4 · PRE-EXISTING
 
 1. PRE-EXISTING, minor. `worker/src/terminal/terminal-container.ts` ~:279-280: a Codex, Grok or amp subscription terminal is still refused (`storedLoginRefusal`, "log in again") when the login volume's destination label does not cover the row, although the shell mounts no login. Fix direction: skip the destination refusal for `withoutStoredLogin` CLIs, keeping `watchLogin` order for the rest.
 2. PRE-EXISTING, minor. `worker/src/sandbox/login-destinations.ts` ~:229: the busy refusal says "Close the terminals using it", which no longer fits Codex, Grok or amp terminals (only a shell opened before #1913 and still running holds the volume). Fix direction: name what can still hold it.
