@@ -1071,6 +1071,49 @@ shallow updates. The aggregate clock starts after acquiring that section. Listin
 deepen steps to depth 1001). Timeout refusals include the last depth reached. Cancellation
 kills the command but retains the section until child exit.
 
+### Scratch snapshots and bounded diffs
+
+`issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,
+`omissions`) for a commit already present in this task's scratch store. Fetch/deepen
+or ancestry must return before issuance: each call acquires its own non-reentrant
+task section, and issuance never runs inside a scan callback. It returns the same
+`CommittedSnapshotRef` as HEAD issuance, with the same `SNAPSHOT_INVALID` refusal
+classes and inventory/materialization limits (256 MiB, 50,000 entries, 300 s).
+There is no checkout or filter execution; commit, tree and blob bytes are hashed,
+replace refs and lazy fetch are disabled, names and modes use the existing verifier,
+and all materialization writes go through fs-safe. Symlinks and submodules remain
+listed omissions. The scratch reader uses hardened host Git as the worker user,
+with no ambient configuration, and validates the private scratch store's minimal
+config and exact alternate. Object-directory refusals remain generic.
+
+Resolution automatically uses the retained scan store when present, including when
+rebuilding a missing tree for a mining mount. It verifies the recorded inventory
+and ownership before returning either mount; `readSnapshotFile` accepts these refs
+unchanged. No path, URL, object-store selector or owner is accepted from a module.
+The existing scratch reaper owns both artifacts and objects.
+
+`readScanTreeDiff({base, target, maxEntries?, maxBytes?, timeoutMs?})` returns
+`ScanGitRead<ScanTreeChange[]>`: complete plain paths with `added`, `modified`,
+`deleted` or `type-changed` status. Rename detection is off. Defaults and ceilings
+are 50,000 entries, 16 MiB output and 300 s. Any bound refuses the whole list,
+naming the bound; a partial list is never returned as complete.
+
+`readScanLineDiff({base, target, paths, maxPaths?, maxFileBytes?, maxTotalBytes?,
+timeoutMs?})` returns `ScanGitRead<ScanLineDiff[]>`. Defaults and ceilings are
+100 literal paths, 1 MiB per file, 16 MiB total and 300 s. Paths are validated,
+commits must already be present, and no transport runs. Patches use `--unified=0
+--no-ext-diff --no-textconv --no-renames`, with `GIT_ATTR_SOURCE` pinned to a written
+empty tree; unexpected scratch `info/attributes` refuses the read. The live
+checkout's attributes and config are never read. Ready files include the raw patch,
+binary disclosure, all new-side `hunks` and old-side `removed` ranges, including
+zero-count anchors. Both sides use shared `parseDiffHunks`, without its presentation
+layer's 20-range cap. File overflow returns `{path, status: 'too-large',
+bound: 'file_bytes', limit}` with no partial patch. Aggregate byte, path and time
+bounds refuse the call with a named reason. Oversized file reads count toward the
+total budget too. These services use R4's captured task/owner binding and cancellation
+controls; identity failures throw, while safe Git/bound refusals return `ok: false`.
+Their aggregate clock starts after scratch acquisition.
+
 ### Scan Git scratch lifecycle
 
 `repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.

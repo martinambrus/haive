@@ -1077,7 +1077,49 @@ export interface ScanSourceRefs {
   skipped: number;
 }
 
+export interface ScanDiffInput {
+  base: string;
+  target: string;
+  timeoutMs?: number;
+}
+export interface ScanTreeDiffInput extends ScanDiffInput {
+  maxEntries?: number;
+  maxBytes?: number;
+}
+export interface ScanTreeChange {
+  path: string;
+  status: 'added' | 'modified' | 'deleted' | 'type-changed';
+}
+export interface ScanLineDiffInput extends ScanDiffInput {
+  paths: readonly string[];
+  maxPaths?: number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+}
+export type ScanLineDiff =
+  | { path: string; status: 'too-large'; bound: 'file_bytes'; limit: number }
+  | {
+      path: string;
+      status: 'ready';
+      diff: string;
+      binary: boolean;
+      hunks: { start: number; count: number }[];
+      removed: { start: number; count: number }[];
+    };
+export interface ScanSnapshot {
+  ref: CommittedSnapshotRef;
+  tracked: readonly string[];
+  omissions: readonly SnapshotOmission[];
+}
+
 export interface StepHostServices {
+  /** Commit already present in this task's scan store. Call after fetch/ancestry returns.
+   * Throws the same SNAPSHOT_INVALID refusals as issueHeadSnapshot. */
+  issueScanSnapshot(commitOid: string): Promise<ScanSnapshot>;
+  /** Complete plain-path changes, rename detection disabled. Named bound refusals, no partial list. */
+  readScanTreeDiff(input: ScanTreeDiffInput): Promise<ScanGitRead<ScanTreeChange[]>>;
+  /** Raw bounded patches and uncapped +/- hunks. File overflow is explicit; aggregate overflow refuses. */
+  readScanLineDiff(input: ScanLineDiffInput): Promise<ScanGitRead<ScanLineDiff[]>>;
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
   listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;

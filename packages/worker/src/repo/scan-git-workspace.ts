@@ -33,6 +33,8 @@ export interface ScanGitWorkspace {
       env?: NodeJS.ProcessEnv;
       /** Apply remote pins without accepting caller environment overrides. */
       guardedRemote?: boolean;
+      /** Worker-only raw diff read: attributes come from the empty tree. */
+      attributeSource?: string;
     },
   ): Promise<GitRunResult>;
 }
@@ -210,7 +212,19 @@ export async function withScanGitWorkspace<T>(
           const run = (async () => {
             await checkSource();
             await checkStore();
-            const { env: credentialEnv, guardedRemote, ...runIo } = io;
+            const { env: credentialEnv, guardedRemote, attributeSource, ...runIo } = io;
+            if (
+              attributeSource !== undefined &&
+              !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(attributeSource)
+            )
+              throw new ScanGitRefusalError('Scan git refused attribute source');
+            // Scratch metadata is host-owned. Refuse an unexpected high-priority attributes
+            // file rather than allowing it to override the empty-tree pin.
+            if (
+              attributeSource &&
+              (await lstatNoFollow(gitAnchor, 'info/attributes', { strict: true }))
+            )
+              throw new ScanGitRefusalError('Scan git refused scratch attributes');
             const allowed =
               /^GIT_(?:HAIVE_(?:USER|PASS|HOST|PROTOCOL)|ALLOW_PROTOCOL|TERMINAL_PROMPT)$/;
             if (
@@ -235,7 +249,11 @@ export async function withScanGitWorkspace<T>(
                 'core.multiPackIndex=false',
                 ...args,
               ],
-              { ...cleanEnv(), ...credentialEnv },
+              {
+                ...cleanEnv(),
+                ...credentialEnv,
+                ...(attributeSource ? { GIT_ATTR_SOURCE: attributeSource } : {}),
+              },
               {
                 ...runIo,
                 guardedRemote: guardedRemote ? {} : undefined,

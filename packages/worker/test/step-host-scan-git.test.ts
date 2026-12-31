@@ -5,6 +5,8 @@ import { TaskCancelledError, type StepContext } from '@haive/shared/step';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
 import { ScanGitTimeoutError } from '../src/repo/scan-git-fetch.js';
 import { storedFetchSource } from '../src/repo/git-fetch.js';
+import * as diffReads from '../src/repo/scan-git-reads.js';
+import { issueTaskScanCommittedSnapshot } from '../src/repo/committed-snapshot.js';
 import * as reads from '../src/repo/scan-git-ancestry.js';
 import { withScanGitWorkspace, ScanGitRefusalError } from '../src/repo/scan-git-workspace.js';
 
@@ -25,6 +27,15 @@ vi.mock('../src/repo/scan-git-ancestry.js', () => ({
     isAncestor: true,
     depth: 1,
   })),
+}));
+vi.mock('../src/repo/scan-git-reads.js', async (original) => ({
+  ...(await original<object>()),
+  readScanTreeDiff: vi.fn(async () => []),
+  readScanLineDiff: vi.fn(async () => []),
+}));
+vi.mock('../src/repo/committed-snapshot.js', async (original) => ({
+  ...(await original<object>()),
+  issueTaskScanCommittedSnapshot: vi.fn(async () => ({ ref: {}, tracked: [], omissions: [] })),
 }));
 beforeEach(() => vi.clearAllMocks());
 function setup() {
@@ -195,4 +206,26 @@ it('includes depth when an individual ancestry command times out', async () => {
       { kind: 'branch', name: 'main' },
     ]),
   ).toEqual({ ok: false, reason: 'Scan ancestry read timed out at depth 51' });
+});
+
+it('binds scratch snapshot and diff reads to the captured owner and task', async () => {
+  const f = setup();
+  const taskId = f.ctx.taskId;
+  f.ctx.taskId = randomUUID();
+  const input = { base: 'a'.repeat(40), target: 'b'.repeat(40) };
+  await f.host.issueScanSnapshot(input.target);
+  expect(issueTaskScanCommittedSnapshot).toHaveBeenCalledWith(f.ctx.db, taskId, input.target);
+  expect(await f.host.readScanTreeDiff(input)).toEqual({ ok: true, value: [] });
+  expect(await f.host.readScanLineDiff({ ...input, paths: ['text'] })).toEqual({
+    ok: true,
+    value: [],
+  });
+  expect(diffReads.readScanTreeDiff).toHaveBeenCalled();
+  expect(diffReads.readScanLineDiff).toHaveBeenCalled();
+  f.task.userId = randomUUID();
+  await expect(f.host.issueScanSnapshot(input.target)).rejects.toThrow('ownership');
+  await expect(f.host.readScanTreeDiff(input)).rejects.toThrow('ownership');
+  f.task.userId = f.repo.userId;
+  f.repo.userId = randomUUID();
+  await expect(f.host.readScanLineDiff({ ...input, paths: [] })).rejects.toThrow('ownership');
 });
