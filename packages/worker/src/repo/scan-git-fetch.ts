@@ -12,6 +12,8 @@ import { gitRemoteGuardArgs, type GitRemoteOwner } from './git-remote-guard.js';
 import { gitGaveNoAnswer, GIT_TIMED_OUT, type GitRunResult } from './git-exec.js';
 import { ScanGitRefusalError, type ScanGitWorkspace } from './scan-git-workspace.js';
 
+export class ScanGitTimeoutError extends ScanGitRefusalError {}
+
 export const SCAN_FETCH_TIMEOUT_MS = 30_000;
 export const SCAN_FETCH_DEEPEN_STEP = 50;
 export const SCAN_FETCH_MAX_DEPTH = 1001;
@@ -41,6 +43,8 @@ export interface ScanFetchOptions {
     | { mergeBase: readonly [number, number] }
     | { ancestry: readonly [string, string] };
   signal?: AbortSignal;
+  /** Worker-internal progress for aggregate timeout refusals. */
+  onDepth?: (depth: number) => void;
   maxDepth?: number;
   deepenStep?: number;
   timeoutMs?: number;
@@ -172,21 +176,36 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         );
     }
     await fetch('--depth=1', 1);
+    options.onDepth?.(1);
     const tips = await resolve();
     let depth = 1;
     let base: string | undefined;
     let ancestry: boolean | undefined;
+    let missingObject: string | undefined;
+    const isShallow = async () => {
+      const result = await run(['rev-parse', '--is-shallow-repository']);
+      if (result.code !== 0 || !['true', 'false'].includes(result.stdout.trim()))
+        throw new ScanGitRefusalError('Scan history could not inspect shallow state');
+      return result.stdout.trim() === 'true';
+    };
     const walk = async (args: string[]) => {
       const result = await run(args);
       if (result.code !== 0 && result.code !== 1) {
         const object = scrubSecret(result.stderr, credential?.secret ?? null).match(
           /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/,
         )?.[0];
-        throw new ScanGitRefusalError(
-          object
-            ? `Scan history refused missing object ${object}`
-            : 'Scan history walk could not complete',
-        );
+        missingObject =
+          object ??
+          missingObject ??
+          (until && 'commit' in until
+            ? until.commit
+            : until && 'ancestry' in until
+              ? until.ancestry[0]
+              : undefined);
+        if (!(await isShallow()))
+          throw new ScanGitRefusalError(
+            `Scan history refused ${missingObject ? `missing object ${missingObject}` : 'incomplete walk'} at depth ${depth}`,
+          );
       }
       return result;
     };
@@ -197,8 +216,10 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       if ('commit' in until) {
         if (
           (await run(['cat-file', '-e', '--end-of-options', `${until.commit}^{commit}`])).code !== 0
-        )
+        ) {
+          missingObject = until.commit;
           return false;
+        }
         for (const tip of tips) {
           if (
             (await walk(['merge-base', '--is-ancestor', '--end-of-options', until.commit, tip.sha]))
@@ -227,6 +248,10 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         const shallow = await run(['rev-parse', '--is-shallow-repository']);
         if (shallow.code !== 0 || !['true', 'false'].includes(shallow.stdout.trim()))
           throw new ScanGitRefusalError('Scan ancestry could not inspect shallow state');
+        if (result.code !== 1) {
+          unproven = true;
+          return false;
+        }
         if (shallow.stdout.trim() === 'false') {
           ancestry = false;
           return true;
@@ -240,13 +265,20 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           descendant,
         ]);
         const roots = frontier.stdout.trim().split('\n').filter(Boolean);
-        if (frontier.code !== 0 || !roots.length || roots.some((oid) => !SHA.test(oid)))
+        if (frontier.code !== 0) {
+          unproven = true;
+          return false;
+        }
+        if (!roots.length || roots.some((oid) => !SHA.test(oid)))
           throw new ScanGitRefusalError('Scan ancestry could not inspect frontier');
         unproven = roots.length > baseChecks;
         for (const root of roots.slice(0, baseChecks)) {
           const raw = await run(['cat-file', 'commit', root]);
-          if (raw.code !== 0)
-            throw new ScanGitRefusalError(`Scan history refused missing object ${root}`);
+          if (raw.code !== 0) {
+            missingObject = root;
+            unproven = true;
+            return false;
+          }
           if (/^parent /m.test(raw.stdout.split('\n\n')[0] ?? '')) unproven = true;
         }
         if (!unproven) ancestry = false;
@@ -257,7 +289,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         '--end-of-options',
         ...until.mergeBase.map((i) => tips[i]!.sha),
       ]);
-      if (result.code === 1) return false;
+      if (result.code !== 0) return false;
       const candidate = result.stdout.trim();
       if (!SHA.test(candidate))
         throw new ScanGitRefusalError('Scan history refused ambiguous merge base');
@@ -313,6 +345,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         tips.map(async (tip) => {
           const result = await walk(['rev-list', '--count', '--end-of-options', tip.sha]);
           const count = Number(result.stdout.trim());
+          if (result.code !== 0 && shallow.stdout.trim() === 'true') return undefined;
           if (result.code !== 0 || !Number.isSafeInteger(count) || count < 1)
             throw new ScanGitRefusalError('Scan history could not count commits');
           return count;
@@ -323,8 +356,12 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     let noProgress = false;
     while (!(await reached())) {
       const state = await historyState();
-      if (!state.shallow) depth = Math.min(depth, Math.max(...state.counts));
+      if (!state.shallow) depth = Math.min(depth, Math.max(...state.counts.map((n) => n ?? 1)));
       if (depth >= maxDepth || !state.shallow || noProgress) {
+        if (missingObject)
+          throw new ScanGitRefusalError(
+            `Scan history refused missing object ${missingObject} at depth ${depth}: not proven across shallow history`,
+          );
         if (until && 'ancestry' in until) {
           for (const oid of until.ancestry)
             if ((await run(['cat-file', '-e', `${oid}^{commit}`])).code !== 0)
@@ -353,9 +390,12 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           `Scan history refused: named ref moved at depth ${depth + increment}`,
         );
       const after = await historyState();
-      noProgress = after.counts.every((count, i) => count === state.counts[i]);
+      noProgress = after.counts.every(
+        (count, i) => count !== undefined && count === state.counts[i],
+      );
       if (!noProgress) depth += increment;
-      if (!after.shallow) depth = Math.min(depth, Math.max(...after.counts));
+      if (!after.shallow) depth = Math.min(depth, Math.max(...after.counts.map((n) => n ?? 1)));
+      options.onDepth?.(depth);
     }
     return {
       tips,
@@ -442,12 +482,10 @@ export async function withScanGitSource<T>(
     if (
       gitGaveNoAnswer(result) &&
       (!transport || (result.code === GIT_TIMED_OUT && args.some((arg) => arg === 'fetch')))
-    )
-      throw new ScanGitRefusalError(
-        result.code === GIT_TIMED_OUT && args.some((arg) => arg === 'fetch')
-          ? 'Scan fetch timed out'
-          : 'Scan git gave no answer',
-      );
+    ) {
+      if (result.code === GIT_TIMED_OUT) throw new ScanGitTimeoutError('Scan fetch timed out');
+      throw new ScanGitRefusalError('Scan git gave no answer');
+    }
     return result;
   };
   return use({ run, guard, credential, source });

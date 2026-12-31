@@ -12,6 +12,7 @@ import {
   fetchScanRefs,
   SCAN_FETCH_MAX_DEPTH,
   SCAN_FETCH_DEEPEN_STEP,
+  SCAN_FETCH_MERGE_BASE_CHECK_LIMIT,
 } from '../src/repo/scan-git-fetch.js';
 import type { ScanGitWorkspace } from '../src/repo/scan-git-workspace.js';
 
@@ -284,11 +285,13 @@ it('authenticates HTTP via the existing helper with no token in argv, results or
 it('names only the missing object on a failed history walk', async () => {
   const missing = randomBytes(20).toString('hex');
   const run = vi.fn(async (args: readonly string[]) =>
-    args.includes('fetch') || args.includes('cat-file') || args.includes('for-each-ref')
-      ? { code: 0, stdout: '', stderr: '' }
-      : args.includes('rev-parse')
-        ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
-        : { code: 128, stdout: '', stderr: `error: Could not read ${missing}` },
+    args.includes('--is-shallow-repository')
+      ? { code: 0, stdout: 'false', stderr: '' }
+      : args.includes('fetch') || args.includes('cat-file') || args.includes('for-each-ref')
+        ? { code: 0, stdout: '', stderr: '' }
+        : args.includes('rev-parse')
+          ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
+          : { code: 128, stdout: '', stderr: `error: Could not read ${missing}` },
   );
   await expect(
     fetchScanRefs({ run }, { ...binding(), refs: [branch()], until: { commit: commits[0]! } }),
@@ -699,7 +702,9 @@ it('R4 resolves moving source tips, refuses missing names and bounds listings', 
     expect((await resolveSourceTip(w, binding(), 'main')).oid).toBe(advanced);
     await expect(resolveSourceTip(w, binding(), 'absent')).rejects.toThrow('absent');
     await expect(listSourceRefs(w, { ...binding(), maxEntries: 1 })).rejects.toThrow('entry');
-    await expect(listSourceRefs(w, { ...binding(), maxOutputBytes: 16 })).rejects.toThrow();
+    await expect(listSourceRefs(w, { ...binding(), maxOutputBytes: 16 })).rejects.toThrow(
+      'Scan source listing failed or exceeded its time/byte bound',
+    );
     const { refs } = await listSourceRefs(w, binding());
     expect(refs.some((r) => r.kind === 'tag' && r.name === 'release')).toBe(true);
     expect(refs.some((r) => r.kind === 'branch' && r.name === 'main' && r.oid === advanced)).toBe(
@@ -729,10 +734,43 @@ it('R4 ancestry deepens a false shallow answer into yes and refuses at the bound
 });
 it('R4 concurrent ancestry calls share the held task section', async () => {
   const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
-  const calls = await Promise.all([
-    use((w) => isAncestor(w, { ...binding(), refs: [branch()] }, commits[0]!, commits[5]!)),
-    use((w) => isAncestor(w, { ...binding(), refs: [branch()] }, commits[5]!, commits[0]!)),
-  ]);
+  const events: string[] = [];
+  let release!: () => void;
+  let entered!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const first = use(async (w) => {
+    events.push('first entered');
+    entered();
+    await held;
+    const result = await isAncestor(
+      w,
+      { ...binding(), refs: [branch()] },
+      commits[0]!,
+      commits[5]!,
+    );
+    events.push('first done');
+    return result;
+  });
+  await started;
+  const second = use(async (w) => {
+    events.push('second entered');
+    const result = await isAncestor(
+      w,
+      { ...binding(), refs: [branch()] },
+      commits[5]!,
+      commits[0]!,
+    );
+    events.push('second done');
+    return result;
+  });
+  release();
+  const calls = await Promise.all([first, second]);
+  expect(events).toEqual(['first entered', 'first done', 'second entered', 'second done']);
   expect(calls.map((r) => r.isAncestor)).toEqual([true, false]);
 });
 
@@ -748,6 +786,48 @@ it('R4 validates immutable operands and source branch names before any Git comma
   expect(run).not.toHaveBeenCalled();
 });
 
+it.each(['native', 'ancestry', 'commit', 'frontier'] as const)(
+  'R4 borrowed shallow moved tip deepens (%s)',
+  async (mode) => {
+    const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+    const borrowed = path.join(root, 'borrowed');
+    git(root, 'clone', '--depth=1', `file://${binding().localPath}`, borrowed);
+    const tip = commit(binding().localPath, 'moved after clone');
+    const options = { ...binding(), repositoryRoot: borrowed, refs: [branch()], deepenStep: 2 };
+    await workspace.withScanGitWorkspace(
+      { userId: 'owner', taskId, repositoryRoot: borrowed },
+      async (w) => {
+        const run = w.run.bind(w);
+        // Host git 2.43 answers 1 for the missing borrowed parent; git >=2.45 answers 128.
+        // Model that structural exit on the host as well; the plain-git image control proves it.
+        let failed = false;
+        vi.spyOn(w, 'run').mockImplementation(async (args, io) => {
+          if (
+            !failed &&
+            ((mode === 'frontier' && args[0] === 'rev-list' && args.includes('--max-parents=0')) ||
+              (mode !== 'frontier' && mode !== 'native' && args.includes('--is-ancestor')))
+          ) {
+            failed = true;
+            return { code: 128, stdout: '', stderr: `unavailable ${commits[4]}` };
+          }
+          return run(args, io);
+        });
+        if (mode === 'commit') {
+          expect(
+            await fetchScanRefs(w, { ...options, until: { commit: commits[5]! } }),
+          ).toMatchObject({ depth: 3 });
+        } else {
+          expect(await isAncestor(w, options, commits[5]!, tip)).toMatchObject({
+            isAncestor: true,
+            depth: 3,
+          });
+        }
+        expect(failed).toBe(mode !== 'native');
+      },
+    );
+  },
+);
+
 it('R4 skips rejected source refs and counts them', async () => {
   const { listSourceRefs } = await import('../src/repo/scan-git-ancestry.js');
   git(binding().localPath, 'update-ref', 'refs/heads/HEAD', commits[5]!);
@@ -758,3 +838,86 @@ it('R4 skips rejected source refs and counts them', async () => {
     expect(result.refs.some((r) => r.kind === 'branch' && r.name === 'HEAD')).toBe(false);
   });
 });
+
+it('R4 proves no over diverged non-trivial history', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  await use(async (w) => {
+    const result = await isAncestor(
+      w,
+      { ...binding(), refs: [branch(), branch('side')], deepenStep: 2 },
+      commits[4]!,
+      side,
+    );
+    expect(result.isAncestor).toBe(false);
+    expect(result.depth).toBeGreaterThan(1);
+  });
+});
+it('R4 accepts negative ancestry in a non-shallow store', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes('--is-ancestor') ? 1 : 0,
+    stdout: args.includes('--is-shallow-repository')
+      ? 'false'
+      : args[0] === 'rev-parse'
+        ? commits[5]!
+        : '',
+    stderr: '',
+  }));
+  expect(
+    await isAncestor({ run }, { ...binding(), refs: [branch()] }, commits[5]!, commits[3]!),
+  ).toMatchObject({ isAncestor: false });
+  expect(run.mock.calls.some(([args]) => args.includes('--max-parents=0'))).toBe(false);
+});
+it('R4 refuses ancestry beyond its bounded frontier', async () => {
+  expect(SCAN_FETCH_MERGE_BASE_CHECK_LIMIT).toBe(64);
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('--is-shallow-repository')) return { code: 0, stdout: 'true', stderr: '' };
+    if (args.includes('--max-parents=0')) {
+      expect(args).toContain('--max-count=3');
+      return { code: 0, stdout: commits.slice(0, 3).join('\n'), stderr: '' };
+    }
+    if (args.includes('--count')) return { code: 0, stdout: '1', stderr: '' };
+    return {
+      code: args.includes('--is-ancestor') ? 1 : 0,
+      stdout: args[0] === 'rev-parse' ? commits[5]! : '',
+      stderr: '',
+    };
+  });
+  await expect(
+    isAncestor(
+      { run },
+      { ...binding(), refs: [branch()], maxDepth: 1, maxMergeBaseChecks: 2 },
+      commits[4]!,
+      commits[5]!,
+    ),
+  ).rejects.toThrow('Scan ancestry refused at depth 1: not proven across shallow history');
+  expect(
+    run.mock.calls.filter(([args]) => args[0] === 'cat-file' && args[1] === 'commit'),
+  ).toHaveLength(2);
+});
+
+it.each(['ancestry', 'commit'] as const)(
+  'R4 failed %s walks refuse only at the depth bound with the object',
+  async (mode) => {
+    const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+    await use(async (w) => {
+      const run = w.run.bind(w);
+      const spy = vi.spyOn(w, 'run').mockImplementation(async (args, io) => {
+        if (args.includes('--is-ancestor'))
+          return { code: 128, stdout: '', stderr: `object ${commits[4]}` };
+        return run(args, io);
+      });
+      const options = { ...binding(), refs: [branch()], maxDepth: 3, deepenStep: 2 };
+      await expect(
+        mode === 'ancestry'
+          ? isAncestor(w, options, commits[5]!, commits[5]!)
+          : fetchScanRefs(w, { ...options, until: { commit: commits[5]! } }),
+      ).rejects.toThrow(
+        `Scan history refused missing object ${commits[4]} at depth 3: not proven across shallow history`,
+      );
+      expect(spy.mock.calls.filter(([args]) => args.includes('fetch'))).toHaveLength(2);
+    });
+  },
+);
