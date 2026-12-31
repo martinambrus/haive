@@ -435,6 +435,44 @@ describe('knowledge ownership', () => {
     }
   });
 
+  it.each(['detect', 'missing start', 'missing end', 'complete'])(
+    'keeps only errors from an unmeasured run after %s',
+    async (mode) => {
+      const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+      const before = { head: 'a'.repeat(40), dirty: [] };
+      const after = {
+        ...before,
+        dirty: [{ path: KB_DIR + '/agent.md', identity: 'new', tracked: false, indexed: false }],
+      };
+      const prior =
+        mode === 'detect'
+          ? {}
+          : mode === 'missing start'
+            ? { kbAfter: after }
+            : { kbBaseline: before, kbAfter: mode === 'missing end' ? null : before };
+      const knowledge = knowledgeStep({ ...prior, kbSnapshotError: 'old.md' });
+      const { db } = fakeDb({ knowledge });
+      const read = vi
+        .spyOn(kb, 'fingerprintKnowledge')
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(after);
+      try {
+        await measureKnowledgeRun(db, knowledgeJob, async () => ok);
+        if (mode === 'detect' || mode === 'complete') {
+          expect(knowledge.detectOutput).toEqual({
+            worktreePath: '/fixture',
+            kbBaseline: before,
+            kbAfter: after,
+          });
+        } else {
+          expect(knowledge.detectOutput).toMatchObject({ kbSnapshotError: 'old.md' });
+        }
+      } finally {
+        read.mockRestore();
+      }
+    },
+  );
+
   it('refuses a stale generation before reading files', async () => {
     const { db } = fakeDb({ knowledge: { ...knowledgeStep(), rerunGeneration: 3 } });
     const run = vi.fn();

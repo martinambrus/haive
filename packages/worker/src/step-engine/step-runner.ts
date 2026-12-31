@@ -4541,17 +4541,17 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
         try {
           detected = stepDef.detect ? await stepDef.detect(ctx) : null;
+          const previousHead = retry?.kbBaseline?.head ?? retry?.kbAfter?.head;
           if (
             retry &&
             detected &&
             typeof detected === 'object' &&
             'worktreePath' in detected &&
             detected.worktreePath === retry.worktreePath &&
-            retry.kbBaseline &&
             // A failed probe cannot establish that the interrupted run belongs to an old HEAD.
-            ((retry.kbBaseline.openRun && !('kbBaseline' in detected)) ||
-              (detected as { kbBaseline?: { head: string } }).kbBaseline?.head ===
-                retry.kbBaseline.head)
+            (!previousHead ||
+              !('kbBaseline' in detected) ||
+              (detected as { kbBaseline?: { head: string } }).kbBaseline?.head === previousHead)
           ) {
             const { kbBaseline, kbAfter, kbSnapshotError } = retry;
             detected = { ...detected, kbBaseline, kbAfter, kbSnapshotError };

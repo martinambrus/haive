@@ -432,6 +432,7 @@ export async function revertKnowledgeBase(
       throw refuse(
         'The interrupted knowledge run left unverified edits in ' + fileList(interrupted),
       );
+    if (after === null && snapshotError) throw refuse(snapshotError);
     return [];
   }
   if (!before || !after)

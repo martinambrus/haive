@@ -44,7 +44,7 @@ export function knowledgeRetry(row: {
   const prior = row.detectOutput as {
     worktreePath?: string;
     kbBaseline?: { head: string; openRun?: boolean };
-    kbAfter?: unknown;
+    kbAfter?: { head: string } | null;
     kbSnapshotError?: string;
     kbSkipReverted?: boolean;
   } | null;

@@ -40,7 +40,11 @@ export async function measureKnowledgeRun<T>(
   };
   if (detected.kbSyncSkipped) return execute();
   const roots = row.stepId === '01e-external-kb-sync' ? KB_PATHSPECS : [KB_DIR];
-  let kbSnapshotError = detected.kbSnapshotError;
+  // A detect failure predates the agent. Only a gap around an actual run
+  // leaves writes that a later successful measurement cannot account for.
+  const unmeasured =
+    detected.kbAfter === null || (detected.kbAfter !== undefined && !detected.kbBaseline);
+  let kbSnapshotError = unmeasured ? detected.kbSnapshotError : undefined;
   const read = async () => {
     try {
       return await fingerprintKnowledge(detected.worktreePath, roots);
@@ -63,7 +67,7 @@ export async function measureKnowledgeRun<T>(
       detectOutput: {
         ...detected,
         kbBaseline: kbBaseline ? { ...kbBaseline, openRun: true } : undefined,
-        kbAfter: kbBaseline ? undefined : null,
+        kbAfter: start && !unmeasured ? undefined : null,
         kbSnapshotError,
       },
       updatedAt: new Date(),
@@ -75,7 +79,9 @@ export async function measureKnowledgeRun<T>(
     return await execute();
   } finally {
     // Even an unsuccessful CLI can leave a proposal for a later Skip.
-    const kbAfter = await read();
+    const end = await read();
+    // Keep an incomplete pair incomplete across rerolls, including an empty one.
+    const kbAfter = unmeasured || kbBaseline?.openRun ? null : end;
     await db
       .update(step)
       .set({
