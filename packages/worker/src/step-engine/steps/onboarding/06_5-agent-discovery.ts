@@ -1404,10 +1404,8 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
     const enriched = enrichCandidates(detected, llmOutput, (diag) =>
       ctx.logger.warn(
         {
-          parseError: diag.parseError,
           bodyLength: diag.bodyLength,
           errorPosition: diag.errorPosition,
-          snippet: diag.snippet,
           repaired: diag.repaired === true,
         },
         diag.repaired

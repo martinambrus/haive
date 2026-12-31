@@ -825,7 +825,7 @@ function collectRepaired(
   }
   // Strict parse failed — jsonrepair handles the common LLM tail event of a
   // single dropped quote / missing comma in 20K+ chars of output. The caller
-  // logs the strict-error fingerprint so we can count safety-net hits.
+  // logs the position and recovery count so we can count safety-net hits.
   try {
     const repaired = jsonrepair(body);
     const recoveredCount = pushFromParsed(JSON.parse(repaired), entries);
@@ -2008,10 +2008,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     if (diagnostic?.repaired) {
       ctx.logger.warn(
         {
-          parseError: diagnostic.parseError,
           bodyLength: diagnostic.bodyLength,
           errorPosition: diagnostic.errorPosition,
-          snippet: diagnostic.snippet,
           recoveredCount: diagnostic.recoveredCount,
         },
         'kb-acquisition: strict JSON.parse failed but jsonrepair salvaged the entries',
@@ -2019,10 +2017,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     } else if (entries.length === 0 && llmOutput && diagnostic) {
       ctx.logger.warn(
         {
-          parseError: diagnostic.parseError,
           bodyLength: diagnostic.bodyLength,
           errorPosition: diagnostic.errorPosition,
-          snippet: diagnostic.snippet,
         },
         'kb-acquisition: LLM output failed JSON.parse and jsonrepair could not recover',
       );
