@@ -240,6 +240,8 @@ interface KnowledgePath {
 export interface KnowledgeBaseline {
   head: string;
   dirty: KnowledgePath[];
+  /** A commit preview can verify visible files individually without proving complete coverage. */
+  warning?: string;
   overlaps?: string[];
   /** A reset can leave a force-added proposal ignored until clean finishes. */
   ignoredAdditions?: string[];
@@ -295,6 +297,7 @@ export function measuredKnowledgePaths(
   const matching: string[] = [];
   const changed: string[] = [];
   if (
+    current.warning ||
     !kbBaseline ||
     kbBaseline.openRun ||
     !kbAfter ||
@@ -467,10 +470,16 @@ export async function fingerprintKnowledge(
     .split('\0')
     .filter((record) => record && !record.startsWith('H '))
     .map((record) => record.slice(2));
-  if (hidden.length)
-    throw new KnowledgeSnapshotError(
-      'Cannot verify hidden or unmerged knowledge-base files. ' + fileList(hidden),
-    );
+  // Decline needs a complete inventory. A commit can still offer visible files
+  // for explicit selection, rechecking their individual identities on submit.
+  let warning: string | undefined;
+  if (hidden.length) {
+    if (purpose === 'review')
+      throw new KnowledgeSnapshotError(
+        'Cannot verify hidden or unmerged knowledge-base files. ' + fileList(hidden),
+      );
+    warning = 'Git has hidden knowledge files. Only visible changes can be reviewed.';
+  }
   const status = await gitRun(
     worktree,
     [
@@ -490,8 +499,9 @@ export async function fingerprintKnowledge(
     undefined,
     { encoding: 'latin1' },
   );
-  if (status.code !== 0 || status.stderr || !status.stdout.endsWith('\0'))
+  if (status.code !== 0 || (purpose === 'review' && status.stderr) || !status.stdout.endsWith('\0'))
     throw new KnowledgeSnapshotError('Knowledge-base status could not be read.');
+  if (status.stderr) warning ??= 'Git reported a warning while reading knowledge-base status.';
   const paths = new Map<string, KnowledgePath>();
   let head = '';
   for (const record of status.stdout.split('\0')) {
@@ -525,7 +535,10 @@ export async function fingerprintKnowledge(
     }
     paths.set(path, entry);
   }
-  if (!/^[a-f0-9]{40,64}$/.test(head))
+  if (purpose === 'commit' && head === '(initial)') {
+    warning ??= 'The repository has no HEAD commit yet.';
+    head = '';
+  } else if (!/^[a-f0-9]{40,64}$/.test(head))
     throw new KnowledgeSnapshotError('Cannot determine knowledge-base HEAD.');
   for (const entry of paths.values()) {
     try {
@@ -536,7 +549,7 @@ export async function fingerprintKnowledge(
       );
     }
   }
-  return { head, dirty: [...paths.values()] };
+  return { head, dirty: [...paths.values()], ...(warning ? { warning } : {}) };
 }
 
 export function knowledgeRevertSummary(paths: string[]) {

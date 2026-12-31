@@ -206,9 +206,12 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     const snapshot = entries.length
       ? await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit')
       : undefined;
-    const choices = snapshot
-      ? await knowledgeChoices(ctx, workspacePath, snapshot)
-      : { automatic: [] };
+    if (snapshot?.warning)
+      await warnStep(ctx, [snapshot.warning + ' Nothing is included automatically.']);
+    const choices =
+      snapshot && !snapshot.warning
+        ? await knowledgeChoices(ctx, workspacePath, snapshot)
+        : { automatic: [] };
     const lines = entries.map((e) =>
       e.oldPath === undefined ? `${e.x}${e.y} ${e.path}` : `${e.x}${e.y} ${e.oldPath} -> ${e.path}`,
     );
@@ -248,6 +251,8 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     return {
       title: 'Commit knowledge base',
       description: [
+        detected.snapshot?.warning,
+
         automatic.size
           ? 'This commit includes ' + listPaths([...automatic]) + '.'
           : 'No files will be committed automatically.',
@@ -349,7 +354,15 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
 
     const current = await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit');
     const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry.identity]));
-    const automatic = new Set(args.detected.automatic);
+    if (current.warning && !snapshot?.warning) {
+      if (!args.autoSubmitted)
+        throw new ReopenStepFormError(current.warning + ' Review these files again.', {
+          notice: true,
+          reuseFormValues: true,
+        });
+      await warnStep(ctx, [current.warning + ' Nothing is included automatically.']);
+    }
+    const automatic = new Set(current.warning ? [] : args.detected.automatic);
     const selected = new Set(args.autoSubmitted ? [] : values.additionalPaths);
     const pending = new Set([...automatic, ...selected]);
     const added: string[] = [];

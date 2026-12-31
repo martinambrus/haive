@@ -11,6 +11,7 @@ import { afterAll, beforeAll, afterEach, describe, it, expect, vi } from 'vitest
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
 import type { StepContext, StepApplyArgs } from '../../step-definition.js';
 import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
+import * as gitExec from '../../../repo/git-exec.js';
 import * as warnings from '../../../project-state/branch-revert.js';
 
 const exec = promisify(execFile);
@@ -284,6 +285,48 @@ describe('11b knowledge changes', () => {
     await expect(apply([revised])).rejects.toThrow(/revised.md/);
     expect(await git(dir, ['ls-files', '-s'])).toBe(before);
   });
+
+  it.for(['--assume-unchanged', '--skip-worktree', 'unborn', 'stderr'])(
+    'offers visible paths unticked when measurement fails (%s)',
+    async (mode, { onTestFinished }) => {
+      const { dir, ctx } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      if (mode === 'unborn') await git(dir, ['checkout', '--orphan', 'new']);
+      else if (mode === 'stderr') {
+        const run = gitExec.gitRun;
+        vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+          const result = await run(...args);
+          return args[1].includes('status') ? { ...result, stderr: 'private diagnostic' } : result;
+        });
+      } else await git(dir, ['update-index', mode, '--', mine]);
+      await write(dir, revised, 'additional');
+      const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+      const detected = await kbCommitStep.detect!(ctx);
+      const form = kbCommitStep.form!(ctx, detected)!;
+      expect(detected.automatic).toEqual([]);
+      expect(form.fields.find((f) => f.id === 'additionalPaths')).toMatchObject({
+        defaults: [],
+        options: expect.arrayContaining([expect.objectContaining({ value: revised })]),
+      });
+      expect(warn).toHaveBeenCalledWith(ctx, [
+        expect.stringMatching(mode === 'unborn' ? /HEAD/ : mode === 'stderr' ? /status/ : /hidden/),
+      ]);
+      expect(JSON.stringify(warn.mock.calls[0]?.[1])).not.toContain('private diagnostic');
+      await expect(
+        kbCommitStep.apply(stubCtx, {
+          ...applyArgs(detected, { commit: true }),
+          autoSubmitted: true,
+        }),
+      ).resolves.toMatchObject({ committed: false, summary: expect.stringContaining(revised) });
+      await expect(
+        kbCommitStep.apply(
+          stubCtx,
+          applyArgs(detected, { commit: true, additionalPaths: [revised] }),
+        ),
+      ).resolves.toMatchObject({ committed: true });
+      expect(await git(dir, ['show', '--format=', '--name-only'])).toContain(revised);
+    },
+  );
 
   it('leaves a personal-only tree untouched and counts paths omitted from the warning', async ({
     onTestFinished,
