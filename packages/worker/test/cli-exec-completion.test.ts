@@ -2,6 +2,9 @@ import {
   CommittedSnapshotError,
   isCommittedSnapshotFailure,
 } from '../src/repo/committed-snapshot.js';
+import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
+import { measureKnowledgeRun } from '../src/queues/cli-exec/knowledge-run.js';
+import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -132,6 +135,37 @@ interface Write {
   where: unknown;
 }
 
+// The ownership check includes a correlated EXISTS. Run the actual predicate on
+// the current fixture rows so losing ownership between reads and writes matters.
+function ownsKnowledge(
+  where: unknown,
+  row: { rerunGeneration: number; supersededAt?: Date | null; endedAt?: Date | null },
+) {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`CREATE TABLE task_steps(id,task_id,rerun_generation,status);
+    CREATE TABLE cli_invocations(id,task_step_id,ended_at,superseded_at);`);
+    db.prepare('INSERT INTO task_steps VALUES (?,?,?,?)').run(
+      STEP,
+      base.taskId,
+      row.rerunGeneration,
+      'waiting_cli',
+    );
+    db.prepare('INSERT INTO cli_invocations VALUES (?,?,?,?)').run(
+      RUN,
+      STEP,
+      row.endedAt?.getTime() ?? null,
+      row.supersededAt?.getTime() ?? null,
+    );
+    const query = new PgDialect().sqlToQuery(where as SQL);
+    return !!db
+      .prepare('SELECT 1 FROM task_steps WHERE ' + query.sql.replace(/\$\d+/g, '?'))
+      .get(...(query.params as (number | string)[]));
+  } finally {
+    db.close();
+  }
+}
+
 /** Records every write with the transaction it ran in (null outside one). */
 function fakeDb(opts: {
   lockedRun?: { id?: string; supersededAt: Date | null; taskStepId?: string | null };
@@ -161,7 +195,10 @@ function fakeDb(opts: {
   providerSecretsError?: unknown;
   /** The step row a task_steps update lands on; unset, the update finds no row. */
   stepOwned?: boolean;
-  knowledge?: unknown;
+  knowledge?: ReturnType<typeof knowledgeStep> & {
+    supersededAt?: Date | null;
+    endedAt?: Date | null;
+  };
   hintError?: unknown;
 }) {
   const writes: Write[] = [];
@@ -225,6 +262,12 @@ function fakeDb(opts: {
       set: (set: Record<string, unknown>) => ({
         where: (where: unknown) => {
           if ('errorHint' in set && opts.hintError) throw opts.hintError;
+          if ('detectOutput' in set && opts.knowledge) {
+            if (!ownsKnowledge(where, opts.knowledge)) return { returning: async () => [] };
+            opts.knowledge.detectOutput = JSON.parse(JSON.stringify(set.detectOutput));
+            writes.push({ tx, table: tableNameOf(table), set, where });
+            return { returning: async () => [{ id: STEP }] };
+          }
           writes.push({ tx, table: tableNameOf(table), set, where });
           const start = 'startedAt' in set && tableNameOf(table) === 'cli_invocations';
           if (start && opts.supersededBeforeStart) superseded = true;
@@ -267,8 +310,9 @@ function fakeDb(opts: {
     }),
     select: () => ({
       from: () => ({
-        where: () => ({
-          limit: async () => (opts.knowledge ? [opts.knowledge] : []),
+        where: (where: unknown) => ({
+          limit: async () =>
+            opts.knowledge && ownsKnowledge(where, opts.knowledge) ? [opts.knowledge] : [],
           for: async () => (opts.lockedRun ? [{ taskStepId: STEP, ...opts.lockedRun }] : []),
         }),
       }),
@@ -325,10 +369,69 @@ beforeEach(() => {
   stubs.publishCliExit.mockClear();
 });
 
+const knowledgeJob = {
+  ...base,
+  kind: 'cli' as const,
+  agentMiningId: undefined,
+  knowledgeGeneration: 2,
+};
+function knowledgeStep(extra: Record<string, unknown> = {}) {
+  return {
+    stepId: '11-phase-8-learning',
+    rerunGeneration: 2,
+    detectOutput: { worktreePath: '/fixture', ...extra },
+  };
+}
+
+describe('knowledge ownership', () => {
+  it('refuses a stale generation before reading files', async () => {
+    const { db } = fakeDb({ knowledge: { ...knowledgeStep(), rerunGeneration: 3 } });
+    const run = vi.fn();
+    await expect(measureKnowledgeRun(db, knowledgeJob, run)).rejects.toThrow(/superseded/);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('cannot save completion when Stop supersedes the invocation', async () => {
+    const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+    const read = vi
+      .spyOn(kb, 'fingerprintKnowledge')
+      .mockResolvedValue({ head: 'a'.repeat(40), dirty: [] });
+    const knowledge = { ...knowledgeStep(), supersededAt: null as Date | null };
+    const { db, writes } = fakeDb({ knowledge });
+    try {
+      await measureKnowledgeRun(db, knowledgeJob, async () => {
+        knowledge.supersededAt = new Date();
+      });
+      expect(
+        writes.some((w) => (w.set.detectOutput as { kbAfter?: unknown } | undefined)?.kbAfter),
+      ).toBe(false);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('runs learning without snapshots when kbSyncSkipped is set', async () => {
+    const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+    const read = vi.spyOn(kb, 'fingerprintKnowledge');
+    const { db, writes } = fakeDb({ knowledge: knowledgeStep({ kbSyncSkipped: 'no KB' }) });
+    const run = vi.fn(async () => ok);
+    try {
+      expect(await measureKnowledgeRun(db, knowledgeJob, run)).toBe(ok);
+      expect(read).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+    } finally {
+      read.mockRestore();
+    }
+  });
+});
+
 describe('a cli run start', () => {
-  it.each([false, true])(
-    'persists both knowledge snapshots around execution (throws %s)',
-    async (fails) => {
+  it.each([
+    ['01e-external-kb-sync', [KB_DIR, LEARNINGS_DIR], false],
+    ['11-phase-8-learning', [KB_DIR], true],
+  ] as const)(
+    'persists both knowledge snapshots around execution for %s',
+    async (stepId, roots, fails) => {
       const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
       const before = { head: 'a'.repeat(40), dirty: [] };
       const after = {
@@ -347,12 +450,7 @@ describe('a cli run start', () => {
         .mockResolvedValueOnce(before)
         .mockResolvedValueOnce(after);
       const { db, writes } = fakeDb({
-        stepOwned: true,
-        knowledge: {
-          stepId: '01e-external-kb-sync',
-          rerunGeneration: 2,
-          detectOutput: { worktreePath: '/fixture', kbBaseline: after },
-        },
+        knowledge: { ...knowledgeStep({ kbBaseline: after }), stepId },
       });
       stubs.executeByKind.mockImplementation(async () => {
         if (fails) throw new Error('sandbox died');
@@ -368,6 +466,10 @@ describe('a cli run start', () => {
         if (fails) await expect(run).rejects.toThrow('sandbox died');
         else await run;
         expect(read).toHaveBeenCalledTimes(2);
+        expect(read.mock.calls).toEqual([
+          ['/fixture', roots],
+          ['/fixture', roots],
+        ]);
         expect(read.mock.invocationCallOrder[0]).toBeLessThan(
           stubs.executeByKind.mock.invocationCallOrder[0]!,
         );
