@@ -1,11 +1,12 @@
 # Deep Project Analysis — a resellable Haive module
 
-> **Not implemented; reviewed 2026-12-25 against `d96875f29`.** The module and task-type
-> foundations ship; use [Modules](../architecture/modules.md) and [Task types](../architecture/task-types.md)
-> as the implementation contracts. Snapshot mounts, guarded run-list spans, a module fix-loop target,
-> record-and-continue DAG outcomes, per-seat fan-out and provider-refusal handling ship too, but no
-> module can issue a snapshot yet: the build order is under "Core changes this needs". The module's
-> pipeline is not built.
+> **Read-only slice implemented; remediation not implemented; reviewed 2026-12-31 against host
+> `b7b545904` and module `bdf5cf8`.** The module and task-type foundations ship; use
+> [Modules](../architecture/modules.md) and [Task types](../architecture/task-types.md)
+> as the implementation contracts. Snapshot issuance and mounts, guarded run-list spans, a module
+> fix-loop target, record-and-continue DAG outcomes, per-seat fan-out, provider-refusal handling
+> and the step-ownership guard ship. The module implements `scan-scope`, `scan-analyze`,
+> `scan-verify`, `scan-record`, `scan-group` and `scan-report` for HEAD scans; remediation remains to build.
 
 ## Context
 
@@ -49,9 +50,9 @@ Each gap they find is filed and fixed in core, never worked around inside the mo
   the module repository's CI checks out haive at a pinned release tag, places the module at
   `external-modules/<id>/`, adds it locally, and builds and tests it there
   (`scripts/templates/module-repo-ci.yml` pins a full SHA or a later tag). The private repository
-  holds only a README, and the host's external-module CI covers the translator alone
-  (`HAIVE_EXTERNAL_MODULES` and a token scoped to it), so the module needs a scaffold and the owner's
-  CI setting.
+  has its scaffold and CI workflows. The host's external-module CI reads `HAIVE_EXTERNAL_MODULES`
+  and its scoped token from the owner's GitHub configuration; the tracked workflow alone does not
+  establish which private repositories that configuration covers.
 - Release: a tag in the private repository publishes `@haive-module/<id>@<version>` to GitHub
   Packages with restricted access; entitled customers receive it through the vendor channel build
   below. A published-image install can instead pin the private repository as a git install source
@@ -381,9 +382,9 @@ The contract is enforced in code, since the output is a model's. Every finding l
 theme: an unknown id is dropped, a finding named twice stays with the first theme, one named by none
 goes to a theme called `Other`, and past the cap the eleven largest stay and the rest join `Other`.
 A call that fails, is refused or returns nothing usable does not fail the scan: each dimension
-becomes one theme, and the coverage record says so. A list too long for one prompt is split by
-dimension, one call each, then globally normalized to the same twelve-theme cap, preserving
-every remaining finding in `Other`. This can yield broader themes, never dropped findings. The first call is
+becomes one theme, and the coverage record says so. A list too long for one prompt takes the
+per-dimension fallback without another model call, then is globally normalized to the same twelve-theme cap, preserving every remaining finding
+in `Other`. This can yield broader themes, never dropped findings. The first call is
 reserved out of step 1's budget before any analysis agent runs, and a later one the budget cannot pay
 for takes the per-dimension fallback.
 
@@ -497,7 +498,7 @@ hash so later reports do not infer lineage from fuzzy fingerprints or timestamps
 
 **8 · `scan-remediate`** — declares the `dagExecute` hook and supplies a fix-oriented coder prompt.
 **Reusing the executor needs no core change to find its plan:** `resolveDagPhase`
-(`step-engine/dag-executor.ts:3232`) loads its plan by `taskDagPlans.taskId`, not from `06b`, so the
+(`step-engine/dag-executor.ts:3336`) loads its plan by `taskDagPlans.taskId`, not from `06b`, so the
 module inherits per-level isolated worktrees, parallel coders, the barrier, level-by-level merge,
 checkpointing and crash recovery wholesale. This is the single largest piece of reuse in the plan.
 Those worktrees branch from `01-worktree-setup`'s integration worktree, so `00a-sync-base` and
@@ -506,8 +507,8 @@ left alone, 00a's detect defaults `base` to the branch the checkout is on and au
 submits it, so a scan of branch B from a checkout on A would remediate, and merge, into A.
 `scan-triage` therefore pre-answers 00a's `base` with the landing branch through
 `tasks.pre_answers`, the map `06-run-config` pre-answers later steps with (merged into it, never
-written over it, since 06 writes the whole map), and `scan-remediate` dispatches no coder until
-01 has recorded the landing branch itself as its base and three things hold, each checked with
+written over it; 06 merges existing step and field keys, explicitly submitted mapped fields
+winning), and `scan-remediate` dispatches no coder until 01 has recorded the landing branch itself as its base and three things hold, each checked with
 `merge-base --is-ancestor` in the scratch repository, which sees every commit involved: the
 integration worktree's own HEAD contains the scanned commit; the landing branch, re-resolved at
 its source just before dispatch, still contains it; and HEAD contains that re-resolved tip. The
@@ -525,10 +526,10 @@ pre-dispatch refusal path (see Core changes), as the ancestry checks need the sc
 
 **Refusal isolation and partial DAG completion ship.**
 `pickFatalProviderError` uses `isProviderOutage`, which excludes `content_filter`, so a refusal
-does not cancel sibling coders (`packages/worker/src/step-engine/dag-executor.ts:499`, `:3290`;
-`packages/worker/src/queues/cli-exec/failure-class.ts:615`). The refused issue is recorded as
+does not cancel sibling coders (`packages/worker/src/step-engine/dag-executor.ts:540`, `:3394`;
+`packages/worker/src/queues/cli-exec/failure-class.ts:656`). The refused issue is recorded as
 `failed_unrecoverable`, and escalation skips its advisor and never sends it to a replanner
-(`dag-executor.ts:2935`, `:3119`, `:3171`): a workflow DAG aborts there, and under
+(`dag-executor.ts:3037`, `:3223`, `:3275`): a workflow DAG aborts there, and under
 record-and-continue the refusal is recorded as that issue's final failure. Keep those guards; the
 scan records its findings as not remediated, naming the refusal.
 
@@ -608,7 +609,8 @@ predicate with `when: false`, `requiresSpan: planned`). `12-worktree-cleanup` re
 so it sits in the merged span; `12-no-change-cleanup` removes a clean tree. A guarded-out step is
 recorded `skipped`, never `done`, so no skipped review reads as an approval, and the commit gate is
 skipped with them, so nothing is committed. Without a cleanup on the nothing-merged path, completion
-removes the integration worktree only for a cancelled or `run_app` task (`cleanupTaskResources`,
+also reaps a clean custom task worktree when its pinned run list contains setup but neither
+cleanup step; a list containing a cleanup step defers to that step (`completionWorktreeCleanup`,
 `task-queue.ts`), so such a scan would leave a worktree and branch behind every run.
 
 **Every report carries a `Found, not fixed` section, and nothing turns it off.** A workflow task
@@ -1004,9 +1006,11 @@ parsed, unreferenced code. Say so in both prompts, as with the other two seams.
 
 ### Convergence
 
-There is none of the archive's kind. The run is bounded by **the budget chosen at step 1** (core's
-per-task token and USD budget also holds fresh dispatches, and how the two relate is an open owner
-question), and
+There is none of the archive's kind. The analysis, verification and grouping allocation uses
+**the invocation budget chosen at step 1**; Retry or Resume can spend it again, so it is not a
+durable task-wide spend ceiling. The allocator reserves one grouping call and caps the retained
+findings at 500. It does not allocate remediation calls. Core's per-task token and USD budget
+also holds fresh dispatches, and
 repeat scans dedup against recorded findings, so a second run reports what is *new* — and lists what
 it re-found as still present rather than dropping it (see `scan-record`). No agent is ever penalised
 for finding nothing. A finding a person ignored does not come back (see `scan-verify`), so what
@@ -1025,7 +1029,7 @@ after verification*, never on empty output, and still stop at the budget.
   revision. The mount carries a Haive-generated inventory of tracked paths from the pinned tree (not a
   boolean supplied by an agent) and keeps the normal tracked-file secret policy, so a committed `.env`
   stays visible to the security dimension, which names file, line and kind and never the value
-  (`07_7-secret-sweep`'s contract). The snapshot's ref stays NULL until an issuer exists.
+  (`07_7-secret-sweep`'s contract). `ctx.host.issueHeadSnapshot()` issues the ref for a HEAD scan.
 - Module fan-out seats (`miningSeats`), the scratch reaper covering a repository task's snapshot,
   guarded run-list spans, the module fix target, the DAG `record-and-continue` policy,
   `loadUnactedInsights` with `limit` and `includePicked`, `00a-sync-base` ref validation and
@@ -1033,23 +1037,24 @@ after verification*, never on empty output, and still stop at the budget.
   writes"): a module may write core rows through `ctx.db` (`review_findings`, `task_dag_*`,
   `tasks.pre_answers`) but must not add core tables; its own schema goes in its own database.
 
-**To build, in this order.**
+**Shipped prerequisites.**
 
-1. **T958:** agent isolation for snapshot dispatch (`dispatcher.ts` sets `agentIsolation: false` for
-   snapshots; owner decision: ship it with the first issuer, tmpfs masks inside the read-only mount,
-   xhigh review) and a `ctx.host` snapshot issuer of HEAD, with the read access a step needs. T683
-   items 1, 2 and 6 resume with this first production issuer. Rows carrying a snapshot ref need a
+1. **T958:** agent isolation for snapshot dispatch, with tmpfs masks inside the read-only mount,
+   and `ctx.host.issueHeadSnapshot()` and `ctx.host.readSnapshotFile()`. Snapshot dialogue and
+   deadline handling cover T683 items 1 and 2; each issue makes a new copy retained until task
+   scratch cleanup (item 6). Rows carrying a snapshot ref need a
    snapshot-capable worker until they are settled, so roll back only after that.
 2. **T959:** symlinks and submodules are omitted and listed instead of refusing the tree, and a
    refusal names the path or limit (xhigh review).
-3. **T960:** a structured refusal class on mining results (the provider is readable through
-   `invocationId`).
-4. **T961:** a `ctx.host` step-ownership guard, so a superseded pass cannot write (`scan-record`'s and
-   the remediation plan's transactions).
+3. **T960:** `AgentMiningResult.providerFatalClass` carries the structured refusal class (the
+   provider is readable through `invocationId`).
+4. **T961:** `ctx.host.assertStepOwnership(tx)` fences a superseded pass in the transaction that
+   writes; `scan-record` and `scan-group` use it, and remediation planning must too.
 
-Then the module's read-only slice in the private repository: `scan-scope`, `scan-analyze`,
-`scan-verify`, `scan-record`, `scan-group` and `scan-report` (task tab and read routes). It also needs
-the repository scaffold and the host CI setting (Context). Remediation comes later.
+The module's read-only slice in the private repository ships `scan-scope`, `scan-analyze`,
+`scan-verify`, `scan-record`, `scan-group` and `scan-report` (task tab and read route), with its
+repository scaffold and CI workflows. The seed contains those six steps and no execution contract.
+Remediation comes later.
 
 **Needed for the later slices.**
 
@@ -1060,8 +1065,8 @@ the repository scaffold and the host CI setting (Context). Remediation comes lat
 - The per-issue DAG classifiers and markers exported to modules (see `scan-report`).
 - A max option on the changed-range formatter, unless the module uses the host-plumbing
   `parseDiffHunks` (see Scan targets).
-- Owner call: whether the module repository joins the host's external-module CI when it gets its
-  first code.
+- Owner call: whether the host's external-module CI configuration includes this repository
+  (the module already has code and its own CI workflows).
 
 **Additional acceptance gates.** Module routes scope all core findings/tasks by the authenticated
 owner's repository; possession of a finding id alone grants nothing. Ignore/lift operations carry
@@ -1295,7 +1300,7 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
   findings by that issue's outcome, and a finding whose issue an advisor split is merged only when
   every sub-issue merged, otherwise taking the worst sub-issue outcome.
 
-**Core (in the worker suite).** New, with T958 to T961:
+**Core (in the worker suite).** Shipped with T958 to T961; keep these green:
 - A `ctx.host` issuer gives a step a snapshot ref of HEAD that a mining dispatch mounts, and a snapshot
   dispatch applies agent isolation.
 - A tree with a symlink or a submodule yields a snapshot that omits and lists them, and a refusal
@@ -1328,8 +1333,8 @@ These exist and stay green:
   completes, a replanner abort records its issues and the step completes, and an environment
   halt or a merge halt still fails the step; without the policy, every existing DAG test is unchanged.
 - `loadUnactedInsights` with no limit returns every unpicked insight, and the picked ones marked
-  when asked; with `INSIGHTS_AT_GATE` the gates still show 30, count the rest and list no picked
-  insight.
+  when asked; gate 2 uses `INSIGHTS_AT_GATE` (30), counts the rest and lists no picked
+  insight, while gate 3 pages the complete selectable inventory.
 
 **End to end on the dev stack.** The first slice runs 1, 3b, 3c, 3d's raising half and 3h's theme half;
 2, 2b, 3 and 3d's remediation need remediation, 3e and 3f the diff targets, and 3h's Ignore half triage.
