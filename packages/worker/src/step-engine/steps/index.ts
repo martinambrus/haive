@@ -169,10 +169,10 @@ function assertCliDispatchListInSync(registry: StepRegistry): void {
     if (!step) return [];
     const { metadata: meta } = step;
     const problems: string[] = [];
-    if (meta.writesFilesBeforeForm !== entry.writesFilesBeforeForm)
-      problems.push('writesFilesBeforeForm differs');
-    if (meta.writesFilesBeforeForm && !step.llm?.preForm)
-      problems.push('writesFilesBeforeForm requires llm.preForm');
+    if (meta.formApprovesRunOutput !== entry.formApprovesRunOutput)
+      problems.push('formApprovesRunOutput differs');
+    if (meta.formApprovesRunOutput && !step.llm?.preForm)
+      problems.push('formApprovesRunOutput requires llm.preForm');
     if (meta.workflowType !== entry.workflowType) {
       problems.push(`workflowType '${entry.workflowType}' != '${meta.workflowType}'`);
     }

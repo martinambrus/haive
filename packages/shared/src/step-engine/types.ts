@@ -42,7 +42,7 @@ export interface StepMetadata {
   requiresCli: boolean;
   /** The form approves this run's output, including files, proposed changes or a plan.
    *  Mirror this in CLI_DISPATCH_STEPS so a new agent run cannot reuse the approval. */
-  writesFilesBeforeForm?: boolean;
+  formApprovesRunOutput?: boolean;
   requiredCapabilities?: StepCapability[];
   /** When set, this step uses multiple CLIs by role (one provider per role).
    *  Mirror the entry in STEP_CLI_ROLES below so api/web can render the
@@ -373,7 +373,7 @@ export interface CliDispatchStep {
   id: string;
   /** StepMetadata.workflowType — the pipeline this step belongs to. */
   workflowType: string;
-  writesFilesBeforeForm?: boolean;
+  formApprovesRunOutput?: boolean;
   /** StepMetadata.title, verbatim. */
   title: string;
 }
@@ -390,7 +390,7 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     id: '08-knowledge-acquisition',
     workflowType: 'onboarding',
     title: 'Knowledge base acquisition',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
   },
   {
     id: '09-qa',
@@ -425,13 +425,13 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     id: '01e-external-kb-sync',
     workflowType: 'workflow',
     title: 'Knowledge base catch-up',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
   },
   {
     id: '01f-external-plan-sync',
     workflowType: 'workflow',
     title: 'Plan catch-up',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
   },
   {
     id: '03-phase-0a-discovery',
@@ -461,7 +461,7 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     id: '06b-sprint-planning',
     workflowType: 'workflow',
     title: 'Phase 2c: Sprint planning',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
   },
   { id: '06c-dag-execute', workflowType: 'workflow', title: 'Phase 3: DAG implementation' },
   { id: '07-phase-2-implement', workflowType: 'workflow', title: 'Phase 2: Implement' },
@@ -482,14 +482,14 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     id: '11-phase-8-learning',
     workflowType: 'workflow',
     title: 'Phase 8: Learning capture',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
   },
   { id: '11d-skill-sync', workflowType: 'workflow', title: 'Skill sync' },
   {
     id: '11f-plan-reconcile',
     workflowType: 'workflow',
     title: 'Plan reconcile',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
   },
   { id: '13-pr-wait', workflowType: 'workflow', title: 'Pull request' },
   // kb-author

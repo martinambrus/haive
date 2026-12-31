@@ -1,4 +1,4 @@
-import { knowledgeRetry, resetFileReviewForAiRetry } from '@haive/shared/knowledge-paths';
+import { knowledgeRetry, resetRunApprovalForRetry } from '@haive/shared/knowledge-paths';
 import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import {
   assertClaimRevivalPrepared,
@@ -297,7 +297,7 @@ function migrationToRecheck(row: typeof schema.taskSteps.$inferSelect) {
 function resetRunReview(row: typeof schema.taskSteps.$inferSelect) {
   if (row.formSchema == null && row.formValues == null) return null;
   const step = CLI_DISPATCH_STEPS.find((entry) => entry.id === row.stepId);
-  return step?.writesFilesBeforeForm ? resetFileReviewForAiRetry(row) : null;
+  return step?.formApprovesRunOutput ? resetRunApprovalForRetry(row) : null;
 }
 
 // Switching providers does not authorize replaying cleanup. Re-detect the

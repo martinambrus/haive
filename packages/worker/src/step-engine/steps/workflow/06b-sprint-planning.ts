@@ -387,7 +387,7 @@ export const sprintPlanningStep: StepDefinition<SprintPlanningDetect, SprintPlan
     title: 'Phase 2c: Sprint planning',
     description:
       'An agent decides whether to implement with one agent or decompose the spec into a parallel DAG of issues; you confirm a DAG decomposition before it runs.',
-    writesFilesBeforeForm: true,
+    formApprovesRunOutput: true,
     requiresCli: false,
   },
 

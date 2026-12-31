@@ -61,9 +61,10 @@ export function knowledgeRetry(row: {
   return { kbRetry: true, worktreePath, kbBaseline, kbAfter, kbSnapshotError };
 }
 
-// A fresh agent can replace the files the person reviewed. Keep only the measurements
-// needed to distinguish the unfinished proposal from the person's own edits.
-export function resetFileReviewForAiRetry(row: Parameters<typeof knowledgeRetry>[0]) {
+// A fresh agent run can replace the output the person approved (files, proposed changes or a
+// plan). Drop the approval; keep only the measurements needed to tell the unfinished
+// proposal from the person's own edits.
+export function resetRunApprovalForRetry(row: Parameters<typeof knowledgeRetry>[0]) {
   return {
     detectOutput: knowledgeRetry(row),
     detectCliProviderId: null,
