@@ -371,6 +371,12 @@ describe('a KB review that did not finish', () => {
       const out = await apply(reloaded, { llmOutput: null, formValues: { keepKbEdits } }, db);
       expect(commit).toHaveBeenCalledTimes(keepKbEdits ? 1 : 0);
       expect(revert).toHaveBeenCalledTimes(keepKbEdits ? 0 : 1);
+      if (!keepKbEdits)
+        expect(revert).toHaveBeenCalledWith(
+          reloaded.worktreePath,
+          kb.KB_PATHSPECS,
+          reloaded.kbBaseline,
+        );
       expect(out).toMatchObject({
         commitsReviewed: 0,
         reviewedThrough: null,
@@ -417,6 +423,7 @@ describe('a KB review that did not finish', () => {
     const out = await apply(d, { llmOutput: CHANGES, formValues: {} }, db);
     expect(commit).not.toHaveBeenCalled();
     expect(revert).toHaveBeenCalledOnce();
+    expect(revert).toHaveBeenCalledWith(d.worktreePath, kb.KB_PATHSPECS, d.kbBaseline);
     expect(out).toMatchObject({
       decision: 'not_reviewed',
       commitsReviewed: 0,
@@ -585,6 +592,7 @@ describe('apply', () => {
       db,
     );
     expect(out.decision).toBe('declined');
+    expect(kb.revertKnowledgeBase).toHaveBeenCalledWith(dir, kb.KB_PATHSPECS, detect().kbBaseline);
     // A person was shown these commits and decided against them; that is a review, and
     // re-asking every future task about the same range is the nagging failure mode.
     expect(stamps[0]?.kbSyncedCommit).toBe(detect().branchPoint);

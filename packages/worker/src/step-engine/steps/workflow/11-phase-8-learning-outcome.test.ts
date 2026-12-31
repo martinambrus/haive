@@ -1,3 +1,4 @@
+import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   learningContent,
@@ -47,7 +48,10 @@ vi.mock('../_global-kb-promote.js', async (original) => ({
   clearTaskPromotedDrafts: async () => {},
   promoteToGlobalKbDraft: io.promote,
 }));
-vi.mock('./_kb-commit.js', () => ({ revertKnowledgeBase: io.revert }));
+vi.mock('./_kb-commit.js', async (original) => ({
+  ...(await original<typeof import('./_kb-commit.js')>()),
+  revertKnowledgeBase: io.revert,
+}));
 const { phase8LearningStep } = await import('./11-phase-8-learning.js');
 const EVENT = 'learning.reconciled';
 const dir = '.haive-data/learnings';
@@ -170,6 +174,33 @@ beforeEach(() => {
 });
 
 describe('reconcile outcome', () => {
+  it('honours a saved decline even when the reloaded reply omits all KB edits', async () => {
+    const { ctx, args } = setup();
+    args.detected.kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    args.detected.worktreePath = '/fixture';
+    args.llmOutput = { entries: [] };
+    args.formValues = { keepKbSync: false };
+    const out = await phase8LearningStep.apply(ctx, args);
+    expect(out.kbReverted).toBe(true);
+    expect(io.revert).toHaveBeenCalledOnce();
+  });
+
+  it('declines only the KB against the saved baseline, leaving learnings alone', async () => {
+    const { ctx, args } = setup();
+    const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    args.detected.kbBaseline = kbBaseline;
+    args.detected.worktreePath = '/fixture';
+    args.llmOutput = {
+      entries: [],
+      kbSync: {
+        classification: 'new_feature',
+        changes: [{ file: 'a.md', op: 'update', summary: 'changed' }],
+      },
+    };
+    args.formValues = { keepKbSync: false };
+    await phase8LearningStep.apply(ctx, args);
+    expect(io.revert).toHaveBeenCalledWith('/fixture', [KB_DIR], kbBaseline);
+  });
   it('separates listing, structural parsing, admission, reconciliation, human review and writes', async () => {
     const s = setup();
     await phase8LearningStep.apply(s.ctx, s.args);
