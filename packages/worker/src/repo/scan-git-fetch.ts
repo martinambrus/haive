@@ -17,6 +17,7 @@ export const SCAN_FETCH_DEEPEN_STEP = 50;
 export const SCAN_FETCH_MAX_DEPTH = 1001;
 export const SCAN_FETCH_OUTPUT_BYTES = 1024 * 1024;
 export const SCAN_FETCH_REF_LIMIT = 32;
+export const SCAN_FETCH_MERGE_BASE_CHECK_LIMIT = 64;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export interface ScanFetchRef {
@@ -41,6 +42,7 @@ export interface ScanFetchOptions {
   deepenStep?: number;
   timeoutMs?: number;
   maxOutputBytes?: number;
+  maxMergeBaseChecks?: number;
 }
 
 function checkedRef(ref: ScanFetchRef) {
@@ -84,6 +86,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     throw new Error('Scan fetch refused invalid merge-base refs');
   const maxDepth = limit(options.maxDepth, SCAN_FETCH_MAX_DEPTH);
   const step = limit(options.deepenStep, SCAN_FETCH_DEEPEN_STEP);
+  const baseChecks = limit(options.maxMergeBaseChecks, SCAN_FETCH_MERGE_BASE_CHECK_LIMIT);
   const io = {
     timeout: limit(options.timeoutMs, SCAN_FETCH_TIMEOUT_MS),
     maxBuffer: limit(options.maxOutputBytes, SCAN_FETCH_OUTPUT_BYTES),
@@ -264,8 +267,40 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       ...until.mergeBase.map((i) => tips[i]!.sha),
     ]);
     if (result.code === 1) return false;
-    base = result.stdout.trim();
-    if (!SHA.test(base)) throw new Error('Scan history refused ambiguous merge base');
+    const candidate = result.stdout.trim();
+    if (!SHA.test(candidate)) throw new Error('Scan history refused ambiguous merge base');
+    const shallow = await run(['rev-parse', '--is-shallow-repository']);
+    if (shallow.code !== 0 || !['true', 'false'].includes(shallow.stdout.trim()))
+      throw new Error('Scan history could not inspect shallow state');
+    if (shallow.stdout.trim() === 'true') {
+      // Git treats shallow boundaries as roots. This bounded superset includes
+      // natural roots too, avoiding any path-based read of scratch metadata.
+      // If every reachable root is <= candidate, every hidden parent is too;
+      // no hidden common ancestor can improve on candidate. Natural roots can
+      // only delay acceptance, never make an unproven candidate acceptable.
+      const frontier = await walk([
+        'rev-list',
+        '--max-parents=0',
+        `--max-count=${baseChecks + 1}`,
+        '--end-of-options',
+        ...until.mergeBase.map((i) => tips[i]!.sha),
+      ]);
+      const roots = frontier.stdout.trim().split('\n').filter(Boolean);
+      if (frontier.code !== 0 || roots.length === 0 || roots.some((sha) => !SHA.test(sha)))
+        throw new Error('Scan history could not inspect shallow frontier');
+      // At most baseChecks ancestor commands per round (maxDepth rounds).
+      // An oversized frontier remains unproven and follows the bounded deepen loop.
+      if (roots.length > baseChecks) return false;
+      for (const root of roots) {
+        if (
+          root !== candidate &&
+          (await walk(['merge-base', '--is-ancestor', '--end-of-options', root, candidate]))
+            .code !== 0
+        )
+          return false;
+      }
+    }
+    base = candidate;
     return true;
   };
   const historyState = async () => {

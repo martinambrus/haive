@@ -1081,7 +1081,12 @@ of 1001, with a 30-second deadline and 1 MiB output cap per command. Ref names a
 in code before Git; fully qualified refspecs follow `--end-of-options`. Commit peeling
 refuses non-commit tags. Missing refs/objects, moved tips and an unreached base refuse
 explicitly (the latter names the depth); a SHA needs proven reachability through a named
-ref, never a bare-SHA fetch. Raw transport output is withheld, credentials ride only in
+ref, never a bare-SHA fetch. A visible merge base is accepted only with complete history
+or after proving every reachable shallow frontier root is its ancestor (or equal).
+Git's bounded `rev-list --max-parents=0` supplies a superset of the shallow boundaries,
+including natural roots, without reading scratch metadata by path. At most 64 ancestor
+checks run per round; a larger frontier keeps deepening. An unproven base at the depth
+bound is refused. Raw transport output is withheld, credentials ride only in
 the helper environment, and remote URLs carrying credential/suffix data are refused.
 The workspace accepts only helper credentials, terminal-prompt control and `GIT_ALLOW_PROTOCOL=http:https:ssh`;
 its boolean remote guard supplies `{}` itself, and every run strips ambient `GIT_*` and checks source/private-store guards.

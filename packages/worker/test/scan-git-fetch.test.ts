@@ -513,3 +513,106 @@ it.each(['advance', 'rewrite', 'tag'])(
     });
   },
 );
+
+// X is a short parent of both tips; the better common ancestor Y is hidden
+// behind independent longer paths. Shallow merge-base can incorrectly report X.
+function misleadingMergeHistory() {
+  const source = binding().repositoryRoot;
+  const tree = git(source, 'rev-parse', 'HEAD^{tree}');
+  const node = (label: string, ...parents: string[]) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      tree,
+      ...parents.flatMap((p) => ['-p', p]),
+      '-m',
+      label,
+    );
+  const x = commits[0]!;
+  const y = node('new common Y', x);
+  for (const name of ['left', 'right']) {
+    let tip = y;
+    for (let i = 0; i < 4; i++) tip = node(`${name} ${i}`, tip);
+    git(source, 'update-ref', `refs/heads/${name}`, node(`${name} merge X`, tip, x));
+  }
+  expect(git(source, 'merge-base', 'left', 'right')).toBe(y);
+  return y;
+}
+it.each([1, undefined])('proves the best merge base with deepen step %s', async (deepenStep) => {
+  const y = misleadingMergeHistory();
+  await use(async (w) => {
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      deepenStep,
+    });
+    expect(result.base).toBe(y);
+  });
+});
+it('refuses an unproven shallow merge base at the depth bound', async () => {
+  misleadingMergeHistory();
+  await use(async (w) => {
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch('left'), branch('right')],
+        until: { mergeBase: [0, 1] },
+        deepenStep: 1,
+        maxDepth: 2,
+      }),
+    ).rejects.toThrow('Scan history refused at depth 2');
+  });
+});
+it('accepts a simple diverged base at the first deepen step', async () => {
+  const source = binding().repositoryRoot;
+  git(source, 'branch', 'left', commits[2]!);
+  git(source, 'checkout', '-b', 'right', commits[1]!);
+  commit(source, 'right tip');
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      deepenStep: 1,
+    });
+    expect(result.base).toBe(commits[1]);
+    expect(result.depth).toBe(2);
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch'))).toHaveLength(2);
+  });
+});
+
+it('bounds shallow frontier ancestry commands before attempting proof', async () => {
+  const tip = commits[5]!;
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('--is-shallow-repository')) return { code: 0, stdout: 'true', stderr: '' };
+    if (args.includes('--max-parents=0')) {
+      expect(args).toContain('--max-count=2');
+      return { code: 0, stdout: `${commits[0]}\n${commits[1]}`, stderr: '' };
+    }
+    if (args.includes('--count')) return { code: 0, stdout: '1', stderr: '' };
+    return {
+      code: 0,
+      stdout: args.includes('rev-parse') || args.includes('merge-base') ? tip : '',
+      stderr: '',
+    };
+  });
+  await expect(
+    fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch(), branch('side')],
+        until: { mergeBase: [0, 1] },
+        maxDepth: 1,
+        maxMergeBaseChecks: 1,
+      },
+    ),
+  ).rejects.toThrow('Scan history refused at depth 1');
+  expect(run.mock.calls.filter(([a]) => a.includes('--is-ancestor'))).toHaveLength(0);
+});
