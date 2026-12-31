@@ -242,10 +242,13 @@ export function knowledgeRunBaseline(
   const prior = byPath(before);
   const end = byPath(after);
   const now = byPath(start);
-  const overlaps = new Set(before.overlaps);
+  const saved = new Set(before.overlaps);
+  const overlaps = new Set<string>();
   for (const file of proposalPaths(before, after)) {
-    if (now.get(file)?.identity !== end.get(file)?.identity || prior.has(file)) overlaps.add(file);
     const original = prior.get(file);
+    if (now.get(file)?.identity === original?.identity) continue;
+    if (saved.has(file) || now.get(file)?.identity !== end.get(file)?.identity || original)
+      overlaps.add(file);
     if (original) now.set(file, original);
     else now.delete(file);
   }
@@ -434,16 +437,21 @@ export async function revertKnowledgeBase(
   if (snapshotError) throw refuse(snapshotError);
   if (!before || !after)
     throw refuse('No complete knowledge-base baseline and end snapshot were saved.');
-  const paths = proposalPaths(before, after);
+  const proposed = proposalPaths(before, after);
   const prior = byPath(before);
   const end = byPath(after);
   const current = await checkedSnapshot();
   if (before.head !== after.head || before.head !== current.head)
-    throw refuse('Knowledge-base HEAD changed since sync. ' + fileList(paths));
+    throw refuse('Knowledge-base HEAD changed since sync. ' + fileList(proposed));
   const now = byPath(current);
-  const overlap = new Set(before.overlaps);
+  // A prior delivery can finish the checkout before its receipt is saved.
+  // Absence on both sides also means the path is already back at its baseline.
+  const paths = proposed.filter((file) => now.get(file)?.identity !== prior.get(file)?.identity);
+  const saved = new Set(before.overlaps);
+  const overlap = new Set<string>();
   for (const file of paths) {
-    if (prior.has(file) || now.get(file)?.identity !== end.get(file)?.identity) overlap.add(file);
+    if (saved.has(file) || prior.has(file) || now.get(file)?.identity !== end.get(file)?.identity)
+      overlap.add(file);
   }
   if (overlap.size)
     throw refuse('Personal edits overlap the proposal in ' + fileList([...overlap]));

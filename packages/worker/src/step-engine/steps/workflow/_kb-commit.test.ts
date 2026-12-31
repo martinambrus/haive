@@ -216,7 +216,11 @@ describe('revertKnowledgeBase', () => {
   it('removes a staged agent addition from both index and disk and accepts a retry', async () => {
     await makeRepo(true);
     await git(repo, ['add', '--', added()]);
-    await revertKnowledgeBase(repo, KB_PATHSPECS, before, await snapshot());
+    const kbAfter = await snapshot();
+    await revertKnowledgeBase(repo, KB_PATHSPECS, before, kbAfter);
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, before, kbAfter)).toEqual([]);
+    const reroll = knowledgeRunBaseline({ kbBaseline: before, kbAfter }, await snapshot());
+    expect(reroll).toEqual(before);
     expect(await exists(added())).toBe(false);
     expect((await exec('git', ['-C', repo, 'status', '--porcelain'])).stdout).toBe('');
     await revertKnowledgeBase(repo, KB_PATHSPECS, before, await snapshot());
@@ -246,6 +250,62 @@ describe('revertKnowledgeBase', () => {
     expect(await porcelain()).toBe(originalStatus);
     expect(await readFile(tracked(), 'utf8')).toBe('unstaged');
     expect(await exists(added())).toBe(true);
+  });
+
+  it('finishes a second Skip delivery after Git succeeded and the receipt was lost', async () => {
+    await makeRepo(true);
+    const stepId = '01e-external-kb-sync';
+    const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const task = fake.insert(schema.tasks, {
+      userId,
+      currentStepId: stepId,
+      currentRound: 0,
+      orchestrationEpoch: 1,
+      status: 'running',
+      deadAt: null,
+    });
+    const detectOutput = { worktreePath: repo, kbBaseline: before, kbAfter: await snapshot() };
+    const row = fake.insert(schema.taskSteps, {
+      taskId: task.id,
+      stepId,
+      status: 'skipped',
+      round: 0,
+      rerunGeneration: 2,
+      detectOutput,
+    });
+    const deliver = () =>
+      revertSkippedKnowledge(
+        fake.db as never,
+        { taskId: task.id as string, userId, orchestrationEpoch: 1 },
+        row as never,
+      );
+    expect(await deliver()).toBe(true);
+    fake.patch(schema.taskSteps, row.id as string, { detectOutput, summary: null });
+    expect(await deliver()).toBe(true);
+    expect(fake.rows(schema.taskSteps)[0]).toMatchObject({
+      detectOutput: { kbSkipReverted: true },
+      summary: 'No proposal files needed reverting.',
+    });
+    expect(await exists(added())).toBe(false);
+  });
+
+  it('skips a restored personal path and still reverts the outstanding proposal', async () => {
+    await makeRepo(true, false);
+    await writeFile(tracked(), 'mine');
+    const baseline = await snapshot();
+    await writeFile(tracked(), 'overlap');
+    await writeFile(added(), 'proposal');
+    const end = await snapshot();
+    await writeFile(tracked(), 'mine');
+    baseline.overlaps = [KB_DIR + '/tracked.md'];
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, baseline, end)).toEqual([
+      KB_DIR + '/added.md',
+    ]);
+    expect(await readFile(tracked(), 'utf8')).toBe('mine');
+    expect(
+      knowledgeRunBaseline({ kbBaseline: baseline, kbAfter: end }, await snapshot()).overlaps,
+    ).toBeUndefined();
   });
 
   it('cleans a skipped 01e once, only while the same generation still owns the task', async () => {

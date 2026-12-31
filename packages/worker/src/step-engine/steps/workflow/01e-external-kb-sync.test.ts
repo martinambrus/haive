@@ -344,6 +344,45 @@ describe('a KB review that did not finish', () => {
     expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
   });
 
+  it('repeats a decline after the watermark write failed after revert', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    expect(
+      (
+        await gitRun(worktreePath, [
+          '-c',
+          'user.email=t@example.com',
+          '-c',
+          'user.name=T',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'init',
+        ])
+      ).code,
+    ).toBe(0);
+    const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    const file = path.join(worktreePath, KB_DIR, 'billing.md');
+    await writeFile(file, 'proposal');
+    const d = detect({
+      worktreePath,
+      kbBaseline,
+      kbAfter: await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS),
+    });
+    const { db } = fakeDb();
+    const fail = vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('stamp failed'));
+    const decline = () => apply(d, { llmOutput: CHANGES, formValues: { applyKbSync: false } }, db);
+    await expect(decline()).rejects.toThrow('stamp failed');
+    fail.mockRestore();
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(decline()).resolves.toMatchObject({
+      decision: 'declined',
+      summary: expect.stringContaining('No proposal files'),
+    });
+  });
+
   it('preserves personal edits appearing after a formless empty review', async () => {
     vi.restoreAllMocks();
     const worktreePath = await scratch();
