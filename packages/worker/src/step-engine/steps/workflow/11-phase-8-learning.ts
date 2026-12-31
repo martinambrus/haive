@@ -202,8 +202,8 @@ interface LearningApply {
   /** Learning files removed by a reconciled `delete` op (relative paths). */
   deleted: string[];
   investigationWritten: string | null;
-  /** 11b can distinguish the exact bytes written here from later edits to the same file. */
-  knowledgeWriteHashes?: Record<string, string>;
+  /** 11b checks the final bytes against later edits. Null marks a write followed by deletion. */
+  knowledgeWriteHashes?: Record<string, string | null>;
   /** Feature KB Sync result: the classification + the structured-KB files the agent
    *  edited in the worktree. null when the agent reported none. */
   kbSync: KbSync | null;
@@ -1137,7 +1137,7 @@ export async function applyLearningOps(
   plan: PlannedLearningOp[],
   counts: LearningOutcome['learnings']['writes'] | undefined,
   writer: LearningStamp,
-  hashes?: Record<string, string>,
+  hashes?: LearningApply['knowledgeWriteHashes'],
 ): Promise<{ written: string[]; deleted: string[] }> {
   // Hoisted out of the delete branch: both sides anchor at the repository root, and the `mkdir` is
   // now `createParents`. `rel` is exactly what `path.relative(worktree, file)` returned, so the
@@ -1177,6 +1177,8 @@ export async function applyLearningOps(
         }
         await removeNoFollow(wa.anchor, `${wa.prefix}${rel}`);
         deleted.push(rel);
+        // A later deletion supersedes the write without making it look like an unmeasured replay.
+        if (hashes && hashes[rel] !== undefined) hashes[rel] = null;
       } else {
         const content = stampLearningRecord(
           p.newBody,
@@ -1256,7 +1258,7 @@ export async function writeInvestigation(
   feature: string | null,
   affectedClients: string[],
   content?: string,
-  hashes?: Record<string, string>,
+  hashes?: LearningApply['knowledgeWriteHashes'],
 ): Promise<string> {
   const rel = investigationRelPath(inv);
   const wa = workspaceAnchor(workspace);
@@ -2019,7 +2021,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       outcome.learnings.reviewed = true;
       if (values.writeFiles === false) outcome.learnings.human.excluded = plan.length;
       else outcome.learnings.approved = countLearningOps(plan);
-      const knowledgeWriteHashes: Record<string, string> = {};
+      const knowledgeWriteHashes: LearningApply['knowledgeWriteHashes'] = {};
       let written: string[] = [];
       let deleted: string[] = [];
       if (values.writeFiles !== false) {

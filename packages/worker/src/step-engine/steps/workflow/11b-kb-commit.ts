@@ -106,7 +106,7 @@ interface LearningCommitOutput {
   kbReverted?: boolean;
   kbRevertedFiles?: string[];
   kbSyncSkipped?: string | null;
-  knowledgeWriteHashes?: Record<string, string>;
+  knowledgeWriteHashes?: Record<string, string | null>;
 }
 
 /** True when the learning phase left local learning writes/deletions, investigation
@@ -157,14 +157,17 @@ async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: K
         legacy.add(out.investigationWritten);
     }
     for (const entry of snapshot.dirty) {
-      const expected = deleted.has(entry.path) ? null : out.knowledgeWriteHashes?.[entry.path];
+      // Both operation lists can name the same file. The last write can replace a deletion.
+      const expected =
+        out.knowledgeWriteHashes?.[entry.path] ?? (deleted.has(entry.path) ? null : undefined);
       if (expected !== undefined ? matchesKnowledgeWrite(entry, expected) : legacy.has(entry.path))
         paths.add(entry.path);
     }
     // Replay can prove an operation ran without attesting the current bytes.
     // Leave its deletions for review too, even if a measured run also removed them.
     const incomplete =
-      out.knowledgeWriteHashes && out.written?.some((path) => !out.knowledgeWriteHashes?.[path]);
+      out.knowledgeWriteHashes &&
+      out.written?.some((path) => out.knowledgeWriteHashes?.[path] === undefined);
     if (incomplete) {
       for (const path of deleted) {
         paths.delete(path);

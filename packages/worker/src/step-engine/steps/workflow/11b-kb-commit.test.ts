@@ -107,11 +107,14 @@ describe('11b knowledge changes', () => {
   const noChange = { written: [], deleted: [], investigationWritten: null, kbSync: null };
   let seed: string;
 
-  // One committed page, built once; every test copies it.
+  const old = '.haive-data/learnings/old.md';
+  // Every test copies the same committed page and learning.
   beforeAll(async () => {
     seed = await initRepo();
     await mkdir(path.join(seed, KB), { recursive: true });
     await writeFile(path.join(seed, KB, 'API_REFERENCE.md'), '# API\n', 'utf8');
+    await mkdir(path.dirname(path.join(seed, old)), { recursive: true });
+    await writeFile(path.join(seed, old), '# Old lesson');
     await git(seed, ['add', '-A']);
     await git(seed, ['commit', '-m', 'seed']);
   });
@@ -576,16 +579,13 @@ describe('11b knowledge changes', () => {
     },
   );
 
-  it('keeps a replayed deletion and replacement together under auto-continue', async ({
-    onTestFinished,
-  }) => {
+  async function applyReplacement(
+    onTestFinished: (fn: () => Promise<void>) => void,
+    entries: unknown[],
+    replay = false,
+  ) {
     const { dir, ctx, fake } = await setup();
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
-    const old = '.haive-data/learnings/old.md';
-    await mkdir(path.dirname(path.join(dir, old)), { recursive: true });
-    await write(dir, old, '# Old lesson');
-    await git(dir, ['add', '--', old]);
-    await git(dir, ['commit', '-m', 'old']);
     const head = await git(dir, ['rev-parse', 'HEAD']);
     vi.spyOn(promotions, 'clearTaskPromotedDrafts').mockResolvedValue(0);
     vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
@@ -596,18 +596,12 @@ describe('11b knowledge changes', () => {
     };
     const args = {
       detected: { existingLearnings: [], existingSkills: [], isBugFix: false },
-      llmOutput: {
-        entries: [
-          { op: 'delete', targetId: 'old' },
-          { id: 'lesson', title: 'Replacement', body: 'Corrected src/a.ts:9.' },
-        ],
-      },
+      llmOutput: { entries },
       llmInvocationId: randomUUID(),
       formValues: {},
     } as unknown as Parameters<typeof phase8LearningStep.apply>[1];
-    await phase8LearningStep.apply(learning, args);
+    if (replay) await phase8LearningStep.apply(learning, args);
     const output = await phase8LearningStep.apply(learning, args);
-    expect(output).toMatchObject({ written: [lesson], deleted: [old] });
     fake.insert(schema.taskSteps, {
       id: learning.taskStepId,
       taskId: ctx.taskId,
@@ -621,6 +615,47 @@ describe('11b knowledge changes', () => {
       ...applyArgs(detected, { commit: true }),
       autoSubmitted: true,
     });
+    return { dir, head, output };
+  }
+
+  const removeOld = { op: 'delete', targetId: 'old' };
+  const updateOld = {
+    op: 'update',
+    targetId: 'old',
+    title: 'Replacement',
+    body: 'Corrected src/a.ts:9.',
+  };
+
+  it('commits a delete then update of the same learning under auto-continue', async ({
+    onTestFinished,
+  }) => {
+    const { dir, output } = await applyReplacement(onTestFinished, [removeOld, updateOld]);
+    expect(output).toMatchObject({ written: [old], deleted: [old] });
+    const body = await git(dir, ['show', 'HEAD:' + old]);
+    expect(body).toContain('Corrected src/a.ts:9.');
+    expect(createHash('sha256').update(body).digest('hex')).toBe(
+      output.knowledgeWriteHashes?.[old],
+    );
+  });
+
+  it('commits an update then delete of the same learning under auto-continue', async ({
+    onTestFinished,
+  }) => {
+    const { dir, output } = await applyReplacement(onTestFinished, [updateOld, removeOld]);
+    expect(output).toMatchObject({ written: [old], deleted: [old] });
+    expect(output.knowledgeWriteHashes?.[old]).toBeNull();
+    expect(await git(dir, ['ls-tree', 'HEAD', '--', old])).toBe('');
+  });
+
+  it('keeps a replayed deletion and replacement together under auto-continue', async ({
+    onTestFinished,
+  }) => {
+    const { dir, head, output } = await applyReplacement(
+      onTestFinished,
+      [removeOld, { id: 'lesson', title: 'Replacement', body: 'Corrected src/a.ts:9.' }],
+      true,
+    );
+    expect(output).toMatchObject({ written: [lesson], deleted: [old] });
     const committed = await git(dir, ['diff', '--name-only', head.trim(), 'HEAD']);
     expect(committed.includes(old)).toBe(committed.includes(lesson));
   });
@@ -630,7 +665,6 @@ describe('11b knowledge changes', () => {
   }) => {
     const { dir, ctx, fake } = await setup();
     onTestFinished(() => rm(dir, { recursive: true, force: true }));
-    const old = '.haive-data/learnings/old.md';
     const update = '.haive-data/learnings/update.md';
     await mkdir(path.dirname(path.join(dir, lesson)), { recursive: true });
     await write(dir, old, 'old');
