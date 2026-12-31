@@ -440,7 +440,12 @@ async function baseWorktreeId(repo: string, dir: string): Promise<string | undef
 // A stopped checkout may already have copied some files. Compare them against
 // HEAD in a private index, so a failed check never repairs or refreshes the real one.
 async function onlyCheckoutFiles(dir: string): Promise<boolean> {
-  const name = `haive-base-check-${randomUUID()}`;
+  // GIT_ATTR_SOURCE does not reach info/attributes or core.attributesFile, and a clean
+  // filter they select can drop local lines before status compares, so any configured
+  // filter driver leaves the checkout to a person.
+  const filters = await gitRun(dir, ['config', '--get-regexp', '^filter\\..*\\.(clean|process)$']);
+  if (filters.code !== 1) return false;
+  const name = `base-check-index-${randomUUID()}`;
   const empty = await gitRun(dir, ['hash-object', '-t', 'tree', '/dev/null']);
   if (empty.code !== 0 || !empty.stdout.trim()) return false;
   const env = {

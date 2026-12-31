@@ -508,6 +508,7 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     'missing index with edits',
     'wrong branch',
     'case-variant file',
+    'clean filter',
   ])('preserves an unsafe base checkout and names the recovery command (%s)', async (kind) => {
     const f = await setup({ cross: true, squash: false, push: false });
     const { mergeDir } = f.stored();
@@ -538,6 +539,13 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
       await git(f.dir, 'config', 'core.ignorecase', 'true');
       await writeFile(path.join(mergeDir, 'BASE'), 'kept');
     }
+    if (kind === 'clean filter') {
+      // A filter that drops LOCAL lines makes the edited file read as clean.
+      await git(f.dir, 'config', 'filter.local.clean', "sed '/^LOCAL:/d'");
+      await mkdir(path.join(f.dir, '.git', 'info'), { recursive: true });
+      await writeFile(path.join(f.dir, '.git', 'info', 'attributes'), 'base filter=local\n');
+      await writeFile(path.join(mergeDir, 'base'), 'base\nLOCAL: kept\n');
+    }
     expect(await f.run()).toMatchObject({
       result: {
         status: 'failed',
@@ -550,6 +558,8 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
       expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('edited');
     if (kind === 'case-variant file')
       expect(await readFile(path.join(mergeDir, 'BASE'), 'utf8')).toBe('kept');
+    if (kind === 'clean filter')
+      expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('base\nLOCAL: kept\n');
   });
 
   it('refuses an initializing base worktree before merging into a partial checkout', async () => {
