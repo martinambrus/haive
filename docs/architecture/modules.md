@@ -890,6 +890,30 @@ against the recorded blob id. It returns `ready` with the bytes, `too-large` (wi
 `maxBytes` must be a positive integer of at most `SNAPSHOT_LIMITS.maxReadBytes` (16 MiB), checked before any read.
 Damaged or missing snapshot data throws `SNAPSHOT_INVALID`.
 
+**Scan Git scratch lifecycle**
+
+`repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.
+It creates/reopens `<scratch>/scan.git`, beside `committed-snapshots`, and holds
+`withTaskScratchWorkspace` through the callback and all started Git commands. The handle
+expires on return. The normal task cleanup and boot reaper remove it with scratch after a
+completed/cancelled task settles; failed tasks retain it. No separate lock or reaper exists.
+
+The bare store is private (0700, owned by the Git tool uid); a pre-existing store with
+other ownership or permissions is refused. Haive writes its minimal config, without source
+config, hooks, refs or shallow metadata. Source selection is the caller's responsibility:
+use the managed checkout for clones and writable imports, the person's clone for read-only
+imports. Source `.git/objects` is opened through fs-safe; links and nested `objects/info/alternates`
+or `http-alternates` are refused. Its objects are borrowed without copying through an alternate
+naming inherited descriptor 4. No source path or config reaches Git. Scratch IO also uses
+fs-safe because the surrounding task directory can be sandbox-written. Private ownership
+protects store contents; it does not prevent the parent owner from renaming/removing the store,
+which can fail a run. Same-uid hostile host processes remain outside this isolation boundary.
+
+Commands use `runGitTool`/`runTool`: hardened argv, no system/global or ambient Git config,
+no replacement refs, grafts or lazy fetch, no hooks, bounded output and a default five-minute
+abort. Its `waitForClose` option keeps the section held through child close on errors too. The tool runs unprivileged under a root worker. This service supplies lifecycle and a
+Git handle only; fetch/deepen, ancestry selection and snapshot issuance are separate units.
+
 `InsightLoadOptions`, `InsightLoadResult`, `LoadedInsight` and `InsightSourceRef` are exported
 only through `@haive/shared/step`. A loaded record's stable versioned occurrence `id` hashes its
 complete case-insensitive title/location pair encoded as a JSON array. Dedupe and pick

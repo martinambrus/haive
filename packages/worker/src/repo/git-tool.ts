@@ -1,3 +1,4 @@
+import { STORED_OBJECTS_GIT_ENV } from './stored-objects.js';
 import type { FileHandle } from 'node:fs/promises';
 import { hardenGitArgs } from '@haive/shared/git-args';
 import { runTool, childFd, type RunToolOptions } from './tool-spawn.js';
@@ -27,7 +28,7 @@ function runHeldGitTool(
     'sh',
     [
       '-c',
-      'cd /proc/self/fd/3 && GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null exec git "$@"',
+      `cd /proc/self/fd/3 && GIT_NO_REPLACE_OBJECTS=${STORED_OBJECTS_GIT_ENV.GIT_NO_REPLACE_OBJECTS} GIT_GRAFT_FILE=${STORED_OBJECTS_GIT_ENV.GIT_GRAFT_FILE} GIT_NO_LAZY_FETCH=1 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null exec git "$@"`,
       'held-git',
       ...hardenGitArgs(['--git-dir=.', '--bare', '-c', 'safe.directory=*', ...args], {
         allowFileTransport,
