@@ -1179,7 +1179,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       fields.push({
         type: 'note',
         id: 'unreadNote',
-        label: 'Left as they are',
+        label: 'Not read, left as they are',
         body:
           'The upgrade did not read these, so it changes nothing there:\n\n' +
           unread.map((e) => `- \`${e.diskPath}\`: ${unreadWording(e.unread!)}`).join('\n'),
@@ -1241,7 +1241,7 @@ export const upgradeApplyStep: StepDefinition<UpgradeApplyDetect, UpgradeApplyOu
       fields.push({
         type: 'note',
         id: 'foreignNote',
-        label: 'Left as they are',
+        label: "Another install's, left as they are",
         body:
           "These came from another install's record and this install cannot manage them, so " +
           `the upgrade changes nothing there:\n\n${foreign.map((e) => `- \`${e.diskPath}\``).join('\n')}`,

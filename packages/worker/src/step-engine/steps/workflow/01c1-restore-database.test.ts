@@ -95,10 +95,10 @@ describe('database restoration decisions', () => {
       ],
     });
     expect(form.fields.find((f) => f.id === 'checkpoint')).toMatchObject({
-      body: '**Database checkpoint:** `2026-10-05T08:30:00.000Z · postgres 17`',
+      body: '`2026-10-05T08:30:00.000Z · postgres 17`',
     });
     expect(form.fields.find((f) => f.id === 'sourceTask')).toMatchObject({
-      body: '**Saved by task:**\n\nInstalled Drupal\n\n[Open source task](/tasks/task-A)',
+      body: 'Installed Drupal\n\n[Open source task](/tasks/task-A)',
     });
   });
   it('renders persisted checkpoint timestamps and omits the choice when an upload overrides it', () => {

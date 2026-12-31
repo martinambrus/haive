@@ -44,6 +44,7 @@ const baseField = z.object({
 
 export const textFieldSchema = baseField.extend({
   type: z.literal('text'),
+  maxLength: z.number().int().positive().optional(),
   /** Require nonblank text when all these conditions match the current answers. */
   requiredWhen: z.array(baseField.shape.visibleWhen.unwrap()).min(1).optional(),
   default: z.string().optional(),
@@ -52,6 +53,7 @@ export const textFieldSchema = baseField.extend({
 
 export const textareaFieldSchema = baseField.extend({
   type: z.literal('textarea'),
+  maxLength: z.number().int().positive().optional(),
   default: z.string().optional(),
   /** Prefills the editor only. Unlike default, it is never restored for a blank
    *  submission or used by unattended auto-submit. Explicit initialValues win. */
@@ -453,8 +455,8 @@ export const formSubmissionSchema = z.object({
 export type FormSubmission = z.infer<typeof formSubmissionSchema>;
 
 /** Evaluate a field's optional `visibleWhen` predicate against the current form values.
- *  A field whose predicate fails is neither rendered NOR validated — the user is never
- *  shown it, so holding its `required` flag against them is incoherent.
+ *  A field whose predicate fails is neither rendered nor required. A value the
+ *  form still submits for it must respect the field's limits.
  *
  *  Shared deliberately: the renderer decides what to SHOW and `validateFormValues`
  *  decides what to ENFORCE, and the two disagreeing is exactly the bug this fixes
@@ -482,6 +484,16 @@ export function isFieldVisible(
   if (vw.notEquals !== undefined) return current !== vw.notEquals;
   if (vw.in !== undefined) return typeof current === 'string' && vw.in.includes(current);
   return true;
+}
+
+/* The DOM counts UTF-16 code units, just like string.length. Both validators
+ * check the untrimmed answer, including a default restored for a blank field. */
+export function fieldLengthIssue(field: FormField, value: unknown): string | null {
+  if ((field.type !== 'text' && field.type !== 'textarea') || field.maxLength === undefined)
+    return null;
+  const answer = value == null || value === '' ? field.default : value;
+  if (typeof answer !== 'string' || answer.length <= field.maxLength) return null;
+  return `${field.label} must be at most ${field.maxLength} ${field.maxLength === 1 ? 'character' : 'characters'}`;
 }
 
 /** The required marker and both submit validators use the same live choices. */

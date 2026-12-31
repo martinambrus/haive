@@ -503,8 +503,8 @@ function findingLine(f: SecretFinding): string {
   // Named as history, so nobody opens the working-tree file and reads its absence as proof
   // the finding is invented.
   const where = f.commit ? `${at} @ ${f.commit} (in git history)` : at;
-  const kind = f.kind ? ` ${f.kind}` : '';
-  return `**${f.severity.toUpperCase()}**${kind} — \`${where}\`${f.symbol ? ` (${f.symbol})` : ''}\n${f.issue}${f.fix ? `\n\n_Fix:_ ${f.fix}` : ''}`;
+  // The note's heading names the kind, so the line starts at the severity.
+  return `**${f.severity.toUpperCase()}** — \`${where}\`${f.symbol ? ` (${f.symbol})` : ''}\n${f.issue}${f.fix ? `\n\n_Fix:_ ${f.fix}` : ''}`;
 }
 
 export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply> = {
@@ -645,7 +645,7 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
         ...shown.map((f, i) => ({
           id: `finding_${i}`,
           type: 'note' as const,
-          label: f.kind ? `${f.kind} in ${f.path}` : f.path,
+          label: f.kind || 'Committed credential',
           body: findingLine(f),
           variant: (f.severity === 'critical' || f.severity === 'high' ? 'warning' : 'info') as
             'warning' | 'info',

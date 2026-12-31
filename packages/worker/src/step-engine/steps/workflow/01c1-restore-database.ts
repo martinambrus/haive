@@ -248,13 +248,13 @@ export function databaseRestoreForm(d: RestoreDetect): FormSchema | null {
         id: 'checkpoint',
         type: 'note',
         label: 'Database checkpoint',
-        body: `**Database checkpoint:** \`${checkpointName}\``,
+        body: `\`${checkpointName}\``,
       },
       {
         id: 'sourceTask',
         type: 'note',
         label: 'Checkpoint saved by',
-        body: `**Saved by task:**\n\n${c.sourceTaskTitle}${c.sourceTaskId ? `\n\n[Open source task](/tasks/${c.sourceTaskId})` : ''}`,
+        body: `${c.sourceTaskTitle}${c.sourceTaskId ? `\n\n[Open source task](/tasks/${c.sourceTaskId})` : ''}`,
       },
       {
         id: 'action',

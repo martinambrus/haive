@@ -195,3 +195,50 @@ it('uses select defaults for required text, but does not restore an explicitly c
     });
   }
 });
+
+describe('validateFormValues inside a conditional accordion', () => {
+  const schema: FormSchema = {
+    title: 'Delivery',
+    fields: [
+      { type: 'checkbox', id: 'ship', label: 'Ship' },
+      {
+        type: 'accordion',
+        id: 'address',
+        label: 'Address',
+        visibleWhen: { field: 'ship', equals: true },
+        items: [
+          {
+            title: 'Destination',
+            fields: [
+              { type: 'text', id: 'city', label: 'City', required: true, default: 'Oslo' },
+              {
+                type: 'text',
+                id: 'street',
+                label: 'Street',
+                requiredWhen: [{ field: 'city', equals: 'Oslo' }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  it('keeps defaults without enforcing either requirement while hidden', () => {
+    expect(validateFormValues(schema, { ship: false })).toEqual({
+      success: true,
+      data: { ship: false, city: 'Oslo', street: null },
+    });
+  });
+
+  it('enforces both kinds of requirement when shown', () => {
+    expect(validateFormValues(schema, { ship: true })).toEqual({
+      success: false,
+      issues: ['city: required'],
+    });
+    expect(validateFormValues(schema, { ship: true, city: 'Oslo' })).toEqual({
+      success: false,
+      issues: ['Street is required'],
+    });
+  });
+});
