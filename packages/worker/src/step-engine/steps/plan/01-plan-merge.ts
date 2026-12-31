@@ -40,6 +40,7 @@ import {
 import {
   isSingleLine,
   mergeReviewGuard,
+  REPO_IS_DATA_ACTING_LINES,
   REPO_IS_DATA_MERGE_LINES,
   survivesFence,
 } from '../_untrusted-repo.js';
@@ -307,7 +308,7 @@ function conflictPromptLines(d: PlanMergeDetect): string[] {
 }
 
 // The files the pass names are data: conflicted files on a conflict pass, the review files too
-// on a revision. Shared by the fixer's prompt and the Retry with AI repair prompt.
+// on a revision.
 function mergeDataGuard(d: PlanMergeDetect): readonly string[] {
   return d.reviewPaths?.length ? mergeReviewGuard(conflictTotal(d) > 0) : REPO_IS_DATA_MERGE_LINES;
 }
@@ -588,10 +589,11 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 20 * 60 * 1000,
     worktreeRel: ({ detected }) => (detected as PlanMergeDetect).worktreeRelPath,
-    // A repair in the merge tree reads the same files as this pass's fixer, so it gets its guards.
+    // A repair has neither the revision's review list nor the user's merge guidance.
     repairGuard: ({ detected }) => {
       const d = detected as PlanMergeDetect;
-      return [...mergeDataGuard(d), '', haiveOwnFilesLine(d)];
+      const guard = d.reviewPaths?.length ? REPO_IS_DATA_ACTING_LINES : REPO_IS_DATA_MERGE_LINES;
+      return [...guard, '', haiveOwnFilesLine(d)];
     },
     // Nothing left to resolve or review, or the budget for this set is spent — either way
     // there is nothing to ask an agent, and form() offers the complementary form.
