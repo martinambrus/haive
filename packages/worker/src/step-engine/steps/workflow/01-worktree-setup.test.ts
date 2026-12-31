@@ -317,6 +317,21 @@ function setupFeature(root: string) {
   return { ctx, fake, warn, parent, dir, apply, savedPath };
 }
 
+it('refuses a locked feature checkout through step 01 without moving it', async () => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, fake } = setupFeature(root);
+    await git(root, ['worktree', 'add', '-b', 'feat', dir]);
+    await git(root, ['worktree', 'lock', dir]);
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    await expect(apply()).rejects.toThrow(/feat.*locked.*retry/is);
+    expect(await readFile(path.join(dir, 'notes'), 'utf8')).toBe('keep');
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('retires the saved gitfile before Git reuses its administrative directory', async () => {
   const root = await setupRepo();
   try {

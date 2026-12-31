@@ -52,6 +52,24 @@ async function seedPoisonedWorktree(): Promise<string> {
   return wt;
 }
 
+describe('isWorktreeRegistered', () => {
+  it('refuses a registered checkout whose .git is a link to a usable repository', async () => {
+    const repo = await seedRepo();
+    const wt = path.join(repo, '.haive/worktrees/feat');
+    await git(repo, ['worktree', 'add', '--detach', wt]);
+    await rm(path.join(wt, '.git'));
+    await symlink(path.join(repo, '.git'), path.join(wt, '.git'));
+    await expect(isWorktreeRegistered(repo, wt)).rejects.toThrow(/feat.*is incomplete\./);
+  });
+
+  it('refuses an unreadable registered gitfile before testing the index', async () => {
+    const wt = await seedPoisonedWorktree();
+    await expect(isWorktreeRegistered(path.resolve(wt, '../../..'), wt)).rejects.toThrow(
+      /is unreadable/,
+    );
+  });
+});
+
 it('gives a manual command for an unfinished DAG issue without removing it', async () => {
   const repo = await seedRepo();
   const wt = path.join(repo, '.haive/worktrees/feat--issue-1');
