@@ -828,7 +828,10 @@ export async function stopBrowserDesktop(taskId: string): Promise<void> {
     );
     await markBrowserDesktopDown(container);
   } catch (err) {
-    logger.debug({ err, taskId }, 'stopBrowserDesktop (app-runner) best-effort failed');
+    logger.debug(
+      { taskId, container, ...runnerFailureDetails(err) },
+      'stopBrowserDesktop (app-runner) best-effort failed',
+    );
   }
 }
 
@@ -906,7 +909,10 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
   try {
     ids = await listOwnedTaskRunnerIds(APP_RUNNER_LABEL, taskId);
   } catch (err) {
-    log.warn({ err, taskId }, 'app runner listing failed');
+    log.warn(
+      { taskId, container: appRunnerName(taskId), ...runnerFailureDetails(err) },
+      'app runner listing failed',
+    );
     return 0;
   }
   let removed = 0;
@@ -918,7 +924,10 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
       const confirmed = confirmedBatchRemovalIds(ids, (err as { stdout?: unknown } | null)?.stdout);
       removed = confirmed.size;
       const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
-      log.warn({ err, taskId, removed: removed, unconfirmedIds }, 'app runner removal failed');
+      log.warn(
+        { taskId, removed, unconfirmedIds, ...runnerFailureDetails(err) },
+        'app runner removal failed',
+      );
     }
   }
   await cleanupAbsentRunner(appRunnerName(taskId), { removeMasks: true });

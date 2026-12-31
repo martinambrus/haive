@@ -1,4 +1,5 @@
-import { ToolOutputError } from '../tool-output-error.js';
+import { runnerFailureDetails } from './boot-failure.js';
+import { ToolOutputError, toolFailureDetails } from '../tool-output-error.js';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -523,7 +524,7 @@ async function ensureIdeRunnerStartedInner(
             taskId,
             container: name,
             image: CODE_SERVER_IMAGE,
-            err: err instanceof Error ? err.message : String(err),
+            ...runnerFailureDetails(err),
           },
           'ide runner was launched with another image or flags and is idle, but the image to replace it with cannot be had; keeping it',
         );
@@ -599,7 +600,10 @@ async function setupIdeDebugging(db: Database, taskId: string, name: string): Pr
   if (!task?.debugMode) return;
   await installXdebugExtension(taskId, name);
   await setupIdeDebugForwards(taskId, name).catch((err: unknown) => {
-    log.warn({ taskId, err }, 'ide debug forwards skipped: runtime presence could not be read');
+    log.warn(
+      { taskId, container: name, ...runnerFailureDetails(err) },
+      'ide debug forwards skipped: runtime presence could not be read',
+    );
   });
 }
 
@@ -625,7 +629,7 @@ async function installXdebugExtension(taskId: string, name: string): Promise<voi
     log.info({ taskId, container: name }, 'installed xdebug.php-debug for debug-mode task');
   } catch (err) {
     log.warn(
-      { taskId, err: err instanceof Error ? err.message : String(err) },
+      { taskId, container: name, ...runnerFailureDetails(err) },
       'php-debug extension install failed (PHP step-debug unavailable until installed)',
     );
   }
@@ -676,7 +680,7 @@ async function startIdeForward(
     timeout: 15_000,
   }).catch((err) => {
     log.warn(
-      { ideName, localPort, targetHost, err: err instanceof Error ? err.message : String(err) },
+      { container: ideName, localPort, targetHost, ...runnerFailureDetails(err) },
       'ide debug forward start failed',
     );
   });
@@ -782,7 +786,10 @@ export async function killTaskIdeContainers(
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
   } catch (cause) {
     // Task end has no retry. Docker refuses to remove volumes still held by a container.
-    log.warn({ err: cause, taskId }, 'ide runner listing failed');
+    log.warn(
+      { taskId, container: ideRunnerName(taskId), ...runnerFailureDetails(cause) },
+      'ide runner listing failed',
+    );
     probeError = new RunnerProbeError(ideRunnerName(taskId), cause);
   }
   let removedContainers = 0;
@@ -798,7 +805,7 @@ export async function killTaskIdeContainers(
       removedContainers = confirmed.size;
       const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
       log.warn(
-        { err, taskId, removed: removedContainers, unconfirmedIds },
+        { taskId, removed: removedContainers, unconfirmedIds, ...runnerFailureDetails(err) },
         'ide runner removal failed',
       );
     }
@@ -810,23 +817,36 @@ export async function killTaskIdeContainers(
 
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
   const volume = ideUserDataVolumeName(taskId);
-  const removed = await defaultDockerRunner
-    .volumeRemove(volume)
-    .catch((err: unknown) => ({ ok: false, error: safeErrorMessage(err), stderr: '' }));
-  if (!removed.ok) {
-    // Forced removal normally succeeds for an absent volume. A concurrent teardown
-    // can also report absence explicitly, which needs no operator action.
-    const reason = removed.error || removed.stderr;
-    if (!/\bno such volume\b/i.test(reason))
-      log.warn({ taskId, volume, reason }, 'failed to remove task editor volume');
+  // Forced removal normally succeeds for an absent volume. A concurrent teardown
+  // can also report absence explicitly, which needs no operator action.
+  const absent = /\bno such volume\b/i;
+  try {
+    const removed = await defaultDockerRunner.volumeRemove(volume);
+    if (!removed.ok && !absent.test(removed.error || removed.stderr))
+      log.warn(
+        { taskId, volume, ...toolFailureDetails(removed) },
+        'failed to remove task editor volume',
+      );
+  } catch (err) {
+    if (!absent.test(safeErrorMessage(err)))
+      log.warn(
+        { taskId, volume, ...runnerFailureDetails(err) },
+        'failed to remove task editor volume',
+      );
   }
   try {
     const legacy = await ownedLegacyData(db, taskId);
-    if (legacy && !(await defaultDockerRunner.volumeRemove(legacy)).ok)
-      log.warn({ taskId, legacy }, 'failed to remove legacy editor volume');
+    if (legacy) {
+      const removed = await defaultDockerRunner.volumeRemove(legacy);
+      if (!removed.ok)
+        log.warn(
+          { taskId, legacy, ...toolFailureDetails(removed) },
+          'failed to remove legacy editor volume',
+        );
+    }
   } catch (err) {
     log.warn(
-      { taskId, legacy: legacyTaskIdeUserDataVolumeName(taskId), err },
+      { taskId, legacy: legacyTaskIdeUserDataVolumeName(taskId), ...runnerFailureDetails(err) },
       'legacy editor volume cleanup failed',
     );
   }

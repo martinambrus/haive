@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -19,6 +20,8 @@ export class RunnerProbeError extends Error {
       },
     );
     this.name = 'RunnerProbeError';
+    // Docker diagnostics in the cause would otherwise be appended to the retry message by pino.
+    withToolOutput(this);
   }
 }
 
