@@ -2059,7 +2059,7 @@ status: items 1-3 DONE #1924 (merged 2026-12-31T15:35:12Z, 4710fc8b7; TASKS_02, 
 
 ### T1031 · FNF[web-insecure-random-uuid] · `crypto.randomUUID()` throws on a plain-HTTP origin away from localhost
 
-status: open (filed 2026-12-31 by TASKS_01 from the T957 R11 review; the module copy is fixed in R11)
+status: IN PROGRESS (TASKS_02@ACTIVIT21, T1031u, claimed 2026-12-31) · filed 2026-12-31 by TASKS_01 from the T957 R11 review; the module copy is fixed in R11
 
 1. PRE-EXISTING, consequential on installs reached over plain HTTP from another host (dev sign-in works there: cookies are `secure` only in production, `packages/api/src/auth/cookies.ts` ~:62-66). `packages/web/src/components/terminal/CliStreamViewer.tsx` ~:257 calls `crypto.randomUUID()` before the `try` in `sendSteer`; the browser only defines it in a secure context, so a steer throws and is never posted. Fix direction: build a v4 UUID from `crypto.getRandomValues` (the steer route expects a UUID), as `lib/active-time/use-active-time.ts` ~:44 and `lib/sidebar-tree.ts` ~:380 already guard; a unit test with `randomUUID` undefined.
 
