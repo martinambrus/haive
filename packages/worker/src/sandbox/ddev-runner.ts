@@ -3554,7 +3554,8 @@ export async function probeDdevRecovery(
  *  failure — e.g. a task that just implemented `.ddev` (01c skipped early), where
  *  the browser-verify step boots the new config and a boot failure routes back
  *  to the dev. */
-type DdevBootResult = { handle: DdevRunnerHandle; owed: string | null | undefined };
+type DdevStartResult = { handle: DdevRunnerHandle; replayExitCode?: number };
+type DdevBootResult = DdevStartResult & { owed: string | null | undefined };
 const ddevBoots = new DdevBoots<DdevBootResult>();
 
 export class DdevRebuildRefusedError extends Error {
@@ -3577,6 +3578,7 @@ export class DdevRestoreRefused extends Error {
       | 'snapshot_failed'
       | 'restore_failed',
     message: string,
+    readonly replayExitCode?: number,
   ) {
     super(message);
   }
@@ -3906,7 +3908,7 @@ export async function ensureDdevStarted(
     // calls would then collide on the fixed container name (`docker run --name`
     // conflict) and fail the loser. The first call's in-flight promise serves both.
     let configured = false;
-    const { handle, owed } = await ddevBoots.ensure(
+    const { handle, owed, replayExitCode } = await ddevBoots.ensure(
       taskId,
       opts.signal,
       (signal) =>
@@ -3921,7 +3923,8 @@ export async function ensureDdevStarted(
             const bootOpts = { ...opts, signal };
             const initial = await ensureDdevStartedInner(taskId, repoSubpath, bootOpts, scope);
             scope.throwIfAborted();
-            const handle = await reconcileDdevAccess(taskId, repoSubpath, initial, bootOpts, scope);
+            const result = await reconcileDdevAccess(taskId, repoSubpath, initial, bootOpts, scope);
+            const { handle } = result;
             scope.throwIfAborted();
             // A replay can leave partial tables, and access reconciliation can replace
             // the runner and settle the restore. Check what the final runner still owes.
@@ -3937,7 +3940,7 @@ export async function ensureDdevStarted(
               configured = true;
               scope.throwIfAborted();
             }
-            return { handle, owed };
+            return { ...result, owed };
           },
         ),
       // A caller with its own registry check cannot join a boot that would skip it.
@@ -3948,6 +3951,7 @@ export async function ensureDdevStarted(
       throw new DdevRestoreRefused(
         'restore_failed',
         await restoreStore(restoreRefusalText(taskId, owed)),
+        replayExitCode,
       );
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
@@ -4096,7 +4100,7 @@ async function ensureDdevStartedInner(
     beforeProjectStart?: (handle: DdevRunnerHandle) => Promise<boolean>;
   },
   scope: DdevBootScope,
-): Promise<DdevRunnerHandle> {
+): Promise<DdevStartResult> {
   scope.throwIfAborted();
   // DDEV serves the real linked worktree directly. A legacy installer (or any
   // other app code with chmod access) can therefore make the mount root
@@ -4196,13 +4200,14 @@ async function ensureDdevStartedInner(
   // Only a surviving runner has a registration to reconcile. The new name
   // describes as stopped even while the old project's database is live.
   if (recovery !== 'cold-boot' && opts.beforeProjectStart) {
-    if (await opts.beforeProjectStart(existing)) return existing;
+    if (await opts.beforeProjectStart(existing)) return { handle: existing };
     scope.throwIfAborted();
   }
   switch (recovery) {
-    case 'reuse':
+    case 'reuse': {
       // A failed restore can still be repaired by a dump import through this path.
       // A restore that may still be running must refuse every caller, including joiners.
+      const result: DdevStartResult = { handle: existing };
       if ((await restoreStore(owedDatabaseRestore(getDb(), taskId))) !== undefined) {
         beginRunnerReplacement(taskId);
         try {
@@ -4211,6 +4216,9 @@ async function ensureDdevStartedInner(
           if (error instanceof DdevRestoreRefused) throw error;
           // Losing the host client can leave the restore running inside the runner.
           if (!(await lifecycleLockFree(existing))) throw unknownLifecycleLock();
+          // A joining Gate 2 needs the command exit only if this runner still owes the restore.
+          if (error instanceof DdevSnapshotRestoreError && typeof error.code === 'number')
+            result.replayExitCode = error.code;
           log.warn(
             { cause: safeErrorDetails(error), taskId },
             'the DDEV database is still owed its restore',
@@ -4218,7 +4226,8 @@ async function ensureDdevStartedInner(
         }
         scope.throwIfAborted();
       }
-      return existing; // already serving — don't re-boot (preserves an imported DB)
+      return result; // already serving — don't re-boot (preserves an imported DB)
+    }
     case 'warm-start': {
       // Container + nested dockerd are alive; only the DDEV project is down (e.g.
       // a worker hot-reload SIGKILLed an in-flight `ddev` op mid-restart). Restart
@@ -4280,7 +4289,7 @@ async function ensureDdevStartedInner(
             verifyWarmStart: true,
           });
         }
-        return existing;
+        return { handle: existing };
       }
       // A failed start (including a lost exec or lock deadline) says nothing about the
       // nested store, so the runner and its live DB are kept. The message carries the
@@ -4317,7 +4326,7 @@ async function ensureDdevStartedInner(
       const result = await backupWithOverrideInTurn(handle, pin, startAndRestore);
       if ('refusal' in result) throw new DdevSnapshotRestoreError(result.refusal, result.code);
     }
-    return handle;
+    return { handle };
 
     async function startAndRestore() {
       scope.throwIfAborted();
@@ -4544,11 +4553,11 @@ export async function retireDdevRunner(
             return existing;
           }
           // Starts a stopped project, which is the only kind DDEV can save a database from.
-          const handle = await ensureDdevStartedInner(taskId, repoSubpath, {}, scope);
+          const initial = await ensureDdevStartedInner(taskId, repoSubpath, {}, scope);
           return reconcileDdevAccess(
             taskId,
             repoSubpath,
-            handle,
+            initial,
             { removalGuard, removeOnly: true },
             scope,
           );
@@ -4583,7 +4592,7 @@ async function runAccessSnapshot(
 async function reconcileDdevAccess(
   taskId: string,
   repoSubpath: string,
-  handle: DdevRunnerHandle,
+  initial: DdevStartResult,
   opts: {
     onProgress?: (line: string) => void;
     onPhase?: (line: string) => void;
@@ -4593,7 +4602,8 @@ async function reconcileDdevAccess(
     removeOnly?: boolean;
   },
   scope: DdevBootScope,
-): Promise<DdevRunnerHandle> {
+): Promise<DdevStartResult> {
+  const { handle } = initial;
   const onPhase = opts.onPhase ?? opts.onProgress;
   const directAccess = await resolveTaskDirectAccess(taskId).catch(failRunnerStart);
   const id = await taskRunnerId(handle);
@@ -4614,7 +4624,7 @@ async function reconcileDdevAccess(
   scope.throwIfAborted();
   const accessChanged = directAccess !== (ports !== null);
   const outdated = mounts !== RUNNER_MOUNTS_VERSION;
-  if (!accessChanged && !outdated) return handle;
+  if (!accessChanged && !outdated) return initial;
   // Ask DDEV for its merged configuration, including config.*.yaml overrides. Absence
   // of a reachable DB is not proof that none is configured: only explicit omission
   // can waive the snapshot, including SQLite projects configured with omit_containers.
@@ -4627,7 +4637,7 @@ async function reconcileDdevAccess(
     // left as it is, since replacing it without a snapshot would drop the database.
     const ended = await restoreStore(taskHasEnded(taskId));
     scope.throwIfAborted();
-    if (ended) return handle;
+    if (ended) return initial;
     // A database still owed a restore has nothing to save, and a snapshot of it would outrank the
     // one it is owed.
     if (await ddevHoldsUnrestoredWork(handle, taskId)) {
@@ -4636,7 +4646,7 @@ async function reconcileDdevAccess(
           `Cannot recreate the DDEV runner with updated mounts. ${await restoreStore(keepDdevDatabase(taskId))}`,
         );
       log.warn({ taskId }, await restoreStore(keepDdevDatabase(taskId)));
-      return handle;
+      return initial;
     }
     scope.throwIfAborted();
     // Re-read after the guard before deciding whether to save the live database.
@@ -4682,7 +4692,7 @@ async function reconcileDdevAccess(
     !(await removeDdevRunner(taskId, handle, scope, opts.removalGuard, !hasDatabase)) ||
     opts.removeOnly
   )
-    return handle;
+    return initial;
   scope.throwIfAborted();
   const replacement = await ensureDdevStartedInner(
     taskId,
@@ -4698,7 +4708,7 @@ async function reconcileDdevAccess(
   // Keep the previous recovery point until the replacement restored the new slot.
   // A failed restore throws above and retains both copies for recovery.
   if (accessSnapshot?.previous) {
-    await cleanupAccessSnapshot(replacement, accessSnapshot.previous, opts);
+    await cleanupAccessSnapshot(replacement.handle, accessSnapshot.previous, opts);
     scope.throwIfAborted();
   }
   return replacement;

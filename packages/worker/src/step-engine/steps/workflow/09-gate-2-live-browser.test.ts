@@ -598,7 +598,22 @@ describe('gate-2 live browser bring-up', () => {
     },
   );
 
-  it('keeps a failed serving replay out of the Reject diagnosis', async () => {
+  it('keeps a restore command exit on a reused runner in Reject', async () => {
+    const reason = 'The DDEV database could not be restored. Retry.';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      new DdevRestoreRefused('restore_failed', reason, 1),
+    );
+    const detected = await detect();
+    expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(output.runtimeErrors).toContain(reason);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
+  });
+
+  it('keeps a serving refusal without a command exit out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(
       new DdevRestoreRefused('restore_failed', 'The DDEV database could not be restored. Retry.'),
     );

@@ -987,14 +987,14 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const collision = err instanceof RunnerCollisionError;
       const useGenericReason =
         !collision && (acquiring === 'app' || err instanceof RunnerProbeError);
-      // A busy or unreadable lifecycle lock, unverified runner ownership and a failed
-      // database replay all block acquisition before the browser can test the app.
+      // A lock or ownership refusal blocks acquisition. An owed restore does too,
+      // unless the replay command failed and the project's dump may need repair.
       const runnerRefused =
         err instanceof DdevRestoreRefused &&
         (err.reason === 'probe-unknown' ||
           err.reason === 'busy' ||
           err.reason === 'foreign-runner' ||
-          err.reason === 'restore_failed');
+          (err.reason === 'restore_failed' && err.replayExitCode === undefined));
       const acquisitionFailed =
         acquiring === 'state' ||
         collision ||

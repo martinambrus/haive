@@ -1017,6 +1017,14 @@ describe('serving replay', () => {
     });
   }
 
+  it('keeps a failed replay handshake distinct from a command exit', async () => {
+    h.locked.mockReturnValueOnce('unconfirmed');
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toMatchObject({ reason: 'restore_failed' });
+    expect((error as DdevRestoreRefused).replayExitCode).toBeUndefined();
+    expect(ran('ddev snapshot restore saved')).toBe(false);
+  });
+
   it('refuses the running app and keeps the failed restore owed', async () => {
     failReplay();
     const result = await ensureAppServing(servingContext()).catch((error: unknown) => error);
@@ -1171,7 +1179,7 @@ describe('serving replay', () => {
       if (first === 'import') results.reverse();
       expect(results[0]).toMatchObject({
         status: 'rejected',
-        reason: { reason: 'restore_failed' },
+        reason: { reason: 'restore_failed', replayExitCode: 1 },
       });
       expect(results[1]).toMatchObject({ status: 'fulfilled', value: { taskId: task } });
       expect(onReady).not.toHaveBeenCalled();
