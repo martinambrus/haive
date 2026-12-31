@@ -660,6 +660,13 @@ describe('step failure diagnostics', () => {
 });
 
 describe('step run titles through the real runner', () => {
+  const retryOutput = {
+    'apply-retry': 'shape rejected',
+    orphan: 'PRIVATE_ORPHAN',
+    truncation: 'PRIVATE_TRUNCATION',
+    capability: 'PRIVATE_CAPABILITY',
+  };
+
   async function dispatch(
     mode: string,
     runTitle?: (args: import('@haive/shared/step').LlmBuildArgs) => string | null,
@@ -679,7 +686,7 @@ describe('step run titles through the real runner', () => {
     if (mode === 'apply-retry' || mode === 'reroll') step.llm!.retry = { maxAttempts: 3 };
     if (mode === 'apply-retry')
       step.apply = async () => {
-        throw new Error('shape rejected');
+        throw new Error(retryOutput['apply-retry']);
       };
     if (mode === 'reroll') step.llm!.shouldRetryPreForm = () => true;
     if (mode === 'continuation')
@@ -716,12 +723,12 @@ describe('step run titles through the real runner', () => {
         exitCode: mode === 'orphan' ? null : mode === 'truncation' || mode === 'capability' ? 1 : 0,
         errorMessage:
           mode === 'truncation'
-            ? OUTPUT_TRUNCATION_HEADLINE
+            ? `${OUTPUT_TRUNCATION_HEADLINE}: ${retryOutput.truncation}`
             : mode === 'capability'
-              ? MODEL_CAPABILITY_HEADLINES.no_image_support
+              ? `${MODEL_CAPABILITY_HEADLINES.no_image_support}: ${retryOutput.capability}`
               : null,
         parsedOutput: {},
-        rawOutput: '{}',
+        rawOutput: mode === 'orphan' ? retryOutput.orphan : '{}',
         mode: 'cli',
       };
       state.cliInvocationHistory = [{ ...state.cliInvocationRow }];
@@ -759,9 +766,9 @@ describe('step run titles through the real runner', () => {
     },
   );
 
-  it.each(['apply-retry', 'orphan', 'truncation', 'capability'])(
+  it.each(Object.entries(retryOutput))(
     'logs the invocation id without the output when retrying %s',
-    async (mode) => {
+    async (mode, output) => {
       const lines = captureRunnerLogs();
       const { result } = await dispatch(mode);
       expect(result.status).toBe('waiting_cli');
@@ -770,7 +777,7 @@ describe('step run titles through the real runner', () => {
         .find((line) => line.invocationId === 'prior' && line.level === 40);
       expect(warning).toBeDefined();
       expect(warning).not.toHaveProperty('message');
-      expect(lines.join('')).not.toContain('shape rejected');
+      expect(lines.join('')).not.toContain(output);
     },
   );
 

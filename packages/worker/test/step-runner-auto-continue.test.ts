@@ -212,15 +212,22 @@ function refusedByRowGuard(cond: unknown, status: unknown): boolean {
   return values.includes('pending') && status !== 'pending';
 }
 
-/** The claim's task fence, evaluated against the mock task row: its epoch and a status outside the
- *  refused set. */
+// The identity clear adds owner, pointer and liveness checks to the claim fence.
+// An omitted predicate must allow the write so a weakened fence fails the stale-pass tests.
 function taskFenceHolds(cond: unknown, task: Record<string, unknown> | null): boolean {
   if (!task) return false;
   const values = conditionValues(cond);
-  const epoch = values.find((v) => typeof v === 'number');
-  const refused = values.filter((v) => typeof v === 'string' && v !== task.id);
+  const columns = conditionColumns(cond);
+  const numbers = conditionNumbers(cond);
+  const epoch = columns.includes('orchestration_epoch') ? numbers.shift() : undefined;
   return (
-    (epoch === undefined || epoch === task.orchestrationEpoch) && !refused.includes(task.status)
+    (!columns.includes('id') || values.includes(task.id)) &&
+    (epoch === undefined || epoch === task.orchestrationEpoch) &&
+    !values.includes(task.status) &&
+    (!columns.includes('user_id') || values.includes(task.userId)) &&
+    (!columns.includes('current_step_id') || values.includes(task.currentStepId)) &&
+    (!columns.includes('current_round') || numbers[0] === task.currentRound) &&
+    nullPredicatesHold(cond, task)
   );
 }
 
@@ -1067,6 +1074,34 @@ describe('advanceStep auto-continue', () => {
       } finally {
         enabled.mockRestore();
       }
+    },
+  );
+
+  it.each([
+    ['task', { id: 'another-task' }],
+    ['user', { userId: 'another-user' }],
+    ['step', { currentStepId: 'another-step' }],
+    ['round', { currentRound: 4 }],
+    ['dead task', { deadAt: new Date() }],
+    ['stopped task', { status: 'failed' }],
+  ] as const)(
+    'leaves the previous model alone on a skipped canary after a change of %s',
+    async (_, change) => {
+      const step = makeModelHealthStep('workflow') as StepDefinition;
+      const state = freshState();
+      state.taskStepRow.stepId = step.metadata.id;
+      state.taskRow = {
+        id: 'task-1',
+        userId: 'user-1',
+        status: 'running',
+        currentStepId: step.metadata.id,
+        currentRound: 0,
+        orchestrationEpoch: 2,
+        modelIdentity: { served: 'previous-model' },
+        ...change,
+      };
+      await run(state, step, undefined, { epoch: 2 });
+      expect(state.taskRow.modelIdentity).toEqual({ served: 'previous-model' });
     },
   );
 
