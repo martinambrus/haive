@@ -290,15 +290,10 @@ export function readTurnId(result: unknown): string | null {
   return typeof result.turn.id === 'string' && result.turn.id ? result.turn.id : null;
 }
 
-// A late steer and a missing method can share the same RPC code.
-// Classify only for diagnostics, without changing consumption or fallback.
-function steerRefusal(detail: string) {
-  if (/no active turn|turn (?:has )?(?:ended|completed)/i.test(detail)) return 'no_active_turn';
-  if (/turn id mismatch|expected turn|different turn/i.test(detail)) return 'turn_mismatch';
-  if (/method not found|unknown method/i.test(detail)) return 'unsupported_method';
-  if (/stdin is not writable|app-server (?:exited|closed)/i.test(detail)) return 'transport_closed';
-  return 'other';
-}
+// Every app-server error shares one RPC code and its wording is not a contract
+// (docs/architecture/steering.md), so a refusal is logged with one fixed reason.
+// Its detail is server text and stays out of logs.
+const STEER_REJECTED = 'rejected';
 
 export interface CodexAppServerSessionOptions {
   onTurnSent?(): void;
@@ -315,7 +310,7 @@ export interface CodexAppServerSessionOptions {
   onSteerConsumed?: (steerId: string) => void;
   /** The server refused a steer. Logged and left unconsumed; never a transport verdict, because a
    *  steer that races the turn's completion is refused with the same -32600 as a missing method. */
-  onSteerRejected?: (steerId: string, reason: ReturnType<typeof steerRefusal>) => void;
+  onSteerRejected?: (steerId: string, reason: typeof STEER_REJECTED) => void;
   onMcpStartupFailed?(server: string): void;
   /** The tool-usage tally exec-core owns for this invocation, fed every completed item of our
    *  turn. Defaults to a private one with no workdir for callers that never persist it. */
@@ -425,7 +420,7 @@ export function createCodexAppServerSession(
         const idx = sent.indexOf(entry);
         if (idx === -1) return;
         sent.splice(idx, 1);
-        opts.onSteerRejected?.(entry.steerId, steerRefusal(outcome.detail));
+        opts.onSteerRejected?.(entry.steerId, STEER_REJECTED);
       },
     );
   };
