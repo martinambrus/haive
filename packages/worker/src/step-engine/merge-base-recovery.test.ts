@@ -456,6 +456,28 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     },
   );
 
+  it.each(['absent', 'partial'] as const)(
+    'forgets the untouched base tip after setup fails (%s)',
+    async (failure) => {
+      const f = await setup({ cross: true, squash: true, push: true });
+      const { mergeDir } = f.stored();
+      h.crashBeforeMerge = true;
+      await expect(f.run()).rejects.toThrow('worker died before the merge');
+      expect(f.stored().preMergeBaseSha).toBe(f.data.before);
+      await rm(mergeDir, { recursive: true });
+      await git(f.dir, 'commit', '--allow-empty', '-m', 'unrelated checkout change');
+      h.failAdd = failure;
+      expect(await f.run()).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringContaining('git worktree add (base) failed'),
+        },
+      });
+      expect(f.stored().preMergeBaseSha).toBeUndefined();
+      expect(claimFake.claims.has(mergeDir)).toBe(failure === 'partial');
+    },
+  );
+
   it('releases the claim for a missing base directory whose locked registration survives prune', async () => {
     const f = await setup({ cross: true, squash: false, push: false });
     const { mergeDir } = f.stored();

@@ -548,9 +548,16 @@ async function mergeStartTip(state: MergeResolveState, head: string): Promise<st
  *  while `baseShaBefore` is unset, so a state that has one has none to drop. */
 async function withoutUnmergedTip(state: MergeResolveState): Promise<MergeResolveState | null> {
   if (!state.preMergeBaseSha || state.baseShaBefore) return null;
-  return (await revParse(state.mergeDir, 'HEAD')) === state.preMergeBaseSha
-    ? { ...state, preMergeBaseSha: undefined }
-    : null;
+  // Setup can halt with no base checkout, or with a directory where Git
+  // would discover the parent's HEAD. An unreadable branch proves nothing.
+  const tip =
+    state.mode === 'cross-branch'
+      ? await revParse(
+          workspaceAnchor(state.mergeDir).anchor,
+          `refs/heads/${state.baseBranch}^{commit}`,
+        ).catch(() => null)
+      : await revParse(state.mergeDir, 'HEAD');
+  return tip === state.preMergeBaseSha ? { ...state, preMergeBaseSha: undefined } : null;
 }
 
 async function taskRepositoryId(db: Database, taskId: string): Promise<string | null> {
@@ -1279,6 +1286,15 @@ async function dispatchFixAgent(
   return { kind: 'ok', invId };
 }
 
+/** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
+ *  halt's own transaction: its status write fences out every write of this pass that follows it. */
+const forgetTipBeforeHalt =
+  (current: TaskStepRow, from: MergeResolveState) =>
+  async (tx: DbHandle): Promise<void> => {
+    const cleared = await withoutUnmergedTip(from);
+    if (cleared) await saveMergeState(tx, current.id, cleared);
+  };
+
 type BeforeHalt = (tx: Tx, canRetireBase: boolean) => Promise<void>;
 
 async function halt(
@@ -1564,6 +1580,7 @@ export const resolveMergePhase: typeof resolveMergePhaseInMove = (...args) =>
             error.state,
             error,
             'base worktree setup failed',
+            forgetTipBeforeHalt(args[2], error.state),
           );
         if (!(error instanceof ForeignIntegrationMerge)) throw error;
         return haltRefused(args[0], args[3], args[2], args[4], error.state, error.message);
@@ -1998,15 +2015,6 @@ async function resolveMergePhaseInMove(
   const checkPush = state.phase === 'pushing' && state.pushAfterMerge && !state.pushed;
   if (retryUpdate && !checkPush) await saveMergeState(db, current.id, retryUpdate);
 
-  /** A halt's `beforeRecord` that drops the tip recorded ahead of the merge (see `withoutUnmergedTip`), in the
-   *  halt's own transaction: its status write fences out every write of this pass that follows it. */
-  const forgetTipBeforeHalt =
-    (from: MergeResolveState) =>
-    async (tx: DbHandle): Promise<void> => {
-      const cleared = await withoutUnmergedTip(from);
-      if (cleared) await saveMergeState(tx, current.id, cleared);
-    };
-
   if (state.phase !== 'done') {
     const claim = await claimMergeDir(db, {
       mergeDir: state.mergeDir,
@@ -2022,7 +2030,7 @@ async function resolveMergePhaseInMove(
         null,
         `${checkoutName(ctx, state.mergeDir)} is in use. Task "${claim.holder.title}" (${claim.holder.id}) is still merging into ${state.baseBranch}, so retry once it finishes.`,
         'merge dir in use',
-        forgetTipBeforeHalt(state),
+        forgetTipBeforeHalt(current, state),
       );
     }
   }
@@ -2047,7 +2055,7 @@ async function resolveMergePhaseInMove(
       ctx,
       pending,
       worktreePath,
-      forgetTipBeforeHalt(pending),
+      forgetTipBeforeHalt(current, pending),
     );
     if ('halted' in putBackFirst) return putBackFirst.halted;
     current = putBackFirst.current;
