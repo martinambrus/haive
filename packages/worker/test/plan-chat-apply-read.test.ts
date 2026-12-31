@@ -16,6 +16,8 @@ async function fixture() {
   const fake = createFakeDb({
     repositories: schema.repositories,
     tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    cliInvocations: schema.cliInvocations,
     planNodes: schema.planNodes,
     planNodeEdges: schema.planNodeEdges,
     planNodeMessages: schema.planNodeMessages,
@@ -26,6 +28,11 @@ async function fixture() {
     id: id(90),
     userId: id(91),
     repositoryId: id(92),
+    currentStepId: '01-plan-chat',
+    currentRound: 0,
+    status: 'running',
+    orchestrationEpoch: 0,
+    deadAt: null,
     metadata: { planNodeId: id(2) },
   });
   const base = {
@@ -83,10 +90,99 @@ async function fixture() {
     const turns = await db.select().from(schema.planNodeMessages);
     return { result, last: turns.at(-1) };
   };
-  return { db, detected, node, answer, ctx };
+  return { db, detected, node, answer, ctx, fake };
 }
 
 describe('plan chat patches use the dispatch read', () => {
+  async function replayFixture() {
+    const { ctx, detected, fake } = await fixture();
+    const taskStepId = id(95);
+    const llmInvocationId = id(96);
+    fake.insert(schema.taskSteps, {
+      id: taskStepId,
+      taskId: ctx.taskId,
+      stepId: '01-plan-chat',
+      round: 0,
+      status: 'waiting_cli',
+      rerunGeneration: 0,
+      applyReceipt: null,
+    });
+    fake.insert(schema.cliInvocations, {
+      id: llmInvocationId,
+      taskId: ctx.taskId,
+      taskStepId,
+      cliProviderId: id(97),
+      endedAt: new Date(),
+      supersededAt: null,
+      consumedAt: null,
+    });
+    const answer = () =>
+      planChatStep.apply(
+        {
+          ...ctx,
+          taskStepId,
+          round: 0,
+          epoch: 0,
+          rerunGeneration: 0,
+          throwIfCancelled() {},
+        } as never,
+        {
+          detected,
+          formValues: {},
+          llmInvocationId,
+          iteration: 0,
+          previousIterations: [],
+          llmOutput: {
+            reply: 'Added a queue.',
+            ops: [{ op: 'upsert', nodeRef: 'q', title: 'Queue', parentRef: id(1), ordinal: 1 }],
+            taskProposal: {
+              nodeRefs: ['q'],
+              title: 'Build it',
+              description: '',
+              reason: '',
+              role: 'implements',
+            },
+          },
+        },
+      );
+    const queues = () => fake.rows(schema.planNodes).filter((n) => n.title === 'Queue');
+    return { fake, answer, queues };
+  }
+
+  it('rolls back the new node when the patch receipt cannot be saved', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeUpdate = (table) => {
+      if (table === schema.taskSteps) throw new Error('lost receipt');
+    };
+    await expect(answer()).rejects.toThrow('lost receipt');
+    expect(queues()).toHaveLength(0);
+  });
+
+  it('recovers a crash between the patch and the assistant reply', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table === schema.planNodeMessages) throw new Error('lost reply');
+    };
+    await expect(answer()).rejects.toThrow('lost reply');
+    fake.hooks.beforeInsert = null;
+    expect(queues()).toHaveLength(1);
+    const first = queues()[0]!.id;
+    const replay = await answer();
+    expect(queues()).toHaveLength(1);
+    expect(replay).toMatchObject({ applied: true, created: 1, proposedTaskNodes: 1, error: null });
+    expect(await answer()).toEqual(replay);
+    expect(fake.rows(schema.planNodeMessages).filter((m) => m.role === 'assistant')).toEqual([
+      expect.objectContaining({
+        body: 'Added a queue.',
+        cliProviderId: id(97),
+        patchJson: expect.objectContaining({
+          outcome: { applied: 1 },
+          taskProposal: expect.objectContaining({ nodeRefs: [first] }),
+        }),
+      }),
+    ]);
+  });
+
   it('recovers the whole original from durable history after clearing all step output', async () => {
     const f = await fixture();
     const original = 'original '.repeat(2300);

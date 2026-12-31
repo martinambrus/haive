@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, type DbTx } from '@haive/database';
 import type { StepContext } from './step-definition.js';
 import { assertOwnsStep, StepSupersededError, taskWriteTarget } from './step-ownership.js';
 
@@ -9,7 +9,7 @@ type Receipt = NonNullable<typeof schema.taskSteps.$inferSelect.applyReceipt>;
 /** Short metadata transactions only: never hold a connection while an external effect runs. */
 export async function withReceipt<T>(
   ctx: StepContext,
-  fn: (receipt: Receipt | null, write: (receipt: Receipt) => Promise<void>) => Promise<T>,
+  fn: (receipt: Receipt | null, write: (receipt: Receipt) => Promise<void>, tx: DbTx) => Promise<T>,
 ): Promise<T> {
   ctx.throwIfCancelled();
   return ctx.db.transaction(async (tx) => {
@@ -26,12 +26,16 @@ export async function withReceipt<T>(
     });
     if (!row || (ctx.rerunGeneration != null && row.rerunGeneration !== ctx.rerunGeneration))
       throw new StepSupersededError(ctx.taskStepId);
-    return fn(row.applyReceipt ?? null, async (receipt) => {
-      await tx
-        .update(schema.taskSteps)
-        .set({ applyReceipt: receipt })
-        .where(eq(schema.taskSteps.id, ctx.taskStepId));
-    });
+    return fn(
+      row.applyReceipt ?? null,
+      async (receipt) => {
+        await tx
+          .update(schema.taskSteps)
+          .set({ applyReceipt: receipt })
+          .where(eq(schema.taskSteps.id, ctx.taskStepId));
+      },
+      tx,
+    );
   });
 }
 

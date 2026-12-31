@@ -1,11 +1,18 @@
 import { createHash } from 'node:crypto';
 import { retryPlanPatch } from '../../../plan/patch-retry.js';
 import { asc, eq, and } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { schema, LATE_LOCK_WAIT_MS } from '@haive/database';
 import { CONFIG_KEYS, configService, type FormSchema } from '@haive/shared';
-import { PlanPatchError, loadPlanNodes, loadPlanEdges } from '@haive/shared/plan';
+import {
+  PlanPatchError,
+  loadPlanNodes,
+  loadPlanEdges,
+  type ApplyPlanPatchResult,
+} from '@haive/shared/plan';
 import { PLAN_CHAT_MESSAGE_MAX_CHARS, PLAN_CHAT_MESSAGE_LIMIT_TEXT } from '@haive/shared/schemas';
-import type { StepDefinition } from '../../step-definition.js';
+import { withReceipt } from '../../apply-receipt.js';
+import { StepSupersededError } from '../../step-ownership.js';
+import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { writePlanMirror } from '../../../plan/mirror.js';
 import {
   chatPlanContext,
@@ -174,6 +181,44 @@ function buildChatPrompt(d: PlanChatDetect, maxChars = PLAN_EXPANSION_CONTEXT_MA
 
 function needsEdit(d: PlanChatDetect): boolean {
   return (d.pendingQuestion?.length ?? 0) > PLAN_CHAT_MESSAGE_MAX_CHARS;
+}
+
+// The runner needs the unconsumed invocation to supply the same reply on recovery.
+// Claim it on the locked step instead, retaining the generated node ids and partial results.
+function applyChatPatch(
+  ctx: StepContext,
+  repositoryId: string,
+  invocationId: string | null | undefined,
+  patch: Parameters<typeof applyAgentPatch>[1],
+) {
+  const options = { repositoryId, sourceTaskId: ctx.taskId, requireAllUpdateVersions: true };
+  if (!invocationId) return retryPlanPatch(() => applyAgentPatch(ctx.db, patch, options));
+  return retryPlanPatch(() =>
+    withReceipt(ctx, async (receipt, write, tx) => {
+      if (receipt) {
+        if (
+          receipt.kind !== 'plan-chat' ||
+          receipt.id !== invocationId ||
+          receipt.input !== repositoryId ||
+          !receipt.result?.patch
+        )
+          throw new StepSupersededError(ctx.taskStepId);
+        return receipt.result.patch as ApplyPlanPatchResult;
+      }
+      const applied = await applyAgentPatch(tx, patch, {
+        ...options,
+        // A repository delete can already hold the repository while waiting for this step.
+        repositoryLockTimeoutMs: LATE_LOCK_WAIT_MS,
+      });
+      await write({
+        kind: 'plan-chat',
+        id: invocationId,
+        input: repositoryId,
+        result: { patch: applied },
+      });
+      return applied;
+    }),
+  );
 }
 
 export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
@@ -404,14 +449,7 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
         result.summary = patch.summary ?? '';
         try {
           if (patch.ops.length > 0) {
-            const repositoryId = d.repositoryId;
-            const res = await retryPlanPatch(() =>
-              applyAgentPatch(ctx.db, patch, {
-                repositoryId,
-                sourceTaskId: ctx.taskId,
-                requireAllUpdateVersions: true,
-              }),
-            );
+            const res = await applyChatPatch(ctx, d.repositoryId, args.llmInvocationId, patch);
             result.applied = true;
             dropped = res.dropped;
             strippedCodeLinks = res.strippedCodeLinks;
@@ -437,6 +475,9 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             }
           }
         } catch (err) {
+          // A lost transaction acknowledgement may hide a committed receipt. Never
+          // publish a failure in place of its reply or swallow an ownership refusal.
+          if (args.llmInvocationId && !(err instanceof PlanPatchError)) throw err;
           if (err instanceof PlanPatchError && err.kind === 'repository_gone') throw err;
           // A conflict is reported to the USER rather than retried: the plan moved
           // under the agent, and the next turn re-reads it anyway.
@@ -471,7 +512,8 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             .where(eq(schema.cliInvocations.id, args.llmInvocationId))
             .limit(1)
         : [];
-      await ctx.db.insert(schema.planNodeMessages).values({
+      const reply = ctx.db.insert(schema.planNodeMessages).values({
+        ...(args.llmInvocationId ? { id: args.llmInvocationId } : {}),
         nodeId: d.nodeId,
         taskId: ctx.taskId,
         cliProviderId: invocation?.cliProviderId ?? null,
@@ -496,6 +538,11 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             }
           : null,
       });
+
+      // A lost done write can also replay a turn whose transcript insert succeeded.
+      if (args.llmInvocationId)
+        await reply.onConflictDoNothing({ target: schema.planNodeMessages.id });
+      else await reply;
 
       try {
         await writePlanMirror(ctx.db, d.repositoryId, ctx.repoPath);
