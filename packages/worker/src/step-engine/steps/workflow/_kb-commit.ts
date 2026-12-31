@@ -244,11 +244,20 @@ export async function commitKnowledgeTrees(
     credentialWarning = stagedCredentialsWarning(scan);
     if (scan.hits.length || scan.omitted) {
       throw new KnowledgeCredentialError(
-        'Commit refused. Remove the possible credentials or deselect the affected changes and submit again.\n\n' +
+        'Commit refused. Remove the possible credentials from the named files (at the knowledge-base commit step you can also untick them) and submit again.\n\n' +
           credentialWarning,
         { notice: true, reuseFormValues: true },
       );
     }
+    // `git commit --only` takes the worktree bytes, and the scan read the index: a file
+    // written while the scan ran would be committed unscanned.
+    const drift = await gitRun(workspace, ['diff', '--quiet', '--', ...scope]);
+    if (drift.code === 1)
+      throw new ReopenStepFormError(
+        'A knowledge-base file changed while it was being committed. Review it and submit again.',
+        { notice: true, reuseFormValues: true },
+      );
+    if (drift.code !== 0) throw new Error(`git diff failed (exit ${drift.code})`);
     if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
   } catch (error) {
     await restoreKnowledgeIndex(

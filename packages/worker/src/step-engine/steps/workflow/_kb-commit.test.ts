@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import * as gitCommit from '../../../repo/git-commit.js';
 import * as gitExec from '../../../repo/git-exec.js';
+import * as stagedCredentials from './_staged-credentials.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import {
@@ -381,6 +382,38 @@ describe('revertKnowledgeBase', () => {
     } finally {
       commit.mockRestore();
     }
+  });
+
+  it('reopens instead of committing a file written while the scan ran', async () => {
+    await makeRepo(true);
+    await writeFile(tracked(), 'reviewed');
+    const scan = stagedCredentials.scanStagedCredentials;
+    const spy = vi
+      .spyOn(stagedCredentials, 'scanStagedCredentials')
+      .mockImplementationOnce(async (...args) => {
+        const result = await scan(...args);
+        await writeFile(tracked(), 'written during the scan');
+        return result;
+      });
+    const head = async () => (await exec('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout;
+    const before = await head();
+    const empty = { findFirst: async () => null };
+    try {
+      await expect(
+        commitKnowledgeTrees({
+          workspace: repo,
+          paths: [KB_DIR + '/tracked.md'],
+          message: 'sync',
+          db: { query: { users: empty, tasks: empty } } as never,
+          taskId: 't',
+          userId: 'u',
+        }),
+      ).rejects.toThrow(/changed while it was being committed/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await head()).toBe(before);
+    expect(await readFile(tracked(), 'utf8')).toBe('written during the scan');
   });
 
   it('rolls back only its staging on commit failure, including a partially staged personal file', async () => {
