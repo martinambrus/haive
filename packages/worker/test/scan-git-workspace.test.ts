@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import {
   chmod,
@@ -86,7 +87,7 @@ it('creates and reopens a bare repository with only Haive config and borrowed ob
     expect((await handle.run(['cat-file', '-t', oid])).stdout.trim()).toBe('commit');
     expect(await readdir(path.join(store(), 'objects'))).toEqual(['info', 'pack']);
     expect(await readFile(path.join(store(), 'objects/info/alternates'), 'utf8')).toBe(
-      '/proc/self/fd/4\n',
+      `${path.join(root, 'source/.git/objects')}\n`,
     );
     expect((await handle.run(['config', '--local', '--list'])).stdout.trim().split('\n')).toEqual([
       'core.repositoryformatversion=0',
@@ -171,7 +172,7 @@ it('serializes use against cleanup, removes with task scratch, and expires the h
     },
   } as never;
   const cleanup = scratch.cleanupTaskScratchWorkspace(db, taskId);
-  await Promise.resolve();
+  for (let turn = 0; turn < 10; turn++) await setImmediate();
   expect(looked).toBe(false);
   release();
   await use;
@@ -214,7 +215,7 @@ it('refuses a pre-existing store whose permissions expose config to the sandbox'
   await expect(mod.withScanGitWorkspace(opts(), async () => {})).rejects.toThrow('non-private');
 });
 it('holds scratch until a started unawaited command ends, even when the callback fails', async () => {
-  const runner = await import('../src/repo/git-tool.js');
+  const runner = await import('../src/repo/git-exec.js');
   let finish!: () => void;
   let started!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -222,13 +223,12 @@ it('holds scratch until a started unawaited command ends, even when the callback
   });
   const pending = new Promise<{
     stdout: string;
-    stdoutBytes: Buffer;
     stderr: string;
-    exitCode: number;
+    code: number;
   }>((resolve) => {
-    finish = () => resolve({ stdout: '', stdoutBytes: Buffer.alloc(0), stderr: '', exitCode: 0 });
+    finish = () => resolve({ stdout: '', stderr: '', code: 0 });
   });
-  vi.spyOn(runner, 'runGitTool').mockImplementation(() => {
+  vi.spyOn(runner, 'gitRun').mockImplementation(() => {
     started();
     return pending;
   });
@@ -243,10 +243,82 @@ it('holds scratch until a started unawaited command ends, even when the callback
   const next = scratch.withTaskScratchWorkspace('owner', taskId, async () => {
     entered = true;
   });
-  await Promise.resolve();
+  for (let turn = 0; turn < 10; turn++) await setImmediate();
   expect(entered).toBe(false);
   finish();
   await rejected;
   await next;
   expect(entered).toBe(true);
+});
+
+it.each(['.git', '.git/objects', '.git/objects/pack', '.git/objects/info'])(
+  'refuses a link or non-directory at source %s before every run',
+  async (rel) => {
+    await mod.withScanGitWorkspace(opts(), async (handle) => {
+      const target = path.join(root, 'source', rel);
+      await rm(target, { recursive: true });
+      await symlink(path.join(template, rel), target);
+      await expect(handle.run(['cat-file', '-t', oid])).rejects.toThrow();
+      await rm(target);
+      await writeFile(target, 'not a directory');
+      await expect(handle.run(['cat-file', '-t', oid])).rejects.toThrow();
+    });
+  },
+);
+it.each(['alternates', 'http-alternates'])(
+  'rechecks source objects/info/%s after workspace creation',
+  async (name) => {
+    await mod.withScanGitWorkspace(opts(), async (handle) => {
+      await writeFile(path.join(root, 'source/.git/objects/info', name), '/outside\n');
+      await expect(handle.run(['cat-file', '-t', oid])).rejects.toThrow(name);
+    });
+  },
+);
+it('reads source objects by name behind a private 0750 parent as the worker user', async () => {
+  await chmod(root, 0o750);
+  await chmod(path.join(root, 'source'), 0o700);
+  await mod.withScanGitWorkspace(opts(), async (handle) => {
+    expect((await stat(store())).uid).toBe(process.getuid!());
+    expect((await handle.run(['cat-file', '-t', oid])).stdout.trim()).toBe('commit');
+    expect((await handle.run(['count-objects', '-v'])).stdout).toContain(
+      `alternate: ${path.join(root, 'source/.git/objects')}`,
+    );
+  });
+});
+it('ignores a source commit graph even when its cached tree differs from the stored commit', async () => {
+  const source = path.join(root, 'source');
+  git(source, 'commit-graph', 'write', '--reachable');
+  const graphPath = path.join(source, '.git/objects/info/commit-graph');
+  const graph = await readFile(graphPath);
+  const tree = git(source, 'rev-parse', 'HEAD^{tree}');
+  const treeAt = graph.indexOf(Buffer.from(tree, 'hex'));
+  expect(treeAt).toBeGreaterThan(0);
+  graph.fill(0, treeAt, treeAt + 20);
+  await chmod(graphPath, 0o600);
+  await writeFile(graphPath, graph);
+  await mod.withScanGitWorkspace(opts(), async (handle) => {
+    // Control proves Git actually consults the alternate's cached tree.
+    expect(
+      (
+        await handle.run(['-c', 'core.commitGraph=true', 'log', '-1', '--format=%T', oid])
+      ).stdout.trim(),
+    ).toBe('0'.repeat(40));
+    expect((await handle.run(['log', '-1', '--format=%T', oid])).stdout.trim()).toBe(tree);
+    expect((await handle.run(['config', '--get', 'core.multiPackIndex'])).stdout.trim()).toBe(
+      'false',
+    );
+  });
+});
+it('ignores replacement refs and grafts in the scan store', async () => {
+  const original = git(path.join(root, 'source'), 'cat-file', '-p', oid);
+  await mod.withScanGitWorkspace(opts(), async (handle) => {
+    const replacement = await handle.run(['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      input: Buffer.from(original.replace('fixture', 'replacement') + '\n'),
+    });
+    await handle.run(['update-ref', `refs/replace/${oid}`, replacement.stdout.trim()]);
+    await mkdir(path.join(store(), 'info'));
+    await writeFile(path.join(store(), 'info/grafts'), `${oid} ${oid}\n`);
+    expect((await handle.run(['cat-file', '-p', oid])).stdout.trim()).toBe(original);
+    expect((await handle.run(['rev-list', '--parents', oid])).stdout.trim()).toBe(oid);
+  });
 });

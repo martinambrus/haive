@@ -890,30 +890,6 @@ against the recorded blob id. It returns `ready` with the bytes, `too-large` (wi
 `maxBytes` must be a positive integer of at most `SNAPSHOT_LIMITS.maxReadBytes` (16 MiB), checked before any read.
 Damaged or missing snapshot data throws `SNAPSHOT_INVALID`.
 
-**Scan Git scratch lifecycle**
-
-`repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.
-It creates/reopens `<scratch>/scan.git`, beside `committed-snapshots`, and holds
-`withTaskScratchWorkspace` through the callback and all started Git commands. The handle
-expires on return. The normal task cleanup and boot reaper remove it with scratch after a
-completed/cancelled task settles; failed tasks retain it. No separate lock or reaper exists.
-
-The bare store is private (0700, owned by the Git tool uid); a pre-existing store with
-other ownership or permissions is refused. Haive writes its minimal config, without source
-config, hooks, refs or shallow metadata. Source selection is the caller's responsibility:
-use the managed checkout for clones and writable imports, the person's clone for read-only
-imports. Source `.git/objects` is opened through fs-safe; links and nested `objects/info/alternates`
-or `http-alternates` are refused. Its objects are borrowed without copying through an alternate
-naming inherited descriptor 4. No source path or config reaches Git. Scratch IO also uses
-fs-safe because the surrounding task directory can be sandbox-written. Private ownership
-protects store contents; it does not prevent the parent owner from renaming/removing the store,
-which can fail a run. Same-uid hostile host processes remain outside this isolation boundary.
-
-Commands use `runGitTool`/`runTool`: hardened argv, no system/global or ambient Git config,
-no replacement refs, grafts or lazy fetch, no hooks, bounded output and a default five-minute
-abort. Its `waitForClose` option keeps the section held through child close on errors too. The tool runs unprivileged under a root worker. This service supplies lifecycle and a
-Git handle only; fetch/deepen, ancestry selection and snapshot issuance are separate units.
-
 `InsightLoadOptions`, `InsightLoadResult`, `LoadedInsight` and `InsightSourceRef` are exported
 only through `@haive/shared/step`. A loaded record's stable versioned occurrence `id` hashes its
 complete case-insensitive title/location pair encoded as a JSON array. Dedupe and pick
@@ -1059,6 +1035,38 @@ Rollback removes consumers of the new signal before reverting its host support;
 otherwise a module that imports the constructor fails to load on a host that
 lacks it, which stops the worker from booting. No schema migration or
 stored-state conversion is required, and paid invocation history is retained.
+
+### Scan Git scratch lifecycle
+
+`repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.
+It creates/reopens `<scratch>/scan.git`, beside `committed-snapshots`, and holds
+`withTaskScratchWorkspace` through the callback and all started Git commands. The handle
+expires on return. The callback holds the non-reentrant per-task section: it must not call
+ensure, cleanup, the snapshot issuer or another scan callback for the same task.
+The normal task cleanup and boot reaper remove it with scratch after a completed/cancelled
+task settles; failed tasks retain it. No separate lock or reaper exists.
+
+The bare store is private (0700, owned by the worker user); a pre-existing store with
+other ownership or permissions is refused. Haive writes its minimal config, without source
+config, hooks, refs or shallow metadata. Source selection is the caller's responsibility:
+use the managed checkout for clones and writable imports, the person's clone for read-only
+imports. Before every Git run, fs-safe no-follow lookups by name refuse links in the source
+`.git/objects` path, non-directory `objects`, `objects/pack` or `objects/info`, and nested
+`objects/info/alternates` or `http-alternates`. The alternate names the validated real source
+objects path; Git reads those objects by name, without copying. This uses the same threat
+model as other hardened host Git: the sandbox masks `.git`, and a folder import is the
+person's own clone. Validation does not close a concurrent host rename/link-swap window.
+Scratch IO also uses fs-safe because the surrounding task directory can be sandbox-written.
+Private ownership protects store contents; it does not prevent the parent owner from
+renaming/removing the store, which can fail a run. Same-uid hostile host processes remain
+outside this isolation boundary.
+
+Commands use `repo/git-exec.ts` as the worker user with hardened argv, system/global and
+ambient Git config disabled, `STORED_OBJECTS_GIT_ENV`, lazy fetch disabled, and
+`core.commitGraph=false` / `core.multiPackIndex=false`. Output is bounded and each run has a
+default five-minute abort. Started commands are awaited before releasing the section.
+This service supplies lifecycle and a Git handle only; fetch/deepen, ancestry selection and
+snapshot issuance are separate units. The shared held-Git helper is unchanged.
 
 ### Core-row writes
 

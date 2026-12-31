@@ -23,8 +23,6 @@ export function childFd(slot: number): string {
 }
 
 export interface RunToolOptions {
-  /** Keep held resources fenced until child close, including output overflow and abort errors. */
-  waitForClose?: boolean;
   /** Held descriptors, handed to the child as fd `FIRST_SLOT`, `FIRST_SLOT + 1`, … in order. */
   fds?: readonly FileHandle[];
   /** Streamed to the child's stdin from offset 0; without it stdin is closed. */
@@ -72,15 +70,8 @@ export function runTool(
       killSignal: 'SIGKILL',
     });
     let settled = false;
-    let closed = false;
-    let deferredFailure: { error: unknown } | undefined;
     const fail = (err: unknown) => {
       if (settled) return;
-      if (opts.waitForClose && !closed) {
-        deferredFailure ??= { error: err };
-        proc.kill('SIGKILL');
-        return;
-      }
       settled = true;
       reject(err);
     };
@@ -124,14 +115,9 @@ export function runTool(
     if (opts.interact) proc.stdin?.on('error', fail);
     proc.on('error', fail);
     proc.on('close', async (code) => {
-      closed = true;
       await dialogue;
       input?.destroy();
       if (settled) return;
-      if (deferredFailure) {
-        fail(deferredFailure.error);
-        return;
-      }
       if (code !== null && okExits.includes(code)) {
         settled = true;
         const stdoutBytes = Buffer.concat(stdout);

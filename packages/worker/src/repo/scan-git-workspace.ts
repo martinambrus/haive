@@ -1,4 +1,5 @@
 import type { FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 import {
   ensureDirNoFollow,
   lstatNoFollow,
@@ -6,8 +7,8 @@ import {
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { taskScratchSubpath, withTaskScratchWorkspace } from './scratch-workspace.js';
-import { runGitTool } from './git-tool.js';
-import { EXTRACT_UID, type RunToolOptions } from './tool-spawn.js';
+import { gitRun, type GitRunIo, type GitRunResult } from './git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from './stored-objects.js';
 
 export interface ScanGitWorkspaceOptions {
   userId: string;
@@ -19,31 +20,39 @@ export interface ScanGitWorkspace {
   /** Worker-internal argv only. The handle expires when its enclosing callback returns. */
   run(
     args: readonly string[],
-    options?: Omit<RunToolOptions, 'fds'>,
-  ): ReturnType<typeof runGitTool>;
+    options?: Pick<GitRunIo, 'signal' | 'timeout' | 'maxBuffer' | 'input' | 'encoding'>,
+  ): Promise<GitRunResult>;
 }
 
 const CONFIG = '[core]\n\trepositoryformatversion = 0\n\tbare = true\n';
 
 /** A scan borrows objects, never source config, refs, shallow boundaries or worktree bytes.
  * Hold the existing scratch section through every child exit so cleanup cannot remove its cwd.
- * No source path is resolved by a child: its alternate names inherited descriptor 4. */
+ * Source objects are read by name under the hardened host Git threat model.
+ * The callback holds the non-reentrant per-task section: it must not call ensure, cleanup,
+ * or the snapshot issuer for this same task (including another scan callback). */
 export async function withScanGitWorkspace<T>(
   options: ScanGitWorkspaceOptions,
   use: (workspace: ScanGitWorkspace) => Promise<T>,
 ): Promise<T> {
   const { userId, taskId, repositoryRoot } = options;
   return withTaskScratchWorkspace(userId, taskId, async () => {
-    const source = await openDirNoFollow(repositoryRoot, '.git/objects').catch((cause) => {
-      throw new Error('Scan git refused source .git/objects', { cause });
-    });
+    const sourceObjects = path.resolve(repositoryRoot, '.git/objects');
     let scratch: FileHandle | undefined;
     let store: FileHandle | undefined;
     const pending = new Set<Promise<unknown>>();
     let active = true;
     const checkSource = async () => {
+      for (const rel of ['.git', '.git/objects', '.git/objects/pack', '.git/objects/info']) {
+        const entry = await lstatNoFollow(repositoryRoot, rel, { strict: true });
+        if (
+          (!entry && (rel === '.git' || rel === '.git/objects')) ||
+          (entry && entry.kind !== 'directory')
+        )
+          throw new Error(`Scan git refused source ${rel}`);
+      }
       for (const name of ['alternates', 'http-alternates']) {
-        if (await lstatNoFollow(`/proc/self/fd/${source.fd}`, `info/${name}`, { strict: true }))
+        if (await lstatNoFollow(repositoryRoot, `.git/objects/info/${name}`, { strict: true }))
           throw new Error(`Scan git refused source objects/info/${name}`);
       }
     };
@@ -54,8 +63,8 @@ export async function withScanGitWorkspace<T>(
       await ensureDirNoFollow(storage, rel);
       scratch = await openDirNoFollow(storage, rel);
       const anchor = `/proc/self/fd/${scratch.fd}`;
-      const uid = process.getuid?.() === 0 ? EXTRACT_UID : process.getuid!();
-      const gid = process.getuid?.() === 0 ? EXTRACT_UID : process.getgid!();
+      const uid = process.getuid!();
+      const gid = process.getgid!();
       const owner = { uid, gid };
       // A sandbox owns the task directory. It must not be able to supply a Git config or
       // modify one while Git runs. Refuse an existing store with foreign ownership/mode.
@@ -74,23 +83,48 @@ export async function withScanGitWorkspace<T>(
           fileMode: 0o600,
           owner,
         });
-      await writeFileNoFollow(gitAnchor, 'objects/info/alternates', '/proc/self/fd/4\n', {
+      await writeFileNoFollow(gitAnchor, 'objects/info/alternates', `${sourceObjects}\n`, {
         fileMode: 0o600,
         owner,
       });
-      const held = store;
+      const storePath = path.join(storage, rel, 'scan.git');
+      // Remove ambient Git routing and command config as well as disabling system/global config.
+      const env = Object.fromEntries([
+        ...Object.keys(process.env)
+          .filter((key) => key.startsWith('GIT_'))
+          .map((key) => [key, undefined]),
+        ...Object.entries({
+          ...STORED_OBJECTS_GIT_ENV,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_NO_LAZY_FETCH: '1',
+        }),
+      ]);
       return await use({
         run(args, io = {}) {
           if (!active) return Promise.reject(new Error('Scan git workspace is closed'));
           const run = (async () => {
             await checkSource();
-            return runGitTool(held, args, {
-              ...io,
-              waitForClose: true,
-              maxStdout: io.maxStdout ?? 1024 * 1024,
-              signal: io.signal ?? AbortSignal.timeout(300_000),
-              extraFds: [source],
-            });
+            return gitRun(
+              storePath,
+              [
+                '--git-dir=.',
+                '--bare',
+                '-c',
+                'safe.directory=*',
+                '-c',
+                'core.commitGraph=false',
+                '-c',
+                'core.multiPackIndex=false',
+                ...args,
+              ],
+              env,
+              {
+                ...io,
+                maxBuffer: io.maxBuffer ?? 1024 * 1024,
+                signal: io.signal ?? AbortSignal.timeout(300_000),
+              },
+            );
           })();
           pending.add(run);
           void run.then(
@@ -104,7 +138,7 @@ export async function withScanGitWorkspace<T>(
       active = false;
       // Also fence a caller that started a command without awaiting it.
       await Promise.allSettled(pending);
-      await Promise.all([store?.close(), scratch?.close(), source.close()]);
+      await Promise.all([store?.close(), scratch?.close()]);
     }
   });
 }
