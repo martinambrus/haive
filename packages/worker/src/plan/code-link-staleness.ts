@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { and, eq, inArray } from 'drizzle-orm';
 import { TASK_START_LOCK_TIMEOUT_MS, schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -39,7 +40,10 @@ export async function markPlanCodeLinksStale(
     if (!task?.repositoryId || paths.length === 0) return { marked: 0 };
     return markPlanCodeLinksStaleForPaths(db, task.repositoryId, paths);
   } catch (err) {
-    logger.warn({ err, taskId }, 'plan code-link staleness pass failed (non-fatal)');
+    logger.warn(
+      { ...safeErrorDetails(err), taskId },
+      'plan code-link staleness pass failed (non-fatal)',
+    );
     return { marked: 0 };
   }
 }
@@ -92,12 +96,15 @@ export async function markPlanCodeLinksStaleForPaths(
         'plan code links marked stale for changed paths',
       );
       await flushPlanMirrorForRepository(db, repositoryId).catch((err) => {
-        logger.warn({ err, repositoryId }, 'stale-link mirror refresh failed');
+        logger.warn({ ...safeErrorDetails(err), repositoryId }, 'stale-link mirror refresh failed');
       });
     }
     return { marked: marked.length };
   } catch (err) {
-    logger.warn({ err, repositoryId }, 'plan code-link staleness pass failed (non-fatal)');
+    logger.warn(
+      { ...safeErrorDetails(err), repositoryId },
+      'plan code-link staleness pass failed (non-fatal)',
+    );
     return { marked: 0 };
   }
 }

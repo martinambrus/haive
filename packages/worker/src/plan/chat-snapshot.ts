@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@haive/shared';
 import {
@@ -61,7 +62,10 @@ export async function reapPlanChatSnapshots(anchor = wrapperWorkerRoot()): Promi
     try {
       await removeNoFollow(anchor, `${ROOT}/${entry.name}`, { recursive: true });
     } catch (err) {
-      log.error({ err, entry: entry.name }, 'failed to reap plan chat snapshot');
+      log.error(
+        { ...safeErrorDetails(err), entry: entry.name },
+        'failed to reap plan chat snapshot',
+      );
     }
   }
 }
@@ -70,6 +74,6 @@ export async function reapPlanChatSnapshots(anchor = wrapperWorkerRoot()): Promi
  *  hygiene and every other task must still recover. */
 export async function reapPlanChatSnapshotsAtBoot(anchor?: string): Promise<void> {
   await reapPlanChatSnapshots(anchor).catch((err: unknown) => {
-    log.error({ err }, 'plan chat snapshot reap on boot failed');
+    log.error(safeErrorDetails(err), 'plan chat snapshot reap on boot failed');
   });
 }

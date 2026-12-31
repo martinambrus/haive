@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { applyPlanPatchWithRetry as applyPlanPatch } from '../../../plan/patch-retry.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -186,7 +187,7 @@ export const advisoryDecisionStep: StepDefinition<DecisionDetect, DecisionApply>
     try {
       await writePlanMirror(ctx.db, d.repositoryId, ctx.repoPath);
     } catch (err) {
-      ctx.logger.warn({ err }, 'plan mirror write failed (non-fatal)');
+      ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed (non-fatal)');
     }
 
     return { status, bodyWritten, decision };

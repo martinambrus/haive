@@ -195,6 +195,19 @@ describe('plan chat reply', () => {
     expect(turns).toEqual([]);
   });
 
+  it('keeps bound values out of the stored reply and step output', async () => {
+    const value = ['sample', 'chat', 'body'].join(' ');
+    const cause = Object.assign(new Error(value), { parameters: [value], code: '23505' });
+    vi.mocked(applyAgentPatch).mockRejectedValueOnce(
+      new Error(`query failed: ${value}`, { cause }),
+    );
+    const { db, turns } = fakeDb();
+    const result = await answer(db);
+    expect.soft(turns[0]?.body).toBe('Added it.\n\n_Database operation failed_');
+    expect(result).toMatchObject({ error: 'Database operation failed' });
+    expect(JSON.stringify({ turns, result })).not.toContain(value);
+  });
+
   it('records a patch the applier refused as having landed nothing', async () => {
     // The whole patch rolled back, so a header counting the ops SENT claimed two
     // changes on a turn that made none.

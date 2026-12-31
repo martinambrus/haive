@@ -10,7 +10,7 @@ import { planMirrorErrorsSuppressed } from './error-scope.js';
 import { canonicalUuid, lockRepositoryTasksKey } from '@haive/database';
 import { checkoutMatches, checkoutMissing, type NamedCheckout } from '../repo/checkout-head.js';
 import { admitWatchedRepository } from '../project-state/watch-admission.js';
-import { scrubErrorPaths } from '@haive/shared/logger';
+import { scrubErrorPaths, safeErrorDetails } from '@haive/shared/logger';
 import { createHash } from 'node:crypto';
 import {
   RESOURCE_LIMITS,
@@ -1171,7 +1171,7 @@ export async function advancePlanBaseFromCommit(
       return atTip.code === 0 && atTip.stdout === pushed.stdout;
     });
   } catch (err) {
-    logger.warn({ err, repositoryId }, 'plan base not advanced after push');
+    logger.warn({ ...safeErrorDetails(err), repositoryId }, 'plan base not advanced after push');
   }
 }
 
@@ -1934,7 +1934,11 @@ export async function stampPlanMirrorHashesAtBoot(db: Database): Promise<number>
       // for the next edit, as it did before the checkout policy.
       if (err instanceof PlanMirrorHeldError)
         logger.debug({ repositoryId }, 'plan mirror hash held at boot');
-      else logger.warn({ err, repositoryId }, 'plan mirror hash not stamped at boot');
+      else
+        logger.warn(
+          { ...safeErrorDetails(err), repositoryId },
+          'plan mirror hash not stamped at boot',
+        );
     }
   }
   return stamped;

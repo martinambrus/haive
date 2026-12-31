@@ -41,14 +41,14 @@ it('logs a failed entry and still removes the next snapshot', async () => {
   root = await mkdtemp(join(tmpdir(), 'snapshot-reap-'));
   await createPlanChatSnapshot(root, {} as never);
   await createPlanChatSnapshot(root, {} as never);
-  const error = new Error('EIO');
+  const error = Object.assign(new Error('could not remove entry'), { code: 'EIO' });
   const fs = await vi.importActual<typeof import('@haive/shared/fs-safe')>('@haive/shared/fs-safe');
   mocks.remove.mockRejectedValueOnce(error).mockImplementation(fs.removeNoFollow);
   await expect(reapPlanChatSnapshots(root)).resolves.toBeUndefined();
   expect(mocks.remove).toHaveBeenCalledTimes(2);
   expect(await readdir(join(root, 'plan-chat-snapshots'))).toHaveLength(1);
   expect(mocks.error).toHaveBeenCalledWith(
-    expect.objectContaining({ err: error }),
+    { name: 'Error', code: 'EIO', entry: expect.any(String) },
     expect.stringContaining('snapshot'),
   );
 });
@@ -59,8 +59,5 @@ it('keeps the boot reap non-fatal when the listing itself fails', async () => {
   mocks.readdir.mockRejectedValue(err);
   await expect(reapPlanChatSnapshots(root)).rejects.toBe(err);
   await expect(reapPlanChatSnapshotsAtBoot(root)).resolves.toBeUndefined();
-  expect(mocks.error).toHaveBeenCalledWith(
-    expect.objectContaining({ err }),
-    expect.stringContaining('snapshot'),
-  );
+  expect(mocks.error).toHaveBeenCalledWith({ name: 'Error' }, expect.stringContaining('snapshot'));
 });

@@ -1,7 +1,8 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { and, eq, inArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
-import { retryPlanConflict } from '@haive/shared/plan';
+import { PlanPatchError, retryPlanConflict } from '@haive/shared/plan';
 import { applyPlanPatchWithRetry as applyPlanPatch } from './patch-retry.js';
 import { flushPlanMirrorForRepository } from './mirror.js';
 
@@ -98,7 +99,10 @@ export async function completePlanNodesForTask(db: Database, taskId: string): Pr
         );
       });
       await flushPlanMirrorForRepository(db, repositoryId).catch((err) => {
-        logger.warn({ err, repositoryId }, 'plan mirror refresh after task completion failed');
+        logger.warn(
+          { ...safeErrorDetails(err), repositoryId },
+          'plan mirror refresh after task completion failed',
+        );
       });
     }
     logger.info(
@@ -106,6 +110,13 @@ export async function completePlanNodesForTask(db: Database, taskId: string): Pr
       'plan nodes marked done on task completion',
     );
   } catch (err) {
-    logger.warn({ err, taskId }, 'plan node completion failed (non-fatal)');
+    logger.warn(
+      {
+        ...safeErrorDetails(err),
+        taskId,
+        ...(err instanceof PlanPatchError ? { kind: err.kind } : {}),
+      },
+      'plan node completion failed (non-fatal)',
+    );
   }
 }

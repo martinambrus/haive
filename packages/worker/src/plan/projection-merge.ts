@@ -29,7 +29,7 @@ import {
   settingNameOfFile,
   type ProjectStateRecord,
 } from '@haive/shared/project-state';
-import { logger } from '@haive/shared/logger';
+import { logger, safeErrorMessage } from '@haive/shared/logger';
 import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../repo/git-exec.js';
 import { readGitBlobs } from '../repo/git-blobs.js';
 import { provesUnbornHead } from '../repo/unborn-head.js';
@@ -134,7 +134,7 @@ function mergeStages(stages: Map<Stage, Buffer>): PlanMirror | string {
     );
     return wellFormed(merged) ? merged : 'the merged plan is not a single tree';
   } catch (err) {
-    return `the plans could not be merged (${err instanceof Error ? err.message : String(err)})`;
+    return `the plans could not be merged (${safeErrorMessage(err)})`;
   }
 }
 
@@ -418,7 +418,7 @@ export async function resolveHaiveProjectionConflicts(
     } catch (err) {
       if (err instanceof ReviewWatermarkGitError || err instanceof ReviewWatermarkUnavailableError)
         throw err;
-      why = err instanceof Error ? err.message : String(err);
+      why = safeErrorMessage(err);
     }
     for (const left of await unmergedInState(worktreePath)) {
       why ??= 'the record was left unmerged';

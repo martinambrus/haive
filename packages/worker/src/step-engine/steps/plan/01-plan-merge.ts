@@ -20,7 +20,7 @@ import {
 } from '@haive/shared/plan-merge-admission';
 import { lockPlanMerge } from '@haive/shared/plan';
 import type { Database, DbTx } from '@haive/database';
-import { logger, safeErrorDetails } from '@haive/shared/logger';
+import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import type { StepDefinition } from '../../step-definition.js';
 import { appendStepWarning } from '../../step-ownership.js';
 import {
@@ -1007,7 +1007,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // an abandoned conversation keeps it, which is what makes it resumable.
     await removePlanMergeWorktree(ctx.repoPath);
     await writePlanMirror(ctx.db, d.repositoryId, ctx.repoPath).catch((err: unknown) => {
-      ctx.logger.warn({ err }, 'plan mirror write failed (non-fatal)');
+      ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed (non-fatal)');
     });
 
     result.summary =
@@ -1113,7 +1113,7 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
       if (await skipIfHeld(tx)) return;
       const aborted = await abortGitMerge(worktreePath).catch((err: unknown) => ({
         ok: false as const,
-        detail: err instanceof Error ? err.message : String(err),
+        detail: safeErrorMessage(err),
       }));
       await removePlanMergeWorktree(repoPath);
       // A forced removal takes an open merge with it, so the worktree being gone is what counts.
@@ -1132,7 +1132,7 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
   } catch (err) {
     logger.warn({ ...safeErrorDetails(err), taskId }, 'discarding the cancelled plan merge failed');
     await note(db, 'plan_merge.discard_failed', {
-      error: err instanceof Error ? err.message : String(err),
+      error: safeErrorMessage(err),
     }).catch(() => undefined);
   }
 }

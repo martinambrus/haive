@@ -74,12 +74,7 @@ describe('task completion beside a busy plan', () => {
     await done;
     expect(applyPlanPatch).toHaveBeenCalledTimes(5);
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({
-        err: expect.objectContaining({
-          kind: 'busy',
-          message: 'The plan stayed busy. Try again.',
-        }),
-      }),
+      { name: 'PlanPatchError', kind: 'busy', taskId: '10000000-0000-4000-8000-000000000001' },
       'plan node completion failed (non-fatal)',
     );
     expect(flushPlanMirrorForRepository).not.toHaveBeenCalled();
