@@ -221,6 +221,8 @@ person removes it, or unticks the file at 11b, and submits again. Incomplete cov
 an unreadable or binary file, or a failed Git read) is a warning after the commit, as at gate 3.
 Since `git commit --only` takes the worktree, a check after the scan also reopens the form for
 worktree edits, recreated deletions or outside changes to the index on the selected paths.
+Before the scan, both steps restore the index and reopen the review if a staged file or deletion
+differs from the version 11b checked at submit or 01e recorded in `kbAfter`.
 
 After its commit lands, gate 3 reads the new HEAD sha and the changed files. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
 

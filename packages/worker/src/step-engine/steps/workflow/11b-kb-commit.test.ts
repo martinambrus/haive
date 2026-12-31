@@ -18,6 +18,7 @@ import {
 } from '../../step-definition.js';
 import { holdReopenedForm } from '../../step-runner.js';
 import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
+import * as gitCommit from '../../../repo/git-commit.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import * as warnings from '../../../project-state/branch-revert.js';
@@ -335,6 +336,79 @@ describe('11b knowledge changes', () => {
     const form = step.form!(fresh, next)!;
     return { next, form, row };
   }
+
+  it('reopens 11b for an edit and a recreated deletion just before git add', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await write(dir, mine, 'personal index');
+    await git(dir, ['add', '--', mine]);
+    await write(dir, mine, 'reviewed');
+    await rm(path.join(dir, old));
+    await write(dir, revised, 'unchanged');
+    const detected = await kbCommitStep.detect!(ctx);
+    const args = applyArgs(detected, { commit: true, additionalPaths: [mine, old, revised] });
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    const before = await git(dir, ['ls-files', '-s']);
+    const scan = vi.spyOn(stagedCredentials, 'scanStagedCredentials');
+    const stage = gitCommit.gitStageScopedPaths;
+    vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+      await write(dir, mine, 'later edit');
+      await write(dir, old, 'recreated');
+      return stage(...args);
+    });
+
+    const refusal = kbCommitStep.apply(stubCtx, args);
+    await expect(refusal).rejects.toThrow(mine);
+    await expect(refusal).rejects.toThrow(old);
+    await expect(refusal).rejects.not.toThrow('later edit');
+    expect(scan).not.toHaveBeenCalled();
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(dir, ['ls-files', '-s'])).toBe(before);
+    const { next, form } = await reopenReview(ctx, args, refusal);
+    expect(extractFormDefaults(form).additionalPaths).toEqual([revised]);
+    vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    await kbCommitStep.apply(stubCtx, applyArgs(next, extractFormDefaults(form)));
+    expect((await git(dir, ['show', '--format=', '--name-only'])).trim()).toBe(revised);
+  });
+
+  it('refuses a directory staged in place of a reviewed deletion', async ({ onTestFinished }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await rm(path.join(dir, old));
+    const detected = await kbCommitStep.detect!(ctx);
+    const stage = gitCommit.gitStageScopedPaths;
+    vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+      await mkdir(path.join(dir, old));
+      await write(dir, old + '/new.md', 'unreviewed');
+      return stage(...args);
+    });
+    await expect(
+      kbCommitStep.apply(stubCtx, applyArgs(detected, { commit: true, additionalPaths: [old] })),
+    ).rejects.toMatchObject({ name: 'ReopenStepFormError', message: expect.stringContaining(old) });
+    expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+    expect(await git(dir, ['show', 'HEAD:' + old])).toBe('# Old lesson');
+  });
+
+  it('commits unchanged bytes even when the staged blob exceeds the Git output buffer', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const file = KB + '/résumé.md';
+    await write(dir, file, 'reviewed');
+    const detected = await kbCommitStep.detect!(ctx);
+    const run = gitExec.gitRun;
+    vi.spyOn(gitExec, 'gitRun').mockImplementation((cwd, args, env, io) =>
+      run(cwd, args, env, args[0] === 'cat-file' ? { ...io, maxBuffer: 4 } : io),
+    );
+    await kbCommitStep.apply(
+      stubCtx,
+      applyArgs(detected, { commit: true, additionalPaths: [file] }),
+    );
+    expect(await git(dir, ['show', 'HEAD:' + file])).toBe('reviewed');
+  });
 
   it('keeps unchanged ticks at 11b across a restart after a write during the scan', async ({
     onTestFinished,

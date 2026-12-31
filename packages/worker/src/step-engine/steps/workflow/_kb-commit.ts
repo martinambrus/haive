@@ -22,6 +22,7 @@ import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
 
@@ -178,6 +179,40 @@ async function restoreKnowledgeIndex(
   }
 }
 
+// Staging changes the porcelain metadata. The last line identifies the reviewed
+// worktree version independently of what the person had already staged.
+function reviewedVersion(entry: KnowledgePath) {
+  return entry.identity.slice(entry.identity.lastIndexOf('\n') + 1);
+}
+
+async function matchesStagedKnowledge(
+  workspace: string,
+  staged: ReadonlyMap<string, string>,
+  expected: KnowledgePath,
+) {
+  const key = Buffer.from(expected.path).toString('latin1');
+  const record = staged.get(key);
+  const version = reviewedVersion(expected);
+  if (version === 'absent') {
+    // A literal pathspec also stages children if a directory replaces the deleted file.
+    if (record) return false;
+    for (const path of staged.keys()) if (path.startsWith(key + '/')) return false;
+    return true;
+  }
+  if (!record) return false;
+  const [mode, oid] = record.split(' ', 2);
+  const [kind, digest] = version.split(':');
+  // Git records only the owner execute bit for a regular file.
+  const expectedMode = kind === 'link' ? '120000' : Number(kind) & 0o100 ? '100755' : '100644';
+  if (mode !== expectedMode || !oid) return false;
+  // Read the captured blob by id, since the path can change again after the add.
+  const stdoutHash = createHash('sha256');
+  const blob = await gitRun(workspace, ['cat-file', 'blob', oid], STORED_OBJECTS_GIT_ENV, {
+    stdoutHash,
+  });
+  return blob.code === 0 && stdoutHash.digest('hex') === digest;
+}
+
 /**
  * Stage and commit only selected knowledge files in `workspace`.
  *
@@ -203,14 +238,21 @@ export async function commitKnowledgeTrees(
     userId: string;
     taskId: string;
     signal?: AbortSignal;
-  } & ({ paths: readonly string[] } | { review: KnowledgeReview }),
+  } & (
+    | { paths: readonly string[]; expected?: ReadonlyMap<string, KnowledgePath> }
+    | { review: KnowledgeReview }
+  ),
 ): Promise<KbCommitResult> {
   const { workspace, message } = opts;
   if ('review' in opts) {
     const { review, ...commit } = opts;
     const current = await fingerprintKnowledge(workspace, KB_PATHSPECS, 'commit');
     const { matching: paths } = measuredKnowledgePaths(review, current);
-    const result = await commitKnowledgeTrees({ ...commit, paths });
+    const result = await commitKnowledgeTrees({
+      ...commit,
+      paths,
+      expected: review.kbAfter ? byPath(review.kbAfter) : undefined,
+    });
     // The viewer covers both trees, including files an incomplete agent report omitted.
     const committed = new Set(result.committed ? paths : []);
     const left = current.dirty.map((entry) => entry.path).filter((file) => !committed.has(file));
@@ -244,8 +286,20 @@ export async function commitKnowledgeTrees(
     // The commit snapshot already excluded recovery files. Combining the exclusions with
     // a single literal file can make Git silently skip an untracked addition.
     const scope = await gitStageScopedPaths(workspace, present, absent, []);
-    if (!scope.length) return empty;
+    if (!scope.length && !opts.expected) return empty;
     staged = await knowledgeIndex(workspace, roots);
+    const mismatches: string[] = [];
+    for (const file of paths) {
+      const expected = opts.expected?.get(file);
+      if (expected && !(await matchesStagedKnowledge(workspace, staged, expected)))
+        mismatches.push(file);
+    }
+    if (mismatches.length)
+      throw new KnowledgeCommitRefusedError(
+        listKnowledgePaths(mismatches) +
+          ' changed before staging. Nothing was committed. Review the changes and submit again.',
+      );
+    if (!scope.length) return empty;
     const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
     const scan = await scanStagedCredentials(workspace, { pathspecs: scope, signal: opts.signal });
@@ -349,7 +403,7 @@ function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
 // The worker knows the bytes it wrote, or that it removed the file. A replacement
 // link must never match a regular file, even if its target hashes to the same value.
 export function matchesKnowledgeWrite(entry: KnowledgePath, expected: string | null): boolean {
-  const disk = entry.identity.slice(entry.identity.lastIndexOf('\n') + 1);
+  const disk = reviewedVersion(entry);
   return expected === null
     ? disk === 'absent'
     : /^\d+:/.test(disk) && disk.split(':')[1] === expected;
@@ -513,7 +567,7 @@ export async function knowledgeCommitLanded(
   for (const file of selected) {
     const entry = shown.get(file);
     if (!entry || !landed.has(file)) return false;
-    const disk = entry.identity.slice(entry.identity.lastIndexOf('\n') + 1);
+    const disk = reviewedVersion(entry);
     if (disk !== (await worktreeIdentity(workspace, file))) return false;
   }
   return true;
@@ -647,7 +701,7 @@ const fileList = (paths: readonly string[]) => paths.map((file) => JSON.stringif
 // may change then. The last line still identifies the file's kind, mode and contents.
 function isResetAddition(end: KnowledgePath | undefined, now: KnowledgePath | undefined) {
   if (!end?.indexed || end.tracked || !now || now.indexed) return false;
-  const worktree = end.identity.slice(end.identity.lastIndexOf('\n') + 1);
+  const worktree = reviewedVersion(end);
   return now.identity === '?\n' + worktree || now.identity === '!\n' + worktree;
 }
 

@@ -8,6 +8,7 @@ import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import * as warnings from '../../../project-state/branch-revert.js';
 
 import * as kb from './_kb-commit.js';
+import * as gitCommit from '../../../repo/git-commit.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
@@ -467,6 +468,34 @@ describe('a KB review that did not finish', () => {
     expect(fresh.form!(ctx(db), next, CHANGES)).not.toBeNull();
     return { fresh, next };
   }
+
+  it('reopens 01e for a proposal rewritten just before git add', async () => {
+    const { run, file, db, stamps, detected } = await approvalFixture('reviewed');
+    const target = path.join(detected.worktreePath, file);
+    const scan = vi.spyOn(stagedCredentials, 'scanStagedCredentials');
+    const stage = gitCommit.gitStageScopedPaths;
+    vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+      await writeFile(target, 'later edit');
+      return stage(...args);
+    });
+
+    const answer = { llmOutput: CHANGES, formValues: { applyKbSync: true } };
+    const refusal = apply(detected, answer, db);
+    await expect(refusal).rejects.toThrow(file);
+    await expect(refusal).rejects.not.toThrow('later edit');
+    expect(scan).not.toHaveBeenCalled();
+    expect(stamps).toHaveLength(0);
+    expect(await run('rev-parse', 'HEAD')).toBe(detected.kbAfter!.head);
+    expect(await run('ls-files', '-s')).toBe('');
+    expect(await readFile(target, 'utf8')).toBe('later edit');
+    const { fresh, next } = await restartDuringReopen(detected, refusal, db);
+    await writeFile(target, 'reviewed');
+    await expect(
+      fresh.apply(ctx(db), { detected: next, ...answer, iteration: 0, previousIterations: [] }),
+    ).resolves.toMatchObject({ committed: true });
+    expect(await run('show', 'HEAD:' + file)).toBe('reviewed');
+    expect(stamps).toHaveLength(1);
+  });
 
   it('reopens 01e approval with the original proposal after a write during the scan', async () => {
     const { run, file, db, stamps, context, detected } = await approvalFixture('reviewed');

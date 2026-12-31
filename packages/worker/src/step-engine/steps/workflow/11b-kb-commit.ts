@@ -507,6 +507,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     const result = await commitKnowledgeTrees({
       workspace: workspacePath,
       paths,
+      expected: shown,
       message,
       db: ctx.db,
       userId: ctx.userId,

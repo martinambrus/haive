@@ -1,6 +1,7 @@
 import { withToolOutput } from '../tool-output-error.js';
 import { assertPlanCheckoutOwner } from './checkout-access-scope.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import type { Hash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gitSubcommandIndex, hardenGitArgs } from '@haive/shared/git-args';
 import {
@@ -173,6 +174,8 @@ function abortExitWait(child: ChildProcess, signal: AbortSignal) {
 }
 
 export interface GitRunIo {
+  /** Stream large blobs into the hash without buffering stdout. Use the digest only on success. */
+  stdoutHash?: Hash;
   maxBuffer?: number;
   encoding?: BufferEncoding;
   input?: Buffer;
@@ -292,6 +295,10 @@ async function spawnGit(
     child.stderr?.destroy();
   };
   child.stdout?.on('data', (chunk: Buffer) => {
+    if (output.stdoutHash) {
+      output.stdoutHash.update(chunk);
+      return;
+    }
     const remaining = Math.max(0, maxBuffer - stdoutBytes);
     stdout.push(chunk.subarray(0, remaining));
     stdoutBytes += chunk.length;
