@@ -63,7 +63,7 @@ import { fixTestReviewNotice } from './steps/workflow/_fix-test-edits.js';
 import { resolveInvocationWorkerTree } from '../repo/worktree-git-boundary.js';
 import { upgradeRunConfigSchema, normalizeStepFormValues } from '@haive/shared/schemas';
 import { pollTaskCancellation } from './task-cancellation.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { boundQueryError, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
   and,
@@ -958,7 +958,7 @@ async function resolveLlmPhase(
           (await countTrailingOrphans(db, current.id)) < MAX_ORPHAN_REDISPATCH
         ) {
           ctx.logger.warn(
-            { stepId: stepDef.metadata.id, message },
+            { stepId: stepDef.metadata.id, invocationId: invocation.id },
             'cli invocation orphaned/killed; re-dispatching a fresh invocation',
           );
           await db
@@ -998,7 +998,7 @@ async function resolveLlmPhase(
             : (await countTrailingTruncations(db, current.id)) < 2;
         if (canRetry) {
           ctx.logger.warn(
-            { stepId: stepDef.metadata.id, message, loop: !!stepDef.loop },
+            { stepId: stepDef.metadata.id, invocationId: invocation.id, loop: !!stepDef.loop },
             'cli output truncated; retrying with a fresh (smaller) invocation',
           );
           await updateRow(db, current.id, {
@@ -1046,7 +1046,7 @@ async function resolveLlmPhase(
           )
         ) {
           ctx.logger.warn(
-            { stepId: stepDef.metadata.id, message },
+            { stepId: stepDef.metadata.id, invocationId: invocation.id },
             'model-capability failure; re-dispatching with the learned remedy',
           );
           await db
@@ -5600,9 +5600,15 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           ) {
             const attempt = await countLlmAttempts(db, current.id);
             if (attempt < retry.maxAttempts) {
-              const reason = applyErr instanceof Error ? applyErr.message : String(applyErr);
+              const reason = safeErrorMessage(applyErr);
               ctx.logger.warn(
-                { stepId: meta.id, attempt, maxAttempts: retry.maxAttempts, err: reason },
+                {
+                  ...safeErrorDetails(applyErr),
+                  stepId: meta.id,
+                  invocationId: llmInvocationId,
+                  attempt,
+                  maxAttempts: retry.maxAttempts,
+                },
                 'llm apply failed; retrying with a fresh invocation',
               );
               await updateRow(db, current.id, {
@@ -5946,7 +5952,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     if (cancelled) {
       log.info({ stepId: meta.id, taskId }, 'step aborted by task cancel');
     } else {
-      log.error({ err, stepId: meta.id, taskId }, 'step runner failed');
+      // A step diagnosis can quote model replies or tool output. Bound queries
+      // already have a safe serializer that also retains the query structure.
+      const { name, code } = safeErrorDetails(err);
+      log.error(
+        { err: boundQueryError(err) ? err : { type: name, code }, stepId: meta.id, taskId },
+        'step runner failed',
+      );
     }
     // A pass that threw before opening its row left it pending, which updateRow refuses.
     const writeEnd = (patch: UpdatePatch): Promise<TaskStepRow | null> =>

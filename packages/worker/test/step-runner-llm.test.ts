@@ -91,6 +91,7 @@ import {
   CUSTOM_TOOL_INVALID_REASON,
   advanceStep,
 } from '../src/step-engine/step-runner.js';
+import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { buildPromptStep } from '../src/step-engine/steps/custom/prompt-step.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -537,6 +538,75 @@ function makeProvider(): CliProviderRecord {
   } as CliProviderRecord;
 }
 
+function captureRunnerLogs() {
+  const key = Object.getOwnPropertySymbols(logger).find((s) => s.description === 'pino.stream')!;
+  const stream = (logger as unknown as Record<symbol, { write: (line: string) => void }>)[key]!;
+  const lines: string[] = [];
+  const spy = vi.spyOn(stream, 'write').mockImplementation((line) => {
+    lines.push(line);
+  });
+  onTestFinished(() => spy.mockRestore());
+  return lines;
+}
+
+describe('step failure diagnostics', () => {
+  async function failStep(step: StepDefinition, rawOutput?: string) {
+    const lines = captureRunnerLogs();
+    const state = freshState();
+    state.taskStepRow.stepId = step.metadata.id;
+    if (rawOutput !== undefined) {
+      state.taskStepRow.status = 'waiting_cli';
+      state.cliInvocationRow = { id: 'prior', endedAt: new Date(), exitCode: 0, rawOutput };
+    }
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef: step,
+    });
+    return { result, state, lines };
+  }
+
+  it.each(['detect', 'apply'] as const)(
+    'keeps tool output in the failure shown to the owner only during %s',
+    async (phase) => {
+      const step = baseStep();
+      step[phase] = async () => {
+        throw new Error('git status failed: PRIVATE_STDERR');
+      };
+      const { result, lines } = await failStep(step, phase === 'apply' ? '{}' : undefined);
+      expect(result).toMatchObject({
+        status: 'failed',
+        error: 'git status failed: PRIVATE_STDERR',
+      });
+      expect(lines.join('')).not.toContain('PRIVATE_STDERR');
+    },
+  );
+
+  it.each([
+    ['prose', 'PRIVATE_REPLY'],
+    ['malformed JSON', '```json\nPRIVATE_REPLY\n```'],
+    ['wrong echo', '```json\n{"status":"ok","echo":"PRIVATE_REPLY"}\n```'],
+  ])('keeps the canary reply on the failed step and out of logs for %s', async (_, rawOutput) => {
+    const step = makeModelHealthStep('workflow') as StepDefinition;
+    const { result, state, lines } = await failStep(step, rawOutput);
+    expect(result.status).toBe('failed');
+    expect(state.taskStepRow.errorMessage).toContain(`Model output:\n${rawOutput}`);
+    expect(lines.join('')).not.toContain('PRIVATE_REPLY');
+    expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({
+        msg: 'step runner failed',
+        taskId: 'task-1',
+        stepId: step.metadata.id,
+        err: { type: 'CanaryValidationError', code: 'canary_validation_failed' },
+      }),
+    );
+  });
+});
+
 describe('step run titles through the real runner', () => {
   async function dispatch(
     mode: string,
@@ -634,6 +704,21 @@ describe('step run titles through the real runner', () => {
     async (id) => {
       const { enqueue } = await dispatch(id);
       expect(enqueue.mock.calls[0]?.[0]).toMatchObject({ knowledgeGeneration: 3 });
+    },
+  );
+
+  it.each(['apply-retry', 'orphan', 'truncation', 'capability'])(
+    'logs the invocation id without the output when retrying %s',
+    async (mode) => {
+      const lines = captureRunnerLogs();
+      const { result } = await dispatch(mode);
+      expect(result.status).toBe('waiting_cli');
+      const warning = lines
+        .map((line) => JSON.parse(line))
+        .find((line) => line.invocationId === 'prior' && line.level === 40);
+      expect(warning).toBeDefined();
+      expect(warning).not.toHaveProperty('message');
+      expect(lines.join('')).not.toContain('shape rejected');
     },
   );
 

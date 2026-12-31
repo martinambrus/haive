@@ -1,7 +1,7 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { configService, CONFIG_KEYS, type ModelIdentity } from '@haive/shared';
-import { safeErrorDetails } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails } from '@haive/shared/logger';
 import type { StepContext, StepDefinition } from '../step-definition.js';
 import { extractFencedJson } from './_fenced-json.js';
 import {
@@ -42,6 +42,13 @@ function tail(raw: string): string {
   return t.length > 800 ? `…${t.slice(-800)}` : t;
 }
 
+// The owner needs the reply, including any excerpt quoted by the JSON parser.
+// Keep it out of structured logs even when another error wraps this one.
+class CanaryValidationError extends Error {
+  readonly code = 'canary_validation_failed';
+  readonly [LOG_DETAILS_ONLY] = true;
+}
+
 /**
  * Throw when the raw model output is not the expected health-check sentinel.
  * Distinguishes the failure modes (empty / no fenced JSON / unparseable JSON /
@@ -53,7 +60,7 @@ function tail(raw: string): string {
  */
 export function validateCanary(raw: unknown): void {
   if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
-    throw new Error(
+    throw new CanaryValidationError(
       'Model health check failed: the model returned an empty response. It cannot run this ' +
         'workflow — pick a more capable model or provider.',
     );
@@ -63,7 +70,7 @@ export function validateCanary(raw: unknown): void {
   if (typeof raw === 'string') {
     const body = extractFencedJson(raw);
     if (!body) {
-      throw new Error(
+      throw new CanaryValidationError(
         'Model health check failed: the model did not return a JSON object in a ```json fenced ' +
           'block — it likely ignored the instructions (e.g. replied conversationally). It cannot ' +
           `run this workflow.\n\nModel output:\n${tail(raw)}`,
@@ -72,7 +79,7 @@ export function validateCanary(raw: unknown): void {
     try {
       parsed = JSON.parse(body);
     } catch (err) {
-      throw new Error(
+      throw new CanaryValidationError(
         'Model health check failed: the model emitted a fenced block but its JSON did not parse ' +
           `(${(err as Error).message}). It cannot reliably run this workflow.\n\nModel output:\n${tail(raw)}`,
       );
@@ -86,7 +93,7 @@ export function validateCanary(raw: unknown): void {
   const echoOk = typeof obj?.echo === 'string' && obj.echo.includes(CANARY_TOKEN);
   if (!statusOk || !echoOk) {
     const shown = typeof raw === 'string' ? raw : JSON.stringify(raw);
-    throw new Error(
+    throw new CanaryValidationError(
       'Model health check failed: the model returned JSON but did not follow the instruction to ' +
         'echo the health-check token, so it is not reliably instruction-following. It may not ' +
         `complete this workflow correctly.\n\nModel output:\n${tail(shown)}`,

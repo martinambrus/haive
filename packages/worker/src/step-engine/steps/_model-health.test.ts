@@ -1,11 +1,26 @@
 import { describe, it, expect, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { serializeError } from '@haive/shared/logger';
 import type { ModelIdentity } from '@haive/shared';
 import type { StepContext } from '../step-definition.js';
 import { makeModelHealthStep, validateCanary } from './_model-health.js';
 
 describe('validateCanary', () => {
+  it('keeps the reply out of structured diagnostics even through a wrapper', () => {
+    const reply = 'PRIVATE_REPLY';
+    const failure = vi.fn(validateCanary);
+    expect(() => failure(reply)).toThrow(reply);
+    const err = failure.mock.results[0]!.value;
+    expect(serializeError(err)).toEqual({
+      type: 'CanaryValidationError',
+      code: 'canary_validation_failed',
+    });
+    expect(JSON.stringify(serializeError(new Error('wrapped', { cause: err })))).not.toContain(
+      reply,
+    );
+  });
+
   it('passes on the expected sentinel', () => {
     expect(() =>
       validateCanary('```json\n{"status":"ok","echo":"HAIVE_CANARY_OK"}\n```'),
