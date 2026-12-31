@@ -460,3 +460,16 @@ describe('agent ops are versioned', () => {
     expect(out.decision).toBe('conflict');
   });
 });
+
+describe('unseen proposals control', () => {
+  it.each([{}, { applyOps: 'invalid' }])(
+    'holds proposals without a submitted selection (%j)',
+    async (formValues) => {
+      const { db, stamps } = fakeDb();
+      const out = await apply(detect(), { llmOutput: OPS, formValues }, db);
+      expect(out.summary).toContain('not shown for approval');
+      expect(out.decision).not.toBe('declined');
+      expect(stamps).toHaveLength(0);
+    },
+  );
+});

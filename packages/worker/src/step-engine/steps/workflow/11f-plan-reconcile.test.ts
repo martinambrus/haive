@@ -351,3 +351,16 @@ describe('11f plan reconcile — changed file names', () => {
     expect(prompt).toContain('(2 changed files have names that cannot be listed safely');
   });
 });
+
+describe('unseen proposals control', () => {
+  it.each([{}, { applyOps: 'invalid' }])(
+    'holds proposals without a submitted selection (%j)',
+    async (formValues) => {
+      const out = await apply({ llmOutput: OPS, formValues });
+      expect(out.summary).toContain('not shown for approval');
+      expect(out.summary).toContain('Retry this step');
+      expect(out.decision).not.toBe('declined');
+      expect(out.applied).toBe(0);
+    },
+  );
+});

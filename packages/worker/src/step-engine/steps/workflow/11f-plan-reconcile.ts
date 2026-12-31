@@ -69,7 +69,7 @@ export interface PlanReconcileApply {
   created: number;
   updated: number;
   codeLinked: number;
-  decision: 'applied' | 'declined' | 'nothing_to_do' | 'conflict';
+  decision: 'applied' | 'declined' | 'nothing_to_do' | 'conflict' | 'not_reviewed';
   /** Approved ops the applier dropped, in its own words. Optional: an output
    *  persisted before this existed has none. */
   dropped?: string[];
@@ -376,6 +376,14 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     }
 
     const values = (args.formValues ?? {}) as FormValues;
+    // Only the proposal form has applyOps. Continue on a fallback confirm has none.
+    // An empty array is the person's explicit decline; absence is no review.
+    if (ops.length > 0 && (args.autoSubmitted || !Array.isArray(values.applyOps))) {
+      result.decision = 'not_reviewed';
+      result.summary =
+        'The proposed plan changes were not shown for approval. No plan changes were applied. Retry this step to offer the proposals again.';
+      return result;
+    }
     const ticked = new Set(
       Array.isArray(values.applyOps)
         ? values.applyOps.filter((v): v is string => typeof v === 'string')

@@ -76,23 +76,36 @@ export async function commitKnowledgeTrees(opts: {
 }
 
 /**
- * Discard uncommitted knowledge-base edits in `worktree`.
- *
- * `checkout` restores tracked modifications and deletions, `clean` removes new files.
- * Scoped to the knowledge-base root: investigations are written after the learning gate
- * runs this, and learnings live elsewhere, so neither is affected.
- *
- * Best-effort on purpose — a brand-new repository with no tracked KB makes `checkout` a
- * no-op, and a decline must not fail the step it is declining. A no-answer from git throws; an
- * exit status is still ignored.
- *
- * Shared by the learning gate (11) and the external catch-up (01e) so there is one
- * destructive git path rather than two copies that can drift apart.
+ * Discard uncommitted edits in the caller's reviewed knowledge paths.
+ * Step 11 passes only KB_DIR because it writes learnings separately; 01e passes both trees.
+ * A never-tracked path makes checkout exit nonzero, so verify the resulting status rather
+ * than treating that exit as a failure or claiming that the revert succeeded unchecked.
  */
-export async function revertKnowledgeBase(worktree: string): Promise<void> {
+export async function revertKnowledgeBase(
+  worktree: string,
+  pathspecs: readonly string[],
+): Promise<void> {
   const noAnswer = 'the declined knowledge-base edits could not be reverted: git gave no answer';
-  const checkout = await gitRun(worktree, ['checkout', 'HEAD', '--', KB_DIR]);
-  if (gitGaveNoAnswer(checkout)) throw new Error(noAnswer);
-  const clean = await gitRun(worktree, ['clean', '-fdq', '--', KB_DIR]);
+  // One checkout per path: an unmatched tree must not prevent restoring the other one.
+  for (const spec of pathspecs) {
+    const checkout = await gitRun(worktree, ['checkout', 'HEAD', '--', spec]);
+    if (gitGaveNoAnswer(checkout)) throw new Error(noAnswer);
+  }
+  const clean = await gitRun(worktree, ['clean', '-fdq', '--', ...pathspecs]);
   if (gitGaveNoAnswer(clean)) throw new Error(noAnswer);
+  const status = await gitRun(worktree, [
+    '--no-optional-locks',
+    'status',
+    '--porcelain',
+    '-z',
+    '--untracked-files=all',
+    '--',
+    ...pathspecs,
+  ]);
+  if (status.code !== 0)
+    throw new Error('Knowledge-base revert status could not be read. Retry this step.');
+  if (status.stdout.length > 0)
+    throw new Error(
+      'Uncommitted knowledge-base or learning edits remain after revert. Retry this step.',
+    );
 }

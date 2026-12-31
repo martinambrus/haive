@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it, expect, afterEach, vi } from 'vitest';
-import { KB_DIR } from '@haive/shared/knowledge-paths';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import * as kb from './_kb-commit.js';
+import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
 import type { Database } from '@haive/database';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
@@ -39,6 +40,10 @@ vi.mock('../../workspace-probe.js', async (importOriginal) => {
 });
 
 const made: string[] = [];
+beforeEach(() => {
+  vi.spyOn(kb, 'gitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
+});
+
 afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(made.splice(0).map((d) => rm(d, { recursive: true, force: true })));
@@ -163,6 +168,9 @@ describe('form', () => {
     expect(schema?.description).toContain('teammate: add billing export');
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
+    expect(schema?.description).toMatch(
+      /Unticking reverts every uncommitted knowledge-base and learnings edit.*including your own/,
+    );
   });
 });
 
@@ -205,9 +213,9 @@ describe('partial KB reviews', () => {
 });
 
 describe('a KB review that did not finish', () => {
-  async function prepare(llmOutput: unknown, dirty: boolean) {
+  async function prepare(llmOutput: unknown, dirty: boolean, priorPath?: string) {
     const { db, stamps } = fakeDb();
-    const worktreePath = await scratch();
+    const worktreePath = priorPath ?? (await scratch());
     const knowledgeDiffArtifactPath = path.join(worktreePath, '.haive', 'external-kb-diff.json');
     const d = detect({ worktreePath, knowledgeDiffArtifactPath });
     const file = KB_DIR + '/draft.md';
@@ -247,6 +255,100 @@ describe('a KB review that did not finish', () => {
     },
   );
 
+  it('requires approval for failed-run edits after an empty retry reply', async () => {
+    const prior = await prepare(null, true);
+    const { schema, d, db, stamps } = await prepare({ changes: [] }, true, prior.d.worktreePath);
+    expect(schema?.fields.map((f) => f.id)).toContain('applyKbSync');
+    await expect(apply(d, { llmOutput: { changes: [] } }, db)).rejects.toThrow(
+      /edits.*no form showed.*Retry/i,
+    );
+    expect(vi.mocked(kb.revertKnowledgeBase)).not.toHaveBeenCalled();
+    expect(stamps).toHaveLength(0);
+  });
+  it('removes a declined learnings-only leftover in a real repository', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    const identity = {
+      GIT_AUTHOR_NAME: 'T',
+      GIT_AUTHOR_EMAIL: 't@example.com',
+      GIT_COMMITTER_NAME: 'T',
+      GIT_COMMITTER_EMAIL: 't@example.com',
+    };
+    for (const args of [
+      ['init', '-q'],
+      ['commit', '--allow-empty', '-qm', 'init'],
+    ]) {
+      expect((await gitRun(worktreePath, args, identity)).code).toBe(0);
+    }
+    const file = path.join(worktreePath, LEARNINGS_DIR, 'lesson.md');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'earlier unapproved edit');
+    const d = detect({
+      worktreePath,
+      knowledgeDiffArtifactPath: path.join(worktreePath, '.haive', 'external-kb-diff.json'),
+    });
+    const { db, stamps } = fakeDb();
+    await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
+    const form = externalKbSyncStep.form!(ctx(db), d, { changes: [] });
+    expect(form?.description).toMatch(/earlier run/i);
+    expect(form?.description).toMatch(
+      /every uncommitted knowledge-base and learnings edit.*including your own/i,
+    );
+    const out = await apply(
+      d,
+      { llmOutput: { changes: [] }, formValues: { applyKbSync: false } },
+      db,
+    );
+    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(stamps).toHaveLength(0);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
+  });
+
+  it('preserves personal edits appearing after a formless empty review', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    const d = detect({ worktreePath });
+    const { db, stamps } = fakeDb();
+    expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).toBeNull();
+    const file = path.join(worktreePath, KB_DIR, 'personal.md');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'personal edit');
+    await expect(apply(d, { llmOutput: { changes: [] } }, db)).rejects.toThrow(
+      /edits.*no form showed.*Retry/i,
+    );
+    expect(await readFile(file, 'utf8')).toBe('personal edit');
+    expect(stamps).toHaveLength(0);
+    await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
+    expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).not.toBeNull();
+  });
+
+  it('finds a leftover untracked edit when git config hides untracked files', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    expect((await gitRun(worktreePath, ['config', 'status.showUntrackedFiles', 'no'])).code).toBe(
+      0,
+    );
+    const d = detect({ worktreePath });
+    const { db, stamps } = fakeDb();
+    const file = path.join(worktreePath, KB_DIR, 'leftover.md');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'earlier unapproved edit');
+    await expect(apply(d, { llmOutput: { changes: [] } }, db)).rejects.toThrow(
+      /edits.*no form showed.*Retry/i,
+    );
+    expect(await readFile(file, 'utf8')).toBe('earlier unapproved edit');
+    expect(stamps).toHaveLength(0);
+  });
+
+  it('previews both trees committed by approval', async () => {
+    await prepare(CHANGES, true);
+    expect(
+      vi.mocked(kb.gitRun).mock.calls.find(([, args]) => args.includes('status'))?.[1],
+    ).toContain('.haive-data/learnings');
+  });
   it('does not park on a clean tree or act without an answer', async () => {
     const { db, d, schema, commit, revert } = await prepare(null, false);
     expect(schema).toBeNull();
@@ -454,7 +556,25 @@ describe('apply', () => {
     expect(stamps).toHaveLength(1);
   });
 
+  it('holds a declined empty review even if the shown leftovers were already removed', async () => {
+    const { db, stamps } = fakeDb();
+    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    const out = await apply(
+      detect(),
+      {
+        llmOutput: { changes: [] },
+        formValues: { applyKbSync: false },
+      },
+      db,
+    );
+    expect(stamps).toHaveLength(0);
+    expect(revert).toHaveBeenCalledWith('/tmp', kb.KB_PATHSPECS);
+    expect(out.reviewedThrough).toBeNull();
+    expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
+  });
+
   it('reverts and still stamps when the developer declines', async () => {
+    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
     const { db, stamps } = fakeDb();
     const dir = await scratch();
     const out = await apply(
@@ -513,6 +633,22 @@ describe('detect', () => {
     const out = await externalKbSyncStep.detect!(ctx(fakeDb().db));
     expect(out.worktreePath).toBe('/sentinel/worktree');
     expect(out.worktreePath).not.toBe('/tmp');
+  });
+
+  it.each(['EIO', 'EACCES'])('holds tracking on a strict %s probe fault', async (code) => {
+    const { db, stamps } = fakeDb();
+    const error = Object.assign(new Error('probe failed'), { code });
+    vi.mocked(probe.hasWorkspaceEntry).mockImplementationOnce(async (_w, _r, opts) => {
+      if (opts?.strict) throw error;
+      return false;
+    });
+    // Exercise the detect -> apply path: treating this fault as absence would stamp tracking.
+    const run = async () => {
+      const d = await externalKbSyncStep.detect!(ctx(db));
+      return apply(d, { llmOutput: { changes: [] } }, db);
+    };
+    await expect(run()).rejects.toBe(error);
+    expect(stamps).toHaveLength(0);
   });
 
   it('throws when descriptors run out instead of reading the knowledge base as absent', async () => {

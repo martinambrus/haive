@@ -50,7 +50,11 @@ import {
 } from '../_global-kb-promote.js';
 import { loadRepoStackAnchors, techAnchorFacets } from '../_repo-stack.js';
 import { buildTaskHistoryDigest, type TaskHistoryDigest } from './_task-history-digest.js';
-import { KNOWLEDGE_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
+import {
+  KNOWLEDGE_DIFF_ARTIFACT_NAME,
+  buildKnowledgeDiffArtifact,
+  KnowledgeStatusError,
+} from './_knowledge-diff.js';
 import { readDiffContent } from './_commit-diff.js';
 import { revertKnowledgeBase } from './_kb-commit.js';
 import type { CommitDiffFile } from '@haive/shared/commit-diff-artifact';
@@ -1458,6 +1462,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       }
       await buildKnowledgeDiffArtifact(detected.worktreePath, gitRun, extras);
     } catch (err) {
+      if (err instanceof KnowledgeStatusError) throw err;
       ctx.logger.warn({ err }, 'failed to build learning knowledge diff artifact');
     }
   },
@@ -1944,7 +1949,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       const kbHasChanges = (kbSync?.changes.length ?? 0) > 0;
       let kbReverted = false;
       if (kbHasChanges && values.keepKbSync === false) {
-        await revertKnowledgeBase(worktreePath);
+        await revertKnowledgeBase(worktreePath, [KB_DIR]);
         kbReverted = true;
         ctx.logger.info({ files: kbSync!.changes.length }, 'feature KB sync reverted by reviewer');
       }

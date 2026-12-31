@@ -8,7 +8,7 @@ import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
-import { commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
+import { KB_PATHSPECS, commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
 import { EXTERNAL_KB_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
 import {
   externalCommitBlock,
@@ -236,9 +236,12 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     const worktreePath = drift.worktreePath;
     // `KB_DIR` is a DIRECTORY, which the shared probe answers for because it is kind-agnostic:
     // an entry is here and is not a link.
-    // Running out of descriptors is thrown, never read as "no knowledge base": that answer
+    // A probe fault is thrown, never read as "no knowledge base": that answer
     // advances the watermark past commits nobody reviewed.
-    const hasKbDir = await hasWorkspaceEntry(worktreePath, KB_DIR, { rethrow: RESOURCE_LIMITS });
+    const hasKbDir = await hasWorkspaceEntry(worktreePath, KB_DIR, {
+      strict: true,
+      rethrow: RESOURCE_LIMITS,
+    });
     return {
       repositoryId: drift.repositoryId,
       worktreePath,
@@ -283,7 +286,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     if (!detected.knowledgeDiffArtifactPath) return;
     try {
       await buildKnowledgeDiffArtifact(detected.worktreePath, gitRun, [], {
-        pathspecs: [KB_DIR],
+        pathspecs: KB_PATHSPECS,
         artifactName: EXTERNAL_KB_DIFF_ARTIFACT_NAME,
         onStatus: (dirty) => {
           detected.kbDirty = dirty;
@@ -304,13 +307,15 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
     const review = reviewStatus(llmOutput);
-    if (!review.changes.length && (review.complete || !detected.kbDirty)) return null;
+    if (!review.changes.length && !detected.kbDirty) return null;
 
     const n = detected.commits.length;
     const paragraphs = [
       `${n} commit${n === 1 ? '' : 's'} reached this repository outside the workflow` +
         (detected.commitsOmitted > 0 ? ` (+${detected.commitsOmitted} not listed)` : '') +
-        (review.complete ? '. The knowledge-base edits below bring it back in line.' : '.'),
+        (review.complete && review.changes.length
+          ? '. The knowledge-base edits below bring it back in line.'
+          : '.'),
       externalCommitBlock(detected),
       ...(review.complete
         ? []
@@ -323,13 +328,25 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
+      ...(review.complete && review.changes.length
+        ? [
+            'Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own.',
+          ]
+        : []),
+      ...(review.complete && !review.changes.length
+        ? [
+            'These edits may come from an earlier run. Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
+          ]
+        : []),
       ...(review.complete
         ? []
         : [
-            'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base edits, including your own. Either way the watermark stays where it is.',
+            'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base and learnings edits, including your own. Either way the watermark stays where it is.',
           ]),
       ...(detected.knowledgeDiffArtifactPath
-        ? ['Review the diff below — it can be edited inline before it is committed.']
+        ? [
+            'Review all knowledge-base and learning edits below — both trees will be committed and the diff can be edited inline.',
+          ]
         : []),
     ];
     return {
@@ -450,11 +467,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       const keep = typeof kept === 'boolean' ? kept : approved;
       // Only an explicit decline authorises discarding files.
       if (keep === false) {
-        await revertKnowledgeBase(d.worktreePath);
+        await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
         return {
           ...base,
           decision: 'declined',
-          summary: `Reverted the uncommitted knowledge-base edits. ${review.complete ? WATERMARK_HELD : review.summary}`,
+          summary: `Reverted the uncommitted knowledge-base and learnings edits. ${review.complete ? WATERMARK_HELD : review.summary}`,
         };
       }
       const keptResult =
@@ -479,19 +496,49 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           (review.complete ? WATERMARK_HELD : review.summary),
       };
     }
-    // A complete review whose edits no form showed (the form was built for another run, or
-    // Continue dispatched the agent) is reverted and held, never stamped as reviewed.
-    if (review.changes.length && typeof approved !== 'boolean') {
+    // Retry can report no changes because an earlier unapproved run already edited disk.
+    // Re-read here: prepareForm's transient observation is lost on a submitted-form reload.
+    let hasEdits = review.changes.length > 0;
+    if (!hasEdits) {
+      const status = await gitRun(d.worktreePath, [
+        '--no-optional-locks',
+        'status',
+        '--porcelain',
+        '-z',
+        '--untracked-files=all',
+        '--',
+        ...KB_PATHSPECS,
+      ]);
+      if (status.code !== 0)
+        throw new Error('Knowledge-base status could not be read; tracking is held.');
+      hasEdits = status.stdout.length > 0;
+    }
+    // Hold edits no form showed. Revert changes the run reported; preserve other edits
+    // for approval on Retry because they may belong to the person.
+    if (hasEdits && typeof approved !== 'boolean') {
       warnHold('edits_not_shown');
-      await revertKnowledgeBase(d.worktreePath);
+      if (review.changes.length === 0) {
+        throw new Error(
+          'Knowledge-base or learning edits appeared that no form showed. Retry this step to show them for approval; tracking is held.',
+        );
+      }
+      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
       return {
         ...base,
         decision: 'not_reviewed',
         summary: `The proposed knowledge-base edits were not shown for approval, so they were reverted. ${WATERMARK_HELD}`,
       };
     }
-    if (approved === false && review.changes.length) {
-      await revertKnowledgeBase(d.worktreePath);
+    if (approved === false) {
+      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
+      if (review.changes.length === 0) {
+        warnHold('leftover_edits_declined');
+        return {
+          ...base,
+          decision: 'declined',
+          summary: `Reverted the uncommitted knowledge-base and learnings edits. The nothing to change verdict was judged with those edits present. ${WATERMARK_HELD}`,
+        };
+      }
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
       // in, which is a review. Re-asking every future task about the same range is the
       // nagging failure mode, and the step's own Retry is the escape hatch for the other
@@ -507,7 +554,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const result =
-      approved === true && review.changes.length
+      approved === true && hasEdits
         ? await commitKnowledgeTrees({
             workspace: d.worktreePath,
             message:
