@@ -555,7 +555,6 @@ export interface KbParseDiagnostic {
   parseError: string;
   bodyLength: number;
   errorPosition: number;
-  snippet: string;
   /** True when entries were salvaged via jsonrepair after strict JSON.parse failed.
    *  Diagnostic is still attached so callers can log how often the safety net trips. */
   repaired?: boolean;
@@ -597,7 +596,6 @@ export function parseKbEntriesWithDiagnostic(raw: unknown): {
       parseError: message,
       bodyLength: body.length,
       errorPosition: pos,
-      snippet: body.slice(Math.max(0, pos - 60), pos + 60),
       ...(repaired ? { repaired: true, recoveredCount: repaired.recoveredCount } : {}),
     };
   };
@@ -825,7 +823,7 @@ function collectRepaired(
   }
   // Strict parse failed — jsonrepair handles the common LLM tail event of a
   // single dropped quote / missing comma in 20K+ chars of output. The caller
-  // logs the strict-error fingerprint so we can count safety-net hits.
+  // logs the position and recovery count so we can count safety-net hits.
   try {
     const repaired = jsonrepair(body);
     const recoveredCount = pushFromParsed(JSON.parse(repaired), entries);
@@ -2008,10 +2006,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     if (diagnostic?.repaired) {
       ctx.logger.warn(
         {
-          parseError: diagnostic.parseError,
           bodyLength: diagnostic.bodyLength,
           errorPosition: diagnostic.errorPosition,
-          snippet: diagnostic.snippet,
           recoveredCount: diagnostic.recoveredCount,
         },
         'kb-acquisition: strict JSON.parse failed but jsonrepair salvaged the entries',
@@ -2019,10 +2015,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     } else if (entries.length === 0 && llmOutput && diagnostic) {
       ctx.logger.warn(
         {
-          parseError: diagnostic.parseError,
           bodyLength: diagnostic.bodyLength,
           errorPosition: diagnostic.errorPosition,
-          snippet: diagnostic.snippet,
         },
         'kb-acquisition: LLM output failed JSON.parse and jsonrepair could not recover',
       );
@@ -2640,7 +2634,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
     if (unknownPaths.length > 0) {
       ctx.logger.warn(
-        { count: unknownPaths.length, sample: unknownPaths.slice(0, 5), kbDir: KB_DIR },
+        { count: unknownPaths.length },
         'kb: reported existing-file paths are not in the knowledge base; those were not applied',
       );
     }

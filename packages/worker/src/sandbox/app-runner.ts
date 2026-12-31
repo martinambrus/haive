@@ -13,7 +13,12 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { ACCESS_FAILURE_REASON_MAX, bootFailureReason, scrubAppOutput } from './boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  bootFailureReason,
+  runnerFailureDetails,
+  scrubAppOutput,
+} from './boot-failure.js';
 import {
   findTaskRunner,
   runnerIdForAccessUrls,
@@ -360,7 +365,7 @@ export async function startAppRunner(params: {
 
   await injectBrowserAssets(name, createdId).catch((err) => {
     log.warn(
-      { err: err instanceof Error ? err.message : String(err), name },
+      { taskId: params.taskId, container: name, ...runnerFailureDetails(err) },
       'browser asset injection failed (app runs, but no live browser desktop)',
     );
   });
@@ -823,7 +828,10 @@ export async function stopBrowserDesktop(taskId: string): Promise<void> {
     );
     await markBrowserDesktopDown(container);
   } catch (err) {
-    logger.debug({ err, taskId }, 'stopBrowserDesktop (app-runner) best-effort failed');
+    logger.debug(
+      { taskId, container, ...runnerFailureDetails(err) },
+      'stopBrowserDesktop (app-runner) best-effort failed',
+    );
   }
 }
 
@@ -901,7 +909,10 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
   try {
     ids = await listOwnedTaskRunnerIds(APP_RUNNER_LABEL, taskId);
   } catch (err) {
-    log.warn({ err, taskId }, 'app runner listing failed');
+    log.warn(
+      { taskId, container: appRunnerName(taskId), ...runnerFailureDetails(err) },
+      'app runner listing failed',
+    );
     return 0;
   }
   let removed = 0;
@@ -913,7 +924,10 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
       const confirmed = confirmedBatchRemovalIds(ids, (err as { stdout?: unknown } | null)?.stdout);
       removed = confirmed.size;
       const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
-      log.warn({ err, taskId, removed: removed, unconfirmedIds }, 'app runner removal failed');
+      log.warn(
+        { taskId, removed, unconfirmedIds, ...runnerFailureDetails(err) },
+        'app runner removal failed',
+      );
     }
   }
   await cleanupAbsentRunner(appRunnerName(taskId), { removeMasks: true });

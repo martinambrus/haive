@@ -44,6 +44,13 @@ export function bootCommandDetails(err: unknown) {
   return { reason: 'spawn_failed' };
 }
 
+// A probe can wrap the Docker error. Preserve its exit status without copying
+// either message, even when the exception has no command fields.
+export function runnerFailureDetails(err: unknown) {
+  const command = !isBootCommandError(err) && err instanceof Error ? err.cause : err;
+  return { ...safeErrorDetails(err), ...bootCommandDetails(command) };
+}
+
 // A completed job has no failed-job log. Preserve command termination details
 // here because the message and stack can both echo the command and its output.
 export function serializeBootError(err: unknown) {
@@ -70,8 +77,7 @@ export function bootFailureDetails(err: unknown) {
     bootDetails?: { reason?: string; container?: string; exitCode?: number };
   };
   if (bootDetails?.reason === 'app_start_failed' || bootDetails?.reason === 'app_relaunch_failed') {
-    const command =
-      bootDetails.reason === 'app_relaunch_failed' && err instanceof Error ? err.cause : err;
+    const command = !isBootCommandError(err) && err instanceof Error ? err.cause : err;
     return {
       container: bootDetails.container,
       reason: bootDetails.reason,
@@ -80,7 +86,11 @@ export function bootFailureDetails(err: unknown) {
   }
   if (bootDetails?.reason === 'app_unresponsive')
     return { container: bootDetails.container, reason: bootDetails.reason };
-  if (bootDetails?.reason !== 'ddev_start_failed' && bootDetails?.reason !== 'ddev_resume_failed')
+  if (
+    bootDetails?.reason !== 'ddev_start_failed' &&
+    bootDetails?.reason !== 'ddev_inspection_failed' &&
+    bootDetails?.reason !== 'ddev_resume_failed'
+  )
     return {};
   const { reason, container, exitCode } = bootDetails;
   return { reason, container, exitCode };

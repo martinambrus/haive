@@ -2,6 +2,7 @@ import {
   fencedAgentBlock as quoteData,
   REPO_IS_DATA_ACTING_LINES as guard,
 } from '../src/step-engine/steps/_untrusted-repo.js';
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chown, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -561,6 +562,25 @@ describe('knowledgeAcquisitionStep.apply — merged legacy sources', () => {
 });
 
 describe('knowledgeAcquisitionStep.apply — existing KB reuse', () => {
+  it('logs only the count of unknown model paths and keeps them in the result', async () => {
+    const ctx = makeCtx(tmpRoot);
+    const warn = vi.spyOn(ctx.logger, 'warn').mockImplementation(() => {});
+    const unknown = randomBytes(16).toString('hex') + '.md';
+    const result = await knowledgeAcquisitionStep.apply(ctx, {
+      iteration: 0,
+      previousIterations: [],
+      detected: detectedStack(null, null),
+      formValues: {},
+      llmOutput: { placements: [{ path: unknown }] },
+    });
+    expect(result.unknownPaths).toEqual([unknown]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(unknown);
+    expect(warn).toHaveBeenCalledWith(
+      { count: 1 },
+      expect.stringContaining('reported existing-file paths'),
+    );
+  });
+
   it('re-places an existing file into its canonical slot (verbatim) and fills gaps', async () => {
     const ctx = makeCtx(tmpRoot);
     const kbDir = path.join(tmpRoot, '.haive-data', 'knowledge_base');

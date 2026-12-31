@@ -1,13 +1,49 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { parseKbEntriesWithDiagnostic } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
-import { parseLlmAgentOutputWithDiagnostic } from '../src/step-engine/steps/onboarding/06_5-agent-discovery.js';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  knowledgeAcquisitionStep,
+  parseKbEntriesWithDiagnostic,
+} from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
+import {
+  agentDiscoveryStep,
+  parseLlmAgentOutputWithDiagnostic,
+} from '../src/step-engine/steps/onboarding/06_5-agent-discovery.js';
 
 const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
 const kbCorruptBody = readFileSync(path.join(fixturesDir, 'kb-corrupt-body.txt'), 'utf8');
 const agentCorruptBody = readFileSync(path.join(fixturesDir, 'agent-corrupt-body.txt'), 'utf8');
+
+it.each(['agents', 'knowledge', 'repaired knowledge'])(
+  'logs only parse metadata for %s replies',
+  (step) => {
+    const output = randomBytes(8).toString('hex');
+    const body =
+      step === 'repaired knowledge'
+        ? '{"entries":[{"id":"a","title":"' +
+          output +
+          '","sections":[{"heading":"h","body":"b"}]}],}'
+        : '!' + output;
+    const reply = '```json\n' + body + '\n```';
+    const warn = vi.fn();
+    const ctx = { logger: { warn } } as never;
+    if (step === 'agents')
+      agentDiscoveryStep.form!(ctx, { candidates: [], framework: null, language: null }, reply);
+    else knowledgeAcquisitionStep.form!(ctx, { framework: null } as never, reply);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+    expect(warn).toHaveBeenCalledOnce();
+    const fields = warn.mock.calls[0]![0];
+    expect(fields).toMatchObject({
+      bodyLength: expect.any(Number),
+      errorPosition: expect.any(Number),
+    });
+    expect(fields).not.toHaveProperty('parseError');
+    expect(fields).not.toHaveProperty('snippet');
+    if (step === 'repaired knowledge') expect(fields.recoveredCount).toBe(1);
+  },
+);
 
 describe('parseKbEntriesWithDiagnostic — jsonrepair salvage', () => {
   it('clean fence body parses without invoking repair', () => {
@@ -26,6 +62,7 @@ describe('parseKbEntriesWithDiagnostic — jsonrepair salvage', () => {
     expect(entries.length).toBeGreaterThanOrEqual(8);
     expect(diagnostic?.repaired).toBe(true);
     expect(diagnostic?.parseError).toMatch(/Expected double-quoted property name/);
+    expect(diagnostic).not.toHaveProperty('snippet');
     expect(diagnostic?.recoveredCount).toBeGreaterThan(0);
   });
 
@@ -44,6 +81,7 @@ describe('parseLlmAgentOutputWithDiagnostic — jsonrepair salvage', () => {
     expect(Object.keys(result?.predefined ?? {})).toHaveLength(10);
     expect(result?.custom?.length).toBeGreaterThanOrEqual(2);
     expect(diagnostic?.repaired).toBe(true);
+    expect(diagnostic).not.toHaveProperty('snippet');
     // Strict error captured from whichever fence layout we tried last —
     // both flavors are valid signals that the model emitted invalid JSON.
     expect(diagnostic?.parseError).toMatch(

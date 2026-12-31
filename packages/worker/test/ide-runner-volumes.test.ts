@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
+import { serializeError } from '@haive/shared/logger';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { ideUserDataVolumeName, volumeName } from '@haive/shared';
+import { ideRunnerName, ideUserDataVolumeName, volumeName } from '@haive/shared';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
 
@@ -10,7 +12,10 @@ const h = vi.hoisted(() => ({
   docker: vi.fn(async () => ({ stdout: '', stderr: '' })),
   volumes: new Map<string, string | null>(),
   exists: vi.fn(async (name: string, _options?: unknown) => h.volumes.has(name)),
-  remove: vi.fn(async () => ({ ok: true, stderr: '' })),
+  remove: vi.fn(async (): Promise<{ ok: boolean; stderr: string; exitCode?: number }> => ({
+    ok: true,
+    stderr: '',
+  })),
   warn: vi.fn(),
   label: vi.fn(async (name: string, key: string): Promise<string | null | undefined> =>
     key === 'haive.task.id' ? h.volumes.get(name) : null,
@@ -200,6 +205,22 @@ it('attempts both owned volumes before reporting a failed task editor listing', 
   expect(h.remove.mock.calls).toEqual([[full], [legacy]]);
 });
 
+it('protects the Docker listing cause when the caller logs the retryable probe', async () => {
+  const output = randomBytes(16).toString('hex');
+  const cause = Object.assign(new Error(output), { code: 1, stderr: output });
+  h.list.mockRejectedValueOnce(cause);
+  const error = await killTaskIdeContainers(task, db, { keepUserData: true }).catch(
+    (err: unknown) => err,
+  );
+  expect(error).toBeInstanceOf(RunnerProbeError);
+  expect(JSON.stringify([h.warn.mock.calls, serializeError(error)])).not.toContain(output);
+  expect(serializeError(error)).toMatchObject({
+    type: 'RunnerProbeError',
+    message: expect.stringContaining(ideRunnerName(task)),
+    cause: { name: 'Error', code: 1 },
+  });
+});
+
 it('preserves both volumes on a failed task editor listing during PR wait', async () => {
   h.volumes.set(full, null);
   h.volumes.set(legacy, task);
@@ -225,6 +246,27 @@ it.each(['nonzero exit', 'rejection'])(
     expect(h.remove).toHaveBeenCalledWith(legacy);
   },
 );
+
+it('logs only termination details for container and volume removal failures', async () => {
+  const output = randomBytes(16).toString('hex');
+  h.list.mockResolvedValueOnce(['editor-id']);
+  h.docker.mockRejectedValueOnce(Object.assign(new Error(output), { code: 5, stderr: output }));
+  h.remove.mockResolvedValueOnce({ ok: false, stderr: output, exitCode: 9 });
+  await killTaskIdeContainers(task, db);
+  expect(JSON.stringify(h.warn.mock.calls)).not.toContain(output);
+  expect(h.warn.mock.calls[0]?.[0]).toMatchObject({
+    unconfirmedIds: ['editor-id'],
+    name: 'Error',
+    code: 5,
+    exitCode: 5,
+    reason: 'nonzero_exit',
+  });
+  expect(h.warn.mock.calls[1]?.[0]).toMatchObject({
+    volume: full,
+    exitCode: 9,
+    reason: 'nonzero_exit',
+  });
+});
 
 it('does not warn when the full-ID volume was already removed', async () => {
   h.remove.mockResolvedValueOnce({

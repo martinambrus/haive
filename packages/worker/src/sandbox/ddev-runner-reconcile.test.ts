@@ -4,7 +4,11 @@ import { getDb } from '../db.js';
 import * as restores from '../repo/database-restore.js';
 import { createFakeDb } from '@haive/database/testing';
 import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
-import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
+import {
+  ACCESS_FAILURE_REASON_MAX,
+  bootFailureReason,
+  bootFailureDetails,
+} from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from 'node:fs/promises';
@@ -3269,6 +3273,33 @@ it.each([false, true])(
     expect(ran('ddev snapshot restore')).toBe(false);
     expect(h.started).toBe(false);
     expect(h.owed).toBe(probeOnly ? undefined : 'saved');
+  },
+);
+
+it.each(['inspect', 'start'])(
+  'protects the retained Docker %s error during resume',
+  async (verb) => {
+    exitedRunner();
+    const output = randomBytes(16).toString('hex');
+    const cause = Object.assign(new Error(output), { stderr: output, code: 125 });
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      // The earlier formatted inspection decides whether to attempt a resume.
+      if (args[0] === verb && args.length === 2) throw cause;
+      return docker(bin, args);
+    });
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect((error as Error).cause).toBe(cause);
+    expect((error as Error).message).toContain(output);
+    expect(JSON.stringify([serializeError(error), serializeError(cause)])).not.toContain(output);
+    expect(serializeError(error)).toMatchObject({ type: 'DdevRunnerStartError', code: 125 });
+    expect(serializeError(cause)).toEqual({ type: 'Error', code: 125 });
+    expect(bootFailureDetails(error)).toMatchObject({
+      reason: 'ddev_resume_failed',
+      container: expect.any(String),
+      exitCode: 125,
+    });
   },
 );
 

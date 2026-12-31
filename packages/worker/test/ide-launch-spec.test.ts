@@ -1,3 +1,9 @@
+import { randomBytes } from 'node:crypto';
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn, info: vi.fn() }) },
+}));
 import { interactiveCheckouts } from '../src/repo/interactive-checkout.js';
 vi.mock('../src/sandbox/checkout-identity.js', async (original) => ({
   ...(await original<typeof import('../src/sandbox/checkout-identity.js')>()),
@@ -44,6 +50,7 @@ const h = vi.hoisted(() => {
     imagePresent: true,
     pullFails: false,
     prepFails: false,
+    debugFailure: null as Error | null,
     beforeRun: undefined as undefined | (() => Promise<void>),
     unreadableLabel: null as string | null,
     probeFailure: null as Error | null,
@@ -137,7 +144,11 @@ const h = vi.hoisted(() => {
       return out('container-id\n');
     }
     // A readiness probe or an install: kept apart from `calls`, which `mutations()` reads.
-    if (verb === 'exec') state.execs.push(args);
+    if (verb === 'exec') {
+      state.execs.push(args);
+      if (state.debugFailure && (args.includes('--install-extension') || args.includes('-d')))
+        throw state.debugFailure;
+    }
     return out('{"status":"alive"}');
   };
   const redis = {
@@ -264,6 +275,7 @@ beforeEach(() => {
   h.state.runFails = false;
   h.state.imagePresent = true;
   h.state.pullFails = false;
+  h.state.debugFailure = null;
   h.state.prepFails = false;
   h.state.beforeRun = undefined;
   h.state.unreadableLabel = null;
@@ -580,6 +592,28 @@ describe('a task editor whose debug flag cannot be looked up', () => {
 });
 
 describe('a debug-mode task editor', () => {
+  it('logs only termination details for extension and forward failures', async () => {
+    const output = randomBytes(16).toString('hex');
+    h.state.debugFailure = Object.assign(new Error(output), { code: 13, stderr: output });
+    h.state.containers.set(appRunnerName(DEBUG_TASK), {
+      running: true,
+      labels: { 'haive.task.id': DEBUG_TASK },
+    });
+    warn.mockClear();
+    await ensureIdeRunnerStarted(db, DEBUG_TASK, USER, '{}');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+    expect(warn).toHaveBeenCalledTimes(3);
+    for (const [fields] of warn.mock.calls) {
+      expect(fields).toMatchObject({
+        container: 'container-id',
+        name: 'Error',
+        code: 13,
+        exitCode: 13,
+        reason: 'nonzero_exit',
+      });
+    }
+  });
+
   it('has the PHP debugger installed in it', async () => {
     const name = ideRunnerName(DEBUG_TASK);
 

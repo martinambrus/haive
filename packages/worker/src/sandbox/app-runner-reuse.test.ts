@@ -1,3 +1,9 @@
+import { randomBytes } from 'node:crypto';
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn, info: vi.fn() }) },
+}));
 vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
   return {
@@ -19,6 +25,7 @@ const h = vi.hoisted(() => {
     calls: [] as string[],
     unreadableLabel: null as string | null,
     probeFailure: null as Error | null,
+    injectionFailure: null as Error | null,
     launchFailure: null as Error | null,
     stopFailure: null as Error | null,
     failExistenceOnly: false,
@@ -62,6 +69,7 @@ const h = vi.hoisted(() => {
         `${label === 'haive.checkout.identity' && h.state.staleIdentity ? '1:3' : (labels[label] ?? '')}\n`,
       );
     }
+    if (verb === 'cp' && state.injectionFailure) throw state.injectionFailure;
     if (verb === 'exec') return out('HAIVE_UP\n');
     if (verb === 'stop' && state.stopFailure) throw state.stopFailure;
     if (verb === 'stop') return out('');
@@ -73,6 +81,7 @@ const h = vi.hoisted(() => {
     }
     if (verb === 'run') {
       state.calls.push(`run ${rest[rest.indexOf('--name') + 1]}`);
+      if (state.injectionFailure) return out(ID);
       throw state.launchFailure ?? new Error('cold boot reached');
     }
     throw new Error(`fake docker: unhandled ${verb}`);
@@ -149,6 +158,7 @@ beforeEach(() => {
   h.state.held = false;
   h.state.unreadableLabel = null;
   h.state.probeFailure = null;
+  h.state.injectionFailure = null;
   h.state.launchFailure = null;
   h.state.stopFailure = null;
   h.state.failExistenceOnly = false;
@@ -166,6 +176,25 @@ it('clears the stale browser surcharge before starting a replacement app runner'
   ).rejects.toThrow('cold boot reached');
   expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
   expect(h.down).toHaveBeenCalledExactlyOnceWith(NAME);
+});
+
+it('logs only termination details when browser asset injection fails', async () => {
+  const output = randomBytes(16).toString('hex');
+  h.state.injectionFailure = Object.assign(new Error(output), { code: 23, stderr: output });
+  warn.mockClear();
+  await expect(ensure()).resolves.toMatchObject({ container: NAME });
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      taskId: TASK,
+      container: NAME,
+      name: 'Error',
+      code: 23,
+      exitCode: 23,
+      reason: 'nonzero_exit',
+    }),
+    expect.stringContaining('browser asset injection'),
+  );
 });
 
 it('identifies a failed stop before the replacement can start', async () => {

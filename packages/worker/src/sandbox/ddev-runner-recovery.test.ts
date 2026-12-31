@@ -97,6 +97,7 @@ vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
 import { configService, logger, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
+import { bootFailureDetails } from './boot-failure.js';
 import { RunnerProbeError } from './runner-probe.js';
 import {
   buildRunnerRepoMounts,
@@ -186,7 +187,7 @@ it('reports a failed inspection of the exited runner before resume admission', a
   h.continuing = true;
   h.owed = 'saved';
   const docker = h.exec.getMockImplementation()!;
-  const cause = new Error('docker inspect failed');
+  const cause = Object.assign(new Error('docker inspect failed'), { code: 1, stderr: 'failed' });
   h.exec.mockImplementation(async (bin: string, args: string[]) => {
     if (args[0] === 'inspect' && args.at(-2)?.includes('.State.Status')) throw cause;
     return docker(bin, args);
@@ -194,7 +195,13 @@ it('reports a failed inspection of the exited runner before resume admission', a
   const result = ensureDdevStarted(task, subpath);
   await expect(result).rejects.toBeInstanceOf(DdevRunnerStartError);
   await expect(result).rejects.toMatchObject({ cause, message: cause.message });
-  await expect(result).rejects.toSatisfy((error: Error) => !(LOG_DETAILS_ONLY in error));
+  await expect(result).rejects.toSatisfy((error: Error) => LOG_DETAILS_ONLY in error);
+  expect(serializeError(cause)).toEqual({ type: 'Error', code: 1 });
+  expect(bootFailureDetails(await result.catch((err: unknown) => err))).toEqual({
+    reason: 'ddev_inspection_failed',
+    container: handle.container,
+    exitCode: 1,
+  });
   expect(h.acquire).not.toHaveBeenCalled();
   expect(mutations()).toEqual([]);
 });
@@ -465,6 +472,7 @@ describe('cold DDEV runner acquisition', () => {
       expect.soft((error as Error).message).toBe(cause.message);
       expect(bootFailureReason(error)).toBe(stderr.split('\n')[0]);
       expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
+      expect(serializeError(cause)).toEqual({ type: 'Error', code: 125 });
       expect(runs).toBe(stage === 'image build' ? 0 : stage === 'pull after name conflict' ? 2 : 1);
       expect(h.release).toHaveBeenCalledOnce();
     },

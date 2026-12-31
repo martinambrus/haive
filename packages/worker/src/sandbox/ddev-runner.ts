@@ -17,9 +17,10 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
+import { bootCommandDetails, bootFailureReason, scrubBootOutput } from './boot-failure.js';
 import {
   requireRunnerPresence,
+  RunnerProbeDiagnosis,
   RunnerProbeError,
   findTaskRunner,
   runnerIdForAccessUrls,
@@ -404,6 +405,18 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
 /** The runtime could not provide a runner, its Docker daemon or a required port. */
 export class DdevRunnerStartError extends Error {}
 
+// The caller may retain the command error as a cause or log it directly.
+function rethrowDockerFailure(cause: unknown): never {
+  if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+  throw cause;
+}
+
+function runnerStartFailure(message: string, cause: unknown): DdevRunnerStartError {
+  // A caller can log the retained cause separately from the step's diagnosis.
+  if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+  return withToolOutput(new DdevRunnerStartError(message, { cause }));
+}
+
 function failRunnerStart(cause: unknown): never {
   // A probe controls retries and a collision must still refuse ownership.
   if (
@@ -413,7 +426,7 @@ function failRunnerStart(cause: unknown): never {
   )
     throw cause;
   // Keep the full exec diagnosis for the step while logs get only the class and code.
-  const error = withToolOutput(new DdevRunnerStartError(safeErrorMessage(cause), { cause }));
+  const error = runnerStartFailure(safeErrorMessage(cause), cause);
   // Preserve the panel's choice of stderr over the command echoed in an exec error.
   throw Object.assign(error, { bootSummary: bootFailureReason(cause, 800) });
 }
@@ -1201,7 +1214,7 @@ async function readPortPairLabels(
         name,
       ],
       { timeout: 8_000 },
-    );
+    ).catch(rethrowDockerFailure);
     const [hs, ht] = stdout.trim().split(',');
     const absent = (value: string | undefined): boolean => value === '' || value === '<no value>';
     if (absent(hs) && absent(ht)) return null;
@@ -3465,7 +3478,7 @@ async function runnerDockerdUp(name: string, id: string): Promise<boolean> {
     );
     if (stdout.trim() === 'up') return true;
     if (stdout.trim() === 'down') return false;
-    throw new Error('Invalid nested dockerd probe reply');
+    throw new RunnerProbeDiagnosis('Invalid nested dockerd probe reply');
   } catch (cause) {
     throw new RunnerProbeError(name, cause);
   }
@@ -3486,7 +3499,10 @@ export async function probeDdevRecovery(
   // requires new mounts, but defer removal to startDdevRunner after admission.
   const subpath = await runnerSubpathVerdict(presence.id, repoSubpath);
   if (subpath === 'absent') {
-    throw new RunnerProbeError(existing.container, new Error('Cannot read runner workspace label'));
+    throw new RunnerProbeError(
+      existing.container,
+      new RunnerProbeDiagnosis('Cannot read runner workspace label'),
+    );
   }
   if (subpath === 'other' || !presence.running) return 'cold-boot';
 
@@ -3796,7 +3812,8 @@ export async function rebuildDdevRunner(
             timeout: 15_000,
           });
           [info] = JSON.parse(stdout);
-          if (!info?.Id || !info.Config?.Labels) throw new Error('Invalid runner inspection');
+          if (!info?.Id || !info.Config?.Labels)
+            throw new RunnerProbeDiagnosis('Invalid runner inspection');
         } catch (cause) {
           throw new RunnerProbeError(handle.container, cause);
         }
@@ -3937,8 +3954,16 @@ async function waitForNestedDocker(
   return false;
 }
 
+function ddevFailureDetails(
+  reason: 'ddev_inspection_failed' | 'ddev_resume_failed',
+  cause: unknown,
+  container: string,
+) {
+  return { reason, container, exitCode: bootCommandDetails(cause).exitCode };
+}
+
 function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHandle): Error {
-  const bootDetails = { reason: 'ddev_resume_failed', container };
+  const bootDetails = ddevFailureDetails('ddev_resume_failed', cause, container);
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
@@ -3946,7 +3971,7 @@ function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHand
     return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint, bootDetails });
   // Resume only verifies and starts the outer runner and updates Haive's restore
   // record. The project's own DDEV start runs later, after resume succeeds.
-  return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), {
+  return Object.assign(runnerStartFailure(message, cause), {
     bootHint,
     bootDetails,
   });
@@ -4087,7 +4112,8 @@ async function ensureDdevStartedInner(
       // The first inspection and restore lookup decide whether to resume at all.
       // Keep their original diagnosis without claiming a restart was attempted.
       if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
-      throw Object.assign(new DdevRunnerStartError(safeErrorMessage(cause), { cause }), {
+      throw Object.assign(runnerStartFailure(safeErrorMessage(cause), cause), {
+        bootDetails: ddevFailureDetails('ddev_inspection_failed', cause, existing.container),
         bootSummary: bootFailureReason(cause, 800, existing.projectDir),
       });
     }));
@@ -4114,7 +4140,10 @@ async function ensureDdevStartedInner(
       presence.running ? 'stop' : 'stopped',
     );
     if (await findTaskRunner(existing.container, taskId))
-      throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
+      throw new RunnerProbeError(
+        existing.container,
+        new RunnerProbeDiagnosis('Old DDEV runner remains'),
+      );
   }
   // The boot turn excludes a concurrent rename or backup. Clear leftovers before
   // describe or a cold start can use the old project name or database version.
@@ -4394,7 +4423,7 @@ async function ddevDataVolume(id: string): Promise<string> {
       id,
     ],
     { timeout: 8000 },
-  );
+  ).catch(rethrowDockerFailure);
   if (!stdout.trim()) throw new Error('Cannot identify the DDEV data volume. The runner was kept.');
   return stdout.trim();
 }
@@ -4532,7 +4561,10 @@ async function reconcileDdevAccess(
   scope.throwIfAborted();
   const mounts = await readRunnerMountsVersion(id);
   if (mounts === null) {
-    throw new RunnerProbeError(handle.container, new Error('runner mounts label unreadable'));
+    throw new RunnerProbeError(
+      handle.container,
+      new RunnerProbeDiagnosis('runner mounts label unreadable'),
+    );
   }
   scope.throwIfAborted();
   const accessChanged = directAccess !== (ports !== null);
@@ -5289,7 +5321,7 @@ export async function ddevHoldsUnrestoredWork(
         runner,
       ],
       { timeout: 8000 },
-    );
+    ).catch(rethrowDockerFailure);
     const [status, startedAt, subpath] = stdout.trim().split('|');
     // Docker can leave a created container after port allocation failed. Only
     // a never-started one proves no project could have written to its volume.
@@ -5373,7 +5405,10 @@ export function restoreExistingDdevDatabase(
     const handle = { ...runner, pinnedId: id };
     const workspace = await runnerSubpathVerdict(id, repoSubpath);
     if (workspace === 'absent')
-      throw new RunnerProbeError(handle.container, new Error('Cannot read runner workspace label'));
+      throw new RunnerProbeError(
+        handle.container,
+        new RunnerProbeDiagnosis('Cannot read runner workspace label'),
+      );
     if (workspace === 'other') return 'workspace-mismatch';
     if (!(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' })))
       throw new Error('DDEV runner checkout is out of date');
@@ -6191,7 +6226,7 @@ export async function ensureDdevDbForward(
  *  Safe to call for any task; returns the number removed. Rejects when docker cannot list or
  *  remove them, so a resolved call means they are gone. */
 export async function killTaskDdevRunners(taskId: string): Promise<number> {
-  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId);
+  const ids = await listOwnedTaskRunnerIds('haive.ddev', taskId).catch(rethrowDockerFailure);
   let failure: unknown;
   if (ids.length > 0) {
     // A refusal must reject so task cleanup retains the access snapshots too.
@@ -6203,6 +6238,6 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
   }
   const name = ddevRunnerName(taskId);
   await cleanupAbsentRunner(name, { removeMasks: true });
-  if (failure) throw failure;
+  if (failure) rethrowDockerFailure(failure);
   return ids.length;
 }

@@ -10,15 +10,21 @@ import {
   logger,
   type RuntimeAccessPayload,
 } from '@haive/shared';
+import { withToolOutput } from '../tool-output-error.js';
 import { getDb } from '../db.js';
 import { getBullRedis, getRedis } from '../redis.js';
 import { pendingDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { bootFailureDetails, serializeBootError } from '../sandbox/boot-failure.js';
+import {
+  bootFailureDetails,
+  isBootCommandError,
+  serializeBootError,
+} from '../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
+  appRunnerHandleForTask,
   ensureAppRunnerStarted,
   publishedContainerPorts,
   readRunnerSpec,
@@ -313,8 +319,28 @@ async function replaceAppRunner(
   removalGuard: RemovalGuard,
   kept: () => boolean,
 ): Promise<void> {
+  // A failed stop or removal leaves the old runner in doubt. Keep the command
+  // for exit diagnostics, but give the job a safe message before it reaches BullMQ.
+  const guard: RemovalGuard = (remove) =>
+    removalGuard(() =>
+      remove().catch((cause: unknown) => {
+        if (!isBootCommandError(cause)) throw cause;
+        if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+        const container = appRunnerName(taskId);
+        throw Object.assign(new Error(`Could not remove app runner ${container}`, { cause }), {
+          bootDetails: { reason: 'app_start_failed', container },
+        });
+      }),
+    );
   const handle = await withRunnerReplacement(taskId, () =>
-    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard }),
+    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard: guard }).catch(
+      (err: unknown) => {
+        // The removal guard also runs inside ensure. Preserve its non-command failures by identity.
+        if (!isBootCommandError(err)) throw err;
+        const { projectDir, container } = appRunnerHandleForTask(taskId, repoSubpath);
+        rethrowRelaunchFailure(err, projectDir, container);
+      },
+    ),
   );
   const app = await bootedApp(db, taskId);
   // A kept runner still runs its app, or whatever took it is starting one.
