@@ -890,9 +890,9 @@ async function reachDone(
         params,
         pushing,
         // The base may only have been ahead of origin, with nothing merged.
-        `Pushing '${state.baseBranch}' to origin failed: ${
-          (err as Error).message
-        } The local '${state.baseBranch}' keeps its commits — retry the push.`,
+        `Pushing '${state.baseBranch}' to origin failed: ${safeErrorMessage(
+          err,
+        )} The local '${state.baseBranch}' keeps its commits — retry the push.`,
       );
       return {
         resolved: false,

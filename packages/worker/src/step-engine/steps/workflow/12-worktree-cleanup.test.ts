@@ -529,6 +529,7 @@ function makeDb(
       status = 'running';
     },
     getWarning: () => warningMessage,
+    getError: () => errorMessage,
     /** A Retry clears the step's warning. */
     clearWarning: () => {
       warningMessage = null;
@@ -8167,6 +8168,42 @@ it('K4 a failed read of the base tip at the first open of a cross-branch merge r
     expect(claimFake.claims.get(dir)?.stepId).toBe('step1');
   } finally {
     await rm(parent, { recursive: true, force: true });
+  }
+});
+
+it('keeps bound values of a failed push out of the stored failure', async () => {
+  const { parent, wt } = await setupWorktree();
+  const bare = await pushParentMainToOrigin(parent);
+  const bound = 'bound-' + randomBytes(8).toString('hex');
+  const spy = vi.spyOn(gitPush, 'pushBranch').mockRejectedValue(
+    Object.assign(new Error('select failed for ' + bound), {
+      query: 'select 1 where id = $1',
+      parameters: [bound],
+    }),
+  );
+  try {
+    const h = makeDb();
+    const outcome = await resolveMergePhase(
+      h.db as never,
+      step,
+      mkCurrent(det(wt, { hasOrigin: true }), { action: 'merge_remove', pushBase: true }),
+      mkCtx(parent, h.db),
+      mkParams(h.db),
+    );
+    expect(outcome).toMatchObject({
+      resolved: false,
+      result: {
+        status: 'failed',
+        error: expect.stringContaining("Pushing 'main' to origin failed"),
+      },
+    });
+    expect(JSON.stringify(outcome)).not.toContain(bound);
+    expect(h.getError()).toContain("Pushing 'main' to origin failed");
+    expect(h.getError()).not.toContain(bound);
+  } finally {
+    spy.mockRestore();
+    await rm(parent, { recursive: true, force: true });
+    await rm(bare, { recursive: true, force: true, maxRetries: 5 });
   }
 });
 

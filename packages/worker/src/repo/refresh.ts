@@ -6,7 +6,7 @@ import { checkoutWorktreeRefusal } from '@haive/shared/repo-rebuild';
 import { CheckoutRepairNeededError } from './repair-needed.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { boundQueryError, scrubErrorPaths } from '@haive/shared/logger';
+import { boundQueryError, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { UnrecoverableError } from 'bullmq';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
@@ -370,7 +370,7 @@ async function sourceFor(
           Object.assign(env, helper.env);
           argv.push(...helper.argv);
         } catch (err) {
-          return `the stored credential could not be read (${err instanceof Error ? err.message : String(err)})`;
+          return `the stored credential could not be read (${safeErrorMessage(err)})`;
         }
       }
       try {
@@ -382,7 +382,7 @@ async function sourceFor(
         );
         return res.code === 0 ? null : scrubSecret(firstLine(res.stderr || res.stdout), secret);
       } catch (err) {
-        return firstLine(err instanceof Error ? err.message : String(err));
+        return firstLine(safeErrorMessage(err));
       }
     },
   };
@@ -415,7 +415,7 @@ async function fastForwardInMove(
   try {
     source = await sourceFor(db, payload, dest);
   } catch (err) {
-    return `Not refreshed: could not read the remote (${firstLine(err instanceof Error ? err.message : String(err))}).`;
+    return `Not refreshed: could not read the remote (${firstLine(safeErrorMessage(err))}).`;
   }
   if (!source) return 'Nothing to refresh from: this repository has no remote.';
 

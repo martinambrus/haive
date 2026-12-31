@@ -723,7 +723,7 @@ async function stampMiningError(ctx: StepContext, agentId: string, errorMessage:
       ),
     )
     .catch((err: unknown) => {
-      // A lost stamp leaves the rejected reply `done`; say so once.
+      // A lost stamp leaves the rejected reply looking folded; say so once.
       ctx.logger.warn({ err, agentId }, 'stamping the plan mining failure failed');
     });
 }
