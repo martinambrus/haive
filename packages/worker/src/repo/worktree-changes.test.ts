@@ -85,6 +85,14 @@ describe('readUncommittedChanges', () => {
     }
   });
 
+  it('lists an untracked file whose name differs from a tracked one only by case', async () => {
+    const { wt } = await setup();
+    // Case folding would read F.TXT as the tracked f.txt and report a clean tree.
+    await git(wt, ['config', 'core.ignorecase', 'true']);
+    await writeIn(wt, { 'F.TXT': 'kept\n' });
+    expect(await readUncommittedChanges(wt)).toEqual({ count: 1, paths: ['F.TXT'] });
+  });
+
   it('counts a wholly untracked directory once', async () => {
     const { root, wt } = await setup();
     try {

@@ -454,6 +454,14 @@ async function onlyCheckoutFiles(dir: string): Promise<boolean> {
     'core.splitIndex=false',
     '-c',
     'core.ignoreStat=false',
+    // Case folding hides an untracked FILE beside a tracked file, even on a case-sensitive
+    // filesystem; a monitor or an untracked cache can report a stale view of the tree.
+    '-c',
+    'core.ignorecase=false',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.untrackedCache=false',
   ];
   try {
     if ((await gitRun(dir, [...args, 'read-tree', 'HEAD'], env)).code !== 0) return false;

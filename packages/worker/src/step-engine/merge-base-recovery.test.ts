@@ -507,6 +507,7 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     'completed checkout',
     'missing index with edits',
     'wrong branch',
+    'case-variant file',
   ])('preserves an unsafe base checkout and names the recovery command (%s)', async (kind) => {
     const f = await setup({ cross: true, squash: false, push: false });
     const { mergeDir } = f.stored();
@@ -533,6 +534,10 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     }
     if (kind === 'user lock') await git(f.dir, 'worktree', 'lock', '--reason', 'keep', mergeDir);
     if (kind === 'missing index with edits') await writeFile(path.join(mergeDir, 'base'), 'edited');
+    if (kind === 'case-variant file') {
+      await git(f.dir, 'config', 'core.ignorecase', 'true');
+      await writeFile(path.join(mergeDir, 'BASE'), 'kept');
+    }
     expect(await f.run()).toMatchObject({
       result: {
         status: 'failed',
@@ -543,6 +548,8 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     expect(await git(f.dir, 'worktree', 'list', '--porcelain')).toContain(mergeDir);
     if (kind === 'missing index with edits')
       expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('edited');
+    if (kind === 'case-variant file')
+      expect(await readFile(path.join(mergeDir, 'BASE'), 'utf8')).toBe('kept');
   });
 
   it('refuses an initializing base worktree before merging into a partial checkout', async () => {

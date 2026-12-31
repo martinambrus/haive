@@ -76,8 +76,16 @@ export async function readUncommittedChanges(
   listLimit = 20,
 ): Promise<UncommittedChanges | null> {
   // A repository that trusts less stat data than git's defaults would hide a same-size rewrite.
+  // Case folding would hide an untracked FILE beside a tracked file even on a case-sensitive
+  // filesystem, and a monitor or an untracked cache can report a stale view of the tree.
   const status = await gitRun(worktreePath, [
     '--no-optional-locks',
+    '-c',
+    'core.ignorecase=false',
+    '-c',
+    'core.fsmonitor=false',
+    '-c',
+    'core.untrackedCache=false',
     '-c',
     'core.trustctime=true',
     '-c',
