@@ -540,6 +540,8 @@ describe('a task Retry re-runs the step the task stopped on', () => {
         stepId,
         status: 'failed',
         iterationCount: 0,
+        errorHint: { type: 'knowledge_overlap' },
+        errorMessage: 'overlap',
         detectOutput: { worktreePath: '/fixture', kbBaseline, stale: true },
       });
       t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
@@ -549,6 +551,7 @@ describe('a task Retry re-runs the step the task stopped on', () => {
         body: JSON.stringify({ cliProviderId: null }),
       });
       expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({ errorMessage: null, errorHint: null });
       expect(t.step(TARGET_ROW).detectOutput).toEqual({
         kbRetry: true,
         worktreePath: '/fixture',
