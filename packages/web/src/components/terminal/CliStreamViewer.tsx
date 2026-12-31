@@ -1,5 +1,6 @@
 'use client';
 import { TaskActionNotice } from '@/components/task-action-notice';
+import { randomUuid } from '@/lib/random-uuid';
 import type { TaskActionNotice as ActionNotice } from '@/lib/task-state';
 
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -254,7 +255,8 @@ export function CliStreamViewer({
    *  so pressing Enter puts your words on screen at once; `applySteerFrame` then reconciles
    *  the frame against it by id instead of appending a second copy. */
   const sendSteer = async (text: string): Promise<boolean> => {
-    const id = crypto.randomUUID();
+    // A plain-HTTP origin has no crypto.randomUUID; the steer must still be posted.
+    const id = randomUuid();
     // Your own turn always lands on screen, even if you had scrolled up to read — and this
     // re-engages following for the model output that answers it, which is what pressing Enter
     // in a terminal means. Re-armed on the failure path too: a rejection nobody scrolls to is
