@@ -212,13 +212,15 @@ reopens if an included file changes or another knowledge file becomes dirty. In 
 11b restores `commit-reviewed` for push and cleanup. It can leave files dirty, so cleanup
 still checks the worktree before removal.
 
-Both knowledge commits (11b and the 01e approval, `commitProposal` in `_kb-commit.ts`) run the
+Both knowledge commits use `commitKnowledgeTrees` in `_kb-commit.ts`. 11b calls it directly,
+and the 01e approval calls it through `commitProposal` in `01e-external-kb-sync.ts`. Both run the
 staged-credentials scan of gate 3 (`scanStagedCredentials`, scoped to the paths they staged) before
 they commit. Unlike gate 3, which only warns, a candidate refuses the commit: the index is put back,
 the form reopens with the file and the kind of finding named (never the matched text), and the
-person removes it, or unticks the file at 11b, and submits again. Incomplete coverage (a limit hit)
-is a warning after the commit, as at gate 3. A file whose worktree bytes differ from the scanned
-index after the scan also reopens the form, since `git commit --only` takes the worktree.
+person removes it, or unticks the file at 11b, and submits again. Incomplete coverage (a limit hit,
+an unreadable or binary file, or a failed Git read) is a warning after the commit, as at gate 3.
+Since `git commit --only` takes the worktree, a check after the scan also reopens the form for
+worktree edits, recreated deletions or outside changes to the index on the selected paths.
 
 After its commit lands, gate 3 reads the new HEAD sha and the changed files. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
 
