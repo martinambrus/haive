@@ -365,6 +365,7 @@ export function PlanMergePanel({
   if (
     !merge &&
     scratch?.reason === 'plan_merge_cancelled' &&
+    !scratch.finished &&
     scratch.taskId === discardRequestedRef.current
   )
     return null;

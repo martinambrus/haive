@@ -1004,6 +1004,14 @@ describe('PlanMergePanel with a merge task', () => {
     rerender(null, { reason: 'plan_merge_cancelled', taskId: merge.taskId, finished: false });
     await settle();
     expect(shown().find((el) => el.props.role === 'status')).toBeUndefined();
+    rerender(null, { reason: 'plan_merge_cancelled', taskId: merge.taskId, finished: true });
+    await settle();
+    const status = shown().find((el) => el.props.role === 'status');
+    expect(status).toBeDefined();
+    expect(shownIn(status).find((el) => el.type === InlineMarkdown)?.props.body).toMatch(
+      /retry cleanup/i,
+    );
+    expect(shownIn(status).find((el) => el.type === Link)?.props.href).toBe('/tasks/task-1');
     rerender(null, { reason: 'plan_merge_cancelled', taskId: 'different', finished: false });
     await settle();
     expect(shown().find((el) => el.props.role === 'status')).toBeDefined();
