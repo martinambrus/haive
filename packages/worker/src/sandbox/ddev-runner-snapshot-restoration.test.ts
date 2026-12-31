@@ -16,7 +16,8 @@ const { run, listing, stat, spawned, restore } = vi.hoisted(() => ({
   spawned: vi.fn(),
   restore: { owed: vi.fn(), owe: vi.fn(), settle: vi.fn() },
 }));
-vi.mock('../repo/database-restore.js', () => ({
+vi.mock('../repo/database-restore.js', async (original) => ({
+  RestoreChanged: (await original<typeof import('../repo/database-restore.js')>()).RestoreChanged,
   durabilityKey: async (_db: unknown, id: string) => id,
   startDatabaseRestore: async (
     ...args: Parameters<typeof import('../repo/database-restore.js').startDatabaseRestore>

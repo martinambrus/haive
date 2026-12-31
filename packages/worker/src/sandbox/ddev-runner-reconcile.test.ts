@@ -1,4 +1,5 @@
 import { schema } from '@haive/database';
+import { StepSupersededError } from '@haive/shared/step';
 import { ensureRuntimeForTask } from '../queues/runtime-ensure-queue.js';
 import { getDb } from '../db.js';
 import * as restores from '../repo/database-restore.js';
@@ -54,7 +55,8 @@ const h = vi.hoisted(() => ({
   /** The mounts version the runner was created with; undefined for the current one. */
   mounts: undefined as string | undefined,
 }));
-vi.mock('../repo/database-restore.js', () => ({
+vi.mock('../repo/database-restore.js', async (original) => ({
+  RestoreChanged: (await original<typeof import('../repo/database-restore.js')>()).RestoreChanged,
   durabilityKey: async (_db: unknown, id: string) => h.key ?? id,
   startDatabaseRestore: async (
     _db: unknown,
@@ -105,7 +107,7 @@ vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
   return {
     ...actual,
-    checkoutIdentity: async () => '1:2',
+    checkoutIdentity: vi.fn(async () => '1:2'),
     runnerCheckoutMatches: vi.fn(async () => h.checkout),
   };
 });
@@ -181,7 +183,7 @@ import {
   SHARED_VOLUME,
   volumeName,
 } from '@haive/shared';
-import { runnerCheckoutMatches } from './checkout-identity.js';
+import { checkoutIdentity, runnerCheckoutMatches } from './checkout-identity.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError, DdevBoots } from './ddev-boot-cancellation.js';
 import {
@@ -196,6 +198,7 @@ import {
   ddevExec,
   ddevAccessUrls,
   ddevHoldsUnrestoredWork,
+  keepDdevDatabase,
   ddevSafeRename,
   ddevSnapshot,
   restoreLatestSnapshot,
@@ -690,7 +693,11 @@ it.each([75, 1])(
     const result = ensureDdevStarted(task, subpath);
     if (code === 75)
       await expect(result).rejects.toMatchObject({ reason: 'busy', retryable: true });
-    else await expect(result).rejects.toThrow(/lifecycle operation/);
+    else
+      await expect(result).rejects.toMatchObject({
+        constructor: DdevRunnerStartError,
+        message: `DDEV omits the database but a database or lifecycle operation is still active. Kept ${renameDump} and its runner.`,
+      });
     expect(h.spawn).toHaveBeenCalledTimes(2);
     expect(verbs()).not.toContain('rm');
     expect(h.detachedVolume).toBeUndefined();
@@ -1218,7 +1225,16 @@ it('refuses to recreate such a runner for updated mounts', async () => {
   h.mounts = 'older';
   counting('12');
 
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  const result = ensureDdevStarted(task, subpath);
+  await expect(result).rejects.toThrow(/Rebuild DDEV/);
+  await expect(result).rejects.toMatchObject({
+    constructor: DdevRunnerStartError,
+    message: `Cannot recreate the DDEV runner with updated mounts. ${await keepDdevDatabase(task)}`,
+  });
+  // Haive's own refusal carries no tool output: cleanup logs keep its reason.
+  expect(serializeError(await result.catch((err: unknown) => err))).toMatchObject({
+    message: expect.stringContaining('Cannot recreate the DDEV runner with updated mounts.'),
+  });
 
   expect(verbs()).not.toContain('rm');
 });
@@ -1912,6 +1928,212 @@ describe('cold restore series', () => {
     } finally {
       await rm(projectDir, { recursive: true, force: true });
     }
+  });
+
+  it.each([
+    'pendingDatabaseRestore',
+    'durabilityKey',
+    'oweDatabaseRestore',
+    'startDatabaseRestore',
+    'settleDatabaseRestore',
+    'recordDatabaseRestoreFailure',
+    'recordDatabaseProbeMiss',
+    'owedDatabaseRestore',
+  ] as const)('attributes the cold restore store failure in %s to Haive', async (operation) => {
+    simulate('mariadb_11.4.zst', operation === 'recordDatabaseRestoreFailure' ? 'restore' : '');
+    if (operation === 'recordDatabaseProbeMiss') {
+      h.list.mockResolvedValue([]);
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('ddev snapshot restore'))
+          throw Object.assign(new Error('missing'), { code: 1 });
+        return docker(bin, args);
+      });
+    }
+    const cause = Object.assign(new Error('private receipt query'), {
+      params: ['private'],
+      code: '08006',
+    });
+    vi.spyOn(restores, operation).mockRejectedValueOnce(cause);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect((error as Error).cause).toBe(cause);
+    expect((error as Error).message).toBe('Database operation failed');
+    expect(bootFailureReason(error)).toBe('Database operation failed');
+    expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: '08006' });
+  });
+
+  it('attributes the second durability key read before legacy probes to Haive', async () => {
+    h.list.mockResolvedValue([]);
+    const cause = new Error('Cannot read the latest Keep');
+    const key = vi
+      .spyOn(restores, 'durabilityKey')
+      .mockResolvedValueOnce(task)
+      .mockRejectedValueOnce(cause);
+    const handle = {
+      taskId: task,
+      container: ddevRunnerName(task),
+      projectDir: '/repos/' + subpath,
+    };
+
+    await expect(restoreLatestSnapshot(handle, task)).rejects.toMatchObject({
+      constructor: DdevRunnerStartError,
+      cause,
+      message: cause.message,
+    });
+    expect(key).toHaveBeenCalledTimes(2);
+    expect(ran('ddev snapshot restore')).toBe(false);
+  });
+
+  it.each(['listing', 'kept snapshot', 'selected file'])(
+    'attributes the cold recovery snapshot store failure to Haive (%s)',
+    async (stage) => {
+      simulate('mariadb_11.4.zst');
+      const message = 'Cannot list recovery files';
+      if (stage === 'kept snapshot') {
+        h.key = task + '-live-other';
+        h.list.mockResolvedValue([]);
+      } else {
+        if (stage === 'selected file') h.owed = 'haive-access-' + task + '-0';
+        h.list.mockRejectedValueOnce(new Error(message));
+      }
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect(bootFailureReason(error)).toContain(
+        stage === 'kept snapshot' ? 'The kept live database snapshot is missing' : message,
+      );
+    },
+  );
+
+  it.each(['omitted', 'enabled'])(
+    'attributes the post-start restore read to Haive (database %s)',
+    async (mode) => {
+      simulate('mariadb_11.4.zst', mode === 'omitted' ? 'omitted' : '');
+      const cause = new Error('Cannot read receipt after start');
+      vi.spyOn(restores, 'pendingDatabaseRestore')
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(cause);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+        constructor: DdevRunnerStartError,
+        message: cause.message,
+        cause,
+      });
+    },
+  );
+
+  it.each(['pendingDatabaseRestore', 'durabilityKey'] as const)(
+    'attributes access replacement metadata to Haive (%s)',
+    async (read) => {
+      const cause = new Error('Cannot read recovery state');
+      vi.spyOn(restores, read).mockRejectedValueOnce(cause);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+        constructor: DdevRunnerStartError,
+        message: cause.message,
+        cause,
+      });
+    },
+  );
+
+  it('keeps the inspection details when the initial restore lookup fails', async () => {
+    exitedRunner();
+    const cause = new Error('Cannot read receipt');
+    vi.spyOn(restores, 'pendingDatabaseRestore').mockRejectedValueOnce(cause);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect((error as Error).cause).toBe(cause);
+    expect(bootFailureDetails(error)).toMatchObject({ reason: 'ddev_inspection_failed' });
+  });
+
+  it('keeps the exit code of a wrapped data volume inspection failure', async () => {
+    exitedRunner();
+    h.owed = renameDump;
+    h.detachedVolume = 'retained-volume';
+    const cause = Object.assign(new Error('inspect failed'), { code: 125, stderr: 'private' });
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker')) throw cause;
+      return docker(bin, args);
+    });
+
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect((error as Error).cause).toBe(cause);
+    expect(bootFailureDetails(error)).toEqual({
+      reason: 'ddev_inspection_failed',
+      container: ddevRunnerName(task),
+      exitCode: 125,
+    });
+  });
+
+  it('attributes an invalid snapshot name in a saved receipt to Haive', async () => {
+    simulate('mariadb_11.4.zst');
+    h.owed = 'invalid name';
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+      constructor: DdevRunnerStartError,
+      message: 'Invalid DDEV snapshot name',
+    });
+  });
+
+  it('attributes missing access snapshot metadata to Haive', async () => {
+    const spawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementationOnce((...args) => {
+      const child = spawn(...args);
+      vi.spyOn(child.stdout, 'emit').mockReturnValue(false);
+      return child;
+    });
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+      constructor: DdevRunnerStartError,
+      message: 'DDEV access snapshot transaction returned invalid metadata',
+    });
+    expect(verbs()).not.toContain('rm');
+  });
+
+  it.each(['lookup', 'receipt'])(
+    'attributes the detached volume %s failure to Haive before removal',
+    async (stage) => {
+      h.owed = renameDump;
+      counting(null);
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
+        if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
+          return { stdout: stage === 'lookup' ? '' : 'retained-volume', stderr: '' };
+        return docker(bin, args);
+      });
+      const cause = new Error('Cannot record the detached volume');
+      if (stage === 'receipt')
+        vi.spyOn(restores, 'recordDetachedVolume').mockRejectedValueOnce(cause);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+        constructor: DdevRunnerStartError,
+        message:
+          stage === 'receipt'
+            ? cause.message
+            : 'Cannot identify the DDEV data volume. The runner was kept.',
+      });
+      expect(verbs()).not.toContain('rm');
+    },
+  );
+
+  it('preserves a changed restore decision at the cold restore write', async () => {
+    simulate('mariadb_11.4.zst');
+    const cause = new restores.RestoreChanged();
+    vi.spyOn(restores, 'oweDatabaseRestore').mockRejectedValueOnce(cause);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(cause);
+  });
+
+  it('preserves a superseded step at the cold restore write', async () => {
+    simulate('mariadb_11.4.zst');
+    const cause = new StepSupersededError('step');
+    vi.spyOn(restores, 'oweDatabaseRestore').mockRejectedValueOnce(cause);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(cause);
+  });
+
+  it('keeps a failed project restore command out of runner acquisition failures', async () => {
+    simulate('mariadb_11.4.zst', 'restore');
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevSnapshotRestoreError);
+    expect(error).not.toBeInstanceOf(DdevRunnerStartError);
+    expect(error).toMatchObject({ code: 1 });
   });
 
   async function expectUnpinned(configured: string, runningSeries: string) {
@@ -3433,6 +3655,25 @@ it.each(['owner', 'start', 'timeout', 'changed'])(
   },
 );
 
+it.each(['new', 'existing'])(
+  'attributes runner checkout identity failure to Haive (%s)',
+  async (kind) => {
+    const cause = Object.assign(new Error('Checkout identity unavailable'), { code: 'EIO' });
+    if (kind === 'new') {
+      h.presence = '';
+      vi.mocked(checkoutIdentity).mockRejectedValueOnce(cause);
+    } else vi.mocked(runnerCheckoutMatches).mockRejectedValueOnce(cause);
+
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+      constructor: DdevRunnerStartError,
+      cause,
+      message: cause.message,
+    });
+    expect(verbs()).not.toContain('rm');
+    expect(verbs()).not.toContain('run');
+  },
+);
+
 it('preserves a retryable probe error during resume', async () => {
   exitedRunner();
   const error = new RunnerProbeError('runner-id', new Error('inspect timed out'));
@@ -3485,7 +3726,12 @@ it('rechecks the container at a cold boot name conflict', async () => {
     }
     return docker(bin, args);
   });
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(/Rebuild DDEV/);
+  const result = ensureDdevStarted(task, subpath);
+  await expect(result).rejects.toThrow(/Rebuild DDEV/);
+  await expect(result).rejects.toMatchObject({
+    constructor: DdevRunnerStartError,
+    message: await keepDdevDatabase(task),
+  });
   expect(h.presence).toBe('exited');
 });
 

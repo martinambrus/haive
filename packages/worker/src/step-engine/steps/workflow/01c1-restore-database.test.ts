@@ -7,6 +7,7 @@ import { createFakeDb } from '@haive/database/testing';
 import { abortDdevTurn } from '../../../../test/support/ddev-turn.js';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { advanceStep, willSkipBeforeAdmission } from '../../step-runner.js';
+import { DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
 import { ddevEnvStep } from './01c-ddev-env.js';
 import { databaseRestoreForm, restoreDatabaseStep } from './01c1-restore-database.js';
 
@@ -37,6 +38,7 @@ const cleanup = vi.hoisted(() => ({
   ensure: vi.fn(async () => ({ container: 'test', projectDir: '/repos/test' })),
   tables: vi.fn(async (): Promise<number | null> => 1),
   remove: vi.fn(),
+  importDb: vi.fn(async () => ({ exitCode: 0, output: 'imported' })),
   snapshot: vi.fn(),
 }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
@@ -53,7 +55,7 @@ vi.mock('./_app-runtime.js', () => ({
 }));
 vi.mock('../../../sandbox/ddev-runner.js', async (original) => ({
   ...(await original<typeof import('../../../sandbox/ddev-runner.js')>()),
-  ddevImportDb: async () => ({ exitCode: 0, output: 'imported' }),
+  ddevImportDb: cleanup.importDb,
   ddevCountTables: cleanup.tables,
   ddevSnapshot: cleanup.snapshot,
   sniffDumpFormat: async () => ({ pgRestore: false, gzipped: false }),
@@ -390,6 +392,7 @@ describe('shouldRun for a task that carries an uploaded dump', () => {
 
 describe('uploaded dump cleanup after import', () => {
   const failures = [
+    'project import',
     'none',
     'cleanup',
     'sibling',
@@ -487,6 +490,14 @@ describe('uploaded dump cleanup after import', () => {
         previousIterations: [],
       });
 
+    if (failure === 'project import') {
+      cleanup.importDb.mockResolvedValueOnce({ exitCode: 1, output: 'invalid SQL' });
+      const result = apply();
+      await expect(result).rejects.toThrow('ddev import-db failed: invalid SQL');
+      await expect(result).rejects.not.toBeInstanceOf(DdevRunnerStartError);
+      expect(cleanup.snapshot).not.toHaveBeenCalled();
+      return;
+    }
     if (failure.endsWith('unknown count')) cleanup.tables.mockResolvedValueOnce(null);
     if (failure === 'sibling' || failure === 'shared unknown count')
       cleanup.snapshot.mockImplementationOnce(async () => {

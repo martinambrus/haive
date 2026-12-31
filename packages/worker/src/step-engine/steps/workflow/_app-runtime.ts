@@ -19,6 +19,7 @@ import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { ddevUrlFromConfigText, parseDdevConfig } from '../_ddev-config.js';
 import {
   DdevRestoreRefused,
+  failRunnerStart,
   ensureDdevStarted,
   ensureDdevXdebug,
   ensureDdevDbForward,
@@ -610,10 +611,12 @@ async function maybeWireDdevXdebug(
   handle: DdevRunnerHandle,
   repoSubpath: string,
 ): Promise<void> {
-  const task = await ctx.db.query.tasks.findFirst({
-    where: eq(schema.tasks.id, ctx.taskId),
-    columns: { debugMode: true },
-  });
+  const task = await ctx.db.query.tasks
+    .findFirst({
+      where: eq(schema.tasks.id, ctx.taskId),
+      columns: { debugMode: true },
+    })
+    .catch(failRunnerStart);
   if (!task?.debugMode) return;
   try {
     await ensureDdevXdebug(handle, {

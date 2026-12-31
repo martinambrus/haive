@@ -14,7 +14,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
   down: vi.fn(),
+  task: vi.fn(),
+  state: vi.fn(),
+  snapshot: vi.fn(),
+  upload: vi.fn(),
   acquire: vi.fn(),
+  caps: vi.fn(),
+  weight: vi.fn(),
   release: vi.fn(),
   stale: false,
   held: false,
@@ -24,7 +30,8 @@ const h = vi.hoisted(() => ({
   owe: vi.fn(),
   snapshots: null as { name: string }[] | null,
 }));
-vi.mock('../repo/database-restore.js', () => ({
+vi.mock('../repo/database-restore.js', async (original) => ({
+  RestoreChanged: (await original<typeof import('../repo/database-restore.js')>()).RestoreChanged,
   durabilityKey: async (_db: unknown, id: string) => id,
   startDatabaseRestore: async () => {},
   recordDatabaseProbeMiss: async () => {},
@@ -72,14 +79,11 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: {
-        findFirst: async () =>
-          h.held || h.continuing
-            ? { status: 'running', deadAt: null, repositoryId: h.continuing ? 'repo' : undefined }
-            : null,
-      },
+      tasks: { findFirst: h.task },
+      databaseSnapshots: { findFirst: h.snapshot },
+      dbUploads: { findFirst: h.upload },
       taskSteps: { findFirst: async () => (h.held ? { id: 'running-step' } : undefined) },
-      taskDatabaseStates: { findFirst: async () => null },
+      taskDatabaseStates: { findFirst: h.state },
     },
   }),
 }));
@@ -88,14 +92,21 @@ vi.mock('./runtime-admission.js', () => ({
   markBrowserDesktopDown: h.down,
 }));
 vi.mock('./runtime-caps.js', () => ({
-  resolveRunnerCaps: async () => null,
+  RUNTIME_WEIGHT_LABEL: 'haive.runtime.weight.mb',
+  resolveRunnerCaps: h.caps,
+  resolveRuntimeWeightMb: h.weight,
   buildResourceLimitArgs: vi.fn(),
 }));
-vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => false }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
 import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
-import { configService, logger, RUNNER_SUBPATH_LABEL } from '@haive/shared';
+import {
+  CONFIG_KEYS,
+  ConfigUnavailableError,
+  configService,
+  logger,
+  RUNNER_SUBPATH_LABEL,
+} from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { bootFailureDetails } from './boot-failure.js';
 import { RunnerProbeError } from './runner-probe.js';
@@ -126,6 +137,16 @@ let status: string;
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  h.task
+    .mockReset()
+    .mockImplementation(async () =>
+      h.held || h.continuing
+        ? { status: 'running', deadAt: null, repositoryId: h.continuing ? 'repo' : undefined }
+        : null,
+    );
+  h.state.mockReset().mockResolvedValue(null);
+  h.snapshot.mockReset();
+  h.upload.mockReset();
   h.stale = false;
   h.held = false;
   h.continuing = false;
@@ -138,6 +159,9 @@ beforeEach(() => {
   h.down.mockClear();
   h.acquire.mockReset().mockResolvedValue(h.release);
   h.release.mockReset();
+  h.caps.mockReset().mockResolvedValue(null);
+  h.weight.mockReset();
+  vi.spyOn(configService, 'getFresh').mockResolvedValue('false');
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   failAt = undefined;
   failure = undefined;
@@ -439,6 +463,78 @@ describe('cold DDEV runner acquisition', () => {
     presence = '';
   });
 
+  it.each(['task', 'state', 'snapshot', 'upload'] as const)(
+    'attributes the cold boot dump %s read to Haive',
+    async (read) => {
+      if (read === 'upload') h.task.mockResolvedValueOnce({ dbUploadId: 'upload' });
+      if (read === 'snapshot') h.state.mockResolvedValueOnce({ sourceSnapshotId: 'saved' });
+      const cause = Object.assign(new Error('query with private values'), {
+        params: ['private'],
+        code: '08006',
+      });
+      h[read].mockRejectedValueOnce(cause);
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect((error as Error).message).toBe('Database operation failed');
+      expect(bootFailureReason(error)).toBe('Database operation failed');
+      expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: '08006' });
+      if (read === 'task' || read === 'upload') expect(h.state).not.toHaveBeenCalled();
+      expect(mutations()).toEqual([]);
+    },
+  );
+
+  it.each([undefined, { status: 'deleting' }])(
+    'attributes an unavailable cold boot snapshot to Haive (case %#)',
+    async (snapshot) => {
+      h.state.mockResolvedValueOnce({ sourceSnapshotId: 'saved' });
+      h.snapshot.mockResolvedValueOnce(snapshot);
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect(bootFailureReason(error)).toBe('The selected database snapshot is unavailable');
+      expect(mutations()).toEqual([]);
+    },
+  );
+
+  it.each(['browser', 'task choice', 'database', 'registry', 'caps', 'weight', 'recheck'])(
+    'attributes the DDEV runner setting to Haive (%s)',
+    async (read) => {
+      const cause = new Error('Cannot read ' + read);
+      const browser = vi.mocked(configService.getFresh);
+      if (read === 'browser' || read === 'recheck') {
+        if (read === 'recheck') presence = 'running';
+        browser.mockRejectedValueOnce(cause);
+      } else if (read === 'task choice') {
+        browser.mockResolvedValueOnce('true');
+        h.task.mockResolvedValueOnce(null).mockRejectedValueOnce(cause);
+      } else if (read === 'caps') h.caps.mockRejectedValueOnce(cause);
+      else if (read === 'weight') {
+        h.caps.mockResolvedValueOnce({});
+        h.weight.mockRejectedValueOnce(cause);
+      } else {
+        const key =
+          read === 'database'
+            ? CONFIG_KEYS.DB_DIRECT_ACCESS
+            : CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED;
+        vi.mocked(configService.getBoolean).mockImplementation(async (name) => {
+          if (name === key) throw cause;
+          return false;
+        });
+      }
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect(bootFailureReason(error)).toBe(cause.message);
+      expect(mutations()).toEqual([]);
+    },
+  );
+
+  it('keeps a configuration outage eligible for runtime deferral', async () => {
+    const outage = new ConfigUnavailableError('get');
+    vi.mocked(configService.getBoolean).mockRejectedValueOnce(outage);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(outage);
+  });
+
   it.each(['image build', 'daemon', 'pull after name conflict', 'port with access off'])(
     'reports a failure of the outer runner (%s) with its cause',
     async (stage) => {
@@ -594,6 +690,11 @@ describe('boot panels', () => {
       expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(123);
     },
   );
+
+  it('keeps a failed project import hook as a cold start diagnosis', async () => {
+    const output = 'post-start hook failed: ddev import-db failed: invalid SQL';
+    expect(await failedStart(output, true)).toBe(output);
+  });
 
   it.each([12, 123])(
     'keeps the full warm-start hint in the VNC frame for line %i',
