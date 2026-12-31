@@ -1443,3 +1443,38 @@ it('drains an already owed publication at pickup before refusing terminal owners
   expect(f.rotated()).toBe(true);
   expect(a.starts).toEqual([]);
 });
+
+// Extraction controls: enter the real agent wrapper, before any credential helper.
+it.each(['identity', 'destinations', 'missing copy'])(
+  'refactor parity refuses %s before running the caller',
+  async (change) => {
+    const f = guarded(),
+      a = f.task();
+    const label = a.docker.volumeLabel!;
+    if (change === 'missing copy')
+      a.docker.volumeExists = async (name) => name === cliAuthScope(f.provider);
+    else
+      a.docker.volumeLabel = async (name, key) => {
+        if (change === 'identity' && key === 'haive.auth-source')
+          return JSON.stringify({
+            version: 1,
+            userVolume: 'another-owner',
+            authMode: 'subscription',
+            isolateAuth: false,
+          });
+        if (
+          change === 'destinations' &&
+          key === 'haive.login-destinations' &&
+          name !== cliAuthScope(f.provider)
+        )
+          return JSON.stringify(['https://unrelated.invalid']);
+        return label(name, key);
+      };
+    const run = vi.fn();
+    await expect(a.mounts[0]!.codexLogin!.withLock(run, 'refresh')).rejects.toMatchObject({
+      code: 'cli_auth_probe_unknown',
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(f.calls).toEqual([]);
+  },
+);

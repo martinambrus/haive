@@ -240,3 +240,16 @@ it('purges an unadmitted private home from TOML without list or add', () => {
   // Native stdout is captured; exit 0 proves that only remove reached the stub.
   expect(result.stderr).toBe('');
 });
+
+it('refactor parity keeps copy, credential links and native MCP in that order', () => {
+  const seed = expandPrivateCopies(
+    resolveTaskAuthMounts('codex', 'parity'),
+    true,
+    '/custom/codex',
+  ).seed;
+  expect(seed.indexOf('cp -a')).toBeGreaterThanOrEqual(0);
+  expect(seed.indexOf('cp -a')).toBeLessThan(seed.indexOf('ln -s'));
+  expect(seed.indexOf('ln -s')).toBeLessThan(seed.indexOf('/custom/codex'));
+  expect(seed).toContain('exit 97');
+  expect(seed).toContain('exit 98');
+});

@@ -1,6 +1,6 @@
+import { privateHomeCopyPrelude, codexCredentialLinksPrelude } from './private-home-preparation.js';
 import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
 import { codexMcpPrelude } from './codex-mcp.js';
-import { shellQuote } from './shell-quote.js';
 import type {
   ExecutionControl,
   ExecutionLifecycleEvent,
@@ -255,22 +255,12 @@ export function expandPrivateCopies(
         tmpfsExec: { uid: SANDBOX_UID, gid: SANDBOX_GID },
       },
     );
-    const source = shellQuote(`${from}/.`);
-    const target = shellQuote(`${m.target}/`);
-    const copy = m.codexSharedCredentials
-      ? `find ${source} -mindepth 1 -maxdepth 1 ! -name .haive-cred -exec cp -a -t ${target} -- {} +`
-      : `cp -a ${source} ${target}`;
-    seed +=
-      `${copy} 2>/dev/null || ` +
-      `{ find ${shellQuote(`${m.target}/.`)} ! -name . -prune -exec rm -rf {} + && ${copy}; } || ` +
-      `{ echo ${shellQuote(`haive: could not copy private home ${m.target}`)} >&2; exit 97; }; `;
+    seed += privateHomeCopyPrelude(from, m.target, m.codexSharedCredentials);
     if (m.emptyGeminiMcp || m.geminiMcpNames?.length)
       seed += geminiMcpPrelude(m.target, m.emptyGeminiMcp ? undefined : m.geminiMcpNames);
     if (m.codexSharedCredentials) {
       seed +=
-        `rm -rf -- ${shellQuote(`${m.target}/.haive-cred`)} ${shellQuote(`${m.target}/auth.json`)} ${shellQuote(`${m.target}/auth.lock`)} && ` +
-        `ln -s /haive/codex-cred/auth.json ${shellQuote(`${m.target}/auth.json`)} && ` +
-        `ln -s /haive/codex-cred/auth.lock ${shellQuote(`${m.target}/auth.lock`)} || exit 97; ` +
+        codexCredentialLinksPrelude(m.target) +
         codexMcpPrelude(m.target, codexAdmitted, codexCommand);
     }
   }

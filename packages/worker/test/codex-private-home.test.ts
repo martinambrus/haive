@@ -1,3 +1,5 @@
+import { codexMcpPrelude } from '../src/sandbox/codex-mcp.js';
+import * as codexCredentials from '../src/sandbox/codex-credentials.js';
 import { randomBytes } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import {
@@ -701,4 +703,79 @@ describe('T984 Codex login admission', () => {
     await f.dispatch('codex', 900_000);
     expect(f.counts().starts).toBe(2);
   });
+});
+
+it.each([false, true])(
+  'refactor parity retries private copy into an empty home (always fail: %s)',
+  (fail) => {
+    const root = fixture(),
+      source = join(root, 'source'),
+      home = join(root, 'home');
+    mkdirSync(source);
+    mkdirSync(home);
+    writeFileSync(join(source, 'config.toml'), 'settings');
+    writeFileSync(join(home, 'stale'), 'must be removed');
+    writeFileSync(
+      join(root, 'bin/cp'),
+      `#!/bin/sh
+if [ ! -e '${root}/attempt' ]; then
+  touch '${root}/attempt'
+  touch '${home}/partial'
+  exit 1
+fi
+[ ! -e '${home}/partial' ] && [ ! -e '${home}/stale' ] || exit 5
+${fail ? 'exit 1' : 'exec /bin/cp "$@"'}
+`,
+      { mode: 0o755 },
+    );
+    const seed = expandPrivateCopies([
+      { source: 'fixture', target: home, privateCopy: true },
+    ]).seed.replaceAll('/haive/private-copy/0/.', source + '/.');
+    const result = spawnSync('sh', ['-c', seed + 'echo MODEL_STARTED'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(fail ? 97 : 0);
+    expect(result.stdout.includes('MODEL_STARTED')).toBe(!fail);
+    if (!fail) expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe('settings');
+  },
+);
+
+it('refactor parity plans mounts before admission and builds the native prelude afterward', async () => {
+  const f = dispatchFixture();
+  const events: string[] = [];
+  const mounts = resolveTaskAuthMounts('codex', 'order-parity');
+  const target = mounts[0]!.target;
+  // Only expandPrivateCopies reads this flag on the runInSandbox path.
+  Object.defineProperty(mounts[0]!, 'emptyGeminiMcp', {
+    get: () => {
+      events.push('expandPrivateCopies');
+      return undefined;
+    },
+  });
+  const refresh = vi
+    .spyOn(codexCredentials, 'refreshCodexCredentials')
+    .mockImplementation(async () => {
+      events.push('admission');
+      return true;
+    });
+  const run = vi.spyOn(f.docker, 'run').mockImplementation(async (opts) => {
+    expect(opts.mounts?.some((mount) => mount.target === target && mount.tmpfs)).toBe(true);
+    expect(opts.cmd[2]).toContain(codexMcpPrelude(target, true));
+    expect(events.indexOf('expandPrivateCopies')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('expandPrivateCopies')).toBeLessThan(events.indexOf('admission'));
+    expect(events.slice(events.indexOf('admission') + 1)).toContain('expandPrivateCopies');
+    return { exitCode: 0, stdout: '', stderr: '', durationMs: 0, timedOut: false };
+  });
+  try {
+    await runInSandbox(
+      { command: 'codex', args: [] },
+      { image: 'test-image', docker: f.docker, extraMounts: mounts },
+    );
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalled();
+  } finally {
+    refresh.mockRestore();
+    run.mockRestore();
+  }
 });

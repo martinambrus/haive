@@ -2660,3 +2660,31 @@ it('R2.8 warns once across phases for an unverifiable pre-label copy', async () 
     await login.withLock(async (scope) => expect(scope).toBeUndefined(), mode);
   expect(logged.warn).toHaveBeenCalledOnce();
 });
+
+it('resolves Codex task mounts as a private home and a writable credential subpath', () => {
+  const mounts = resolveTaskAuthMounts('codex', 'parity');
+  expect(
+    mounts.map(({ source, target, privateCopy, subpath, readOnly }) => ({
+      source,
+      target,
+      privateCopy,
+      subpath,
+      readOnly,
+    })),
+  ).toEqual([
+    {
+      source: cliAuthTaskVolumeName('parity', 'codex', 0),
+      target: '/home/node/.codex',
+      privateCopy: true,
+      subpath: undefined,
+      readOnly: false,
+    },
+    {
+      source: cliAuthTaskVolumeName('parity', 'codex', 0),
+      target: '/haive/codex-cred',
+      privateCopy: undefined,
+      subpath: '.haive-cred',
+      readOnly: false,
+    },
+  ]);
+});
