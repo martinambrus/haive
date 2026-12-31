@@ -997,6 +997,43 @@ describe('infrastructure failures in a task job', () => {
     expect(advanceStep).toHaveBeenCalledTimes(epoch === 5 ? 1 : 0);
   });
 
+  it.each([false, true])(
+    'finishes a retried ADVANCE park without re-entering the form (autoSubmit %s)',
+    async (autoSubmit) => {
+      const step = realPass(stepId);
+      const schema = {
+        title: 'Review',
+        fields: [],
+        autoSubmit,
+        submitAction: autoSubmit ? 'submit' : 'retry',
+      };
+      Object.assign(h.state.existingRow!, { formSchema: schema, pauseFormOnRetry: true });
+      const apply = vi.spyOn(step, 'apply');
+      const advance = job();
+      const error = fault('40P01');
+      h.state.onTaskWrite = (patch) => {
+        if (patch.status === 'waiting_user') throw error;
+      };
+      await expect(deliver(advance)).rejects.toBe(error);
+      const marker = h.state.existingRow!.waitingStartedAt;
+      expect(marker).toBeInstanceOf(Date);
+      expect(h.state.taskStatus).toBe('running');
+      h.state.onTaskWrite = () => {};
+      await deliver({ ...advance, attemptsMade: 1 } as Job);
+      expect(h.state.taskStatus).toBe('waiting_user');
+      expect(h.state.events).toEqual(['step.waiting_form']);
+      expect(h.state.existingRow).toMatchObject({
+        status: 'waiting_form',
+        formSchema: schema,
+        formValues: null,
+        pauseFormOnRetry: false,
+      });
+      expect(h.state.existingRow!.waitingStartedAt).toBe(marker);
+      expect(h.state.stepPatches.filter((p) => p.status === 'waiting_form')).toHaveLength(1);
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
   it('finishes a claimed START form park on redelivery without replacing its marker', async () => {
     const first = realPass('epoch-chain-first');
     h.state.taskStatus = 'queued';

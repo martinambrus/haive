@@ -4171,10 +4171,13 @@ async function handleAdvanceStep(
     return;
   }
 
-  // The step parked before START lost the task write. Finish that hand-off
-  // without offering a new form or invalidating an answer in flight.
+  // The park already spent the one-shot pause. Re-entering the runner on a
+  // lost hand-off could auto-submit the form or invalidate an answer in flight.
   const resumePark =
-    held.claimedStepId && existing?.status === 'waiting_form' && existing.waitingStartedAt != null;
+    (held.claimedStepId || held.retryTimestamp != null) &&
+    payload.formValues == null &&
+    existing?.status === 'waiting_form' &&
+    existing.waitingStartedAt != null;
   const stale = staleSubmitAction(existing, payload.formValues != null, jobTimestamp, ctx.status);
   if (stale !== 'proceed') {
     logger.warn(
