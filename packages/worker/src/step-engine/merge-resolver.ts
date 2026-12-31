@@ -2193,7 +2193,7 @@ async function resolveMergePhaseInMove(
           current,
           params,
           state,
-          `The plan's base could not be read from the checkout (${(err as Error).message}); nothing was merged. Retry this step.`,
+          `The plan's base could not be read from the checkout (${safeErrorMessage(err)}); nothing was merged. Retry this step.`,
           'plan base unread',
         );
       }

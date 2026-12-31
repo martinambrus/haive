@@ -932,11 +932,19 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     {
       halt: "the plan's base could not be read",
       config: { repository: true },
-      arrange: () => {
-        aside.seed.mockRejectedValueOnce(new Error('plan base unreadable'));
+      arrange: (f) => {
+        // The seed is a database transaction: its bound values stay out of the stored failure.
+        const bound = 'bound-' + randomUUID();
+        aside.seed.mockRejectedValueOnce(
+          Object.assign(new Error('plan base unreadable for ' + bound), {
+            query: 'select 1 where id = $1',
+            parameters: [bound],
+          }),
+        );
         return () => {
           expect(aside.seed).toHaveBeenCalledTimes(2);
           expect(aside.setAside).toHaveBeenCalledTimes(1);
+          expect(f.fake.rows(schema.taskSteps)[0]?.errorMessage).not.toContain(bound);
         };
       },
     },
