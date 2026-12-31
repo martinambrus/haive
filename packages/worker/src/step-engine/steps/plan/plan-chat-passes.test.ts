@@ -195,7 +195,7 @@ describe('plan chat reply', () => {
     expect(turns).toEqual([]);
   });
 
-  it('keeps bound values out of the stored reply and step output', async () => {
+  it('regression guard against bound values in the stored reply and step output', async () => {
     const value = ['sample', 'chat', 'body'].join(' ');
     const cause = Object.assign(new Error(value), { parameters: [value], code: '23505' });
     vi.mocked(applyAgentPatch).mockRejectedValueOnce(
