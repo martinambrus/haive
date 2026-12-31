@@ -290,3 +290,14 @@ it('requires host-policy executable support even with a matching data-role decla
     ),
   ).not.toThrow();
 });
+
+it.each([undefined, 'fail-step'])(
+  'R6 rejects a refusal hook without opt-in (%s)',
+  (failurePolicy) => {
+    expect(() =>
+      assertStepOutputDeclaration({
+        dagExecute: { failurePolicy, refuseBeforeDispatch: async () => 'moved' },
+      } as never),
+    ).toThrow('record-and-continue');
+  },
+);

@@ -1,3 +1,5 @@
+import { TaskCancelledError } from '@haive/shared/step';
+import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   batchIssues,
@@ -26,6 +28,8 @@ import {
   DAG_FINAL_FAILURE_MARKER,
   issueNoChange,
   issueBlocked,
+  issueDispatchRefused,
+  DAG_DISPATCH_REFUSED_MARKER,
   issueFinalFailure,
   stripDagHostMarkers,
 } from './dag-outcomes.js';
@@ -41,7 +45,7 @@ import {
   unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
 import { and, asc, desc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { schema, isUniqueViolation, type Database } from '@haive/database';
 import {
   dagIssueResultSchema,
@@ -686,6 +690,8 @@ async function issueBranchHasChanges(ctx: StepContext, issue: DagIssueRow): Prom
 const MERGE_FIX_TIMEOUT_MS = 30 * 60 * 1000;
 
 interface LevelMergeState {
+  /** Durable first-dispatch history; transient merge resets must retain it. */
+  coderDispatched?: true;
   /** issueKey whose merge-fix agent is currently in flight (null = none). */
   activeConflict: string | null;
   fixInvocationId: string | null;
@@ -701,6 +707,7 @@ interface LevelMergeState {
 function readMergeState(level: DagLevelRow): LevelMergeState {
   const ms = (level.mergeState ?? null) as Partial<LevelMergeState> | null;
   return {
+    ...(ms?.coderDispatched ? { coderDispatched: true as const } : {}),
     activeConflict: ms?.activeConflict ?? null,
     fixInvocationId: ms?.fixInvocationId ?? null,
     conflictRetries: ms?.conflictRetries ?? {},
@@ -3034,9 +3041,13 @@ async function reReadLevelIssues(ea: EscalationArgs): Promise<DagIssueRow[]> {
 
 const recordsFailures = (step: StepDefinition) =>
   step.dagExecute?.failurePolicy === 'record-and-continue';
-const issueExcludedFromAdvice = (i: DagIssueRow) => issueRefused(i) || issueBlocked(i);
+const issueExcludedFromAdvice = (i: DagIssueRow) =>
+  issueRefused(i) || issueBlocked(i) || issueDispatchRefused(i);
 const needsEscalation = (i: DagIssueRow) =>
-  i.resolution === 'failed_unrecoverable' && !issueBlocked(i) && !issueFinalFailure(i);
+  i.resolution === 'failed_unrecoverable' &&
+  !issueBlocked(i) &&
+  !issueFinalFailure(i) &&
+  !issueDispatchRefused(i);
 
 /** Write terminal outcomes before any merge/checkpoint; replay never re-advises them.
  *  The owned step lock precedes the issue rows, matching Retry's lock order. */
@@ -3044,7 +3055,7 @@ async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: Da
   await db.transaction(async (tx) => {
     await assertOwnsStep(tx, current.id);
     for (const issue of issues) {
-      if (issueBlocked(issue) || issueFinalFailure(issue)) continue;
+      if (issueBlocked(issue) || issueFinalFailure(issue) || issueDispatchRefused(issue)) continue;
       await tx
         .update(schema.taskDagIssues)
         .set({
@@ -3055,6 +3066,83 @@ async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: Da
         })
         .where(eq(schema.taskDagIssues.id, issue.id));
     }
+  });
+}
+
+const dispatchPending = (i: DagIssueRow) =>
+  i.outcome === 'pending' && i.resolution === null && i.mergeStatus === null && i.mergedAt === null;
+
+/** The ownership lock and fresh reads make the issue verdicts and cursor one replay unit. */
+async function recordDispatchRefusal(
+  db: Database,
+  current: TaskStepRow,
+  planId: string,
+  level: number,
+  reason: string,
+) {
+  const concerns = `${DAG_DISPATCH_REFUSED_MARKER} ${stripDagHostMarkers(
+    scrubErrorPaths(reason.slice(0, 8192)),
+  )
+    .split(/\s+/)
+    // An absolute path anywhere in a token (`label:/x`, `file:///x`, `(/x`), never a relative ref
+    // such as `origin/main`.
+    .map((token) =>
+      /(?:^|[^A-Za-z0-9._-])(?:\/|~\/|[A-Za-z]:[\\/])/.test(token) ? '[path]' : token,
+    )
+    .join(' ')
+    .trim()
+    .slice(0, 1024)}`;
+  return ownedDagWrite(db, current.id, async (tx) => {
+    const all = await tx
+      .select()
+      .from(schema.taskDagIssues)
+      .where(eq(schema.taskDagIssues.dagPlanId, planId));
+    const levels = await tx
+      .select()
+      .from(schema.taskDagLevels)
+      .where(eq(schema.taskDagLevels.dagPlanId, planId));
+    const remaining = all.filter(
+      (i) =>
+        i.level >= level &&
+        i.resolution === null &&
+        i.mergeStatus === null &&
+        i.mergedAt === null &&
+        !issueNoChange(i),
+    );
+    if (
+      remaining.some(
+        (i) =>
+          i.cliInvocationId !== null ||
+          levels.some((l) => l.level === i.level && readMergeState(l).coderDispatched),
+      )
+    )
+      throw new Error('DAG dispatch refusal cannot replace an already dispatched coder');
+    const now = new Date();
+    for (const issue of remaining) {
+      await tx
+        .update(schema.taskDagIssues)
+        .set({
+          outcome: 'failed_unrecoverable',
+          resolution: 'failed_unrecoverable',
+          concerns,
+          errorMessage: null,
+          cliInvocationId: null,
+          endedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(schema.taskDagIssues.id, issue.id));
+    }
+    for (const row of levels.filter((l) => l.level >= level && l.checkpointedAt === null))
+      await tx
+        .update(schema.taskDagLevels)
+        .set({
+          phase: 'checkpointed',
+          checkpointedAt: now,
+          mergeState: { dispatchRefusedByStepId: current.id },
+          updatedAt: now,
+        })
+        .where(eq(schema.taskDagLevels.id, row.id));
+    return remaining;
   });
 }
 
@@ -3087,6 +3175,7 @@ export async function blockUnavailableDependencies(
           i.resolution === 'claim_undelivered' ||
           (i.resolution === 'supplied_by_holder' && !supplied.has(i.issueKey)) ||
           issueBlocked(i) ||
+          issueDispatchRefused(i) ||
           (includeIssueFailures &&
             i.mergeStatus !== 'clean' &&
             i.mergeStatus !== 'resolved' &&
@@ -3342,6 +3431,11 @@ export async function resolveDagPhase(
   partialClaims = false,
 ): Promise<DagResolved> {
   const spec = stepDef.dagExecute!;
+  if (spec.refuseBeforeDispatch && !recordsFailures(stepDef))
+    throw new DagDispatchHookError(
+      'dagExecute.refuseBeforeDispatch requires failurePolicy: record-and-continue',
+    );
+  const checkedLevels = new Set<number>();
   if (!params.providers || !params.deps) {
     const updated = await setStepStatus(db, current.id, {
       status: 'failed',
@@ -3499,6 +3593,37 @@ export async function resolveDagPhase(
         ),
       );
 
+    if (
+      spec.refuseBeforeDispatch &&
+      !checkedLevels.has(curLevel.level) &&
+      issues.some(dispatchPending) &&
+      issues.every((i) => i.cliInvocationId === null) &&
+      !readMergeState(curLevel).coderDispatched
+    ) {
+      let reason: string | null;
+      try {
+        reason = await spec.refuseBeforeDispatch(ctx, {
+          level: curLevel.level,
+          issueKeys: issues.filter(dispatchPending).map((i) => i.issueKey),
+        });
+      } catch (error) {
+        if (error instanceof StepSupersededError || error instanceof TaskCancelledError)
+          throw error;
+        throw new DagDispatchHookError(`DAG pre-dispatch hook fault: ${safeErrorMessage(error)}`);
+      }
+      await assertOwnsStep(db, current.id);
+      checkedLevels.add(curLevel.level);
+      if (reason !== null && (typeof reason !== 'string' || reason.trim().length === 0))
+        throw new DagDispatchHookError(
+          'dagExecute.refuseBeforeDispatch must return a non-empty reason or null',
+        );
+      if (reason !== null) {
+        const declined = await recordDispatchRefusal(db, current, plan.id, curLevel.level, reason);
+        await cleanupLevelWorktrees(ctx, declined);
+        continue;
+      }
+    }
+
     issues = selectedIssues(issues);
     // Release-revisit drops have no coder worktree. Supplied scope was proven
     // incorporated before publication; undelivered scope blocks its dependents above.
@@ -3655,20 +3780,41 @@ export async function resolveDagPhase(
           });
           continue;
         }
-        const { id: invId } = await insertOwnedRun(db, current.id, {
-          taskId: ctx.taskId,
-          taskStepId: current.id,
-          cliProviderId: planDispatch.providerId,
-          effort: planDispatch.effort ?? null,
-          assignedAgentIds: planDispatch.invocation?.spec.assignedAgentIds ?? [],
-          // 'dag_parallel', not 'cli': N coders dispatch concurrently on the ONE
-          // 06c step, so they must be exempt from the one-live-per-step index (the
-          // per-issue barrier is task_dag_issues, not the singleton index).
-          mode: 'dag_parallel',
-          agentTitle: issueAgentTitle(issue, 'Coder'),
-          prompt: planDispatch.effectivePrompt ?? prompt,
-          truncationRetry: afterTruncation,
-        });
+        const { id: invId } = await insertOwnedRun(
+          db,
+          current.id,
+          {
+            taskId: ctx.taskId,
+            taskStepId: current.id,
+            cliProviderId: planDispatch.providerId,
+            effort: planDispatch.effort ?? null,
+            assignedAgentIds: planDispatch.invocation?.spec.assignedAgentIds ?? [],
+            // 'dag_parallel', not 'cli': N coders dispatch concurrently on the ONE
+            // 06c step, so they must be exempt from the one-live-per-step index (the
+            // per-issue barrier is task_dag_issues, not the singleton index).
+            mode: 'dag_parallel',
+            agentTitle: issueAgentTitle(issue, 'Coder'),
+            prompt: planDispatch.effectivePrompt ?? prompt,
+            truncationRetry: afterTruncation,
+          },
+          async (tx) => {
+            await assertOwnsStep(tx, current.id);
+            const [level] = await tx
+              .select()
+              .from(schema.taskDagLevels)
+              .where(eq(schema.taskDagLevels.id, curLevel.id));
+            // A level another pass checkpointed (a refusal among them) is not ours to stamp: the
+            // stamp would drop the refusal's executor id that a Retry reopens by.
+            if (!level || level.checkpointedAt !== null) throw new StepSupersededError(current.id);
+            await tx
+              .update(schema.taskDagLevels)
+              .set({
+                mergeState: { ...readMergeState(level), coderDispatched: true },
+                updatedAt: new Date(),
+              })
+              .where(eq(schema.taskDagLevels.id, curLevel.id));
+          },
+        );
         // Atomic claim: only the pass that flips pending→running owns the issue;
         // a concurrent re-entry that lost the race voids its orphan invocation.
         const claim = await db
@@ -3903,16 +4049,28 @@ export async function resolveDagPhase(
                 ),
               );
             } else {
-              await ownedIssueWrite(db, current.id, issue.id, {
-                outcome: 'pending',
-                cliInvocationId: null,
-                infraRetries: issue.infraRetries + (free || cls === 'truncated' ? 0 : 1),
-                concerns: null,
-                errorMessage: cls === 'truncated' ? inv.errorMessage : null,
-                rawOutput: null,
-                startedAt: null,
-                endedAt: null,
-                updatedAt: new Date(),
+              await ownedDagWrite(db, current.id, async (tx) => {
+                await tx
+                  .update(schema.taskDagLevels)
+                  .set({
+                    mergeState: { ...readMergeState(curLevel), coderDispatched: true },
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(schema.taskDagLevels.id, curLevel.id));
+                await tx
+                  .update(schema.taskDagIssues)
+                  .set({
+                    outcome: 'pending',
+                    cliInvocationId: null,
+                    infraRetries: issue.infraRetries + (free || cls === 'truncated' ? 0 : 1),
+                    concerns: null,
+                    errorMessage: cls === 'truncated' ? inv.errorMessage : null,
+                    rawOutput: null,
+                    startedAt: null,
+                    endedAt: null,
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(schema.taskDagIssues.id, issue.id));
               });
             }
             await db
@@ -4228,7 +4386,7 @@ export async function resolveDagPhase(
           .set({
             phase: 'checkpointed',
             checkpointedAt: new Date(),
-            mergeState: null,
+            mergeState: readMergeState(curLevel).coderDispatched ? { coderDispatched: true } : null,
             updatedAt: new Date(),
           })
           .where(eq(schema.taskDagLevels.id, curLevel.id)),

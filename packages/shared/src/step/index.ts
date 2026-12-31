@@ -8,10 +8,12 @@ export {
   DAG_NO_CHANGE_MARKER,
   DAG_BLOCKED_BY_MARKER,
   DAG_FINAL_FAILURE_MARKER,
+  DAG_DISPATCH_REFUSED_MARKER,
   PROVIDER_CONTENT_FILTER_HEADLINE,
   issueNoChange,
   issueBlocked,
   issueFinalFailure,
+  issueDispatchRefused,
   classifyDagIssue,
 } from './dag-outcomes.js';
 export type { DagIssueState, DagIssueReason } from './dag-outcomes.js';
@@ -518,6 +520,18 @@ export interface DagExecuteSpec {
    *  preserving the existing review-loop and replanner failure/escalation paths.
    *  The runner adds dagOutcomes counts to apply output only under this opt-in. */
   failurePolicy?: 'fail-step' | 'record-and-continue';
+  /** Before the first coder dispatch of each level, after dependency blocking and
+   *  before worktree creation, return a reason to decline remaining work or null to
+   *  proceed. Runs only with pending work and no durable first-dispatch stamp;
+   *  killed/truncated redispatches and later claim batches never probe again.
+   *  Requires record-and-continue. Throws are step faults.
+   *  Reasons are path-scrubbed and bounded by the host. Replay uses persisted outcomes.
+   *  Explicit user Retry including this executor row reopens its dispatch-refused
+   *  levels and evaluates this hook afresh. */
+  refuseBeforeDispatch?(
+    ctx: StepContext,
+    level: { level: number; issueKeys: readonly string[] },
+  ): Promise<string | null>;
   requiredCapabilities: StepCapability[];
   /** Build one coder's prompt. `upstreamDebt` is a pre-formatted block of notes
    *  from completed lower-level issues (empty string when none). */

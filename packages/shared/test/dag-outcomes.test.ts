@@ -33,6 +33,7 @@ it('exports the host marker values and refusal prefix', () => {
 });
 
 it.each(dagIssueCases)('structural predicates: $name', ({ issue, reason }) => {
+  expect(step.issueDispatchRefused(issue)).toBe(reason === 'dispatchRefused');
   expect(step.issueBlocked(issue)).toBe(reason === 'blocked');
   expect(step.issueNoChange(issue)).toBe(reason === 'noChange');
   expect(step.issueFinalFailure(issue)).toBe(issue.concerns === 'DAG_HOST_FINAL_FAILURE');

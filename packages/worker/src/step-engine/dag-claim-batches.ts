@@ -357,7 +357,9 @@ export async function settleClaimBatch(
       await tx
         .update(schema.taskDagLevels)
         .set({
-          mergeState: null,
+          mergeState: (level.mergeState as { coderDispatched?: boolean } | null)?.coderDispatched
+            ? { coderDispatched: true }
+            : null,
           ...(complete ? { phase: 'checkpointed' as const, checkpointedAt: new Date() } : {}),
           updatedAt: new Date(),
         })

@@ -64,6 +64,9 @@ function setup() {
     taskStepAgentMinings: schema.taskStepAgentMinings,
     taskStepCliChoices: schema.taskStepCliChoices,
     taskDagPlans: schema.taskDagPlans,
+    taskDagLevels: schema.taskDagLevels,
+    taskDagIssues: schema.taskDagIssues,
+    dagAgentRuns: schema.dagAgentRuns,
     repositories: schema.repositories,
     onboardingArtifacts: schema.onboardingArtifacts,
   });
@@ -149,3 +152,42 @@ describe.each(actions)('%s on a step whose merge retries ran out', (_name, reque
     expect(text).not.toContain('recheckFeature');
   });
 });
+
+it.each([STEP, '06c-dag-execute'])(
+  'R6 Retry of %s only reopens a refusal when it resets its executor',
+  async (clicked) => {
+    const fake = setup();
+    const executor = fake.insert(schema.taskSteps, {
+      taskId: TASK,
+      stepId: '06c-dag-execute',
+      stepIndex: -1,
+      runSeq: -1,
+      round: 0,
+      status: 'done',
+    });
+    const plan = fake.insert(schema.taskDagPlans, { taskId: TASK });
+    fake.insert(schema.taskDagLevels, {
+      dagPlanId: plan.id,
+      level: 0,
+      checkpointedAt: new Date(),
+      mergeState: { dispatchRefusedByStepId: executor.id },
+    });
+    fake.insert(schema.taskDagIssues, {
+      taskId: TASK,
+      dagPlanId: plan.id,
+      issueKey: 'R',
+      title: 'R',
+      level: 0,
+      outcome: 'failed_unrecoverable',
+      resolution: 'failed_unrecoverable',
+      concerns: 'DAG_HOST_DISPATCH_REFUSED: moved',
+    });
+    expect(
+      (await json(`/${TASK}/steps/${clicked}/action`, 'POST', { action: 'retry' })).status,
+    ).toBe(200);
+    expect(fake.rows(schema.taskDagIssues)[0]!.outcome).toBe(
+      clicked === STEP ? 'failed_unrecoverable' : 'pending',
+    );
+    expect(fake.rows(schema.taskDagLevels)[0]!.checkpointedAt === null).toBe(clicked !== STEP);
+  },
+);

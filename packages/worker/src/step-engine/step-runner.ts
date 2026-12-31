@@ -1,3 +1,4 @@
+import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { KnowledgeCommitRefusedError, KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
 import { knowledgeRetry, resetRunApprovalForRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
@@ -6048,7 +6049,7 @@ async function advanceStepWithinNonce(
     const cancelled = err instanceof TaskCancelledError;
     // Leave the owned row at its last durable checkpoint, just as a crash
     // would. The queue fences redelivery before another pass can take it.
-    const retry = !cancelled && retryPass(err);
+    const retry = !cancelled && !(err instanceof DagDispatchHookError) && retryPass(err);
     // After work that cannot be replayed, only a confirmed hand-off can retry.
     // A later phase that throws must close the row through ordinary failure handling.
     if (retry && (retry === 'handoff' || !replay.verifyBeforeRetry)) {
@@ -6080,6 +6081,7 @@ async function advanceStepWithinNonce(
       !(err instanceof KnowledgeRevertError) &&
       !(err instanceof StepOutputContractInvalidError) &&
       !(err instanceof DataEdgePlanError) &&
+      !(err instanceof DagDispatchHookError) &&
       !(err instanceof CliLoginRequiredError) &&
       !(err instanceof CliAuthProbeExhaustedError) &&
       routesErrorToFixLoop(stepDef, errorMessage);

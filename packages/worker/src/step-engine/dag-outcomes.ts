@@ -6,9 +6,11 @@ export {
   DAG_NO_CHANGE_MARKER,
   DAG_BLOCKED_BY_MARKER,
   DAG_FINAL_FAILURE_MARKER,
+  DAG_DISPATCH_REFUSED_MARKER,
   issueNoChange,
   issueBlocked,
   issueFinalFailure,
+  issueDispatchRefused,
   classifyDagIssue,
 } from '@haive/shared/step';
 
@@ -33,6 +35,7 @@ export async function loadDagOutcomeCounts(db: Database, taskId: string) {
     merged: 0,
     failed: 0,
     refused: 0,
+    dispatchRefused: 0,
     blocked: 0,
     noChange: 0,
     skipped: 0,

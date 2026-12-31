@@ -8,6 +8,7 @@ describe('public step entry', () => {
     expect(Object.keys(step).sort()).toEqual([
       'AdvisedStepError',
       'DAG_BLOCKED_BY_MARKER',
+      'DAG_DISPATCH_REFUSED_MARKER',
       'DAG_FINAL_FAILURE_MARKER',
       'DAG_NO_CHANGE_MARKER',
       'MiningRetryError',
@@ -23,6 +24,7 @@ describe('public step entry', () => {
       'TaskCancelledError',
       'classifyDagIssue',
       'issueBlocked',
+      'issueDispatchRefused',
       'issueFinalFailure',
       'issueNoChange',
     ]);
