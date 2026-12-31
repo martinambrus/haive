@@ -92,9 +92,11 @@ it.each(['older', 'newer'])(
       .toEqual({ reason: 'plan_merge_shared' });
     expect.soft(await discardUnownedPlanMerge({ ...a, scratchId: stale.scratchId })).toBe(false);
     expect(git(root, 'worktree', 'list', '--porcelain')).toContain(scratch);
-    expect(await planScratchRefusal(db, b.repositoryId, root)).toEqual({
-      reason: 'plan_merge_shared',
+    expect.soft(await planScratchRefusal(db, b.repositoryId, root)).toEqual({
+      reason: 'plan_merge_failed',
+      taskId: failed,
     });
+    expect.soft(await planScratchRefusal(db, b.repositoryId, root, failed)).toBeNull();
     // Only the failed task's own Cancel releases this ambiguous answer.
     fake.patch(schema.tasks, failed, { status: 'cancelled', completedAt: new Date(5) });
     await discardPlanMerge(db, failed);

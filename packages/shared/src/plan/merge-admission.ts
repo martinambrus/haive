@@ -209,37 +209,52 @@ export async function planScratchRefusal(
   if (scratch.owner && holder && holder.repositoryId !== own)
     return { reason: 'plan_merge_shared' };
   if (!scratch.owner) {
-    // A later cancellation on this import cannot release another import's
-    // failed answer. Cancel cleanup skips the same worktree in that case.
-    if (candidates.some((row) => row.repositoryId !== own && row.status === 'failed'))
-      return { reason: 'plan_merge_shared' };
-
     // An unmarked scratch predates the owner record, and only task history can name its
     // holder. With no conversation at all, none left it. A cancel is named only on
     // the newest task, whose own cleanup would have removed the scratch. Cancelling an
     // older task says nothing about whose answer it is, so no cleanup is re-requested
     // on that guess.
     if (!holder) return null;
-    if (!(PLAN_MERGE_LIVE_STATUSES as readonly string[]).includes(holder.status)) {
-      const newest = holder;
+    const newest = holder;
+    const liveHolder = (PLAN_MERGE_LIVE_STATUSES as readonly string[]).includes(holder.status);
+    if (!liveHolder) {
       const ended = candidates.filter((row) =>
         ['failed', 'cancelled', 'completed'].includes(row.status),
       );
-      holder = ended.reduce<(typeof ended)[number] | undefined>(
-        (latest, row) =>
-          !latest || (row.completedAt ?? row.createdAt) > (latest.completedAt ?? latest.createdAt)
-            ? row
-            : latest,
-        undefined,
-      );
-      if (holder && holder.repositoryId !== own && holder.status !== 'completed')
-        return { reason: 'plan_merge_shared' };
-      if (
-        holder?.status !== 'failed' &&
-        !(holder?.status === 'cancelled' && holder.id === newest.id)
-      )
-        return unownedAnswer(root, scratch.state);
+      const latestEnd = (rows: typeof ended) =>
+        rows.reduce<(typeof ended)[number] | undefined>(
+          (latest, row) =>
+            !latest || (row.completedAt ?? row.createdAt) > (latest.completedAt ?? latest.createdAt)
+              ? row
+              : latest,
+          undefined,
+        );
+      holder = latestEnd(ended);
+      // Cancel stamps a fresh completion time even on an old failure. Its cleanup
+      // skips this import's failed answer, so that answer must stay retryable.
+      if (holder?.status === 'cancelled' && holder.repositoryId !== own) {
+        const prior = latestEnd(
+          ended.filter((row) => row.status !== 'cancelled' || row.repositoryId === own),
+        );
+        if (prior?.status !== 'failed' || prior.repositoryId !== own)
+          return { reason: 'plan_merge_shared' };
+        holder = prior;
+      }
     }
+
+    // Only the failed holder can resume the answer. A sibling failure rules
+    // out both Discard and requesting cleanup that Cancel would skip.
+    if (
+      !(holder?.status === 'failed' && holder.repositoryId === own) &&
+      candidates.some((row) => row.repositoryId !== own && row.status === 'failed')
+    )
+      return { reason: 'plan_merge_shared' };
+    if (
+      !liveHolder &&
+      holder?.status !== 'failed' &&
+      !(holder?.status === 'cancelled' && holder.id === newest.id)
+    )
+      return unownedAnswer(root, scratch.state);
   }
   if (!holder || holder.status === 'completed') return unownedAnswer(root, scratch.state);
   const taskId = holder.id;
