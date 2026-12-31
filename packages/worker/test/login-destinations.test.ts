@@ -191,7 +191,9 @@ describe('logging in through a row', () => {
     docker.inUse.add(userVolume);
     const result = await attempt(row(GATEWAY));
     expect(result).toMatchObject({ ok: false });
-    expect((result as { error: string }).error).toMatch(/in use/);
+    expect((result as { error: string }).error).toBe(
+      'codex: the login stored for another address is still in use; close the terminals and login windows using it, let running tasks and provider tests finish, then log in again.',
+    );
     expect(login.create).not.toHaveBeenCalled();
   });
 
@@ -326,18 +328,29 @@ describe('using the stored login', () => {
     expect(docker.runs.filter((m) => m.source === userVolume)).toEqual([]);
   });
 
-  it('opens no terminal with it for a row it was not made for', async () => {
-    stored();
+  it('opens no antigravity terminal with a login made for elsewhere', async () => {
+    const provider = { ...row(GATEWAY), name: 'antigravity' } as CliProviderRecord;
+    const volume = resolveCliAuthUserVolumeName(
+      {
+        userId: provider.userId,
+        providerId: provider.id,
+        providerName: provider.name,
+        authMode: provider.authMode,
+        isolateAuth: provider.isolateAuth,
+      },
+      0,
+    );
+    docker.volumes.set(volume, {});
     await expect(
       ensureShellContainer({
-        db: database(row(GATEWAY)),
+        db: database(provider),
         docker: {} as never,
         userId: 'user',
         scope: 'repo',
         scopeId: 'repository',
         providerId: 'provider',
       } as never),
-    ).rejects.toThrow(/Log in to codex/);
+    ).rejects.toThrow(/Log in to antigravity/);
   });
 });
 

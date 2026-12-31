@@ -25,6 +25,8 @@ vi.mock('../src/queues/cli-exec-queue.js', () => ({
 // that exist, each holding an unlabelled login.
 const held = vi.hoisted(() => new Set<string>());
 const labels = vi.hoisted(() => new Map<string, string>());
+// Login volumes whose existence check fails, as a Docker read error does.
+const unreadable = vi.hoisted(() => new Set<string>());
 vi.mock('../src/sandbox/docker-runner.js', async (original) => {
   const real = await original<typeof import('../src/sandbox/docker-runner.js')>();
   const read = { exitCode: 0, stdout: '{}', stderr: '', durationMs: 1, timedOut: false };
@@ -32,7 +34,10 @@ vi.mock('../src/sandbox/docker-runner.js', async (original) => {
     ...real,
     defaultDockerRunner: {
       ...real.defaultDockerRunner,
-      volumeExists: async (name: string) => held.has(name),
+      volumeExists: async (name: string) => {
+        if (unreadable.has(name)) throw new Error('docker volume inspect failed');
+        return held.has(name);
+      },
       volumeLabel: async (name: string) => labels.get(name) ?? null,
       run: async () => read,
     },
@@ -247,6 +252,57 @@ describe('terminal of a private-copy CLI', () => {
 });
 
 describe('terminals without the stored login', () => {
+  afterEach(() => {
+    held.clear();
+    labels.clear();
+    unreadable.clear();
+  });
+
+  it.each(
+    SCOPES.flatMap((scope) =>
+      (['codex', 'grok', 'amp'] as const).map((name) => [scope, name] as const),
+    ),
+  )('%s %s subscription terminal ignores a non-covering login label', async (scope, name) => {
+    const envVars = {
+      OPENAI_BASE_URL: 'https://gateway.test',
+      AMP_URL: 'https://gateway.test',
+    };
+    const { open, auth, created } = harness(name, 0, { envVars });
+    for (const mount of auth) {
+      held.add(mount.source);
+      labels.set(mount.source, JSON.stringify(['https://other.test']));
+    }
+    expect((await open(scope)).created).toBe(true);
+    expect(created[0]!.HostConfig.Binds).toEqual([]);
+    expect(Object.keys(created[0]!.HostConfig.Tmpfs ?? {})).toEqual(auth.map((m) => m.target));
+  });
+
+  it.each(
+    SCOPES.flatMap((scope) =>
+      (['codex', 'grok', 'amp'] as const).map((name) => [scope, name] as const),
+    ),
+  )('%s %s subscription terminal never reads its login volumes', async (scope, name) => {
+    const envVars = {
+      OPENAI_BASE_URL: 'https://gateway.test',
+      AMP_URL: 'https://gateway.test',
+    };
+    const { open, auth } = harness(name, 0, { envVars });
+    for (const mount of auth) unreadable.add(mount.source);
+    expect((await open(scope)).created).toBe(true);
+  });
+
+  it.each(SCOPES)('%s antigravity terminal refuses a non-covering login label', async (scope) => {
+    const { open, auth, created } = harness('antigravity', 0, {
+      envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
+    });
+    for (const mount of auth) {
+      held.add(mount.source);
+      labels.set(mount.source, JSON.stringify(['https://other.test']));
+    }
+    await expect(open(scope)).rejects.toThrow(/not made for the address/);
+    expect(created).toHaveLength(0);
+  });
+
   it.each(
     SCOPES.flatMap((scope) =>
       (['codex', 'grok', 'amp'] as const).flatMap((name) =>
