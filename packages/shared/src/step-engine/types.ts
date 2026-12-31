@@ -457,7 +457,12 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
   },
   { id: '05a-resolve-spec-warnings', workflowType: 'workflow', title: 'Resolve spec warnings' },
   { id: '06-run-config', workflowType: 'workflow', title: 'Run configuration' },
-  { id: '06b-sprint-planning', workflowType: 'workflow', title: 'Phase 2c: Sprint planning' },
+  {
+    id: '06b-sprint-planning',
+    workflowType: 'workflow',
+    title: 'Phase 2c: Sprint planning',
+    writesFilesBeforeForm: true,
+  },
   { id: '06c-dag-execute', workflowType: 'workflow', title: 'Phase 3: DAG implementation' },
   { id: '07-phase-2-implement', workflowType: 'workflow', title: 'Phase 2: Implement' },
   { id: '07a-code-simplify', workflowType: 'workflow', title: 'Phase 3.5: Code simplification' },

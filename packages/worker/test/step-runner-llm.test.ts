@@ -113,6 +113,7 @@ import {
   UNTRUSTED_CLOSE,
   UNTRUSTED_OPEN,
 } from '../src/step-engine/steps/_untrusted-repo.js';
+import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
 import { measureKnowledgeRun } from '../src/queues/cli-exec/knowledge-run.js';
@@ -1248,6 +1249,24 @@ describe('AI retry after an approved apply fails', () => {
       );
     },
   );
+
+  it.each(['single', 'dag'])('06b asks again when a %s plan is replaced by a DAG', async (mode) => {
+    const dag = (title: string) => ({
+      mode: 'dag',
+      issues: [{ id: 'ISSUE-001', title }],
+      levels: [['ISSUE-001']],
+    });
+    await retryApproval(
+      sprintPlanningStep as StepDefinition,
+      { planOrdering: '' },
+      mode === 'single'
+        ? { mode, rationale: 'Small change', issues: [], levels: [] }
+        : dag('Old issue'),
+      mode === 'single' ? {} : { decision: 'proceed' },
+      dag('Replacement issue'),
+      { decision: 'use_single_agent' },
+    );
+  });
 });
 
 describe('manual external knowledge-base review', () => {
