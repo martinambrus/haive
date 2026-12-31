@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -349,4 +349,15 @@ it('exit 128 without a recorded base warns on the form and refuses apply', async
     worktreeSetupStep.apply(mkApplyCtx(root), applyArgs(d as unknown as Record<string, unknown>)),
   ).rejects.toThrow(/recorded no base branch/);
   await expectNothingCreated(root);
+});
+
+it('feature setup refuses a linked parent before Git writes through it', async () => {
+  const root = await mkRepo(true);
+  const target = path.join(root, 'target');
+  await mkdir(target);
+  await symlink(target, path.join(root, '.haive'));
+  await expect(
+    worktreeSetupStep.apply(mkApplyCtx(root), applyArgs({ currentBranch: 'main' })),
+  ).rejects.toThrow(/`\.haive`.*check.*remove.*move.*Retry/is);
+  expect(await readdir(target)).toEqual([]);
 });

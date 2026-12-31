@@ -27,7 +27,11 @@ import {
 } from '../../../repo/worktree-paths.js';
 import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
-import { blockedWorktreePath, isWorktreeRegistered } from '../../../repo/git-workspace.js';
+import {
+  blockedWorktreePath,
+  isWorktreeRegistered,
+  rethrowWorktreePathError,
+} from '../../../repo/git-workspace.js';
 import { code, literal } from '../../markdown-literal.js';
 
 const FALLBACK_GIT_IDENTITY = {
@@ -435,7 +439,12 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     if (isRegistered) {
       ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'reusing existing worktree');
     } else {
-      if (await lstatNoFollow(ctx.repoPath, relative, { strict: true })) {
+      const entry = await lstatNoFollow(ctx.repoPath, relative, { strict: true }).catch(
+        rethrowWorktreePathError,
+      );
+      if (entry?.kind === 'symlink')
+        throw blockedWorktreePath(`${code(relative)} is a symbolic link.`);
+      if (entry) {
         await gitRun(ctx.repoPath, ['worktree', 'prune']);
         const kept = await assertWorktreeRestored(ctx.db, ctx.taskId, {
           anchor: ctx.repoPath,

@@ -114,6 +114,14 @@ export function blockedWorktreePath(reason: string): Error {
   );
 }
 
+export function rethrowWorktreePathError(error: unknown): never {
+  if (isPathContainmentError(error, 'link') || isPathContainmentError(error, 'not-directory')) {
+    const kind = error.reason === 'link' ? 'a symbolic link' : 'not a directory';
+    throw blockedWorktreePath(`${code(error.at)} is ${kind}.`);
+  }
+  throw error;
+}
+
 /** An unregistered directory may hold someone's work. Git accepts an empty one,
  * so stop at the first entry without reading or logging any names. */
 export async function assertWorktreePathAvailable(
@@ -124,7 +132,7 @@ export async function assertWorktreePathAvailable(
   try {
     await readdirNoFollow(repoPath, relative, { strict: true, maxEntries: 0 });
   } catch (error) {
-    if (errno(error) !== 'EDIRENTRYLIMIT') throw error;
+    if (errno(error) !== 'EDIRENTRYLIMIT') rethrowWorktreePathError(error);
     throw blockedWorktreePath(
       `The directory ${code(relative)} is not empty and Git does not list it as a worktree.`,
     );
