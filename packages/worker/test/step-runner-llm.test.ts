@@ -114,6 +114,8 @@ import {
   UNTRUSTED_OPEN,
 } from '../src/step-engine/steps/_untrusted-repo.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
+import { phase8LearningStep } from '../src/step-engine/steps/workflow/11-phase-8-learning.js';
+import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
 import { measureKnowledgeRun } from '../src/queues/cli-exec/knowledge-run.js';
@@ -1265,6 +1267,35 @@ describe('AI retry after an approved apply fails', () => {
       mode === 'single' ? {} : { decision: 'proceed' },
       dag('Replacement issue'),
       { decision: 'use_single_agent' },
+    );
+  });
+
+  it('11 asks again before keeping replacement knowledge edits', async () => {
+    const proposed = (summary: string) => ({
+      entries: [],
+      kbSync: { changes: [{ file: 'topic.md', op: 'update', summary }] },
+    });
+    await retryApproval(
+      phase8LearningStep as StepDefinition,
+      { existingSkills: [], worktreePath: '/tmp' },
+      proposed('Old edit'),
+      { keepKbSync: true },
+      proposed('Replacement edit'),
+      { keepKbSync: false },
+    );
+  });
+
+  it('08 asks again before publishing a replacement topic with the same id', async () => {
+    const proposed = (title: string) => ({
+      entries: [{ id: 'auth', title, sections: [{ heading: 'Login', body: title }] }],
+    });
+    await retryApproval(
+      knowledgeAcquisitionStep as StepDefinition,
+      {},
+      proposed('Old topic'),
+      { selectedTopics: ['auth'] },
+      proposed('Replacement topic'),
+      { selectedTopics: [] },
     );
   });
 });
