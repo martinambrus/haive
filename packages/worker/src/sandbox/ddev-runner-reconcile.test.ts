@@ -3321,7 +3321,8 @@ it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
     expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
     if (fault === 'changed')
       expect((error as Error).message).toContain('Runner changed during restart');
-    expect(LOG_DETAILS_ONLY in (error as Error)).toBe(false);
+    // The message carries Docker output for the person; logs keep only its type and code.
+    expect(LOG_DETAILS_ONLY in (error as Error)).toBe(true);
     expect(verbs().filter((verb) => verb === 'start')).toHaveLength(fault === 'inspect' ? 0 : 1);
     expect(verbs()).not.toContain('rm');
     expect(h.owed).toBe('saved');

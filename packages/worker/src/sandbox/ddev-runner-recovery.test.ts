@@ -292,7 +292,8 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       failure = Object.assign(new Error('ddev start failed'), { code: 1, stderr });
       const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
       expect(error.constructor).toBe(expected);
-      expect(LOG_DETAILS_ONLY in error).toBe(false);
+      // The message carries DDEV output for the person; logs keep only its type and code.
+      expect(LOG_DETAILS_ONLY in error).toBe(true);
       expect(error).toMatchObject({
         message: expect.stringContaining(stderr),
         bootSummary: `${stderr}. Runner & DB kept. Rebuild DDEV starts over.`,
