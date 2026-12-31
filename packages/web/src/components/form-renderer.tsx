@@ -565,15 +565,23 @@ function FieldRow({
   // Generated, since two forms on one page can hold the same field id.
   const labelId = useId();
   if (field.type === 'note') {
-    if (field.variant === 'warning') {
-      return (
-        <div className="rounded-md border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-sm text-amber-200">
-          <MarkdownView body={field.body} enhanced className={INLINE_MD_CLASS} />
-        </div>
-      );
-    }
+    const warning = field.variant === 'warning';
     return (
-      <div className="text-sm text-neutral-400">
+      <div
+        className={
+          warning
+            ? 'rounded-md border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-sm text-amber-200'
+            : 'text-sm text-neutral-400'
+        }
+      >
+        <h4
+          className={cn(
+            'mb-1 text-sm font-semibold',
+            warning ? 'text-amber-100' : 'text-neutral-200',
+          )}
+        >
+          {field.label}
+        </h4>
         <MarkdownView body={field.body} enhanced className={INLINE_MD_CLASS} />
       </div>
     );
