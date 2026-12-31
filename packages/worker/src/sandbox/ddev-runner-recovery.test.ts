@@ -436,7 +436,9 @@ it.each(['stop', 'rm'])(
       }
       return docker(bin, args);
     });
-    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(failure);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect((error as Error).cause).toBe(failure);
     expect(h.down).toHaveBeenCalledExactlyOnceWith(handle.container);
   },
 );

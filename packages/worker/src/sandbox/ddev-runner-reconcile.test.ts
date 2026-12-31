@@ -2049,6 +2049,41 @@ describe('cold restore series', () => {
     expect(bootFailureDetails(error)).toMatchObject({ reason: 'ddev_inspection_failed' });
   });
 
+  it.each(['inspect', 'stop', 'stopped', 'force', 'retain-volume'])(
+    'keeps the Docker exit code during runner replacement (%s)',
+    async (stage) => {
+      h.checkout = stage === 'force' || stage === 'retain-volume';
+      if (stage === 'inspect') h.owed = 'saved';
+      if (stage === 'stopped') h.presence = 'exited';
+      if (stage === 'retain-volume') {
+        h.owed = renameDump;
+        counting(null);
+      }
+      const cause = Object.assign(new Error('private command'), { code: 125, stderr: 'private' });
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
+        if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
+          return { stdout: 'volume', stderr: '' };
+        if (args[0] === 'inspect' && args.at(-2)?.includes('.State.Status')) throw cause;
+        if (args[0] === 'stop' || args[0] === 'rm') throw cause;
+        return docker(bin, args);
+      });
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect(bootFailureDetails(error)).toEqual({
+        reason: stage === 'inspect' ? 'ddev_inspection_failed' : 'ddev_removal_failed',
+        container: ddevRunnerName(task),
+        exitCode: 125,
+      });
+      expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
+      expect(serializeError(cause)).toEqual({ type: 'Error', code: 125 });
+      if (stage === 'inspect') expect(verbs()).not.toContain('stop');
+      expect(verbs()).not.toContain('run');
+    },
+  );
+
   it('keeps the exit code of a wrapped data volume inspection failure', async () => {
     exitedRunner();
     h.owed = renameDump;

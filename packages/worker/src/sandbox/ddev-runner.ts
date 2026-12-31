@@ -413,7 +413,10 @@ function rethrowDockerFailure(cause: unknown): never {
   throw cause;
 }
 
-export function failRunnerStart(cause: unknown): never {
+export function failRunnerStart(
+  cause: unknown,
+  bootDetails?: ReturnType<typeof ddevFailureDetails>,
+): never {
   // A configuration outage already defers acquisition before Gate 2 offers a decision.
   if (cause instanceof ConfigUnavailableError) throw cause;
   // A probe controls retries and a collision must still refuse ownership.
@@ -426,7 +429,7 @@ export function failRunnerStart(cause: unknown): never {
   // Keep the full exec diagnosis for the step while logs get only the class and code.
   const error = runnerStartFailure(safeErrorMessage(cause), cause);
   // Preserve the panel's choice of stderr over the command echoed in an exec error.
-  throw Object.assign(error, { bootSummary: bootFailureReason(cause, 800) });
+  throw Object.assign(error, { bootSummary: bootFailureReason(cause, 800), bootDetails });
 }
 
 function failRunnerCreation(cause: unknown, repoSubpath: string): never {
@@ -3909,7 +3912,7 @@ export async function ensureDdevStarted(
           async (id) => {
             // The boot owns this new ID until wiring completes. A failed restore can leave tables.
             (opts.onPhase ?? opts.onProgress)?.('Removing the incomplete DDEV startup…');
-            await removeRuntimeRunner(ddevRunnerName(taskId), id, 90_000);
+            await removeRunnerDuringBoot(ddevRunnerName(taskId), id);
           },
           async (scope) => {
             const bootOpts = { ...opts, signal };
@@ -3970,11 +3973,23 @@ async function waitForNestedDocker(
 }
 
 function ddevFailureDetails(
-  reason: 'ddev_inspection_failed' | 'ddev_resume_failed',
+  reason: 'ddev_inspection_failed' | 'ddev_removal_failed' | 'ddev_resume_failed',
   cause: unknown,
   container: string,
 ) {
   return { reason, container, exitCode: bootCommandDetails(cause).exitCode };
+}
+
+// Only boot owns this classification. Other users of the shared removal helper
+// still receive the original Docker error.
+function removeRunnerDuringBoot(
+  container: string,
+  id: string,
+  mode?: Parameters<typeof removeRuntimeRunner>[3],
+) {
+  return removeRuntimeRunner(container, id, 90_000, mode).catch((cause) =>
+    failRunnerStart(cause, ddevFailureDetails('ddev_removal_failed', cause, container)),
+  );
 }
 
 function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHandle): Error {
@@ -4158,12 +4173,7 @@ async function ensureDdevStartedInner(
     const { id } = presence;
     await assertDdevRemovalSafe(id, taskId);
     scope.throwIfAborted();
-    await removeRuntimeRunner(
-      existing.container,
-      id,
-      90_000,
-      presence.running ? 'stop' : 'stopped',
-    );
+    await removeRunnerDuringBoot(existing.container, id, presence.running ? 'stop' : 'stopped');
     if (await findTaskRunner(existing.container, taskId))
       throw new RunnerProbeError(
         existing.container,
@@ -4491,11 +4501,11 @@ async function removeDdevRunner(
         'The pre-rename database remains on the retained DDEV volume because the project omits db',
       );
       if (current === volume) {
-        await removeRuntimeRunner(handle.container, id, 90_000, 'retain-volume');
+        await removeRunnerDuringBoot(handle.container, id, 'retain-volume');
         return;
       }
     }
-    await removeRuntimeRunner(handle.container, id, 90_000);
+    await removeRunnerDuringBoot(handle.container, id);
   };
   if (removalGuard) {
     if (!(await removalGuard(remove))) return false;
@@ -5388,7 +5398,12 @@ export async function ddevHoldsUnrestoredWork(
         runner,
       ],
       { timeout: 8000 },
-    ).catch(rethrowDockerFailure);
+    ).catch((cause) =>
+      failRunnerStart(
+        cause,
+        ddevFailureDetails('ddev_inspection_failed', cause, ddevRunnerName(taskId)),
+      ),
+    );
     const [status, startedAt, subpath] = stdout.trim().split('|');
     // Docker can leave a created container after port allocation failed. Only
     // a never-started one proves no project could have written to its volume.
