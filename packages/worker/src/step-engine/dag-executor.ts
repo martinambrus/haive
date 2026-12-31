@@ -1,4 +1,4 @@
-import { ToolOutputError } from '../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   batchIssues,
   selectClaimBatch,
@@ -41,7 +41,7 @@ import {
   unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
 import { and, asc, desc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
-import { LOG_DETAILS_ONLY, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { schema, isUniqueViolation, type Database } from '@haive/database';
 import {
   dagIssueResultSchema,
@@ -312,12 +312,11 @@ async function createIssueWorktree(
         : ['worktree', 'add', '-b', branchName, worktreePath, integration.branch];
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
-      throw Object.assign(
-        new Error(`git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`),
-        {
-          code: res.code,
-          [LOG_DETAILS_ONLY]: true,
-        },
+      throw withToolOutput(
+        Object.assign(
+          new Error(`git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`),
+          { code: res.code },
+        ),
       );
     }
   }

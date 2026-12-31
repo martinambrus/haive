@@ -1,6 +1,5 @@
-import { ToolOutputError } from '../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import path from 'node:path';
-import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
 import {
   errno,
   isPathContainmentError,
@@ -89,21 +88,24 @@ export async function pruneWorktreesBeforeAdd(repoPath: string): Promise<void> {
   const prune = await gitRun(repoPath, ['worktree', 'prune']);
   if (prune.code === 0) return;
   const detail = (prune.stderr.trim() || prune.stdout.trim()).slice(0, 500);
-  throw Object.assign(
-    new Error(
-      `git worktree prune failed (exit ${prune.code})${detail ? ': ' + detail : '.'} ` +
-        'Check the worktree registrations with git worktree list, fix the reported problem, then retry.',
+  throw withToolOutput(
+    Object.assign(
+      new Error(
+        `git worktree prune failed (exit ${prune.code})${detail ? ': ' + detail : '.'} ` +
+          'Check the worktree registrations with git worktree list, fix the reported problem, then retry.',
+      ),
+      { code: prune.code },
     ),
-    { code: prune.code, [LOG_DETAILS_ONLY]: true },
   );
 }
 
 function worktreeListError(repoPath: string, list: GitRunResult): Error {
   const detail = (list.stderr || list.stdout).trim().slice(0, 500);
-  return Object.assign(new Error(`git worktree list failed in ${repoPath}: ${detail}`), {
-    code: list.code,
-    [LOG_DETAILS_ONLY]: true,
-  });
+  return withToolOutput(
+    Object.assign(new Error(`git worktree list failed in ${repoPath}: ${detail}`), {
+      code: list.code,
+    }),
+  );
 }
 
 /** Whether `worktreePath` is one of the worktrees git lists for `repoPath`. A list git could not give is no answer and throws: read as "not registered" it could send setup to move a registered worktree aside. */

@@ -1,4 +1,4 @@
-import { ToolOutputError } from '../../../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../../../tool-output-error.js';
 import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
 import { stageAllArgs } from '../../../repo/git-stage.js';
 import { initialGitlinkWarnings } from './_gitlink-registration.js';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
-import { LOG_DETAILS_ONLY, safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { appendStepWarning, assertOwnsStep } from '../../step-ownership.js';
@@ -583,11 +583,13 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       }
       const result = await gitRun(ctx.repoPath, addArgs);
       if (result.code !== 0) {
-        throw Object.assign(
-          new Error(
-            `git worktree add failed (exit ${result.code}): ${result.stderr || result.stdout}`,
+        throw withToolOutput(
+          Object.assign(
+            new Error(
+              `git worktree add failed (exit ${result.code}): ${result.stderr || result.stdout}`,
+            ),
+            { code: result.code },
           ),
-          { code: result.code, [LOG_DETAILS_ONLY]: true },
         );
       }
       ctx.logger.info(

@@ -20,12 +20,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  LOG_DETAILS_ONLY,
-  safeErrorDetails,
-  safeErrorMessage,
-  scrubErrorPaths,
-} from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import { WorktreeRestoreOwed } from '../repo/worktree-restore.js';
 import {
@@ -419,13 +414,12 @@ function baseWorktreePaths(
 }
 
 class BaseWorktreeSetupFailed extends Error {
-  readonly [LOG_DETAILS_ONLY] = true;
-
   constructor(
     readonly state: MergeResolveState,
     error: unknown,
   ) {
     super(`Could not prepare the base worktree. ${safeErrorMessage(error)}`);
+    withToolOutput(this);
   }
 }
 
