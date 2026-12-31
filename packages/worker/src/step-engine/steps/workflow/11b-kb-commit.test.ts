@@ -13,6 +13,7 @@ import * as promotions from '../_global-kb-promote.js';
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
 import type { StepContext, StepApplyArgs } from '../../step-definition.js';
 import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
+import * as stagedCredentials from './_staged-credentials.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import * as warnings from '../../../project-state/branch-revert.js';
 
@@ -276,6 +277,32 @@ describe('11b knowledge changes', () => {
     await expect(
       kbCommitStep.apply(ctx, applyArgs(detected, { commit: true })),
     ).rejects.toMatchObject({ notice: true, reuseFormValues: true });
+  });
+
+  it('keeps unchanged ticks at 11b after a write during the scan', async ({ onTestFinished }) => {
+    const { dir, ctx, fake, detected } = await review(onTestFinished);
+    const before = await git(dir, ['ls-files', '-s']);
+    fake.insert(schema.taskEvents, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'step.form_submitted',
+      createdAt: new Date(),
+    });
+    const scan = stagedCredentials.scanStagedCredentials;
+    vi.spyOn(stagedCredentials, 'scanStagedCredentials').mockImplementationOnce(async (...args) => {
+      const result = await scan(...args);
+      await write(dir, proposal, 'later edit');
+      return result;
+    });
+    await expect(
+      kbCommitStep.apply(ctx, applyArgs(detected, { commit: true, additionalPaths: [mine] })),
+    ).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true, reuseFormValues: true });
+    expect(await git(dir, ['ls-files', '-s'])).toBe(before);
+    const next = await kbCommitStep.detect!(ctx);
+    expect(next).toMatchObject({ explicitSelection: true, automatic: [] });
+    const values = await kbCommitStep.reconcileReusedFormValues!(ctx, next, { commit: true });
+    expect(values.additionalPaths).toEqual([mine, lesson].sort());
   });
 
   it.for(['automatic', 'ticked'])(

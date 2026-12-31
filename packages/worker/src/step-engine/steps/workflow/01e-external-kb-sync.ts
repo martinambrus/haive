@@ -13,7 +13,7 @@ import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import {
   KB_PATHSPECS,
   commitKnowledgeTrees,
-  KnowledgeCredentialError,
+  KnowledgeCommitRefusedError,
   warnKnowledgeScan,
   captureKnowledge,
   type KnowledgeReview,
@@ -506,7 +506,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         taskId: ctx.taskId,
         signal: ctx.signal,
       }).catch((error: unknown) => {
-        if (error instanceof KnowledgeCredentialError) refusedReview.set(ctx, d);
+        if (error instanceof KnowledgeCommitRefusedError) refusedReview.set(ctx, d);
         throw error;
       });
       await warnKnowledgeScan(ctx, result);

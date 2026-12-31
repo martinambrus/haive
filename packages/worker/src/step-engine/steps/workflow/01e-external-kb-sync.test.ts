@@ -8,6 +8,7 @@ import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import * as warnings from '../../../project-state/branch-revert.js';
 
 import * as kb from './_kb-commit.js';
+import * as stagedCredentials from './_staged-credentials.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
 import type { Database } from '@haive/database';
@@ -396,7 +397,7 @@ describe('a KB review that did not finish', () => {
     },
   );
 
-  it('reopens 01e approval on a credential without advancing tracking or losing the proposal', async () => {
+  async function approvalFixture(body: string) {
     vi.restoreAllMocks();
     const worktreePath = await scratch();
     const run = async (...args: string[]) => {
@@ -418,13 +419,50 @@ describe('a KB review that did not finish', () => {
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
     const file = KB_DIR + '/billing.md';
-    const value = randomBytes(24).toString('hex');
-    await writeFile(path.join(worktreePath, file), 'password = "' + value + '"');
+    await writeFile(path.join(worktreePath, file), body);
     const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
     const { db, stamps } = fakeDb();
     const context = ctx(db);
+    const detected = detect({ worktreePath, kbBaseline, kbAfter });
+    return { run, file, db, stamps, context, detected };
+  }
+
+  it('reopens 01e approval with the original proposal after a write during the scan', async () => {
+    const { run, file, db, stamps, context, detected } = await approvalFixture('reviewed');
+    const target = path.join(detected.worktreePath, file);
+    const scan = stagedCredentials.scanStagedCredentials;
+    vi.spyOn(stagedCredentials, 'scanStagedCredentials').mockImplementationOnce(async (...args) => {
+      const result = await scan(...args);
+      await writeFile(target, 'later edit');
+      return result;
+    });
+    const answer = { llmOutput: CHANGES, formValues: { applyKbSync: true } };
+    await expect(
+      externalKbSyncStep.apply(context, {
+        detected,
+        ...answer,
+        iteration: 0,
+        previousIterations: [],
+      }),
+    ).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true, reuseFormValues: true });
+    expect(stamps).toHaveLength(0);
+    expect(await run('ls-files', '-s')).toBe('');
+    const next = await externalKbSyncStep.detect!(context);
+    expect(next).toBe(detected);
+    // Only the original proposal matches the agent's end snapshot on resubmit.
+    await writeFile(target, 'reviewed');
+    await expect(apply(next, answer, db)).resolves.toMatchObject({ committed: true });
+    expect(await run('show', 'HEAD:' + file)).toBe('reviewed');
+    expect(stamps).toHaveLength(1);
+  });
+
+  it('reopens 01e approval on a credential without advancing tracking or losing the proposal', async () => {
+    const value = randomBytes(24).toString('hex');
+    const { run, file, db, stamps, context, detected } = await approvalFixture(
+      'password = "' + value + '"',
+    );
     const result = externalKbSyncStep.apply(context, {
-      detected: detect({ worktreePath, kbBaseline, kbAfter }),
+      detected,
       llmOutput: CHANGES,
       formValues: { applyKbSync: true },
       iteration: 0,
@@ -437,7 +475,7 @@ describe('a KB review that did not finish', () => {
     expect(stamps).toHaveLength(0);
     expect(await run('ls-files', '-s')).toBe('');
     const next = await externalKbSyncStep.detect!(context);
-    expect(next).toMatchObject({ kbBaseline, kbAfter });
+    expect(next).toMatchObject({ kbBaseline: detected.kbBaseline, kbAfter: detected.kbAfter });
     await apply(next, { llmOutput: CHANGES, formValues: { applyKbSync: false } }, db);
     expect(await run('status', '--porcelain')).toBe('');
   });

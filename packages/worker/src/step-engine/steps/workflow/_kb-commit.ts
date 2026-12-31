@@ -45,7 +45,8 @@ export interface KbCommitResult {
   credentialWarning?: string;
 }
 
-export class KnowledgeCredentialError extends ReopenStepFormError {}
+export class KnowledgeCommitRefusedError extends ReopenStepFormError {}
+export class KnowledgeCredentialError extends KnowledgeCommitRefusedError {}
 
 // Like gate 3, incomplete coverage is a best-effort warning after the commit.
 export async function warnKnowledgeScan(ctx: StepContext, result: KbCommitResult) {
@@ -253,7 +254,7 @@ export async function commitKnowledgeTrees(
     // written while the scan ran would be committed unscanned.
     const drift = await gitRun(workspace, ['diff', '--quiet', '--', ...scope]);
     if (drift.code === 1)
-      throw new ReopenStepFormError(
+      throw new KnowledgeCommitRefusedError(
         'A knowledge-base file changed while it was being committed. Review it and submit again.',
         { notice: true, reuseFormValues: true },
       );

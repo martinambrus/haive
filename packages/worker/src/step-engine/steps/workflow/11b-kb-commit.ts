@@ -23,7 +23,7 @@ import {
   KB_PATHSPECS,
   MAX_NAMED_PATHS,
   commitKnowledgeTrees,
-  KnowledgeCredentialError,
+  KnowledgeCommitRefusedError,
   warnKnowledgeScan,
   gitRun,
   fingerprintKnowledge,
@@ -516,7 +516,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       signal: ctx.signal,
     }).catch((error: unknown) => {
       // Even automatic paths need a checkbox so a reviewer can exclude a finding.
-      if (error instanceof KnowledgeCredentialError) reopen(error.message, paths);
+      if (error instanceof KnowledgeCommitRefusedError) reopen(error.message, paths);
       throw error;
     });
     await warnKnowledgeScan(ctx, result);
