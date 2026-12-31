@@ -74,7 +74,7 @@
       "mergeStatus": null,
       "mergedAt": null,
       "cliInvocationId": null,
-      "errorMessage": "Provider refused the prompt (content filter) — details"
+      "errorMessage": "Provider refused the prompt (content filter) \u2014 details"
     }
   },
   {
@@ -305,6 +305,110 @@
       "outcome": "pending",
       "resolution": "failed_unrecoverable",
       "concerns": "DAG_HOST_BLOCKED_BY:[\"A\"]",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refused",
+    "reason": "dispatchRefused",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": "failed_unrecoverable",
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refusal before provider refusal",
+    "reason": "dispatchRefused",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": "failed_unrecoverable",
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": "Provider refused the prompt (content filter)"
+    }
+  },
+  {
+    "name": "dispatch refusal invoked",
+    "reason": "failed",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": "failed_unrecoverable",
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": "inv",
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refusal incomplete outcome",
+    "reason": "failed",
+    "issue": {
+      "outcome": "pending",
+      "resolution": "failed_unrecoverable",
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refusal incomplete resolution",
+    "reason": "failed",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": null,
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refusal merged",
+    "reason": "merged",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": "failed_unrecoverable",
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": "clean",
+      "mergedAt": "2026-01-01",
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refusal split",
+    "reason": "split",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": "split",
+      "concerns": "DAG_HOST_DISPATCH_REFUSED: moved",
+      "mergeStatus": null,
+      "mergedAt": null,
+      "cliInvocationId": null,
+      "errorMessage": null
+    }
+  },
+  {
+    "name": "dispatch refusal quoted",
+    "reason": "failed",
+    "issue": {
+      "outcome": "failed_unrecoverable",
+      "resolution": "failed_unrecoverable",
+      "concerns": "quoted DAG_HOST_DISPATCH_REFUSED: moved",
       "mergeStatus": null,
       "mergedAt": null,
       "cliInvocationId": null,

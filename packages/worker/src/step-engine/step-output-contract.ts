@@ -19,6 +19,7 @@ type Declaration = Pick<
   Partial<
     Pick<
       StepDefinition,
+      | 'dagExecute'
       | 'metadata'
       | 'fixLoop'
       | 'restartLoop'
@@ -41,6 +42,11 @@ export function hasConflictingReplacementHooks(step: Declaration): boolean {
 
 /** Boot validation of executable declarations; no module-defined validators. */
 export function assertStepOutputDeclaration(step: Declaration): void {
+  if (
+    step.dagExecute?.refuseBeforeDispatch &&
+    step.dagExecute.failurePolicy !== 'record-and-continue'
+  )
+    throw new Error('dagExecute.refuseBeforeDispatch requires failurePolicy: record-and-continue');
   if (step.fixConsumer !== undefined && !fixConsumerSchema.safeParse(step.fixConsumer).success)
     throw new Error('fix-consumer-invalid');
   if (step.fixConsumer !== undefined && step.metadata?.allowSkip === true)

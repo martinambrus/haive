@@ -690,7 +690,7 @@ retains workflow failure behavior; `record-and-continue` records final issue fai
 merges successful siblings, checkpoints the level and runs independent later levels.
 No built-in workflow opts in. No manifest or administrator setting exposes the policy.
 The runner appends `dagOutcomes` to opt-in apply output, with disjoint counts for
-`merged`, `failed`, `refused`, `blocked`, `noChange`, `skipped`, `split` and `unconfirmed`,
+`merged`, `failed`, `refused`, `dispatchRefused`, `blocked`, `noChange`, `skipped`, `split` and `unconfirmed`,
 plus `total`. Split parents count in `split`, separately from their children's outcomes,
 and remain included in `total`. Counts come from persisted issue rows, never status
 copy or detect counts.
@@ -759,7 +759,7 @@ prompt is never built for one),
 and a coder's `concerns` text matching the reserved `DAG_HOST_` marker syntax is replaced
 with `[reserved host marker]`.
 
-Host-reserved `DAG_HOST_FINAL_FAILURE`, `DAG_HOST_BLOCKED_BY:` and
+Host-reserved `DAG_HOST_FINAL_FAILURE`, `DAG_HOST_BLOCKED_BY:`, `DAG_HOST_DISPATCH_REFUSED:` and
 `DAG_HOST_NO_CHANGE` markers use existing `concerns`; coder/fix-coder concerns cannot
 introduce their syntax. Marker readers also require structural outcome, resolution,
 invocation and merge fields. A final failure is written before merge/checkpoint so
@@ -779,8 +779,41 @@ assignment was delivered. Future-level blocked rows are written only when that l
 is reached, so a current-level Retry can recover a prerequisite before the dependent
 is considered. Independent work proceeds.
 
-No migration is needed. Rollback first disables new opt-ins and retains a capable
-executor while partial tasks can resume; retain the outcome rows and markers for
+`DagExecuteSpec.refuseBeforeDispatch(ctx, { level, issueKeys })` is an optional
+code hook requiring `failurePolicy: 'record-and-continue'`; core and module definition
+validation rejects any other combination, and execution checks it again. It runs after
+blocked-dependency propagation, before worktree creation, only when that level has pending
+work and no coder has been dispatched. It receives all pending issue keys of the logical
+level, including when claim batches are enabled. Null permits dispatch. A nonempty string
+refuses the remaining work; empty or invalid returns and thrown probes fail the step,
+without recording a refusal or entering an implementation fix loop or automatic retry.
+Cancellation and ownership loss retain their usual control signals.
+
+One owned transaction re-reads the plan's issues and records unresolved, unmerged issues
+of this and later levels as `failed_unrecoverable` in outcome and resolution, with
+`DAG_HOST_DISPATCH_REFUSED:` plus the reason in concerns and no invocation; it creates no worktree.
+The host scrubs paths, strips reserved marker syntax from the reason and bounds it to
+1024 characters (reading at most 8192 characters). Already-final and merged rows are
+untouched. An already-dispatched remaining issue faults rather than being overwritten.
+The same transaction checkpoints the remaining levels. The step reaches apply and its
+`dagOutcomes.dispatchRefused` count distinguishes findings offered no remediation from
+provider refusals and dependency blocks. The shared `issueDispatchRefused` predicate
+requires unmerged state, both failure columns and no invocation; classification precedes
+blocked and ordinary failed outcomes. Advisor and replanner contexts exclude these rows.
+
+Re-entry after that transaction neither probes again nor dispatches; a crash before
+commit re-evaluates the probe. An allowed probe is checked once per level within a pass;
+re-entry before coder dispatch checks it again. Any worktrees left from such an allowed
+pass are removed after commit; their paths remain as cleanup receipts so a crash
+before removal replays cleanup. Retry clears these paths so an allowed retry recreates them. Explicit Retry after the
+completed refusal (or a subsequent apply fault) reopens all dispatch-refused levels,
+clears their markers and budgets, and evaluates the hook afresh; earlier checkpointed
+merged levels and other final outcomes remain intact. This is the narrow exception to
+the ordinary current-level Retry rule above: without it all refusal levels would stay
+checkpointed forever. Both API and worker resets use the database helper.
+
+No migration is needed. Rollback first disables hooks and new opt-ins and retains a capable
+executor while partial or dispatch-refused tasks can resume; retain the outcome rows and markers for
 reporting. An older executor must not reinterpret checkpointed partial levels.
 
 ## Insight check rounds

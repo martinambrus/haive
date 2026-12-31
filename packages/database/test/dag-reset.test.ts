@@ -104,3 +104,70 @@ describe('partial DAG retry cursor', () => {
     },
   );
 });
+
+it.each([false, true])(
+  'R6 Retry reopens only dispatch-refused levels after their atomic checkpoint (partial: %s)',
+  async (partial) => {
+    const fake = createFakeDb({
+      taskDagPlans: schema.taskDagPlans,
+      taskDagLevels: schema.taskDagLevels,
+      taskDagIssues: schema.taskDagIssues,
+      dagAgentRuns: schema.dagAgentRuns,
+    });
+    const taskId = crypto.randomUUID();
+    const plan = fake.insert(schema.taskDagPlans, { taskId });
+    for (const level of [0, 1, 2])
+      fake.insert(schema.taskDagLevels, {
+        dagPlanId: plan.id,
+        level,
+        checkpointedAt: new Date(),
+        phase: 'checkpointed',
+      });
+    fake.insert(schema.taskDagIssues, {
+      taskId,
+      dagPlanId: plan.id,
+      issueKey: 'merged',
+      title: 'merged',
+      level: 0,
+      outcome: 'completed',
+      resolution: 'approved',
+      mergeStatus: 'clean',
+      mergedAt: new Date(),
+    });
+    for (const level of [1, 2])
+      fake.insert(schema.taskDagIssues, {
+        taskId,
+        dagPlanId: plan.id,
+        issueKey: `R${level}`,
+        title: 'refused',
+        level,
+        outcome: 'failed_unrecoverable',
+        resolution: 'failed_unrecoverable',
+        concerns: 'DAG_HOST_DISPATCH_REFUSED: moved',
+        worktreePath: '/repo/old',
+        sandboxWorktreePath: '/workspace/old',
+        branchName: 'old',
+      });
+    await expect(
+      fake.db.transaction((tx) => resetDagCurrentLevelForRetry(tx as never, taskId, partial)),
+    ).resolves.toBe(2);
+    expect(
+      fake
+        .rows(schema.taskDagIssues)
+        .slice(1)
+        .every(
+          (i) =>
+            i.outcome === 'pending' &&
+            i.concerns === null &&
+            i.advisorInvocations === 0 &&
+            i.worktreePath === null,
+        ),
+    ).toBe(true);
+    expect(fake.rows(schema.taskDagLevels).map((l) => l.checkpointedAt === null)).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(fake.rows(schema.taskDagIssues)[0].mergeStatus).toBe('clean');
+  },
+);

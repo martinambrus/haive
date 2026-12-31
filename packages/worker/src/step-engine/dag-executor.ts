@@ -1,3 +1,5 @@
+import { TaskCancelledError } from '@haive/shared/step';
+import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   batchIssues,
@@ -26,6 +28,8 @@ import {
   DAG_FINAL_FAILURE_MARKER,
   issueNoChange,
   issueBlocked,
+  issueDispatchRefused,
+  DAG_DISPATCH_REFUSED_MARKER,
   issueFinalFailure,
   stripDagHostMarkers,
 } from './dag-outcomes.js';
@@ -41,7 +45,7 @@ import {
   unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
 import { and, asc, desc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { schema, isUniqueViolation, type Database } from '@haive/database';
 import {
   dagIssueResultSchema,
@@ -3034,9 +3038,13 @@ async function reReadLevelIssues(ea: EscalationArgs): Promise<DagIssueRow[]> {
 
 const recordsFailures = (step: StepDefinition) =>
   step.dagExecute?.failurePolicy === 'record-and-continue';
-const issueExcludedFromAdvice = (i: DagIssueRow) => issueRefused(i) || issueBlocked(i);
+const issueExcludedFromAdvice = (i: DagIssueRow) =>
+  issueRefused(i) || issueBlocked(i) || issueDispatchRefused(i);
 const needsEscalation = (i: DagIssueRow) =>
-  i.resolution === 'failed_unrecoverable' && !issueBlocked(i) && !issueFinalFailure(i);
+  i.resolution === 'failed_unrecoverable' &&
+  !issueBlocked(i) &&
+  !issueFinalFailure(i) &&
+  !issueDispatchRefused(i);
 
 /** Write terminal outcomes before any merge/checkpoint; replay never re-advises them.
  *  The owned step lock precedes the issue rows, matching Retry's lock order. */
@@ -3044,7 +3052,7 @@ async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: Da
   await db.transaction(async (tx) => {
     await assertOwnsStep(tx, current.id);
     for (const issue of issues) {
-      if (issueBlocked(issue) || issueFinalFailure(issue)) continue;
+      if (issueBlocked(issue) || issueFinalFailure(issue) || issueDispatchRefused(issue)) continue;
       await tx
         .update(schema.taskDagIssues)
         .set({
@@ -3055,6 +3063,73 @@ async function recordFinalFailures(db: ClaimDb, current: TaskStepRow, issues: Da
         })
         .where(eq(schema.taskDagIssues.id, issue.id));
     }
+  });
+}
+
+const dispatchPending = (i: DagIssueRow) =>
+  i.outcome === 'pending' && i.resolution === null && i.mergeStatus === null && i.mergedAt === null;
+
+/** The ownership lock and fresh reads make the issue verdicts and cursor one replay unit. */
+async function recordDispatchRefusal(
+  db: Database,
+  current: TaskStepRow,
+  planId: string,
+  level: number,
+  reason: string,
+) {
+  const concerns = `${DAG_DISPATCH_REFUSED_MARKER} ${stripDagHostMarkers(
+    scrubErrorPaths(reason.slice(0, 8192)),
+  )
+    .split(/\s+/)
+    .map((token) => (/[\\/]/.test(token) ? '[path]' : token))
+    .join(' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 1024)}`;
+  return ownedDagWrite(db, current.id, async (tx) => {
+    const all = await tx
+      .select()
+      .from(schema.taskDagIssues)
+      .where(eq(schema.taskDagIssues.dagPlanId, planId));
+    const remaining = all.filter(
+      (i) =>
+        i.level >= level &&
+        i.resolution === null &&
+        i.mergeStatus === null &&
+        i.mergedAt === null &&
+        !issueNoChange(i),
+    );
+    if (remaining.some((i) => i.cliInvocationId !== null))
+      throw new Error('DAG dispatch refusal cannot replace an already dispatched coder');
+    const now = new Date();
+    for (const issue of remaining) {
+      await tx
+        .update(schema.taskDagIssues)
+        .set({
+          outcome: 'failed_unrecoverable',
+          resolution: 'failed_unrecoverable',
+          concerns,
+          cliInvocationId: null,
+          endedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(schema.taskDagIssues.id, issue.id));
+    }
+    const levels = await tx
+      .select()
+      .from(schema.taskDagLevels)
+      .where(eq(schema.taskDagLevels.dagPlanId, planId));
+    for (const row of levels.filter((l) => l.level >= level && l.checkpointedAt === null))
+      await tx
+        .update(schema.taskDagLevels)
+        .set({
+          phase: 'checkpointed',
+          checkpointedAt: now,
+          mergeState: null,
+          updatedAt: now,
+        })
+        .where(eq(schema.taskDagLevels.id, row.id));
+    return remaining;
   });
 }
 
@@ -3087,6 +3162,7 @@ export async function blockUnavailableDependencies(
           i.resolution === 'claim_undelivered' ||
           (i.resolution === 'supplied_by_holder' && !supplied.has(i.issueKey)) ||
           issueBlocked(i) ||
+          issueDispatchRefused(i) ||
           (includeIssueFailures &&
             i.mergeStatus !== 'clean' &&
             i.mergeStatus !== 'resolved' &&
@@ -3342,6 +3418,11 @@ export async function resolveDagPhase(
   partialClaims = false,
 ): Promise<DagResolved> {
   const spec = stepDef.dagExecute!;
+  if (spec.refuseBeforeDispatch && !recordsFailures(stepDef))
+    throw new DagDispatchHookError(
+      'dagExecute.refuseBeforeDispatch requires failurePolicy: record-and-continue',
+    );
+  const checkedLevels = new Set<number>();
   if (!params.providers || !params.deps) {
     const updated = await setStepStatus(db, current.id, {
       status: 'failed',
@@ -3498,6 +3579,36 @@ export async function resolveDagPhase(
           eq(schema.taskDagIssues.level, curLevel.level),
         ),
       );
+
+    if (
+      spec.refuseBeforeDispatch &&
+      !checkedLevels.has(curLevel.level) &&
+      issues.some(dispatchPending) &&
+      issues.every((i) => i.cliInvocationId === null)
+    ) {
+      let reason: string | null;
+      try {
+        reason = await spec.refuseBeforeDispatch(ctx, {
+          level: curLevel.level,
+          issueKeys: issues.filter(dispatchPending).map((i) => i.issueKey),
+        });
+      } catch (error) {
+        if (error instanceof StepSupersededError || error instanceof TaskCancelledError)
+          throw error;
+        throw new DagDispatchHookError(`DAG pre-dispatch hook fault: ${safeErrorMessage(error)}`);
+      }
+      await assertOwnsStep(db, current.id);
+      checkedLevels.add(curLevel.level);
+      if (reason !== null && (typeof reason !== 'string' || reason.trim().length === 0))
+        throw new DagDispatchHookError(
+          'dagExecute.refuseBeforeDispatch must return a non-empty reason or null',
+        );
+      if (reason !== null) {
+        const declined = await recordDispatchRefusal(db, current, plan.id, curLevel.level, reason);
+        await cleanupLevelWorktrees(ctx, declined);
+        continue;
+      }
+    }
 
     issues = selectedIssues(issues);
     // Release-revisit drops have no coder worktree. Supplied scope was proven

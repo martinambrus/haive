@@ -11,7 +11,8 @@ import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { schema } from '@haive/database';
+import { schema, resetDagCurrentLevelForRetry } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
 import {
   resolveDagPhase,
@@ -624,6 +625,11 @@ it('excludes refused/blocked text and ids from a healthy failure replanner conte
         cliInvocationId: null,
         concerns: `${DAG_BLOCKED_BY_MARKER}["${secret}"]`,
       }),
+      issue('DISPATCH_REFUSED_PAYLOAD', {
+        ...failure,
+        cliInvocationId: null,
+        concerns: 'DAG_HOST_DISPATCH_REFUSED: moved',
+      }),
       issue('healthy', { ...failure, lastAdvisorAction: 'ESCALATE_TO_REPLAN' }),
     ],
     true,
@@ -636,9 +642,11 @@ it('excludes refused/blocked text and ids from a healthy failure replanner conte
   const direct = replannerPrompt(h.plan as never, h.rows as never, h.rows as never);
   expect(direct).not.toContain(secret);
   expect(direct).not.toContain('BLOCKED_PAYLOAD');
+  expect(direct).not.toContain('DISPATCH_REFUSED_PAYLOAD');
+  expect(prompt).not.toContain('DISPATCH_REFUSED_PAYLOAD');
 });
 
-it.each([DAG_NO_CHANGE_MARKER, DAG_BLOCKED_BY_MARKER])(
+it.each([DAG_NO_CHANGE_MARKER, DAG_BLOCKED_BY_MARKER, 'DAG_HOST_DISPATCH_REFUSED:'])(
   'reserves coder marker %s and requires structural proof',
   (marker) => {
     const parsed = parseCoderResult({
@@ -1020,6 +1028,7 @@ it('real git leaves a no-change branch unmerged while a sibling commit lands onc
       noChange: 1,
       failed: 0,
       refused: 0,
+      dispatchRefused: 0,
       blocked: 0,
       skipped: 0,
       unconfirmed: 0,
@@ -1512,6 +1521,7 @@ it('F7 counts split parents separately from their delivered and failed children'
     merged: 2,
     failed: 1,
     refused: 0,
+    dispatchRefused: 0,
     blocked: 0,
     noChange: 0,
     skipped: 0,
@@ -2426,3 +2436,236 @@ for (const policy of ['fail-step', 'record-and-continue']) {
     },
   );
 }
+
+const dispatchRefusalMarker = 'DAG_HOST_DISPATCH_REFUSED:';
+const unstarted = {
+  outcome: 'pending',
+  worktreePath: null,
+  sandboxWorktreePath: null,
+  branchName: null,
+};
+function refusalHook(h: ReturnType<typeof fixture>, hook: ReturnType<typeof vi.fn>) {
+  Object.assign(h.stepDef.dagExecute, { refuseBeforeDispatch: hook });
+}
+
+it('R6 refuses all remaining levels atomically, preserves merged work and replays without the hook', async () => {
+  const h = fixture([
+    issue('A', { mergeStatus: 'clean', mergedAt: new Date() }),
+    issue('B', { ...unstarted, level: 1 }),
+    issue('C', { ...unstarted, level: 2, dependsOn: ['B'] }),
+    issue('S', { ...unstarted, level: 2, resolution: 'skipped' }),
+  ]);
+  h.levels[0].checkpointedAt = new Date();
+  const before = structuredClone(h.rows[0]);
+  const hook = vi.fn().mockResolvedValue('Landing moved at /private/repo. ' + 'x'.repeat(3000));
+  refusalHook(h, hook);
+  expect((await h.run()).resolved).toBe(true);
+  expect(hook).toHaveBeenCalledExactlyOnceWith(h.ctx, { level: 1, issueKeys: ['B'] });
+  expect(h.rows[0]).toEqual(before);
+  for (const row of h.rows.slice(1, 3)) {
+    expect(row).toMatchObject({
+      outcome: 'failed_unrecoverable',
+      resolution: 'failed_unrecoverable',
+      cliInvocationId: null,
+      worktreePath: null,
+      branchName: null,
+    });
+    expect(row.concerns).toMatch(/^DAG_HOST_DISPATCH_REFUSED:/);
+    expect(row.concerns).not.toContain('/private/repo');
+    expect(row.concerns.length).toBeLessThan(1100);
+  }
+  expect(h.rows[3].resolution).toBe('skipped');
+  expect(h.levels.every((l: Row) => l.checkpointedAt !== null)).toBe(true);
+  expect(await loadDagOutcomeCounts(h.db, 'task')).toMatchObject({
+    total: 4,
+    merged: 1,
+    dispatchRefused: 2,
+    skipped: 1,
+  });
+  expect((await h.run()).resolved).toBe(true);
+  expect(hook).toHaveBeenCalledTimes(1);
+  expect(h.enqueued).toEqual([]);
+  expect(h.invocations).toEqual([]);
+  expect(gitRun).not.toHaveBeenCalledWith(
+    expect.anything(),
+    expect.arrayContaining(['worktree', 'add']),
+    expect.anything(),
+  );
+});
+
+it('R6 rolls back every issue and checkpoint if refusal persistence fails; re-entry evaluates again', async () => {
+  const h = fixture([issue('A', unstarted), issue('B', { ...unstarted, level: 1 })]);
+  const hook = vi.fn().mockResolvedValue('Ancestry unprovable');
+  refusalHook(h, hook);
+  h.fault((table, patch) => {
+    if (table === schema.taskDagLevels && patch.checkpointedAt) throw new Error('write fault');
+  });
+  await expect(h.run()).rejects.toThrow('write fault');
+  expect(h.rows.every((r) => r.outcome === 'pending')).toBe(true);
+  expect(h.levels.every((l: Row) => l.checkpointedAt === null)).toBe(true);
+  h.fault();
+  expect((await h.run()).resolved).toBe(true);
+  expect(hook).toHaveBeenCalledTimes(2);
+});
+
+it('R6 a superseded hook result writes nothing', async () => {
+  const h = fixture([issue('A', unstarted)]);
+  refusalHook(
+    h,
+    vi.fn().mockImplementation(async () => {
+      h.step.status = 'pending';
+      return 'moved';
+    }),
+  );
+  await expect(h.run()).rejects.toBeInstanceOf(StepSupersededError);
+  expect(h.rows[0].outcome).toBe('pending');
+  expect(h.operations.filter((o) => o.kind === 'write')).toEqual([]);
+});
+
+it.each(['throw', 'fail-step', 'omitted'])(
+  'R6 %s hook faults fail the step without recorded refusals',
+  async (kind) => {
+    const h = fixture([issue('A', unstarted)]);
+    refusalHook(
+      h,
+      vi.fn().mockImplementation(async () => {
+        throw new Error('ancestry probe fault');
+      }),
+    );
+    if (kind === 'fail-step') h.stepDef.dagExecute.failurePolicy = 'fail-step';
+    if (kind === 'omitted') Reflect.deleteProperty(h.stepDef.dagExecute, 'failurePolicy');
+    Object.assign(h.step, { taskId: 'task', stepId: 'custom.execute', detectOutput: {} });
+    Object.assign(h.stepDef, { apply: async () => ({}), fixLoopOnError: true });
+    const result = await advanceStep({
+      ...h.params,
+      db: h.db,
+      repoPath: '/repo',
+      stepDef: h.stepDef,
+      moduleDeactivation: null,
+    } as never);
+    expect(result.status).toBe('failed');
+    expect(h.step.errorMessage).toContain(
+      kind === 'throw' ? 'ancestry probe fault' : 'record-and-continue',
+    );
+    expect(h.rows[0].outcome).toBe('pending');
+    expect(h.enqueued).toEqual([]);
+  },
+);
+
+it('R6 does not call the hook after a coder was dispatched in this level', async () => {
+  const h = fixture([issue('A'), issue('B', { outcome: 'pending' })]);
+  h.rows[0].cliInvocationId = 'already-dispatched';
+  const hook = vi.fn().mockResolvedValue('moved');
+  refusalHook(h, hook);
+  await h.run();
+  expect(hook).not.toHaveBeenCalled();
+});
+
+it('R6 strips a forged dispatch refusal marker from coder concerns', () => {
+  const parsed = parseCoderResult({
+    parsedOutput: {
+      issue_id: 'A',
+      outcome: 'completed',
+      files_modified: [],
+      debt_items: [],
+      concerns: dispatchRefusalMarker + ' moved',
+    },
+    exitCode: 0,
+  } as never);
+  expect(parsed).not.toBeNull();
+  expect(parsed?.concerns).not.toContain(dispatchRefusalMarker);
+});
+
+it('R6 a null hook permits dispatch and an entirely blocked level never probes', async () => {
+  const h = fixture([issue('A', { outcome: 'pending' })]);
+  const hook = vi.fn().mockResolvedValue(null);
+  refusalHook(h, hook);
+  expect((await h.run()).resolved).toBe(false);
+  expect(hook).toHaveBeenCalledOnce();
+  expect(h.enqueued).toHaveLength(1);
+  const b = fixture([
+    issue('A', { ...failure, concerns: DAG_FINAL_FAILURE_MARKER }),
+    issue('B', { ...unstarted, level: 1, dependsOn: ['A'] }),
+  ]);
+  const blockedHook = vi.fn().mockResolvedValue('moved');
+  refusalHook(b, blockedHook);
+  expect((await b.run()).resolved).toBe(true);
+  expect(blockedHook).not.toHaveBeenCalled();
+});
+
+it('R6 finishes apply with offered-no-remediation counts', async () => {
+  const h = fixture([issue('A', unstarted)]);
+  refusalHook(h, vi.fn().mockResolvedValue('landing moved'));
+  Object.assign(h.step, { taskId: 'task', stepId: 'custom.execute', detectOutput: {} });
+  Object.assign(h.stepDef, { apply: async () => ({ reported: true }) });
+  const result = await advanceStep({
+    ...h.params,
+    db: h.db,
+    repoPath: '/repo',
+    stepDef: h.stepDef,
+    moduleDeactivation: null,
+  } as never);
+  expect(result.status).toBe('done');
+  expect(h.step.output).toMatchObject({
+    reported: true,
+    dagOutcomes: { dispatchRefused: 1, total: 1 },
+  });
+});
+
+it('R6 retains a pre-existing worktree path until crash-safe cleanup replays', async () => {
+  const h = fixture([issue('A', { outcome: 'pending' })]);
+  const hook = vi.fn().mockResolvedValue('moved');
+  refusalHook(h, hook);
+  vi.mocked(gitRun).mockRejectedValueOnce(new Error('cleanup interrupted'));
+  await expect(h.run()).rejects.toThrow('cleanup interrupted');
+  expect(h.rows[0].concerns).toMatch(/^DAG_HOST_DISPATCH_REFUSED:/);
+  expect(h.rows[0].worktreePath).toBe('/repo/A');
+  expect((await h.run()).resolved).toBe(true);
+  expect(hook).toHaveBeenCalledOnce();
+  expect(h.enqueued).toEqual([]);
+});
+
+it('R6 explicit Retry evaluates the probe afresh against reopened persisted rows', async () => {
+  const h = fixture([issue('A', unstarted)]);
+  const hook = vi.fn().mockResolvedValue('first refusal');
+  refusalHook(h, hook);
+  expect((await h.run()).resolved).toBe(true);
+  const fake = createFakeDb({
+    taskDagPlans: schema.taskDagPlans,
+    taskDagLevels: schema.taskDagLevels,
+    taskDagIssues: schema.taskDagIssues,
+    dagAgentRuns: schema.dagAgentRuns,
+  });
+  const taskId = crypto.randomUUID();
+  const plan = fake.insert(schema.taskDagPlans, { taskId });
+  fake.insert(schema.taskDagIssues, {
+    taskId,
+    dagPlanId: plan.id,
+    issueKey: 'A',
+    title: 'A',
+    level: 0,
+    outcome: h.rows[0].outcome,
+    resolution: h.rows[0].resolution,
+    concerns: h.rows[0].concerns,
+  });
+  fake.insert(schema.taskDagLevels, {
+    dagPlanId: plan.id,
+    level: 0,
+    checkpointedAt: h.levels[0].checkpointedAt,
+  });
+  expect(await fake.db.transaction((tx) => resetDagCurrentLevelForRetry(tx as never, taskId))).toBe(
+    1,
+  );
+  const reopened = fake.rows(schema.taskDagIssues)[0];
+  Object.assign(h.rows[0], {
+    outcome: reopened.outcome,
+    resolution: reopened.resolution,
+    concerns: reopened.concerns,
+  });
+  h.levels[0].checkpointedAt = fake.rows(schema.taskDagLevels)[0].checkpointedAt;
+  hook.mockResolvedValue('second refusal');
+  expect((await h.run()).resolved).toBe(true);
+  expect(hook).toHaveBeenCalledTimes(2);
+  expect(h.rows[0].concerns).toBe('DAG_HOST_DISPATCH_REFUSED: second refusal');
+  expect(h.enqueued).toEqual([]);
+});
