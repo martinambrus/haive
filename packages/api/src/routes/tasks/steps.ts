@@ -1,3 +1,4 @@
+import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import {
   assertClaimRevivalPrepared,
@@ -477,7 +478,7 @@ export async function resetRowsForRerun(
       .update(schema.taskSteps)
       .set({
         status: 'pending',
-        detectOutput: recheck ? r.detectOutput : null,
+        detectOutput: recheck ? r.detectOutput : knowledgeRetry(r),
         formSchema: recheck ? r.formSchema : null,
         formValues: recheck ? r.formValues : null,
         ...(cleanupRetry ? { pauseFormOnRetry: true } : {}),
@@ -2822,7 +2823,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'pending',
-          detectOutput: null,
+          detectOutput: knowledgeRetry(held),
           applyReceipt: null,
           // A parked step still owes its requested repair on the newly selected CLI.
           ...(held.status === 'failed' ? { aiFixContext: null } : {}),
@@ -2841,6 +2842,7 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
           startedAt: null,
           endedAt: null,
           errorMessage: null,
+          errorHint: null,
           warningMessage: null,
           mergeResolveState: ZERO_MERGE_RETRIES,
           idleMs: 0,

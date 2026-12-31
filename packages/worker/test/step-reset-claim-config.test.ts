@@ -139,3 +139,68 @@ describe('claim reset configuration', () => {
     }
   });
 });
+
+it.each([
+  ['01e-external-kb-sync', true],
+  ['11-phase-8-learning', true],
+  ['11-phase-8-learning', false],
+] as const)(
+  'keeps only the unresolved %s baseline across reset (recovery %s)',
+  async (stepId, recovery) => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+    });
+    const task = fake.insert(schema.tasks, { orchestrationEpoch: 0 });
+    const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    const kbAfter = { ...kbBaseline, dirty: [{ path: 'proposal.md' }] };
+    const target = fake.insert(schema.taskSteps, {
+      taskId: task.id,
+      stepId,
+      runSeq: 1,
+      status: recovery ? 'failed' : 'done',
+      output: recovery ? null : { refineRequested: true },
+      round: 0,
+      detectOutput: { kbBaseline, kbAfter, worktreePath: '/tmp', old: true },
+    });
+    ['waiting_form', 'done', 'skipped', 'skipped'].forEach((status, i) =>
+      fake.insert(schema.taskSteps, {
+        taskId: task.id,
+        stepId:
+          i === 0
+            ? stepId === '01e-external-kb-sync'
+              ? '11-phase-8-learning'
+              : '01e-external-kb-sync'
+            : stepId,
+        status,
+        runSeq: i + 2,
+        round: 0,
+        detectOutput:
+          i === 3
+            ? { ...(target.detectOutput as object), kbSkipReverted: true }
+            : target.detectOutput,
+      }),
+    );
+    await resetStepAndDownstream(
+      fake.db as never,
+      target.taskId as string,
+      stepId,
+      0,
+      0,
+      recovery,
+      [],
+      null,
+    );
+    const saved = { kbRetry: true, worktreePath: '/tmp', kbBaseline, kbAfter };
+    expect(fake.rows(schema.taskSteps).map((r) => r.detectOutput)).toEqual([
+      saved,
+      saved,
+      null,
+      stepId === '01e-external-kb-sync' ? saved : null,
+      null,
+    ]);
+  },
+);

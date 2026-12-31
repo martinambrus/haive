@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const stubs = vi.hoisted(() => ({
+  git: 'none',
   ensureDir: vi.fn(),
   worktreePath: null as string | null,
   commitOutput: null as Record<string, unknown> | null,
@@ -34,7 +35,7 @@ vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
         : null,
   resolveTaskSkillTargetDirs: async () => [],
 }));
-vi.mock('../../../repo/git-workspace.js', () => ({ gitWorkspaceStatus: async () => 'none' }));
+vi.mock('../../../repo/git-workspace.js', () => ({ gitWorkspaceStatus: async () => stubs.git }));
 vi.mock('./_task-history-digest.js', () => ({
   buildTaskHistoryDigest: async () => ({ text: '' }),
 }));
@@ -66,6 +67,7 @@ afterAll(async () => {
 });
 
 beforeEach(async () => {
+  stubs.git = 'none';
   stubs.ensureDir.mockClear();
   stubs.worktreePath = null;
   stubs.commitOutput = null;
@@ -107,6 +109,38 @@ const exists = (p: string) =>
   );
 
 describe('step 11 in a task worktree', () => {
+  it('captures only the KB and defers a hidden path refusal until decline', async () => {
+    const { gitRun } = await import('../../../repo/git-exec.js');
+    stubs.git = 'ok';
+    const ctx = ctxAt(worktree);
+    const file = KB + '/mine.md';
+    await mkdir(path.join(worktree, KB), { recursive: true });
+    await writeFile(path.join(worktree, file), 'mine');
+    await mkdir(path.join(worktree, '.haive-data/learnings'), { recursive: true });
+    await writeFile(path.join(worktree, '.haive-data/learnings/foo.md'), 'outside');
+    for (const args of [
+      ['init', '-q'],
+      [
+        '-c',
+        'user.name=T',
+        '-c',
+        'user.email=t@example.com',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'base',
+      ],
+    ])
+      expect((await gitRun(worktree, args)).code).toBe(0);
+    const d = await phase8LearningStep.detect!(ctx);
+    expect(d.kbBaseline?.dirty.map((x) => x.path)).toEqual([file]);
+    await gitRun(worktree, ['add', file]);
+    await gitRun(worktree, ['update-index', '--assume-unchanged', file]);
+    const hidden = await phase8LearningStep.detect!(ctx);
+    expect(hidden.kbBaseline).toBeUndefined();
+    expect(hidden.kbSnapshotError).toContain('mine.md');
+  });
+
   it('creates a missing knowledge_base before its llm phase, owned like the worktree root', async () => {
     stubs.worktreePath = worktree;
     const ctx = ctxAt(worktree);

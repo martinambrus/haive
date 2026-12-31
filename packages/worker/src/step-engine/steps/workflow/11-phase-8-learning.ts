@@ -56,7 +56,13 @@ import {
   KnowledgeStatusError,
 } from './_knowledge-diff.js';
 import { readDiffContent } from './_commit-diff.js';
-import { revertKnowledgeBase } from './_kb-commit.js';
+import {
+  captureKnowledge,
+  KnowledgeRevertError,
+  knowledgeRevertSummary,
+  type KnowledgeReview,
+  revertKnowledgeBase,
+} from './_kb-commit.js';
 import type { CommitDiffFile } from '@haive/shared/commit-diff-artifact';
 import {
   loadOutstandingLearningInstruction,
@@ -74,7 +80,7 @@ import {
   type LearningOutcome,
 } from './_learning-outcome.js';
 
-interface LearningDetect {
+interface LearningDetect extends KnowledgeReview {
   taskTitle: string;
   taskDescription: string;
   feature: string | null;
@@ -203,6 +209,8 @@ interface LearningApply {
   /** True when the user unticked "keep KB sync" and apply reverted the agent's
    *  knowledge_base edits before commit. */
   kbReverted: boolean;
+  kbRevertedFiles?: string[];
+  summary?: string;
   /** Skill Sync: the reviewer-approved decisions 11d-skill-sync consumes — new/update
    *  ops to (re)generate and removal ops to delete. null when none proposed or kept. */
   skillSync: { newUpdate: SkillSyncOp[]; remove: SkillSyncOp[] } | null;
@@ -1393,6 +1401,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             .limit(1)
         )[0]?.rawOutput ?? null)
       : null;
+    const kbSyncSkipped = await kbSyncSkipReason(worktreePath);
     return {
       taskTitle: meta.title,
       taskDescription: meta.description,
@@ -1422,7 +1431,8 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       knowledgeDiffArtifactPath: hasGit
         ? path.join(worktreePath, '.haive', KNOWLEDGE_DIFF_ARTIFACT_NAME)
         : null,
-      kbSyncSkipped: await kbSyncSkipReason(worktreePath),
+      kbSyncSkipped,
+      ...(hasGit && !kbSyncSkipped ? await captureKnowledge(worktreePath, [KB_DIR]) : {}),
     };
   },
 
@@ -1782,7 +1792,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               {
                 type: 'checkbox' as const,
                 id: 'keepKbSync',
-                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to revert them, including anything you edited here`,
+                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review`,
                 default: true,
               },
             ]
@@ -1948,10 +1958,25 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       const kbSync = args.detected.kbSyncSkipped ? null : parseKbSync(args.llmOutput ?? null);
       const kbHasChanges = (kbSync?.changes.length ?? 0) > 0;
       let kbReverted = false;
-      if (kbHasChanges && values.keepKbSync === false) {
-        await revertKnowledgeBase(worktreePath, [KB_DIR]);
-        kbReverted = true;
-        ctx.logger.info({ files: kbSync!.changes.length }, 'feature KB sync reverted by reviewer');
+      let kbRevertedFiles: string[] | undefined;
+      // A saved decline still applies when the reloaded reply omits every changed path.
+      if (!args.detected.kbSyncSkipped && values.keepKbSync === false) {
+        if (args.detected.worktreePath !== worktreePath)
+          throw new KnowledgeRevertError(
+            'The knowledge-base worktree changed. Retry to reopen the review. Revert the proposal by hand, then choose Keep the knowledge-base sync edits.',
+          );
+        kbRevertedFiles = await revertKnowledgeBase(
+          worktreePath,
+          [KB_DIR],
+          args.detected.kbBaseline,
+          args.detected.kbAfter,
+          args.detected.kbSnapshotError,
+        );
+        kbReverted = kbRevertedFiles.length > 0;
+        ctx.logger.info(
+          { revertedFiles: kbRevertedFiles.length },
+          'feature KB sync declined by reviewer',
+        );
       }
 
       const parsed = observedParsed;
@@ -2152,6 +2177,18 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         kbSync,
         kbSyncSkipped: args.detected.kbSyncSkipped ?? null,
         kbReverted,
+        ...(kbRevertedFiles
+          ? {
+              kbRevertedFiles,
+              summary:
+                knowledgeRevertSummary(kbRevertedFiles) +
+                ' Wrote or updated ' +
+                written.length +
+                ' learning files and deleted ' +
+                deleted.length +
+                '.',
+            }
+          : {}),
         skillSync,
         promotedCandidates,
         refineRequested: false,

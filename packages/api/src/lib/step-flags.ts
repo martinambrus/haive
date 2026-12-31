@@ -53,8 +53,9 @@ export async function canRetryWithAi(
   db: Pick<DbTx, 'query' | 'select'>,
   flags: StepFlagMap,
   taskId: string,
-  step: { id: string; stepId: string; status: string },
+  step: { id: string; stepId: string; status: string; errorHint?: { type: string } | null },
 ): Promise<boolean> {
+  if (step.errorHint?.type === 'knowledge_overlap') return false;
   if (!supportsAiFix(flags, step.stepId)) return false;
   if (step.stepId !== IMPLEMENTATION_SUMMARY_DAG_STEP_ID) return true;
   if (step.status !== 'failed') return false;

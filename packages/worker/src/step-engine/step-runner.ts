@@ -1,3 +1,5 @@
+import { KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
+import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
 import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
 import { ConfigUnavailableError } from '@haive/shared';
@@ -1619,6 +1621,9 @@ async function resolveLlmPhase(
     cliProviderId: plan.providerId,
     effortLevel: plan.skippedSavedPreference ? undefined : (preferredEffort ?? undefined),
     kind: payloadKind,
+    ...(current.stepId === '01e-external-kb-sync' || current.stepId === '11-phase-8-learning'
+      ? { knowledgeGeneration: current.rerunGeneration }
+      : {}),
     toolProfile: llmSpec.toolProfile,
     ...(custom ? { customTools: custom.names } : {}),
     worktreeRel,
@@ -4514,7 +4519,11 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // Resume form handling without preparing, accepting or dispatching again.
       const heldFormReady = heldAtStart !== null && current.formSchema != null;
       let detected = heldAtStart?.decisionForm && !heldFormReady ? null : current.detectOutput;
-      if (detected === null || detected === undefined) {
+      const retry =
+        (detected as { kbRetry?: boolean } | null)?.kbRetry === true
+          ? knowledgeRetry(current)
+          : null;
+      if (retry || detected === null || detected === undefined) {
         // Re-running detection could create a different merge tree from the one that failed.
         if (current.aiFixContext && stepDef.llm?.worktreeRel)
           return (
@@ -4532,6 +4541,21 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
         try {
           detected = stepDef.detect ? await stepDef.detect(ctx) : null;
+          const previousHead = retry?.kbBaseline?.head ?? retry?.kbAfter?.head;
+          if (
+            retry &&
+            detected &&
+            typeof detected === 'object' &&
+            'worktreePath' in detected &&
+            detected.worktreePath === retry.worktreePath &&
+            // A failed probe cannot establish that the interrupted run belongs to an old HEAD.
+            (!previousHead ||
+              !('kbBaseline' in detected) ||
+              (detected as { kbBaseline?: { head: string } }).kbBaseline?.head === previousHead)
+          ) {
+            const { kbBaseline, kbAfter, kbSnapshotError } = retry;
+            detected = { ...detected, kbBaseline, kbAfter, kbSnapshotError };
+          }
           detectedNow = stepDef.detect !== undefined;
         } catch (err) {
           throwIfCancelled();
@@ -5938,6 +5962,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     // decides per error, so a step can loop back on the failures its implementer authored
     // and still hard-fail on the ones no amount of re-implementing would clear.
     const routeErrorToFixLoop =
+      !(err instanceof KnowledgeRevertError) &&
       !(err instanceof StepOutputContractInvalidError) &&
       !(err instanceof DataEdgePlanError) &&
       !(err instanceof CliLoginRequiredError) &&
@@ -5989,7 +6014,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       status: 'failed',
       statusMessage: null,
       errorMessage: storedError,
-      ...(err instanceof CliLoginRequiredError ? { errorHint: err.hint } : {}),
+      ...(err instanceof CliLoginRequiredError || err instanceof KnowledgeRevertError
+        ? { errorHint: err.hint }
+        : {}),
       endedAt: new Date(),
     });
     if (stepDef.agentMining && failed !== row) await releaseStepAgents(db, row.id, storedError);

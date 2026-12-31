@@ -532,6 +532,34 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
+    'keeps the original %s baseline when retrying with a different CLI',
+    async (stepId) => {
+      const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+      const t = setup({
+        stepId,
+        status: 'failed',
+        iterationCount: 0,
+        errorHint: { type: 'knowledge_overlap' },
+        errorMessage: 'overlap',
+        detectOutput: { worktreePath: '/fixture', kbBaseline, stale: true },
+      });
+      t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+      const res = await app.request(`/${TASK}/steps/${stepId}/cli-provider`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cliProviderId: null }),
+      });
+      expect(res.status).toBe(200);
+      expect(t.step(TARGET_ROW)).toMatchObject({ errorMessage: null, errorHint: null });
+      expect(t.step(TARGET_ROW).detectOutput).toEqual({
+        kbRetry: true,
+        worktreePath: '/fixture',
+        kbBaseline,
+      });
+    },
+  );
+
   it('requires a new Finish for failed cleanup on a CLI switch', async () => {
     const stepId = '12-worktree-cleanup';
     const choices = {

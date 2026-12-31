@@ -67,6 +67,22 @@ describe('loadStepFlags', () => {
     expect(result.map((s) => s.supportsAiFix)).toEqual([false, true, false, false]);
   });
 
+  it('withholds AI repair only for a knowledge revert refusal', async () => {
+    const stepId = '01e-external-kb-sync';
+    const flags = await loadStepFlags(
+      fakeDb(() => [row(stepId, { dispatchesCli: true, dispatchesStepCli: true })]).db,
+    );
+    const fake = createFakeDb({ tasks: schema.tasks });
+    const rows = [null, { type: 'knowledge_overlap' }].map((errorHint) => ({
+      id: randomUUID(),
+      stepId,
+      status: 'failed',
+      errorHint,
+    }));
+    const steps = await enrichStepsWithSkipFlag(fake.db as never, flags, randomUUID(), rows);
+    expect(steps.map((s) => s.supportsAiFix)).toEqual([true, false]);
+  });
+
   it('offers AI retry for a held DAG conflict and drops it when the issue merges', async () => {
     const stepId = '06c-dag-execute';
     const fake = createFakeDb({

@@ -1,6 +1,13 @@
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import type { Database } from '@haive/database';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { createHash } from 'node:crypto';
+import {
+  decodeUtf8Strict,
+  lstatNoFollow,
+  openFileNoFollow,
+  readLinkNoFollow,
+} from '@haive/shared/fs-safe';
+import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
@@ -25,15 +32,116 @@ export interface KbCommitResult {
 }
 
 export { gitRun } from '../../../repo/git-exec.js';
+
+// Resetting the trees to HEAD on a failed commit would also unstage personal
+// edits. Preserve their modes and blob ids, including partially staged files.
+async function knowledgeIndex(workspace: string, roots: string[]) {
+  const result = await gitRun(workspace, ['ls-files', '--stage', '-z', '--', ...roots], undefined, {
+    encoding: 'latin1',
+  });
+  if (result.code !== 0)
+    throw new Error('git tracked paths read failed: cannot save the knowledge index');
+  const index = new Map<string, string>();
+  for (const record of result.stdout.split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    if (tab < 0 || !record.slice(0, tab).endsWith(' 0'))
+      throw new Error('Resolve unmerged knowledge-base files before committing.');
+    index.set(record.slice(tab + 1), record);
+  }
+  // The intent bit is missing from --stage, even for an empty worktree file.
+  // Git reports these entries as additions on the unstaged side of the diff.
+  const intents = await gitRun(
+    workspace,
+    [
+      'diff',
+      '--ita-invisible-in-index',
+      '--no-renames',
+      '--name-only',
+      '--diff-filter=A',
+      '-z',
+      '--',
+      ...roots,
+    ],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  if (intents.code !== 0) throw new Error('Cannot read intent-to-add knowledge entries.');
+  for (const path of intents.stdout.split('\0')) {
+    const record = index.get(path);
+    if (record) index.set(path, 'intent ' + record);
+  }
+  return index;
+}
+
+async function restoreKnowledgeIndex(
+  workspace: string,
+  roots: string[],
+  before: Map<string, string>,
+  staged: Map<string, string>,
+) {
+  const current = await knowledgeIndex(workspace, roots);
+  const records: string[] = [];
+  const intent: string[] = [];
+  for (const path of new Set([...before.keys(), ...staged.keys()])) {
+    const old = before.get(path);
+    const added = staged.get(path);
+    // Do not roll back a later index write from the terminal.
+    if (old === added || current.get(path) !== added) continue;
+    if (old?.startsWith('intent ')) {
+      intent.push(path);
+      if (!added) continue;
+    } else if (old) {
+      records.push(old);
+      continue;
+    }
+    records.push(`0 ${'0'.repeat(added!.split(' ')[1]!.length)}\t${path}`);
+  }
+  const failure = () =>
+    new Error(
+      'Knowledge commit failed and its staging could not be undone. Check the index before retrying.',
+    );
+  if (records.length) {
+    const result = await gitRun(workspace, ['update-index', '-z', '--index-info'], undefined, {
+      input: Buffer.from(records.join('\0') + '\0', 'latin1'),
+    });
+    if (result.code !== 0) throw failure();
+  }
+  // An index-info record alone would stage a real empty blob.
+  if (intent.length) {
+    // After dropping our staged blobs, surviving intent files are untracked.
+    // Ask Git for the original path bytes so a vanished file cannot make
+    // add -N fail for all the others and mask the commit's own error.
+    const files = await gitRun(
+      workspace,
+      ['ls-files', '--others', '-z', '--', ...roots],
+      undefined,
+      { encoding: 'latin1' },
+    );
+    if (files.code !== 0) throw failure();
+    const present = new Set(files.stdout.split('\0'));
+    const restore = intent
+      .filter((path) => present.has(path))
+      .map((path) => ':(top,literal)' + path);
+    if (!restore.length) return;
+    const result = await gitRun(
+      workspace,
+      ['add', '-N', '--pathspec-from-file=-', '--pathspec-file-nul'],
+      undefined,
+      {
+        input: Buffer.from(restore.join('\0') + '\0', 'latin1'),
+      },
+    );
+    if (result.code !== 0) throw failure();
+  }
+}
+
 /**
  * Stage and commit the knowledge trees in `workspace`.
  *
  * Extracted from 11b-kb-commit so the external catch-up (01e) can land its edits the same
- * way, and it has to: `11-phase-8-learning`'s `revertKbSync` runs `git checkout HEAD --
- * KB_DIR` plus `git clean -fdq` when a user declines ITS knowledge sync. An earlier step's
- * uncommitted KB edits sit in that blast radius from index 1.8 all the way to 11b at 11.5,
- * so one decline at index 11 would silently destroy work the user had already approved.
- * Committing at 1.8 makes `checkout HEAD` restore TO the catch-up rather than past it.
+ * way. Commit here so that step 11 takes its baseline from the approved version, and
+ * can restore a clean path from that commit even if its own agent edits the same file.
  *
  * Narrowing `revertKbSync` to the learning agent's self-reported file list was the other
  * option and was rejected: that list is the agent's claim, so a revert scoped by it fails
@@ -62,50 +170,361 @@ export async function commitKnowledgeTrees(opts: {
     if (!entry) absent.push(spec);
     else if (entry.kind !== 'symlink') present.push(spec);
   }
-  const scope = await gitStageScopedPaths(workspace, present, absent);
-  if (scope.length === 0) {
-    return { committed: false, commitSha: null, message: 'nothing to commit' };
-  }
-  const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
-  const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-  if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) {
-    return { committed: false, commitSha: null, message: 'nothing to commit' };
+  const roots = [...present, ...absent];
+  const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
+  if (!roots.length) return empty;
+  const before = await knowledgeIndex(workspace, roots);
+  let staged: Map<string, string> | undefined;
+  try {
+    const scope = await gitStageScopedPaths(workspace, present, absent);
+    if (!scope.length) return empty;
+    staged = await knowledgeIndex(workspace, roots);
+    const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
+    const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
+    if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
+  } catch (error) {
+    await restoreKnowledgeIndex(
+      workspace,
+      roots,
+      before,
+      staged ?? (await knowledgeIndex(workspace, roots)),
+    );
+    throw error;
   }
   const sha = await gitRun(workspace, ['rev-parse', 'HEAD']);
   return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, message };
 }
 
-/**
- * Discard uncommitted edits in the caller's reviewed knowledge paths.
- * Step 11 passes only KB_DIR because it writes learnings separately; 01e passes both trees.
- * A never-tracked path makes checkout exit nonzero, so verify the resulting status rather
- * than treating that exit as a failure or claiming that the revert succeeded unchecked.
- */
+interface KnowledgePath {
+  path: string;
+  identity: string;
+  tracked: boolean;
+  indexed: boolean;
+}
+
+export interface KnowledgeBaseline {
+  head: string;
+  dirty: KnowledgePath[];
+  overlaps?: string[];
+  /** A superseded or interrupted executor never got to close this measurement. */
+  openRun?: boolean;
+}
+
+export interface KnowledgeReview {
+  kbBaseline?: KnowledgeBaseline;
+  /** Null means the run ended but could not be measured. Absent means no completed run. */
+  kbAfter?: KnowledgeBaseline | null;
+  kbSnapshotError?: string;
+}
+
+export class KnowledgeRevertError extends Error {
+  readonly hint = { type: 'knowledge_overlap' } as const;
+}
+
+function byPath(snapshot: KnowledgeBaseline) {
+  return new Map(snapshot.dirty.map((entry) => [entry.path, entry]));
+}
+
+function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
+  const prior = byPath(before);
+  const end = byPath(after);
+  const uncertain = new Set(before.overlaps);
+  return [...new Set([...prior.keys(), ...end.keys()])].filter((file) => {
+    const a = prior.get(file);
+    const b = end.get(file);
+    // An interrupted run has no trusted boundary, even for an ignored file.
+    if (before.openRun || uncertain.has(file)) return a?.identity !== b?.identity;
+    // Keep ignored files in the fingerprint so a force-add cannot hide an earlier personal file.
+    if ((!a || a.identity.startsWith('!')) && (!b || b.identity.startsWith('!'))) return false;
+    return a?.identity !== b?.identity;
+  });
+}
+
+/** A reroll owns its earlier proposal too. Refresh every other path at pickup,
+ * so edits between attempts can never become part of the next proposal. */
+export function knowledgeRunBaseline(
+  review: KnowledgeReview,
+  start: KnowledgeBaseline,
+): KnowledgeBaseline {
+  const { kbBaseline: before, kbAfter: after } = review;
+  if (!before || start.head !== before.head) return start;
+  if (before.openRun) {
+    // No end measurement separates the interrupted agent's writes from later edits.
+    const overlaps = proposalPaths(before, start);
+    return { head: before.head, dirty: before.dirty, ...(overlaps.length ? { overlaps } : {}) };
+  }
+  if (!after) return start;
+  const prior = byPath(before);
+  const end = byPath(after);
+  const now = byPath(start);
+  const saved = new Set(before.overlaps);
+  const overlaps = new Set<string>();
+  for (const file of proposalPaths(before, after)) {
+    const original = prior.get(file);
+    if (now.get(file)?.identity === original?.identity) continue;
+    if (saved.has(file) || now.get(file)?.identity !== end.get(file)?.identity || original)
+      overlaps.add(file);
+    if (original) now.set(file, original);
+    else now.delete(file);
+  }
+  return {
+    head: start.head,
+    dirty: [...now.values()],
+    ...(overlaps.size ? { overlaps: [...overlaps] } : {}),
+  };
+}
+
+async function worktreeIdentity(worktree: string, file: string): Promise<string> {
+  const { anchor, prefix } = workspaceAnchor(worktree);
+  const rel = prefix + file;
+  const entry = await lstatNoFollow(anchor, rel, { strict: true });
+  if (!entry) return 'absent';
+  const hash = createHash('sha256');
+  if (entry.kind === 'symlink') {
+    const target = await readLinkNoFollow(anchor, rel, { strict: true });
+    if (target === null || target.includes('\ufffd'))
+      throw new Error('Cannot verify a knowledge-base link.');
+    return 'link:' + hash.update(target).digest('hex');
+  }
+  // Cleaning a directory pathspec can also match children that nobody reviewed.
+  if (entry.kind !== 'file')
+    throw new Error(
+      `Cannot safely revert a knowledge-base directory or special file: ${JSON.stringify(file)}`,
+    );
+  const handle = await openFileNoFollow(anchor, rel, 'read', { strict: true });
+  if (!handle) throw new Error('Cannot verify a knowledge-base file.');
+  try {
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    return entry.stats.mode + ':' + hash.digest('hex');
+  } finally {
+    await handle.close();
+  }
+}
+
+class KnowledgeSnapshotError extends Error {}
+
+/** A missing fingerprint blocks destructive decisions only. Never persist
+ * diagnostics supplied by a Git child or a filesystem exception. */
+export async function captureKnowledge(worktree: string, roots: readonly string[]) {
+  try {
+    return { kbBaseline: await fingerprintKnowledge(worktree, roots) };
+  } catch (error) {
+    return { kbSnapshotError: snapshotFailure(error, roots) };
+  }
+}
+
+export function snapshotFailure(error: unknown, roots: readonly string[]) {
+  return error instanceof KnowledgeSnapshotError
+    ? error.message
+    : 'Cannot measure knowledge files in ' + fileList(roots);
+}
+
+/** HEAD identifies every clean path. For dirty paths porcelain v2 supplies both
+ * modes and blob ids, but unstaged and untracked bytes need their own digest.
+ * Disable rename pairing so each side has its own identity and literal path. */
+export async function fingerprintKnowledge(
+  worktree: string,
+  pathspecs: readonly string[],
+): Promise<KnowledgeBaseline> {
+  // Never let Git walk up into the parent checkout after a worktree disappears.
+  if ((await gitWorkspaceStatus(worktree)) !== 'ok')
+    throw new KnowledgeSnapshotError('Cannot verify the knowledge-base worktree.');
+  // A clean status cannot stand in for HEAD when Git ignores changes to a tracked file.
+  const tagged = await gitRun(worktree, ['ls-files', '-v', '-z', '--', ...pathspecs]);
+  if (tagged.code !== 0) throw new KnowledgeSnapshotError('Cannot read the knowledge index.');
+  const hidden = tagged.stdout
+    .split('\0')
+    .filter((record) => record && !record.startsWith('H '))
+    .map((record) => record.slice(2));
+  if (hidden.length)
+    throw new KnowledgeSnapshotError(
+      'Cannot verify hidden or unmerged knowledge-base files. ' + fileList(hidden),
+    );
+  const status = await gitRun(
+    worktree,
+    [
+      '--no-optional-locks',
+      'status',
+      '--porcelain=v2',
+      '--branch',
+      '--no-ahead-behind',
+      '--no-renames',
+      '-z',
+      '--untracked-files=all',
+      '--ignored=traditional',
+      '--',
+      ...pathspecs,
+    ],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  if (status.code !== 0 || status.stderr || !status.stdout.endsWith('\0'))
+    throw new KnowledgeSnapshotError('Knowledge-base revert status could not be read.');
+  const paths = new Map<string, KnowledgePath>();
+  let head = '';
+  for (const record of status.stdout.split('\0')) {
+    if (record.startsWith('# branch.oid ')) head = record.slice(13);
+    if (!record || record.startsWith('# ')) continue;
+    // A staged deletion with a replacement on disk has two records for one path.
+    const fields = record.split(' ', 8);
+    const ordinary = fields[0] === '1';
+    if (!ordinary && fields[0] !== '?' && fields[0] !== '!')
+      throw new KnowledgeSnapshotError('Resolve knowledge-base conflicts before syncing.');
+    const metadata = ordinary ? fields.join(' ') : record[0]!;
+    const bytes = Buffer.from(record.slice(metadata.length + 1), 'latin1');
+    const path = decodeUtf8Strict(bytes);
+    if (path === null) {
+      const escaped = bytes
+        .toString('latin1')
+        .replace(/[^\x20-\x7e]/g, (c) => '\\x' + c.charCodeAt(0).toString(16).padStart(2, '0'));
+      throw new KnowledgeSnapshotError(
+        'Cannot verify a non-UTF-8 knowledge path. ' + JSON.stringify(escaped),
+      );
+    }
+    if (!pathspecs.some((root) => path.startsWith(root + '/')) || path.endsWith('/'))
+      throw new KnowledgeSnapshotError(
+        'Cannot verify the knowledge-base path ' + JSON.stringify(path),
+      );
+    const entry = paths.get(path) ?? { path, identity: '', tracked: false, indexed: false };
+    entry.identity += metadata + '\n';
+    if (ordinary) {
+      entry.tracked = fields[3] !== '000000';
+      entry.indexed = true;
+    }
+    paths.set(path, entry);
+  }
+  if (!/^[a-f0-9]{40,64}$/.test(head))
+    throw new KnowledgeSnapshotError('Cannot determine knowledge-base HEAD.');
+  for (const entry of paths.values()) {
+    try {
+      entry.identity += await worktreeIdentity(worktree, entry.path);
+    } catch {
+      throw new KnowledgeSnapshotError(
+        'Cannot verify the knowledge-base file ' + JSON.stringify(entry.path),
+      );
+    }
+  }
+  return { head, dirty: [...paths.values()] };
+}
+
+export function knowledgeRevertSummary(paths: string[]) {
+  return paths.length ? 'Reverted ' + fileList(paths) + '.' : 'No proposal files needed reverting.';
+}
+
+const fileList = (paths: readonly string[]) => paths.map((file) => JSON.stringify(file)).join(', ');
+
+// A delivery can lose ownership between reset and clean. Only the Git status
+// may change then. The last line still identifies the file's kind, mode and contents.
+function isResetAddition(end: KnowledgePath | undefined, now: KnowledgePath | undefined) {
+  if (!end?.indexed || end.tracked || !now || now.indexed) return false;
+  const worktree = end.identity.slice(end.identity.lastIndexOf('\n') + 1);
+  return now.identity === '?\n' + worktree || now.identity === '!\n' + worktree;
+}
+
+/** Step 11 writes learnings separately. Only 01e reviews both trees. A changed
+ * personal path blocks the whole decline before any checkout or cleanup. */
 export async function revertKnowledgeBase(
   worktree: string,
   pathspecs: readonly string[],
-): Promise<void> {
-  const noAnswer = 'the declined knowledge-base edits could not be reverted: git gave no answer';
-  // One checkout per path: an unmatched tree must not prevent restoring the other one.
-  for (const spec of pathspecs) {
-    const checkout = await gitRun(worktree, ['checkout', 'HEAD', '--', spec]);
-    if (gitGaveNoAnswer(checkout)) throw new Error(noAnswer);
-  }
-  const clean = await gitRun(worktree, ['clean', '-fdq', '--', ...pathspecs]);
-  if (gitGaveNoAnswer(clean)) throw new Error(noAnswer);
-  const status = await gitRun(worktree, [
-    '--no-optional-locks',
-    'status',
-    '--porcelain',
-    '-z',
-    '--untracked-files=all',
-    '--',
-    ...pathspecs,
-  ]);
-  if (status.code !== 0)
-    throw new Error('Knowledge-base revert status could not be read. Retry this step.');
-  if (status.stdout.length > 0)
-    throw new Error(
-      'Uncommitted knowledge-base or learning edits remain after revert. Retry this step.',
+  before: KnowledgeBaseline | undefined,
+  after?: KnowledgeBaseline | null,
+  snapshotError?: string,
+  assertOwner?: () => Promise<void>,
+): Promise<string[]> {
+  const choice = pathspecs.includes(LEARNINGS_DIR)
+    ? 'Keep and commit or Apply'
+    : 'Keep the knowledge-base sync edits';
+  const refuse = (message: string) =>
+    new KnowledgeRevertError(
+      message +
+        ' Retry to reopen the review. Revert the proposal in those files by hand, then choose ' +
+        choice +
+        '.',
     );
+  const checkedSnapshot = async () => {
+    try {
+      return await fingerprintKnowledge(worktree, pathspecs);
+    } catch (error) {
+      throw refuse(snapshotFailure(error, pathspecs));
+    }
+  };
+  if (before?.openRun) {
+    const current = await checkedSnapshot();
+    const interrupted = proposalPaths(before, current);
+    if (interrupted.length)
+      throw refuse(
+        'The interrupted knowledge run left unverified edits in ' + fileList(interrupted),
+      );
+    if (after === null && snapshotError) throw refuse(snapshotError);
+    return [];
+  }
+  if (!before || !after)
+    throw refuse(
+      snapshotError ?? 'No complete knowledge-base baseline and end snapshot were saved.',
+    );
+  const proposed = proposalPaths(before, after);
+  if (!proposed.length) return [];
+  if (snapshotError) throw refuse(snapshotError + ' ' + fileList(proposed));
+  const prior = byPath(before);
+  const end = byPath(after);
+  const current = await checkedSnapshot();
+  if (before.head !== after.head || before.head !== current.head)
+    throw refuse('Knowledge-base HEAD changed since sync. ' + fileList(proposed));
+  const now = byPath(current);
+  // A prior delivery can finish the checkout before its receipt is saved.
+  // Absence on both sides also means the path is already back at its baseline.
+  const paths = proposed.filter((file) => now.get(file)?.identity !== prior.get(file)?.identity);
+  const saved = new Set(before.overlaps);
+  const overlap = new Set<string>();
+  for (const file of paths) {
+    const expected = end.get(file);
+    const actual = now.get(file);
+    if (
+      saved.has(file) ||
+      prior.has(file) ||
+      (actual?.identity !== expected?.identity && !isResetAddition(expected, actual))
+    )
+      overlap.add(file);
+  }
+  if (overlap.size)
+    throw refuse('Personal edits overlap the proposal in ' + fileList([...overlap]));
+  const proposal = paths.map((file) => now.get(file)!);
+  const run = async (args: string[], entries: KnowledgePath[]) => {
+    if (!entries.length) return;
+    await assertOwner?.();
+    const result = await gitRun(worktree, [
+      ...args,
+      '--',
+      ...entries.map((entry) => `:(top,literal)${entry.path}`),
+    ]);
+    if (gitGaveNoAnswer(result))
+      throw refuse(
+        'The declined knowledge-base edits could not be reverted because git gave no answer. ' +
+          fileList(paths),
+      );
+    if (result.code !== 0)
+      throw refuse('Knowledge-base edits may remain after revert. ' + fileList(paths));
+  };
+  await run(
+    ['checkout', before.head],
+    proposal.filter((entry) => entry.tracked),
+  );
+  const added = proposal.filter((entry) => !entry.tracked);
+  // A checkout overlays the index and clean skips indexed files. Reset only
+  // additions absent from the pinned commit before removing their worktree copies.
+  await run(
+    ['reset', '--quiet', before.head],
+    added.filter((entry) => entry.indexed),
+  );
+  // Reset can leave force-added files ignored. Keep clean scoped to their literal paths.
+  await run(['clean', '-fqx'], added);
+  if (paths.length) {
+    const checked = await checkedSnapshot();
+    const remaining = byPath(checked);
+    if (checked.head !== before.head || paths.some((file) => remaining.has(file)))
+      throw refuse(
+        'Uncommitted knowledge-base or learning edits remain after revert. ' + fileList(paths),
+      );
+  }
+  return paths.sort();
 }

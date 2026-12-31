@@ -1035,6 +1035,20 @@ it.each([false, true, undefined])(
   },
 );
 
+it.each(['01e-external-kb-sync', 'other'])('explains Skip for %s', async (stepId) => {
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  const view = await mount({ status: 'failed', currentStepId: stepId }, [
+    { ...stepRow(), stepId, canSkip: true, status: 'failed' },
+  ]);
+  fire.click(buttons(view.tree(), /^Skip$/i)[0]!);
+  expect(confirm).toHaveBeenCalledWith(
+    stepId === 'other'
+      ? 'Skip this step and continue to the next step?'
+      : expect.stringMatching(/remove.*proposal.*your own edits/i),
+  );
+});
+
 describe('saved mining reply recovery', () => {
   it.each([null, [{ id: 'generator', label: 'Generator' }]])(
     'keeps loop recovery copy with roles %j when a fan-out loop has saved replies',

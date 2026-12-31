@@ -675,6 +675,8 @@ export type CliExecInvocationKind =
   'cli' | 'subagent_native' | 'subagent_sequential' | 'agent_mining';
 
 export interface CliExecJobPayload {
+  /** Only the two knowledge writers measure their changes at CLI pickup and completion. */
+  knowledgeGeneration?: number;
   /** Pinned host-issued identities. Non-null currently refuses execution (no consumer yet). */
   snapshotRef?: CommittedSnapshotRef | null;
   baseSnapshotRef?: CommittedSnapshotRef | null;

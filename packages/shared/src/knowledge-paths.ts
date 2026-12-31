@@ -28,6 +28,39 @@ export const LEARNING_DRAFTS_DIR = '.haive/learning-drafts';
 export const KB_DIR = `${HAIVE_DATA_DIR}/knowledge_base`;
 export const LEARNINGS_DIR = `${HAIVE_DATA_DIR}/learnings`;
 
+// A reset must refresh prompts, drift and review inputs, but an unfinished proposal
+// is still on disk. A second detection must not adopt those edits as personal work.
+export function knowledgeRetry(row: {
+  stepId: string;
+  status: string;
+  detectOutput: unknown;
+  output?: unknown;
+}) {
+  if (row.stepId !== '01e-external-kb-sync' && row.stepId !== '11-phase-8-learning') return null;
+  const revising =
+    row.stepId === '11-phase-8-learning' &&
+    (row.output as { refineRequested?: boolean } | null)?.refineRequested === true;
+  if (row.status === 'done' && !revising) return null;
+  const prior = row.detectOutput as {
+    worktreePath?: string;
+    kbBaseline?: { head: string; openRun?: boolean };
+    kbAfter?: { head: string } | null;
+    kbSnapshotError?: string;
+    kbSkipReverted?: boolean;
+  } | null;
+  if (!prior?.worktreePath || (!prior.kbBaseline && prior.kbAfter === undefined)) return null;
+  // The API records Skip before the worker restores the files and saves its receipt.
+  if (
+    row.status === 'skipped' &&
+    (row.stepId !== '01e-external-kb-sync' ||
+      prior.kbSkipReverted ||
+      (prior.kbAfter === undefined && !prior.kbBaseline?.openRun))
+  )
+    return null;
+  const { worktreePath, kbBaseline, kbAfter, kbSnapshotError } = prior;
+  return { kbRetry: true, worktreePath, kbBaseline, kbAfter, kbSnapshotError };
+}
+
 /** Where knowledge lived before `.haive-data/` — and still lives in any repo whose KB
  *  predates that move.
  *

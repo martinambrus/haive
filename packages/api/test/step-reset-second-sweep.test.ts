@@ -487,3 +487,59 @@ describe('late reset lock wait', () => {
     ).rejects.toBe(unrelated);
   });
 });
+
+it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
+  'keeps only the unresolved %s baseline across reset',
+  async (stepId) => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+    });
+    const task = fake.insert(schema.tasks, { orchestrationEpoch: 0 });
+    const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    const kbAfter = { ...kbBaseline, dirty: [{ path: 'proposal.md' }] };
+    const target = fake.insert(schema.taskSteps, {
+      taskId: task.id,
+      stepId,
+      runSeq: 1,
+      status: 'failed',
+      round: 0,
+      detectOutput: { kbBaseline, kbAfter, worktreePath: '/tmp', old: true },
+    });
+    const tail = ['waiting_form', 'done', 'skipped', 'skipped'].map((status, i) =>
+      fake.insert(schema.taskSteps, {
+        taskId: task.id,
+        stepId:
+          i === 0
+            ? stepId === '01e-external-kb-sync'
+              ? '11-phase-8-learning'
+              : '01e-external-kb-sync'
+            : stepId,
+        status,
+        runSeq: i + 2,
+        round: 0,
+        detectOutput:
+          i === 3
+            ? { ...(target.detectOutput as object), kbSkipReverted: true }
+            : target.detectOutput,
+      }),
+    );
+    await fake.db.transaction((tx) =>
+      resetRowsForRerun(tx as never, task.id as string, [target, ...tail] as never, new Date(), {
+        partialClaims: false,
+        executionContract: null,
+      }),
+    );
+    const saved = { kbRetry: true, worktreePath: '/tmp', kbBaseline, kbAfter };
+    expect(fake.rows(schema.taskSteps).map((r) => r.detectOutput)).toEqual([
+      saved,
+      saved,
+      null,
+      stepId === '01e-external-kb-sync' ? saved : null,
+      null,
+    ]);
+  },
+);

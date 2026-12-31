@@ -1,3 +1,5 @@
+import { KnowledgeRevertError } from '../step-engine/steps/workflow/_kb-commit.js';
+import { revertSkippedKnowledge } from './kb-skip.js';
 import {
   latestRestoreEvent,
   isRenameBackup,
@@ -2067,7 +2069,7 @@ export async function finishFailedStep(
   db: Database,
   task: { taskId: string; orchestrationEpoch: number },
   stepId: string,
-  row: { id: string },
+  row: { id: string; errorHint?: { type: string } | null },
   error: string,
   statuses?: readonly TaskStatus[],
 ): Promise<boolean> {
@@ -2075,7 +2077,9 @@ export async function finishFailedStep(
     return false;
   }
   try {
-    await recordFailedStepHint(db, task.taskId, task.orchestrationEpoch, stepId, row);
+    // An earlier optional CLI failure cannot turn a personal edit into a provider retry.
+    if (row.errorHint?.type !== 'knowledge_overlap')
+      await recordFailedStepHint(db, task.taskId, task.orchestrationEpoch, stepId, row);
   } catch (err) {
     logger.warn({ err, taskId: task.taskId, stepId }, 'failed-step hint not recorded');
   }
@@ -2435,6 +2439,7 @@ async function failStepTransition(
   ctx: ResolvedTaskContext,
   row: typeof schema.taskSteps.$inferSelect,
   message: string,
+  hint?: KnowledgeRevertError['hint'],
 ): Promise<boolean> {
   try {
     await db.transaction(async (tx) => {
@@ -2443,6 +2448,7 @@ async function failStepTransition(
         .set({
           status: 'failed',
           errorMessage: message,
+          ...(hint ? { errorHint: hint } : {}),
           endedAt: new Date(),
           updatedAt: new Date(),
           integrationWait: null,
@@ -2464,7 +2470,8 @@ async function failStepTransition(
           and(
             taskWriteTarget(ctx.taskId, { epoch: ctx.orchestrationEpoch }),
             eq(schema.tasks.userId, ctx.userId),
-            row.status === 'skipped' && row.stepId === '07c-ddev-reconcile'
+            row.status === 'skipped' &&
+              (row.stepId === '07c-ddev-reconcile' || row.stepId === '01e-external-kb-sync')
               ? and(
                   eq(schema.tasks.currentStepId, row.stepId),
                   eq(schema.tasks.currentRound, row.round),
@@ -2480,9 +2487,20 @@ async function failStepTransition(
     if (!(err instanceof ParkOvertaken)) throw err;
     return false;
   }
-  await finishFailedStep(db, ctx, row.stepId, row, message, OPEN_TASK_STATUSES);
+  await finishFailedStep(
+    db,
+    ctx,
+    row.stepId,
+    hint ? { id: row.id, errorHint: hint } : row,
+    message,
+    OPEN_TASK_STATUSES,
+  );
   return true;
 }
+
+// A skipped row is already durable. Failing the task here would cause the
+// advance guard to discard the delivery that should finish its cleanup.
+class KnowledgeCleanupRetry extends Error {}
 
 export async function handleResult(
   db: Database,
@@ -2586,6 +2604,22 @@ export async function handleResult(
     }
     case 'done':
     case 'skipped': {
+      if (result.status === 'skipped' && stepId === '01e-external-kb-sync') {
+        try {
+          if (!(await revertSkippedKnowledge(db, ctx, result.row))) return;
+        } catch (error) {
+          if (!(error instanceof KnowledgeRevertError))
+            throw new KnowledgeCleanupRetry('Retry skipped knowledge cleanup.', { cause: error });
+          await failStepTransition(
+            db,
+            ctx,
+            result.row,
+            scrubWorkerErrorPaths(safeErrorMessage(error)),
+            error.hint,
+          );
+          return;
+        }
+      }
       if (result.status === 'skipped' && stepId === '07c-ddev-reconcile') {
         const snapshot = await owedDatabaseRestore(db, ctx.taskId);
         if (isRenameBackup(ctx.taskId, snapshot ?? null)) {
@@ -5833,6 +5867,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
       throw new Error(`unknown task job ${job.name}`);
     }
   } catch (err) {
+    if (err instanceof KnowledgeCleanupRetry) throw err.cause;
     if (
       err instanceof RagCleanupDeferredError ||
       err instanceof RevivalBusy ||
