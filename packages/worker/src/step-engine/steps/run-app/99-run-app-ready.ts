@@ -248,6 +248,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           '--no-optional-locks',
           'status',
           '--porcelain',
+          '--untracked-files=all',
         ]);
         if (status.code !== 0) {
           throw new Error(
