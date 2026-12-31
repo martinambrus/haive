@@ -51,8 +51,8 @@ Each gap they find is filed and fixed in core, never worked around inside the mo
   `external-modules/<id>/`, adds it locally, and builds and tests it there
   (`scripts/templates/module-repo-ci.yml` pins a full SHA or a later tag). The private repository
   has its scaffold and CI workflows. The host's external-module CI reads `HAIVE_EXTERNAL_MODULES`
-  and its scoped token from the owner's GitHub configuration; the tracked workflow alone does not
-  establish which private repositories that configuration covers.
+  and its scoped token from the owner's GitHub configuration, which covers the translator alone
+  (TASKS.md T808, 2026-12-18); local CI is accepted for the slice-1 stack (T957, owner #139/#141).
 - Release: a tag in the private repository publishes `@haive-module/<id>@<version>` to GitHub
   Packages with restricted access; entitled customers receive it through the vendor channel build
   below. A published-image install can instead pin the private repository as a git install source
@@ -106,7 +106,7 @@ reader or change their telemetry semantics.
 
 One task type, `deep_scan`, composed of module steps plus core steps from the catalog.
 
-**First slice (recommended; the scope of the first slice, owner question pending).** It is read-only:
+**First slice (DECIDED 2026-12-26: HEAD only, no triage).** It is read-only:
 `scan-scope`, `scan-analyze`, `scan-verify`, `scan-record`, `scan-group` and `scan-report` (a task tab
 and its read routes), over the repository's checked-out HEAD only. It has no target choice, no triage,
 no remediation and no core tail; those come later.
@@ -191,17 +191,17 @@ the dimensions themselves follow — and reaches the seat picker through the man
 `isProviderOutage`, which excludes a content-filter refusal. The DAG coder and fix/reviewer paths
 detect `PROVIDER_FATAL_HEADLINES.content_filter`, record `failed_unrecoverable`, and do not resend
 the refused prompt. `issueRefused` reads the classified invocation's `errorMessage`, not
-agent-controlled `concerns`. Reuse those paths. A mining result carries `errorMessage` and
-`invocationId` only, and the classifiers are worker-only, so the module needs a structured refusal
-class on mining results (see Core changes). Apply folds the scan's completed dimensions, records a
+agent-controlled `concerns`. Reuse those paths. A mining result carries `errorMessage`,
+`invocationId` and `providerFatalClass`; the classifiers are worker-only, so the module reads
+`providerFatalClass` for the structured refusal class. Apply folds the scan's completed dimensions, records a
 refused one as REFUSED and any other failed one as incomplete, never as clean. Resume must retain
 completed agents and invalidate downstream scan results before folding the changed wave again.
 
 **REFUSED is only as good as the classifier.** `CONTENT_FILTER_RE` holds one measured refusal text
-and two further alternatives. Any other CLI's refusal stays unclassified until it is measured and ends as an
-ordinary failed agent — never a false pass, but reported as "did not complete" rather than
-REFUSED. Measuring each enabled CLI's refusal signal, keyed on a structural field where the CLI has
-one (such as the claude family's `terminal_reason` on its result event) rather than on prose, is
+and two further alternatives. The Claude-family stream also maps `stop_reason: "refusal"` on its
+last reply or result to `content_filter`. An unmatched refusal remains an ordinary failed agent —
+never a false pass, but reported as "did not complete" rather than REFUSED. Measuring each enabled
+CLI's refusal signal, keyed on a structural field where the CLI has one rather than on prose, is
 part of building this step.
 
 **Reuse the multi-model fan-out here; do not rebuild it.** This step fans out across **dimensions**
@@ -221,8 +221,8 @@ member was.
 
 **Optional, never a prerequisite.** Phase 2b is that plan's hardest piece and may be deferred, so
 `deep_scan` must run correctly single-model. The scope step's budget knob governs the cost: 17
-dimensions x 3 members + 17 consolidators is 68 invocations per slice, drained 5 at a time —
-fourteen serial batches. Multi-model is opt-in per run, and deselecting dimensions is the other
+dimensions x 3 members + 17 consolidators is 68 invocations per slice; at a configured limit of
+five concurrent agents that is fourteen serial batches. Multi-model is opt-in per run, and deselecting dimensions is the other
 lever on that number.
 
 **A durable budget, not just a scope-form number.** At scope approval persist a budget ledger
@@ -349,29 +349,27 @@ NEW and still-present verdicts are computed against them, and the next scan dedu
 whose failure fails the step, and a Retry writes them again. A finding is never in the step's
 output without its row. A Retry of the step must not let a superseded pass write: the worker's
 `assertOwnsStep` is not in the module SDK and `ctx.epoch` does not cover a step Retry, so this write
-needs a `ctx.host` ownership guard (see Core changes). The statistics review-quality figures leave
+uses `ctx.host.assertStepOwnership(tx)` inside its write transaction. The statistics review-quality figures leave
 `deep-scan:` rows out (owner decision 2026-12-26; docs/architecture/statistics.md).
 
-**It asserts distinct fingerprints within a batch**, because `comment-debt` is the one dimension that
-breaks the dedupe every other one survives — see its section below. `recordReviewFindings` writes with
+**It assigns distinct fingerprints within a batch**, because templated findings can
+collide under normalization — see its section below. `recordReviewFindings` writes with
 `onConflictDoNothing` against the UNIQUE `review_findings_dedupe_idx`
 `(task_id, task_step_id, round, fingerprint)`, so a collision is swallowed with no error and no log. A
-collision here is a module bug to surface, not a duplicate to drop. Slices add one case that is not
+collision here gets a letter suffix on the stored issue text until its fingerprint is distinct. Slices add one case that is not
 a collision: each sees the whole target, so two of them can raise the same finding, both sides of
 one coherence pair falling in different slices being the obvious one. Findings that share a
 fingerprint, a path, lines AND the issue text itself — not its normalized form, which drops
 digits and so can join two defects on one line — are that same finding and are recorded once,
-before the assertion, keeping the first one's fix; one fingerprint over anything else is still
-the collision the assertion exists for.
+before suffixing, keeping the first one's fix; distinct findings with one fingerprint receive
+distinct letter suffixes.
 
 **5 · `scan-group`** — one LLM call over the recorded findings, findings fenced under
-`REPO_IS_DATA_LINES`. A list of 120 findings is usually a handful of problems repeated, so this step
-turns this scan's rows, the ignored and cleared ones excepted, into **themes**. An LLM invocation
-spec carries no `snapshotRef`, so this call is mounted on the live repository. It asks for no tools
-(`llm.disableTools` with `toolProfile: 'none'`, so no MCP server is wired), but the flag is best effort:
-Codex, Gemini, Amp and Antigravity keep their built-in tools ([CLI adapters](../architecture/cli-adapters.md)),
-so on those the call can still read the live checkout, which may differ from the scanned commit. The
-prompt says no tools are available only when the adapter's `supportsDisableTools` does. Its titles,
+`REPO_IS_DATA_ANSWER_LINES` and `fencedAgentBlock`. A list of 120 findings is usually a handful of problems repeated, so this step
+turns this scan's rows, the ignored and cleared ones excepted, into **themes**. The mining dispatch
+carries `snapshotRef: ref`, so this call is mounted on the committed snapshot. It uses
+`toolProfile: 'none'`, so no MCP server is wired; built-in tools remain governed by the adapter
+([CLI adapters](../architecture/cli-adapters.md)). Its titles,
 fixes and checks are model text like any reply; only its finding ids decide the grouping, under the
 contract below. A theme is findings that one
 approach fixes and one check proves: "admin routes do not check the CSRF token", never "security".
@@ -384,9 +382,8 @@ goes to a theme called `Other`, and past the cap the eleven largest stay and the
 A call that fails, is refused or returns nothing usable does not fail the scan: each dimension
 becomes one theme, and the coverage record says so. A list too long for one prompt takes the
 per-dimension fallback without another model call, then is globally normalized to the same twelve-theme cap, preserving every remaining finding
-in `Other`. This can yield broader themes, never dropped findings. The first call is
-reserved out of step 1's budget before any analysis agent runs, and a later one the budget cannot pay
-for takes the per-dimension fallback.
+in `Other`. This can yield broader themes, never dropped findings. At most one grouping call runs;
+its seat is reserved out of step 1's budget before any analysis agent runs.
 
 Each theme is then split so that `worth_fixing`, `diminishing` and out-of-scope findings never share
 one decision, the halves keeping one title. The theme is written to each row's `raw` in one
@@ -608,10 +605,10 @@ planned`); and core's `12-no-change-cleanup` runs when issues were planned and n
 predicate with `when: false`, `requiresSpan: planned`). `12-worktree-cleanup` requires a commit,
 so it sits in the merged span; `12-no-change-cleanup` removes a clean tree. A guarded-out step is
 recorded `skipped`, never `done`, so no skipped review reads as an approval, and the commit gate is
-skipped with them, so nothing is committed. Without a cleanup on the nothing-merged path, completion
-also reaps a clean custom task worktree when its pinned run list contains setup but neither
-cleanup step; a list containing a cleanup step defers to that step (`completionWorktreeCleanup`,
-`task-queue.ts`), so such a scan would leave a worktree and branch behind every run.
+skipped with them, so nothing is committed. Completion defers cleanup to this run list because it
+contains `12-worktree-cleanup` (`completionWorktreeCleanup`, `task-queue.ts`); it reaps nothing
+for this list, even when that step is skipped. Without `12-no-change-cleanup` on the nothing-merged
+path, the worktree and branch remain.
 
 **Every report carries a `Found, not fixed` section, and nothing turns it off.** A workflow task
 surfaces what it left behind only at review time: an agent MAY add a `## INSIGHTS` block
@@ -675,7 +672,7 @@ Entries `scan-group` never saw, a core reviewer's finding or an insight, sit und
 ### Scan targets
 
 The first slice scans the repository's checked-out HEAD, the whole project, with no target field (the
-recommended scope of that slice): a clone is `--depth 1`, so without new fetch plumbing only HEAD is
+scope decided 2026-12-26): a clone is `--depth 1`, so without new fetch plumbing only HEAD is
 available. The four targets below, diffs and remediation included, need the scan git service (see
 Core changes).
 
@@ -747,13 +744,13 @@ scratch workspace (`repo/scratch-workspace.ts`). Mounting one ships: an agent mi
 `snapshotRef` (and `baseSnapshotRef` for a diff target), its row keeps both, the invocation mount
 honours it ahead of both repository branches, every scan and verify agent is mounted on it alone and
 read-only (tool profile `rag_only`, no git MCP and no LSP), and the base tree is bound at
-`/haive/diff-base`. Issuing one does not: `issueCommittedSnapshot` (`repo/committed-snapshot.ts`)
-has callers only in tests and `ctx.host` offers no issue or read service (see Core changes). Reading
+`/haive/diff-base`. `ctx.host.issueHeadSnapshot()` issues a HEAD snapshot and
+`ctx.host.readSnapshotFile()` supplies bounded file reads (see Core changes). Reading
 the root instead would scan its uncommitted bytes under a commit SHA that does not hold them:
 triage's changed-since-scan check compares commits and would call such a finding unchanged, while the
 coder, cut from the committed tip, could not see what it describes. The coverage record names the
-tracked files the root had changed, since the scan did not read them; no service provides that list,
-so the first slice omits it or the snapshot host service adds it. A tree that is gone is rebuilt from
+tracked files the root had changed, since the scan did not read them; `issueHeadSnapshot()` returns
+them in `changed`, with `truncated` and `scanError` disclosure. A tree that is gone is rebuilt from
 the recorded commit, but a missing inventory is refused. `scan-record` removes nothing: the scratch
 reaper takes the snapshot when the task completes or is cancelled, and a failed task keeps it. The
 price is a second copy of the tree for as long as the scan runs.
@@ -771,11 +768,10 @@ file is written through `@haive/shared/fs-safe` from the snapshot's anchor, and 
 bit its tree entry records (files are `0555` or `0444`), since a change of mode alone is a change the
 line notes list.
 
-The issuer accepts only modes `100644` and `100755`: one symlink or submodule refuses the whole
-snapshot, and the refusal is a generic `SNAPSHOT_INVALID` that names no path or limit. T959 changes
-this: symlinks and submodules are omitted and listed (a symlink with its target) in the coverage
-record and in the prompt of every agent whose scope holds one, as not scanned, and a refusal names the
-path or limit. Also refused: a tree past 256 MiB, 50,000 entries or 30 s (refused, never partially
+The issuer materializes modes `100644` and `100755`; symlinks and submodules are omitted and
+listed as `{path, kind}` in `omissions`, without symlink targets. The coverage
+record and the prompt of every agent whose scope holds one name them as not scanned.
+A refusal names the path or limit. Also refused: a tree past 256 MiB, 50,000 entries or 300 s (refused, never partially
 scanned); a `.git` that is a gitfile, such as a linked-worktree folder import (read from code, not
 run); and a repository with no commit. An uploaded archive's behaviour is not verified. Haive's own
 tree (6,211 files, 69 MiB, no symlinks or submodules) fits.
@@ -796,7 +792,7 @@ number the bytes the snapshot holds. They are read through `parseChangedLineRang
 the `+`-side numbering a task's own review scope uses, and reach agents through
 `changedFilesBlock` (both in `@haive/shared/step/review`). `SCOPE_BOUNDARY`
 (`@haive/shared/step/prompts`) then applies as written: the lines the target wrote, the function or
-block each sits in, and blast radius. The two dispositions exported today (`SCOPE_FENCE_INSIGHTS`, `SCOPE_FENCE_IN_SCOPE_FLAG`) are not
+block each sits in, and blast radius. The two worker-only dispositions (`SCOPE_FENCE_INSIGHTS`, `SCOPE_FENCE_IN_SCOPE_FLAG`) are not
 reused, because their closing lines are about sending a change back to be reimplemented, which a
 scan never does. The scan writes its own and keeps core's split — the security dimension reports
 everything and marks `in_scope`, the others put out-of-scope observations under `## INSIGHTS` —
@@ -939,13 +935,14 @@ wrote, and any comment inside a function or block the target changed — a comme
 describing code it rewrote is exactly the stale kind this dimension exists for. A comment the target
 never came near is out of scope.
 
-**It breaks the fingerprint dedupe that every other dimension survives.** `findingFingerprint` hashes
+**Its templated findings can collide under normalization.** `findingFingerprint` hashes
 `(reviewerId, path, issue-with-digits-stripped)` and `review_findings_dedupe_idx` is UNIQUE on
-`(task_id, task_step_id, round, fingerprint)`, with every writer using `onConflictDoNothing`. Other
-dimensions are safe because two defects in one file are described in different sentences. Comment
+`(task_id, task_step_id, round, fingerprint)`, with the core telemetry writer using `onConflictDoNothing`.
+Distinct descriptions in any dimension can normalize to the same fingerprint. Comment
 findings are **templated by nature** — "comment narrates the line below" reads identically for every
 instance — and the line number that would separate them is the one thing the normaliser strips. Three
-such findings in one file collapse to one, with no error, no log, and nothing downstream able to tell.
+such findings in one file would collapse in the telemetry writer; the module assigns letter suffixes
+to keep their stored fingerprints distinct.
 The fix is the device coherence uses for its pair, for both of its reasons at once: `issue` carries
 the offending comment's own opening text verbatim, which makes the finding unique AND refutable.
 (`findingFingerprint` also takes a `'snippet'` content kind that normalizes whitespace only.)
@@ -993,7 +990,7 @@ Three things this dimension must get right:
   instead is the BLAST RADIUS — the symbol, its span, and what becomes unreferenced once it goes —
   because approving a deletion whose consequences are not on the form is the one thing triage cannot
   do well.
-- **It breaks the fingerprint dedupe the same way `comment-debt` does, and takes the same fix.**
+- **Its templated findings can collide the same way `comment-debt` does, and take the same fix.**
   "unused function, zero references" is templated by nature, and `findingFingerprint` strips exactly
   the line numbers that would separate two instances in one file. `issue` carries the SYMBOL NAME
   verbatim, which makes the finding unique AND refutable at once.
@@ -1010,7 +1007,7 @@ There is none of the archive's kind. The analysis, verification and grouping all
 **the invocation budget chosen at step 1**; Retry or Resume can spend it again, so it is not a
 durable task-wide spend ceiling. The allocator reserves one grouping call and caps the retained
 findings at 500. It does not allocate remediation calls. Core's per-task token and USD budget
-also holds fresh dispatches, and
+also holds fresh dispatches; how the two relate is an open owner question, and
 repeat scans dedup against recorded findings, so a second run reports what is *new* — and lists what
 it re-found as still present rather than dropping it (see `scan-record`). No agent is ever penalised
 for finding nothing. A finding a person ignored does not come back (see `scan-verify`), so what
@@ -1040,11 +1037,11 @@ after verification*, never on empty output, and still stop at the budget.
 **Shipped prerequisites.**
 
 1. **T958:** agent isolation for snapshot dispatch, with tmpfs masks inside the read-only mount,
-   and `ctx.host.issueHeadSnapshot()` and `ctx.host.readSnapshotFile()`. Snapshot dialogue and
-   deadline handling cover T683 items 1 and 2; each issue makes a new copy retained until task
+   and `ctx.host.issueHeadSnapshot()` and `ctx.host.readSnapshotFile()`. The transient database-fault
+   classifier and tool-dialogue settlement cover T683 items 1 and 2; the deadline is 300 s; each issue makes a new copy retained until task
    scratch cleanup (item 6). Rows carrying a snapshot ref need a
    snapshot-capable worker until they are settled, so roll back only after that.
-2. **T959:** symlinks and submodules are omitted and listed instead of refusing the tree, and a
+2. **T959:** symlinks and submodules are omitted and listed, and a
    refusal names the path or limit (xhigh review).
 3. **T960:** `AgentMiningResult.providerFatalClass` carries the structured refusal class (the
    provider is readable through `invocationId`).
@@ -1065,8 +1062,8 @@ Remediation comes later.
 - The per-issue DAG classifiers and markers exported to modules (see `scan-report`).
 - A max option on the changed-range formatter, unless the module uses the host-plumbing
   `parseDiffHunks` (see Scan targets).
-- Owner call: whether the host's external-module CI configuration includes this repository
-  (the module already has code and its own CI workflows).
+- Owner call: whether slice 1's accepted local-CI route stands for remediation, or this module
+  joins host external-module CI, whose recorded configuration covers the translator alone (T808).
 
 **Additional acceptance gates.** Module routes scope all core findings/tasks by the authenticated
 owner's repository; possession of a finding id alone grants nothing. Ignore/lift operations carry
