@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect, vi } from 'vitest';
+import { worktreeSetupFixture } from '../../../../test/support/worktree-setup-repo.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { HIDDEN_ACTIVITY_EVENT_TYPES } from '@haive/shared/constants';
@@ -39,13 +40,12 @@ async function git(dir: string, args: string[]): Promise<void> {
   await exec('git', args, { cwd: dir, env: GIT_ENV });
 }
 
+const copyRepo = worktreeSetupFixture(git);
+
 /** A repo on `main` with one commit. */
 async function setupRepo(): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'wt-setup-'));
-  await git(root, ['init', '-b', 'main']);
-  await writeFile(path.join(root, 'f.txt'), 'one\n', 'utf8');
-  await git(root, ['add', '-A']);
-  await git(root, ['commit', '-m', 'one']);
+  await copyRepo(root);
   return root;
 }
 
@@ -243,11 +243,7 @@ it.each([false, true])(
   async (malformed) => {
     const root = await mkdtemp(path.join(tmpdir(), 'wt-nested-init-'));
     try {
-      await mkdir(path.join(root, 'nested'));
-      await git(path.join(root, 'nested'), ['init', '-b', 'main']);
-      await writeFile(path.join(root, 'nested/inner.txt'), 'inner\n');
-      await git(path.join(root, 'nested'), ['add', '-A']);
-      await git(path.join(root, 'nested'), ['commit', '-m', 'inner']);
+      await copyRepo(path.join(root, 'nested'));
       if (malformed) await writeFile(path.join(root, '.gitmodules'), '[broken\n');
       const ctx = mkCtx(root);
       const fake = createFakeDb({ taskSteps: schema.taskSteps, tasks: schema.tasks });

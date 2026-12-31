@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { worktreeSetupFixture } from '../../../../test/support/worktree-setup-repo.js';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { worktreeSetupStep } from './01-worktree-setup.js';
@@ -37,16 +38,12 @@ async function git(dir: string, args: string[]): Promise<void> {
   await exec('git', args, { cwd: dir, env: GIT_ENV });
 }
 
+const copyRepo = worktreeSetupFixture(git);
+
 async function mkRepo(commit: boolean): Promise<string> {
   const root = await mkdtemp(path.join(tmpdir(), 'wt-setup-noexit-'));
   roots.push(root);
-  await git(root, ['init', '-b', 'main']);
-  await git(root, ['config', 'gc.auto', '0']);
-  if (commit) {
-    await writeFile(path.join(root, 'f.txt'), 'one\n', 'utf8');
-    await git(root, ['add', '-A']);
-    await git(root, ['commit', '-m', 'one']);
-  }
+  await copyRepo(root, commit);
   return root;
 }
 

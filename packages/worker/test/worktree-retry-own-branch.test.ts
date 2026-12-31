@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { worktreeSetupFixture } from './support/worktree-setup-repo.js';
 import { schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import { ensureGitExcludeEntry } from '../src/repo/git-init.js';
@@ -76,15 +77,13 @@ async function git(dir: string, args: string[]): Promise<string> {
   return (await run('git', args, { cwd: dir, env: GIT_ENV })).stdout.trim();
 }
 
+const copyRepo = worktreeSetupFixture(git);
+
 async function setupRepo(): Promise<string> {
   // git reports a worktree by its realpath and apply compares that string.
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'wt-retry-')));
   roots.push(root);
-  await git(root, ['init', '-b', 'main']);
-  await git(root, ['config', 'gc.auto', '0']);
-  await writeFile(path.join(root, 'f.txt'), 'one\n', 'utf8');
-  await git(root, ['add', '-A']);
-  await git(root, ['commit', '-m', 'one']);
+  await copyRepo(root);
   return root;
 }
 
