@@ -606,6 +606,116 @@ describe('infrastructure failures in a task job', () => {
     return step;
   }
 
+  it.each(['detect', 'apply'] as const)(
+    'retries a real %s pass without ending its row',
+    async (phase) => {
+      const step = realPass(stepId);
+      const error = fault('40001');
+      const detect = vi.spyOn(step, 'detect');
+      const apply = vi.spyOn(step, 'apply');
+      if (phase === 'detect') detect.mockRejectedValueOnce(error);
+      else apply.mockRejectedValueOnce(error);
+      const advance = job();
+      await expect(deliver(advance)).rejects.toBe(error);
+      expect(h.state.existingRow).toMatchObject({ status: 'running' });
+      expect(h.state.events).not.toContain('step.failed');
+      await deliver({ ...advance, attemptsMade: 1 } as Job);
+      expect(h.state.existingRow).toMatchObject({ status: 'done' });
+      expect(h.state.taskStatus).toBe('completed');
+      expect(detect).toHaveBeenCalledTimes(phase === 'detect' ? 2 : 1);
+      expect(apply).toHaveBeenCalledTimes(phase === 'apply' ? 2 : 1);
+    },
+  );
+
+  it('fails and settles a real step once on the final attempt with its original message', async () => {
+    const step = realPass(stepId);
+    const error = fault('CONNECTION_CLOSED');
+    const apply = vi.spyOn(step, 'apply').mockRejectedValue(error);
+    const advance = job();
+    for (let attemptsMade = 0; attemptsMade < 2; attemptsMade++) {
+      await expect(deliver({ ...advance, attemptsMade } as Job)).rejects.toBe(error);
+      expect(h.state.taskStatus).toBe('running');
+      expect(cleanup).not.toHaveBeenCalled();
+    }
+    await deliver({ ...advance, attemptsMade: 2 } as Job);
+    expect(apply).toHaveBeenCalledTimes(3);
+    expect(h.state.events.filter((e) => e === 'step.failed')).toHaveLength(1);
+    expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+    expect(h.state.landedTaskPatches.filter((p) => p.status === 'failed')).toEqual([
+      expect.objectContaining({ errorMessage: error.message }),
+    ]);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('resumes a real first step in the same START budget after a failed detect', async () => {
+    const first = realPass('epoch-chain-first');
+    h.state.taskStatus = 'queued';
+    const start = job({}, TASK_JOB_NAMES.START);
+    const error = fault('40P01');
+    const detect = vi.spyOn(first, 'detect').mockRejectedValueOnce(error);
+    await expect(deliver(start)).rejects.toBe(error);
+    expect(start.data).toMatchObject({ stepId: first.metadata.id, epoch: 5 });
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(detect).toHaveBeenCalledTimes(2);
+    expect(h.state.existingRow!.status).toBe('done');
+    expect(h.state.events.filter((e) => e === 'task.running')).toHaveLength(1);
+  });
+
+  it('preserves a CLI continuation and its saved answer until apply succeeds', async () => {
+    const step = realPass(stepId);
+    const saved = { accepted: true };
+    Object.assign(h.state.existingRow!, {
+      status: 'waiting_cli',
+      detectOutput: {},
+      formValues: saved,
+    });
+    const error = fault('40001');
+    const apply = vi.spyOn(step, 'apply').mockRejectedValueOnce(error);
+    const advance = job();
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(h.state.existingRow).toMatchObject({ status: 'waiting_cli', formValues: saved });
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(apply).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ formValues: saved }),
+    );
+    expect(h.state.taskStatus).toBe('completed');
+  });
+
+  it('keeps failure handling while an unanswered form is still parked', async () => {
+    const step = realPass(stepId);
+    Object.assign(h.state.existingRow!, { status: 'waiting_form', waitingStartedAt: new Date() });
+    const error = fault('40001');
+    vi.spyOn(step, 'detect').mockRejectedValueOnce(error);
+    await deliver(job());
+    expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('keeps loop_back for a permanent error on a real fixLoopOnError step', async () => {
+    const step = realPass(stepId);
+    const error = fault('23505');
+    vi.spyOn(step, 'apply').mockRejectedValue(error);
+    await expect(
+      advanceStep({
+        db: db as never,
+        taskId: 'task-1',
+        userId: 'user-1',
+        epoch: 5,
+        repoPath: '/unused',
+        workspacePath: '/unused',
+        cliProviderId: null,
+        stepDef: { ...step, fixLoopOnError: true },
+        moduleDeactivation: null,
+        canRetry: true,
+      }),
+    ).resolves.toMatchObject({
+      status: 'loop_back',
+      diagnosis: error.message,
+      row: { status: 'done', errorMessage: error.message },
+    });
+  });
+
   function failQuery(error: Error) {
     vi.spyOn(db, 'select').mockImplementationOnce(() => {
       throw error;

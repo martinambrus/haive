@@ -2,6 +2,7 @@ import { KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
 import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
 import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
+import { retryableTaskError } from '../task-retry.js';
 import { ConfigUnavailableError } from '@haive/shared';
 import type { ClaimDeferredUnit } from '@haive/shared/task-claims';
 import { repairSprintClaimBeforeImplementation } from './task-claims.js';
@@ -407,6 +408,8 @@ export interface WorkerDeps {
 }
 
 export interface AdvanceStepParams {
+  /** Only a task job with another delivery left can leave the pass unfinished. */
+  canRetry?: boolean;
   /** Internal release continuation adapter; ordinary merge steps omit these fields. */
   claimIntegrationSync?: { pinnedCommit: string; branch: string };
   claimContinuationFence?: (
@@ -4337,6 +4340,19 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
   const ctx = buildStepContext(params, row, signal, throwIfCancelled);
   bindStepPass(ctx);
   let opened = row.status !== 'pending';
+  let current = row;
+  let consumingResults = false;
+  // Match the rows recovery can advance. An unanswered park belongs to the
+  // person, and replay cannot recover a follow-up known only to this pass.
+  const retryPass = (error: unknown) =>
+    params.canRetry &&
+    !signal.aborted &&
+    !consumingResults &&
+    (current.status === 'pending' ||
+      current.status === 'running' ||
+      current.status === 'waiting_cli' ||
+      (current.status === 'waiting_form' && current.waitingStartedAt == null)) &&
+    retryableTaskError(error);
 
   try {
     if (
@@ -4358,7 +4374,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       }
     }
 
-    let current = row;
     // One gate before every dispatch family (LLM, mining and all DAG roles).
     // The existing invocation ledger bounds unknown WAVES even after superseding runs.
     // The newest user press of the task is the lower bound (AUTH_LEDGER_PRESS_EVENTS, or this row's
@@ -4563,6 +4578,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           // Admission, cancellation and ownership signals keep their normal handlers.
           if (
             !current.aiFixContext ||
+            retryPass(err) ||
             stepDef.dagExecute ||
             stepDef.mergeResolve ||
             err instanceof TaskCancelledError ||
@@ -5489,6 +5505,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             // newAgentMiningResults, so a step whose fold is not idempotent (temp-ref
             // creation, e.g. the plan builder) folds each wave exactly once. Steps
             // that fold idempotently (08c, by fingerprint) never read it back.
+            // Until the next wave is reserved, only this stack has its dispatches.
+            consumingResults = true;
             await consumeFoldedMiningRows(db, current.id, applyArgs.agentMiningResults, new Date());
             const { sent: dispatched, lost } = await dispatchMiningAgents(
               db,
@@ -5499,6 +5517,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               applyErr.dispatches,
               null,
             );
+            consumingResults = false;
             if (dispatched > 0) {
               ctx.logger.info(
                 { stepId: meta.id, agentIds: applyErr.dispatches.map((d) => d.agentId) },
@@ -5597,6 +5616,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             !stepDef.loop &&
             !(applyErr instanceof StepSupersededError) &&
             !(applyErr instanceof TaskCancelledError) &&
+            !retryPass(applyErr) &&
             (retry.retryOn?.(applyErr) ?? true)
           ) {
             const attempt = await countLlmAttempts(db, current.id);
@@ -5717,6 +5737,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         // Mark this pass's invocation consumed so the next resolveLlmPhase
         // (whether triggered now for the next pass or later for retries)
         // enqueues a fresh CLI run instead of replaying the same output.
+        // Once consumed, the reply cannot drive apply again. Only a saved
+        // request for another iteration authorizes a fresh dispatch.
+        consumingResults = true;
         await markLatestInvocationConsumed(db, current.id);
         const newEntry: StepIterationEntry = {
           iteration,
@@ -5738,6 +5761,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           'loop pass completed',
         );
         if (continueRequested && !exhaustedBudget) {
+          consumingResults = false;
           // Re-enter LLM phase to enqueue iteration N+1. This single
           // recursive resolveLlmPhase call (a) inserts a fresh
           // cli_invocations row, (b) flips status to waiting_cli, and
@@ -5947,6 +5971,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       }
     }
     const cancelled = err instanceof TaskCancelledError;
+    // Leave the owned row at its last durable checkpoint, just as a crash
+    // would. The queue fences redelivery before another pass can take it.
+    if (!cancelled && retryPass(err)) throw err;
     // A done fix-loop row stores the diagnosis for reclassification on recovery. Preserve
     // it through routing and that write; scrub only failure display copy below.
     const errorMessage = cancelled ? 'task cancelled by user' : safeErrorMessage(err);

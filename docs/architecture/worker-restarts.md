@@ -568,7 +568,8 @@ queued, a task a repository deletion cancelled — logs and returns, where it us
 task from its first step or revive a cancelled one. The pointer is load-bearing: a task Retry
 leaves it on the step that failed, so under a pause the advance START queues for a first step
 already `done` read the chain as moved and was dropped, leaving a `running` task nothing drove. A
-START that throws before its claim fails the task only while it is still `queued` at
+START that throws before its claim retries a transient error while attempts remain and the
+retry can be fenced. Otherwise it fails the task only while it is still `queued` at
 the epoch it read, since a Retry can re-queue the task in between, and fails nothing when it could
 not read the task at all; `markTaskFailed` never writes over `cancelled` or `completed` from any
 caller. After a successful claim, an infrastructure retry saves the first step and epoch on
@@ -637,10 +638,23 @@ and failing the attempt could lose it, since its three attempts (backed off 5 s,
 long before a holder's apply does. The hold is
 taken outside the job's own catch, since that
 catch can fail the task, and it is per process, like the queue's single worker. START and advance
-jobs retry connection losses, serialization failures, deadlocks and database shutdowns with the
-backoff above. Before retrying an unstamped job that read the task, the worker saves its pickup
-epoch on the job. A refused save, a permanent error or an exhausted retry budget fails the job
-immediately. Without a carried or observed epoch the catch cannot fail the task.
+jobs retry coded connection losses, configuration store outages, serialization failures, deadlocks
+and database shutdowns with the backoff above. Before retrying an unstamped job that read the task,
+the worker saves its pickup epoch on the job. A refused save, a permanent job error or an exhausted
+job retry budget takes the ordinary failure path. Without a carried or observed epoch the catch
+cannot fail the task.
+
+Inside a step, a transient throw leaves the last durable state for the next delivery. Pending
+admission, detect, form preparation, an answered form, CLI dispatch and continuation, mining,
+DAG and merge work, apply and the done write re-enter through the same advance as crash recovery.
+Boot resets or demotes a running row as described above. A retry, like stalled redrive, keeps
+the row, its generation, saved inputs and receipts. Live runs retain their normal barriers.
+A committed done write replays only the hand-off. Apply can run again before that write commits.
+An unanswered form with a live marker, consumption of folded mining results before the next
+wave is reserved, and loop reply consumption through the iteration write (through finalization
+for a stopping loop) keep ordinary failure handling. The pending dispatch or final verdict
+can exist only in memory. Cancellation, ownership loss and special park signals keep their
+own handlers. The final attempt uses the existing step failure message and fix-loop routing.
 A deferred advance can
 then run after the pass it waited behind failed the step, so an advance on a `failed` task is
 dropped (`failedTaskRefusesAdvance`): a Retry, a Resume and the allowance auto-resume each set the
