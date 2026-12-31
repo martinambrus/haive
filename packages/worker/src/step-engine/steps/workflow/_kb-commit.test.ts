@@ -205,6 +205,15 @@ describe('revertKnowledgeBase', () => {
     await expect(snapshot()).rejects.toThrow(/hidden/i);
   });
 
+  it('accepts an empty proposal despite an old error, a moved HEAD and stale overlaps', async () => {
+    await makeRepo(true, false);
+    const stale = { ...before, overlaps: ['old.md'] };
+    const after = { ...before, head: 'b'.repeat(40) };
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, stale, after, 'old.md')).toEqual([]);
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, stale, after)).toEqual([]);
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, stale, before)).toEqual([]);
+  });
+
   it('refuses a changed HEAD without touching later work', async () => {
     await makeRepo(true);
     const after = await snapshot();

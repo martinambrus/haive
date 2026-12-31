@@ -434,10 +434,13 @@ export async function revertKnowledgeBase(
       );
     return [];
   }
-  if (snapshotError) throw refuse(snapshotError);
   if (!before || !after)
-    throw refuse('No complete knowledge-base baseline and end snapshot were saved.');
+    throw refuse(
+      snapshotError ?? 'No complete knowledge-base baseline and end snapshot were saved.',
+    );
   const proposed = proposalPaths(before, after);
+  if (!proposed.length) return [];
+  if (snapshotError) throw refuse(snapshotError + ' ' + fileList(proposed));
   const prior = byPath(before);
   const end = byPath(after);
   const current = await checkedSnapshot();
