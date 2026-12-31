@@ -436,7 +436,12 @@ export async function commitKnowledgeTrees(
       throw new KnowledgeCommitRefusedError(
         'HEAD switched branches. Review the knowledge changes and submit again.',
       );
-    const moved = await gitRun(workspace, ['update-ref', ref, commitSha, parent], identity);
+    const subject = message.split('\n', 1)[0]!;
+    const moved = await gitRun(
+      workspace,
+      ['update-ref', '-m', `commit: ${subject}`, ref, commitSha, parent],
+      identity,
+    );
     if (moved.code !== 0) {
       // A lock failure alone does not mean another commit won the race.
       if (!gitGaveNoAnswer(moved)) {

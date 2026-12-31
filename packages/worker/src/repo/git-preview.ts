@@ -199,7 +199,15 @@ export async function commitGitPreview(
   // Git has no atomic HEAD + named-ref CAS. The parent CAS protects the previewed branch;
   // the second HEAD check below stops an intervening switch from resetting the new index.
   await assertGitPreviewBranch(cwd, preview);
-  const moved = await gitRun(cwd, ['update-ref', preview.ref, made.stdout.trim(), preview.head]);
+  const subject = message.split('\n', 1)[0]!;
+  const moved = await gitRun(cwd, [
+    'update-ref',
+    '-m',
+    `commit: ${subject}`,
+    preview.ref,
+    made.stdout.trim(),
+    preview.head,
+  ]);
   if (moved.code !== 0) {
     // Verify a lost compare-and-swap through the ref, not git's translated error text.
     // A killed run or a lock/permission failure alone says nothing about the branch.

@@ -389,14 +389,14 @@ describe('revertKnowledgeBase', () => {
 
   const selected = KB_DIR + '/tracked.md';
   const show = async (...args: string[]) => (await exec('git', ['-C', repo, ...args])).stdout;
-  const commitSelected = async () => {
+  const commitSelected = async (message = 'sync') => {
     const empty = { findFirst: async () => null };
     const review = await fingerprintKnowledge(repo, KB_PATHSPECS, 'commit');
     return commitKnowledgeTrees({
       workspace: repo,
       paths: [selected],
       expected: new Map(review.dirty.map((entry) => [entry.path, entry])),
-      message: 'sync',
+      message,
       db: { query: { users: empty, tasks: empty } } as never,
       taskId: 't',
       userId: 'u',
@@ -471,6 +471,12 @@ describe('revertKnowledgeBase', () => {
     expect(await show('log', '-1', '--format=%s')).toBe('other\n');
     expect(await show('show', 'HEAD:' + selected)).toBe('declined edit\n');
     expect(await show('diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('records only the knowledge subject in the reflog', async () => {
+    await makeRepo(true);
+    await commitSelected('sync knowledge\n\nDetails');
+    expect(await show('reflog', '-1', '--format=%gs')).toBe('commit: sync knowledge\n');
   });
 
   it('scans the captured credential even when the real index is swapped and restored', async ({
