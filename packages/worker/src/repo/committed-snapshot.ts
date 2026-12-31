@@ -823,6 +823,12 @@ async function issue(commitOid: string, opts: SnapshotOptions) {
             fileMode: 0o400,
             durable: true,
           });
+          await writeFileNoFollow(
+            anchor,
+            `${artifact}/object-source`,
+            opts.scanObjects ? 'scan' : 'head',
+            { mode: 'create-exclusive', fileMode: 0o400, durable: true },
+          );
           await materialize(anchor, artifact, data.entries, git, b);
           return { ref, data };
         },
@@ -867,30 +873,32 @@ export async function resolveCommittedSnapshots(
     if (!parsed.snapshotRef) return null;
     return await owned(opts, async (anchor, namespace) => {
       const b = budget(opts);
-      // Only resolution chooses the retained store automatically, under the task section.
-      // HEAD issuance and replay exports keep their original repository object source.
-      const scan = await lstatNoFollow(anchor, `_scratch/${opts.scope.taskId}/scan.git`, {
-        strict: true,
-      });
-      return withObjects(
-        { ...opts, scanObjects: Boolean(scan) },
-        async (git) => {
-          async function resolve(ref: CommittedSnapshotRef): Promise<ResolvedCommittedSnapshot> {
-            b.check();
-            assertScope(ref, opts.scope);
-            const identity = JSON.stringify([
-              opts.scope,
-              opts.repositoryRoot,
-              opts.storageRoot ?? storageRoot(),
-              ref,
-            ]);
-            const cached = cache?.get(ref.inventoryId);
-            if (cached) {
-              if (cached.identity !== identity) throw new CommittedSnapshotError();
-              return cached.snapshot;
-            }
-            const artifact = `${namespace}/${ref.inventoryId}`;
-            const stored = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
+      async function resolve(ref: CommittedSnapshotRef): Promise<ResolvedCommittedSnapshot> {
+        b.check();
+        assertScope(ref, opts.scope);
+        const identity = JSON.stringify([
+          opts.scope,
+          opts.repositoryRoot,
+          opts.storageRoot ?? storageRoot(),
+          ref,
+        ]);
+        const cached = cache?.get(ref.inventoryId);
+        if (cached) {
+          if (cached.identity !== identity) throw new CommittedSnapshotError();
+          return cached.snapshot;
+        }
+        const artifact = `${namespace}/${ref.inventoryId}`;
+        const stored = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
+        const source = await readFileNoFollow(anchor, `${artifact}/object-source`, {
+          strict: true,
+          maxBytes: 4,
+        });
+        if (source && (source.truncated || !['head', 'scan'].includes(source.data.toString())))
+          throw new CommittedSnapshotError();
+        // Old HEAD artifacts predate this host-only marker and keep their original reader.
+        return withObjects(
+          { ...opts, scanObjects: source?.data.toString() === 'scan' },
+          async (git) => {
             const data = await inventory(ref.commitOid, opts, git, b);
             if (data.treeOid !== ref.treeOid || data.body !== stored)
               throw new CommittedSnapshotError();
@@ -904,22 +912,22 @@ export async function resolveCommittedSnapshots(
             };
             cache?.set(ref.inventoryId, { identity, snapshot });
             return snapshot;
-          }
-          const snapshots = {
-            target: await resolve(parsed.snapshotRef!),
-            base: parsed.baseSnapshotRef ? await resolve(parsed.baseSnapshotRef) : null,
-          };
-          if (consume) {
-            try {
-              await consume(snapshots);
-            } catch (cause) {
-              throw new SnapshotConsumerError(cause);
-            }
-          }
-          return snapshots;
-        },
-        b,
-      );
+          },
+          b,
+        );
+      }
+      const snapshots = {
+        target: await resolve(parsed.snapshotRef!),
+        base: parsed.baseSnapshotRef ? await resolve(parsed.baseSnapshotRef) : null,
+      };
+      if (consume) {
+        try {
+          await consume(snapshots);
+        } catch (cause) {
+          throw new SnapshotConsumerError(cause);
+        }
+      }
+      return snapshots;
     });
   } catch (error) {
     if (error instanceof SnapshotConsumerError) throw error;
