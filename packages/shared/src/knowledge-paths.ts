@@ -28,6 +28,25 @@ export const LEARNING_DRAFTS_DIR = '.haive/learning-drafts';
 export const KB_DIR = `${HAIVE_DATA_DIR}/knowledge_base`;
 export const LEARNINGS_DIR = `${HAIVE_DATA_DIR}/learnings`;
 
+// A reset must refresh prompts, drift and review inputs, but an unfinished proposal
+// is still on disk. A second detection must not adopt those edits as personal work.
+export function knowledgeRetry(row: {
+  stepId: string;
+  status: string;
+  detectOutput: unknown;
+  output?: unknown;
+}) {
+  if (row.stepId !== '01e-external-kb-sync' && row.stepId !== '11-phase-8-learning') return null;
+  const revising =
+    row.stepId === '11-phase-8-learning' &&
+    (row.output as { refineRequested?: boolean } | null)?.refineRequested === true;
+  if (row.status === 'skipped' || (row.status === 'done' && !revising)) return null;
+  const prior = row.detectOutput as { worktreePath?: string; kbBaseline?: unknown } | null;
+  return prior?.kbBaseline && prior.worktreePath
+    ? { kbRetry: true, worktreePath: prior.worktreePath, kbBaseline: prior.kbBaseline }
+    : null;
+}
+
 /** Where knowledge lived before `.haive-data/` — and still lives in any repo whose KB
  *  predates that move.
  *

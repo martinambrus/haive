@@ -487,3 +487,37 @@ describe('late reset lock wait', () => {
     ).rejects.toBe(unrelated);
   });
 });
+
+it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
+  'keeps only the unresolved %s baseline across reset',
+  async (stepId) => {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      cliInvocations: schema.cliInvocations,
+      taskStepAgentMinings: schema.taskStepAgentMinings,
+      taskDagPlans: schema.taskDagPlans,
+    });
+    const task = fake.insert(schema.tasks, { orchestrationEpoch: 0 });
+    const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    const target = fake.insert(schema.taskSteps, {
+      taskId: task.id,
+      stepId,
+      status: 'failed',
+      round: 0,
+      detectOutput: { kbBaseline, worktreePath: '/tmp', old: true },
+    });
+    await fake.db.transaction((tx) =>
+      resetRowsForRerun(tx as never, task.id as string, [target as never], new Date(), {
+        retryId: target.id as string,
+        partialClaims: false,
+        executionContract: null,
+      }),
+    );
+    expect(fake.rows(schema.taskSteps)[0]!.detectOutput).toEqual({
+      kbRetry: true,
+      worktreePath: '/tmp',
+      kbBaseline,
+    });
+  },
+);

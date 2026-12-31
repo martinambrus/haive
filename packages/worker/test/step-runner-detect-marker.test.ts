@@ -246,3 +246,21 @@ describe('advanceStep detect marker', () => {
     expect(state.taskStepRow.formSchema).toEqual(OLD_FORM);
   });
 });
+
+it('refreshes detection on a KB retry without treating the previous proposal as personal edits', async () => {
+  const { stepDef } = markerStep({ providerSensitive: false });
+  const stepId = '01e-external-kb-sync';
+  stepDef.metadata.id = stepId;
+  const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+  const state = freshState({
+    stepId,
+    detectOutput: { kbRetry: true, worktreePath: '/tmp', kbBaseline },
+  });
+  stepDef.detect = async () => ({
+    worktreePath: '/tmp',
+    fresh: true,
+    kbBaseline: { ...kbBaseline, dirty: ['proposal'] },
+  });
+  await run(state, stepDef);
+  expect(state.taskStepRow.detectOutput).toEqual({ worktreePath: '/tmp', fresh: true, kbBaseline });
+});

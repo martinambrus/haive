@@ -1,3 +1,4 @@
+import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { keepLegacyUploadImport } from '@haive/shared/legacy-upload-import';
 import {
   assertClaimRevivalPrepared,
@@ -270,7 +271,12 @@ export async function resetStepAndDownstream(
           .update(schema.taskSteps)
           .set({
             status: 'pending',
-            detectOutput: recovery && r.applyReceipt ? r.detectOutput : null,
+            detectOutput:
+              recovery && r.applyReceipt
+                ? r.detectOutput
+                : r.id === target.id
+                  ? knowledgeRetry(r)
+                  : null,
             formSchema: recovery && r.applyReceipt ? r.formSchema : null,
             formValues: recovery && r.applyReceipt ? r.formValues : null,
             output: null,

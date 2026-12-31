@@ -56,7 +56,7 @@ import {
   KnowledgeStatusError,
 } from './_knowledge-diff.js';
 import { readDiffContent } from './_commit-diff.js';
-import { revertKnowledgeBase } from './_kb-commit.js';
+import { fingerprintKnowledge, type KnowledgeBaseline, revertKnowledgeBase } from './_kb-commit.js';
 import type { CommitDiffFile } from '@haive/shared/commit-diff-artifact';
 import {
   loadOutstandingLearningInstruction,
@@ -137,6 +137,7 @@ interface LearningDetect {
   /** Why the agent is not asked to sync the knowledge base: the sandbox mounts `knowledge_base/`
    *  writable only where it is a directory. Absent on a payload persisted before this existed. */
   kbSyncSkipped?: string | null;
+  kbBaseline?: KnowledgeBaseline;
 }
 
 interface LearningEntry {
@@ -1393,6 +1394,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             .limit(1)
         )[0]?.rawOutput ?? null)
       : null;
+    const kbSyncSkipped = await kbSyncSkipReason(worktreePath);
     return {
       taskTitle: meta.title,
       taskDescription: meta.description,
@@ -1422,7 +1424,9 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       knowledgeDiffArtifactPath: hasGit
         ? path.join(worktreePath, '.haive', KNOWLEDGE_DIFF_ARTIFACT_NAME)
         : null,
-      kbSyncSkipped: await kbSyncSkipReason(worktreePath),
+      kbSyncSkipped,
+      kbBaseline:
+        hasGit && !kbSyncSkipped ? await fingerprintKnowledge(worktreePath, [KB_DIR]) : undefined,
     };
   },
 
@@ -1782,7 +1786,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               {
                 type: 'checkbox' as const,
                 id: 'keepKbSync',
-                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to revert them, including anything you edited here`,
+                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to revert changes since sync began, including inline edits. Files edited before sync are preserved and may need manual review`,
                 default: true,
               },
             ]
@@ -1948,10 +1952,16 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       const kbSync = args.detected.kbSyncSkipped ? null : parseKbSync(args.llmOutput ?? null);
       const kbHasChanges = (kbSync?.changes.length ?? 0) > 0;
       let kbReverted = false;
-      if (kbHasChanges && values.keepKbSync === false) {
-        await revertKnowledgeBase(worktreePath, [KB_DIR]);
+      // A saved decline still applies when the reloaded reply omits every changed path.
+      if (!args.detected.kbSyncSkipped && values.keepKbSync === false) {
+        if (args.detected.worktreePath !== worktreePath)
+          throw new Error('The knowledge-base worktree changed. Review the proposal by hand.');
+        await revertKnowledgeBase(worktreePath, [KB_DIR], args.detected.kbBaseline);
         kbReverted = true;
-        ctx.logger.info({ files: kbSync!.changes.length }, 'feature KB sync reverted by reviewer');
+        ctx.logger.info(
+          { reportedFiles: kbSync?.changes.length ?? 0 },
+          'feature KB sync reverted by reviewer',
+        );
       }
 
       const parsed = observedParsed;

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
-import { KB_PATHSPECS, revertKnowledgeBase } from './_kb-commit.js';
+import { KB_PATHSPECS, fingerprintKnowledge, revertKnowledgeBase } from './_kb-commit.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
 
 const exec = promisify(execFile);
@@ -22,6 +22,9 @@ const exists = (p: string): Promise<boolean> =>
 
 describe('revertKnowledgeBase', () => {
   let repo: string;
+  let before: Awaited<ReturnType<typeof fingerprintKnowledge>>;
+  const snapshot = async () =>
+    JSON.parse(JSON.stringify(await fingerprintKnowledge(repo, KB_PATHSPECS)));
   let shim: KilledGit | null = null;
 
   afterEach(async () => {
@@ -44,27 +47,92 @@ describe('revertKnowledgeBase', () => {
     if (withTrackedKb) await writeFile(tracked(), 'original\n');
     await git(repo, ['add', '-A']);
     await git(repo, ['commit', '-qm', 'init']);
+    before = {
+      head: (await exec('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout.trim(),
+      dirty: [],
+    };
     if (withTrackedKb) await writeFile(tracked(), 'declined edit\n');
     await writeFile(added(), 'declined new file\n');
   }
 
+  it('refuses a legacy decline without a baseline before changing anything', async () => {
+    await makeRepo(true);
+    await expect(revertKnowledgeBase(repo, KB_PATHSPECS, undefined)).rejects.toThrow(/baseline/i);
+    expect(await exists(added())).toBe(true);
+    expect(await readFile(tracked(), 'utf8')).toBe('declined edit\n');
+  });
+
+  it('preserves personal staged, unstaged and untracked bytes beside an unreported proposal', async () => {
+    await makeRepo(true);
+    await git(repo, ['add', '--', tracked()]);
+    await writeFile(tracked(), 'personal worktree');
+    const mine = path.join(repo, KB_DIR, 'my notes.md');
+    await writeFile(mine, 'mine');
+    const omitted = path.join(repo, KB_DIR, 'omitted.md');
+    await writeFile(omitted, 'approved at 01e');
+    await git(repo, ['add', '--', omitted]);
+    await git(repo, ['commit', '-qm', 'approved', '--', omitted]);
+    const baseline = await snapshot();
+    await rm(omitted);
+    await writeFile(path.join(repo, KB_DIR, '*.md'), 'agent');
+    await revertKnowledgeBase(repo, KB_PATHSPECS, baseline);
+    expect(await readFile(omitted, 'utf8')).toBe('approved at 01e');
+    expect(await readFile(tracked(), 'utf8')).toBe('personal worktree');
+    expect((await exec('git', ['-C', repo, 'show', ':' + KB_DIR + '/tracked.md'])).stdout).toBe(
+      'declined edit\n',
+    );
+    expect(await readFile(mine, 'utf8')).toBe('mine');
+    expect(await exists(path.join(repo, KB_DIR, '*.md'))).toBe(false);
+  });
+
+  it('names every overlap and refuses before changing either tree even with unchanged status codes', async () => {
+    await makeRepo(true);
+    await git(repo, ['add', '--', tracked()]);
+    await writeFile(tracked(), 'personal');
+    const baseline = await snapshot();
+    await writeFile(tracked(), 'agent staged');
+    await git(repo, ['add', '--', tracked()]);
+    await writeFile(tracked(), 'personal');
+    await writeFile(added(), 'agent untracked');
+    const other = path.join(repo, KB_DIR, 'other.md');
+    await writeFile(other, 'proposal');
+    const refusal = revertKnowledgeBase(repo, KB_PATHSPECS, baseline);
+    await expect(refusal).rejects.toThrow(/tracked\.md/);
+    await expect(refusal).rejects.toThrow(/added\.md/);
+    expect(await readFile(added(), 'utf8')).toBe('agent untracked');
+    expect(await exists(other)).toBe(true);
+  });
+
+  it('refuses a baseline when Git is configured to hide a personal edit', async () => {
+    await makeRepo(true);
+    await git(repo, ['update-index', '--assume-unchanged', '--', KB_DIR + '/tracked.md']);
+    await expect(snapshot()).rejects.toThrow(/hidden/i);
+  });
+
+  it('refuses a changed HEAD without touching later work', async () => {
+    await makeRepo(true);
+    await git(repo, ['commit', '-qm', 'later', '--allow-empty']);
+    await expect(revertKnowledgeBase(repo, KB_PATHSPECS, before)).rejects.toThrow(/HEAD/);
+    expect(await exists(added())).toBe(true);
+  });
+
   it('restores a tracked KB when the other reviewed tree is absent', async () => {
     await makeRepo(true);
-    await revertKnowledgeBase(repo, KB_PATHSPECS);
+    await revertKnowledgeBase(repo, KB_PATHSPECS, before);
     expect(await readFile(tracked(), 'utf8')).toBe('original\n');
     expect(await exists(added())).toBe(false);
   });
 
   it('ignores the exit status of a repository with no tracked knowledge base', async () => {
     await makeRepo(false);
-    await revertKnowledgeBase(repo, [KB_DIR]);
+    await revertKnowledgeBase(repo, [KB_DIR], before);
     expect(await exists(added())).toBe(false);
   });
 
   it('rejects when the checkout gave no answer, leaving the edits', async () => {
     await makeRepo(true);
-    shim = await killGit(['checkout', '-q', 'HEAD']);
-    await expect(revertKnowledgeBase(repo, [KB_DIR])).rejects.toThrow(/git gave no answer/);
+    shim = await killGit(['checkout', '-q', before.head]);
+    await expect(revertKnowledgeBase(repo, [KB_DIR], before)).rejects.toThrow(/git gave no answer/);
     expect(await readFile(tracked(), 'utf8')).toBe('declined edit\n');
     expect(await exists(added())).toBe(true);
   });
@@ -72,7 +140,7 @@ describe('revertKnowledgeBase', () => {
   it('rejects when the clean gave no answer', async () => {
     await makeRepo(true);
     shim = await killGit(['clean']);
-    await expect(revertKnowledgeBase(repo, [KB_DIR])).rejects.toThrow(/git gave no answer/);
+    await expect(revertKnowledgeBase(repo, [KB_DIR], before)).rejects.toThrow(/git gave no answer/);
     expect(await exists(added())).toBe(true);
   });
   it('reverts both approved trees, including learnings-only edits', async () => {
@@ -80,7 +148,7 @@ describe('revertKnowledgeBase', () => {
     await mkdir(path.join(repo, LEARNINGS_DIR), { recursive: true });
     const learning = path.join(repo, LEARNINGS_DIR, 'lesson.md');
     await writeFile(learning, 'unapproved learning');
-    await revertKnowledgeBase(repo, KB_PATHSPECS);
+    await revertKnowledgeBase(repo, KB_PATHSPECS, before);
     expect(await exists(learning)).toBe(false);
   });
 
@@ -89,7 +157,7 @@ describe('revertKnowledgeBase', () => {
     await mkdir(path.join(repo, LEARNINGS_DIR), { recursive: true });
     const learning = path.join(repo, LEARNINGS_DIR, 'lesson.md');
     await writeFile(learning, 'kept learning');
-    await revertKnowledgeBase(repo, [KB_DIR]);
+    await revertKnowledgeBase(repo, [KB_DIR], before);
     expect(await readFile(learning, 'utf8')).toBe('kept learning');
     expect(await readFile(tracked(), 'utf8')).toBe('original\n');
   });
@@ -97,13 +165,15 @@ describe('revertKnowledgeBase', () => {
   it('rejects when an index lock leaves tracked edits after checkout and clean', async () => {
     await makeRepo(true);
     await writeFile(path.join(repo, '.git/index.lock'), 'locked');
-    await expect(revertKnowledgeBase(repo, [KB_DIR])).rejects.toThrow(/edits.*remain/i);
+    await expect(revertKnowledgeBase(repo, [KB_DIR], before)).rejects.toThrow(/edits.*remain/i);
     expect(await readFile(tracked(), 'utf8')).toBe('declined edit\n');
   });
 
   it('rejects when the post-revert status cannot be read', async () => {
     await makeRepo(true);
-    shim = await killGit(['--no-optional-locks', 'status']);
-    await expect(revertKnowledgeBase(repo, [KB_DIR])).rejects.toThrow(/status.*could not be read/i);
+    shim = await killGit(['--no-optional-locks', 'status'], { after: 1 });
+    await expect(revertKnowledgeBase(repo, [KB_DIR], before)).rejects.toThrow(
+      /status.*could not be read/i,
+    );
   });
 });

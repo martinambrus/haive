@@ -8,7 +8,14 @@ import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
-import { KB_PATHSPECS, commitKnowledgeTrees, gitRun, revertKnowledgeBase } from './_kb-commit.js';
+import {
+  KB_PATHSPECS,
+  commitKnowledgeTrees,
+  fingerprintKnowledge,
+  type KnowledgeBaseline,
+  gitRun,
+  revertKnowledgeBase,
+} from './_kb-commit.js';
 import { EXTERNAL_KB_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
 import {
   externalCommitBlock,
@@ -58,6 +65,7 @@ export interface ExternalKbSyncDetect {
   pathsOmitted: number;
   reason: string | null;
   hasKbDir: boolean;
+  kbBaseline?: KnowledgeBaseline;
   /** Read by the web gate to render the editable diff viewer, the same key the learning
    *  and commit gates set. PREDICTED here rather than returned from `prepareForm`: the
    *  runner persists `detectOutput` after detect and writes only `formSchema` at the
@@ -255,6 +263,10 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       pathsOmitted: drift.pathsOmitted,
       reason: drift.reason,
       hasKbDir,
+      kbBaseline:
+        drift.repositoryId && hasKbDir && drift.commits.length > 0
+          ? await fingerprintKnowledge(worktreePath, KB_PATHSPECS)
+          : undefined,
       knowledgeDiffArtifactPath:
         hasKbDir && drift.commits.length > 0
           ? path.join(worktreePath, '.haive', EXTERNAL_KB_DIFF_ARTIFACT_NAME)
@@ -328,20 +340,16 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
-      ...(review.complete && review.changes.length
-        ? [
-            'Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own.',
-          ]
-        : []),
+      'Unticking reverts changes since the sync began, including inline edits. Files edited before the sync are preserved. If those files changed again, resolve them by hand before declining.',
       ...(review.complete && !review.changes.length
         ? [
-            'These edits may come from an earlier run. Unticking reverts every uncommitted knowledge-base and learnings edit in the task worktree, including your own. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
+            'These edits may come from an earlier run. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
           ]
         : []),
       ...(review.complete
         ? []
         : [
-            'Keeping commits the knowledge-base and learning files. Untick to revert all uncommitted knowledge-base and learnings edits, including your own. Either way the watermark stays where it is.',
+            'Keeping commits the knowledge-base and learning files. Either way the watermark stays where it is.',
           ]),
       ...(detected.knowledgeDiffArtifactPath
         ? [
@@ -467,11 +475,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       const keep = typeof kept === 'boolean' ? kept : approved;
       // Only an explicit decline authorises discarding files.
       if (keep === false) {
-        await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
+        await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS, d.kbBaseline);
         return {
           ...base,
           decision: 'declined',
-          summary: `Reverted the uncommitted knowledge-base and learnings edits. ${review.complete ? WATERMARK_HELD : review.summary}`,
+          summary: `Reverted the uncommitted knowledge-base and learnings changes since sync began. ${review.complete ? WATERMARK_HELD : review.summary}`,
         };
       }
       const keptResult =
@@ -522,7 +530,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           'Knowledge-base or learning edits appeared that no form showed. Retry this step to show them for approval; tracking is held.',
         );
       }
-      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
+      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS, d.kbBaseline);
       return {
         ...base,
         decision: 'not_reviewed',
@@ -530,13 +538,13 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
     if (approved === false) {
-      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS);
+      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS, d.kbBaseline);
       if (review.changes.length === 0) {
         warnHold('leftover_edits_declined');
         return {
           ...base,
           decision: 'declined',
-          summary: `Reverted the uncommitted knowledge-base and learnings edits. The nothing to change verdict was judged with those edits present. ${WATERMARK_HELD}`,
+          summary: `Reverted the uncommitted knowledge-base and learnings changes since sync began. The nothing to change verdict was judged with those edits present. ${WATERMARK_HELD}`,
         };
       }
       // Stamped anyway: a person was SHOWN these commits and decided against folding them

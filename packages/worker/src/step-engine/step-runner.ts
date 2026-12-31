@@ -1,3 +1,4 @@
+import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
 import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
 import { ConfigUnavailableError } from '@haive/shared';
@@ -4514,7 +4515,11 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // Resume form handling without preparing, accepting or dispatching again.
       const heldFormReady = heldAtStart !== null && current.formSchema != null;
       let detected = heldAtStart?.decisionForm && !heldFormReady ? null : current.detectOutput;
-      if (detected === null || detected === undefined) {
+      const retry =
+        (detected as { kbRetry?: boolean } | null)?.kbRetry === true
+          ? knowledgeRetry(current)
+          : null;
+      if (retry || detected === null || detected === undefined) {
         // Re-running detection could create a different merge tree from the one that failed.
         if (current.aiFixContext && stepDef.llm?.worktreeRel)
           return (
@@ -4532,6 +4537,15 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
         try {
           detected = stepDef.detect ? await stepDef.detect(ctx) : null;
+          if (
+            retry &&
+            detected &&
+            typeof detected === 'object' &&
+            'worktreePath' in detected &&
+            detected.worktreePath === retry.worktreePath
+          ) {
+            detected = { ...detected, kbBaseline: retry.kbBaseline };
+          }
           detectedNow = stepDef.detect !== undefined;
         } catch (err) {
           throwIfCancelled();

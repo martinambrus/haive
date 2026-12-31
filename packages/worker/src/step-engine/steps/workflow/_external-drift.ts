@@ -53,8 +53,8 @@ export interface ExternalDrift {
    *  write. Returned rather than re-resolved by each caller: `ctx.workspacePath` is only
    *  the FALLBACK for a task with no worktree (11b and 11c both resolve it the long way),
    *  so a step that used it directly would measure drift in the worktree and then commit
-   *  the parent checkout — finding nothing to commit and leaving the agent's edits for
-   *  `revertKbSync` to destroy at index 11. */
+   *  the parent checkout — finding nothing to commit and leaving the agent's edits outside
+   *  the approved commit. */
   worktreePath: string;
   /** The commit this task branched from — the point drift is measured UP TO, and the
    *  value a step stamps once it has reviewed through it. Null when the range could not

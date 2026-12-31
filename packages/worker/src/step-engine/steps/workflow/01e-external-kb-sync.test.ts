@@ -1,3 +1,4 @@
+import { resolveExternalDrift } from './_external-drift.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -95,6 +96,7 @@ function ctx(db: Database): StepContext {
 
 const detect = (over: Partial<ExternalKbSyncDetect> = {}): ExternalKbSyncDetect => ({
   repositoryId: 'r',
+  kbBaseline: { head: 'a'.repeat(40), dirty: [] },
   worktreePath: '/tmp',
   branchPoint: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   since: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
@@ -168,9 +170,7 @@ describe('form', () => {
     expect(schema?.description).toContain('teammate: add billing export');
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
-    expect(schema?.description).toMatch(
-      /Unticking reverts every uncommitted knowledge-base and learnings edit.*including your own/,
-    );
+    expect(schema?.description).toMatch(/Unticking.*before.*sync/);
   });
 });
 
@@ -281,25 +281,26 @@ describe('a KB review that did not finish', () => {
     ]) {
       expect((await gitRun(worktreePath, args, identity)).code).toBe(0);
     }
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    const personal = path.join(worktreePath, KB_DIR, 'personal.md');
+    await writeFile(personal, 'mine');
+    const { db, stamps } = fakeDb();
+    vi.mocked(resolveExternalDrift).mockResolvedValueOnce(detect({ worktreePath }));
+    const d = JSON.parse(JSON.stringify(await externalKbSyncStep.detect!(ctx(db))));
     const file = path.join(worktreePath, LEARNINGS_DIR, 'lesson.md');
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, 'earlier unapproved edit');
-    const d = detect({
-      worktreePath,
-      knowledgeDiffArtifactPath: path.join(worktreePath, '.haive', 'external-kb-diff.json'),
-    });
-    const { db, stamps } = fakeDb();
+
     await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
     const form = externalKbSyncStep.form!(ctx(db), d, { changes: [] });
     expect(form?.description).toMatch(/earlier run/i);
-    expect(form?.description).toMatch(
-      /every uncommitted knowledge-base and learnings edit.*including your own/i,
-    );
+    expect(form?.description).toMatch(/Unticking.*before.*sync/i);
     const out = await apply(
       d,
       { llmOutput: { changes: [] }, formValues: { applyKbSync: false } },
       db,
     );
+    expect(await readFile(personal, 'utf8')).toBe('mine');
     await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(stamps).toHaveLength(0);
     expect(out.reviewedThrough).toBeNull();
@@ -569,7 +570,7 @@ describe('apply', () => {
       db,
     );
     expect(stamps).toHaveLength(0);
-    expect(revert).toHaveBeenCalledWith('/tmp', kb.KB_PATHSPECS);
+    expect(revert).toHaveBeenCalledWith('/tmp', kb.KB_PATHSPECS, detect().kbBaseline);
     expect(out.reviewedThrough).toBeNull();
     expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
   });
@@ -629,7 +630,7 @@ describe('detect', () => {
     // `ctx.workspacePath` is only the fallback for a task with no worktree (11b and 11c
     // both resolve it the long way). Using it here would measure drift in the worktree and
     // then commit the parent checkout — finding nothing to commit and leaving the agent's
-    // edits for 11-phase-8-learning's revertKbSync to destroy at index 11, which is the
+    // edits outside the approved commit, which is the
     // exact failure this step exists to prevent.
     const out = await externalKbSyncStep.detect!(ctx(fakeDb().db));
     expect(out.worktreePath).toBe('/sentinel/worktree');

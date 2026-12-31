@@ -1,6 +1,13 @@
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import type { Database } from '@haive/database';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { createHash } from 'node:crypto';
+import {
+  decodeUtf8Strict,
+  lstatNoFollow,
+  openFileNoFollow,
+  readLinkNoFollow,
+} from '@haive/shared/fs-safe';
+import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
@@ -29,11 +36,8 @@ export { gitRun } from '../../../repo/git-exec.js';
  * Stage and commit the knowledge trees in `workspace`.
  *
  * Extracted from 11b-kb-commit so the external catch-up (01e) can land its edits the same
- * way, and it has to: `11-phase-8-learning`'s `revertKbSync` runs `git checkout HEAD --
- * KB_DIR` plus `git clean -fdq` when a user declines ITS knowledge sync. An earlier step's
- * uncommitted KB edits sit in that blast radius from index 1.8 all the way to 11b at 11.5,
- * so one decline at index 11 would silently destroy work the user had already approved.
- * Committing at 1.8 makes `checkout HEAD` restore TO the catch-up rather than past it.
+ * way. Commit here so that step 11 takes its baseline from the approved version, and
+ * can restore a clean path from that commit even if its own agent edits the same file.
  *
  * Narrowing `revertKbSync` to the learning agent's self-reported file list was the other
  * option and was rejected: that list is the agent's claim, so a revert scoped by it fails
@@ -75,36 +79,159 @@ export async function commitKnowledgeTrees(opts: {
   return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, message };
 }
 
-/**
- * Discard uncommitted edits in the caller's reviewed knowledge paths.
- * Step 11 passes only KB_DIR because it writes learnings separately; 01e passes both trees.
- * A never-tracked path makes checkout exit nonzero, so verify the resulting status rather
- * than treating that exit as a failure or claiming that the revert succeeded unchecked.
- */
+interface KnowledgePath {
+  path: string;
+  identity: string;
+  tracked: boolean;
+  indexed: boolean;
+}
+
+export interface KnowledgeBaseline {
+  head: string;
+  dirty: KnowledgePath[];
+}
+
+async function worktreeIdentity(worktree: string, file: string): Promise<string> {
+  const { anchor, prefix } = workspaceAnchor(worktree);
+  const rel = prefix + file;
+  const entry = await lstatNoFollow(anchor, rel, { strict: true });
+  if (!entry) return 'absent';
+  const hash = createHash('sha256');
+  if (entry.kind === 'symlink') {
+    const target = await readLinkNoFollow(anchor, rel, { strict: true });
+    if (target === null || target.includes('\ufffd'))
+      throw new Error('Cannot verify a knowledge-base link.');
+    return 'link:' + hash.update(target).digest('hex');
+  }
+  // Cleaning a directory pathspec can also match children that nobody reviewed.
+  if (entry.kind !== 'file')
+    throw new Error(
+      `Cannot safely revert a knowledge-base directory or special file: ${JSON.stringify(file)}`,
+    );
+  const handle = await openFileNoFollow(anchor, rel, 'read', { strict: true });
+  if (!handle) throw new Error('Cannot verify a knowledge-base file.');
+  try {
+    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    return entry.stats.mode + ':' + hash.digest('hex');
+  } finally {
+    await handle.close();
+  }
+}
+
+/** HEAD identifies every clean path. For dirty paths porcelain v2 supplies both
+ * modes and blob ids, but unstaged and untracked bytes need their own digest.
+ * Disable rename pairing so each side has its own identity and literal path. */
+export async function fingerprintKnowledge(
+  worktree: string,
+  pathspecs: readonly string[],
+): Promise<KnowledgeBaseline> {
+  // Never let Git walk up into the parent checkout after a worktree disappears.
+  if ((await gitWorkspaceStatus(worktree)) !== 'ok')
+    throw new Error('Cannot verify the knowledge-base worktree.');
+  // A clean status cannot stand in for HEAD when Git ignores changes to a tracked file.
+  const tagged = await gitRun(worktree, ['ls-files', '-v', '-z', '--', ...pathspecs]);
+  if (
+    tagged.code !== 0 ||
+    tagged.stdout.split('\0').some((record) => record && !record.startsWith('H '))
+  )
+    throw new Error(
+      'Cannot verify hidden or unmerged knowledge-base files. Check the index before syncing.',
+    );
+  const status = await gitRun(
+    worktree,
+    [
+      '--no-optional-locks',
+      'status',
+      '--porcelain=v2',
+      '--branch',
+      '--no-ahead-behind',
+      '--no-renames',
+      '-z',
+      '--untracked-files=all',
+      '--ignored=traditional',
+      '--',
+      ...pathspecs,
+    ],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  const data = decodeUtf8Strict(Buffer.from(status.stdout, 'latin1'));
+  if (status.code !== 0 || status.stderr || !data?.endsWith('\0'))
+    throw new Error('Knowledge-base revert status could not be read. Retry this step.');
+  const paths = new Map<string, KnowledgePath>();
+  let head = '';
+  for (const record of data.split('\0')) {
+    if (record.startsWith('# branch.oid ')) head = record.slice(13);
+    if (!record || record.startsWith('# ')) continue;
+    // A staged deletion with a replacement on disk has two records for one path.
+    const fields = record.split(' ', 8);
+    const ordinary = fields[0] === '1';
+    if (!ordinary && fields[0] !== '?' && fields[0] !== '!')
+      throw new Error('Resolve knowledge-base conflicts before syncing.');
+    const metadata = ordinary ? fields.join(' ') : record[0]!;
+    const path = record.slice(metadata.length + 1);
+    if (!pathspecs.some((root) => path.startsWith(root + '/')) || path.endsWith('/'))
+      throw new Error('Cannot verify a knowledge-base path.');
+    const entry = paths.get(path) ?? { path, identity: '', tracked: false, indexed: false };
+    entry.identity += metadata + '\n';
+    if (ordinary) {
+      entry.tracked = fields[3] !== '000000';
+      entry.indexed = fields[4] !== '000000';
+    }
+    paths.set(path, entry);
+  }
+  if (!/^[a-f0-9]{40,64}$/.test(head)) throw new Error('Cannot determine knowledge-base HEAD.');
+  for (const entry of paths.values())
+    entry.identity += await worktreeIdentity(worktree, entry.path);
+  return { head, dirty: [...paths.values()] };
+}
+
+/** Step 11 writes learnings separately. Only 01e reviews both trees. A changed
+ * personal path blocks the whole decline before any checkout or cleanup. */
 export async function revertKnowledgeBase(
   worktree: string,
   pathspecs: readonly string[],
+  before: KnowledgeBaseline | undefined,
 ): Promise<void> {
-  const noAnswer = 'the declined knowledge-base edits could not be reverted: git gave no answer';
-  // One checkout per path: an unmatched tree must not prevent restoring the other one.
-  for (const spec of pathspecs) {
-    const checkout = await gitRun(worktree, ['checkout', 'HEAD', '--', spec]);
-    if (gitGaveNoAnswer(checkout)) throw new Error(noAnswer);
-  }
-  const clean = await gitRun(worktree, ['clean', '-fdq', '--', ...pathspecs]);
-  if (gitGaveNoAnswer(clean)) throw new Error(noAnswer);
-  const status = await gitRun(worktree, [
-    '--no-optional-locks',
-    'status',
-    '--porcelain',
-    '-z',
-    '--untracked-files=all',
-    '--',
-    ...pathspecs,
-  ]);
-  if (status.code !== 0)
-    throw new Error('Knowledge-base revert status could not be read. Retry this step.');
-  if (status.stdout.length > 0)
+  if (!before)
+    throw new Error(
+      'No pre-sync knowledge-base baseline was saved. Review and revert the proposal by hand before retrying.',
+    );
+  const prior = new Map(before.dirty.map((entry) => [entry.path, entry.identity]));
+  const changes = async () => {
+    const current = await fingerprintKnowledge(worktree, pathspecs);
+    if (current.head !== before.head)
+      throw new Error('Knowledge-base HEAD changed since sync. Review the edits by hand.');
+    const now = new Map(current.dirty.map((entry) => [entry.path, entry.identity]));
+    const overlap = [...prior.keys()].filter((file) => prior.get(file) !== now.get(file));
+    if (overlap.length)
+      throw new Error(
+        `These files already had edits before sync and changed again. No files reverted. Resolve the proposal by hand: ${overlap.map((file) => JSON.stringify(file)).join(', ')}`,
+      );
+    return current.dirty.filter((entry) => !prior.has(entry.path));
+  };
+  const proposal = await changes();
+  const run = async (args: string[], entries: KnowledgePath[]) => {
+    if (!entries.length) return;
+    const result = await gitRun(worktree, [
+      ...args,
+      '--',
+      ...entries.map((entry) => `:(top,literal)${entry.path}`),
+    ]);
+    if (gitGaveNoAnswer(result))
+      throw new Error(
+        'The declined knowledge-base edits could not be reverted: git gave no answer',
+      );
+    if (result.code !== 0)
+      throw new Error('Knowledge-base edits may remain after revert. Retry this step.');
+  };
+  await run(
+    ['checkout', before.head],
+    proposal.filter((entry) => entry.tracked),
+  );
+  const added = proposal.filter((entry) => !entry.tracked);
+  await run(['clean', '-fqx'], added);
+  if ((await changes()).length)
     throw new Error(
       'Uncommitted knowledge-base or learning edits remain after revert. Retry this step.',
     );
