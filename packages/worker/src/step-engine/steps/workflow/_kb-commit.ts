@@ -230,13 +230,18 @@ async function matchesStagedKnowledge(
   const [mode, oid] = record.split(' ', 2);
   if (!oid || !mode || !['100644', '100755', '120000'].includes(mode)) return false;
   const link = version.startsWith('link:');
-  if (link !== (mode === '120000')) return false;
+  const previous = expected.identity.split(' ', 5)[4];
+  if (link !== (mode === '120000')) {
+    if (mode !== '120000' || previous !== '120000') return false;
+    // Git keeps the link mode when it checks out the target text as a regular file.
+    const config = await gitRun(workspace, ['config', '--bool', '--get', 'core.symlinks']);
+    if (config.code !== 0 || config.stdout.trim() !== 'false') return false;
+  }
   const executable = (Number(version.split(':')[0]) & 0o100) !== 0;
-  if (!link && executable !== (mode === '100755')) {
+  if (mode !== '120000' && executable !== (mode === '100755')) {
     // When Git ignores the executable bit, add keeps the prior index mode.
     const config = await gitRun(workspace, ['config', '--bool', '--get', 'core.fileMode']);
     if (config.code !== 0 || config.stdout.trim() !== 'false') return false;
-    const previous = expected.identity.split(' ', 5)[4];
     if (mode !== (previous === '100755' ? '100755' : '100644')) return false;
   }
   return (await worktreeIdentity(workspace, expected.path, { oid, scratch })) === version;
@@ -691,6 +696,7 @@ async function worktreeIdentity(
         const input = join(tmpdir(), copy);
         const checked = await gitRun(worktree, ['hash-object', '--no-filters', '--', input]);
         if (checked.code !== 0 || checked.stdout.trim() !== raw) return null;
+        // A non-deterministic clean filter can fail this comparison on every submit.
         const converted = await gitRun(worktree, ['hash-object', `--path=${file}`, '--', input]);
         if (converted.code !== 0 || converted.stdout.trim() !== oid) return null;
       } finally {

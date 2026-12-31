@@ -508,6 +508,20 @@ describe('revertKnowledgeBase', () => {
     },
   );
 
+  it('verifies a link checked out as a file with core.symlinks=false', async () => {
+    await makeRepo(false, false);
+    await symlink('old-target', tracked());
+    await git(repo, ['add', '--', selected]);
+    await git(repo, ['commit', '-qm', 'link']);
+    await git(repo, ['config', 'core.symlinks', 'false']);
+    await rm(tracked());
+    await git(repo, ['checkout', '--', selected]);
+    await writeFile(tracked(), 'new-target');
+    expect((await commitSelected()).committed).toBe(true);
+    expect(await show('ls-tree', 'HEAD', '--', selected)).toMatch(/^120000 blob /);
+    expect(await show('show', 'HEAD:' + selected)).toBe('new-target');
+  });
+
   it('scans the captured credential even when the real index is swapped and restored', async ({
     onTestFinished,
   }) => {
