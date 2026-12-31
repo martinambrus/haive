@@ -386,6 +386,49 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
   });
 
+  it.for(['rewrite', 'directory', 'fifo'])(
+    'reopens review for a %s between staging and the scan',
+    async (kind, { onTestFinished }) => {
+      const { dir, ctx } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      await write(dir, revised, 'reviewed');
+      const detected = await kbCommitStep.detect!(ctx);
+      const head = await git(dir, ['rev-parse', 'HEAD']);
+      const stage = gitCommit.gitStageScopedPaths;
+      vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+        if (kind === 'rewrite') await write(dir, revised, 'unreviewed');
+        const scope = await stage(...args);
+        const target = path.join(dir, revised);
+        await rm(target);
+        if (kind === 'directory') await mkdir(target);
+        else if (kind === 'fifo') await exec('mkfifo', [target]);
+        else await write(dir, revised, 'reviewed');
+        return scope;
+      });
+      if (kind === 'rewrite') {
+        // Restore the staged bytes after the identity read so the later drift check sees no change.
+        const scan = stagedCredentials.scanStagedCredentials;
+        vi.spyOn(stagedCredentials, 'scanStagedCredentials').mockImplementationOnce(
+          async (...args) => {
+            await write(dir, revised, 'unreviewed');
+            return scan(...args);
+          },
+        );
+      }
+      await expect(
+        kbCommitStep.apply(
+          stubCtx,
+          applyArgs(detected, { commit: true, additionalPaths: [revised] }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'ReopenStepFormError',
+        message: expect.stringContaining(revised),
+      });
+      expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+      expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+    },
+  );
+
   it('reopens 11b for an edit and a recreated deletion just before git add', async ({
     onTestFinished,
   }) => {

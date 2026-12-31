@@ -225,7 +225,8 @@ A check after the scan also reopens the form for
 worktree edits, recreated deletions or outside changes to the index on the selected paths.
 After staging and before the scan, both steps restore the index and reopen the review if a
 worktree file differs from the version 11b checked at submit or 01e recorded in `kbAfter`,
-a reviewed file is missing from the index, or the index still contains a deleted path or any of its children.
+the staged blob differs from Git's representation of those reviewed bytes, a reviewed file
+is missing from the index, or the index still contains a deleted path or any of its children.
 
 Gate 3 saves the message, verification stamp, exclusions and credential scan in the step generation’s apply receipt before committing, then records the new HEAD sha and changed files, using the receipt’s unique reflog action to recover an interrupted commit without staging again. Gate 3 refuses an unconfirmed intent if the marked commit is missing or is no longer reachable from HEAD, including after an amend. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
 

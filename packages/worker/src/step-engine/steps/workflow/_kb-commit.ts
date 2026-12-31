@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import {
+  copyFileNoFollow,
   decodeUtf8Strict,
   ensureDirNoFollow,
   removeNoFollow,
@@ -193,6 +194,7 @@ async function matchesStagedKnowledge(
   workspace: string,
   staged: ReadonlyMap<string, string>,
   expected: KnowledgePath,
+  scratch: string,
 ) {
   const key = Buffer.from(expected.path).toString('latin1');
   const record = staged.get(key);
@@ -204,9 +206,19 @@ async function matchesStagedKnowledge(
     return true;
   }
   if (!record) return false;
-  // Git can normalize line endings or keep the index mode during add. Compare the
-  // raw worktree versions here and let the post-scan diff check against the index.
-  return (await worktreeIdentity(workspace, expected.path)) === version;
+  const [mode, oid] = record.split(' ', 2);
+  if (!oid || !mode || !['100644', '100755', '120000'].includes(mode)) return false;
+  const link = version.startsWith('link:');
+  if (link !== (mode === '120000')) return false;
+  const executable = (Number(version.split(':')[0]) & 0o100) !== 0;
+  if (!link && executable !== (mode === '100755')) {
+    // When Git ignores the executable bit, add keeps the prior index mode.
+    const config = await gitRun(workspace, ['config', '--bool', '--get', 'core.fileMode']);
+    if (config.code !== 0 || config.stdout.trim() !== 'false') return false;
+    const previous = expected.identity.split(' ', 5)[4];
+    if (mode !== (previous === '100755' ? '100755' : '100644')) return false;
+  }
+  return (await worktreeIdentity(workspace, expected.path, { oid, scratch })) === version;
 }
 
 async function knowledgeRef(workspace: string) {
@@ -311,7 +323,10 @@ export async function commitKnowledgeTrees(
       // A literal directory pathspec would still stage every file below it.
       const entry = await lstatNoFollow(wa.anchor, wa.prefix + file, { strict: true });
       if (entry && entry.kind !== 'file' && entry.kind !== 'symlink')
-        throw new Error('Cannot stage a knowledge directory or special file.');
+        throw new KnowledgeCommitRefusedError(
+          displayKnowledgePath(file) +
+            ' changed before staging. Nothing was committed. Review the changes and submit again.',
+        );
       (entry ? present : absent).push(':(top,literal)' + file);
     }
   }
@@ -340,7 +355,7 @@ export async function commitKnowledgeTrees(
     const mismatches: string[] = [];
     for (const file of paths) {
       const expected = opts.expected?.get(file);
-      if (expected && !(await matchesStagedKnowledge(workspace, staged, expected)))
+      if (expected && !(await matchesStagedKnowledge(workspace, staged, expected, scratch)))
         mismatches.push(file);
     }
     if (mismatches.length)
@@ -580,18 +595,29 @@ export function knowledgeRunBaseline(
   };
 }
 
-async function worktreeIdentity(worktree: string, file: string): Promise<string> {
+// During commit the same read must prove both the review digest and the staged
+// blob. Two separate worktree checks could each see a different rewrite.
+async function worktreeIdentity(
+  worktree: string,
+  file: string,
+  staged?: { oid: string; scratch: string },
+) {
+  const oid = staged?.oid;
   const { anchor, prefix } = workspaceAnchor(worktree);
   const rel = prefix + file;
   const entry = await lstatNoFollow(anchor, rel, { strict: true });
   if (!entry) return 'absent';
   const hash = createHash('sha256');
+  const blob =
+    oid && createHash(oid.length === 64 ? 'sha256' : 'sha1').update(`blob ${entry.stats.size}\0`);
   if (entry.kind === 'symlink') {
     const target = await readLinkNoFollow(anchor, rel, { strict: true });
     if (target === null || target.includes('\ufffd'))
       throw new Error('Cannot verify a knowledge-base link.');
+    if (blob && blob.update(target).digest('hex') !== oid) return null;
     return 'link:' + hash.update(target).digest('hex');
   }
+  if (oid && entry.kind !== 'file') return null;
   // Cleaning a directory pathspec can also match children that nobody reviewed.
   if (entry.kind !== 'file')
     throw new Error(
@@ -600,7 +626,26 @@ async function worktreeIdentity(worktree: string, file: string): Promise<string>
   const handle = await openFileNoFollow(anchor, rel, 'read', { strict: true });
   if (!handle) throw new Error('Cannot verify a knowledge-base file.');
   try {
-    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      hash.update(chunk);
+      if (blob) blob.update(chunk);
+    }
+    const raw = blob ? blob.digest('hex') : undefined;
+    if (staged && raw !== oid) {
+      // Git can normalize line endings. Verify a private copy against the raw
+      // blob before asking Git to convert it, without buffering a whole file.
+      const copy = join(staged.scratch, 'conversion');
+      await copyFileNoFollow(anchor, rel, tmpdir(), copy, { preserveMode: false, mode: 0o600 });
+      try {
+        const input = join(tmpdir(), copy);
+        const checked = await gitRun(worktree, ['hash-object', '--no-filters', '--', input]);
+        if (checked.code !== 0 || checked.stdout.trim() !== raw) return null;
+        const converted = await gitRun(worktree, ['hash-object', `--path=${file}`, '--', input]);
+        if (converted.code !== 0 || converted.stdout.trim() !== oid) return null;
+      } finally {
+        await removeNoFollow(tmpdir(), copy);
+      }
+    }
     return entry.stats.mode + ':' + hash.digest('hex');
   } finally {
     await handle.close();
