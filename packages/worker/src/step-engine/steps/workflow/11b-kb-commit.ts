@@ -51,6 +51,8 @@ interface KbCommitDetect {
   automatic?: string[];
   /** A refused selection stays individually editable across further reopens. */
   explicitSelection?: boolean;
+  /** A reopened form inherits a tick only for the same version of the file. */
+  reviewTicks?: [string, string][];
   measured?: string[];
   changedProposal?: string[];
   /** A prior answer on this same row must not count for a refreshed form. */
@@ -198,15 +200,13 @@ async function latestSubmissionId(ctx: StepContext) {
   return event?.id ?? null;
 }
 
-// A reopen reuses this pass's context, but the runner removes human-only
-// answers before reconciliation. Only the refreshed, parked form may inherit ticks.
-const reviewTicks = new WeakMap<
-  StepContext,
-  {
-    ticks: Map<string, string>;
-    explicitSelection?: boolean;
-  }
->();
+function reviewedPaths(detected: KbCommitDetect) {
+  const ticks = new Map(detected.reviewTicks);
+  const automatic = new Set(detected.automatic);
+  return (detected.snapshot?.dirty ?? [])
+    .filter(({ path, identity }) => !automatic.has(path) && ticks.get(path) === identity)
+    .map(({ path }) => path);
+}
 
 export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   humanOnlyFormFields: ['additionalPaths'],
@@ -295,13 +295,18 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       dirtyFiles,
       snapshot,
       ...choices,
-      ...(reviewTicks.get(ctx)?.explicitSelection
-        ? { automatic: [], explicitSelection: true }
-        : {}),
       priorSubmissionId: await latestSubmissionId(ctx),
       statusSummary: lines.join('\n') || 'No knowledge-base changes pending.',
       knowledgeDiffArtifactPath,
     };
+  },
+
+  async prepareForm(ctx, detected) {
+    // The hold carries only the review. Rebuild the diff on both immediate and
+    // restarted reopens so edits since the refused submission lose their ticks.
+    if (!detected.reviewTicks) return;
+    Object.assign(detected, await kbCommitStep.detect!(ctx));
+    if (detected.explicitSelection) detected.automatic = [];
   },
 
   form(_ctx, detected): FormSchema {
@@ -346,7 +351,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
                 id: 'additionalPaths',
                 label: 'Also commit these files',
                 options,
-                defaults: [],
+                defaults: reviewedPaths(detected),
               },
             ]
           : []),
@@ -365,15 +370,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   // The runner strips human-only answers before reusing them. Offer inline fixes
   // only on the fresh, parked review, never in the unattended answer it saves.
   async reconcileReusedFormValues(ctx, detected, prior) {
-    const ticks = reviewTicks.get(ctx)?.ticks;
-    if (ticks) {
-      reviewTicks.delete(ctx);
-      const automatic = new Set(detected.automatic);
-      const additionalPaths = (detected.snapshot?.dirty ?? [])
-        .filter(({ path, identity }) => !automatic.has(path) && ticks.get(path) === identity)
-        .map(({ path }) => path);
-      return { ...prior, additionalPaths };
-    }
+    if (detected.reviewTicks) return { ...prior, additionalPaths: reviewedPaths(detected) };
     if (!detected.changedProposal?.length) return prior;
     const task = await ctx.db.query.tasks.findFirst({
       where: eq(schema.tasks.id, ctx.taskId),
@@ -404,13 +401,11 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     function reopen(message: string, refused?: string[]): never {
       if (snapshot && (!autoSubmitted || refused)) {
         const selected = new Set(refused ?? values.additionalPaths);
-        reviewTicks.set(ctx, {
-          explicitSelection: !!refused || args.detected.explicitSelection,
-          ticks: new Map(
-            snapshot.dirty
-              .filter(({ path }) => selected.has(path))
-              .map(({ path, identity }) => [path, identity]),
-          ),
+        throw new KnowledgeCommitRefusedError(message, {
+          explicitSelection: !!refused || !!args.detected.explicitSelection,
+          reviewTicks: snapshot.dirty
+            .filter(({ path }) => selected.has(path))
+            .map(({ path, identity }) => [path, identity]),
         });
       }
       throw new ReopenStepFormError(message, { notice: true, reuseFormValues: true });

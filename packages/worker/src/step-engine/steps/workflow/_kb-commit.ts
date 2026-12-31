@@ -45,7 +45,14 @@ export interface KbCommitResult {
   credentialWarning?: string;
 }
 
-export class KnowledgeCommitRefusedError extends ReopenStepFormError {}
+export class KnowledgeCommitRefusedError extends ReopenStepFormError {
+  constructor(
+    message: string,
+    readonly review?: { reviewTicks: [string, string][]; explicitSelection: boolean },
+  ) {
+    super(message, { notice: true, reuseFormValues: true });
+  }
+}
 export class KnowledgeCredentialError extends KnowledgeCommitRefusedError {}
 
 // Like gate 3, incomplete coverage is a best-effort warning after the commit.
@@ -247,7 +254,6 @@ export async function commitKnowledgeTrees(
       throw new KnowledgeCredentialError(
         'Commit refused. Remove the possible credentials from the named files (at the knowledge-base commit step you can also untick them) and submit again.\n\n' +
           credentialWarning,
-        { notice: true, reuseFormValues: true },
       );
     }
     // `git commit --only` takes the worktree bytes, and the scan read the index: a file
@@ -271,7 +277,6 @@ export async function commitKnowledgeTrees(
       throw new KnowledgeCommitRefusedError(
         listKnowledgePaths([...changed]) +
           ' changed during the scan. Nothing was committed. Review the changes and submit again.',
-        { notice: true, reuseFormValues: true },
       );
     if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
   } catch (error) {

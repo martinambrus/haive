@@ -3261,9 +3261,13 @@ export async function holdReopenedForm(
       taskStepId,
       {
         ...(nextGeneration == null ? {} : { rerunGeneration: nextGeneration }),
-        // A refused 01e commit refreshes the diff without another agent run. Keep both
-        // proposal measurements on the row even if the worker dies before the park.
-        ...(error instanceof KnowledgeCommitRefusedError ? {} : { detectOutput: null }),
+        // Keep 01e's proposal measurements. At 11b only the selection survives a new diff.
+        // Boot would reset a running 11b because it has no agent work to recover.
+        ...(error instanceof KnowledgeCommitRefusedError
+          ? error.review
+            ? { status: 'waiting_cli' as const, detectOutput: error.review }
+            : {}
+          : { detectOutput: null }),
         formSchema: null,
         formValues: null,
         pauseFormOnRetry: true,
@@ -4976,6 +4980,11 @@ async function advanceStepWithinNonce(
           });
         }
         current = await updateRow(db, current.id, {
+          // A recovered 11b hold refreshes the snapshot in prepareForm. Apply must
+          // compare against the same snapshot as the form the person sees.
+          ...(meta.id === '11b-kb-commit' && current.pauseFormOnRetry
+            ? { detectOutput: detected }
+            : {}),
           formSchema: persistedSchema ?? null,
           statusMessage: null,
         });

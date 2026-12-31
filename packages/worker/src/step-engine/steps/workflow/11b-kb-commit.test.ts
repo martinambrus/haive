@@ -5,18 +5,24 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { extractFormDefaults } from '@haive/shared';
-import { schema } from '@haive/database';
+import * as database from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { afterAll, beforeAll, afterEach, describe, it, expect, vi } from 'vitest';
 import { phase8LearningStep } from './11-phase-8-learning.js';
 import * as promotions from '../_global-kb-promote.js';
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
-import type { StepContext, StepApplyArgs } from '../../step-definition.js';
+import {
+  ReopenStepFormError,
+  type StepContext,
+  type StepApplyArgs,
+} from '../../step-definition.js';
+import { holdReopenedForm } from '../../step-runner.js';
 import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import * as warnings from '../../../project-state/branch-revert.js';
 
+const { schema } = database;
 const exec = promisify(execFile);
 
 // Deterministic identity for the test repo's setup commits (apply() itself uses
@@ -282,7 +288,57 @@ describe('11b knowledge changes', () => {
     ).rejects.toMatchObject({ notice: true, reuseFormValues: true });
   });
 
-  it('keeps unchanged ticks at 11b after a write during the scan', async ({ onTestFinished }) => {
+  async function reopenReview(
+    ctx: StepContext,
+    args: ReturnType<typeof applyArgs>,
+    refusal: Promise<unknown>,
+    restart = false,
+  ) {
+    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    fake.insert(schema.taskSteps, {
+      id: ctx.taskStepId,
+      taskId: ctx.taskId,
+      stepId: '11b-kb-commit',
+      status: 'running',
+      detectOutput: args.detected,
+      formValues: args.formValues,
+    });
+    const error = await refusal.catch((err) => err);
+    if (!(error instanceof ReopenStepFormError)) throw error;
+    const retained = await holdReopenedForm(
+      fake.db as unknown as StepContext['db'],
+      ctx.taskStepId,
+      undefined,
+      new Date(),
+      undefined,
+      ctx,
+      { error },
+    );
+    // The restart falls between committing the hold and building the refreshed form.
+    let step = kbCommitStep;
+    if (restart) {
+      // The fake database keys its rows by table object identity.
+      vi.resetModules();
+      vi.doMock('@haive/database', () => database);
+      try {
+        step = (await import('./11b-kb-commit.js')).kbCommitStep;
+      } finally {
+        vi.doUnmock('@haive/database');
+      }
+    }
+    const row = JSON.parse(JSON.stringify(fake.rows(schema.taskSteps)[0]));
+    expect(row).toMatchObject({ formValues: null, formSchema: null, pauseFormOnRetry: true });
+    expect(retained).toEqual(row.detectOutput);
+    const fresh = { ...ctx };
+    const next: typeof args.detected = row.detectOutput ?? (await step.detect!(fresh));
+    await step.prepareForm?.(fresh, next, null);
+    const form = step.form!(fresh, next)!;
+    return { next, form, row };
+  }
+
+  it('keeps unchanged ticks at 11b across a restart after a write during the scan', async ({
+    onTestFinished,
+  }) => {
     const { dir, ctx, fake, detected } = await review(onTestFinished);
     const before = await git(dir, ['ls-files', '-s']);
     fake.insert(schema.taskEvents, {
@@ -298,14 +354,20 @@ describe('11b knowledge changes', () => {
       await write(dir, proposal, 'later edit');
       return result;
     });
-    await expect(
-      kbCommitStep.apply(ctx, applyArgs(detected, { commit: true, additionalPaths: [mine] })),
-    ).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true, reuseFormValues: true });
+    const args = applyArgs(detected, { commit: true, additionalPaths: [mine] });
+    const refusal = kbCommitStep.apply(ctx, args);
+    await expect(refusal).rejects.toMatchObject({
+      name: 'ReopenStepFormError',
+      notice: true,
+      reuseFormValues: true,
+    });
     expect(await git(dir, ['ls-files', '-s'])).toBe(before);
-    const next = await kbCommitStep.detect!(ctx);
+    const { next, form, row } = await reopenReview(ctx, args, refusal, true);
     expect(next).toMatchObject({ explicitSelection: true, automatic: [] });
-    const values = await kbCommitStep.reconcileReusedFormValues!(ctx, next, { commit: true });
-    expect(values.additionalPaths).toEqual([mine, lesson].sort());
+    expect(extractFormDefaults(form).additionalPaths).toEqual([mine, lesson].sort());
+    expect(next.priorSubmissionId).toBe(fake.rows(schema.taskEvents)[0]!.id);
+    // Boot resets a running step with no agent work, so it must see the held continuation.
+    expect(row.status).toBe('waiting_cli');
   });
 
   it.for(['automatic', 'ticked'])(
@@ -339,8 +401,9 @@ describe('11b knowledge changes', () => {
           eventType: 'step.form_submitted',
           createdAt: new Date(),
         });
+      const args = applyArgs(detected, { commit: true, additionalPaths: automatic ? [] : [mine] });
       const result = kbCommitStep.apply(ctx, {
-        ...applyArgs(detected, { commit: true, additionalPaths: automatic ? [] : [mine] }),
+        ...args,
         autoSubmitted: automatic ? true : undefined,
       });
       await expect(result).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true });
@@ -349,8 +412,9 @@ describe('11b knowledge changes', () => {
       await expect(result).rejects.not.toThrow(value);
       expect(await git(dir, ['ls-files', '-s'])).toBe(before);
       expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
-      const next = await kbCommitStep.detect!(ctx);
-      const form = kbCommitStep.form!(ctx, next)!;
+      const { next, form } = await reopenReview(ctx, args, result, !automatic);
+      expect(next).toMatchObject({ explicitSelection: true, automatic: [] });
+      expect(extractFormDefaults(form).additionalPaths).toEqual([mine, revised].sort());
       expect(form.fields.find((f) => f.id === 'additionalPaths')).toMatchObject({
         options: expect.arrayContaining([expect.objectContaining({ value: mine })]),
       });
@@ -451,16 +515,11 @@ describe('11b knowledge changes', () => {
       } as unknown as StepContext;
       const added = KB + '/late.md';
       await write(dir, added, 'new');
-      await expect(
-        kbCommitStep.apply(
-          context,
-          applyArgs(detected, {
-            commit: true,
-            additionalPaths: [mine],
-          }),
-        ),
-      ).rejects.toThrow(added);
-      const next = await kbCommitStep.detect!(ctx);
+      const args = applyArgs(detected, { commit: true, additionalPaths: [mine] });
+      const refusal = kbCommitStep.apply(context, args);
+      await expect(refusal).rejects.toThrow(added);
+      const { next, form } = await reopenReview(ctx, args, refusal);
+      expect(extractFormDefaults(form).additionalPaths).toEqual([mine]);
       // The runner strips human-only keys before asking for defaults.
       expect(
         await kbCommitStep.reconcileReusedFormValues!(context, next, { commit: true }),
