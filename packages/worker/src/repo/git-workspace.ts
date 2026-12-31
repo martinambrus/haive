@@ -8,6 +8,7 @@ import {
   readFileNoFollow,
   relUnder,
 } from '@haive/shared/fs-safe';
+import { shellQuote } from '../sandbox/shell-quote.js';
 import { code } from '../step-engine/markdown-literal.js';
 import { workspaceAnchor } from './worktree-paths.js';
 import { gitExec, gitRun, type GitRunResult } from './git-exec.js';
@@ -109,7 +110,14 @@ function worktreeListError(repoPath: string, list: GitRunResult): Error {
 }
 
 /** A listing succeeded, but this specific registration cannot be reused. */
-export class UnusableWorktreeError extends Error {}
+export class UnusableWorktreeError extends Error {
+  constructor(
+    message: string,
+    readonly interrupted?: 'initializing' | 'missing-index',
+  ) {
+    super(message);
+  }
+}
 
 /** True for a reusable linked checkout. A locked or incomplete registration
  *  and a failed listing must throw, since false authorizes moving the path aside. */
@@ -127,17 +135,26 @@ export async function isWorktreeRegistered(
   // Git registers the checkout before populating it. A kill can leave the
   // initializing lock through prune, and unlocking alone creates no index.
   const relative = relUnder(repoPath, worktreePath);
-  const refuse = (problem: string) =>
-    new UnusableWorktreeError(
-      `The worktree at ${code(relative)} ${problem}. Check git worktree list, preserve any local work and repair the registration or checkout before you retry.`,
-    );
-  const locked = record
+  const lock = record
     .split('\0')
-    .some((field) => field === 'locked' || field.startsWith('locked '));
+    .find((field) => field === 'locked' || field.startsWith('locked '));
+  const locked = lock !== undefined;
+  const target = shellQuote(relative);
+  const unlock = locked
+    ? `If the lock is no longer needed, run ${code('git worktree unlock ' + target)}. `
+    : '';
+  const refuse = (problem: string, interrupted?: UnusableWorktreeError['interrupted']) =>
+    new UnusableWorktreeError(
+      `The worktree at ${code(relative)} ${problem}. Check git worktree list and preserve any local work. ` +
+        unlock +
+        `Only for a disposable checkout, run ${code('git worktree remove --force ' + target)} from the repository root, then retry.`,
+      interrupted,
+    );
   const entry = await lstatNoFollow(repoPath, relative, { strict: true });
   if (!entry)
     throw refuse(locked ? 'does not exist but its registration is locked' : 'does not exist');
-  if (locked) throw refuse('is locked');
+  if (locked)
+    throw refuse('is locked', lock === 'locked initializing' ? 'initializing' : undefined);
   // Git would otherwise discover the parent checkout and its index.
   if (
     entry.kind !== 'directory' ||
@@ -148,7 +165,7 @@ export async function isWorktreeRegistered(
   if (admin.code !== 0 || !admin.stdout.trim()) throw refuse('is unreadable');
   const index = relUnder(repoPath, path.join(admin.stdout.trim(), 'index'));
   if ((await lstatNoFollow(repoPath, index, { strict: true }))?.kind !== 'file')
-    throw refuse('is incomplete (missing Git index)');
+    throw refuse('is incomplete (missing Git index)', 'missing-index');
   return true;
 }
 

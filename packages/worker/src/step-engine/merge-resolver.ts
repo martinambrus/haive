@@ -16,6 +16,7 @@ import {
 } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
+import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -54,6 +55,7 @@ import {
   assertWorktreePathAvailable,
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
+  UnusableWorktreeError,
 } from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import {
@@ -141,7 +143,7 @@ import { resolvePreferredCli, TRUNCATION_RETRY_NOTICE } from './step-runner.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { overrideOr } from './dispatch-timeout.js';
 import { workspaceAnchor, worktreeDirName, worktreeDirPaths } from '../repo/worktree-paths.js';
-import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readTextNoFollow, relUnder, removeNoFollow } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { MergeResolveSpec, StepContext, StepDefinition } from './step-definition.js';
@@ -435,6 +437,125 @@ async function baseWorktreeId(repo: string, dir: string): Promise<string | undef
   return `${dev}:${ino}:${ctimeNs}`;
 }
 
+// A stopped checkout may already have copied some files. Compare them against
+// HEAD in a private index, so a failed check never repairs or refreshes the real one.
+async function onlyCheckoutFiles(dir: string): Promise<boolean> {
+  const name = `haive-base-check-${randomUUID()}`;
+  const empty = await gitRun(dir, ['hash-object', '-t', 'tree', '/dev/null']);
+  if (empty.code !== 0 || !empty.stdout.trim()) return false;
+  const env = {
+    GIT_INDEX_FILE: path.join(os.tmpdir(), name),
+    GIT_ATTR_SOURCE: empty.stdout.trim(),
+  };
+  const args = [
+    '-c',
+    'core.sparseCheckout=false',
+    '-c',
+    'core.splitIndex=false',
+    '-c',
+    'core.ignoreStat=false',
+  ];
+  try {
+    if ((await gitRun(dir, [...args, 'read-tree', 'HEAD'], env)).code !== 0) return false;
+    // Git's status can hide files in a submodule. Even ignored files elsewhere must survive.
+    const files = await gitRun(dir, [...args, 'ls-files', '--stage', '-z'], env);
+    if (files.code !== 0 || files.stdout.split('\0').some((file) => file.startsWith('160000 ')))
+      return false;
+    const status = await gitRun(
+      dir,
+      [
+        ...args,
+        '-c',
+        'core.autocrlf=false',
+        '-c',
+        'core.fileMode=true',
+        'status',
+        '--porcelain=v1',
+        '-z',
+        '--untracked-files=all',
+        '--ignored',
+      ],
+      env,
+    );
+    return (
+      status.code === 0 &&
+      !status.stderr &&
+      status.stdout.split('\0').every((line) => !line || line.startsWith(' D '))
+    );
+  } finally {
+    await removeNoFollow(os.tmpdir(), name);
+  }
+}
+
+// The shared name alone proves no ownership. Only a first setup under the
+// merge-dir claim can retry an interrupted add, before any fixer used the tree.
+async function interruptedBase(
+  ctx: StepContext,
+  state: MergeResolveState,
+  reason: NonNullable<UnusableWorktreeError['interrupted']>,
+): Promise<boolean> {
+  const { repoPath } = ctx;
+  const { mergeDir: dir, baseBranch } = state;
+  if (
+    state.mode !== 'cross-branch' ||
+    state.phase !== 'pending' ||
+    state.baseWorktreeId ||
+    state.baseShaBefore ||
+    state.preMergeBaseSha ||
+    state.merged ||
+    state.fixInvocationId ||
+    state.fixBaseline ||
+    state.conflictRetries !== 0 ||
+    dir !== baseWorktreePaths(ctx, baseBranch).worktreePath
+  )
+    return false;
+  const id = await baseWorktreeId(repoPath, dir);
+  if (!id) return false;
+  const located = await gitRun(dir, ['rev-parse', '--absolute-git-dir']);
+  if (located.code !== 0 || !located.stdout.trim()) return false;
+  const admin = relUnder(repoPath, located.stdout.trim());
+  if (path.dirname(admin) !== '.git/worktrees') return false;
+  const gitfile = path.join(dir, '.git');
+  const backlink = await readTextNoFollow(repoPath, `${admin}/gitdir`, {
+    strict: true,
+    maxBytes: 4096,
+  });
+  if (!backlink || path.resolve(repoPath, admin, backlink.trimEnd()) !== gitfile) return false;
+  const branch = await gitRun(dir, ['symbolic-ref', '-q', 'HEAD']);
+  if (
+    branch.code !== 0 ||
+    branch.stdout.trim() !== `refs/heads/${baseBranch}` ||
+    (await gitOperationInProgress(dir, repoPath))
+  )
+    return false;
+
+  const opts = { strict: true, bigint: true } as const;
+  const index = await lstatNoFollow(repoPath, `${admin}/index`, opts);
+  if (index) {
+    // An initializing lock written after checkout could be a person's lock.
+    // Git writes its own before it installs the gitfile.
+    if (reason !== 'initializing' || index.kind !== 'file') return false;
+    const lock = await lstatNoFollow(repoPath, `${admin}/locked`, opts);
+    const file = await lstatNoFollow(repoPath, relUnder(repoPath, gitfile), opts);
+    if (
+      !lock ||
+      !file ||
+      lock.stats.ctimeNs > file.stats.ctimeNs ||
+      (await readUncommittedChanges(dir))?.count !== 0
+    )
+      return false;
+  } else {
+    // Git records HEAD once at registration and again after checkout. A
+    // missing index on a previously populated tree is not an abandoned add.
+    const log = await gitRun(dir, ['reflog', 'show', '-2', '--format=%H', 'HEAD']);
+    if (log.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(log.stdout.trim())) return false;
+  }
+  if (!(await onlyCheckoutFiles(dir)) || (await baseWorktreeId(repoPath, dir)) !== id) return false;
+  // A second --force would override a new lock too. Recheck it after the file scan.
+  const lock = await readTextNoFollow(repoPath, `${admin}/locked`, { strict: true, maxBytes: 64 });
+  return reason === 'initializing' ? lock?.trimEnd() === 'initializing' : lock === null;
+}
+
 /** Add (or reuse) a worktree checked out on the base branch. Safe only when base is
  *  NOT checked out elsewhere — guaranteed here because this runs only when the parent
  *  checkout is on a DIFFERENT branch. Mirrors createIssueWorktree in dag-executor. */
@@ -442,7 +563,27 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
   const { mergeDir: worktreePath, baseBranch: base } = state;
   try {
     await pruneWorktreesBeforeAdd(ctx.repoPath);
-    const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
+    let created: boolean;
+    try {
+      created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
+    } catch (error) {
+      if (
+        !(error instanceof UnusableWorktreeError) ||
+        !error.interrupted ||
+        !(await interruptedBase(ctx, state, error.interrupted).catch(() => false))
+      )
+        throw error;
+      // Only a second --force removes Git's initialization lock.
+      const removed = await gitRun(ctx.repoPath, [
+        'worktree',
+        'remove',
+        '--force',
+        '--force',
+        worktreePath,
+      ]);
+      if (removed.code !== 0) throw error;
+      created = true;
+    }
     if (created) {
       await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
       // Git would detach the worktree if we passed the full ref here.

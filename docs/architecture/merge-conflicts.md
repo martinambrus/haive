@@ -298,8 +298,9 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   beside it), so a relocation a restart cut short, or one whose event was never written, is reported
   by the task's next relocation. A pass refused at the save that follows the move writes the event
   and leaves the mark off, since it puts no warning, so the next relocation names that move in one.
-  Haive removes only a base worktree it can prove it created, without `--force`, so one still
-  holding something git will not discard is kept and named. The plan merge's agent pass (`01-plan-merge`) is
+  Cleanup removes only a base worktree Haive can prove it created, without `--force`, and
+  setup uses `--force --force` only to recreate an interrupted base checkout
+  before any fixer ran, after verifying the registration and checking for local work. The plan merge's agent pass (`01-plan-merge`) is
   handled the same way, its note going into the conversation rather than a step warning, since the
   revise loop resets the row every turn. Its recorded tree is kept for the whole merge rather than
   spent, as a `plan_merge.fix_baseline` task event beside the transcript, since a Retry resets the

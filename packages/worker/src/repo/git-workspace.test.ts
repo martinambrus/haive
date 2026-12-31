@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   assertWorktreePathAvailable,
   gitWorkspaceStatus,
+  isWorktreeRegistered,
   requireUsableGit,
 } from './git-workspace.js';
 
@@ -50,6 +51,16 @@ async function seedPoisonedWorktree(): Promise<string> {
   await writeFile(path.join(wt, '.git'), 'gitdir: /haive/workdir/.git/worktrees/feature-x\n');
   return wt;
 }
+
+it('gives a manual command for an unfinished DAG issue without removing it', async () => {
+  const repo = await seedRepo();
+  const wt = path.join(repo, '.haive/worktrees/feat--issue-1');
+  await git(repo, ['worktree', 'add', '--no-checkout', '-b', 'feat--issue-1', wt]);
+  await expect(isWorktreeRegistered(repo, wt)).rejects.toThrow(
+    /git worktree remove.*feat--issue-1/,
+  );
+  await git(wt, ['rev-parse', '--absolute-git-dir']);
+});
 
 describe('gitWorkspaceStatus', () => {
   it('ok for a healthy repo', async () => {
