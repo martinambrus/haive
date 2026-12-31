@@ -131,8 +131,9 @@ export function InteractiveShell(props: InteractiveShellProps) {
         }
       }
       if (ev.ctrlKey && ev.shiftKey && (ev.key === 'V' || ev.key === 'v')) {
+        // A plain-HTTP origin has no navigator.clipboard; the key is still consumed.
         void navigator.clipboard
-          .readText()
+          ?.readText()
           .then((text) => {
             if (text) term.paste(text);
           })

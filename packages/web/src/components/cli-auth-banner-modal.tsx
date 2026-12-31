@@ -377,8 +377,9 @@ export function CliAuthBannerModal({
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== 'keydown') return true;
       if (ev.ctrlKey && ev.shiftKey && (ev.key === 'V' || ev.key === 'v')) {
+        // A plain-HTTP origin has no navigator.clipboard; the key is still consumed.
         void navigator.clipboard
-          .readText()
+          ?.readText()
           .then((t) => {
             if (t) term.paste(t);
           })
