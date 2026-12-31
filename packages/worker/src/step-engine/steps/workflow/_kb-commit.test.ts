@@ -5,7 +5,12 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
-import { KB_PATHSPECS, fingerprintKnowledge, revertKnowledgeBase } from './_kb-commit.js';
+import {
+  KB_PATHSPECS,
+  commitKnowledgeTrees,
+  fingerprintKnowledge,
+  revertKnowledgeBase,
+} from './_kb-commit.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
 
 const exec = promisify(execFile);
@@ -113,6 +118,37 @@ describe('revertKnowledgeBase', () => {
     await makeRepo(true);
     await git(repo, ['commit', '-qm', 'later', '--allow-empty']);
     await expect(revertKnowledgeBase(repo, KB_PATHSPECS, before)).rejects.toThrow(/HEAD/);
+    expect(await exists(added())).toBe(true);
+  });
+
+  it('removes a staged agent addition from both index and disk and accepts a retry', async () => {
+    await makeRepo(true);
+    await git(repo, ['add', '--', added()]);
+    await revertKnowledgeBase(repo, KB_PATHSPECS, before);
+    expect(await exists(added())).toBe(false);
+    expect((await exec('git', ['-C', repo, 'status', '--porcelain'])).stdout).toBe('');
+    await revertKnowledgeBase(repo, KB_PATHSPECS, before);
+  });
+
+  it('rolls back only its staging on commit failure, including a partially staged personal file', async () => {
+    await makeRepo(true);
+    await git(repo, ['add', '--', tracked()]);
+    await writeFile(tracked(), 'unstaged');
+    const index = async () => (await exec('git', ['-C', repo, 'ls-files', '-s'])).stdout;
+    const original = await index();
+    const empty = { findFirst: async () => null };
+    shim = await killGit(['commit']);
+    await expect(
+      commitKnowledgeTrees({
+        workspace: repo,
+        message: 'sync',
+        db: { query: { users: empty, tasks: empty } } as never,
+        taskId: 't',
+        userId: 'u',
+      }),
+    ).rejects.toThrow(/commit failed/);
+    expect(await index()).toBe(original);
+    expect(await readFile(tracked(), 'utf8')).toBe('unstaged');
     expect(await exists(added())).toBe(true);
   });
 

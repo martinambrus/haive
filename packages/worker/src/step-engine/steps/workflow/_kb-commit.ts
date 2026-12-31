@@ -32,6 +32,51 @@ export interface KbCommitResult {
 }
 
 export { gitRun } from '../../../repo/git-exec.js';
+
+// Resetting the trees to HEAD on a failed commit would also unstage personal
+// edits. Preserve their modes and blob ids, including partially staged files.
+async function knowledgeIndex(workspace: string, roots: string[]) {
+  const result = await gitRun(workspace, ['ls-files', '--stage', '-z', '--', ...roots], undefined, {
+    encoding: 'latin1',
+  });
+  if (result.code !== 0)
+    throw new Error('git tracked paths read failed: cannot save the knowledge index');
+  const index = new Map<string, string>();
+  for (const record of result.stdout.split('\0')) {
+    if (!record) continue;
+    const tab = record.indexOf('\t');
+    if (tab < 0 || !record.slice(0, tab).endsWith(' 0'))
+      throw new Error('Resolve unmerged knowledge-base files before committing.');
+    index.set(record.slice(tab + 1), record);
+  }
+  return index;
+}
+
+async function restoreKnowledgeIndex(
+  workspace: string,
+  roots: string[],
+  before: Map<string, string>,
+  staged: Map<string, string>,
+) {
+  const current = await knowledgeIndex(workspace, roots);
+  const records: string[] = [];
+  for (const path of new Set([...before.keys(), ...staged.keys()])) {
+    const old = before.get(path);
+    const added = staged.get(path);
+    // Do not roll back a later index write from the terminal.
+    if (old === added || current.get(path) !== added) continue;
+    records.push(old ?? `0 ${'0'.repeat(added!.split(' ')[1]!.length)}\t${path}`);
+  }
+  if (!records.length) return;
+  const result = await gitRun(workspace, ['update-index', '-z', '--index-info'], undefined, {
+    input: Buffer.from(records.join('\0') + '\0', 'latin1'),
+  });
+  if (result.code !== 0)
+    throw new Error(
+      'Knowledge commit failed and its staging could not be undone. Check the index before retrying.',
+    );
+}
+
 /**
  * Stage and commit the knowledge trees in `workspace`.
  *
@@ -66,14 +111,26 @@ export async function commitKnowledgeTrees(opts: {
     if (!entry) absent.push(spec);
     else if (entry.kind !== 'symlink') present.push(spec);
   }
-  const scope = await gitStageScopedPaths(workspace, present, absent);
-  if (scope.length === 0) {
-    return { committed: false, commitSha: null, message: 'nothing to commit' };
-  }
-  const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
-  const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-  if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) {
-    return { committed: false, commitSha: null, message: 'nothing to commit' };
+  const roots = [...present, ...absent];
+  const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
+  if (!roots.length) return empty;
+  const before = await knowledgeIndex(workspace, roots);
+  let staged: Map<string, string> | undefined;
+  try {
+    const scope = await gitStageScopedPaths(workspace, present, absent);
+    if (!scope.length) return empty;
+    staged = await knowledgeIndex(workspace, roots);
+    const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
+    const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
+    if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
+  } catch (error) {
+    await restoreKnowledgeIndex(
+      workspace,
+      roots,
+      before,
+      staged ?? (await knowledgeIndex(workspace, roots)),
+    );
+    throw error;
   }
   const sha = await gitRun(workspace, ['rev-parse', 'HEAD']);
   return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, message };
@@ -176,7 +233,7 @@ export async function fingerprintKnowledge(
     entry.identity += metadata + '\n';
     if (ordinary) {
       entry.tracked = fields[3] !== '000000';
-      entry.indexed = fields[4] !== '000000';
+      entry.indexed = true;
     }
     paths.set(path, entry);
   }
@@ -230,6 +287,12 @@ export async function revertKnowledgeBase(
     proposal.filter((entry) => entry.tracked),
   );
   const added = proposal.filter((entry) => !entry.tracked);
+  // A checkout overlays the index and clean skips indexed files. Reset only
+  // additions absent from the pinned commit before removing their worktree copies.
+  await run(
+    ['reset', '--quiet', before.head],
+    added.filter((entry) => entry.indexed),
+  );
   await run(['clean', '-fqx'], added);
   if ((await changes()).length)
     throw new Error(
