@@ -5,7 +5,7 @@ import { schema } from '@haive/database';
 import { CONFIG_KEYS, configService, type FormSchema } from '@haive/shared';
 import { PlanPatchError, loadPlanNodes, loadPlanEdges } from '@haive/shared/plan';
 import { PLAN_CHAT_MESSAGE_MAX_CHARS, PLAN_CHAT_MESSAGE_LIMIT_TEXT } from '@haive/shared/schemas';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { TaskCancelledError } from '../../step-definition.js';
 import { withReceipt } from '../../apply-receipt.js';
 import { StepSupersededError } from '../../step-ownership.js';
@@ -472,6 +472,10 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
               await write({ kind: 'plan-chat', id, input, result: { refusal } });
             });
           }
+          ctx.logger.warn(
+            { taskStepId: ctx.taskStepId, cause: safeErrorDetails(err) },
+            'plan chat patch failed',
+          );
           result.error = refusal;
         }
       }

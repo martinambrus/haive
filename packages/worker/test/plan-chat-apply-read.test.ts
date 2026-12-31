@@ -97,6 +97,7 @@ async function fixture() {
 describe('plan chat patches use the dispatch read', () => {
   async function replayFixture() {
     const { ctx, detected, fake } = await fixture();
+    const warn = vi.spyOn(ctx.logger, 'warn');
     const taskStepId = id(95);
     const llmInvocationId = id(96);
     fake.insert(schema.taskSteps, {
@@ -147,7 +148,7 @@ describe('plan chat patches use the dispatch read', () => {
         },
       );
     const queues = () => fake.rows(schema.planNodes).filter((n) => n.title === 'Queue');
-    return { fake, answer, queues, db: ctx.db };
+    return { fake, answer, queues, db: ctx.db, warn, taskStepId };
   }
 
   it('keeps a refused turn refused after a crash before done', async () => {
@@ -185,11 +186,14 @@ describe('plan chat patches use the dispatch read', () => {
     expect(order.slice(0, 2)).toEqual(['key', 'step']);
   });
 
-  it('reports an applier rollback in the reply without exposing bound values', async () => {
-    const { fake, answer, queues } = await replayFixture();
+  it('reports a rollback safely and logs the step and database code only once', async () => {
+    const { fake, answer, queues, warn, taskStepId } = await replayFixture();
     fake.hooks.beforeInsert = (table) => {
       if (table === schema.planNodes)
-        throw Object.assign(new Error('query with private value'), { params: ['private'] });
+        throw Object.assign(new Error('query with private value'), {
+          params: ['private'],
+          cause: Object.assign(new Error('private driver detail'), { code: '23503' }),
+        });
     };
     const failure = await answer();
     expect(failure).toMatchObject({
@@ -201,6 +205,10 @@ describe('plan chat patches use the dispatch read', () => {
     expect(await answer()).toEqual(failure);
     expect(queues()).toHaveLength(0);
     expect(fake.rows(schema.planNodeMessages).at(-1)?.body).toContain('Database operation failed');
+    expect(warn.mock.calls).toEqual([
+      [{ taskStepId, cause: { name: 'Error', code: '23503' } }, expect.any(String)],
+    ]);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
   });
 
   it('publishes no failure when the commit acknowledgement is lost', async () => {
