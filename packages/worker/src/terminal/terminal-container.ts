@@ -279,9 +279,9 @@ export async function ensureShellContainer(
   // Other api_key rows still withhold logins made for elsewhere.
   const withoutStoredLogin =
     provider.name === 'codex' || provider.name === 'grok' || provider.name === 'amp';
-  // Read before the check: a login can replace a volume until a container holds it.
-  const replaced = await watchLogin(db, provider, storedMounts);
-  // Check destinations before reusing or making a shell that mounts the stored login.
+  // A shell that mounts the stored login reads its label before the destination check: a login
+  // can replace a volume until a container holds it. The other shells skip both checks.
+  const replaced = withoutStoredLogin ? undefined : await watchLogin(db, provider, storedMounts);
   const refusal = withoutStoredLogin ? null : await storedLoginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
   if (

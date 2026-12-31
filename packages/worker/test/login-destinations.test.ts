@@ -192,7 +192,7 @@ describe('logging in through a row', () => {
     const result = await attempt(row(GATEWAY));
     expect(result).toMatchObject({ ok: false });
     expect((result as { error: string }).error).toBe(
-      'codex: the login stored for another address is still in use by agent runs or terminals; stop or close them, then log in again.',
+      'codex: the login stored for another address is still in use; close the terminals and login windows using it, let running tasks and provider tests finish, then log in again.',
     );
     expect(login.create).not.toHaveBeenCalled();
   });
