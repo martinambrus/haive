@@ -173,6 +173,10 @@ async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: K
   };
 }
 
+// A reopen reuses this pass's context, but the runner removes human-only
+// answers before reconciliation. Only the refreshed, parked form may inherit ticks.
+const reviewTicks = new WeakMap<StepContext, Map<string, string>>();
+
 export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   humanOnlyFormFields: ['additionalPaths'],
   metadata: {
@@ -326,6 +330,15 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   // The runner strips human-only answers before reusing them. Offer inline fixes
   // only on the fresh, parked review, never in the unattended answer it saves.
   async reconcileReusedFormValues(ctx, detected, prior) {
+    const ticks = reviewTicks.get(ctx);
+    if (ticks) {
+      reviewTicks.delete(ctx);
+      const automatic = new Set(detected.automatic);
+      const additionalPaths = (detected.snapshot?.dirty ?? [])
+        .filter(({ path, identity }) => !automatic.has(path) && ticks.get(path) === identity)
+        .map(({ path }) => path);
+      return { ...prior, additionalPaths };
+    }
     if (!detected.changedProposal?.length) return prior;
     const task = await ctx.db.query.tasks.findFirst({
       where: eq(schema.tasks.id, ctx.taskId),
@@ -350,6 +363,20 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         summary: (result.committed ? 'Committed the selected knowledge changes. ' : '') + note,
       };
     };
+    function reopen(message: string): never {
+      if (!args.autoSubmitted && snapshot) {
+        const selected = new Set(values.additionalPaths);
+        reviewTicks.set(
+          ctx,
+          new Map(
+            snapshot.dirty
+              .filter(({ path }) => selected.has(path))
+              .map(({ path, identity }) => [path, identity]),
+          ),
+        );
+      }
+      throw new ReopenStepFormError(message, { notice: true, reuseFormValues: true });
+    }
     function confirmEdits(files: string[]) {
       if (!files.length) return;
       throw new ReopenStepFormError(
@@ -405,11 +432,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       return { committed: false, commitSha: null, message: 'no git repo' };
     }
     if (current.warning && !snapshot?.warning) {
-      if (!args.autoSubmitted)
-        throw new ReopenStepFormError(current.warning + ' Review these files again.', {
-          notice: true,
-          reuseFormValues: true,
-        });
+      if (!args.autoSubmitted) reopen(current.warning + ' Review these files again.');
       await warnStep(ctx, [current.warning + ' Nothing is included automatically.']);
     }
     const automatic = new Set(current.warning ? [] : args.detected.automatic);
@@ -439,12 +462,15 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     // A reviewed path can disappear from status altogether. Check the whole
     // decision before any file in this submission reaches the index.
     if (!args.autoSubmitted && (pending.size || added.length)) {
-      const changed = [...pending].filter((path) => shown.has(path)).concat(added);
-      throw new ReopenStepFormError(
-        'Nothing was committed. Review the changed knowledge files again' +
-          (changed.length ? ' (' + listPaths(changed) + ')' : '') +
-          '.',
-        { notice: true, reuseFormValues: true },
+      const changed = [...pending].filter((path) => shown.has(path));
+      reopen(
+        [
+          'Nothing was committed. Review the refreshed selection. Unchanged choices were kept.',
+          changed.length ? 'Changed or removed files include ' + listPaths(changed) + '.' : '',
+          added.length ? 'New changes include ' + listPaths(added) + '.' : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
       );
     }
     const result = await commitKnowledgeTrees({

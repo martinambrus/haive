@@ -191,7 +191,7 @@ describe('11b knowledge changes', () => {
         ...applyArgs(detected, { ...extractFormDefaults(form), additionalPaths }),
         autoSubmitted,
       });
-    return { dir, form, options, apply, warn, detected };
+    return { dir, form, options, apply, warn, detected, ctx, fake };
   }
 
   it('parks auto-continue for inline fixes and preselects only the changed proposal on reopen', async ({
@@ -285,6 +285,36 @@ describe('11b knowledge changes', () => {
     await git(dir, ['commit', '-m', 'other', '--', revised]);
     await expect(apply([revised])).rejects.toThrow('revised.md');
   });
+
+  it.for([false, true])(
+    'keeps unchanged ticks and explicit unticks on reopen (auto=%s)',
+    async (autoContinue, { onTestFinished }) => {
+      const { dir, ctx, detected } = await review(onTestFinished);
+      const context = {
+        ...stubCtx,
+        db: {
+          ...stubCtx.db,
+          query: { ...stubCtx.db.query, tasks: { findFirst: async () => ({ autoContinue }) } },
+        },
+      } as unknown as StepContext;
+      const added = KB + '/late.md';
+      await write(dir, added, 'new');
+      await expect(
+        kbCommitStep.apply(
+          context,
+          applyArgs(detected, {
+            commit: true,
+            additionalPaths: [mine],
+          }),
+        ),
+      ).rejects.toThrow(added);
+      const next = await kbCommitStep.detect!(ctx);
+      // The runner strips human-only keys before asking for defaults.
+      expect(
+        await kbCommitStep.reconcileReusedFormValues!(context, next, { commit: true }),
+      ).toMatchObject({ additionalPaths: [mine] });
+    },
+  );
 
   it('refuses a tick changed after detect before staging anything', async ({ onTestFinished }) => {
     const { dir, apply } = await review(onTestFinished);
