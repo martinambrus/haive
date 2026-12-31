@@ -224,32 +224,49 @@ function unvalidatedOriginCalls(
       return false;
     const argv = node.arguments[0];
     if (!argv || !ts.isArrayLiteralExpression(argv)) return false;
-    const fixed = [
-      'fetch',
-      null,
-      '--no-tags',
-      '--refmap=',
-      '--no-recurse-submodules',
-      '--no-write-fetch-head',
-      '--end-of-options',
-    ];
     if (
-      argv.elements.length !== 11 ||
-      fixed.some(
-        (value, i) =>
-          value !== null &&
-          (!ts.isStringLiteralLike(argv.elements[i + 2]!) ||
-            (argv.elements[i + 2] as ts.StringLiteral).text !== value),
-      )
+      argv.elements[0]?.getText(file) !== '...guard.argv' ||
+      argv.elements[1]?.getText(file) !== '...(credential?.argv ?? [])'
     )
       return false;
-    if (
-      argv.elements[9]?.getText(file) !== 'source.address' ||
-      !/^\.\.\.refs\.map\(\(r\) => `\+\$\{r\.source\}:\$\{r\.destination\}`\)$/.test(
-        argv.elements[10]!.getText(file),
+    const isProbe = argv.elements[2]?.getText(file) === "'ls-remote'";
+    if (isProbe) {
+      if (
+        argv.elements.length !== 7 ||
+        argv.elements[3]?.getText(file) !== "'--exit-code'" ||
+        argv.elements[4]?.getText(file) !== "'--'" ||
+        argv.elements[5]?.getText(file) !== 'source.address' ||
+        argv.elements[6]?.getText(file) !== 'ref.source'
       )
-    )
-      return false;
+        return false;
+    } else {
+      const fixed = [
+        'fetch',
+        null,
+        '--no-tags',
+        '--refmap=',
+        '--no-recurse-submodules',
+        '--no-write-fetch-head',
+        '--end-of-options',
+      ];
+      if (
+        argv.elements.length !== 11 ||
+        fixed.some(
+          (value, i) =>
+            value !== null &&
+            (!ts.isStringLiteralLike(argv.elements[i + 2]!) ||
+              (argv.elements[i + 2] as ts.StringLiteral).text !== value),
+        )
+      )
+        return false;
+      if (
+        argv.elements[9]?.getText(file) !== 'source.address' ||
+        !/^\.\.\.refs\.map\(\(r\) => `\+\$\{r\.source\}:\$\{r\.destination\}`\)$/.test(
+          argv.elements[10]!.getText(file),
+        )
+      )
+        return false;
+    }
     let owner: ts.Node | undefined = node.parent;
     while (owner && !(ts.isFunctionDeclaration(owner) && owner.name?.text === 'fetchScanRefs'))
       owner = owner.parent;

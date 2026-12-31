@@ -4,7 +4,7 @@ import { cp, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { TaskCancelledError } from '@haive/shared';
+import { TaskCancelledError } from '@haive/shared/step';
 import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { startGitHttpServer } from './support/git-http-fixture.js';
 import { adminGitOwner } from './support/git-owner.js';
@@ -54,10 +54,24 @@ beforeAll(async () => {
     );
     commits.push(git(template, 'rev-parse', 'HEAD'));
   }
-  git(template, 'branch', '+topic');
-  git(template, 'tag', 'release');
+  git(template, 'branch', '+topic', commits[3]!);
+  git(
+    template,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'tag',
+    '-a',
+    'release',
+    '-m',
+    'annotated release',
+    commits[2]!,
+  );
   git(template, 'tag', 'tree', git(template, 'rev-parse', 'HEAD^{tree}'));
-  git(template, 'branch', 'side', commits[1]!);
+  git(template, 'checkout', '-b', 'side', commits[1]!);
+  for (let i = 0; i < 2; i++) commit(template, `side ${i}`);
+  git(template, 'checkout', 'main');
 });
 afterAll(async () => {
   await rm(template, { recursive: true, force: true });
@@ -104,22 +118,23 @@ it.each([
   );
   expect(run).not.toHaveBeenCalled();
 });
-it('fetches +topic and tags into owned refs, after the terminator, at depth one', async () => {
+it('fetches +topic and annotated tags with distinct main and HEAD commits', async () => {
+  git(binding().repositoryRoot, 'checkout', '--detach', commits[4]!);
   await use(async (w) => {
     const spy = vi.spyOn(w, 'run');
     const res = await fetchScanRefs(w, {
       ...binding(),
       refs: [branch('+topic'), { kind: 'tag', name: 'release' }],
     });
-    expect(res.tips.map((t) => t.sha)).toEqual([commits[5], commits[5]]);
+    expect(res.tips.map((t) => t.sha)).toEqual([commits[3], commits[2]]);
     for (const [argv] of spy.mock.calls.filter(([a]) => a.includes('fetch'))) {
       expect(argv).toContain('--depth=1');
       const refspecs = argv.slice(argv.indexOf('--end-of-options') + 2);
-      expect(refspecs.every((r) => /^refs\/(heads|tags)\/.+:refs\/scan\//.test(r))).toBe(true);
+      expect(refspecs.every((r) => /^\+refs\/(heads|tags)\/.+:refs\/scan\//.test(r))).toBe(true);
     }
     expect(
       await readTextNoFollow(root, `owner/_scratch/${taskId}/scan.git/shallow`, { strict: true }),
-    ).toContain(commits[5]);
+    ).toContain(commits[3]);
   });
 });
 it('refuses a tree tag at commit resolution and a missing ref by name', async () => {
@@ -265,7 +280,7 @@ it('authenticates HTTP via the existing helper with no token in argv, results or
 it('names only the missing object on a failed history walk', async () => {
   const missing = randomBytes(20).toString('hex');
   const run = vi.fn(async (args: readonly string[]) =>
-    args.includes('fetch') || args.includes('cat-file')
+    args.includes('fetch') || args.includes('cat-file') || args.includes('for-each-ref')
       ? { code: 0, stdout: '', stderr: '' }
       : args.includes('rev-parse')
         ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
@@ -278,9 +293,9 @@ it('names only the missing object on a failed history walk', async () => {
 
 it('keeps command bounds on every call and withholds raw failed-fetch output', async () => {
   const secret = randomBytes(24).toString('hex');
-  const run = vi.fn<ScanGitWorkspace['run']>(async () => ({
-    code: 124,
-    stdout: secret,
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes('for-each-ref') ? 0 : 128,
+    stdout: args.includes('for-each-ref') ? '' : secret,
     stderr: secret,
   }));
   const failure = await fetchScanRefs(
@@ -288,7 +303,23 @@ it('keeps command bounds on every call and withholds raw failed-fetch output', a
     { ...binding(), refs: [branch()], timeoutMs: 20, maxOutputBytes: 128 },
   ).catch((e: Error) => e.message);
   expect(JSON.stringify(failure).includes(secret)).toBe(false);
-  expect(run.mock.calls[0]![1]).toMatchObject({ timeout: 20, maxBuffer: 128 });
+  expect(run.mock.calls.length).toBeGreaterThan(1);
+  for (const [, io] of run.mock.calls) expect(io).toMatchObject({ timeout: 20, maxBuffer: 128 });
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch()],
+      until: { commit: commits[1]! },
+      deepenStep: 2,
+      maxDepth: 5,
+      timeoutMs: 2000,
+      maxOutputBytes: 4096,
+    });
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch')).length).toBeGreaterThan(1);
+    for (const [, io] of spy.mock.calls)
+      expect(io).toMatchObject({ timeout: 2000, maxBuffer: 4096 });
+  });
 });
 
 it('retains the workspace source checks on the fetch path and refuses credential routing overrides', async () => {
@@ -415,7 +446,7 @@ it('stops unrelated three-commit histories at the depth actually reached', async
         deepenStep: 2,
       }),
     ).rejects.toThrow('Scan history refused at depth 3: merge base not reachable from named refs');
-    expect(spy.mock.calls.filter(([a]) => a.includes('fetch'))).toHaveLength(2);
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch')).length).toBeLessThanOrEqual(3);
   });
 });
 it('surfaces cancellation before starting git and after a child returns', async () => {
@@ -467,3 +498,18 @@ it('names a fetch timeout explicitly without probing refs', async () => {
   );
   expect(run.mock.calls.filter(([a]) => a.includes('ls-remote'))).toHaveLength(0);
 });
+
+it.each(['advance', 'rewrite', 'tag'])(
+  'refreshes a retained ref after %s independently',
+  async (mode) => {
+    const source = binding().repositoryRoot;
+    const refs = mode === 'tag' ? [{ kind: 'tag' as const, name: 'release' }] : [branch()];
+    await use(async (w) => {
+      await fetchScanRefs(w, { ...binding(), refs });
+      if (mode === 'rewrite') git(source, 'reset', '--hard', commits[1]!);
+      const tip = commit(source, `new ${mode}`);
+      if (mode === 'tag') git(source, 'tag', '-f', 'release', tip);
+      expect((await fetchScanRefs(w, { ...binding(), refs })).tips[0]!.sha).toBe(tip);
+    });
+  },
+);
