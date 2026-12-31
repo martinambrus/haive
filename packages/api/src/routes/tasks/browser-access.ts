@@ -326,6 +326,8 @@ browserAccessRoutes.post('/:id/ddev/resolve-restore', async (c) => {
       409,
     );
   // Startup can replace the restore receipt while the decision waits for the boot turn.
+  // An ensure can still queue after this read. The worker rechecks the selected
+  // receipt under the exclusive boot turn before dispatching Restore.
   if (action === 'restore' && (await runtimeEnsureInFlight(taskId)))
     return c.json(
       {
