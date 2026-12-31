@@ -811,6 +811,7 @@ describe('infrastructure failures in a task job', () => {
     'CONNECTION_DESTROYED',
     'CONNECTION_ENDED',
     'ECONNRESET',
+    'ENOTFOUND',
     REDIS_UNAVAILABLE_CODE,
   ])('leaves the task open on %s', async (code) => {
     const error = new Error('wrapper', { cause: fault(code) });

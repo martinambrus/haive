@@ -15,6 +15,7 @@ const RETRYABLE_TASK_CODES = new Set([
   'EHOSTUNREACH',
   'ENETUNREACH',
   'EAI_AGAIN',
+  'ENOTFOUND',
   '40001',
   '40P01',
   '57P01',
