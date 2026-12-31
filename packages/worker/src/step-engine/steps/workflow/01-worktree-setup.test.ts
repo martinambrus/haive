@@ -475,6 +475,26 @@ it.each(['before', 'after'])('recovers a setup interrupted %s the rename', async
   }
 });
 
+it('says nothing was saved when moving the orphan fails', async () => {
+  const root = await setupRepo();
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    const { dir, apply, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    move.mockRejectedValueOnce(new Error('interrupted'));
+    let warning: string | null = null;
+    fake.hooks.beforeCommit = () => {
+      warning = applyWarningPatch(warning, fake.rows(schema.taskSteps)[0]?.warningMessage);
+    };
+    await expect(apply()).rejects.toThrow(/could not move.*aside/i);
+    expect(warning).toMatch(/could not move.*nothing was saved/is);
+    expect(warning).not.toContain('Check the saved copy');
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('leaves the source in place if committing the intent fails', async () => {
   const root = await setupRepo();
   try {

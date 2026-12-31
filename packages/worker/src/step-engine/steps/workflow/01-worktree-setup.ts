@@ -261,7 +261,7 @@ function sourceId({ dev, ino }: FileIdentity): string {
 // The same note on a resumed row is deduplicated by appendStepWarning. A Retry
 // that cleared the warning or opened another row needs the target again.
 function setAsideNote(worktreePath: string, saved: string): string {
-  return `Haive chose ${code(saved)} to save what was at ${code(worktreePath)} before setup. Check the saved copy for work you want to keep before removing it.`;
+  return `Haive chose ${code(saved)} to save what was at ${code(worktreePath)} before setup. If the move succeeds, check the copy for work you want to keep before removing it.`;
 }
 
 async function recoverSetAsides(ctx: StepContext): Promise<void> {
@@ -336,7 +336,7 @@ async function setAsideWorktree(
         'Could not move an unregistered worktree path aside',
       );
       const reason = `Haive could not move aside the entry at ${code(worktreePath)}.`;
-      await appendStepWarning(tx, ctx.taskStepId, reason);
+      await appendStepWarning(tx, ctx.taskStepId, `${reason} Nothing was saved to ${code(saved)}.`);
       await tx.insert(schema.taskEvents).values({
         taskId: ctx.taskId,
         taskStepId: ctx.taskStepId,
