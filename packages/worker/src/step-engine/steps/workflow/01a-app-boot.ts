@@ -19,6 +19,7 @@ import {
 } from '../../../sandbox/app-runner.js';
 import {
   appLaunchFailure,
+  bootCommandDetails,
   scrubAppOutput,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -555,10 +556,10 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
         if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
           throw err;
-        const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
+        const { projectDir, container } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
         const message = appLaunchFailure(err, projectDir);
         ctx.logger.warn(
-          { taskId: ctx.taskId, ...safeErrorDetails(err) },
+          { taskId: ctx.taskId, container, ...safeErrorDetails(err), ...bootCommandDetails(err) },
           'app-runner launch failed',
         );
         return {

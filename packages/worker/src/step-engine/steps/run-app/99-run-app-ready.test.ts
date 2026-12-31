@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { silentAppFailure } from '../../../../test/support/silent-app.js';
 import { DdevRestoreRefused } from '../../../sandbox/ddev-runner.js';
 
 const m = vi.hoisted(() => ({
@@ -146,6 +147,20 @@ describe('run-app ready gate runtime bring-up', () => {
     );
     expect(err, 'the cancel was swallowed as a runtime bring-up miss').not.toBeNull();
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
+  });
+
+  it('identifies the silent runner in the bring-up warning', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(await silentAppFailure());
+    await detect();
+    expect(warn).toHaveBeenCalledWith(
+      {
+        errorClass: 'AppDidNotAnswerError',
+        taskId: 'task-1',
+        container: 'app',
+        reason: 'app_unresponsive',
+      },
+      'run-app-ready: runtime/browser bring-up failed',
+    );
   });
 
   it('still renders the gate without an app when an ordinary error only says the task was cancelled', async () => {

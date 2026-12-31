@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import { CONFIG_KEYS, configService } from '@haive/shared';
+import { bootFailureDetails } from '../../../sandbox/boot-failure.js';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   TaskCancelledError,
@@ -182,7 +183,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       if (runtimeFailed && err instanceof DdevRestoreRefused && err.reason === 'restore_failed')
         restoreRefusal = safeErrorMessage(err);
       ctx.logger.warn(
-        { errorClass: safeErrorDetails(err).name, taskId: ctx.taskId },
+        { errorClass: safeErrorDetails(err).name, taskId: ctx.taskId, ...bootFailureDetails(err) },
         'run-app-ready: runtime/browser bring-up failed',
       );
     }

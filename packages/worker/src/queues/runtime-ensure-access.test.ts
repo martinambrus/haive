@@ -273,6 +273,26 @@ describe('an app that fails to boot', () => {
       expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
     });
 
+    it.each([
+      [
+        { killed: true, signal: 'SIGTERM' },
+        { reason: 'timed_out', signal: 'SIGTERM' },
+      ],
+      [
+        { killed: false, signal: 'SIGTERM' },
+        { reason: 'signal', signal: 'SIGTERM' },
+      ],
+      [{ code: 23 }, { reason: 'nonzero_exit', exitCode: 23 }],
+    ])('logs the runner and relaunch command failure %j', async (termination, expected) => {
+      h.launch.mockRejectedValueOnce(
+        Object.assign(new Error('private command'), termination, { stderr: 'private output' }),
+      );
+      await ensureRuntimeForTask('task');
+      const { err, ...fields } = h.bootWarn.mock.calls[0]![0];
+      expect(fields).toEqual({ taskId: 'task', container: 'app', ...expected });
+      expect(JSON.stringify(serializeBootError(err))).not.toContain('private');
+    });
+
     it('retains the class and code of a marked relaunch cause without its text', async () => {
       const cause = withToolOutput(Object.assign(new TypeError('private output'), { code: 23 }));
       h.launch.mockRejectedValueOnce(cause);
@@ -412,6 +432,10 @@ describe('an app that fails to boot', () => {
         const result = await ensureRuntimeForTask('task', { needsDesktop });
         expect(h.launch).toHaveBeenCalledOnce();
         expect(result).toEqual(failure(expect.stringContaining('did not answer')));
+        expect(h.bootWarn).toHaveBeenCalledWith(
+          expect.objectContaining({ container: 'app', reason: 'app_unresponsive' }),
+          expect.any(String),
+        );
         expect(h.appDesktop).not.toHaveBeenCalled();
         expect(h.appUrls).not.toHaveBeenCalled();
       },
@@ -453,8 +477,22 @@ describe('an app that fails to boot', () => {
       stderr: 'first\nlater /host/private\npostgres://admin:secret@db/app',
     });
     const logged = serializeBootError(err) as Record<string, unknown>;
-    expect(logged).toEqual({ type: 'Error', code: 23 });
+    expect(logged).toEqual({ type: 'Error', code: 23, reason: 'nonzero_exit', exitCode: 23 });
     expect(JSON.stringify(logged)).not.toContain(cmd);
+  });
+
+  it('distinguishes an output limit from a timeout kill', () => {
+    const err = Object.assign(new Error('private command'), {
+      cmd: 'private command',
+      killed: true,
+      code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+      stderr: 'private output',
+    });
+    expect(serializeBootError(err)).toEqual({
+      type: 'Error',
+      reason: 'output_limit',
+      code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    });
   });
 
   it('withholds a spawn argument list and a colour-wrapped credential', () => {
@@ -464,7 +502,7 @@ describe('an app that fails to boot', () => {
       stderr: `\u001b[31m${secret}\u001b[0m`,
     });
     const logged = serializeBootError(err) as Record<string, unknown>;
-    expect(logged).toEqual({ type: 'Error' });
+    expect(logged).toEqual({ type: 'Error', reason: 'spawn_failed' });
     expect(JSON.stringify(logged)).not.toContain(secret);
   });
 

@@ -665,6 +665,14 @@ describe('08a app-health probe after a tester pass', () => {
     expect(out.passed).toBe(false);
     expect(out.fixScope).toBe('implementation');
     expect(out.failures[0]?.evidence).toContain('did not answer');
+    expect(warn).toHaveBeenCalledWith(
+      {
+        errorClass: 'AppDidNotAnswerError',
+        container: silentHandle.container,
+        reason: 'app_unresponsive',
+      },
+      'app health check failed during relaunch',
+    );
   });
 
   it('does not let a tester pass override a failed relaunch', async () => {

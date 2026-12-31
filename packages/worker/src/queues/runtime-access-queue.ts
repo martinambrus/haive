@@ -15,6 +15,7 @@ import { getBullRedis, getRedis } from '../redis.js';
 import { pendingDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
+import { bootFailureDetails, serializeBootError } from '../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
@@ -53,7 +54,10 @@ import { safeProcessor } from './safe-processor.js';
 // switches access off, and the runtime reaper asks again every pass, so a busy runner, or a
 // replacement that failed, is taken later.
 
-const log = logger.child({ module: 'runtime-access' });
+const log = logger.child(
+  { module: 'runtime-access' },
+  { serializers: { err: serializeBootError } },
+);
 
 /** Replacements owed, by task id: recorded before a runner is removed, dropped once it runs again or
  *  the task no longer wants it. Not the job's data, which goes with a failed job. */
@@ -325,8 +329,14 @@ async function replaceAppRunner(
       handle,
       { port: app.port, bootCommand: app.bootCommand, installCommand: app.installCommand },
       { anyStatus: true },
-    ).catch((err: unknown) => rethrowRelaunchFailure(err, handle.projectDir));
-    if (!answered) throw new Error(`The app of task ${taskId} did not answer after its relaunch`);
+    ).catch((err: unknown) => rethrowRelaunchFailure(err, handle.projectDir, handle.container));
+    if (!answered)
+      throw Object.assign(
+        new Error(`The app of task ${taskId} did not answer after its relaunch`),
+        {
+          bootDetails: { reason: 'app_unresponsive', container: handle.container },
+        },
+      );
   }
 }
 
@@ -510,7 +520,15 @@ export function startRuntimeAccessWorker(
     { connection: getBullRedis(), concurrency: 2 },
   );
   worker.on('failed', (job, err) => {
-    log.warn({ jobId: job?.id, taskId: job?.data?.taskId, err }, 'runtime-access job failed');
+    log.warn(
+      {
+        jobId: job?.id,
+        taskId: job?.data?.taskId,
+        ...bootFailureDetails(err),
+        err,
+      },
+      'runtime-access job failed',
+    );
   });
   return worker;
 }

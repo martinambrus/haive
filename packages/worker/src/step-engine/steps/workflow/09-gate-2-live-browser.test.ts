@@ -699,6 +699,10 @@ describe('gate-2 live browser on the app-runner', () => {
       appUrl: null,
       reason: expect.stringContaining('did not answer'),
     });
+    expect(warn).toHaveBeenCalledWith(
+      { errorClass: 'AppDidNotAnswerError', container: APP.container, reason: 'app_unresponsive' },
+      'gate-2 live browser bring-up failed',
+    );
     const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
     expect(form.infoSections).toContainEqual(
       expect.objectContaining({

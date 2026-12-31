@@ -52,7 +52,11 @@ export class AppRelaunchError extends Error {
 
 // A replacement job persists the thrown message itself. Keep typed deferrals intact,
 // but never send a command echo or raw stderr to its logs or the waiting panels.
-export function rethrowRelaunchFailure(err: unknown, projectDir: string): never {
+export function rethrowRelaunchFailure(
+  err: unknown,
+  projectDir: string,
+  container?: string,
+): never {
   if (isNotABootFailure(err)) throw err;
   const failure = new AppRelaunchError(
     bootFailureReason(err, ACCESS_FAILURE_REASON_MAX, projectDir),
@@ -60,5 +64,7 @@ export function rethrowRelaunchFailure(err: unknown, projectDir: string): never 
       cause: err,
     },
   );
+  if (container)
+    Object.assign(failure, { bootDetails: { reason: 'app_relaunch_failed', container } });
   throw isBootCommandError(err) ? withToolOutput(failure) : failure;
 }

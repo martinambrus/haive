@@ -1,3 +1,4 @@
+import { constants } from 'node:os';
 import { ConfigUnavailableError, stripAnsi } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
@@ -29,14 +30,27 @@ export function isBootCommandError(err: unknown): boolean {
   );
 }
 
-// A completed job has no failed-job log. The caller records the operation and
-// runner separately because marked errors retain only structural diagnostics.
-// An exec can also echo its output in the message and stack.
+export function bootCommandDetails(err: unknown) {
+  if (!isBootCommandError(err) || boundQueryError(err)) return {};
+  const { killed, signal, code } = err as Record<string, unknown>;
+  if (typeof code === 'number') return { reason: 'nonzero_exit', exitCode: code };
+  if (code === 'ETIMEDOUT') return { reason: 'timed_out' };
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { reason: 'output_limit' };
+  // Node also kills a child on buffer overflow, but that error carries a string code.
+  if (killed === true && signal === 'SIGTERM' && code == null)
+    return { reason: 'timed_out', signal };
+  if (typeof signal === 'string' && Object.hasOwn(constants.signals, signal))
+    return { reason: 'signal', signal };
+  return { reason: 'spawn_failed' };
+}
+
+// A completed job has no failed-job log. Preserve command termination details
+// here because the message and stack can both echo the command and its output.
 export function serializeBootError(err: unknown) {
   if (boundQueryError(err)) return serializeError(err);
   if (isBootCommandError(err)) {
     const { name, code } = safeErrorDetails(err);
-    return { type: name, code };
+    return { type: name, code, ...bootCommandDetails(err) };
   }
   const base = serializeError(err);
   return base && typeof base === 'object' ? redactBootFields(base) : base;
@@ -55,6 +69,17 @@ export function bootFailureDetails(err: unknown) {
   const { bootDetails } = (err ?? {}) as {
     bootDetails?: { reason?: string; container?: string; exitCode?: number };
   };
+  if (bootDetails?.reason === 'app_start_failed' || bootDetails?.reason === 'app_relaunch_failed') {
+    const command =
+      bootDetails.reason === 'app_relaunch_failed' && err instanceof Error ? err.cause : err;
+    return {
+      container: bootDetails.container,
+      reason: bootDetails.reason,
+      ...bootCommandDetails(command),
+    };
+  }
+  if (bootDetails?.reason === 'app_unresponsive')
+    return { container: bootDetails.container, reason: bootDetails.reason };
   if (bootDetails?.reason !== 'ddev_start_failed' && bootDetails?.reason !== 'ddev_resume_failed')
     return {};
   const { reason, container, exitCode } = bootDetails;

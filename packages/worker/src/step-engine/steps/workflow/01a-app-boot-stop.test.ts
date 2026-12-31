@@ -13,7 +13,7 @@ vi.mock('../../../sandbox/app-runner.js', async (importOriginal) => ({
 }));
 
 import { withAppRunnerTurn } from '../../../sandbox/app-runner.js';
-import { ConfigUnavailableError } from '@haive/shared';
+import { appRunnerName, ConfigUnavailableError } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeSizingError } from '../../../sandbox/runtime-caps.js';
@@ -145,6 +145,24 @@ describe('01a-app-boot app-runner launch', () => {
       signal: stop.signal,
     });
     expect(emitProgress).toHaveBeenCalledWith('waiting for a runtime slot');
+  });
+
+  it('logs the runner and the signal without exposing the failed command', async () => {
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(
+      Object.assign(new Error('private command'), { signal: 'SIGKILL', stderr: 'private output' }),
+    );
+    await appBootStep.apply({ ...(ctx as object), logger } as never, args);
+    expect(logger.warn).toHaveBeenCalledWith(
+      {
+        taskId: 'task-1',
+        container: appRunnerName('task-1'),
+        name: 'Error',
+        reason: 'signal',
+        signal: 'SIGKILL',
+      },
+      'app-runner launch failed',
+    );
   });
 
   it('shows only the app-runner project file and scrubbed stderr on launch failure', async () => {

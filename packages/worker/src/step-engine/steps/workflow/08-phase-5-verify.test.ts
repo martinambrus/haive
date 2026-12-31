@@ -1304,6 +1304,10 @@ describe('phase5VerifyStep.apply', () => {
         httpStatus: null,
         errorExcerpt: expect.stringContaining('did not answer'),
       });
+      expect(applyCtx.logger.warn).toHaveBeenCalledWith(
+        { errorClass: 'AppDidNotAnswerError', container: 'app', reason: 'app_unresponsive' },
+        'runtime smoke failed during app relaunch',
+      );
       expect(recordLedgerEntry.mock.calls[0]![3].text).toContain(
         'runtime smoke: the app did not answer',
       );

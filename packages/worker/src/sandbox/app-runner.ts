@@ -458,12 +458,21 @@ export async function ensureAppRunnerStarted(
     if (listeners.size === 0) log.info({ taskId }, line);
     for (const listen of listeners) listen(line);
   };
-  const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(appRunnerName(taskId), () => {
+  const container = appRunnerName(taskId);
+  const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(container, () => {
     // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
     if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
     return withSubpathInteractiveCheckout(repoSubpath, () =>
       ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, { ...opts, onProgress }),
-    );
+    ).catch((err: unknown) => {
+      // Replacement can fail before the new container starts. Keep log context
+      // out of the enumerable fields shared by all callers waiting for this boot.
+      if (err instanceof Error && Object.isExtensible(err) && !('bootDetails' in err))
+        Object.defineProperty(err, 'bootDetails', {
+          value: { reason: 'app_start_failed', container },
+        });
+      throw err;
+    });
   }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
   });

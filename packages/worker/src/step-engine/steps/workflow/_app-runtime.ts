@@ -276,12 +276,15 @@ async function ensureAppServingInner(
 
 // The runner can still host the agent's desktop when its app is broken.
 export class AppDidNotAnswerError extends Error {
+  readonly bootDetails;
+
   constructor(
     readonly handle: AppRunnerHandle,
     reason?: string,
   ) {
     super('The app did not answer after relaunch.' + (reason ? ' ' + reason : ''));
     this.name = 'AppDidNotAnswerError';
+    this.bootDetails = { reason: 'app_unresponsive', container: handle.container };
     if (reason) withToolOutput(this);
   }
 }
@@ -293,7 +296,7 @@ export async function ensureAppRunnerServing(
   app: RecordedApp,
 ): Promise<void> {
   const { answered, reason } = await runRelaunch(ctx, handle, app, { anyStatus: true }).catch(
-    (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir),
+    (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir, handle.container),
   );
   throwIfStopped(ctx);
   if (!answered) throw new AppDidNotAnswerError(handle, reason);
@@ -391,7 +394,7 @@ export async function launchRecordedApp(
   // A replay reports only that its base did not answer; its output is never shown.
   if (probe?.fresh) return { answered: false };
   ctx.logger.warn(
-    { taskId: ctx.taskId, reason: 'app_unresponsive' },
+    { taskId: ctx.taskId, container: handle.container, reason: 'app_unresponsive' },
     'app did not respond after relaunch',
   );
   // A failed install is advisory if the app still starts. Only surface the

@@ -96,6 +96,7 @@ import {
 } from '../../../sandbox/ddev-runner.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
+  bootFailureDetails,
   bootFailureReason,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -657,7 +658,10 @@ async function bringUpLiveBrowser(
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
       throw err;
-    ctx.logger.warn({ errorClass: safeErrorDetails(err).name }, '08a live browser bring-up failed');
+    ctx.logger.warn(
+      { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
+      '08a live browser bring-up failed',
+    );
     return {
       available: false,
       appUrl: detected.appUrl,
@@ -1240,7 +1244,7 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     if (err instanceof RuntimeAdmissionDeferredError) throw err;
-    const details = { errorClass: safeErrorDetails(err).name };
+    const details = { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) };
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
       ctx.logger.warn(details, 'app health check failed during relaunch');
       failures.push({ description: 'The application was unreachable.', evidence: err.message });

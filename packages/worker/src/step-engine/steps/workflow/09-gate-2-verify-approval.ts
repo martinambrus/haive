@@ -43,6 +43,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import {
   ACCESS_FAILURE_REASON_MAX,
+  bootFailureDetails,
   bootFailureReason,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -957,7 +958,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         throw err;
       if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
       ctx.logger.warn(
-        { errorClass: safeErrorDetails(err).name },
+        { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
         'gate-2 live browser bring-up failed',
       );
       // DDEV also boots the project during acquisition. Reject can report a project
