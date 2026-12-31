@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import type { Database } from '@haive/database';
 import { retainedComposedImageRefs } from '../lsp/composed-evidence.js';
@@ -94,7 +95,11 @@ export async function reapStaleComposedImages(
           return;
         const rm = await runner.remove(ref, { force: false });
         if (rm.ok) reaped += 1;
-        else log.warn({ ref, stderr: rm.stderr }, 'stale composed image removal failed (kept)');
+        else
+          log.warn(
+            { ref, ...toolFailureDetails(rm) },
+            'stale composed image removal failed (kept)',
+          );
       });
     }
     if (reaped > 0) {

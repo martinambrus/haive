@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
 import { randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
@@ -803,8 +804,7 @@ export async function removeOrphanedPreviousImage(
         providerId,
         previousDbTag,
         newTag,
-        stderr: removeResult.stderr,
-        error: removeResult.error,
+        ...toolFailureDetails(removeResult),
       },
       'failed to remove orphaned previous sandbox image',
     );

@@ -81,7 +81,7 @@ async function readStages(worktreePath: string, path: string): Promise<Map<Stage
     const blob = await gitRun(worktreePath, ['cat-file', 'blob', m[1]!], undefined, BYTES);
     if (blob.code !== 0) {
       logger.warn(
-        { worktreePath, path, detail: (blob.stderr || blob.stdout).trim() },
+        { worktreePath, path, code: blob.code, reason: blob.noExit ?? 'blob_read_failed' },
         'projection merge blob could not be read; leaving the path unmerged',
       );
       return new Map();
@@ -146,7 +146,7 @@ function writeFailed(
 ): boolean {
   if (res.code === 0) return false;
   logger.warn(
-    { worktreePath, path, operation, detail: (res.stderr || res.stdout).trim() },
+    { worktreePath, path, operation, code: res.code, reason: res.noExit ?? 'write_failed' },
     'projection merge operation failed',
   );
   return true;

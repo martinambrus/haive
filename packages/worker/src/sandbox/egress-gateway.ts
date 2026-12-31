@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -83,10 +84,7 @@ export async function createEgressGateway(
       try {
         const result = await runDocker(args, { ignoreFailure: true });
         if (result.exitCode !== 0) {
-          log.warn(
-            { exitCode: result.exitCode, name, stderr: tail(result.stderr, 300) },
-            `failed to remove ${what}`,
-          );
+          log.warn({ name, ...toolFailureDetails(result) }, `failed to remove ${what}`);
         }
       } catch (err) {
         log.warn({ err, name }, `failed to remove ${what}`);

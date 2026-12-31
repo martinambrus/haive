@@ -1,9 +1,14 @@
+import { toolFailureDetails } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import type { Database } from '@haive/database';
 import { imageRepo, installLabel, logger } from '@haive/shared';
 import { removeOrphanedPreviousImage } from '../queues/cli-exec/images.js';
-import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
+import {
+  defaultDockerRunner,
+  type DockerRunner,
+  type DockerRemoveResult,
+} from './docker-runner.js';
 import { CORE_IDENTITY_LABEL } from './sandbox-core-image.js';
 
 const log = logger.child({ module: 'sandbox-image-reaper' });
@@ -26,7 +31,7 @@ export function selectProviderImageRefs(refs: string[]): string[] {
 function docker(
   args: string[],
   timeoutMs: number,
-): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+): Promise<DockerRemoveResult & { stdout: string }> {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -36,11 +41,17 @@ function docker(
     onChildText(child, 'stderr', (text) => (stderr += text));
     child.on('error', (err) => {
       clearTimeout(timer);
-      resolve({ ok: false, stdout, stderr: stderr || err.message });
+      resolve({
+        ok: false,
+        exitCode: null,
+        error: err.message,
+        stdout,
+        stderr: stderr || err.message,
+      });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ ok: code === 0, stdout, stderr });
+      resolve({ ok: code === 0, exitCode: code, stdout, stderr });
     });
   });
 }
@@ -62,7 +73,12 @@ const defaultDeps: SandboxImageReaperDeps = {
     ...defaultDockerRunner,
     async remove(ref) {
       const result = await docker(['image', 'rm', ref], 30_000);
-      return { ok: result.ok, stderr: result.stderr };
+      return {
+        ok: result.ok,
+        exitCode: result.exitCode,
+        error: result.error,
+        stderr: result.stderr,
+      };
     },
   },
 };
@@ -98,7 +114,7 @@ export async function reapOrphanedSandboxImages(
 
 export interface SupersededCoreReaperDeps {
   listSupersededCoreIds: () => Promise<string[]>;
-  remove: (id: string) => Promise<{ ok: boolean; stderr: string }>;
+  remove: (id: string) => Promise<DockerRemoveResult>;
 }
 
 const defaultCoreDeps: SupersededCoreReaperDeps = {
@@ -125,7 +141,7 @@ const defaultCoreDeps: SupersededCoreReaperDeps = {
   },
   async remove(id) {
     const result = await docker(['image', 'rm', id], 30_000);
-    return { ok: result.ok, stderr: result.stderr };
+    return { ok: result.ok, exitCode: result.exitCode, error: result.error, stderr: result.stderr };
   },
 };
 
@@ -144,7 +160,7 @@ export async function reapSupersededSandboxCores(
     for (const id of await deps.listSupersededCoreIds()) {
       const result = await deps.remove(id);
       if (result.ok) removed += 1;
-      else log.debug({ id, stderr: result.stderr.trim() }, 'superseded sandbox base image kept');
+      else log.debug({ id, ...toolFailureDetails(result) }, 'superseded sandbox base image kept');
     }
     if (removed > 0) log.info({ removed }, 'superseded sandbox base images removed');
   } catch (err) {

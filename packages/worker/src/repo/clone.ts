@@ -687,14 +687,14 @@ export async function extractArchive(
           try {
             // exit 1 = warnings only (a non-ASCII filename header mismatch); files are still
             // extracted.
-            const { exitCode, stderr } = await runTool(
+            const { exitCode } = await runTool(
               'unzip',
               ['-q', '-o', childFd(FIRST_SLOT + 1), '-d', childFd(FIRST_SLOT)],
               { fds: [inner, readable.fh], okExits: [0, 1] },
             );
             if (exitCode !== 0) {
               logger.warn(
-                { cmd: 'unzip', exit: exitCode, stderr: stderr.trim() },
+                { cmd: 'unzip', exit: exitCode, reason: 'archive_warning' },
                 'extract completed with warnings',
               );
             }

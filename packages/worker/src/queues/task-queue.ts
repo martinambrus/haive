@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../tool-output-error.js';
 import { KnowledgeRevertError } from '../step-engine/steps/workflow/_kb-commit.js';
 import { revertSkippedKnowledge } from './kb-skip.js';
 import {
@@ -1760,11 +1761,10 @@ async function cleanupTaskEnvImage(
     logger.warn(
       {
         taskId,
-        reason,
+        cleanupReason: reason,
         imageTag: tpl.imageTag,
         envTemplateId,
-        stderr: result.stderr,
-        error: result.error,
+        ...toolFailureDetails(result),
       },
       'env image removal failed',
     );
@@ -5660,7 +5660,7 @@ async function handleCleanupRepoResources(
         const result = await defaultDockerRunner.remove(imageTag);
         if (!result.ok) {
           logger.warn(
-            { envTemplateId, imageTag, stderr: result.stderr },
+            { envTemplateId, imageTag, ...toolFailureDetails(result) },
             'repo-cleanup: env image removal failed',
           );
           continue;

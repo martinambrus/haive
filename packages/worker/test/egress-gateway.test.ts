@@ -379,17 +379,17 @@ describe('labels and cleanup logging (T868 item 2)', () => {
     await g.cleanup();
   });
 
-  it('warns with exit code, name and stderr when a removal exits non-zero', async () => {
+  it('warns with exit code, name and reason when a removal exits non-zero', async () => {
     const g = await gw.createEgressGateway({ domains: [], ips: [] });
     h.fake.route = (args) =>
       args[0] === 'rm' || args[1] === 'rm' ? { code: 1, stderr: 'busy' } : undefined;
     await expect(g.cleanup()).resolves.toBeUndefined();
     const warns = h.log.warn.mock.calls.map((c) => c[0]);
     expect(warns).toContainEqual(
-      expect.objectContaining({ exitCode: 1, name: g.proxyHost, stderr: 'busy' }),
+      expect.objectContaining({ exitCode: 1, name: g.proxyHost, reason: 'nonzero_exit' }),
     );
     expect(warns).toContainEqual(
-      expect.objectContaining({ exitCode: 1, name: g.networkName, stderr: 'busy' }),
+      expect.objectContaining({ exitCode: 1, name: g.networkName, reason: 'nonzero_exit' }),
     );
   });
 

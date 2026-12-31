@@ -127,8 +127,7 @@ describe('usableCheckout tells "not usable" from "git gave no answer"', () => {
     expect(await usableCheckout(dir)).toEqual(needsRepair);
   });
 
-  // Display only: what git said is for whoever reads the log; nothing branches on it.
-  it('a HEAD read that exits other than 0 or 1 logs what git said, beside the checkout', async () => {
+  it('a HEAD read that exits other than 0 or 1 logs the status beside the checkout', async () => {
     const dir = await intact();
     shim = await failGit(['rev-parse', '--verify', '--quiet', 'HEAD'], {
       exit: 128,
@@ -136,12 +135,12 @@ describe('usableCheckout tells "not usable" from "git gave no answer"', () => {
     });
     expect(await usableCheckout(dir)).toEqual({ unknown: 'git exited 128', repairNeeded: true });
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ dest: dir, stderr: 'fatal: simulated HEAD failure' }),
+      { dest: dir, code: 128, reason: 'git exited 128' },
       expect.any(String),
     );
   });
 
-  it('logs what git said about HEAD trimmed and cut to 500 characters', async () => {
+  it('omits long HEAD diagnostics from the log', async () => {
     const dir = await intact();
     shim = await failGit(['rev-parse', '--verify', '--quiet', 'HEAD'], {
       exit: 2,
@@ -149,7 +148,7 @@ describe('usableCheckout tells "not usable" from "git gave no answer"', () => {
     });
     expect(await usableCheckout(dir)).toEqual({ unknown: 'git exited 2', repairNeeded: true });
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ dest: dir, stderr: 'x'.repeat(500) }),
+      { dest: dir, code: 2, reason: 'git exited 2' },
       expect.any(String),
     );
   });
@@ -432,24 +431,23 @@ describe('usableCheckout tells "not usable" from "git gave no answer"', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  // Display only: what git said is for whoever reads the log; nothing branches on it.
-  it('an unknown that git exited non-zero for logs what git said, beside the checkout', async () => {
+  it('an unknown that git exited non-zero for logs the status beside the checkout', async () => {
     const dir = await intact();
     await corruptConfig(dir);
     expect(await cdupExit(dir)).toBe(128);
     expect(await usableCheckout(dir)).toEqual(needsRepair);
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ dest: dir, stderr: expect.stringMatching(/\S/) }),
+      { dest: dir, code: 128, reason: 'git exited 128' },
       expect.any(String),
     );
   });
 
-  it('logs what git said trimmed and cut to 500 characters', async () => {
+  it('omits long checkout diagnostics from the log', async () => {
     const dir = await intact();
     shim = await failGit(['rev-parse', '--show-cdup'], { stderr: `\n  ${'x'.repeat(2000)}  \n` });
     expect(await usableCheckout(dir)).toEqual(needsRepair);
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ dest: dir, stderr: 'x'.repeat(500) }),
+      { dest: dir, code: 128, reason: 'git exited 128' },
       expect.any(String),
     );
   });

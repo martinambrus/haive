@@ -51,11 +51,7 @@ import {
 } from '../project-state/set-aside.js';
 import { mergeBlockers } from './merge-blockers.js';
 import { code } from '../step-engine/markdown-literal.js';
-import {
-  fastForwardCheckout,
-  fastForwardDiagnostic,
-  interruptionNotice,
-} from '../step-engine/fast-forward.js';
+import { fastForwardCheckout, interruptionNotice } from '../step-engine/fast-forward.js';
 import { lockPlanMirror, seedPlanBaseFromCheckout } from '../plan/mirror.js';
 import { lockProjectState, recoverProjectStateWrite } from '../project-state/write.js';
 import { handBackAfterMove, mergeBlockerPaths } from '../step-engine/git-merge.js';
@@ -304,10 +300,8 @@ export async function usableCheckout(
         'checkout structure unreadable after git failed; leaving it unknown',
       );
     }
-    // Git's own words tell a corrupt config from an ownership refusal. For the reader of the log
-    // only: nothing branches on them.
     logger.warn(
-      { dest, stderr: cdup.stderr.trim().slice(0, 500) },
+      { dest, code: cdup.code, reason: whyNoAnswer(cdup) },
       'git exited non-zero over a checkout nothing proves dead; leaving it unknown',
     );
     return { unknown: whyNoAnswer(cdup), repairNeeded: true };
@@ -323,9 +317,8 @@ export async function usableCheckout(
     };
   }
   if (gitGaveNoAnswer(head)) return { unknown: whyNoAnswer(head) };
-  // For the reader of the log only: nothing branches on git's words.
   logger.warn(
-    { dest, stderr: head.stderr.trim().slice(0, 500) },
+    { dest, code: head.code, reason: whyNoAnswer(head) },
     'git exited other than 0 or 1 reading HEAD; leaving the checkout unknown',
   );
   return { unknown: whyNoAnswer(head), repairNeeded: true };
@@ -584,7 +577,8 @@ async function fastForwardInMove(
         logger.warn(
           {
             repositoryId: payload.repositoryId,
-            stderr: fastForwardDiagnostic(merged.stderr || merged.stdout),
+            code: merged.code,
+            reason: whyNoAnswer(merged),
           },
           'refresh fast-forward recovery is on hold',
         );
@@ -594,7 +588,7 @@ async function fastForwardInMove(
       const interrupted = interruptionNotice(merged);
       if (interrupted) {
         logger.warn(
-          { repositoryId: payload.repositoryId, stderr: fastForwardDiagnostic(merged.stderr) },
+          { repositoryId: payload.repositoryId, code: merged.code, reason: whyNoAnswer(merged) },
           'refresh interrupted',
         );
         return `Not refreshed: ${interrupted}`;

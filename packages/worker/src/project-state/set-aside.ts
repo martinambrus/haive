@@ -1390,7 +1390,7 @@ export async function recoverAfterMoveFailure(
   if (head.code !== 0 || head.stdout.trim() !== before) {
     if (head.code !== 0) {
       logger.warn(
-        { repositoryId, head: (head.stderr || head.stdout).trim().split('\n')[0] },
+        { repositoryId, code: head.code, reason: head.noExit ?? 'head_read_failed' },
         'HEAD not readable after a failed move; re-syncing instead of putting files back',
       );
     }

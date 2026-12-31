@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../tool-output-error.js';
 import { and, eq, inArray, isNotNull, notInArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -89,7 +90,7 @@ export async function reapOrphanEnvTemplates(
         const rm = await runner.remove(o.imageRef);
         if (!rm.ok) {
           logger.warn(
-            { envTemplateId: o.id, imageRef: o.imageRef, stderr: rm.stderr },
+            { envTemplateId: o.id, imageRef: o.imageRef, ...toolFailureDetails(rm) },
             'orphan env image removal failed (left in place)',
           );
         }

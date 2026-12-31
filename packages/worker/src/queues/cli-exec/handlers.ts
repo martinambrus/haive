@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../../tool-output-error.js';
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { calculateInvocationCompletion } from './invocation-completion.js';
@@ -1533,8 +1534,7 @@ async function buildImage(
             providerId,
             imageTag,
             previousImageId,
-            stderr: removeResult.stderr,
-            error: removeResult.error,
+            ...toolFailureDetails(removeResult),
           },
           'failed to remove previous sandbox image',
         );

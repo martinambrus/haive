@@ -214,7 +214,8 @@ it('a failed blob warns and keeps the plan unmerged', async () => {
   expect(warning).toHaveBeenCalledWith(
     expect.objectContaining({
       path: PLAN_JSON,
-      detail: expect.stringContaining('simulated failure'),
+      code: 128,
+      reason: 'blob_read_failed',
     }),
     expect.stringMatching(/blob.*could not be read/),
   );
@@ -288,7 +289,8 @@ it.each([
       expect.objectContaining({
         path: file,
         operation,
-        detail: expect.stringContaining('simulated failure'),
+        code: 128,
+        reason: 'write_failed',
       }),
       expect.stringMatching(/projection.*failed/),
     );
@@ -316,7 +318,8 @@ it('a failed markdown render write warns without claiming plan.json gave nothing
     expect.objectContaining({
       path: md,
       operation: 'hash-object',
-      detail: expect.stringContaining('simulated failure'),
+      code: 128,
+      reason: 'write_failed',
     }),
     expect.stringMatching(/projection.*failed/),
   );
