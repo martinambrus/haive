@@ -150,6 +150,16 @@ async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: K
       if (expected !== undefined ? matchesKnowledgeWrite(entry, expected) : legacy.has(entry.path))
         paths.add(entry.path);
     }
+    // Replay can prove an operation ran without attesting the current bytes.
+    // Leave its deletions for review too, even if a measured run also removed them.
+    const incomplete =
+      out.knowledgeWriteHashes && out.written?.some((path) => !out.knowledgeWriteHashes?.[path]);
+    if (incomplete) {
+      for (const path of deleted) {
+        paths.delete(path);
+        measured.delete(path);
+      }
+    }
   }
   return {
     automatic: [...paths],

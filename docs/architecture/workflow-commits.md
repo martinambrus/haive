@@ -202,7 +202,8 @@ task's worktree hold uncommitted changes: a Retry of the learning step can repor
 earlier run's edits stand. A task with no worktree is not checked, since edits at the repository root
 may be the person's own.
 
-11b automatically includes Haive's learning writes and deletions and the files from accepted
+11b automatically includes Haive's learning writes and deletions. If a replay leaves a
+written learning without a hash, its deletions also need review. 11b includes files from accepted
 01e and step 11 proposals that were clean before the run and still match its end snapshot.
 A skipped, declined or unmeasured run grants no automatic selection. Other dirty files stay
 unchecked. Auto-continue pauses for edits to a measured proposal and preselects those files

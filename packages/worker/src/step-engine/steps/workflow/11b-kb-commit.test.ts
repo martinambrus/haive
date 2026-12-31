@@ -8,6 +8,8 @@ import { extractFormDefaults } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { afterAll, beforeAll, afterEach, describe, it, expect, vi } from 'vitest';
+import { phase8LearningStep } from './11-phase-8-learning.js';
+import * as promotions from '../_global-kb-promote.js';
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
 import type { StepContext, StepApplyArgs } from '../../step-definition.js';
 import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
@@ -46,7 +48,7 @@ async function initRepo(): Promise<string> {
 // reads db.query.users.findFirst; returning undefined makes it fall back to the built-in
 // identity, so no git config needed.
 const stubCtx = {
-  logger: { info: () => {} },
+  logger: { info: () => {}, warn: () => {} },
   userId: 'u1',
   db: { query: { users: { findFirst: async () => undefined } } },
 } as unknown as StepContext;
@@ -116,7 +118,7 @@ describe('11b knowledge changes', () => {
   async function setup(opts: { worktree?: boolean } = {}) {
     const dir = await mkdtemp(path.join(tmpdir(), 'kb-commit-'));
     await cp(seed, dir, { recursive: true });
-    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    const fake = createFakeDb({ taskSteps: schema.taskSteps, taskEvents: schema.taskEvents });
     const taskId = randomUUID();
     const worktree = opts.worktree === false ? {} : { worktreePath: dir };
     fake.insert(schema.taskSteps, {
@@ -378,6 +380,55 @@ describe('11b knowledge changes', () => {
       expect(options.includes(lesson)).toBe(status === 'skipped');
     },
   );
+
+  it('keeps a replayed deletion and replacement together under auto-continue', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx, fake } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const old = '.haive-data/learnings/old.md';
+    await mkdir(path.dirname(path.join(dir, old)), { recursive: true });
+    await write(dir, old, '# Old lesson');
+    await git(dir, ['add', '--', old]);
+    await git(dir, ['commit', '-m', 'old']);
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    vi.spyOn(promotions, 'clearTaskPromotedDrafts').mockResolvedValue(0);
+    vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    const learning = {
+      ...ctx,
+      taskStepId: randomUUID(),
+      round: 1,
+    };
+    const args = {
+      detected: { existingLearnings: [], existingSkills: [], isBugFix: false },
+      llmOutput: {
+        entries: [
+          { op: 'delete', targetId: 'old' },
+          { id: 'lesson', title: 'Replacement', body: 'Corrected src/a.ts:9.' },
+        ],
+      },
+      llmInvocationId: randomUUID(),
+      formValues: {},
+    } as unknown as Parameters<typeof phase8LearningStep.apply>[1];
+    await phase8LearningStep.apply(learning, args);
+    const output = await phase8LearningStep.apply(learning, args);
+    expect(output).toMatchObject({ written: [lesson], deleted: [old] });
+    fake.insert(schema.taskSteps, {
+      id: learning.taskStepId,
+      taskId: ctx.taskId,
+      stepId: '11-phase-8-learning',
+      round: 1,
+      status: 'done',
+      output,
+    });
+    const detected = await kbCommitStep.detect!(ctx);
+    await kbCommitStep.apply(stubCtx, {
+      ...applyArgs(detected, { commit: true }),
+      autoSubmitted: true,
+    });
+    const committed = await git(dir, ['diff', '--name-only', head.trim(), 'HEAD']);
+    expect(committed.includes(old)).toBe(committed.includes(lesson));
+  });
 
   it('commits legacy learning replacements, updates and deletions together', async ({
     onTestFinished,
