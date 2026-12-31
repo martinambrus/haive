@@ -31,6 +31,24 @@ const exists = (p: string): Promise<boolean> =>
     () => false,
   );
 
+describe('knowledgeRunBaseline', () => {
+  const clean = { head: 'a'.repeat(40), dirty: [] };
+  const path = KB_DIR + '/added.md';
+  const pickup = {
+    ...clean,
+    dirty: [{ path, identity: '!\nbytes', tracked: false, indexed: false }],
+  };
+
+  it.each([
+    { identity: '?\nbytes', indexed: false, tracked: false },
+    { identity: '1 M.\nbytes', indexed: true, tracked: true },
+    { identity: '1 A.\nother', indexed: true, tracked: false },
+  ])('protects a status change that is not a matching reset addition (%#)', (end) => {
+    const kbAfter = { ...clean, dirty: [{ path, ...end }] };
+    expect(knowledgeRunBaseline({ kbBaseline: clean, kbAfter }, pickup).overlaps).toEqual([path]);
+  });
+});
+
 describe('revertKnowledgeBase', () => {
   let repo: string;
   let before: Awaited<ReturnType<typeof fingerprintKnowledge>>;
@@ -259,6 +277,30 @@ describe('revertKnowledgeBase', () => {
     expect(retryOwner).toHaveBeenCalledTimes(1);
     expect(await exists(added())).toBe(false);
     expect(await snapshot()).toEqual(before);
+  });
+
+  it('declines ordinary and ignored additions after a step Retry between reset and clean', async () => {
+    await makeRepo(false);
+    await writeFile(path.join(repo, '.git/info/exclude'), '*.tmp\n');
+    const ignored = path.join(repo, KB_DIR, 'agent.tmp');
+    const mine = path.join(repo, KB_DIR, 'personal.tmp');
+    await writeFile(ignored, 'proposal');
+    await git(repo, ['add', '-f', '--', added(), ignored]);
+    const kbAfter = await snapshot();
+    await git(repo, ['reset', '--quiet', 'HEAD', '--', added(), ignored]);
+    const pickup = await snapshot();
+    const retry = knowledgeRunBaseline({ kbBaseline: before, kbAfter }, pickup);
+    expect(retry.overlaps).toBeUndefined();
+    await writeFile(mine, 'personal');
+    const end = await snapshot();
+    const reroll = knowledgeRunBaseline({ kbBaseline: retry, kbAfter: end }, end);
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, reroll, end)).toEqual([
+      KB_DIR + '/added.md',
+      KB_DIR + '/agent.tmp',
+    ]);
+    expect(await exists(added())).toBe(false);
+    expect(await exists(ignored)).toBe(false);
+    expect(await readFile(mine, 'utf8')).toBe('personal');
   });
 
   it('refuses changes to content, mode, kind or index after reset', async () => {

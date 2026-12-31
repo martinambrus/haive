@@ -206,6 +206,8 @@ export interface KnowledgeBaseline {
   head: string;
   dirty: KnowledgePath[];
   overlaps?: string[];
+  /** A reset can leave a force-added proposal ignored until clean finishes. */
+  ignoredAdditions?: string[];
   /** A superseded or interrupted executor never got to close this measurement. */
   openRun?: boolean;
 }
@@ -228,12 +230,12 @@ function byPath(snapshot: KnowledgeBaseline) {
 function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
   const prior = byPath(before);
   const end = byPath(after);
-  const uncertain = new Set(before.overlaps);
+  const includeIgnored = new Set([...(before.overlaps ?? []), ...(before.ignoredAdditions ?? [])]);
   return [...new Set([...prior.keys(), ...end.keys()])].filter((file) => {
     const a = prior.get(file);
     const b = end.get(file);
     // An interrupted run has no trusted boundary, even for an ignored file.
-    if (before.openRun || uncertain.has(file)) return a?.identity !== b?.identity;
+    if (before.openRun || includeIgnored.has(file)) return a?.identity !== b?.identity;
     // Keep ignored files in the fingerprint so a force-add cannot hide an earlier personal file.
     if ((!a || a.identity.startsWith('!')) && (!b || b.identity.startsWith('!'))) return false;
     return a?.identity !== b?.identity;
@@ -271,11 +273,13 @@ export function knowledgeRunBaseline(
   const now = byPath(start);
   const saved = new Set(before.overlaps);
   const overlaps = new Set<string>();
+  const ignoredAdditions: string[] = [];
   for (const file of proposalPaths(before, after)) {
     const original = prior.get(file);
-    if (now.get(file)?.identity === original?.identity) continue;
-    if (saved.has(file) || now.get(file)?.identity !== end.get(file)?.identity || original)
-      overlaps.add(file);
+    const actual = now.get(file);
+    if (actual?.identity === original?.identity) continue;
+    if (saved.has(file) || original || !matchesProposal(end.get(file), actual)) overlaps.add(file);
+    else if (actual?.identity.startsWith('!')) ignoredAdditions.push(file);
     if (original) now.set(file, original);
     else now.delete(file);
   }
@@ -283,6 +287,7 @@ export function knowledgeRunBaseline(
     head: start.head,
     dirty: [...now.values()],
     ...(overlaps.size ? { overlaps: [...overlaps] } : {}),
+    ...(ignoredAdditions.length ? { ignoredAdditions } : {}),
   };
 }
 
@@ -433,6 +438,10 @@ function isResetAddition(end: KnowledgePath | undefined, now: KnowledgePath | un
   return now.identity === '?\n' + worktree || now.identity === '!\n' + worktree;
 }
 
+function matchesProposal(end: KnowledgePath | undefined, now: KnowledgePath | undefined) {
+  return now?.identity === end?.identity || isResetAddition(end, now);
+}
+
 /** Step 11 writes learnings separately. Only 01e reviews both trees. A changed
  * personal path blocks the whole decline before any checkout or cleanup. */
 export async function revertKnowledgeBase(
@@ -491,12 +500,7 @@ export async function revertKnowledgeBase(
   for (const file of paths) {
     const expected = end.get(file);
     const actual = now.get(file);
-    if (
-      saved.has(file) ||
-      prior.has(file) ||
-      (actual?.identity !== expected?.identity && !isResetAddition(expected, actual))
-    )
-      overlap.add(file);
+    if (saved.has(file) || prior.has(file) || !matchesProposal(expected, actual)) overlap.add(file);
   }
   if (overlap.size)
     throw refuse('Personal edits overlap the proposal in ' + fileList([...overlap]));
