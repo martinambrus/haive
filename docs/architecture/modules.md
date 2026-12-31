@@ -1094,6 +1094,33 @@ the helper environment, and remote URLs carrying credential/suffix data are refu
 The workspace accepts only helper credentials, terminal-prompt control and `GIT_ALLOW_PROTOCOL=http:https:ssh`;
 its boolean remote guard supplies `{}` itself, and every run strips ambient `GIT_*` and checks source/private-store guards.
 
+The task-bound host methods `listSourceRefs()`, `resolveSourceTip(branch)` and
+`isAncestor(ancestorOid, descendantOid, refs)` return `ScanGitRead<T>`: either
+`{ok: true, value}` or `{ok: false, reason}`. Identity/ownership failures and cancellation
+still throw the host's control errors. A refused listing leaves the form's ref fields
+free-text. Modules pass only validated branch/tag names and immutable oids; the host
+loads the task's repository and its owner, source and credential from stored rows,
+never a module-supplied path, URL or credential.
+
+`repo/scan-git-ancestry.ts` reuses R3's `withScanGitSource` transport preparation and
+bounded runner for `ls-remote --heads --tags --refs`, including for stored remotes.
+Listings have at most 4096 entries, 1 MiB output and a 30-second command bound.
+Tips return the exact oid observed at the source, without fetching or re-reading a name;
+two calls can return different values. Tags list their direct object oid, without peeled
+duplicates. Ref names use the same R3 validation.
+
+Ancestry uses R3's fetch/deepen loop with the caller's bounded named refs (at most 32);
+these supply missing history without permitting bare-SHA fetches. Both operands must
+be commit oids. Exit 0 proves yes. Exit 1 proves no only after every root reachable
+from the descendant is shown to be natural by its raw commit's absent parent headers.
+A shallow boundary with parents keeps deepening in R3's bounded increments; at the bound
+or no progress it refuses "not proven across shallow history" with the depth.
+Missing objects are refused by oid; other Git exits refuse. Both oids and the depth
+are included in a successful result. All three host calls hold R2's existing per-task
+scratch section through the read and all fetches, so concurrent calls cannot interleave
+shallow updates. A host call also has a 30-second aggregate deadline; cancellation
+kills the command but retains the section until child exit.
+
 Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
 Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.
 

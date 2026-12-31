@@ -230,6 +230,23 @@ function unvalidatedOriginCalls(
     )
       return false;
     const isProbe = argv.elements[2]?.getText(file) === "'ls-remote'";
+    const isListing = isProbe && argv.elements[4]?.getText(file) === "'--refs'";
+    if (isListing) {
+      let owner: ts.Node | undefined = node.parent;
+      while (owner && !(ts.isFunctionDeclaration(owner) && owner.name?.text === 'readRefs'))
+        owner = owner.parent;
+      return (
+        !!owner &&
+        argv.elements.length === 9 &&
+        argv.elements[3]?.getText(file) === "'--exit-code'" &&
+        argv.elements[5]?.getText(file) === "...(ref ? [] : ['--heads', '--tags'])" &&
+        argv.elements[6]?.getText(file) === "'--'" &&
+        argv.elements[7]?.getText(file) === 'source.address' &&
+        argv.elements[8]?.getText(file) === '...(ref ? [ref.source] : [])' &&
+        /\bcheckedRef\(/.test(owner.getText(file)) &&
+        owner.getText(file).includes('withScanGitSource(workspace, options,')
+      );
+    }
     if (isProbe) {
       if (
         argv.elements.length !== 7 ||
@@ -274,9 +291,10 @@ function unvalidatedOriginCalls(
     const text = owner.getText(file);
     return (
       text.includes('options.refs.map(checkedRef)') &&
-      text.includes('storedFetchSource(options)') &&
-      text.includes('gitRemoteGuardArgs(options.owner, [source.address])') &&
-      text.includes('gitRemoteIdentity(source.address) !== source.address')
+      file.text.includes('storedFetchSource(options)') &&
+      file.text.includes('gitRemoteGuardArgs(options.owner, [source.address])') &&
+      file.text.includes('gitRemoteIdentity(source.address) !== source.address') &&
+      text.includes('withScanGitSource(workspace, options,')
     );
   }
   function check(node: ts.Node) {
@@ -352,6 +370,22 @@ describe('origin network operations', () => {
     ])
       expect(scan(text.replace(from!, to!)).length, from).toBeGreaterThan(0);
     expect(scan(text + "\ngitRun(cwd, ['fetch', url]);").length).toBeGreaterThan(0);
+  });
+  it('reserves source listings for checked names through the shared scan transport', async () => {
+    const source = await readFile(
+      path.join(ROOT, 'packages/worker/src/repo/scan-git-ancestry.ts'),
+      'utf8',
+    );
+    const scan = (text: string) => unvalidatedOriginCalls(text, false, false, false, false, true);
+    expect(scan(source)).toEqual([]);
+    for (const [from, to] of [
+      ['checkedRef(', 'uncheckedRef('],
+      ['withScanGitSource(workspace, options,', 'uncheckedTransport(workspace, options,'],
+      ["'--refs'", "'--symref'"],
+      ["'--',", "'--end-of-options',"],
+      ['source.address', 'untrustedUrl'],
+    ])
+      expect(scan(source.replaceAll(from!, to!)).length, from).toBeGreaterThan(0);
   });
   it('reserves the descriptor bundle exception for its validated helper and pinned transport', () => {
     const body = `async function fetchGitBundle(gitDir, bundle, ref, options) {
@@ -505,7 +539,8 @@ describe('origin network operations', () => {
           name === 'packages/worker/src/repo/clone.ts',
           name === 'packages/worker/src/repo/refresh.ts',
           name === 'packages/worker/src/repo/git-tool.ts',
-          name === 'packages/worker/src/repo/scan-git-fetch.ts',
+          name === 'packages/worker/src/repo/scan-git-fetch.ts' ||
+            name === 'packages/worker/src/repo/scan-git-ancestry.ts',
         ))
           offenders.push(`${name}:${line}`);
         if (/\boriginGitRun\(/.test(text)) {

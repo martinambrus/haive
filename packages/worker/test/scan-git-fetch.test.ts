@@ -250,6 +250,10 @@ it('authenticates HTTP via the existing helper with no token in argv, results or
           credentialsId: 'cred',
           refs: [branch()],
         };
+        const { listSourceRefs, resolveSourceTip } =
+          await import('../src/repo/scan-git-ancestry.js');
+        expect((await resolveSourceTip(w, options, 'main')).oid).toBe(commits[5]);
+        expect((await listSourceRefs(w, options)).some((r) => r.name === 'main')).toBe(true);
         const result = await fetchScanRefs(w, {
           ...options,
           until: { commit: commits[1]! },
@@ -685,3 +689,61 @@ it.each(['-x', 'a:b', 'a..b', 'a.lock', 'a/.b', 'a b', 'a@{b', 'a\\b', 'a//b', '
     expect(run).not.toHaveBeenCalled();
   },
 );
+
+// R4 controls use the same real-Git source and task scratch fixtures as R3.
+it('R4 resolves moving source tips, refuses missing names and bounds listings', async () => {
+  const { listSourceRefs, resolveSourceTip } = await import('../src/repo/scan-git-ancestry.js');
+  await use(async (w) => {
+    expect((await resolveSourceTip(w, binding(), 'main')).oid).toBe(commits[5]);
+    const advanced = commit(binding().repositoryRoot, 'source moved');
+    expect((await resolveSourceTip(w, binding(), 'main')).oid).toBe(advanced);
+    await expect(resolveSourceTip(w, binding(), 'absent')).rejects.toThrow('absent');
+    await expect(listSourceRefs(w, { ...binding(), maxEntries: 1 })).rejects.toThrow('entry');
+    await expect(listSourceRefs(w, { ...binding(), maxOutputBytes: 16 })).rejects.toThrow();
+    const refs = await listSourceRefs(w, binding());
+    expect(refs.some((r) => r.kind === 'tag' && r.name === 'release')).toBe(true);
+    expect(refs.some((r) => r.kind === 'branch' && r.name === 'main' && r.oid === advanced)).toBe(
+      true,
+    );
+  });
+});
+it('R4 ancestry deepens a false shallow answer into yes and refuses at the bound', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  await use(async (w) => {
+    const options = { ...binding(), refs: [branch()], deepenStep: 2 };
+    await expect(
+      isAncestor(w, { ...options, maxDepth: 3 }, commits[0]!, commits[5]!),
+    ).rejects.toThrow('not proven across shallow history');
+    expect(await isAncestor(w, options, commits[0]!, commits[5]!)).toMatchObject({
+      ancestor: commits[0],
+      descendant: commits[5],
+      isAncestor: true,
+    });
+    expect(await isAncestor(w, options, commits[5]!, commits[0]!)).toMatchObject({
+      isAncestor: false,
+    });
+    await expect(isAncestor(w, options, 'f'.repeat(40), commits[5]!)).rejects.toThrow(
+      'f'.repeat(40),
+    );
+  });
+});
+it('R4 concurrent ancestry calls share the held task section', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const calls = await Promise.all([
+    use((w) => isAncestor(w, { ...binding(), refs: [branch()] }, commits[0]!, commits[5]!)),
+    use((w) => isAncestor(w, { ...binding(), refs: [branch()] }, commits[5]!, commits[0]!)),
+  ]);
+  expect(calls.map((r) => r.isAncestor)).toEqual([true, false]);
+});
+
+it('R4 validates immutable operands and source branch names before any Git command', async () => {
+  const { isAncestor, resolveSourceTip, SCAN_SOURCE_REF_LIMIT } =
+    await import('../src/repo/scan-git-ancestry.js');
+  expect(SCAN_SOURCE_REF_LIMIT).toBe(4096);
+  const run = vi.fn();
+  await expect(resolveSourceTip({ run }, binding(), '--bad')).rejects.toThrow('ref');
+  await expect(
+    isAncestor({ run }, { ...binding(), refs: [branch()] }, '--bad', commits[5]!),
+  ).rejects.toThrow('SHA');
+  expect(run).not.toHaveBeenCalled();
+});

@@ -1,3 +1,7 @@
+import { withScanGitWorkspace, ScanGitRefusalError } from '../repo/scan-git-workspace.js';
+import { listSourceRefs, resolveSourceTip, isAncestor } from '../repo/scan-git-ancestry.js';
+import { SCAN_FETCH_TIMEOUT_MS, type ScanFetchOptions } from '../repo/scan-git-fetch.js';
+import type { ScanGitRead } from '@haive/shared/step';
 import { loadModuleRoleOutput } from './module-role-read.js';
 import path from 'node:path';
 import { parseCommittedSnapshotRef } from '@haive/shared';
@@ -68,6 +72,77 @@ export function createStepHostServices(
       throw new StepHostBindingError('Task step or round does not match the context.');
     return { task, step };
   }
+  async function scanRead<T>(
+    use: (
+      workspace: import('../repo/scan-git-workspace.js').ScanGitWorkspace,
+      source: Omit<ScanFetchOptions, 'refs'>,
+    ) => Promise<T>,
+  ): Promise<ScanGitRead<T>> {
+    return hostCall(ctx, async () => {
+      const { task } = await verifyIdentity();
+      if (!task.repositoryId)
+        throw new StepHostBindingError('The task has no repository for scan git.');
+      const repo = await ctx.db.query.repositories.findFirst({
+        where: eq(schema.repositories.id, task.repositoryId),
+      });
+      checkHostCancellation(ctx);
+      if (!repo || repo.userId !== ctx.userId)
+        throw new StepHostBindingError('Scan repository ownership does not match.');
+      const repositoryRoot =
+        repo.storagePath ??
+        repo.localPath ??
+        path.join(
+          process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos',
+          ctx.userId,
+          task.repositoryId,
+        );
+      // One deadline for the entire call, including waiting for the task scratch section.
+      const clock = new AbortController();
+      const timer = setTimeout(() => clock.abort(), SCAN_FETCH_TIMEOUT_MS);
+      timer.unref();
+      const deadline = clock.signal;
+      const signal = AbortSignal.any([ctx.signal, deadline]);
+      let expire: () => void = () => {};
+      const expired = new Promise<never>((_, reject) => {
+        expire = () => reject(new ScanGitRefusalError('Scan git read timed out'));
+        deadline.addEventListener('abort', expire, { once: true });
+      });
+      try {
+        const value = await Promise.race([
+          expired,
+          withScanGitWorkspace(
+            { userId: ctx.userId, taskId: ctx.taskId, repositoryRoot },
+            (workspace) => {
+              if (deadline.aborted) throw new ScanGitRefusalError('Scan git read timed out');
+              return use(workspace, {
+                source: repo.source,
+                localPath: repo.localPath,
+                remoteUrl: repo.remoteUrl,
+                credentialsId: repo.credentialsSecretId,
+                repositoryRoot,
+                owner: { db: ctx.db, userId: ctx.userId },
+                signal,
+              });
+            },
+          ),
+        ]);
+        return { ok: true, value };
+      } catch (error) {
+        checkHostCancellation(ctx);
+        return {
+          ok: false,
+          reason: deadline.aborted
+            ? 'Scan git read timed out'
+            : error instanceof ScanGitRefusalError
+              ? error.message
+              : 'Scan git read could not complete',
+        };
+      } finally {
+        clearTimeout(timer);
+        deadline.removeEventListener('abort', expire);
+      }
+    });
+  }
   async function bind(requestedPath?: string): Promise<{ resolved: string; held?: FileHandle }> {
     const { task } = await verifyIdentity();
     const decision = await loadTaskWorktreeDecision(ctx.db, {
@@ -124,6 +199,19 @@ export function createStepHostServices(
     return result.stdout.trim();
   }
   return {
+    listSourceRefs() {
+      return scanRead((w, source) => listSourceRefs(w, source));
+    },
+    resolveSourceTip(branch) {
+      const name = branch;
+      return scanRead((w, source) => resolveSourceTip(w, source, name));
+    },
+    isAncestor(ancestor, descendant, refs) {
+      const captured = refs.map((r) => ({ kind: r.kind, name: r.name }));
+      return scanRead((w, source) =>
+        isAncestor(w, { ...source, refs: captured }, ancestor, descendant),
+      );
+    },
     loadFixLoopDiagnosis() {
       return hostCall(ctx, async () => {
         const { task, step } = await verifyIdentity();

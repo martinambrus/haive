@@ -1056,7 +1056,32 @@ export type SnapshotFile =
   | { status: 'too-large'; bytes: number; maxBytes: number }
   | { status: 'not-tracked' };
 
+export interface ScanRef {
+  kind: 'branch' | 'tag';
+  name: string;
+}
+export interface ScanSourceRef extends ScanRef {
+  oid: string;
+}
+export interface ScanAncestry {
+  ancestor: string;
+  descendant: string;
+  isAncestor: boolean;
+  depth: number;
+}
+export type ScanGitRead<T> = { ok: true; value: T } | { ok: false; reason: string };
+
 export interface StepHostServices {
+  /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
+  listSourceRefs(): Promise<ScanGitRead<ScanSourceRef[]>>;
+  resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
+  /** Named refs supply bounded history; oids are immutable operands, never re-resolved names. */
+  isAncestor(
+    ancestor: string,
+    descendant: string,
+    refs: readonly ScanRef[],
+  ): Promise<ScanGitRead<ScanAncestry>>;
+
   /** Task-bound, no arguments. Null unless a fix request is recorded for this row's round.
    *  Only the task's pinned fix consumer may call it. Read it in detect. */
   loadFixLoopDiagnosis(): Promise<FixLoopRead | null>;
