@@ -98,6 +98,7 @@ export async function revertKnowledgeBase(
     'status',
     '--porcelain',
     '-z',
+    '--untracked-files=all',
     '--',
     ...pathspecs,
   ]);

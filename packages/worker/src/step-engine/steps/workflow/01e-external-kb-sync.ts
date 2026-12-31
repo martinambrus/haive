@@ -505,6 +505,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         'status',
         '--porcelain',
         '-z',
+        '--untracked-files=all',
         '--',
         ...KB_PATHSPECS,
       ]);

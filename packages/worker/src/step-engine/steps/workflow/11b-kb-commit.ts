@@ -50,6 +50,7 @@ async function knowledgeStatus(workspace: string) {
     'status',
     '--porcelain',
     '-z',
+    '--untracked-files=all',
     '--',
     ...KB_PATHSPECS,
   ]);

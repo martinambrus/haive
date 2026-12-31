@@ -324,6 +324,25 @@ describe('a KB review that did not finish', () => {
     expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).not.toBeNull();
   });
 
+  it('finds a leftover untracked edit when git config hides untracked files', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    expect((await gitRun(worktreePath, ['config', 'status.showUntrackedFiles', 'no'])).code).toBe(
+      0,
+    );
+    const d = detect({ worktreePath });
+    const { db, stamps } = fakeDb();
+    const file = path.join(worktreePath, KB_DIR, 'leftover.md');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'earlier unapproved edit');
+    await expect(apply(d, { llmOutput: { changes: [] } }, db)).rejects.toThrow(
+      /edits.*no form showed.*Retry/i,
+    );
+    expect(await readFile(file, 'utf8')).toBe('earlier unapproved edit');
+    expect(stamps).toHaveLength(0);
+  });
+
   it('previews both trees committed by approval', async () => {
     await prepare(CHANGES, true);
     expect(
