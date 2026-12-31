@@ -590,11 +590,11 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     timeoutMs: 20 * 60 * 1000,
     worktreeRel: ({ detected }) => (detected as PlanMergeDetect).worktreeRelPath,
     // A repair has neither the revision's review list nor the user's merge guidance.
-    repairGuard: ({ detected }) => {
-      const d = detected as PlanMergeDetect;
-      const guard = d.reviewPaths?.length ? REPO_IS_DATA_ACTING_LINES : REPO_IS_DATA_MERGE_LINES;
-      return [...guard, '', haiveOwnFilesLine(d)];
-    },
+    repairGuard: ({ detected }) => [
+      ...REPO_IS_DATA_ACTING_LINES,
+      '',
+      haiveOwnFilesLine(detected as PlanMergeDetect),
+    ],
     // Nothing left to resolve or review, or the budget for this set is spent — either way
     // there is nothing to ask an agent, and form() offers the complementary form.
     skipIf: ({ detected }) => !needsAgentPass(detected as PlanMergeDetect),
