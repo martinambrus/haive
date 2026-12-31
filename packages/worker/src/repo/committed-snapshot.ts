@@ -21,7 +21,8 @@ import {
   renameNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { gitRun } from './git-exec.js';
+import { spawn } from 'node:child_process';
+import { gitGaveNoAnswer, hardenGitArgs } from './git-exec.js';
 import { quoteAlternatePath } from './scan-git-workspace.js';
 import { STORED_OBJECTS_GIT_ENV } from './stored-objects.js';
 import { runGitTool } from './git-tool.js';
@@ -399,62 +400,115 @@ async function withScanObjects<T>(
         .filter((k) => k.startsWith('GIT_'))
         .map((k) => [k, undefined]),
     );
-    return await use(async (kind, oid, cap, at) => {
-      b.check();
-      if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw refused('invalid_object', at);
-      const result = await gitRun(
-        anchor,
-        [
-          '--git-dir=.',
-          '--bare',
-          '-c',
-          'safe.directory=*',
-          '-c',
-          'core.commitGraph=false',
-          '-c',
-          'core.multiPackIndex=false',
-          'cat-file',
-          kind === '-s' ? '--batch-check' : '--batch',
-        ],
-        {
+    const child = spawn(
+      'git',
+      hardenGitArgs([
+        '--git-dir=.',
+        '--bare',
+        '-c',
+        'safe.directory=*',
+        '-c',
+        'core.commitGraph=false',
+        '-c',
+        'core.multiPackIndex=false',
+        'cat-file',
+        '--batch-command',
+      ]),
+      {
+        cwd: anchor,
+        env: {
+          PATH: process.env.PATH,
+          LANG: 'C',
           ...env,
           ...STORED_OBJECTS_GIT_ENV,
           GIT_CONFIG_NOSYSTEM: '1',
           GIT_CONFIG_GLOBAL: '/dev/null',
           GIT_NO_LAZY_FETCH: '1',
         },
-        {
-          input: Buffer.from(oid + '\n'),
-          encoding: 'latin1',
-          maxBuffer: cap + 512,
-          signal: b.signal,
-        },
-      );
-      if (b.signal.aborted) throw refused('time_limit', undefined, b.limits.timeoutMs);
-      if (result.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER')
-        throw refused('object_limit', at, cap);
-      const raw = Buffer.from(result.stdout, 'latin1');
-      const end = raw.indexOf(10);
-      const header = /^([0-9a-f]+) (commit|tree|blob) ([0-9]+)$/.exec(
-        raw.subarray(0, end).toString(),
-      );
-      if (
-        result.code !== 0 ||
-        !header ||
-        header[1] !== oid ||
-        (kind === '-s' ? header[2] !== 'blob' : header[2] !== kind)
-      )
-        throw refused('invalid_object', at);
-      const size = Number(header[3]);
-      if (!Number.isSafeInteger(size) || size < 0) throw refused('invalid_object', at);
-      if (kind === '-s') return Buffer.from(String(size));
-      if (size > cap) throw refused('object_limit', at, cap);
-      const data = raw.subarray(end + 1, -1);
-      if (data.length !== size || raw.at(-1) !== 10 || objectHash(kind, data, oid.length) !== oid)
-        throw refused('invalid_object', at);
-      b.check();
-      return data;
+        stdio: ['pipe', 'pipe', 'ignore'],
+        signal: b.signal,
+        killSignal: 'SIGKILL',
+      },
+    );
+    // Always reap the child before releasing the held store, including protocol failures.
+    const exited = new Promise<number>((resolve) => {
+      child.once('error', () => resolve(-1));
+      child.once('close', (code) => resolve(code ?? -1));
     });
+    child.stdin.on('error', () => undefined);
+    let value!: T;
+    let failure: unknown;
+    let stoppedForFailure = false;
+    try {
+      const input = child.stdin,
+        output = child.stdout;
+      const chunks = output[Symbol.asyncIterator]();
+      let pending = Buffer.alloc(0);
+      async function read(size: number): Promise<Buffer> {
+        const data = Buffer.allocUnsafe(size);
+        let remaining = size;
+        while (remaining > 0) {
+          if (pending.length === 0) {
+            const next = await chunks.next();
+            if (next.done) throw new Error('Git object stream ended early');
+            pending = Buffer.from(next.value);
+          }
+          const take = Math.min(remaining, pending.length);
+          pending.copy(data, size - remaining, 0, take);
+          pending = pending.subarray(take);
+          remaining -= take;
+        }
+        return data;
+      }
+      value = await use(async (kind, oid, cap, at) => {
+        b.check();
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new CommittedSnapshotError();
+        input.write(`${kind === '-s' ? 'info' : 'contents'} ${oid}\n`);
+        let header = '';
+        for (let i = 0; i < 256; i++) {
+          const byte = (await read(1))[0]!;
+          if (byte === 10) break;
+          header += String.fromCharCode(byte);
+        }
+        const match = /^([0-9a-f]+) (commit|tree|blob) ([0-9]+)$/.exec(header);
+        const size = Number(match?.[3]);
+        if (!match || match[1] !== oid || !Number.isSafeInteger(size) || size < 0)
+          throw refused('invalid_object', at);
+        if (kind === '-s') {
+          if (match[2] !== 'blob') throw refused('invalid_object', at);
+          return Buffer.from(String(size));
+        }
+        if (match[2] !== kind) throw refused('invalid_object', at);
+        if (size > cap) {
+          // A blob's cap is its recorded size, so only a commit or tree meets a limit.
+          if (kind === 'blob') throw refused('invalid_object', at);
+          throw refused('object_limit', at, cap);
+        }
+        const data = await read(size);
+        if ((await read(1))[0] !== 10 || objectHash(kind, data, oid.length) !== oid)
+          throw refused('invalid_object', at);
+        b.check();
+        return data;
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      child.stdin.end();
+      if (failure) {
+        stoppedForFailure =
+          child.exitCode === null && child.signalCode === null && child.kill('SIGKILL');
+        child.stdout.destroy();
+      }
+    }
+    const code = await exited;
+    if (b.signal.aborted) throw refused('time_limit', undefined, b.limits.timeoutMs);
+    if (gitGaveNoAnswer({ code }) && !stoppedForFailure) throw new CommittedSnapshotError();
+    // A precise protocol refusal survives only the kill we used to stop its child.
+    if (failure instanceof CommittedSnapshotError || failure instanceof SnapshotConsumerError)
+      throw failure;
+    if (gitGaveNoAnswer({ code })) throw new CommittedSnapshotError();
+    if (failure || code !== 0) throw new CommittedSnapshotError();
+    return value;
   } finally {
     await dir.close();
   }
