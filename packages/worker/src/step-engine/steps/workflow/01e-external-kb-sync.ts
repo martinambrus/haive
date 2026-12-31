@@ -89,6 +89,7 @@ export interface ExternalKbSyncApply {
   /** The watermark stamped by this step, or null when it did not advance tracking.
    *  A repository without a knowledge base advances with zero commits reviewed. */
   reviewedThrough: string | null;
+  keptProposal?: boolean;
   committed: boolean;
   commitSha: string | null;
   /** Lifted verbatim into the step's "What the agent did" panel by
@@ -350,11 +351,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.complete
         ? []
         : [
-            'Keeping commits the knowledge-base and learning files. Either way the watermark stays where it is.',
+            'Keeping commits only files that still match the measured proposal. Either way the watermark stays where it is.',
           ]),
       ...(detected.knowledgeDiffArtifactPath
         ? [
-            'Review all knowledge-base and learning edits below — both trees will be committed and the diff can be edited inline.',
+            'Review all knowledge-base and learning edits below. Only unchanged proposal files are committed here. Other edits, including inline changes, can be selected at the knowledge-base commit step.',
           ]
         : []),
     ];
@@ -377,7 +378,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           : {
               type: 'checkbox',
               id: 'keepKbEdits',
-              label: 'Keep and commit the uncommitted knowledge-base edits',
+              label: 'Keep and commit the measured knowledge-base edits',
               default: true,
             },
         {
@@ -473,6 +474,17 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const values = (args.formValues ?? {}) as FormValues;
+    const commitProposal = () =>
+      commitKnowledgeTrees({
+        workspace: d.worktreePath,
+        review: d,
+        message:
+          (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
+          DEFAULT_MESSAGE,
+        db: ctx.db,
+        userId: ctx.userId,
+        taskId: ctx.taskId,
+      });
     // The runner reloads the original detection on submit. The checkbox survives that reload,
     // while the status seen by prepareForm does not. A formless continuation has no checkbox.
     const kept = args.autoSubmitted ? undefined : values.keepKbEdits;
@@ -495,19 +507,12 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       }
       const keptResult =
         keep === true
-          ? await commitKnowledgeTrees({
-              workspace: d.worktreePath,
-              message:
-                (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
-                DEFAULT_MESSAGE,
-              db: ctx.db,
-              userId: ctx.userId,
-              taskId: ctx.taskId,
-            })
+          ? await commitProposal()
           : { committed: false, commitSha: null, message: 'nothing to commit' };
       return {
         ...base,
         decision: 'not_reviewed',
+        keptProposal: keep === true,
         committed: keptResult.committed,
         commitSha: keptResult.commitSha,
         summary:
@@ -574,15 +579,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
 
     const result =
       approved === true && hasEdits
-        ? await commitKnowledgeTrees({
-            workspace: d.worktreePath,
-            message:
-              (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
-              DEFAULT_MESSAGE,
-            db: ctx.db,
-            userId: ctx.userId,
-            taskId: ctx.taskId,
-          })
+        ? await commitProposal()
         : { committed: false, commitSha: null, message: 'nothing to commit' };
 
     await stamp();

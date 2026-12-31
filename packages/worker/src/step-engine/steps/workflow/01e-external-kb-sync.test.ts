@@ -61,6 +61,7 @@ async function scratch(): Promise<string> {
 function fakeDb(): { db: Database; stamps: Record<string, unknown>[] } {
   const stamps: Record<string, unknown>[] = [];
   const db = {
+    query: { users: { findFirst: async () => null }, tasks: { findFirst: async () => null } },
     transaction: async (fn: (tx: unknown) => unknown) => fn(db),
     execute: async () => [],
     select: () => ({ from: () => ({ where: () => ({ for: async () => [{}] }) }) }),
@@ -304,6 +305,52 @@ describe('a KB review that did not finish', () => {
       apply(d, { llmOutput: CHANGES, formValues: { applyKbSync: false } }, db),
     ).rejects.toThrow(/hidden\.md.*by hand.*Apply/i);
   });
+
+  it.each([true, false])(
+    'commits only the measured proposal on approval (complete=%s)',
+    async (complete) => {
+      vi.restoreAllMocks();
+      const worktreePath = await scratch();
+      const run = async (...args: string[]) => {
+        const result = await gitRun(worktreePath, args);
+        expect(result.code).toBe(0);
+        return result.stdout.trim();
+      };
+      await run('init', '-q');
+      await run(
+        '-c',
+        'user.name=T',
+        '-c',
+        'user.email=t@example.com',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        'base',
+      );
+      await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+      const write = (file: string, body: string) =>
+        writeFile(path.join(worktreePath, KB_DIR, file), body);
+      await write('mine.md', 'personal');
+      const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+      await write('*.md', 'agent');
+      await write('edited.md', 'agent');
+      const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+      await write('edited.md', 'manual');
+      const { db } = fakeDb();
+      await apply(
+        detect({ worktreePath, kbBaseline, kbAfter }),
+        {
+          llmOutput: complete ? CHANGES : null,
+          formValues: complete ? { applyKbSync: true } : { keepKbEdits: true },
+        },
+        db,
+      );
+      expect(await run('show', '--format=', '--name-only')).toBe(KB_DIR + '/*.md');
+      expect(await run('status', '--porcelain', '--untracked-files=all')).toBe(
+        '?? ' + KB_DIR + '/edited.md\n?? ' + KB_DIR + '/mine.md',
+      );
+    },
+  );
 
   it('removes a declined learnings-only leftover in a real repository', async () => {
     vi.restoreAllMocks();

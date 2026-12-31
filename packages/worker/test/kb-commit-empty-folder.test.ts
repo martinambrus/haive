@@ -25,6 +25,7 @@ describe('knowledge commit with an empty learnings folder', () => {
   }
   const commit = () =>
     commitKnowledgeTrees({
+      paths: [KB_DIR + '/page.md', LEARNINGS_DIR + '/lesson.md'],
       workspace: repo,
       message: 'knowledge',
       userId: 'u',

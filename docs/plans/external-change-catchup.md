@@ -178,6 +178,14 @@ and names the overlap. Narrowing
 agent's claim, and a revert scoped by it fails open on exactly the file the agent forgot to
 mention.
 
+On approval, 01e commits only the files its run changed that still match its end snapshot.
+Step 11b includes outstanding changes from accepted 01e and step 11 runs on the same terms,
+along with Haive’s own learning writes, deletions and local investigations. It offers every
+other dirty knowledge path as an unchecked box, including personal edits, changes from
+unmeasured agents and files edited again after a run. If a checked file changes before
+submission, the form reopens without committing. Auto-continue selects no extra files.
+The summary and warning name the paths left uncommitted and count any omitted from the list.
+
 ### `01f-external-plan-sync` (index 1.9)
 
 A near-clone of `11f-plan-reconcile`, which is already the right shape — deterministic

@@ -366,6 +366,7 @@ describe('revertKnowledgeBase', () => {
       await expect(
         commitKnowledgeTrees({
           workspace: repo,
+          paths: [KB_DIR + '/tracked.md', KB_DIR + '/added.md', KB_DIR + '/other.md'],
           message: 'sync',
           db: { query: { users: empty, tasks: empty } } as never,
           taskId: 't',
@@ -396,6 +397,7 @@ describe('revertKnowledgeBase', () => {
     await expect(
       commitKnowledgeTrees({
         workspace: repo,
+        paths: [KB_DIR + '/tracked.md', KB_DIR + '/added.md'],
         message: 'sync',
         db: { query: { users: empty, tasks: empty } } as never,
         taskId: 't',

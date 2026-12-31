@@ -1,6 +1,15 @@
-import { ToolOutputError } from '../../../tool-output-error.js';
 import type { FormSchema } from '@haive/shared';
-import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { toolingDisplayJson } from '@haive/shared/tooling-context';
+import { safeErrorDetails } from '@haive/shared/logger';
+import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
+import { warnStep } from '../../../project-state/branch-revert.js';
+import { code, codeBlock } from '../../markdown-literal.js';
+import type { ExternalKbSyncApply } from './01e-external-kb-sync.js';
+import {
+  ReopenStepFormError,
+  type StepContext,
+  type StepDefinition,
+} from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { parsePorcelainZ } from './_commit-diff.js';
 import {
@@ -8,7 +17,16 @@ import {
   buildKnowledgeDiffArtifact,
   KnowledgeStatusError,
 } from './_knowledge-diff.js';
-import { KB_PATHSPECS, commitKnowledgeTrees, gitRun } from './_kb-commit.js';
+import {
+  KB_PATHSPECS,
+  commitKnowledgeTrees,
+  gitRun,
+  fingerprintKnowledge,
+  measuredKnowledgePaths,
+  matchesKnowledgeWrite,
+  type KnowledgeReview,
+  type KnowledgeBaseline,
+} from './_kb-commit.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 
 const DEFAULT_KB_COMMIT_MESSAGE = 'docs: update knowledge base from workflow';
@@ -19,9 +37,11 @@ interface KbCommitDetect {
   /** Repo-relative KB/learning paths with pending changes (from git status). */
   dirtyFiles: string[];
   statusSummary: string;
-  /** Stable `.haive/` path the form's diff viewer fetches — the same viewer the
-   *  learning gate uses, so the files can be read AND edited here before they are
-   *  committed. null when there is no usable git repo or the build failed. */
+  /** A parked form must remember both the choices it offered and the exact versions shown. */
+  snapshot?: KnowledgeBaseline;
+  automatic?: string[];
+  /** The learning gate's viewer also lets people edit files here. A later edit
+   *  needs a fresh review. The path is null if Git or the preview is unavailable. */
   knowledgeDiffArtifactPath: string | null;
 }
 
@@ -29,6 +49,7 @@ interface KbCommitApply {
   committed: boolean;
   commitSha: string | null;
   message: string;
+  summary?: string;
 }
 
 /** The worktree 01-worktree-setup made for this task, or undefined when it has none. */
@@ -54,11 +75,10 @@ async function knowledgeStatus(workspace: string) {
     '--untracked-files=all',
     '--',
     ...KB_PATHSPECS,
+    ...FS_RECOVERY_EXCLUDES,
   ]);
   if (status.code !== 0) {
-    throw new ToolOutputError(
-      `git status failed in ${workspace}: ${status.stderr || status.stdout}`,
-    );
+    throw new Error('git status failed while checking knowledge files.');
   }
   return parsePorcelainZ(status.stdout);
 }
@@ -69,6 +89,9 @@ interface LearningCommitOutput {
   investigationWritten?: string | null;
   kbSync?: { changes?: unknown[] } | null;
   kbReverted?: boolean;
+  kbRevertedFiles?: string[];
+  kbSyncSkipped?: string | null;
+  knowledgeWriteHashes?: Record<string, string>;
 }
 
 /** True when the learning phase left local learning writes/deletions, investigation
@@ -84,7 +107,43 @@ export function hasKbToCommit(out: LearningCommitOutput | null): boolean {
   return wroteLearnings || deletedLearnings || wroteLocalInvestigation || keptKbSync;
 }
 
+// The agent edits the KB in place. The worker writes approved learnings and the
+// investigation separately, even when the person declined the agent's sync.
+async function automaticPaths(ctx: StepContext, workspace: string, snapshot: KnowledgeBaseline) {
+  const paths = new Set<string>();
+  const external = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01e-external-kb-sync');
+  const learning = await loadPreviousStepOutput(ctx.db, ctx.taskId, '11-phase-8-learning');
+  function includeRun(detect: unknown) {
+    const review = detect as (KnowledgeReview & { worktreePath: string }) | null;
+    if (review?.worktreePath === workspace) {
+      for (const path of measuredKnowledgePaths(review, snapshot)) paths.add(path);
+    }
+  }
+  const decision = external?.output as ExternalKbSyncApply | null;
+  if (external?.status === 'done' && (decision?.decision === 'applied' || decision?.keptProposal))
+    includeRun(external.detect);
+  const out = learning?.output as LearningCommitOutput | null;
+  if (learning?.status === 'done' && out) {
+    // Even an empty revert receipt records an explicit decline.
+    if (!out.kbReverted && !out.kbRevertedFiles && !out.kbSyncSkipped) includeRun(learning.detect);
+    const deleted = new Set(out.deleted);
+    for (const entry of snapshot.dirty) {
+      const expected = deleted.has(entry.path) ? null : out.knowledgeWriteHashes?.[entry.path];
+      if (expected !== undefined && matchesKnowledgeWrite(entry, expected)) paths.add(entry.path);
+    }
+  }
+  return [...paths];
+}
+
+const displayPath = (file: string) => code(toolingDisplayJson(file));
+const MAX_NAMED_PATHS = 8;
+function listPaths(paths: string[], limit = MAX_NAMED_PATHS) {
+  const shown = paths.slice(0, limit).map(displayPath).join(', ');
+  return paths.length > limit ? shown + ' and ' + (paths.length - limit) + ' more' : shown;
+}
+
 export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
+  humanOnlyFormFields: ['additionalPaths'],
   metadata: {
     id: '11b-kb-commit',
     workflowType: 'workflow',
@@ -130,6 +189,10 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     // (`??`) files — a first-time investigation file is untracked, so `git diff`
     // would miss it. The 3-char status prefix is stripped for the display path.
     const entries = await knowledgeStatus(workspacePath);
+    const snapshot = entries.length
+      ? await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit')
+      : undefined;
+    const automatic = snapshot ? await automaticPaths(ctx, workspacePath, snapshot) : [];
     const lines = entries.map((e) =>
       e.oldPath === undefined ? `${e.x}${e.y} ${e.path}` : `${e.x}${e.y} ${e.oldPath} -> ${e.path}`,
     );
@@ -145,31 +208,43 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       });
     } catch (err) {
       if (err instanceof KnowledgeStatusError) throw err;
-      ctx.logger.warn({ err }, 'failed to build kb-commit knowledge diff artifact');
+      ctx.logger.warn(
+        { taskId: ctx.taskId, errorClass: safeErrorDetails(err).name },
+        'failed to build kb-commit knowledge diff artifact',
+      );
     }
     return {
       hasGit: true,
       workspacePath,
       dirtyFiles,
+      snapshot,
+      automatic,
       statusSummary: lines.join('\n') || 'No knowledge-base changes pending.',
       knowledgeDiffArtifactPath,
     };
   },
 
   form(_ctx, detected): FormSchema {
+    const automatic = new Set(detected.automatic);
+    const options = (detected.snapshot?.dirty ?? [])
+      .filter((entry) => !automatic.has(entry.path))
+      .map(({ path }) => ({ value: path, label: displayPath(path) }));
     return {
       title: 'Commit knowledge base',
       description: [
-        `Workspace: ${detected.workspacePath}`,
-        `Knowledge-base / learning files changed: ${detected.dirtyFiles.length}`,
-        detected.knowledgeDiffArtifactPath
-          ? 'Review the changes below — they can be edited inline before they are committed.'
+        automatic.size
+          ? 'This commit includes ' + listPaths([...automatic]) + '.'
+          : 'No files will be committed automatically.',
+        options.length
+          ? 'Select any other files you want to commit. Unchecked files stay in the working copy.'
           : '',
-        '',
-        detected.statusSummary,
+        detected.knowledgeDiffArtifactPath
+          ? 'Review the changes below. If you edit a file you ticked, the form will reopen. Edits to files included automatically will stay uncommitted.'
+          : '',
+        codeBlock(detected.statusSummary),
       ]
         .filter(Boolean)
-        .join('\n'),
+        .join('\n\n'),
       fields: [
         {
           type: 'checkbox',
@@ -179,6 +254,17 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
           // auto-continue mechanism auto-submits a commit; manual mode parks here.
           default: detected.hasGit && detected.dirtyFiles.length > 0,
         },
+        ...(options.length
+          ? [
+              {
+                type: 'multi-select' as const,
+                id: 'additionalPaths',
+                label: 'Also commit these files',
+                options,
+                defaults: [],
+              },
+            ]
+          : []),
         {
           type: 'textarea',
           id: 'commitMessage',
@@ -192,15 +278,58 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
   },
 
   async apply(ctx, args): Promise<KbCommitApply> {
-    const values = args.formValues as { commit?: boolean; commitMessage?: string };
+    const values = args.formValues as {
+      commit?: boolean;
+      commitMessage?: string;
+      additionalPaths?: string[];
+    };
+    const { snapshot, workspacePath } = args.detected;
+    const finish = async (result: KbCommitApply, left: string[]) => {
+      if (!left.length) return result;
+      const note = 'Left uncommitted ' + listPaths(left) + '.';
+      await warnStep(ctx, [note]);
+      return {
+        ...result,
+        summary: (result.committed ? 'Committed the selected knowledge changes. ' : '') + note,
+      };
+    };
     if (!values.commit) {
-      return { committed: false, commitSha: null, message: 'kb commit skipped' };
+      return finish(
+        { committed: false, commitSha: null, message: 'kb commit skipped' },
+        snapshot?.dirty.map((entry) => entry.path) ?? [],
+      );
     }
     if (!args.detected.hasGit) {
       return { committed: false, commitSha: null, message: 'no git repo' };
     }
+    const current = await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit');
+    const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry.identity]));
+    const automatic = new Set(args.detected.automatic);
+    const selected = new Set(args.autoSubmitted ? [] : values.additionalPaths);
+    const paths: string[] = [];
+    const left: string[] = [];
+    for (const { path, identity } of current.dirty) {
+      if (shown.get(path) === identity && (automatic.has(path) || selected.has(path))) {
+        paths.push(path);
+        selected.delete(path);
+      } else {
+        left.push(path);
+      }
+    }
+    // A selected path can disappear from status altogether. Check the unanswered
+    // selections too, before any file in this submission reaches the index.
+    if (selected.size) {
+      const changed = [...selected].filter((path) => shown.has(path));
+      throw new ReopenStepFormError(
+        'Nothing was committed. Review the changed selection again' +
+          (changed.length ? ' (' + listPaths(changed) + ')' : '') +
+          '.',
+        { notice: true, reuseFormValues: true },
+      );
+    }
     const result = await commitKnowledgeTrees({
-      workspace: args.detected.workspacePath,
+      workspace: workspacePath,
+      paths,
       message: (values.commitMessage ?? '').trim() || DEFAULT_KB_COMMIT_MESSAGE,
       db: ctx.db,
       userId: ctx.userId,
@@ -208,10 +337,10 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     });
     if (result.committed) {
       ctx.logger.info(
-        { commitSha: result.commitSha, message: result.message },
+        { commitSha: result.commitSha, taskId: ctx.taskId },
         'knowledge-base commit finalised',
       );
     }
-    return result;
+    return finish(result, left);
   },
 };

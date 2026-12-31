@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
@@ -797,10 +798,16 @@ describe('behavior fixture', () => {
     for (const call of io.promote.mock.calls as unknown[][]) {
       expect(call[3]).toEqual({ signal: s.ctx.signal });
     }
+    const { knowledgeWriteHashes, ...previousOutput } = output;
+    for (const file of [...output.written, output.investigationWritten!]) {
+      expect(knowledgeWriteHashes?.[file]).toBe(
+        createHash('sha256').update(io.files.get(file)!).digest('hex'),
+      );
+    }
     const fixture = {
       prompt: unsealPersonaMarkers(prompt),
       form,
-      output,
+      output: previousOutput,
       // P1.2 adds a separately tested footer. Keep the original P1.1 content snapshot intact.
       files: [...io.files]
         // Deletion intents are separately tested recovery metadata, outside learning readers.

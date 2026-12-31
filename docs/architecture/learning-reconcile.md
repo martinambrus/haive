@@ -84,7 +84,7 @@ the timing backfill scripts all filter by type; the only unfiltered reader is
 partial insert/update/delete/investigation/promotion failures, failed event insertion,
 and body-free payloads. Its snapshot was captured on unchanged production code: prompt,
 form, apply output, learning content and promotion arguments compare identically after
-normalizing the investigation clock and stripping the separately tested P1.2 footer. `step-runner-park-fold.test.ts` pins captured
+normalizing the investigation clock and excluding the separately tested P1.2 footer and 11b write hashes. `step-runner-park-fold.test.ts` pins captured
 generation delivery. The committed tests pin deduplication through a fake store; the real
 `ON CONFLICT` path was checked once on a throwaway PostgreSQL before merge (one row after
 replay, two after an explicit Retry) and has no committed test.
@@ -217,6 +217,6 @@ verify that the normal learning reader and index remain empty after deletion. Re
 `11-phase-8-learning-deletion-read.test.ts` controls run the step apply path against symlinked
 records, apply directories and `.haive`, an unreadable record (non-root only), and invalid stored
 target ids; recovery fails without resurrecting the learning. Generated collision suffixes and
-truncated trailing hyphens remain readable on replay. The reconcile snapshot strips only
-the separately tested footer from learning files; its original prompt/form/output/content snapshot remains
-unchanged.
+truncated trailing hyphens remain readable on replay. The original reconcile snapshot remains
+unchanged after excluding the separately tested footer and `knowledgeWriteHashes`. Step 11b
+uses these hashes to check local learning and investigation bytes before committing them.

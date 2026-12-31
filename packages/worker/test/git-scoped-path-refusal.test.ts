@@ -65,7 +65,12 @@ function context(repo: string): StepContext {
 const mutations = () =>
   vi.mocked(gitRun).mock.calls.filter(([, args]) => ['add', 'commit'].includes(args[0]!));
 const knowledge = (workspace: string) =>
-  commitKnowledgeTrees({ workspace, message: 'owned edits', ...context(workspace) });
+  commitKnowledgeTrees({
+    paths: [KB_DIR + '/entry.md'],
+    workspace,
+    message: 'owned edits',
+    ...context(workspace),
+  });
 const skills = (workspace: string) =>
   skillSyncStep.apply(context(workspace), {
     formValues: {},

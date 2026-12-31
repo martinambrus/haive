@@ -95,7 +95,12 @@ describe.each(sites)('%s commit decisions', (site) => {
     };
     switch (site) {
       case 'knowledge trees':
-        return commitKnowledgeTrees({ workspace: repo, message: 'test commit', ...ctx });
+        return commitKnowledgeTrees({
+          paths: [KB_DIR + '/entry.md', LEARNINGS_DIR + '/gone/SKILL.md'],
+          workspace: repo,
+          message: 'test commit',
+          ...ctx,
+        });
       case 'gate 3':
         return gate3CommitStep.apply(ctx, {
           ...common,

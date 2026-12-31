@@ -1,14 +1,17 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { cp, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { extractFormDefaults } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, afterEach, describe, it, expect, vi } from 'vitest';
 import { hasKbToCommit, kbCommitStep } from './11b-kb-commit.js';
 import type { StepContext, StepApplyArgs } from '../../step-definition.js';
+import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
+import * as warnings from '../../../project-state/branch-revert.js';
 
 const exec = promisify(execFile);
 
@@ -31,6 +34,7 @@ async function git(dir: string, args: string[]): Promise<string> {
 async function initRepo(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), 'kb-commit-'));
   await git(dir, ['init', '-b', 'main']);
+  await git(dir, ['config', 'gc.auto', '0']);
   await writeFile(path.join(dir, 'README.md'), '# repo\n', 'utf8');
   await git(dir, ['add', '-A']);
   await git(dir, ['commit', '-m', 'initial']);
@@ -47,13 +51,7 @@ const stubCtx = {
 } as unknown as StepContext;
 
 function applyArgs(
-  detected: {
-    hasGit: boolean;
-    workspacePath: string;
-    dirtyFiles: string[];
-    statusSummary: string;
-    knowledgeDiffArtifactPath: string | null;
-  },
+  detected: Awaited<ReturnType<NonNullable<typeof kbCommitStep.detect>>>,
   formValues: Record<string, unknown>,
 ): StepApplyArgs<typeof detected> {
   return { detected, formValues, iteration: 0, previousIterations: [] };
@@ -94,7 +92,7 @@ describe('11b hasKbToCommit (shouldRun gate)', () => {
   });
 });
 
-describe('11b shouldRun', () => {
+describe('11b knowledge changes', () => {
   const KB = '.haive-data/knowledge_base';
   // What a Retry of the learning step reports when it wrote nothing new.
   const noChange = { written: [], deleted: [], investigationWritten: null, kbSync: null };
@@ -135,8 +133,184 @@ describe('11b shouldRun', () => {
       output: noChange,
     });
     const ctx = { ...stubCtx, taskId, workspacePath: dir, db: fake.db } as unknown as StepContext;
-    return { dir, ctx };
+    return { dir, ctx, fake };
   }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const mine = KB + '/API_REFERENCE.md';
+  const proposal = KB + '/*.md';
+  const revised = KB + '/revised.md';
+  const lesson = '.haive-data/learnings/lesson.md';
+  const write = (dir: string, file: string, body: string) => writeFile(path.join(dir, file), body);
+
+  async function review(
+    onCleanup: (fn: () => Promise<void>) => void,
+    status = 'done',
+    declined = false,
+  ) {
+    const { dir, ctx, fake } = await setup();
+    onCleanup(() => rm(dir, { recursive: true, force: true }));
+    await write(dir, KB + '/.draft.haive-tmp-1', 'partial');
+    await write(dir, mine, 'personal index');
+    await git(dir, ['add', '--', mine]);
+    await write(dir, mine, 'personal worktree');
+    const kbBaseline = await fingerprintKnowledge(dir, [KB]);
+    await write(dir, proposal, 'agent');
+    await write(dir, revised, 'agent');
+    const kbAfter = await fingerprintKnowledge(dir, [KB]);
+    await write(dir, revised, 'reviewer');
+    await mkdir(path.dirname(path.join(dir, lesson)), { recursive: true });
+    await write(dir, lesson, 'learning');
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      stepId: '11-phase-8-learning',
+      round: 1,
+      status,
+      detectOutput: { worktreePath: dir, kbBaseline, kbAfter },
+      output: {
+        written: [lesson],
+        knowledgeWriteHashes: { [lesson]: createHash('sha256').update('learning').digest('hex') },
+        kbReverted: declined,
+      },
+    });
+    const detected = await kbCommitStep.detect!(ctx);
+    const form = kbCommitStep.form!(ctx, detected)!;
+    const field = form.fields.find((f) => f.id === 'additionalPaths');
+    const options = field?.type === 'multi-select' ? field.options.map((o) => o.value) : [];
+    const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    const apply = (additionalPaths: string[] = [], autoSubmitted?: true) =>
+      kbCommitStep.apply(stubCtx, {
+        ...applyArgs(detected, { ...extractFormDefaults(form), additionalPaths }),
+        autoSubmitted,
+      });
+    return { dir, form, options, apply, warn };
+  }
+
+  it('offers personal and subsequently edited paths unticked and keeps both out of auto-continue', async ({
+    onTestFinished,
+  }) => {
+    const { dir, form, options, apply, warn } = await review(onTestFinished);
+    expect(options.sort()).toEqual([mine, revised].sort());
+    expect(extractFormDefaults(form)).toMatchObject({ commit: true, additionalPaths: [] });
+    expect(kbCommitStep.humanOnlyFormFields).toContain('additionalPaths');
+    const result = await apply([mine], true);
+    expect(result.summary).toContain(mine);
+    expect(result.summary).toContain(revised);
+    expect(result.summary).not.toContain(dir);
+    expect(warn).toHaveBeenCalledWith(stubCtx, [expect.stringContaining(mine)]);
+    expect(
+      (await git(dir, ['show', '--format=', '--name-only'])).trim().split('\n').sort(),
+    ).toEqual([proposal, lesson].sort());
+    expect(await git(dir, ['show', ':' + mine])).toBe('personal index');
+    expect(await git(dir, ['diff', '--name-only'])).toContain(mine);
+  });
+
+  it('commits a ticked path without expanding a measured wildcard filename', async ({
+    onTestFinished,
+  }) => {
+    const { dir, apply } = await review(onTestFinished);
+    await apply([revised]);
+    const files = (await git(dir, ['show', '--format=', '--name-only'])).trim().split('\n');
+    expect(files.sort()).toEqual([lesson, proposal, revised].sort());
+    expect(await git(dir, ['show', ':' + mine])).toBe('personal index');
+  });
+
+  it('refuses a tick changed after detect before staging anything', async ({ onTestFinished }) => {
+    const { dir, apply } = await review(onTestFinished);
+    await write(dir, revised, 'later');
+    const before = await git(dir, ['ls-files', '-s']);
+    await expect(apply([revised])).rejects.toThrow(/revised.md/);
+    expect(await git(dir, ['ls-files', '-s'])).toBe(before);
+  });
+
+  it('leaves a personal-only tree untouched and counts paths omitted from the warning', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    for (let i = 0; i < 10; i++) await write(dir, KB + '/mine-' + i + '.md', 'personal');
+    const detected = await kbCommitStep.detect!(ctx);
+    const form = kbCommitStep.form!(ctx, detected)!;
+    const field = form.fields.find((f) => f.id === 'additionalPaths');
+    expect(field?.type === 'multi-select' && field.options).toHaveLength(10);
+    vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    const result = await kbCommitStep.apply(stubCtx, {
+      ...applyArgs(detected, extractFormDefaults(form)),
+      autoSubmitted: true,
+    });
+    expect(result.committed).toBe(false);
+    expect(result.summary).toContain('and 2 more');
+    expect(result.summary).not.toContain('mine-9.md');
+    expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+  });
+
+  it('leaves automatic files changed after detect and newly arrived files uncommitted', async ({
+    onTestFinished,
+  }) => {
+    const { dir, apply } = await review(onTestFinished);
+    await write(dir, proposal, 'later');
+    await write(dir, lesson, 'my note');
+    await write(dir, KB + '/late.md', 'late');
+    const out = await apply();
+    expect(out.committed).toBe(false);
+    expect(out.summary).toContain('late.md');
+    expect(out.summary).toContain(lesson);
+  });
+
+  it.for([
+    ['skipped', false],
+    ['done', true],
+  ] as const)(
+    'offers a %s run with decline=%s and respects separate Haive writes',
+    async ([status, declined], { onTestFinished }) => {
+      const { options } = await review(onTestFinished, status, declined);
+      expect(options).toContain(proposal);
+      expect(options.includes(lesson)).toBe(status === 'skipped');
+    },
+  );
+
+  it('includes an outstanding 01e proposal and leaves later learning edits for review', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx, fake } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const kbBaseline = await fingerprintKnowledge(dir, KB_PATHSPECS);
+    await write(dir, proposal, 'agent');
+    const kbAfter = await fingerprintKnowledge(dir, KB_PATHSPECS);
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      stepId: '01e-external-kb-sync',
+      round: 0,
+      status: 'done',
+      detectOutput: { worktreePath: dir, kbBaseline, kbAfter },
+      output: { decision: 'applied' },
+    });
+    await mkdir(path.dirname(path.join(dir, lesson)), { recursive: true });
+    await write(dir, lesson, 'later');
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      stepId: '11-phase-8-learning',
+      round: 1,
+      status: 'done',
+      output: {
+        written: [lesson],
+        knowledgeWriteHashes: { [lesson]: createHash('sha256').update('learning').digest('hex') },
+      },
+    });
+    const detected = await kbCommitStep.detect!(ctx);
+    const form = kbCommitStep.form!(ctx, detected)!;
+    expect(form.fields.find((f) => f.id === 'additionalPaths')).toMatchObject({
+      options: [{ value: lesson }],
+    });
+    vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    await kbCommitStep.apply(stubCtx, applyArgs(detected, extractFormDefaults(form)));
+    expect((await git(dir, ['show', '--format=', '--name-only'])).trim()).toBe(proposal);
+  });
 
   const shouldRun = async (
     opts: { worktree?: boolean },
@@ -253,15 +427,19 @@ describe('11b apply', () => {
       await mkdir(kbDir, { recursive: true });
       await writeFile(path.join(kbDir, 'null-deref.md'), '# Null deref\n', 'utf8');
 
+      const investigation = '.haive-data/knowledge_base/investigations/null-deref.md';
+      const snapshot = await fingerprintKnowledge(dir, KB_PATHSPECS);
       const out = await kbCommitStep.apply(
         stubCtx,
         applyArgs(
           {
             hasGit: true,
             workspacePath: dir,
-            dirtyFiles: ['.haive-data/knowledge_base/investigations/null-deref.md'],
-            statusSummary: '?? .haive-data/knowledge_base/investigations/null-deref.md',
+            dirtyFiles: [investigation],
+            statusSummary: '?? ' + investigation,
             knowledgeDiffArtifactPath: null,
+            snapshot,
+            automatic: [investigation],
           },
           { commit: true, commitMessage: 'docs: kb' },
         ),

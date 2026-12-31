@@ -202,6 +202,8 @@ interface LearningApply {
   /** Learning files removed by a reconciled `delete` op (relative paths). */
   deleted: string[];
   investigationWritten: string | null;
+  /** 11b can distinguish the exact bytes written here from later edits to the same file. */
+  knowledgeWriteHashes?: Record<string, string>;
   /** Feature KB Sync result: the classification + the structured-KB files the agent
    *  edited in the worktree. null when the agent reported none. */
   kbSync: KbSync | null;
@@ -1124,6 +1126,10 @@ export function learningOpsToDiffFiles(
   }));
 }
 
+function knowledgeWriteHash(body: string): string {
+  return createHash('sha256').update(body).digest('hex');
+}
+
 /** Apply the reconciled plan to the worktree: write inserts/updates, unlink
  *  deletes. Gated by the form's writeFiles toggle in the caller. */
 export async function applyLearningOps(
@@ -1131,6 +1137,7 @@ export async function applyLearningOps(
   plan: PlannedLearningOp[],
   counts: LearningOutcome['learnings']['writes'] | undefined,
   writer: LearningStamp,
+  hashes?: Record<string, string>,
 ): Promise<{ written: string[]; deleted: string[] }> {
   // Hoisted out of the delete branch: both sides anchor at the repository root, and the `mkdir` is
   // now `createParents`. `rel` is exactly what `path.relative(worktree, file)` returned, so the
@@ -1146,6 +1153,7 @@ export async function applyLearningOps(
       if (p.op === 'delete') deleted.push(rel);
       else {
         appliedBodies.set(p.id, p.oldBody);
+        if (hashes) hashes[rel] = knowledgeWriteHash(p.oldBody);
         written.push(rel);
       }
       continue;
@@ -1180,6 +1188,7 @@ export async function applyLearningOps(
           createParents: true,
         });
         appliedBodies.set(p.id, content);
+        if (hashes) hashes[rel] = knowledgeWriteHash(content);
         written.push(rel);
       }
       if (counts) counts.succeeded[p.op]++;
@@ -1248,15 +1257,13 @@ export async function writeInvestigation(
   feature: string | null,
   affectedClients: string[],
   content?: string,
+  hashes?: Record<string, string>,
 ): Promise<string> {
   const rel = investigationRelPath(inv);
   const wa = workspaceAnchor(workspace);
-  await writeFileNoFollow(
-    wa.anchor,
-    `${wa.prefix}${rel}`,
-    content ?? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients),
-    { createParents: true },
-  );
+  const body = content ?? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients);
+  await writeFileNoFollow(wa.anchor, wa.prefix + rel, body, { createParents: true });
+  if (hashes) hashes[rel] = knowledgeWriteHash(body);
   return rel;
 }
 
@@ -2013,13 +2020,20 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       outcome.learnings.reviewed = true;
       if (values.writeFiles === false) outcome.learnings.human.excluded = plan.length;
       else outcome.learnings.approved = countLearningOps(plan);
+      const knowledgeWriteHashes: Record<string, string> = {};
       let written: string[] = [];
       let deleted: string[] = [];
       if (values.writeFiles !== false) {
-        const res = await applyLearningOps(worktreePath, plan, outcome.learnings.writes, {
-          taskId: ctx.taskId,
-          date: new Date().toISOString(),
-        });
+        const res = await applyLearningOps(
+          worktreePath,
+          plan,
+          outcome.learnings.writes,
+          {
+            taskId: ctx.taskId,
+            date: new Date().toISOString(),
+          },
+          knowledgeWriteHashes,
+        );
         written = res.written;
         deleted = res.deleted;
       }
@@ -2098,6 +2112,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               args.detected.feature,
               args.detected.affectedClients,
               stagedInvestigation ?? undefined,
+              knowledgeWriteHashes,
             ),
           );
         }
@@ -2180,6 +2195,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         written,
         deleted,
         investigationWritten,
+        ...(Object.keys(knowledgeWriteHashes).length ? { knowledgeWriteHashes } : {}),
         kbSync,
         kbSyncSkipped: args.detected.kbSyncSkipped ?? null,
         kbReverted,

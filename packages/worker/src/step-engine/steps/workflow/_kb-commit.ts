@@ -11,6 +11,7 @@ import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
 
 export const FALLBACK_GIT_IDENTITY = {
@@ -137,7 +138,7 @@ async function restoreKnowledgeIndex(
 }
 
 /**
- * Stage and commit the knowledge trees in `workspace`.
+ * Stage and commit only selected knowledge files in `workspace`.
  *
  * Extracted from 11b-kb-commit so the external catch-up (01e) can land its edits the same
  * way. Commit here so that step 11 takes its baseline from the approved version, and
@@ -148,27 +149,44 @@ async function restoreKnowledgeIndex(
  * open on exactly the file the agent forgot to mention.
  *
  * `git add` fatals on a pathspec that matches nothing (unlike `git status`), so only the
- * trees on disk or still in the index are staged. Already-staged whole-tree deletions
- * stay in the commit scope without being added again; never-tracked missing roots are omitted.
+ * files on disk or still in the index are staged. Already-staged deletions
+ * stay in the commit scope without being added again; never-tracked missing files are omitted.
  * An already-clean tree is reported, never thrown: a retry that re-commits nothing is a
  * no-op, not a failure.
  */
-export async function commitKnowledgeTrees(opts: {
-  workspace: string;
-  message: string;
-  db: Database;
-  userId: string;
-  taskId: string;
-}): Promise<KbCommitResult> {
+export async function commitKnowledgeTrees(
+  opts: {
+    workspace: string;
+    message: string;
+    db: Database;
+    userId: string;
+    taskId: string;
+  } & ({ paths: readonly string[] } | { review: KnowledgeReview }),
+): Promise<KbCommitResult> {
   const { workspace, message } = opts;
+  const paths =
+    'paths' in opts
+      ? opts.paths
+      : measuredKnowledgePaths(
+          opts.review,
+          await fingerprintKnowledge(workspace, KB_PATHSPECS, 'commit'),
+        );
   const present: string[] = [];
   const absent: string[] = [];
   const wa = workspaceAnchor(workspace);
-  for (const spec of KB_PATHSPECS) {
+  for (const root of KB_PATHSPECS) {
+    const files = paths.filter((file) => file.startsWith(root + '/'));
+    if (!files.length) continue;
     // Only genuine absence may fall back to Git; a refused probe must stop before staging.
-    const entry = await lstatNoFollow(wa.anchor, `${wa.prefix}${spec}`, { strict: true });
-    if (!entry) absent.push(spec);
-    else if (entry.kind !== 'symlink') present.push(spec);
+    const tree = await lstatNoFollow(wa.anchor, wa.prefix + root, { strict: true });
+    if (tree?.kind === 'symlink') continue;
+    for (const file of files) {
+      // A literal directory pathspec would still stage every file below it.
+      const entry = await lstatNoFollow(wa.anchor, wa.prefix + file, { strict: true });
+      if (entry && entry.kind !== 'file' && entry.kind !== 'symlink')
+        throw new Error('Cannot stage a knowledge directory or special file.');
+      (entry ? present : absent).push(':(top,literal)' + file);
+    }
   }
   const roots = [...present, ...absent];
   const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
@@ -176,7 +194,9 @@ export async function commitKnowledgeTrees(opts: {
   const before = await knowledgeIndex(workspace, roots);
   let staged: Map<string, string> | undefined;
   try {
-    const scope = await gitStageScopedPaths(workspace, present, absent);
+    // The commit snapshot already excluded recovery files. Combining the exclusions with
+    // a single literal file can make Git silently skip an untracked addition.
+    const scope = await gitStageScopedPaths(workspace, present, absent, []);
     if (!scope.length) return empty;
     staged = await knowledgeIndex(workspace, roots);
     const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
@@ -239,6 +259,43 @@ function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
     // Keep ignored files in the fingerprint so a force-add cannot hide an earlier personal file.
     if ((!a || a.identity.startsWith('!')) && (!b || b.identity.startsWith('!'))) return false;
     return a?.identity !== b?.identity;
+  });
+}
+
+// The worker knows the bytes it wrote, or that it removed the file. A replacement
+// link must never match a regular file, even if its target hashes to the same value.
+export function matchesKnowledgeWrite(entry: KnowledgePath, expected: string | null): boolean {
+  const disk = entry.identity.slice(entry.identity.lastIndexOf('\n') + 1);
+  return expected === null
+    ? disk === 'absent'
+    : /^\d+:/.test(disk) && disk.split(':')[1] === expected;
+}
+
+// HEAD can advance between the agent and 11b (for example, when 11d commits skills).
+// Each dirty identity already includes the path's base blob, index state and worktree bytes.
+export function measuredKnowledgePaths(
+  { kbBaseline, kbAfter, kbSnapshotError }: KnowledgeReview,
+  current: KnowledgeBaseline,
+): string[] {
+  if (
+    !kbBaseline ||
+    kbBaseline.openRun ||
+    !kbAfter ||
+    kbSnapshotError ||
+    kbBaseline.head !== kbAfter.head
+  )
+    return [];
+  const end = byPath(kbAfter);
+  const now = byPath(current);
+  const overlaps = new Set(kbBaseline.overlaps);
+  return proposalPaths(kbBaseline, kbAfter).filter((file) => {
+    const entry = now.get(file);
+    return (
+      entry &&
+      !entry.identity.startsWith('!') &&
+      !overlaps.has(file) &&
+      entry.identity === end.get(file)?.identity
+    );
   });
 }
 
@@ -342,6 +399,7 @@ export function snapshotFailure(error: unknown, roots: readonly string[]) {
 export async function fingerprintKnowledge(
   worktree: string,
   pathspecs: readonly string[],
+  purpose: 'review' | 'commit' = 'review',
 ): Promise<KnowledgeBaseline> {
   // Never let Git walk up into the parent checkout after a worktree disappears.
   if ((await gitWorkspaceStatus(worktree)) !== 'ok')
@@ -368,15 +426,16 @@ export async function fingerprintKnowledge(
       '--no-renames',
       '-z',
       '--untracked-files=all',
-      '--ignored=traditional',
+      ...(purpose === 'review' ? ['--ignored=traditional'] : []),
       '--',
       ...pathspecs,
+      ...(purpose === 'commit' ? FS_RECOVERY_EXCLUDES : []),
     ],
     undefined,
     { encoding: 'latin1' },
   );
   if (status.code !== 0 || status.stderr || !status.stdout.endsWith('\0'))
-    throw new KnowledgeSnapshotError('Knowledge-base revert status could not be read.');
+    throw new KnowledgeSnapshotError('Knowledge-base status could not be read.');
   const paths = new Map<string, KnowledgePath>();
   let head = '';
   for (const record of status.stdout.split('\0')) {
