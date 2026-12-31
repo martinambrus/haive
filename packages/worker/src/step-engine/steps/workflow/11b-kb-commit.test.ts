@@ -293,6 +293,41 @@ describe('11b knowledge changes', () => {
     },
   );
 
+  it('commits legacy learning replacements, updates and deletions together', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx, fake } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const old = '.haive-data/learnings/old.md';
+    const update = '.haive-data/learnings/update.md';
+    await mkdir(path.dirname(path.join(dir, lesson)), { recursive: true });
+    await write(dir, old, 'old');
+    await write(dir, update, 'first');
+    await git(dir, ['add', '--', old, update]);
+    await git(dir, ['commit', '-m', 'old']);
+    await rm(path.join(dir, old));
+    await write(dir, update, 'second');
+    await write(dir, lesson, 'replacement');
+    await write(dir, mine, 'personal');
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      stepId: '11-phase-8-learning',
+      round: 1,
+      status: 'done',
+      output: { written: [lesson, update], deleted: [old] },
+    });
+    const detected = await kbCommitStep.detect!(ctx);
+    vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    await kbCommitStep.apply(stubCtx, {
+      ...applyArgs(detected, { commit: true }),
+      autoSubmitted: true,
+    });
+    expect(
+      (await git(dir, ['show', '--format=', '--name-only'])).trim().split('\n').sort(),
+    ).toEqual([lesson, old, update].sort());
+  });
+
   it('includes an outstanding 01e proposal and leaves later learning edits for review', async ({
     onTestFinished,
   }) => {

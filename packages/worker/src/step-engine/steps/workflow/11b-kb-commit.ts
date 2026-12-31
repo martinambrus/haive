@@ -128,9 +128,13 @@ async function automaticPaths(ctx: StepContext, workspace: string, snapshot: Kno
     // Even an empty revert receipt records an explicit decline.
     if (!out.kbReverted && !out.kbRevertedFiles && !out.kbSyncSkipped) includeRun(learning.detect);
     const deleted = new Set(out.deleted);
+    // Older receipts name the learning files but cannot attest their bytes.
+    // Keep replacements with their deletions only for those legacy receipts.
+    const legacy = new Set(out.written?.length && !out.knowledgeWriteHashes ? out.written : []);
     for (const entry of snapshot.dirty) {
       const expected = deleted.has(entry.path) ? null : out.knowledgeWriteHashes?.[entry.path];
-      if (expected !== undefined && matchesKnowledgeWrite(entry, expected)) paths.add(entry.path);
+      if (expected !== undefined ? matchesKnowledgeWrite(entry, expected) : legacy.has(entry.path))
+        paths.add(entry.path);
     }
   }
   return [...paths];
