@@ -288,6 +288,22 @@ export function matchesKnowledgeWrite(entry: KnowledgePath, expected: string | n
     : /^\d+:/.test(disk) && disk.split(':')[1] === expected;
 }
 
+// Porcelain v2 puts the HEAD blob in field seven of an ordinary record.
+// An addition has no HEAD side, even if it has since been staged.
+function headBlob(entry: KnowledgePath) {
+  return entry.tracked
+    ? entry.identity
+        .split('\n')
+        .find((line) => line.startsWith('1 '))
+        ?.split(' ')[6]
+    : null;
+}
+
+export function sameKnowledgeHeadBlob(before: KnowledgePath, now: KnowledgePath): boolean {
+  const blob = headBlob(before);
+  return blob !== undefined && blob === headBlob(now);
+}
+
 // HEAD can advance between the agent and 11b (for example, when 11d commits skills).
 // Each dirty identity already includes the path's base blob, index state and worktree bytes.
 export function measuredKnowledgePaths(
@@ -312,7 +328,9 @@ export function measuredKnowledgePaths(
   for (const file of proposalPaths(kbBaseline, kbAfter)) {
     const entry = now.get(file);
     if (!entry || entry.identity.startsWith('!') || prior.has(file) || overlaps.has(file)) continue;
-    if (entry.identity === end.get(file)?.identity) matching.push(file);
+    const proposed = end.get(file);
+    if (!proposed || !sameKnowledgeHeadBlob(proposed, entry)) continue;
+    if (entry.identity === proposed.identity) matching.push(file);
     else changed.push(file);
   }
   return { matching, changed };

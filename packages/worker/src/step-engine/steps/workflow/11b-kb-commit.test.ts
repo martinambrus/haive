@@ -201,6 +201,12 @@ describe('11b knowledge changes', () => {
     const head = await git(dir, ['rev-parse', 'HEAD']);
     expect(extractFormDefaults(form).additionalPaths).toEqual([]);
     await expect(apply([], true)).rejects.toThrow(revised);
+    await expect(
+      kbCommitStep.apply(stubCtx, {
+        ...applyArgs(detected, { commit: false }),
+        autoSubmitted: true,
+      }),
+    ).rejects.toThrow(revised);
     expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
     const ctx = {
       db: { query: { tasks: { findFirst: async () => ({ autoContinue: true }) } } },
@@ -464,6 +470,48 @@ describe('11b knowledge changes', () => {
       (await git(dir, ['show', '--format=', '--name-only'])).trim().split('\n').sort(),
     ).toEqual([lesson, old, update].sort());
   });
+
+  it.for(['before', 'after'])(
+    'leaves edits to committed 01e files unticked when committed %s detect',
+    async (when, { onTestFinished }) => {
+      const { dir, ctx, fake } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      const kbBaseline = await fingerprintKnowledge(dir, KB_PATHSPECS);
+      await write(dir, mine, 'agent update');
+      await write(dir, revised, 'agent addition');
+      const kbAfter = await fingerprintKnowledge(dir, KB_PATHSPECS);
+      fake.insert(schema.taskSteps, {
+        id: randomUUID(),
+        taskId: ctx.taskId,
+        stepId: '01e-external-kb-sync',
+        round: 0,
+        status: 'done',
+        detectOutput: { worktreePath: dir, kbBaseline, kbAfter },
+        output: { decision: 'applied' },
+      });
+      const earlier = when === 'after' ? await kbCommitStep.detect!(ctx) : undefined;
+      await git(dir, ['add', '--', mine, revised]);
+      await git(dir, ['commit', '-m', 'approved']);
+      await write(dir, mine, 'personal update');
+      await write(dir, revised, 'personal edit');
+      const detected = earlier ?? (await kbCommitStep.detect!(ctx));
+      const form = kbCommitStep.form!(ctx, detected)!;
+      if (!earlier) {
+        expect(detected.changedProposal).toEqual([]);
+        expect(form.fields.find((f) => f.id === 'additionalPaths')).toMatchObject({
+          defaults: [],
+          options: [{ value: mine }, { value: revised }],
+        });
+      }
+      vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+      await expect(
+        kbCommitStep.apply(stubCtx, {
+          ...applyArgs(detected, extractFormDefaults(form)),
+          autoSubmitted: true,
+        }),
+      ).resolves.toMatchObject({ committed: false, summary: expect.stringContaining(revised) });
+    },
+  );
 
   it('includes an outstanding 01e proposal and leaves later learning edits for review', async ({
     onTestFinished,

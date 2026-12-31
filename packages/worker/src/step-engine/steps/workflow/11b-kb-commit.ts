@@ -29,6 +29,7 @@ import {
   listKnowledgePaths as listPaths,
   displayKnowledgePath as displayPath,
   matchesKnowledgeWrite,
+  sameKnowledgeHeadBlob,
   knowledgeCommitLanded,
   type KnowledgeReview,
   type KnowledgeBaseline,
@@ -359,26 +360,51 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         { notice: true, reuseFormValues: true },
       );
     }
-    if (args.autoSubmitted) confirmEdits(args.detected.changedProposal ?? []);
 
-    if (!values.commit) {
-      return finish(
-        { committed: false, commitSha: null, message: 'kb commit skipped' },
-        snapshot?.dirty.map((entry) => entry.path) ?? [],
-      );
-    }
-    if (!args.detected.hasGit) {
-      return { committed: false, commitSha: null, message: 'no git repo' };
-    }
-    if (args.detected.dirtyFiles.length && (!snapshot || !args.detected.automatic)) {
+    if (
+      values.commit &&
+      args.detected.dirtyFiles.length &&
+      (!snapshot || !args.detected.automatic)
+    ) {
       throw new ReopenStepFormError(
         'The saved review predates file selection. Review the refreshed knowledge changes before committing.',
         { notice: true, reuseFormValues: true },
       );
     }
 
-    const current = await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit');
-    const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry.identity]));
+    // Even an unattended skip preset owes a decision on an outstanding correction.
+    const checkCorrections =
+      args.autoSubmitted &&
+      (args.detected.changedProposal?.length || args.detected.measured?.length);
+    const current =
+      args.detected.hasGit && (values.commit || checkCorrections)
+        ? await fingerprintKnowledge(workspacePath, KB_PATHSPECS, 'commit')
+        : undefined;
+    const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry]));
+    if (args.autoSubmitted && current) {
+      const measured = new Set(args.detected.measured);
+      const corrected = new Set(args.detected.changedProposal);
+      const edits: string[] = [];
+      for (const entry of current.dirty) {
+        const previous = shown.get(entry.path);
+        if (!previous || !sameKnowledgeHeadBlob(previous, entry)) continue;
+        if (
+          corrected.has(entry.path) ||
+          (measured.has(entry.path) && previous.identity !== entry.identity)
+        )
+          edits.push(entry.path);
+      }
+      confirmEdits(edits);
+    }
+    if (!values.commit) {
+      return finish(
+        { committed: false, commitSha: null, message: 'kb commit skipped' },
+        snapshot?.dirty.map((entry) => entry.path) ?? [],
+      );
+    }
+    if (!current) {
+      return { committed: false, commitSha: null, message: 'no git repo' };
+    }
     if (current.warning && !snapshot?.warning) {
       if (!args.autoSubmitted)
         throw new ReopenStepFormError(current.warning + ' Review these files again.', {
@@ -394,7 +420,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     const paths: string[] = [];
     const left: string[] = [];
     for (const { path, identity } of current.dirty) {
-      if (shown.get(path) === identity && pending.delete(path)) {
+      if (shown.get(path)?.identity === identity && pending.delete(path)) {
         paths.push(path);
       } else {
         if (!shown.has(path)) added.push(path);
@@ -409,11 +435,6 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
       (await knowledgeCommitLanded(workspacePath, snapshot, current, pending))
     ) {
       return finish({ committed: true, commitSha: current.head, message }, left);
-    }
-
-    if (args.autoSubmitted && pending.size) {
-      const measured = new Set(args.detected.measured);
-      confirmEdits(left.filter((file) => measured.has(file)));
     }
 
     // A reviewed path can disappear from status altogether. Check the whole
