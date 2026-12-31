@@ -1319,9 +1319,13 @@ async function halt(
     const entry = await lstatNoFollow(anchor, relUnder(anchor, state.mergeDir), {
       strict: true,
     }).catch(() => undefined);
-    // Git in a partially created directory can report the parent checkout's
-    // merge state. Only proven absence permits release after setup fails.
-    if (message instanceof BaseWorktreeSetupFailed && entry !== null) {
+    // A partial checkout can report the parent's merge state. Even with no
+    // directory, Git may have committed the merge before the worker stopped.
+    if (
+      message instanceof BaseWorktreeSetupFailed &&
+      (entry !== null ||
+        (await featureLanded(anchor, state, params.stepDef.metadata.id, current.id)) !== false)
+    ) {
       await beforeRecord?.(tx, false);
       return record(tx);
     }

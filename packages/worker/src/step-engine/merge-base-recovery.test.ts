@@ -434,6 +434,28 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     expect(claimFake.released).toEqual([]);
   });
 
+  it.each(['landed', 'unknown'])(
+    'keeps the missing base claim after a stop (landing=%s)',
+    async (when) => {
+      const f = await setup({ cross: true, squash: true, push: true });
+      const { mergeDir } = f.stored();
+      await stopAfterLanding(f);
+      await rm(mergeDir, { recursive: true });
+      if (when === 'unknown') await git(f.dir, 'branch', '-D', 'feature');
+      h.failAdd = 'absent';
+      expect(await f.run()).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringContaining('git worktree add (base) failed'),
+        },
+      });
+      expect(f.stored().preMergeBaseSha).toBe(f.data.before);
+      expect(claimFake.claims.get(mergeDir)?.stepId).toBe(f.stepId);
+      expect(claimFake.released).toEqual([]);
+      expect(h.pushes).toEqual([]);
+    },
+  );
+
   it('releases the claim for a missing base directory whose locked registration survives prune', async () => {
     const f = await setup({ cross: true, squash: false, push: false });
     const { mergeDir } = f.stored();
