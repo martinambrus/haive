@@ -1,4 +1,15 @@
+import { toolingDisplayJson } from '@haive/shared/tooling-context';
+import { code } from '../../markdown-literal.js';
+
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
+import {
+  ReopenStepFormError,
+  StepSupersededError,
+  TaskCancelledError,
+  type StepContext,
+} from '../../step-definition.js';
+import { warnStep } from '../../../project-state/branch-revert.js';
+import { scanStagedCredentials, stagedCredentialsWarning } from './_staged-credentials.js';
 import type { Database } from '@haive/database';
 import { createHash } from 'node:crypto';
 import {
@@ -11,6 +22,7 @@ import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
 
 export const FALLBACK_GIT_IDENTITY = {
@@ -29,6 +41,36 @@ export interface KbCommitResult {
   committed: boolean;
   commitSha: string | null;
   message: string;
+  left?: string[];
+  credentialWarning?: string;
+}
+
+export class KnowledgeCommitRefusedError extends ReopenStepFormError {
+  constructor(
+    message: string,
+    readonly review?: { reviewTicks: [string, string][]; explicitSelection: boolean },
+  ) {
+    super(message, { notice: true, reuseFormValues: true });
+  }
+}
+export class KnowledgeCredentialError extends KnowledgeCommitRefusedError {}
+
+// Like gate 3, incomplete coverage is a best-effort warning after the commit.
+export async function warnKnowledgeScan(ctx: StepContext, result: KbCommitResult) {
+  if (!result.credentialWarning) return;
+  try {
+    await warnStep(ctx, [result.credentialWarning]);
+  } catch (error) {
+    if (error instanceof TaskCancelledError || error instanceof StepSupersededError) throw error;
+    ctx.logger.warn({ taskId: ctx.taskId }, 'Could not save knowledge credential scan warning');
+  }
+}
+
+export const displayKnowledgePath = (file: string) => code(toolingDisplayJson(file));
+export const MAX_NAMED_PATHS = 8;
+export function listKnowledgePaths(paths: string[], limit = MAX_NAMED_PATHS) {
+  const shown = paths.slice(0, limit).map(displayKnowledgePath).join(', ');
+  return paths.length > limit ? shown + ' and ' + (paths.length - limit) + ' more' : shown;
 }
 
 export { gitRun } from '../../../repo/git-exec.js';
@@ -136,8 +178,34 @@ async function restoreKnowledgeIndex(
   }
 }
 
+// Staging changes the porcelain metadata. The last line identifies the reviewed
+// worktree version independently of what the person had already staged.
+function reviewedVersion(entry: KnowledgePath) {
+  return entry.identity.slice(entry.identity.lastIndexOf('\n') + 1);
+}
+
+async function matchesStagedKnowledge(
+  workspace: string,
+  staged: ReadonlyMap<string, string>,
+  expected: KnowledgePath,
+) {
+  const key = Buffer.from(expected.path).toString('latin1');
+  const record = staged.get(key);
+  const version = reviewedVersion(expected);
+  if (version === 'absent') {
+    // A literal pathspec also stages children if a directory replaces the deleted file.
+    if (record) return false;
+    for (const path of staged.keys()) if (path.startsWith(key + '/')) return false;
+    return true;
+  }
+  if (!record) return false;
+  // Git can normalize line endings or keep the index mode during add. Compare the
+  // raw worktree versions here and let the post-scan diff check against the index.
+  return (await worktreeIdentity(workspace, expected.path)) === version;
+}
+
 /**
- * Stage and commit the knowledge trees in `workspace`.
+ * Stage and commit only selected knowledge files in `workspace`.
  *
  * Extracted from 11b-kb-commit so the external catch-up (01e) can land its edits the same
  * way. Commit here so that step 11 takes its baseline from the approved version, and
@@ -148,39 +216,113 @@ async function restoreKnowledgeIndex(
  * open on exactly the file the agent forgot to mention.
  *
  * `git add` fatals on a pathspec that matches nothing (unlike `git status`), so only the
- * trees on disk or still in the index are staged. Already-staged whole-tree deletions
- * stay in the commit scope without being added again; never-tracked missing roots are omitted.
+ * files on disk or still in the index are staged. Already-staged deletions
+ * stay in the commit scope without being added again; never-tracked missing files are omitted.
  * An already-clean tree is reported, never thrown: a retry that re-commits nothing is a
  * no-op, not a failure.
  */
-export async function commitKnowledgeTrees(opts: {
-  workspace: string;
-  message: string;
-  db: Database;
-  userId: string;
-  taskId: string;
-}): Promise<KbCommitResult> {
+export async function commitKnowledgeTrees(
+  opts: {
+    workspace: string;
+    message: string;
+    db: Database;
+    userId: string;
+    taskId: string;
+    signal?: AbortSignal;
+  } & (
+    | { paths: readonly string[]; expected?: ReadonlyMap<string, KnowledgePath> }
+    | { review: KnowledgeReview }
+  ),
+): Promise<KbCommitResult> {
   const { workspace, message } = opts;
+  if ('review' in opts) {
+    const { review, ...commit } = opts;
+    const current = await fingerprintKnowledge(workspace, KB_PATHSPECS, 'commit');
+    const { matching: paths } = measuredKnowledgePaths(review, current);
+    const result = await commitKnowledgeTrees({
+      ...commit,
+      paths,
+      expected: review.kbAfter ? byPath(review.kbAfter) : undefined,
+    });
+    // The viewer covers both trees, including files an incomplete agent report omitted.
+    const committed = new Set(result.committed ? paths : []);
+    const left = current.dirty.map((entry) => entry.path).filter((file) => !committed.has(file));
+    return { ...result, left };
+  }
+  const { paths } = opts;
   const present: string[] = [];
   const absent: string[] = [];
   const wa = workspaceAnchor(workspace);
-  for (const spec of KB_PATHSPECS) {
+  for (const root of KB_PATHSPECS) {
+    const files = paths.filter((file) => file.startsWith(root + '/'));
+    if (!files.length) continue;
     // Only genuine absence may fall back to Git; a refused probe must stop before staging.
-    const entry = await lstatNoFollow(wa.anchor, `${wa.prefix}${spec}`, { strict: true });
-    if (!entry) absent.push(spec);
-    else if (entry.kind !== 'symlink') present.push(spec);
+    const tree = await lstatNoFollow(wa.anchor, wa.prefix + root, { strict: true });
+    if (tree?.kind === 'symlink') continue;
+    for (const file of files) {
+      // A literal directory pathspec would still stage every file below it.
+      const entry = await lstatNoFollow(wa.anchor, wa.prefix + file, { strict: true });
+      if (entry && entry.kind !== 'file' && entry.kind !== 'symlink')
+        throw new Error('Cannot stage a knowledge directory or special file.');
+      (entry ? present : absent).push(':(top,literal)' + file);
+    }
   }
   const roots = [...present, ...absent];
   const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
   if (!roots.length) return empty;
   const before = await knowledgeIndex(workspace, roots);
   let staged: Map<string, string> | undefined;
+  let credentialWarning: string | null = null;
   try {
-    const scope = await gitStageScopedPaths(workspace, present, absent);
-    if (!scope.length) return empty;
+    // The commit snapshot already excluded recovery files. Combining the exclusions with
+    // a single literal file can make Git silently skip an untracked addition.
+    const scope = await gitStageScopedPaths(workspace, present, absent, []);
+    if (!scope.length && !opts.expected) return empty;
     staged = await knowledgeIndex(workspace, roots);
+    const mismatches: string[] = [];
+    for (const file of paths) {
+      const expected = opts.expected?.get(file);
+      if (expected && !(await matchesStagedKnowledge(workspace, staged, expected)))
+        mismatches.push(file);
+    }
+    if (mismatches.length)
+      throw new KnowledgeCommitRefusedError(
+        listKnowledgePaths(mismatches) +
+          ' changed before staging. Nothing was committed. Review the changes and submit again.',
+      );
+    if (!scope.length) return empty;
     const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
+    const scan = await scanStagedCredentials(workspace, { pathspecs: scope, signal: opts.signal });
+    credentialWarning = stagedCredentialsWarning(scan);
+    if (scan.hits.length || scan.omitted) {
+      throw new KnowledgeCredentialError(
+        'Commit refused. Remove the possible credentials from the named files (at the knowledge-base commit step you can also untick them) and submit again.\n\n' +
+          credentialWarning,
+      );
+    }
+    // `git commit --only` takes the worktree bytes, and the scan read the index: a file
+    // written while the scan ran would be committed unscanned.
+    const drift = await gitRun(workspace, ['diff', '--name-only', '-z', '--', ...scope]);
+    if (drift.code !== 0) throw new Error(`git diff failed (exit ${drift.code})`);
+    // A staged deletion can reappear as an untracked file, even one ignored by Git.
+    const recreated = await gitRun(workspace, ['ls-files', '--others', '-z', '--', ...scope]);
+    if (recreated.code !== 0) throw new Error(`git ls-files failed (exit ${recreated.code})`);
+    const changed = new Set(
+      [...drift.stdout.split('\0'), ...recreated.stdout.split('\0')].filter(Boolean),
+    );
+    // A terminal add can make the worktree look clean against a different index.
+    const current = await knowledgeIndex(workspace, roots);
+    for (const path of new Set([...staged.keys(), ...current.keys()])) {
+      // The index snapshots preserve raw path bytes for rollback.
+      if (staged.get(path) !== current.get(path))
+        changed.add(Buffer.from(path, 'latin1').toString('utf8'));
+    }
+    if (changed.size)
+      throw new KnowledgeCommitRefusedError(
+        listKnowledgePaths([...changed]) +
+          ' changed during the scan. Nothing was committed. Review the changes and submit again.',
+      );
     if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
   } catch (error) {
     await restoreKnowledgeIndex(
@@ -192,7 +334,12 @@ export async function commitKnowledgeTrees(opts: {
     throw error;
   }
   const sha = await gitRun(workspace, ['rev-parse', 'HEAD']);
-  return { committed: true, commitSha: sha.code === 0 ? sha.stdout.trim() : null, message };
+  return {
+    committed: true,
+    commitSha: sha.code === 0 ? sha.stdout.trim() : null,
+    message,
+    ...(credentialWarning ? { credentialWarning } : {}),
+  };
 }
 
 interface KnowledgePath {
@@ -205,7 +352,11 @@ interface KnowledgePath {
 export interface KnowledgeBaseline {
   head: string;
   dirty: KnowledgePath[];
+  /** A commit preview can verify visible files individually without proving complete coverage. */
+  warning?: string;
   overlaps?: string[];
+  /** A reset can leave a force-added proposal ignored until clean finishes. */
+  ignoredAdditions?: string[];
   /** A superseded or interrupted executor never got to close this measurement. */
   openRun?: boolean;
 }
@@ -228,16 +379,85 @@ function byPath(snapshot: KnowledgeBaseline) {
 function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
   const prior = byPath(before);
   const end = byPath(after);
-  const uncertain = new Set(before.overlaps);
+  const includeIgnored = new Set([...(before.overlaps ?? []), ...(before.ignoredAdditions ?? [])]);
   return [...new Set([...prior.keys(), ...end.keys()])].filter((file) => {
     const a = prior.get(file);
     const b = end.get(file);
     // An interrupted run has no trusted boundary, even for an ignored file.
-    if (before.openRun || uncertain.has(file)) return a?.identity !== b?.identity;
+    if (before.openRun || includeIgnored.has(file)) return a?.identity !== b?.identity;
     // Keep ignored files in the fingerprint so a force-add cannot hide an earlier personal file.
     if ((!a || a.identity.startsWith('!')) && (!b || b.identity.startsWith('!'))) return false;
     return a?.identity !== b?.identity;
   });
+}
+
+// The worker knows the bytes it wrote, or that it removed the file. A replacement
+// link must never match a regular file, even if its target hashes to the same value.
+export function matchesKnowledgeWrite(entry: KnowledgePath, expected: string | null): boolean {
+  const disk = reviewedVersion(entry);
+  return expected === null
+    ? disk === 'absent'
+    : /^\d+:/.test(disk) && disk.split(':')[1] === expected;
+}
+
+// Porcelain v2 puts the HEAD blob in field seven of an ordinary record.
+// An addition has no HEAD side, even if it has since been staged.
+function headBlob(entry: KnowledgePath) {
+  return entry.tracked
+    ? entry.identity
+        .split('\n')
+        .find((line) => line.startsWith('1 '))
+        ?.split(' ')[6]
+    : null;
+}
+
+export function sameKnowledgeHeadBlob(before: KnowledgePath, now: KnowledgePath): boolean {
+  const blob = headBlob(before);
+  return blob !== undefined && blob === headBlob(now);
+}
+
+// HEAD can advance between the agent and 11b (for example, when 11d commits skills).
+// Each dirty identity already includes the path's base blob, index state and worktree bytes.
+export function measuredKnowledgePaths(
+  { kbBaseline, kbAfter, kbSnapshotError }: KnowledgeReview,
+  current: KnowledgeBaseline,
+) {
+  const matching: string[] = [];
+  const changed: string[] = [];
+  if (
+    current.warning ||
+    !kbBaseline ||
+    kbBaseline.openRun ||
+    !kbAfter ||
+    kbSnapshotError ||
+    kbBaseline.head !== kbAfter.head
+  )
+    return { matching, changed };
+  const end = byPath(kbAfter);
+  const now = byPath(current);
+  const prior = byPath(kbBaseline);
+  const overlaps = new Set(kbBaseline.overlaps);
+  for (const file of proposalPaths(kbBaseline, kbAfter)) {
+    const entry = now.get(file);
+    if (!entry || entry.identity.startsWith('!') || prior.has(file) || overlaps.has(file)) continue;
+    const proposed = end.get(file);
+    if (!proposed || !sameKnowledgeHeadBlob(proposed, entry)) continue;
+    if (entry.identity === proposed.identity) matching.push(file);
+    else changed.push(file);
+  }
+  return { matching, changed };
+}
+
+// An unfinished measurement still needs a review decision, but has no reliable count.
+// Older reviews without a run measurement can only show the reported changes.
+export function knowledgeProposalCount(
+  { kbBaseline, kbAfter }: KnowledgeReview,
+  reported = 0,
+): number | null {
+  if (kbBaseline?.openRun) return null;
+  if (kbAfter === undefined) return reported;
+  if (!kbBaseline || !kbAfter) return null;
+  return proposalPaths(kbBaseline, kbAfter).length;
 }
 
 /** A reroll owns its earlier proposal too. Refresh every other path at pickup,
@@ -259,11 +479,13 @@ export function knowledgeRunBaseline(
   const now = byPath(start);
   const saved = new Set(before.overlaps);
   const overlaps = new Set<string>();
+  const ignoredAdditions: string[] = [];
   for (const file of proposalPaths(before, after)) {
     const original = prior.get(file);
-    if (now.get(file)?.identity === original?.identity) continue;
-    if (saved.has(file) || now.get(file)?.identity !== end.get(file)?.identity || original)
-      overlaps.add(file);
+    const actual = now.get(file);
+    if (actual?.identity === original?.identity) continue;
+    if (saved.has(file) || original || !matchesProposal(end.get(file), actual)) overlaps.add(file);
+    else if (actual?.identity.startsWith('!')) ignoredAdditions.push(file);
     if (original) now.set(file, original);
     else now.delete(file);
   }
@@ -271,6 +493,7 @@ export function knowledgeRunBaseline(
     head: start.head,
     dirty: [...now.values()],
     ...(overlaps.size ? { overlaps: [...overlaps] } : {}),
+    ...(ignoredAdditions.length ? { ignoredAdditions } : {}),
   };
 }
 
@@ -301,6 +524,46 @@ async function worktreeIdentity(worktree: string, file: string): Promise<string>
   }
 }
 
+// Clean status alone could mean the reviewer discarded the file. Require a
+// new commit on the reviewed parent and the same worktree bytes for each path.
+export async function knowledgeCommitLanded(
+  workspace: string,
+  reviewed: KnowledgeBaseline,
+  current: KnowledgeBaseline,
+  selected: Set<string>,
+): Promise<boolean> {
+  if (
+    !selected.size ||
+    reviewed.head === current.head ||
+    current.dirty.some((entry) => selected.has(entry.path))
+  )
+    return false;
+  const parents = await gitRun(workspace, ['show', '-s', '--format=%P', current.head]);
+  if (parents.code !== 0 || parents.stdout.trim() !== reviewed.head) return false;
+  const diff = await gitRun(workspace, [
+    'diff-tree',
+    '--root',
+    '--no-commit-id',
+    '--no-renames',
+    '--name-only',
+    '-r',
+    '-z',
+    current.head,
+    '--',
+    ...KB_PATHSPECS,
+  ]);
+  if (diff.code !== 0) return false;
+  const landed = new Set(diff.stdout.split('\0').filter(Boolean));
+  const shown = byPath(reviewed);
+  for (const file of selected) {
+    const entry = shown.get(file);
+    if (!entry || !landed.has(file)) return false;
+    const disk = reviewedVersion(entry);
+    if (disk !== (await worktreeIdentity(workspace, file))) return false;
+  }
+  return true;
+}
+
 class KnowledgeSnapshotError extends Error {}
 
 /** A missing fingerprint blocks destructive decisions only. Never persist
@@ -325,6 +588,7 @@ export function snapshotFailure(error: unknown, roots: readonly string[]) {
 export async function fingerprintKnowledge(
   worktree: string,
   pathspecs: readonly string[],
+  purpose: 'review' | 'commit' = 'review',
 ): Promise<KnowledgeBaseline> {
   // Never let Git walk up into the parent checkout after a worktree disappears.
   if ((await gitWorkspaceStatus(worktree)) !== 'ok')
@@ -336,10 +600,16 @@ export async function fingerprintKnowledge(
     .split('\0')
     .filter((record) => record && !record.startsWith('H '))
     .map((record) => record.slice(2));
-  if (hidden.length)
-    throw new KnowledgeSnapshotError(
-      'Cannot verify hidden or unmerged knowledge-base files. ' + fileList(hidden),
-    );
+  // Decline needs a complete inventory. A commit can still offer visible files
+  // for explicit selection, rechecking their individual identities on submit.
+  let warning: string | undefined;
+  if (hidden.length) {
+    if (purpose === 'review')
+      throw new KnowledgeSnapshotError(
+        'Cannot verify hidden or unmerged knowledge-base files. ' + fileList(hidden),
+      );
+    warning = 'Git has hidden knowledge files. Only visible changes can be reviewed.';
+  }
   const status = await gitRun(
     worktree,
     [
@@ -351,15 +621,17 @@ export async function fingerprintKnowledge(
       '--no-renames',
       '-z',
       '--untracked-files=all',
-      '--ignored=traditional',
+      ...(purpose === 'review' ? ['--ignored=traditional'] : []),
       '--',
       ...pathspecs,
+      ...(purpose === 'commit' ? FS_RECOVERY_EXCLUDES : []),
     ],
     undefined,
     { encoding: 'latin1' },
   );
-  if (status.code !== 0 || status.stderr || !status.stdout.endsWith('\0'))
-    throw new KnowledgeSnapshotError('Knowledge-base revert status could not be read.');
+  if (status.code !== 0 || (purpose === 'review' && status.stderr) || !status.stdout.endsWith('\0'))
+    throw new KnowledgeSnapshotError('Knowledge-base status could not be read.');
+  if (status.stderr) warning ??= 'Git reported a warning while reading knowledge-base status.';
   const paths = new Map<string, KnowledgePath>();
   let head = '';
   for (const record of status.stdout.split('\0')) {
@@ -393,7 +665,10 @@ export async function fingerprintKnowledge(
     }
     paths.set(path, entry);
   }
-  if (!/^[a-f0-9]{40,64}$/.test(head))
+  if (purpose === 'commit' && head === '(initial)') {
+    warning ??= 'The repository has no HEAD commit yet.';
+    head = '';
+  } else if (!/^[a-f0-9]{40,64}$/.test(head))
     throw new KnowledgeSnapshotError('Cannot determine knowledge-base HEAD.');
   for (const entry of paths.values()) {
     try {
@@ -404,7 +679,7 @@ export async function fingerprintKnowledge(
       );
     }
   }
-  return { head, dirty: [...paths.values()] };
+  return { head, dirty: [...paths.values()], ...(warning ? { warning } : {}) };
 }
 
 export function knowledgeRevertSummary(paths: string[]) {
@@ -417,8 +692,12 @@ const fileList = (paths: readonly string[]) => paths.map((file) => JSON.stringif
 // may change then. The last line still identifies the file's kind, mode and contents.
 function isResetAddition(end: KnowledgePath | undefined, now: KnowledgePath | undefined) {
   if (!end?.indexed || end.tracked || !now || now.indexed) return false;
-  const worktree = end.identity.slice(end.identity.lastIndexOf('\n') + 1);
+  const worktree = reviewedVersion(end);
   return now.identity === '?\n' + worktree || now.identity === '!\n' + worktree;
+}
+
+function matchesProposal(end: KnowledgePath | undefined, now: KnowledgePath | undefined) {
+  return now?.identity === end?.identity || isResetAddition(end, now);
 }
 
 /** Step 11 writes learnings separately. Only 01e reviews both trees. A changed
@@ -458,10 +737,15 @@ export async function revertKnowledgeBase(
     if (after === null && snapshotError) throw refuse(snapshotError);
     return [];
   }
-  if (!before || !after)
+  if (!before || !after) {
+    // An old review has no authority to undo edits. A verified clean tree
+    // needs no destructive action and can safely acknowledge the decline.
+    const current = await checkedSnapshot();
+    if (current.dirty.every((entry) => entry.identity.startsWith('!'))) return [];
     throw refuse(
       snapshotError ?? 'No complete knowledge-base baseline and end snapshot were saved.',
     );
+  }
   const proposed = proposalPaths(before, after);
   if (!proposed.length) return [];
   if (snapshotError) throw refuse(snapshotError + ' ' + fileList(proposed));
@@ -479,12 +763,7 @@ export async function revertKnowledgeBase(
   for (const file of paths) {
     const expected = end.get(file);
     const actual = now.get(file);
-    if (
-      saved.has(file) ||
-      prior.has(file) ||
-      (actual?.identity !== expected?.identity && !isResetAddition(expected, actual))
-    )
-      overlap.add(file);
+    if (saved.has(file) || prior.has(file) || !matchesProposal(expected, actual)) overlap.add(file);
   }
   if (overlap.size)
     throw refuse('Personal edits overlap the proposal in ' + fileList([...overlap]));

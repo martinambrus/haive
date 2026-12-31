@@ -1829,6 +1829,10 @@ the run. It neither provides nor requires `commit` or `pr`. Ordinary
 `12-worktree-cleanup` still requires `commit`. No guarded-span runtime or seed wiring
 is enabled by this addition.
 
+After an editing step removes `clean-tree`, `11b-kb-commit` no longer restores it
+because unchecked files can remain dirty. A composed type that puts `12-no-change-cleanup`
+or another step requiring `clean-tree` immediately after 11b now reports `unmet-need`.
+
 The step reads the recorded `01-worktree-setup` output again in apply. It refuses a
 dirty or unreadable tree, an open merge/rebase/cherry-pick/revert (including sequencer
 state), a locked, different or shared checkout, or branch history not contained in the local

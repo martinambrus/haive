@@ -1,4 +1,4 @@
-import { KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
+import { KnowledgeCommitRefusedError, KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
 import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
 import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
@@ -3229,8 +3229,9 @@ export async function holdReopenedForm(
   at: Date,
   nextGeneration?: number,
   ctx?: StepContext,
-  appSessionNotice?: string,
-): Promise<void> {
+  options?: { error: ReopenStepFormError; appSessionNotice?: string },
+): Promise<unknown> {
+  const { error, appSessionNotice } = options ?? {};
   const pin =
     nextGeneration == null
       ? undefined
@@ -3249,7 +3250,7 @@ export async function holdReopenedForm(
   const guarded =
     pin?.executionContract != null &&
     parseExecutionContract(pin.executionContract).guardedSpans.length > 0;
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     await consumeFoldedMiningRows(tx, taskStepId, folded, at);
     if (guarded) {
       if (!ctx || ctx.taskStepId !== taskStepId) throw new StepSupersededError(taskStepId);
@@ -3260,7 +3261,13 @@ export async function holdReopenedForm(
       taskStepId,
       {
         ...(nextGeneration == null ? {} : { rerunGeneration: nextGeneration }),
-        detectOutput: null,
+        // Keep 01e's proposal measurements. At 11b only the selection survives a new diff.
+        // Boot would reset a running 11b because it has no agent work to recover.
+        ...(error instanceof KnowledgeCommitRefusedError
+          ? error.review
+            ? { status: 'waiting_cli' as const, detectOutput: error.review }
+            : {}
+          : { detectOutput: null }),
         formSchema: null,
         formValues: null,
         pauseFormOnRetry: true,
@@ -3275,6 +3282,7 @@ export async function holdReopenedForm(
         payload: { notice: appSessionNotice, rerunGeneration: held.rerunGeneration },
       });
     }
+    return held.detectOutput;
   });
 }
 
@@ -4972,6 +4980,11 @@ async function advanceStepWithinNonce(
           });
         }
         current = await updateRow(db, current.id, {
+          // A recovered 11b hold refreshes the snapshot in prepareForm. Apply must
+          // compare against the same snapshot as the form the person sees.
+          ...(meta.id === '11b-kb-commit' && current.pauseFormOnRetry
+            ? { detectOutput: detected }
+            : {}),
           formSchema: persistedSchema ?? null,
           statusMessage: null,
         });
@@ -5429,28 +5442,31 @@ async function advanceStepWithinNonce(
             !stepDef.loop
           ) {
             // Consumed and cleared together, with the form held: a worker that dies before the park
-            // below re-detects and stops at the form rather than re-sending the answered items. Only
+            // below rebuilds and stops at the form rather than re-sending the answered items. Only
             // while the pass owns the row, so a Retry's reset keeps its own hold and the agent rows are
             // left as the reset left them.
             const nextGeneration = applyErr.newAttempt
               ? (current.rerunGeneration ?? 0) + 1
               : undefined;
             const notice = reopenFormNotice(applyErr);
-            await holdReopenedForm(
+            const retainedDetection = await holdReopenedForm(
               db,
               current.id,
               applyArgs.agentMiningResults,
               new Date(),
               nextGeneration,
               ctx,
-              meta.id === '99-run-app-ready' ? notice : undefined,
+              {
+                error: applyErr,
+                appSessionNotice: meta.id === '99-run-app-ready' ? notice : undefined,
+              },
             );
             if (nextGeneration != null) {
               current = { ...current, rerunGeneration: nextGeneration };
               ctx.rerunGeneration = nextGeneration;
             }
             retryPhase = 'detect';
-            const refreshedDetected = await stepDef.detect(ctx);
+            const refreshedDetected = retainedDetection ?? (await stepDef.detect(ctx));
             retryPhase = 'form';
             if (stepDef.prepareForm) {
               await stepDef.prepareForm(ctx, refreshedDetected, llmOutput);

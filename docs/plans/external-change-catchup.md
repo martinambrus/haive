@@ -170,11 +170,21 @@ to different trees.
 Committing at 1.8 gives step 11 a clean baseline that includes the approved catch-up.
 A decline compares the knowledge files just before and after the agent run. It restores
 only proposal paths from that HEAD and removes proposal additions from disk and the index.
+Edits you make to the knowledge base or learnings while the agent runs count as the agent’s
+edits, so declining also removes them.
 If a proposal file already had edits or changed again during review, the decline refuses
 and names the overlap. Narrowing
 `revertKbSync` to the agent's self-reported file list was rejected: that report is the
 agent's claim, and a revert scoped by it fails open on exactly the file the agent forgot to
 mention.
+
+On approval, 01e commits only the files its run changed that still match its end snapshot.
+Step 11b includes outstanding changes from accepted 01e and step 11 runs on the same terms,
+along with Haive’s own learning writes, deletions and local investigations. It offers every
+other dirty knowledge path as an unchecked box, including personal edits, changes from
+unmeasured agents and files edited again after a run. If a checked file changes before
+submission, the form reopens without committing. Auto-continue selects no extra files.
+The summary and warning name the paths left uncommitted and count any omitted from the list.
 
 ### `01f-external-plan-sync` (index 1.9)
 

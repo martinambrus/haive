@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import * as gitCommit from '../../../repo/git-commit.js';
 import * as gitExec from '../../../repo/git-exec.js';
+import * as stagedCredentials from './_staged-credentials.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import {
@@ -30,6 +31,24 @@ const exists = (p: string): Promise<boolean> =>
     () => true,
     () => false,
   );
+
+describe('knowledgeRunBaseline', () => {
+  const clean = { head: 'a'.repeat(40), dirty: [] };
+  const path = KB_DIR + '/added.md';
+  const pickup = {
+    ...clean,
+    dirty: [{ path, identity: '!\nbytes', tracked: false, indexed: false }],
+  };
+
+  it.each([
+    { identity: '?\nbytes', indexed: false, tracked: false },
+    { identity: '1 M.\nbytes', indexed: true, tracked: true },
+    { identity: '1 A.\nother', indexed: true, tracked: false },
+  ])('protects a status change that is not a matching reset addition (%#)', (end) => {
+    const kbAfter = { ...clean, dirty: [{ path, ...end }] };
+    expect(knowledgeRunBaseline({ kbBaseline: clean, kbAfter }, pickup).overlaps).toEqual([path]);
+  });
+});
 
 describe('revertKnowledgeBase', () => {
   let repo: string;
@@ -261,6 +280,30 @@ describe('revertKnowledgeBase', () => {
     expect(await snapshot()).toEqual(before);
   });
 
+  it('declines ordinary and ignored additions after a step Retry between reset and clean', async () => {
+    await makeRepo(false);
+    await writeFile(path.join(repo, '.git/info/exclude'), '*.tmp\n');
+    const ignored = path.join(repo, KB_DIR, 'agent.tmp');
+    const mine = path.join(repo, KB_DIR, 'personal.tmp');
+    await writeFile(ignored, 'proposal');
+    await git(repo, ['add', '-f', '--', added(), ignored]);
+    const kbAfter = await snapshot();
+    await git(repo, ['reset', '--quiet', 'HEAD', '--', added(), ignored]);
+    const pickup = await snapshot();
+    const retry = knowledgeRunBaseline({ kbBaseline: before, kbAfter }, pickup);
+    expect(retry.overlaps).toBeUndefined();
+    await writeFile(mine, 'personal');
+    const end = await snapshot();
+    const reroll = knowledgeRunBaseline({ kbBaseline: retry, kbAfter: end }, end);
+    expect(await revertKnowledgeBase(repo, KB_PATHSPECS, reroll, end)).toEqual([
+      KB_DIR + '/added.md',
+      KB_DIR + '/agent.tmp',
+    ]);
+    expect(await exists(added())).toBe(false);
+    expect(await exists(ignored)).toBe(false);
+    expect(await readFile(mine, 'utf8')).toBe('personal');
+  });
+
   it('refuses changes to content, mode, kind or index after reset', async () => {
     await makeRepo(false);
     await git(repo, ['add', '--', added()]);
@@ -324,6 +367,7 @@ describe('revertKnowledgeBase', () => {
       await expect(
         commitKnowledgeTrees({
           workspace: repo,
+          paths: [KB_DIR + '/tracked.md', KB_DIR + '/added.md', KB_DIR + '/other.md'],
           message: 'sync',
           db: { query: { users: empty, tasks: empty } } as never,
           taskId: 't',
@@ -340,6 +384,59 @@ describe('revertKnowledgeBase', () => {
     }
   });
 
+  const scanEdits = ['edited', 'recreated', 'staged externally'];
+  it.each(scanEdits)('reopens for a file %s during the scan', async (change) => {
+    await makeRepo(true);
+    if (change === 'recreated') {
+      // A tracked path can be ignored once its deletion is staged.
+      await writeFile(path.join(repo, '.gitignore'), 'tracked.md\n');
+      await rm(tracked());
+    }
+    const scan = stagedCredentials.scanStagedCredentials;
+    const spy = vi
+      .spyOn(stagedCredentials, 'scanStagedCredentials')
+      .mockImplementationOnce(async (...args) => {
+        const result = await scan(...args);
+        await writeFile(tracked(), 'written during the scan');
+        if (change === 'staged externally') await git(repo, ['add', '--', tracked()]);
+        return result;
+      });
+    const head = async () => (await exec('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout;
+    const before = await head();
+    const empty = { findFirst: async () => null };
+    try {
+      await expect(
+        commitKnowledgeTrees({
+          workspace: repo,
+          paths: [KB_DIR + '/tracked.md', KB_DIR + '/added.md'],
+          message: 'sync',
+          db: { query: { users: empty, tasks: empty } } as never,
+          taskId: 't',
+          userId: 'u',
+        }),
+      ).rejects.toMatchObject({
+        name: 'ReopenStepFormError',
+        notice: true,
+        reuseFormValues: true,
+        message: expect.stringContaining(KB_DIR + '/tracked.md'),
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    const cached = await exec('git', ['-C', repo, 'diff', '--cached', '--name-only']);
+    if (change === 'staged externally') {
+      // Restore our staging of added.md without undoing the later terminal write.
+      expect(cached.stdout.trim()).toBe(KB_DIR + '/tracked.md');
+      expect((await exec('git', ['-C', repo, 'show', ':' + KB_DIR + '/tracked.md'])).stdout).toBe(
+        'written during the scan',
+      );
+    } else {
+      expect(cached.stdout).toBe('');
+    }
+    expect(await head()).toBe(before);
+    expect(await readFile(tracked(), 'utf8')).toBe('written during the scan');
+  });
+
   it('rolls back only its staging on commit failure, including a partially staged personal file', async () => {
     await makeRepo(true);
     await git(repo, ['add', '--', tracked()]);
@@ -354,6 +451,7 @@ describe('revertKnowledgeBase', () => {
     await expect(
       commitKnowledgeTrees({
         workspace: repo,
+        paths: [KB_DIR + '/tracked.md', KB_DIR + '/added.md'],
         message: 'sync',
         db: { query: { users: empty, tasks: empty } } as never,
         taskId: 't',

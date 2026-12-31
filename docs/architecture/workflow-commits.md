@@ -14,7 +14,7 @@ copies into every new worktree.
 The shared `stageAllArgs` pathspecs also exclude atomic `.haive-tmp`, `.haive-alias-*` and
 `.haive-park-*` artifacts at every depth (including companion name records). Gate 3 and DAG issue
 commits use that argv for the real and scratch adds; Run app uses the same exclusions in its
-preview scope. Scoped KB and skill directory adds use the same exclusions. These partial copies and retained versions never become task deliverables while
+preview scope. The KB commit filters its file list with the same exclusions before staging literal paths. Scoped skill directory adds use them too. These partial copies and retained versions never become task deliverables while
 waiting for the legacy alias sweep's explicit recovery. Recovered old bytes live under the existing
 ignored `.haive/alias-recovery/` directory.
 
@@ -201,6 +201,29 @@ investigation or kept knowledge-sync edits, or when the knowledge folders (`KB_P
 task's worktree hold uncommitted changes: a Retry of the learning step can report none while an
 earlier run's edits stand. A task with no worktree is not checked, since edits at the repository root
 may be the person's own.
+
+11b automatically includes Haive's learning writes and deletions. If a replay leaves a
+written learning without a hash, its deletions also need review. 11b includes files from accepted
+01e and step 11 proposals that were clean before the run and still match its end snapshot.
+A skipped, declined or unmeasured run grants no automatic selection. Other dirty files stay
+unchecked. Auto-continue pauses for edits to a pending measured proposal and preselects those files
+for confirmation. The form offers every path. Summaries name up to eight and count the rest. A human submit
+reopens if an included file changes or another knowledge file becomes dirty. In composition,
+11b restores `commit-reviewed` for push and cleanup. It can leave files dirty, so cleanup
+still checks the worktree before removal.
+
+Both knowledge commits use `commitKnowledgeTrees` in `_kb-commit.ts`. 11b calls it directly,
+and the 01e approval calls it through `commitProposal` in `01e-external-kb-sync.ts`. Both run the
+staged-credentials scan of gate 3 (`scanStagedCredentials`, scoped to the paths they staged) before
+they commit. Unlike gate 3, which only warns, a candidate refuses the commit: the index is put back,
+the form reopens with the file and the kind of finding named (never the matched text), and the
+person removes it, or unticks the file at 11b, and submits again. Incomplete coverage (a limit hit,
+an unreadable or binary file, or a failed Git read) is a warning after the commit, as at gate 3.
+Since `git commit --only` takes the worktree, a check after the scan also reopens the form for
+worktree edits, recreated deletions or outside changes to the index on the selected paths.
+After staging and before the scan, both steps restore the index and reopen the review if a
+worktree file differs from the version 11b checked at submit or 01e recorded in `kbAfter`,
+a reviewed file is missing from the index, or the index still contains a deleted path or any of its children.
 
 After its commit lands, gate 3 reads the new HEAD sha and the changed files. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
 

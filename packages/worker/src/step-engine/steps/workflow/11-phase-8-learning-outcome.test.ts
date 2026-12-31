@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
@@ -627,6 +628,18 @@ describe('learning filesystem replay', () => {
     expect(new Map([...io.files].filter(([file]) => file.startsWith(dir + '/')))).toEqual(first);
     expect(io.files.get(`${dir}/fresh.md`)).toContain('Human correction');
   });
+  it('does not claim the current bytes of a replayed learning as a fresh write', async () => {
+    const s = setup();
+    s.args.llmOutput = { entries: [entry('fresh')] };
+    const file = dir + '/fresh.md';
+    await phase8LearningStep.apply(s.ctx, s.args);
+    io.files.set(file, io.files.get(file)!.replace('private-body-fresh', 'personal'));
+    const out = await phase8LearningStep.apply(s.ctx, s.args);
+    expect(io.files.get(file)).toContain('personal');
+    expect(out.written).toEqual([file]);
+    expect(out.knowledgeWriteHashes).toEqual({});
+  });
+
   it('reuses an allocated suffix but preserves a genuinely different collision', async () => {
     const s = setup();
     io.files.set(`${dir}/fresh.md`, '# Existing\n\nDifferent lesson src/a.ts:1.');
@@ -797,10 +810,16 @@ describe('behavior fixture', () => {
     for (const call of io.promote.mock.calls as unknown[][]) {
       expect(call[3]).toEqual({ signal: s.ctx.signal });
     }
+    const { knowledgeWriteHashes, ...previousOutput } = output;
+    for (const file of [...output.written, output.investigationWritten!]) {
+      expect(knowledgeWriteHashes?.[file]).toBe(
+        createHash('sha256').update(io.files.get(file)!).digest('hex'),
+      );
+    }
     const fixture = {
       prompt: unsealPersonaMarkers(prompt),
       form,
-      output,
+      output: previousOutput,
       // P1.2 adds a separately tested footer. Keep the original P1.1 content snapshot intact.
       files: [...io.files]
         // Deletion intents are separately tested recovery metadata, outside learning readers.

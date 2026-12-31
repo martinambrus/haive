@@ -41,6 +41,8 @@ export interface StagedCredentialScan {
   limits: Limits;
 }
 interface Options {
+  /** Scoped commits supply the exact literal pathspecs they staged. */
+  pathspecs?: readonly string[];
   /** Allow fork-point resolution to spend the same deadline as staging and patch reads. */
   deadline?: number;
   /** Frozen fork point shared with the path inventory; null explicitly discloses staged-only fallback. */
@@ -115,6 +117,10 @@ export async function scanStagedCredentials(
     checkCancelled(options.signal);
     // A deletion adds no lines, and a deleted binary would take a probe slot.
     const listArgs = [...args, '--diff-filter=d', '--numstat', '-z'];
+    if (options.pathspecs) {
+      if (!options.pathspecs.length) return scan;
+      listArgs.push('--', ...options.pathspecs);
+    }
     const env = { ...STORED_OBJECTS_GIT_ENV, ...options.env };
     const listing = await run(workspace, listArgs, env, {
       maxBuffer: limits.inventoryBytes,

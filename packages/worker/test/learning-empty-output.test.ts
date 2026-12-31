@@ -53,6 +53,8 @@ const learning = {
 const nonEmptyReply = JSON.stringify({ entries: [learning], ...sync });
 const gate = phase8LearningStep.llm!.shouldRetryPreForm!;
 
+type LearningDetect = Awaited<ReturnType<NonNullable<typeof phase8LearningStep.detect>>>;
+
 const detected = {
   taskTitle: 'Greeting fallback',
   taskDescription: 'Use world for empty names',
@@ -82,7 +84,7 @@ const detected = {
   refineInstruction: '',
   priorDrafts: null,
   knowledgeDiffArtifactPath: null,
-} satisfies Awaited<ReturnType<NonNullable<typeof phase8LearningStep.detect>>>;
+} satisfies LearningDetect;
 
 function context(): StepContext {
   const fake = createFakeDb({ taskEvents: schema.taskEvents, taskSteps: schema.taskSteps });
@@ -98,6 +100,47 @@ function context(): StepContext {
 }
 
 beforeEach(() => vi.clearAllMocks());
+
+describe('knowledge sync review', () => {
+  const clean = { head: 'a'.repeat(40), dirty: [] };
+  const proposal = {
+    ...clean,
+    dirty: [{ path: 'kb/a.md', identity: '?\nnew', tracked: false, indexed: false }],
+  };
+  const checkbox = (review: LearningDetect, reply: unknown) =>
+    phase8LearningStep.form!(context(), review, reply)!.fields.find(
+      (field) => field.id === 'keepKbSync',
+    );
+
+  it.each([{ entries: [] }, { entries: [], kbSync: { changes: [] } }, emptyReply])(
+    'offers the measured proposal regardless of the report (%#)',
+    (reply) => {
+      expect(checkbox({ ...detected, kbBaseline: clean, kbAfter: proposal }, reply)).toMatchObject({
+        type: 'checkbox',
+        default: true,
+        label: expect.stringContaining('(1 file)'),
+      });
+    },
+  );
+
+  it.each([
+    { kbBaseline: { ...clean, openRun: true } },
+    { kbBaseline: clean, kbAfter: null },
+    { kbAfter: proposal },
+  ])('offers a decline without a file count for an incomplete run (%#)', (review) => {
+    expect(checkbox({ ...detected, ...review }, { entries: [] })).toMatchObject({
+      default: true,
+      label: expect.not.stringMatching(/\d+ files?/),
+    });
+  });
+
+  it('does not offer an unchanged personal file or a detect-only baseline', () => {
+    expect(
+      checkbox({ ...detected, kbBaseline: proposal, kbAfter: proposal }, { entries: [] }),
+    ).toBeUndefined();
+    expect(checkbox({ ...detected, kbBaseline: proposal }, { entries: [] })).toBeUndefined();
+  });
+});
 
 describe('learning results with no entries', () => {
   it('accepts a valid empty list with KB and skill proposals without retrying', () => {
@@ -158,6 +201,9 @@ describe('learning results with no entries', () => {
   it('shows sync proposals and an explicit no-learnings state in the form', () => {
     const form = phase8LearningStep.form!(context(), detected, emptyReply)!;
     expect(form.description).toContain('No learnings were drafted');
+    expect(form.fields.find((field) => field.id === 'keepKbSync')?.label).toContain(
+      'Edits you make to the knowledge base while the agent runs count as the agent’s edits, so unticking also removes them.',
+    );
     expect(form.infoSections).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ title: 'Knowledge base sync (feature_update, 3 files)' }),

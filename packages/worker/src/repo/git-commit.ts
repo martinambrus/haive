@@ -73,6 +73,7 @@ export async function gitStageScopedPaths(
   cwd: string,
   present: readonly string[],
   absent: readonly string[],
+  excludes: readonly string[] = FS_RECOVERY_EXCLUDES,
 ): Promise<string[]> {
   const stage = [...present];
   const scope: string[] = [];
@@ -86,7 +87,7 @@ export async function gitStageScopedPaths(
     // Before `add`, so a refused commit leaves the operation's index as it was.
     const refused = await scopedCommitRefusal(cwd);
     if (refused !== null) throw new Error(refused);
-    const add = await gitRun(cwd, ['add', '--', ...stage, ...FS_RECOVERY_EXCLUDES]);
+    const add = await gitRun(cwd, ['add', '--', ...stage, ...excludes]);
     if (add.code !== 0) throw new ToolOutputError(`git add failed: ${add.stderr || add.stdout}`);
   }
   // An empty folder is on disk but matches no commit pathspec.

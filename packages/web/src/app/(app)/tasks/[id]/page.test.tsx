@@ -1045,7 +1045,7 @@ it.each(['01e-external-kb-sync', 'other'])('explains Skip for %s', async (stepId
   expect(confirm).toHaveBeenCalledWith(
     stepId === 'other'
       ? 'Skip this step and continue to the next step?'
-      : expect.stringMatching(/remove.*proposal.*your own edits/i),
+      : 'Skip this step and remove the finished knowledge proposal? Your own edits from before the sync or during review stay. Overlapping files need manual review. Edits you make to the knowledge base or learnings while the agent runs count as the agent’s edits, so skipping also removes them.',
   );
 });
 

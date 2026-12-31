@@ -59,6 +59,7 @@ import { readDiffContent } from './_commit-diff.js';
 import {
   captureKnowledge,
   KnowledgeRevertError,
+  knowledgeProposalCount,
   knowledgeRevertSummary,
   type KnowledgeReview,
   revertKnowledgeBase,
@@ -201,6 +202,8 @@ interface LearningApply {
   /** Learning files removed by a reconciled `delete` op (relative paths). */
   deleted: string[];
   investigationWritten: string | null;
+  /** 11b checks the final bytes against later edits. Null marks a write followed by deletion. */
+  knowledgeWriteHashes?: Record<string, string | null>;
   /** Feature KB Sync result: the classification + the structured-KB files the agent
    *  edited in the worktree. null when the agent reported none. */
   kbSync: KbSync | null;
@@ -1123,6 +1126,10 @@ export function learningOpsToDiffFiles(
   }));
 }
 
+function knowledgeWriteHash(body: string): string {
+  return createHash('sha256').update(body).digest('hex');
+}
+
 /** Apply the reconciled plan to the worktree: write inserts/updates, unlink
  *  deletes. Gated by the form's writeFiles toggle in the caller. */
 export async function applyLearningOps(
@@ -1130,6 +1137,7 @@ export async function applyLearningOps(
   plan: PlannedLearningOp[],
   counts: LearningOutcome['learnings']['writes'] | undefined,
   writer: LearningStamp,
+  hashes?: LearningApply['knowledgeWriteHashes'],
 ): Promise<{ written: string[]; deleted: string[] }> {
   // Hoisted out of the delete branch: both sides anchor at the repository root, and the `mkdir` is
   // now `createParents`. `rel` is exactly what `path.relative(worktree, file)` returned, so the
@@ -1169,6 +1177,8 @@ export async function applyLearningOps(
         }
         await removeNoFollow(wa.anchor, `${wa.prefix}${rel}`);
         deleted.push(rel);
+        // A later deletion supersedes the write without making it look like an unmeasured replay.
+        if (hashes && hashes[rel] !== undefined) hashes[rel] = null;
       } else {
         const content = stampLearningRecord(
           p.newBody,
@@ -1179,6 +1189,7 @@ export async function applyLearningOps(
           createParents: true,
         });
         appliedBodies.set(p.id, content);
+        if (hashes) hashes[rel] = knowledgeWriteHash(content);
         written.push(rel);
       }
       if (counts) counts.succeeded[p.op]++;
@@ -1247,15 +1258,13 @@ export async function writeInvestigation(
   feature: string | null,
   affectedClients: string[],
   content?: string,
+  hashes?: LearningApply['knowledgeWriteHashes'],
 ): Promise<string> {
   const rel = investigationRelPath(inv);
   const wa = workspaceAnchor(workspace);
-  await writeFileNoFollow(
-    wa.anchor,
-    `${wa.prefix}${rel}`,
-    content ?? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients),
-    { createParents: true },
-  );
+  const body = content ?? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients);
+  await writeFileNoFollow(wa.anchor, wa.prefix + rel, body, { createParents: true });
+  if (hashes) hashes[rel] = knowledgeWriteHash(body);
   return rel;
 }
 
@@ -1641,7 +1650,10 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     const entries = parsed ?? [];
     const investigation = detected.isBugFix ? parseInvestigation(llmOutput ?? null) : null;
     const kbSync = detected.kbSyncSkipped ? null : parseKbSync(llmOutput ?? null);
-    const kbChanged = (kbSync?.changes.length ?? 0) > 0;
+    const kbCount = detected.kbSyncSkipped
+      ? 0
+      : knowledgeProposalCount(detected, kbSync?.changes.length);
+    const kbCountLabel = kbCount === null ? '' : ` (${kbCount} file${kbCount === 1 ? '' : 's'})`;
     const globalCandidates = parseGlobalCandidates(llmOutput ?? null);
     const skillOps = parseSkillSync(
       llmOutput ?? null,
@@ -1687,7 +1699,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         defaultOpen: true,
       });
     }
-    if (kbChanged && kbSync) {
+    if (kbSync?.changes.length) {
       infoSections.push({
         title: `Knowledge base sync (${kbSync.classification}, ${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'})`,
         preview: kbSync.changes
@@ -1745,14 +1757,16 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             : 'No learnings were drafted for this task.'
           : '',
         detected.isBugFix ? 'Bug fix — a knowledge-base investigation was drafted below.' : '',
-        kbChanged
-          ? 'Feature KB sync — the agent updated the knowledge base; review the changes below.'
-          : '',
+        kbCount === null
+          ? 'Feature KB sync — the run could not be fully measured. Review the knowledge base before deciding.'
+          : kbCount > 0
+            ? 'Feature KB sync — review the changes below. If you edit a measured proposal, auto-continue pauses at the knowledge-base commit step with the edited file selected for confirmation.'
+            : '',
         skillOps.length > 0
           ? 'Skill sync — the agent proposed skill changes for what this task built/changed/removed; review below.'
           : '',
         entries.length > 0
-          ? 'Review the drafts below. Edit any file inline in the changes view — what you leave there is what gets written, and emptying a file drops it. Leave the instruction box blank and submit to write them (untick anything to skip); or type an instruction to have the agent revise the drafts and show them again, which replaces your edits with its new draft.'
+          ? 'Review the drafts below. Edit learning drafts inline or clear a draft to drop it. Leave the instruction box blank and submit to write them (untick anything to skip); or type an instruction to have the agent revise the drafts and show them again, which replaces your edits with its new draft.'
           : 'Submit to continue, or enter an instruction to request a new draft.',
       ]
         .filter(Boolean)
@@ -1787,12 +1801,12 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               },
             ]
           : []),
-        ...(kbChanged && kbSync
+        ...(kbCount !== 0
           ? [
               {
                 type: 'checkbox' as const,
                 id: 'keepKbSync',
-                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review`,
+                label: `Keep the knowledge-base sync edits${kbCountLabel}; untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review. Edits you make to the knowledge base while the agent runs count as the agent’s edits, so unticking also removes them.`,
                 default: true,
               },
             ]
@@ -2007,13 +2021,20 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       outcome.learnings.reviewed = true;
       if (values.writeFiles === false) outcome.learnings.human.excluded = plan.length;
       else outcome.learnings.approved = countLearningOps(plan);
+      const knowledgeWriteHashes: LearningApply['knowledgeWriteHashes'] = {};
       let written: string[] = [];
       let deleted: string[] = [];
       if (values.writeFiles !== false) {
-        const res = await applyLearningOps(worktreePath, plan, outcome.learnings.writes, {
-          taskId: ctx.taskId,
-          date: new Date().toISOString(),
-        });
+        const res = await applyLearningOps(
+          worktreePath,
+          plan,
+          outcome.learnings.writes,
+          {
+            taskId: ctx.taskId,
+            date: new Date().toISOString(),
+          },
+          knowledgeWriteHashes,
+        );
         written = res.written;
         deleted = res.deleted;
       }
@@ -2092,6 +2113,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               args.detected.feature,
               args.detected.affectedClients,
               stagedInvestigation ?? undefined,
+              knowledgeWriteHashes,
             ),
           );
         }
@@ -2174,6 +2196,10 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         written,
         deleted,
         investigationWritten,
+        // An empty map distinguishes replayed writes from legacy rows without hashes.
+        ...(written.length || Object.keys(knowledgeWriteHashes).length
+          ? { knowledgeWriteHashes }
+          : {}),
         kbSync,
         kbSyncSkipped: args.detected.kbSyncSkipped ?? null,
         kbReverted,

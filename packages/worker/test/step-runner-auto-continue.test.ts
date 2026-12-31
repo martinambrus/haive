@@ -37,6 +37,7 @@ import type { StepContext } from '../src/step-engine/step-definition.js';
 import { recordLedgerEntry } from '../src/step-engine/task-ledger.js';
 import { ReopenStepFormError, type StepDefinition } from '../src/step-engine/step-definition.js';
 import { preRagSourceSelectionStep } from '../src/step-engine/steps/workflow/01g-rag-source-selection.js';
+import { kbCommitStep } from '../src/step-engine/steps/workflow/11b-kb-commit.js';
 import { workflowRagSourceSelectionStep } from '../src/step-engine/steps/workflow/11b1-rag-source-selection.js';
 import { ragSourceSelectionStep } from '../src/step-engine/steps/onboarding/09_7-rag-source-selection.js';
 
@@ -1827,6 +1828,52 @@ describe('advanceStep auto-continue', () => {
     expect(applied).toEqual([]);
     expect(state.taskStepRow.formValues).toBeNull();
     expect(state.taskStepRow.pauseFormOnRetry).toBe(false);
+  });
+
+  it('parks a recovered 11b selection with the refreshed snapshot despite a redelivered answer', async ({
+    onTestFinished,
+  }) => {
+    const state = freshState();
+    const path = '.haive-data/knowledge_base/extra.md';
+    const snapshot = {
+      head: 'base',
+      dirty: [{ path, identity: 'reviewed', tracked: true, indexed: false }],
+    };
+    Object.assign(state.taskStepRow, {
+      stepId: kbCommitStep.metadata.id,
+      status: 'waiting_cli',
+      pauseFormOnRetry: true,
+      detectOutput: { reviewTicks: [[path, 'reviewed']], explicitSelection: true },
+    });
+    state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: null };
+    const detect = vi.spyOn(kbCommitStep, 'detect').mockResolvedValue({
+      hasGit: true,
+      workspacePath: '/repo',
+      dirtyFiles: [path],
+      automatic: [path],
+      snapshot,
+      statusSummary: 'changed',
+      knowledgeDiffArtifactPath: null,
+      priorSubmissionId: 'refused',
+    });
+    onTestFinished(() => {
+      detect.mockRestore();
+    });
+    const result = await run(state, kbCommitStep as StepDefinition, { commit: false });
+    expect(result.status).toBe('waiting_form');
+    expect(state.taskStepRow).toMatchObject({
+      formValues: null,
+      pauseFormOnRetry: false,
+      detectOutput: {
+        snapshot,
+        automatic: [],
+        explicitSelection: true,
+        priorSubmissionId: 'refused',
+      },
+    });
+    expect(extractFormDefaults(state.taskStepRow.formSchema as FormSchema).additionalPaths).toEqual(
+      [path],
+    );
   });
 
   it('pauseFormOnRetry does not block the submit that follows the pause', async () => {

@@ -1,13 +1,24 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { resolveExternalDrift } from './_external-drift.js';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
+import * as warnings from '../../../project-state/branch-revert.js';
+
 import * as kb from './_kb-commit.js';
+import {
+  conversions,
+  writeConvertedKnowledge,
+} from '../../../../test/support/kb-git-conversion.js';
+import * as gitCommit from '../../../repo/git-commit.js';
+import * as stagedCredentials from './_staged-credentials.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { holdReopenedForm } from '../../step-runner.js';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import {
   externalKbSyncStep,
@@ -61,6 +72,7 @@ async function scratch(): Promise<string> {
 function fakeDb(): { db: Database; stamps: Record<string, unknown>[] } {
   const stamps: Record<string, unknown>[] = [];
   const db = {
+    query: { users: { findFirst: async () => null }, tasks: { findFirst: async () => null } },
     transaction: async (fn: (tx: unknown) => unknown) => fn(db),
     execute: async () => [],
     select: () => ({ from: () => ({ where: () => ({ for: async () => [{}] }) }) }),
@@ -166,12 +178,30 @@ describe('form', () => {
     expect(form(detect(), { changes: [] })).toBeNull();
   });
 
+  it('does not park on a clean unmeasured run', () => {
+    expect(form(detect({ kbAfter: null, kbDirty: false }), { changes: [] })).toBeNull();
+  });
+
+  it('offers a decline when neither the report nor ordinary status shows the measured proposal', () => {
+    const d = detect({
+      kbDirty: false,
+      kbAfter: {
+        head: 'a'.repeat(40),
+        dirty: [{ path: KB_DIR + '/a.md', identity: '?\nnew', tracked: false, indexed: false }],
+      },
+    });
+    expect(form(d, { changes: [] })?.fields.map((field) => field.id)).toContain('applyKbSync');
+  });
+
   it('shows the commits and states a cap it applied', () => {
     const schema = form(detect({ commitsOmitted: 12 }), CHANGES);
     expect(schema?.description).toContain('teammate: add billing export');
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
     expect(schema?.description).toMatch(/Unticking.*before.*sync/);
+    expect(schema?.description).toContain(
+      'Edits you make to the knowledge base or learnings while the agent runs count as the agent’s edits, so unticking also removes them.',
+    );
   });
 });
 
@@ -216,6 +246,52 @@ describe('partial KB reviews', () => {
 });
 
 describe('a KB review that did not finish', () => {
+  let template: string;
+  let base: string;
+  let unborn: string;
+
+  function git(worktreePath: string) {
+    return async (...args: string[]) => {
+      const result = await gitRun(worktreePath, args);
+      expect(result.code).toBe(0);
+      return result.stdout.trim();
+    };
+  }
+
+  beforeAll(async () => {
+    template = await mkdtemp(path.join(tmpdir(), 'ext-kb-template-'));
+    base = path.join(template, 'base');
+    unborn = path.join(template, 'unborn');
+    await mkdir(base);
+    const run = git(base);
+    await run('init', '-q');
+    await run('config', 'maintenance.auto', 'false');
+    // The reopened form writes its diff under the same exclusion as a task worktree.
+    await writeFile(path.join(base, '.git/info/exclude'), '.haive/\n');
+    // A few status probes also cover repositories without a first commit.
+    await cp(base, unborn, { recursive: true });
+    await run(
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.com',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'base',
+    );
+  });
+
+  afterAll(async () => {
+    await rm(template, { recursive: true, force: true });
+  });
+
+  async function repository(source = base) {
+    const worktreePath = await scratch();
+    await cp(source, worktreePath, { recursive: true });
+    return worktreePath;
+  }
+
   async function prepare(llmOutput: unknown, dirty: boolean, priorPath?: string) {
     const { db, stamps } = fakeDb();
     const worktreePath = priorPath ?? (await scratch());
@@ -269,15 +345,30 @@ describe('a KB review that did not finish', () => {
     expect(vi.mocked(kb.revertKnowledgeBase)).not.toHaveBeenCalled();
     expect(stamps).toHaveLength(0);
   });
+  it('declines a missing measurement only when the tree is still clean', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await repository();
+    const { db } = fakeDb();
+    const decline = () =>
+      apply(
+        detect({ worktreePath, kbAfter: null }),
+        { llmOutput: { changes: [] }, formValues: { applyKbSync: false } },
+        db,
+      );
+    await expect(decline()).resolves.toMatchObject({ decision: 'declined' });
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    await writeFile(path.join(worktreePath, KB_DIR, 'mine.md'), 'personal');
+    await expect(decline()).rejects.toThrow(/baseline/);
+  });
+
   it('defers a named fingerprint error to the decline', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
+    const worktreePath = await repository(unborn);
     for (const dir of [KB_DIR, LEARNINGS_DIR])
       await mkdir(path.join(worktreePath, dir), { recursive: true });
     const hidden = LEARNINGS_DIR + '/hidden.md';
     await writeFile(path.join(worktreePath, hidden), 'hidden');
     for (const args of [
-      ['init', '-q'],
       ['add', '--', hidden],
       ['update-index', '--assume-unchanged', '--', hidden],
     ])
@@ -291,21 +382,236 @@ describe('a KB review that did not finish', () => {
     ).rejects.toThrow(/hidden\.md.*by hand.*Apply/i);
   });
 
+  it.each([true, false])(
+    'commits only the measured proposal on approval (complete=%s)',
+    async (complete) => {
+      vi.restoreAllMocks();
+      const worktreePath = await repository();
+      const run = git(worktreePath);
+      await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+      const write = (file: string, body: string) =>
+        writeFile(path.join(worktreePath, KB_DIR, file), body);
+      await write('mine.md', 'personal');
+      const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+      await write('mine.md', 'personal plus agent');
+      await write('*.md', 'agent');
+      await write('edited.md', 'agent');
+      const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+      await write('edited.md', 'manual');
+      const { db, stamps } = fakeDb();
+      const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+      const out = await apply(
+        detect({ worktreePath, kbBaseline, kbAfter }),
+        {
+          llmOutput: complete ? CHANGES : null,
+          formValues: complete ? { applyKbSync: true } : { keepKbEdits: true },
+        },
+        db,
+      );
+      expect(out.summary).toContain(KB_DIR + '/edited.md');
+      expect(warn).toHaveBeenCalledWith(expect.anything(), [expect.stringContaining('edited.md')]);
+      expect(stamps).toHaveLength(complete ? 1 : 0);
+
+      expect(await run('show', '--format=', '--name-only')).toBe(KB_DIR + '/*.md');
+      expect(await run('status', '--porcelain', '--untracked-files=all')).toBe(
+        '?? ' + KB_DIR + '/edited.md\n?? ' + KB_DIR + '/mine.md',
+      );
+    },
+  );
+
+  async function approvalFixture(body: string) {
+    vi.restoreAllMocks();
+    const worktreePath = await repository();
+    const run = git(worktreePath);
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const file = KB_DIR + '/billing.md';
+    await writeFile(path.join(worktreePath, file), body);
+    const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const { db, stamps } = fakeDb();
+    const context = ctx(db);
+    const detected = detect({ worktreePath, kbBaseline, kbAfter });
+    return { run, file, db, stamps, context, detected };
+  }
+
+  async function restartDuringReopen(
+    detected: ExternalKbSyncDetect,
+    refusal: Promise<unknown>,
+    db: Database,
+  ) {
+    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    const id = randomUUID();
+    fake.insert(schema.taskSteps, {
+      id,
+      taskId: randomUUID(),
+      stepId: '01e-external-kb-sync',
+      status: 'running',
+      detectOutput: detected,
+      formValues: { applyKbSync: true },
+    });
+    const error = await refusal.catch((err) => err);
+    if (!(error instanceof kb.KnowledgeCommitRefusedError)) throw error;
+    const retained = await holdReopenedForm(
+      fake.db as unknown as Database,
+      id,
+      undefined,
+      new Date(),
+      undefined,
+      undefined,
+      { error },
+    );
+    expect(retained).toEqual(detected);
+    // The worker dies after the hold commits and before it can save the new form.
+    vi.resetModules();
+    const { externalKbSyncStep: fresh } = await import('./01e-external-kb-sync.js');
+    const row = JSON.parse(JSON.stringify(fake.rows(schema.taskSteps)[0]));
+    expect(row).toMatchObject({ formValues: null, formSchema: null, pauseFormOnRetry: true });
+    const next: ExternalKbSyncDetect = row.detectOutput;
+    expect(next).toEqual(detected);
+    await fresh.prepareForm!(ctx(db), next, CHANGES);
+    expect(fresh.form!(ctx(db), next, CHANGES)).not.toBeNull();
+    return { fresh, next };
+  }
+
+  it.each(conversions)('commits unchanged 01e knowledge under %s', async (conversion) => {
+    vi.restoreAllMocks();
+    const worktreePath = await repository();
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const checkCommit = await writeConvertedKnowledge(
+      worktreePath,
+      KB_DIR + '/billing.md',
+      conversion,
+    );
+    const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const { db, stamps } = fakeDb();
+    await expect(
+      apply(
+        detect({ worktreePath, kbBaseline, kbAfter }),
+        { llmOutput: CHANGES, formValues: { applyKbSync: true } },
+        db,
+      ),
+    ).resolves.toMatchObject({ committed: true });
+    expect(stamps).toHaveLength(1);
+    await checkCommit();
+  });
+
+  it('reopens 01e for a proposal rewritten just before git add', async () => {
+    const { run, file, db, stamps, detected } = await approvalFixture('reviewed');
+    const target = path.join(detected.worktreePath, file);
+    const scan = vi.spyOn(stagedCredentials, 'scanStagedCredentials');
+    const stage = gitCommit.gitStageScopedPaths;
+    vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+      await writeFile(target, 'later edit');
+      return stage(...args);
+    });
+
+    const answer = { llmOutput: CHANGES, formValues: { applyKbSync: true } };
+    const refusal = apply(detected, answer, db);
+    await expect(refusal).rejects.toThrow(file);
+    await expect(refusal).rejects.not.toThrow('later edit');
+    expect(scan).not.toHaveBeenCalled();
+    expect(stamps).toHaveLength(0);
+    expect(await run('rev-parse', 'HEAD')).toBe(detected.kbAfter!.head);
+    expect(await run('ls-files', '-s')).toBe('');
+    expect(await readFile(target, 'utf8')).toBe('later edit');
+    const { fresh, next } = await restartDuringReopen(detected, refusal, db);
+    await writeFile(target, 'reviewed');
+    await expect(
+      fresh.apply(ctx(db), { detected: next, ...answer, iteration: 0, previousIterations: [] }),
+    ).resolves.toMatchObject({ committed: true });
+    expect(await run('show', 'HEAD:' + file)).toBe('reviewed');
+    expect(stamps).toHaveLength(1);
+  });
+
+  it('reopens 01e approval with the original proposal after a write during the scan', async () => {
+    const { run, file, db, stamps, context, detected } = await approvalFixture('reviewed');
+    const target = path.join(detected.worktreePath, file);
+    const scan = stagedCredentials.scanStagedCredentials;
+    vi.spyOn(stagedCredentials, 'scanStagedCredentials').mockImplementationOnce(async (...args) => {
+      const result = await scan(...args);
+      await writeFile(target, 'later edit');
+      return result;
+    });
+    const answer = { llmOutput: CHANGES, formValues: { applyKbSync: true } };
+    const result = externalKbSyncStep.apply(context, {
+      detected,
+      ...answer,
+      iteration: 0,
+      previousIterations: [],
+    });
+    await expect(result).rejects.toMatchObject({
+      name: 'ReopenStepFormError',
+      notice: true,
+      reuseFormValues: true,
+    });
+    expect(stamps).toHaveLength(0);
+    expect(await run('ls-files', '-s')).toBe('');
+    const { fresh, next } = await restartDuringReopen(detected, result, db);
+    // Only the original proposal matches the agent's end snapshot on resubmit.
+    await writeFile(target, 'reviewed');
+    await expect(
+      fresh.apply(ctx(db), { detected: next, ...answer, iteration: 0, previousIterations: [] }),
+    ).resolves.toMatchObject({ committed: true });
+    expect(await run('show', 'HEAD:' + file)).toBe('reviewed');
+    expect(stamps).toHaveLength(1);
+  });
+
+  it('reopens 01e approval on a credential without advancing tracking or losing the proposal', async () => {
+    const value = randomBytes(24).toString('hex');
+    const { run, file, db, stamps, context, detected } = await approvalFixture(
+      'password = "' + value + '"',
+    );
+    const result = externalKbSyncStep.apply(context, {
+      detected,
+      llmOutput: CHANGES,
+      formValues: { applyKbSync: true },
+      iteration: 0,
+      previousIterations: [],
+    });
+    await expect(result).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true });
+    await expect(result).rejects.toThrow(file);
+    await expect(result).rejects.toThrow('credential assignment');
+    await expect(result).rejects.not.toThrow(value);
+    expect(stamps).toHaveLength(0);
+    expect(await run('ls-files', '-s')).toBe('');
+    const { fresh, next } = await restartDuringReopen(detected, result, db);
+    expect(next).toMatchObject({ kbBaseline: detected.kbBaseline, kbAfter: detected.kbAfter });
+    await fresh.apply(ctx(db), {
+      detected: next,
+      llmOutput: CHANGES,
+      formValues: { applyKbSync: false },
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(await run('status', '--porcelain')).toBe('');
+  });
+
+  it.each([true, false])('names unmeasured files left on disk (complete=%s)', async (complete) => {
+    vi.restoreAllMocks();
+    const worktreePath = await repository();
+    const file = KB_DIR + '/billing.md';
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    await writeFile(path.join(worktreePath, file), 'agent');
+    const { db, stamps } = fakeDb();
+    const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    const out = await apply(
+      detect({ worktreePath, kbBaseline: undefined, kbAfter: complete ? undefined : null }),
+      {
+        llmOutput: complete ? CHANGES : null,
+        formValues: complete ? { applyKbSync: true } : { keepKbEdits: true },
+      },
+      db,
+    );
+    expect(out.committed).toBe(false);
+    expect(out.summary).toContain(file);
+    expect(warn).toHaveBeenCalledWith(expect.anything(), [expect.stringContaining(file)]);
+    expect(stamps).toHaveLength(complete ? 1 : 0);
+  });
+
   it('removes a declined learnings-only leftover in a real repository', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    const identity = {
-      GIT_AUTHOR_NAME: 'T',
-      GIT_AUTHOR_EMAIL: 't@example.com',
-      GIT_COMMITTER_NAME: 'T',
-      GIT_COMMITTER_EMAIL: 't@example.com',
-    };
-    for (const args of [
-      ['init', '-q'],
-      ['commit', '--allow-empty', '-qm', 'init'],
-    ]) {
-      expect((await gitRun(worktreePath, args, identity)).code).toBe(0);
-    }
+    const worktreePath = await repository();
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const personal = path.join(worktreePath, KB_DIR, 'personal.md');
     await writeFile(personal, 'mine');
@@ -346,22 +652,7 @@ describe('a KB review that did not finish', () => {
 
   it('repeats a decline after the watermark write failed after revert', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
-    expect(
-      (
-        await gitRun(worktreePath, [
-          '-c',
-          'user.email=t@example.com',
-          '-c',
-          'user.name=T',
-          'commit',
-          '--allow-empty',
-          '-qm',
-          'init',
-        ])
-      ).code,
-    ).toBe(0);
+    const worktreePath = await repository();
     const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const file = path.join(worktreePath, KB_DIR, 'billing.md');
@@ -385,8 +676,7 @@ describe('a KB review that did not finish', () => {
 
   it('preserves personal edits appearing after a formless empty review', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    const worktreePath = await repository(unborn);
     const d = detect({ worktreePath });
     const { db, stamps } = fakeDb();
     expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).toBeNull();
@@ -404,8 +694,7 @@ describe('a KB review that did not finish', () => {
 
   it('finds a leftover untracked edit when git config hides untracked files', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    const worktreePath = await repository(unborn);
     expect((await gitRun(worktreePath, ['config', 'status.showUntrackedFiles', 'no'])).code).toBe(
       0,
     );

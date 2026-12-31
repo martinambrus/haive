@@ -4,6 +4,8 @@ import { safeErrorDetails } from '@haive/shared/logger';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { RESOURCE_LIMITS } from '@haive/shared/fs-safe';
+import { warnStep } from '../../../project-state/branch-revert.js';
+
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
@@ -11,9 +13,12 @@ import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import {
   KB_PATHSPECS,
   commitKnowledgeTrees,
+  warnKnowledgeScan,
   captureKnowledge,
   type KnowledgeReview,
   gitRun,
+  listKnowledgePaths,
+  knowledgeProposalCount,
   knowledgeRevertSummary,
   revertKnowledgeBase,
 } from './_kb-commit.js';
@@ -88,6 +93,7 @@ export interface ExternalKbSyncApply {
   /** The watermark stamped by this step, or null when it did not advance tracking.
    *  A repository without a knowledge base advances with zero commits reviewed. */
   reviewedThrough: string | null;
+  keptProposal?: boolean;
   committed: boolean;
   commitSha: string | null;
   /** Lifted verbatim into the step's "What the agent did" panel by
@@ -318,7 +324,13 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
     const review = reviewStatus(llmOutput);
-    if (!review.changes.length && !detected.kbDirty) return null;
+    if (
+      !review.changes.length &&
+      !detected.kbDirty &&
+      (knowledgeProposalCount(detected) === 0 ||
+        (detected.kbAfter === null && !detected.kbBaseline?.openRun))
+    )
+      return null;
 
     const n = detected.commits.length;
     const paragraphs = [
@@ -339,7 +351,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
-      'Unticking removes only the proposal. Edits made before the sync or during review are preserved. If they overlap the proposal, review those files by hand.',
+      'Unticking removes only the proposal. Edits made before the sync or during review are preserved. If they overlap the proposal, review those files by hand. Edits you make to the knowledge base or learnings while the agent runs count as the agent’s edits, so unticking also removes them.',
       ...(review.complete && !review.changes.length
         ? [
             'These edits may come from an earlier run. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
@@ -348,11 +360,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.complete
         ? []
         : [
-            'Keeping commits the knowledge-base and learning files. Either way the watermark stays where it is.',
+            'Keeping commits only files that still match the measured proposal. Either way the watermark stays where it is.',
           ]),
       ...(detected.knowledgeDiffArtifactPath
         ? [
-            'Review all knowledge-base and learning edits below — both trees will be committed and the diff can be edited inline.',
+            'Review all knowledge-base and learning edits below. Only unchanged proposal files are committed here. If you edit a measured proposal, auto-continue pauses at the knowledge-base commit step with the edited file selected for confirmation. Other files stay unchecked.',
           ]
         : []),
     ];
@@ -375,7 +387,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           : {
               type: 'checkbox',
               id: 'keepKbEdits',
-              label: 'Keep and commit the uncommitted knowledge-base edits',
+              label: 'Keep and commit the measured knowledge-base edits',
               default: true,
             },
         {
@@ -471,6 +483,30 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const values = (args.formValues ?? {}) as FormValues;
+    let remaining = '';
+    const commitProposal = async () => {
+      const result = await commitKnowledgeTrees({
+        workspace: d.worktreePath,
+        review: d,
+        message:
+          (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
+          DEFAULT_MESSAGE,
+        db: ctx.db,
+        userId: ctx.userId,
+        taskId: ctx.taskId,
+        signal: ctx.signal,
+      });
+      await warnKnowledgeScan(ctx, result);
+      if (result.left?.length) {
+        const note =
+          'Left uncommitted ' +
+          listKnowledgePaths(result.left) +
+          '. Review these files at the knowledge-base commit step.';
+        await warnStep(ctx, [note]);
+        remaining = ' ' + note;
+      }
+      return result;
+    };
     // The runner reloads the original detection on submit. The checkbox survives that reload,
     // while the status seen by prepareForm does not. A formless continuation has no checkbox.
     const kept = args.autoSubmitted ? undefined : values.keepKbEdits;
@@ -493,24 +529,18 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       }
       const keptResult =
         keep === true
-          ? await commitKnowledgeTrees({
-              workspace: d.worktreePath,
-              message:
-                (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
-                DEFAULT_MESSAGE,
-              db: ctx.db,
-              userId: ctx.userId,
-              taskId: ctx.taskId,
-            })
+          ? await commitProposal()
           : { committed: false, commitSha: null, message: 'nothing to commit' };
       return {
         ...base,
         decision: 'not_reviewed',
+        keptProposal: keep === true,
         committed: keptResult.committed,
         commitSha: keptResult.commitSha,
         summary:
           (keptResult.committed ? 'Committed the kept knowledge-base edits. ' : '') +
-          (review.complete ? WATERMARK_HELD : review.summary),
+          (review.complete ? WATERMARK_HELD : review.summary) +
+          remaining,
       };
     }
     // Retry can report no changes because an earlier unapproved run already edited disk.
@@ -572,15 +602,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
 
     const result =
       approved === true && hasEdits
-        ? await commitKnowledgeTrees({
-            workspace: d.worktreePath,
-            message:
-              (typeof values.commitMessage === 'string' ? values.commitMessage : '').trim() ||
-              DEFAULT_MESSAGE,
-            db: ctx.db,
-            userId: ctx.userId,
-            taskId: ctx.taskId,
-          })
+        ? await commitProposal()
         : { committed: false, commitSha: null, message: 'nothing to commit' };
 
     await stamp();
@@ -591,8 +613,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       committed: result.committed,
       commitSha: result.commitSha,
       summary:
-        review.summary ||
-        `Reviewed ${d.commits.length} external commit(s) and updated ${review.changes.length} knowledge-base file(s).`,
+        (review.summary ||
+          `Reviewed ${d.commits.length} external commit(s) and ${review.changes.length} proposed knowledge-base update(s).`) +
+        remaining,
     };
   },
 };
