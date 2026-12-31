@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { resolveExternalDrift } from './_external-drift.js';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, afterEach, beforeAll, beforeEach, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import * as warnings from '../../../project-state/branch-revert.js';
 
@@ -241,6 +241,52 @@ describe('partial KB reviews', () => {
 });
 
 describe('a KB review that did not finish', () => {
+  let template: string;
+  let base: string;
+  let unborn: string;
+
+  function git(worktreePath: string) {
+    return async (...args: string[]) => {
+      const result = await gitRun(worktreePath, args);
+      expect(result.code).toBe(0);
+      return result.stdout.trim();
+    };
+  }
+
+  beforeAll(async () => {
+    template = await mkdtemp(path.join(tmpdir(), 'ext-kb-template-'));
+    base = path.join(template, 'base');
+    unborn = path.join(template, 'unborn');
+    await mkdir(base);
+    const run = git(base);
+    await run('init', '-q');
+    await run('config', 'maintenance.auto', 'false');
+    // The reopened form writes its diff under the same exclusion as a task worktree.
+    await writeFile(path.join(base, '.git/info/exclude'), '.haive/\n');
+    // A few status probes also cover repositories without a first commit.
+    await cp(base, unborn, { recursive: true });
+    await run(
+      '-c',
+      'user.name=T',
+      '-c',
+      'user.email=t@example.com',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'base',
+    );
+  });
+
+  afterAll(async () => {
+    await rm(template, { recursive: true, force: true });
+  });
+
+  async function repository(source = base) {
+    const worktreePath = await scratch();
+    await cp(source, worktreePath, { recursive: true });
+    return worktreePath;
+  }
+
   async function prepare(llmOutput: unknown, dirty: boolean, priorPath?: string) {
     const { db, stamps } = fakeDb();
     const worktreePath = priorPath ?? (await scratch());
@@ -296,22 +342,7 @@ describe('a KB review that did not finish', () => {
   });
   it('declines a missing measurement only when the tree is still clean', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
-    expect(
-      (
-        await gitRun(worktreePath, [
-          '-c',
-          'user.name=T',
-          '-c',
-          'user.email=t@example.com',
-          'commit',
-          '--allow-empty',
-          '-qm',
-          'base',
-        ])
-      ).code,
-    ).toBe(0);
+    const worktreePath = await repository();
     const { db } = fakeDb();
     const decline = () =>
       apply(
@@ -327,13 +358,12 @@ describe('a KB review that did not finish', () => {
 
   it('defers a named fingerprint error to the decline', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
+    const worktreePath = await repository(unborn);
     for (const dir of [KB_DIR, LEARNINGS_DIR])
       await mkdir(path.join(worktreePath, dir), { recursive: true });
     const hidden = LEARNINGS_DIR + '/hidden.md';
     await writeFile(path.join(worktreePath, hidden), 'hidden');
     for (const args of [
-      ['init', '-q'],
       ['add', '--', hidden],
       ['update-index', '--assume-unchanged', '--', hidden],
     ])
@@ -351,23 +381,8 @@ describe('a KB review that did not finish', () => {
     'commits only the measured proposal on approval (complete=%s)',
     async (complete) => {
       vi.restoreAllMocks();
-      const worktreePath = await scratch();
-      const run = async (...args: string[]) => {
-        const result = await gitRun(worktreePath, args);
-        expect(result.code).toBe(0);
-        return result.stdout.trim();
-      };
-      await run('init', '-q');
-      await run(
-        '-c',
-        'user.name=T',
-        '-c',
-        'user.email=t@example.com',
-        'commit',
-        '--allow-empty',
-        '-qm',
-        'base',
-      );
+      const worktreePath = await repository();
+      const run = git(worktreePath);
       await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
       const write = (file: string, body: string) =>
         writeFile(path.join(worktreePath, KB_DIR, file), body);
@@ -401,25 +416,8 @@ describe('a KB review that did not finish', () => {
 
   async function approvalFixture(body: string) {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    const run = async (...args: string[]) => {
-      const result = await gitRun(worktreePath, args);
-      expect(result.code).toBe(0);
-      return result.stdout.trim();
-    };
-    await run('init', '-q');
-    await run(
-      '-c',
-      'user.name=T',
-      '-c',
-      'user.email=t@example.com',
-      'commit',
-      '--allow-empty',
-      '-qm',
-      'base',
-    );
-    // The reopened form writes its diff under the same exclusion as a task worktree.
-    await writeFile(path.join(worktreePath, '.git/info/exclude'), '.haive/\n');
+    const worktreePath = await repository();
+    const run = git(worktreePath);
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
     const file = KB_DIR + '/billing.md';
@@ -535,22 +533,7 @@ describe('a KB review that did not finish', () => {
 
   it.each([true, false])('names unmeasured files left on disk (complete=%s)', async (complete) => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
-    expect(
-      (
-        await gitRun(worktreePath, [
-          '-c',
-          'user.name=T',
-          '-c',
-          'user.email=t@example.com',
-          'commit',
-          '--allow-empty',
-          '-qm',
-          'base',
-        ])
-      ).code,
-    ).toBe(0);
+    const worktreePath = await repository();
     const file = KB_DIR + '/billing.md';
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     await writeFile(path.join(worktreePath, file), 'agent');
@@ -572,19 +555,7 @@ describe('a KB review that did not finish', () => {
 
   it('removes a declined learnings-only leftover in a real repository', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    const identity = {
-      GIT_AUTHOR_NAME: 'T',
-      GIT_AUTHOR_EMAIL: 't@example.com',
-      GIT_COMMITTER_NAME: 'T',
-      GIT_COMMITTER_EMAIL: 't@example.com',
-    };
-    for (const args of [
-      ['init', '-q'],
-      ['commit', '--allow-empty', '-qm', 'init'],
-    ]) {
-      expect((await gitRun(worktreePath, args, identity)).code).toBe(0);
-    }
+    const worktreePath = await repository();
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const personal = path.join(worktreePath, KB_DIR, 'personal.md');
     await writeFile(personal, 'mine');
@@ -625,22 +596,7 @@ describe('a KB review that did not finish', () => {
 
   it('repeats a decline after the watermark write failed after revert', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
-    expect(
-      (
-        await gitRun(worktreePath, [
-          '-c',
-          'user.email=t@example.com',
-          '-c',
-          'user.name=T',
-          'commit',
-          '--allow-empty',
-          '-qm',
-          'init',
-        ])
-      ).code,
-    ).toBe(0);
+    const worktreePath = await repository();
     const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const file = path.join(worktreePath, KB_DIR, 'billing.md');
@@ -664,8 +620,7 @@ describe('a KB review that did not finish', () => {
 
   it('preserves personal edits appearing after a formless empty review', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    const worktreePath = await repository(unborn);
     const d = detect({ worktreePath });
     const { db, stamps } = fakeDb();
     expect(externalKbSyncStep.form!(ctx(db), d, { changes: [] })).toBeNull();
@@ -683,8 +638,7 @@ describe('a KB review that did not finish', () => {
 
   it('finds a leftover untracked edit when git config hides untracked files', async () => {
     vi.restoreAllMocks();
-    const worktreePath = await scratch();
-    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    const worktreePath = await repository(unborn);
     expect((await gitRun(worktreePath, ['config', 'status.showUntrackedFiles', 'no'])).code).toBe(
       0,
     );
