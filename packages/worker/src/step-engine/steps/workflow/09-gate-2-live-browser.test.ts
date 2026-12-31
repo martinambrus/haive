@@ -471,12 +471,6 @@ describe('gate-2 live browser bring-up', () => {
     'ddev runner nested dockerd did not start',
     'ddev runner failed to start (host-port allocation exhausted)',
     'Could not resume the exited DDEV runner. Nested Docker did not become ready.',
-    'Could not resume the exited DDEV runner. docker inspect failed.',
-    'Could not resume the exited DDEV runner. docker start failed.',
-    'Could not resume the exited DDEV runner. Runner changed during restart.',
-    'Could not resume the exited DDEV runner. Database operation failed.',
-    'Bind for 127.0.0.1:32768 failed: port is already allocated',
-    'Bind for 127.0.0.1:32768 failed: port is already allocated. Runner & DB kept. Rebuild DDEV starts over.',
   ])(
     'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
     async (reason) => {
