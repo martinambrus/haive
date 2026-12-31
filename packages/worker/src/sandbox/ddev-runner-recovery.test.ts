@@ -94,6 +94,7 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => false }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
+import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
 import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
@@ -192,6 +193,7 @@ it('reports a failed inspection of the exited runner before resume admission', a
   const result = ensureDdevStarted(task, subpath);
   await expect(result).rejects.toBeInstanceOf(DdevRunnerStartError);
   await expect(result).rejects.toMatchObject({ cause, message: cause.message });
+  await expect(result).rejects.toSatisfy((error: Error) => !(LOG_DETAILS_ONLY in error));
   expect(h.acquire).not.toHaveBeenCalled();
   expect(mutations()).toEqual([]);
 });
@@ -289,6 +291,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       failure = Object.assign(new Error('ddev start failed'), { code: 1, stderr });
       const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
       expect(error.constructor).toBe(expected);
+      expect(LOG_DETAILS_ONLY in error).toBe(false);
       expect(error).toMatchObject({
         message: expect.stringContaining(stderr),
         bootSummary: `${stderr}. Runner & DB kept. Rebuild DDEV starts over.`,

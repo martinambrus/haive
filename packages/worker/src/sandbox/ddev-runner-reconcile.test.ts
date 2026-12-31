@@ -3,7 +3,7 @@ import { ensureRuntimeForTask } from '../queues/runtime-ensure-queue.js';
 import { getDb } from '../db.js';
 import * as restores from '../repo/database-restore.js';
 import { createFakeDb } from '@haive/database/testing';
-import { serializeError } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -3318,7 +3318,7 @@ it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
     expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
     if (fault === 'changed')
       expect((error as Error).message).toContain('Runner changed during restart');
-    expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError' });
+    expect(LOG_DETAILS_ONLY in (error as Error)).toBe(false);
     expect(verbs().filter((verb) => verb === 'start')).toHaveLength(fault === 'inspect' ? 0 : 1);
     expect(verbs()).not.toContain('rm');
     expect(h.owed).toBe('saved');

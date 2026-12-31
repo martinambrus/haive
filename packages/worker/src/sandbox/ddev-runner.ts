@@ -17,7 +17,6 @@ import {
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
-import { withToolOutput } from '../tool-output-error.js';
 import {
   requireRunnerPresence,
   RunnerProbeError,
@@ -3913,7 +3912,7 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
     return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
   // Resume only verifies and starts the outer runner and updates Haive's restore
   // record. The project's own DDEV start runs later, after resume succeeds.
-  return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), { bootHint });
+  return Object.assign(new DdevRunnerStartError(message, { cause }), { bootHint });
 }
 
 async function verifyDdevRunner(
@@ -4051,12 +4050,9 @@ async function ensureDdevStartedInner(
       // The first inspection and restore lookup decide whether to resume at all.
       // Keep their original diagnosis without claiming a restart was attempted.
       if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
-      throw Object.assign(
-        withToolOutput(new DdevRunnerStartError(safeErrorMessage(cause), { cause })),
-        {
-          bootSummary: bootFailureReason(cause, 800, existing.projectDir),
-        },
-      );
+      throw Object.assign(new DdevRunnerStartError(safeErrorMessage(cause), { cause }), {
+        bootSummary: bootFailureReason(cause, 800, existing.projectDir),
+      });
     }));
   if (resume) {
     beginRunnerReplacement(taskId);
@@ -4307,7 +4303,7 @@ async function ddevStartError(
   // The project can publish its own loopback ports. Only the labels on this
   // runner prove which ports Haive reserved after any allocation retries.
   const Failure = (await runnerPortClashed(handle, output)) ? DdevRunnerStartError : Error;
-  return Object.assign(withToolOutput(new Failure(message)), {
+  return Object.assign(new Failure(message), {
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,
   });
