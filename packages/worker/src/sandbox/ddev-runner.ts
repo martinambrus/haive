@@ -3983,8 +3983,8 @@ function ddevFailureDetails(
   return { reason, container, exitCode: bootCommandDetails(cause).exitCode };
 }
 
-// Only boot owns this classification. Other users of the shared removal helper
-// still receive the original Docker error.
+// DDEV startup and retirement classify removal failures here so direct callers
+// of removeRuntimeRunner still receive the original Docker error.
 function removeRunnerDuringBoot(
   container: string,
   id: string,
