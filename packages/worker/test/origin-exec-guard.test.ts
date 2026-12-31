@@ -214,6 +214,16 @@ function unvalidatedOriginCalls(
       fds.initializer.elements[0]?.getText(file) === bundle.text
     );
   }
+  function functionText(name: string): string {
+    const declaration = file.statements.find(
+      (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name,
+    );
+    return declaration
+      ? ts
+          .createPrinter({ removeComments: true })
+          .printNode(ts.EmitHint.Unspecified, declaration, file)
+      : '';
+  }
   function insideScanFetch(node: ts.CallExpression): boolean {
     if (
       !definesScanFetch ||
@@ -230,6 +240,25 @@ function unvalidatedOriginCalls(
     )
       return false;
     const isProbe = argv.elements[2]?.getText(file) === "'ls-remote'";
+    const isListing = isProbe && argv.elements[4]?.getText(file) === "'--refs'";
+    if (isListing) {
+      let owner: ts.Node | undefined = node.parent;
+      while (owner && !(ts.isFunctionDeclaration(owner) && owner.name?.text === 'readRefs'))
+        owner = owner.parent;
+      return (
+        !!owner &&
+        argv.elements.length === 9 &&
+        argv.elements[3]?.getText(file) === "'--exit-code'" &&
+        argv.elements[5]?.getText(file) === "...(ref ? [] : ['--heads', '--tags'])" &&
+        argv.elements[6]?.getText(file) === "'--'" &&
+        argv.elements[7]?.getText(file) === 'source.address' &&
+        argv.elements[8]?.getText(file) === '...(ref ? [ref.source] : [])' &&
+        functionText('readRefs').includes(
+          "branch === undefined ? undefined : checkedRef({ kind: 'branch', name: branch })",
+        ) &&
+        functionText('readRefs').includes('withScanGitSource(workspace, options,')
+      );
+    }
     if (isProbe) {
       if (
         argv.elements.length !== 7 ||
@@ -271,12 +300,17 @@ function unvalidatedOriginCalls(
     while (owner && !(ts.isFunctionDeclaration(owner) && owner.name?.text === 'fetchScanRefs'))
       owner = owner.parent;
     if (!owner || !ts.isFunctionDeclaration(owner)) return false;
-    const text = owner.getText(file);
+    const text = functionText('fetchScanRefs');
     return (
       text.includes('options.refs.map(checkedRef)') &&
-      text.includes('storedFetchSource(options)') &&
-      text.includes('gitRemoteGuardArgs(options.owner, [source.address])') &&
-      text.includes('gitRemoteIdentity(source.address) !== source.address')
+      functionText('withScanGitSource').includes('storedFetchSource(options)') &&
+      functionText('withScanGitSource').includes(
+        'gitRemoteGuardArgs(options.owner, [source.address])',
+      ) &&
+      functionText('withScanGitSource').includes(
+        'gitRemoteIdentity(source.address) !== source.address',
+      ) &&
+      text.includes('withScanGitSource(workspace, options,')
     );
   }
   function check(node: ts.Node) {
@@ -350,8 +384,27 @@ describe('origin network operations', () => {
       ['storedFetchSource(options)', 'uncheckedSource()'],
       ['${r.source}:${r.destination}', '${r.name}'],
     ])
-      expect(scan(text.replace(from!, to!)).length, from).toBeGreaterThan(0);
+      expect(
+        scan(text.replace(from!, to!) + `\n// ${from}\nfunction decoy() { ${from}; }`).length,
+        from,
+      ).toBeGreaterThan(0);
     expect(scan(text + "\ngitRun(cwd, ['fetch', url]);").length).toBeGreaterThan(0);
+  });
+  it('reserves source listings for checked names through the shared scan transport', async () => {
+    const source = await readFile(
+      path.join(ROOT, 'packages/worker/src/repo/scan-git-ancestry.ts'),
+      'utf8',
+    );
+    const scan = (text: string) => unvalidatedOriginCalls(text, false, false, false, false, true);
+    expect(scan(source)).toEqual([]);
+    for (const [from, to] of [
+      ["checkedRef({ kind: 'branch', name: branch })", 'undefined'],
+      ['withScanGitSource(workspace, options,', 'uncheckedTransport(workspace, options,'],
+      ["'--refs'", "'--symref'"],
+      ["'--',", "'--end-of-options',"],
+      ['source.address', 'untrustedUrl'],
+    ])
+      expect(scan(source.replaceAll(from!, to!)).length, from).toBeGreaterThan(0);
   });
   it('reserves the descriptor bundle exception for its validated helper and pinned transport', () => {
     const body = `async function fetchGitBundle(gitDir, bundle, ref, options) {
@@ -505,7 +558,8 @@ describe('origin network operations', () => {
           name === 'packages/worker/src/repo/clone.ts',
           name === 'packages/worker/src/repo/refresh.ts',
           name === 'packages/worker/src/repo/git-tool.ts',
-          name === 'packages/worker/src/repo/scan-git-fetch.ts',
+          name === 'packages/worker/src/repo/scan-git-fetch.ts' ||
+            name === 'packages/worker/src/repo/scan-git-ancestry.ts',
         ))
           offenders.push(`${name}:${line}`);
         if (/\boriginGitRun\(/.test(text)) {

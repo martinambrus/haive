@@ -136,6 +136,9 @@ describe('compiled module step SDK consumer', () => {
         reason: 'fixture',
         scope: { files: [], total: 0, truncated: false },
       })),
+      listSourceRefs: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
+      resolveSourceTip: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
+      isAncestor: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
       issueHeadSnapshot: vi.fn(async () => ({
         ref: snapshotRef,
         tracked: ['a'],
