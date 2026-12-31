@@ -486,7 +486,6 @@ describe('claim-drop dependency admission', () => {
           expect(gitRun).not.toHaveBeenCalledWith(
             expect.anything(),
             expect.arrayContaining(['worktree', 'add']),
-            expect.anything(),
           );
           if (policy === 'default' && !review)
             expect(result).toMatchObject({ resolved: false, result: { status: 'failed' } });
@@ -577,7 +576,6 @@ it('blocks A -> B -> C before any worktree or dispatch while independent D merge
   expect(gitRun).not.toHaveBeenCalledWith(
     expect.anything(),
     expect.arrayContaining(['worktree', 'add']),
-    expect.anything(),
   );
   expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['feature--D']);
 });
@@ -2490,7 +2488,6 @@ it('R6 refuses all remaining levels atomically, preserves merged work and replay
   expect(gitRun).not.toHaveBeenCalledWith(
     expect.anything(),
     expect.arrayContaining(['worktree', 'add']),
-    expect.anything(),
   );
 });
 
