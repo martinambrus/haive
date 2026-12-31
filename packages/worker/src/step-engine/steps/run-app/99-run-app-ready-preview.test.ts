@@ -42,6 +42,18 @@ const finish = (
     previousIterations: [],
   });
 
+it('offers a diff for a new file even when status.showUntrackedFiles is no', async () => {
+  const { repo, ctx } = await setup();
+  await git(repo, ['config', 'status.showUntrackedFiles', 'no']);
+  await writeFileNoFollow(repo, 'new.txt', 'new\n');
+
+  const detected = await runAppReadyStep.detect!(ctx);
+  expect(detected.dirtyFiles).toBe(1);
+  expect(detected.changedFileCount).toBe(1);
+  expect(detected.diffArtifactPath).toBe(path.join(repo, '.haive', 'gate3-diff.json'));
+  expect(detected.commitPreview?.paths).toEqual(['new.txt']);
+});
+
 it('reopens an initially empty preview to review edits made during the session', async () => {
   const { repo, ctx } = await setup();
   const detected = await runAppReadyStep.detect!(ctx);

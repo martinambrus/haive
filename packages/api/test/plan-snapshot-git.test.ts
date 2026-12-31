@@ -357,6 +357,13 @@ describe('the plan snapshot git state', () => {
     expect(await snapshot()).toMatchObject({ tracked: false, committed: false });
   });
 
+  it('reports an untracked plan file as uncommitted even when status.showUntrackedFiles is no', async () => {
+    git('config', 'status.showUntrackedFiles', 'no');
+    git('rm', '-q', '--cached', HAIVE_DATA_FILES.planMarkdown);
+    git('commit', '-q', '-m', 'untrack markdown');
+    expect(await snapshot()).toMatchObject({ tracked: false, uncommitted: true, committed: false });
+  });
+
   it('reads a branch as null when it cannot be read', async () => {
     expect(await snapshot('--show-current')).toMatchObject({
       branch: null,
