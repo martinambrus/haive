@@ -312,6 +312,8 @@ describe('plan page failed merge recovery', () => {
     const view = createRenderer(() => <PlanPage />);
     await flush(view);
     expect(textOf(view.tree())).toMatch(/another repository/i);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(1);
+    expect(textOf(view.tree())).toMatch(/cancel/i);
     expect(textOf(view.tree())).not.toContain('Open the task to retry');
     expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
   });

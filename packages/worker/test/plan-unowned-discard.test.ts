@@ -7,6 +7,7 @@ import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
 import { planScratchRefusal } from '@haive/shared/plan-merge-admission';
+import { discardPlanMerge } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { gitTemplate } from './support/git-template.js';
 import { discardUnownedPlanMerge } from '../src/queues/plan-mirror-queue.js';
 
@@ -23,6 +24,70 @@ const checkout = gitTemplate(async (root) => {
   git(root, 'init', '-b', 'main');
   git(root, 'commit', '--allow-empty', '-m', 'base');
 });
+
+it.each(['older', 'newer'])(
+  'protects an unmarked answer after another import cancels when the failed task is %s',
+  async (order) => {
+    const { dir: root } = await checkout.copy();
+    const scratch = join(root, '.haive/worktrees/plan-merge');
+    git(root, 'worktree', 'add', '--detach', scratch);
+    git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+    const fake = createFakeDb({
+      repositories: schema.repositories,
+      tasks: schema.tasks,
+      taskEvents: schema.taskEvents,
+    });
+    const db = fake.db as unknown as Database;
+    h.db = db;
+    const repo = {
+      status: 'ready',
+      source: 'local_path',
+      writable: false,
+      localPath: root,
+      storagePath: root,
+    };
+    const a = { repositoryId: randomUUID(), userId: randomUUID() };
+    const b = { repositoryId: randomUUID(), userId: randomUUID() };
+    for (const { repositoryId, userId } of [a, b])
+      fake.insert(schema.repositories, { ...repo, id: repositoryId, userId });
+    const task = { type: 'plan_merge', title: 'Merge' };
+    const cancelled = randomUUID();
+    const failed = randomUUID();
+    fake.insert(schema.tasks, {
+      ...task,
+      ...a,
+      id: cancelled,
+      status: 'completed',
+      createdAt: new Date(order === 'older' ? 2 : 1),
+      completedAt: new Date(4),
+    });
+    // Save a valid Discard token before the worker sees the competing history.
+    const stale = await planScratchRefusal(db, a.repositoryId, root);
+    if (stale?.reason !== 'plan_merge_unowned') throw new Error('Expected an unowned answer');
+    fake.patch(schema.tasks, cancelled, { status: 'cancelled' });
+    fake.insert(schema.tasks, {
+      ...task,
+      ...b,
+      id: failed,
+      status: 'failed',
+      createdAt: new Date(order === 'older' ? 1 : 2),
+      completedAt: new Date(3),
+    });
+    await discardPlanMerge(db, cancelled);
+    expect
+      .soft(await planScratchRefusal(db, a.repositoryId, root))
+      .toEqual({ reason: 'plan_merge_shared' });
+    expect.soft(await discardUnownedPlanMerge({ ...a, scratchId: stale.scratchId })).toBe(false);
+    expect(git(root, 'worktree', 'list', '--porcelain')).toContain(scratch);
+    expect(await planScratchRefusal(db, b.repositoryId, root)).toEqual({
+      reason: 'plan_merge_shared',
+    });
+    // Only the failed task's own Cancel releases this ambiguous answer.
+    fake.patch(schema.tasks, failed, { status: 'cancelled', completedAt: new Date(5) });
+    await discardPlanMerge(db, failed);
+    expect(git(root, 'worktree', 'list', '--porcelain')).not.toContain(scratch);
+  },
+);
 
 it.each(['running', 'failed', 'completed', 'cancelled'])(
   'protects another import’s %s scratch from a stale Discard',

@@ -321,7 +321,7 @@ export function PlanMergePanel({
     }
   }
 
-  if (!merge && scratch?.reason === 'plan_merge_shared')
+  if (!merge && scratch?.reason === 'plan_merge_shared' && !failedMerge)
     return (
       <div
         role="status"
@@ -373,7 +373,15 @@ export function PlanMergePanel({
   // still blocks Retry. Only the scratch holder can explain that refusal.
   let shownNotice = notice;
   if (!merge) {
-    if (scratch?.reason === 'plan_merge_cancelled') {
+    if (scratch?.reason === 'plan_merge_shared' && failedMerge) {
+      // The hold carries no sibling id. Only this repository's failed
+      // conversation can be cancelled from here.
+      shownNotice = {
+        taskId: failedMerge.taskId,
+        text: 'Another repository using this folder may hold the merge. You can still cancel this repository’s failed merge.',
+        link: 'Open the failed task',
+      };
+    } else if (scratch?.reason === 'plan_merge_cancelled') {
       shownNotice = {
         taskId: scratch.taskId,
         text: scratch.finished

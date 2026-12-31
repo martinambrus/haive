@@ -208,11 +208,16 @@ export async function planScratchRefusal(
   if (scratch.owner && holder && holder.repositoryId !== own)
     return { reason: 'plan_merge_shared' };
   if (!scratch.owner) {
+    // A later cancellation on this import cannot release another import's
+    // failed answer. Cancel cleanup skips the same worktree in that case.
+    if (candidates.some((row) => row.repositoryId !== own && row.status === 'failed'))
+      return { reason: 'plan_merge_shared' };
+
     // An unmarked scratch predates the owner record, and only task history can name its
-    // holder. With no conversation at all, none left it. Otherwise only the latest
-    // outcome can have left it. A cancel is named only on the newest task, whose own
-    // cleanup would have removed the scratch: cancelling an older task says nothing
-    // about whose answer it is, so no cleanup is re-requested on that guess.
+    // holder. With no conversation at all, none left it. A cancel is named only on
+    // the newest task, whose own cleanup would have removed the scratch. Cancelling an
+    // older task says nothing about whose answer it is, so no cleanup is re-requested
+    // on that guess.
     if (!holder) return null;
     if (!(PLAN_MERGE_LIVE_STATUSES as readonly string[]).includes(holder.status)) {
       const newest = holder;
