@@ -43,7 +43,13 @@ export function planResolutionForm(node: {
         : 'Record what happened outside Haive and what remains outstanding. Only choose Resolved when the requirements below are satisfied.',
     submitLabel: 'Save answer and status',
     fields: [
-      { type: 'note', id: 'question', label: node.title, body: node.body ?? 'No description yet.' },
+      // The plan panel already heads this form with the item's title.
+      {
+        type: 'note',
+        id: 'question',
+        label: action === 'decision' ? 'Question' : 'What is needed',
+        body: node.body ?? 'No description yet.',
+      },
       {
         type: 'textarea',
         id: 'answer',

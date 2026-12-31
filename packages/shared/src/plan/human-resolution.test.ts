@@ -40,7 +40,11 @@ describe('human plan resolutions', () => {
       status: 'todo',
     });
     expect(formSchemaSchema.safeParse(form).success).toBe(true);
-    expect(form.fields[0]).toMatchObject({ type: 'note', body: 'Inspection or version?' });
+    expect(form.fields[0]).toMatchObject({
+      type: 'note',
+      label: 'Question',
+      body: 'Inspection or version?',
+    });
     expect(form.fields[1]).toMatchObject({ id: 'answer', required: true });
     expect(form.fields[2]).toMatchObject({
       id: 'status',
