@@ -13,7 +13,7 @@ const io = vi.hoisted(() => ({
   failAt: '',
   stopAfterIntent: false,
   promote: vi.fn(async () => ({ id: 'draft-id' })),
-  revert: vi.fn(async () => {}),
+  revert: vi.fn(async () => [KB_DIR + '/a.md']),
 }));
 vi.mock('@haive/shared/fs-safe', () => ({
   ensureDirNoFollow: vi.fn(),
@@ -177,6 +177,7 @@ describe('reconcile outcome', () => {
   it('honours a saved decline even when the reloaded reply omits all KB edits', async () => {
     const { ctx, args } = setup();
     args.detected.kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    args.detected.kbAfter = { head: 'a'.repeat(40), dirty: [] };
     args.detected.worktreePath = '/fixture';
     args.llmOutput = { entries: [] };
     args.formValues = { keepKbSync: false };
@@ -189,6 +190,7 @@ describe('reconcile outcome', () => {
     const { ctx, args } = setup();
     const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
     args.detected.kbBaseline = kbBaseline;
+    args.detected.kbAfter = { head: 'a'.repeat(40), dirty: [] };
     args.detected.worktreePath = '/fixture';
     args.llmOutput = {
       entries: [],
@@ -199,7 +201,13 @@ describe('reconcile outcome', () => {
     };
     args.formValues = { keepKbSync: false };
     await phase8LearningStep.apply(ctx, args);
-    expect(io.revert).toHaveBeenCalledWith('/fixture', [KB_DIR], kbBaseline);
+    expect(io.revert).toHaveBeenCalledWith(
+      '/fixture',
+      [KB_DIR],
+      kbBaseline,
+      args.detected.kbAfter,
+      undefined,
+    );
   });
   it('separates listing, structural parsing, admission, reconciliation, human review and writes', async () => {
     const s = setup();

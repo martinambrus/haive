@@ -168,6 +168,8 @@ function taskMatches(cond: unknown): { epochs: unknown[]; landed: boolean } {
   const status = h.state.taskStatus;
   const landed = comparisons(cond).every(({ column, op, values }) => {
     if (column === 'orchestration_epoch') return values[0] === h.state.taskEpoch;
+    if (column === 'current_step_id') return values[0] === h.state.currentStepId;
+    if (column === 'current_round') return values[0] === h.state.currentRound;
     if (column !== 'status') return true;
     if (op === '=') return values[0] === status;
     if (op === 'in') return values.includes(status);
@@ -1415,6 +1417,45 @@ describe('a hand-off that a Retry overtakes after its epoch check', () => {
   const retryLands = () => {
     h.state.taskEpoch = 6;
   };
+
+  it.each(['refused', 'moved', 'database'])('handles skipped 01e cleanup when %s', async (mode) => {
+    h.state.readsAnswer = true;
+    const stepId = '01e-external-kb-sync';
+    h.state.currentStepId = mode === 'moved' ? 'another' : stepId;
+    const def = runList.requireTaskStep(ctx() as never, 'epoch-chain-first');
+    const resolve = vi.spyOn(runList, 'requireTaskStep').mockReturnValueOnce(def);
+    const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+    const Refusal = kb.KnowledgeRevertError;
+    const err =
+      mode === 'database'
+        ? Object.assign(new Error('unavailable'), { code: '57P01' })
+        : new Refusal('mine.md');
+    const cleanup = vi.spyOn(kbSkip, 'revertSkippedKnowledge').mockRejectedValueOnce(err);
+    try {
+      const result = handleResult(db as never, ctx() as never, stepId, {
+        status: 'skipped',
+        row: { ...row, stepId, status: 'skipped', rerunGeneration: 2 },
+      } as never);
+      if (mode === 'database') await expect(result).rejects.toBe(err);
+      else await result;
+      expect(h.state.add).not.toHaveBeenCalled();
+      if (mode === 'refused') {
+        expect(h.state.stepPatches).toContainEqual(
+          expect.objectContaining({
+            status: 'failed',
+            errorMessage: 'mine.md',
+            errorHint: { type: 'knowledge_overlap' },
+          }),
+        );
+        expect(h.state.landedTaskPatches).toContainEqual(
+          expect.objectContaining({ status: 'failed' }),
+        );
+      } else expect(h.state.taskWrites).toEqual([]);
+    } finally {
+      cleanup.mockRestore();
+      resolve.mockRestore();
+    }
+  });
 
   it('holds a skipped 01e hand-off until its knowledge cleanup owns the task', async () => {
     h.state.readsAnswer = true;

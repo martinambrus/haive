@@ -252,9 +252,10 @@ it('refreshes detection on a KB retry without treating the previous proposal as 
   const stepId = '01e-external-kb-sync';
   stepDef.metadata.id = stepId;
   const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+  const kbAfter = { ...kbBaseline, dirty: ['proposal'] };
   const state = freshState({
     stepId,
-    detectOutput: { kbRetry: true, worktreePath: '/tmp', kbBaseline },
+    detectOutput: { kbRetry: true, worktreePath: '/tmp', kbBaseline, kbAfter },
   });
   stepDef.detect = async () => ({
     worktreePath: '/tmp',
@@ -262,5 +263,41 @@ it('refreshes detection on a KB retry without treating the previous proposal as 
     kbBaseline: { ...kbBaseline, dirty: ['proposal'] },
   });
   await run(state, stepDef);
-  expect(state.taskStepRow.detectOutput).toEqual({ worktreePath: '/tmp', fresh: true, kbBaseline });
+  expect(state.taskStepRow.detectOutput).toEqual({
+    worktreePath: '/tmp',
+    fresh: true,
+    kbBaseline,
+    kbAfter,
+  });
+});
+
+it('drops both knowledge snapshots on a new HEAD', async () => {
+  const { stepDef } = markerStep({ providerSensitive: false });
+  const stepId = '11-phase-8-learning';
+  stepDef.metadata.id = stepId;
+  const old = { head: 'a'.repeat(40), dirty: [] };
+  const state = freshState({
+    stepId,
+    detectOutput: { kbRetry: true, worktreePath: '/tmp', kbBaseline: old, kbAfter: old },
+  });
+  const fresh = { worktreePath: '/tmp', kbBaseline: { head: 'b'.repeat(40), dirty: [] } };
+  stepDef.detect = async () => fresh;
+  await run(state, stepDef);
+  expect(state.taskStepRow.detectOutput).toEqual(fresh);
+});
+
+it('marks a knowledge decline refusal for manual resolution', async () => {
+  const { KnowledgeRevertError } = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+  const { stepDef } = markerStep({ providerSensitive: false });
+  const stepId = '11-phase-8-learning';
+  stepDef.metadata.id = stepId;
+  stepDef.apply = async () => {
+    throw new KnowledgeRevertError('mine.md');
+  };
+  const state = freshState({ stepId, status: 'waiting_form', ...STORED });
+  const result = await run(state, stepDef, { name: 'answer' });
+  expect(result).toMatchObject({
+    status: 'failed',
+    row: { errorHint: { type: 'knowledge_overlap' } },
+  });
 });

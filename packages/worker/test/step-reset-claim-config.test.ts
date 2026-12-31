@@ -156,14 +156,31 @@ it.each([
     });
     const task = fake.insert(schema.tasks, { orchestrationEpoch: 0 });
     const kbBaseline = { head: 'a'.repeat(40), dirty: [] };
+    const kbAfter = { ...kbBaseline, dirty: [{ path: 'proposal.md' }] };
     const target = fake.insert(schema.taskSteps, {
       taskId: task.id,
       stepId,
+      runSeq: 1,
       status: recovery ? 'failed' : 'done',
       output: recovery ? null : { refineRequested: true },
       round: 0,
-      detectOutput: { kbBaseline, worktreePath: '/tmp', old: true },
+      detectOutput: { kbBaseline, kbAfter, worktreePath: '/tmp', old: true },
     });
+    ['waiting_form', 'done', 'skipped'].forEach((status, i) =>
+      fake.insert(schema.taskSteps, {
+        taskId: task.id,
+        stepId:
+          i === 0
+            ? stepId === '01e-external-kb-sync'
+              ? '11-phase-8-learning'
+              : '01e-external-kb-sync'
+            : stepId,
+        status,
+        runSeq: i + 2,
+        round: 0,
+        detectOutput: target.detectOutput,
+      }),
+    );
     await resetStepAndDownstream(
       fake.db as never,
       target.taskId as string,
@@ -174,10 +191,12 @@ it.each([
       [],
       null,
     );
-    expect(fake.rows(schema.taskSteps)[0]!.detectOutput).toEqual({
-      kbRetry: true,
-      worktreePath: '/tmp',
-      kbBaseline,
-    });
+    const saved = { kbRetry: true, worktreePath: '/tmp', kbBaseline, kbAfter };
+    expect(fake.rows(schema.taskSteps).map((r) => r.detectOutput)).toEqual([
+      saved,
+      saved,
+      null,
+      null,
+    ]);
   },
 );

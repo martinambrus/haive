@@ -545,6 +545,11 @@ describe('step run titles through the real runner', () => {
   ) {
     const state = freshState();
     const step = baseStep();
+    if (mode === '01e-external-kb-sync' || mode === '11-phase-8-learning') {
+      step.metadata.id = mode;
+      Object.assign(state.taskStepRow, { stepId: mode, rerunGeneration: 3 });
+      step.llm!.preForm = true;
+    }
     const prompt = vi.fn(step.llm!.buildPrompt);
     Object.assign(step.llm!, { runTitle, buildPrompt: prompt });
     if (mode === 'pre-form' || mode === 'reroll' || mode === 'continuation')
@@ -623,6 +628,14 @@ describe('step run titles through the real runner', () => {
     const result = await advanceStep(params);
     return { state, result, prompt, enqueue, params };
   }
+
+  it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
+    'requests execution-time snapshots for %s',
+    async (id) => {
+      const { enqueue } = await dispatch(id);
+      expect(enqueue.mock.calls[0]?.[0]).toMatchObject({ knowledgeGeneration: 3 });
+    },
+  );
 
   it('observes prepared source and adapted bytes once before singleton enqueue', async () => {
     const capture = vi.fn(async () => {});

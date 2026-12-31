@@ -161,6 +161,7 @@ function fakeDb(opts: {
   providerSecretsError?: unknown;
   /** The step row a task_steps update lands on; unset, the update finds no row. */
   stepOwned?: boolean;
+  knowledge?: unknown;
   hintError?: unknown;
 }) {
   const writes: Write[] = [];
@@ -267,6 +268,7 @@ function fakeDb(opts: {
     select: () => ({
       from: () => ({
         where: () => ({
+          limit: async () => (opts.knowledge ? [opts.knowledge] : []),
           for: async () => (opts.lockedRun ? [{ taskStepId: STEP, ...opts.lockedRun }] : []),
         }),
       }),
@@ -324,6 +326,63 @@ beforeEach(() => {
 });
 
 describe('a cli run start', () => {
+  it.each([false, true])(
+    'persists both knowledge snapshots around execution (throws %s)',
+    async (fails) => {
+      const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+      const before = { head: 'a'.repeat(40), dirty: [] };
+      const after = {
+        ...before,
+        dirty: [
+          {
+            path: kb.KB_PATHSPECS[0] + '/agent.md',
+            identity: 'new',
+            tracked: false,
+            indexed: false,
+          },
+        ],
+      };
+      const read = vi
+        .spyOn(kb, 'fingerprintKnowledge')
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce(after);
+      const { db, writes } = fakeDb({
+        stepOwned: true,
+        knowledge: {
+          stepId: '01e-external-kb-sync',
+          rerunGeneration: 2,
+          detectOutput: { worktreePath: '/fixture', kbBaseline: after },
+        },
+      });
+      stubs.executeByKind.mockImplementation(async () => {
+        if (fails) throw new Error('sandbox died');
+        return ok;
+      });
+      try {
+        const run = handleCliExecJob(db, {
+          ...base,
+          kind: 'cli',
+          agentMiningId: undefined,
+          knowledgeGeneration: 2,
+        });
+        if (fails) await expect(run).rejects.toThrow('sandbox died');
+        else await run;
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(read.mock.invocationCallOrder[0]).toBeLessThan(
+          stubs.executeByKind.mock.invocationCallOrder[0]!,
+        );
+        expect(read.mock.invocationCallOrder[1]).toBeGreaterThan(
+          stubs.executeByKind.mock.invocationCallOrder[0]!,
+        );
+        expect(
+          writes.findLast((w) => w.table === 'task_steps' && w.set.detectOutput)?.set.detectOutput,
+        ).toMatchObject({ kbBaseline: before, kbAfter: after });
+      } finally {
+        read.mockRestore();
+      }
+    },
+  );
+
   it('keeps the usage grant out of the secrets a run is executed with', async () => {
     const kek = 'ab'.repeat(32);
     const token = randomBytes(16).toString('hex');

@@ -97,6 +97,7 @@ function ctx(db: Database): StepContext {
 const detect = (over: Partial<ExternalKbSyncDetect> = {}): ExternalKbSyncDetect => ({
   repositoryId: 'r',
   kbBaseline: { head: 'a'.repeat(40), dirty: [] },
+  kbAfter: { head: 'a'.repeat(40), dirty: [] },
   worktreePath: '/tmp',
   branchPoint: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   since: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
@@ -190,7 +191,9 @@ describe('partial KB reviews', () => {
     async (applyKbSync) => {
       const { db, stamps } = fakeDb();
       const d = detect();
-      const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+      const revert = vi
+        .spyOn(kb, 'revertKnowledgeBase')
+        .mockResolvedValue([KB_DIR + '/billing.md']);
       const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
         committed: true,
         commitSha: 'approved',
@@ -228,7 +231,7 @@ describe('a KB review that did not finish', () => {
       stderr: '',
       stdout: args.includes('status') && dirty ? '?? ' + file + '\0' : '',
     }));
-    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue([KB_DIR + '/billing.md']);
     const commit = vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
       committed: true,
       commitSha: 'kept',
@@ -266,6 +269,28 @@ describe('a KB review that did not finish', () => {
     expect(vi.mocked(kb.revertKnowledgeBase)).not.toHaveBeenCalled();
     expect(stamps).toHaveLength(0);
   });
+  it('defers a named fingerprint error to the decline', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    for (const dir of [KB_DIR, LEARNINGS_DIR])
+      await mkdir(path.join(worktreePath, dir), { recursive: true });
+    const hidden = LEARNINGS_DIR + '/hidden.md';
+    await writeFile(path.join(worktreePath, hidden), 'hidden');
+    for (const args of [
+      ['init', '-q'],
+      ['add', '--', hidden],
+      ['update-index', '--assume-unchanged', '--', hidden],
+    ])
+      expect((await gitRun(worktreePath, args)).code).toBe(0);
+    vi.mocked(resolveExternalDrift).mockResolvedValueOnce(detect({ worktreePath }));
+    const { db } = fakeDb();
+    const d = await externalKbSyncStep.detect!(ctx(db));
+    expect(d.kbBaseline).toBeUndefined();
+    await expect(
+      apply(d, { llmOutput: CHANGES, formValues: { applyKbSync: false } }, db),
+    ).rejects.toThrow(/hidden\.md.*by hand.*Apply/i);
+  });
+
   it('removes a declined learnings-only leftover in a real repository', async () => {
     vi.restoreAllMocks();
     const worktreePath = await scratch();
@@ -284,12 +309,21 @@ describe('a KB review that did not finish', () => {
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const personal = path.join(worktreePath, KB_DIR, 'personal.md');
     await writeFile(personal, 'mine');
+    const notes = path.join(worktreePath, LEARNINGS_DIR, 'personal.md');
+    await mkdir(path.dirname(notes), { recursive: true });
+    await writeFile(notes, 'notes');
     const { db, stamps } = fakeDb();
     vi.mocked(resolveExternalDrift).mockResolvedValueOnce(detect({ worktreePath }));
     const d = JSON.parse(JSON.stringify(await externalKbSyncStep.detect!(ctx(db))));
     const file = path.join(worktreePath, LEARNINGS_DIR, 'lesson.md');
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, 'earlier unapproved edit');
+    d.kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    expect(d.kbBaseline.dirty.map((x: { path: string }) => x.path)).toContain(
+      LEARNINGS_DIR + '/personal.md',
+    );
+    const during = path.join(worktreePath, KB_DIR, 'during.md');
+    await writeFile(during, 'mine too');
 
     await externalKbSyncStep.prepareForm!(ctx(db), d, { changes: [] });
     const form = externalKbSyncStep.form!(ctx(db), d, { changes: [] });
@@ -301,6 +335,9 @@ describe('a KB review that did not finish', () => {
       db,
     );
     expect(await readFile(personal, 'utf8')).toBe('mine');
+    expect(await readFile(notes, 'utf8')).toBe('notes');
+    expect(await readFile(during, 'utf8')).toBe('mine too');
+    expect(out.summary).toContain(LEARNINGS_DIR + '/lesson.md');
     await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(stamps).toHaveLength(0);
     expect(out.reviewedThrough).toBeNull();
@@ -376,6 +413,8 @@ describe('a KB review that did not finish', () => {
           reloaded.worktreePath,
           kb.KB_PATHSPECS,
           reloaded.kbBaseline,
+          reloaded.kbAfter,
+          undefined,
         );
       expect(out).toMatchObject({
         commitsReviewed: 0,
@@ -383,12 +422,19 @@ describe('a KB review that did not finish', () => {
         committed: keepKbEdits,
         commitSha: keepKbEdits ? 'kept' : null,
       });
-      expect(out.summary).toMatch(keepKbEdits ? /Committed the kept/ : /Reverted the uncommitted/);
+      expect(out.summary).toMatch(keepKbEdits ? /Committed the kept/ : /Reverted.*billing.md/);
       expect(out.summary).not.toMatch(/may.*failed run/i);
       expect(out.summary).toContain('watermark');
       expect(stamps).toHaveLength(0);
     },
   );
+
+  it('does not claim to revert an empty proposal', async () => {
+    const { db, d, revert } = await prepare(null, true);
+    revert.mockResolvedValueOnce([]);
+    const out = await apply(d, { llmOutput: null, formValues: { keepKbEdits: false } }, db);
+    expect(out.summary).not.toMatch(/reverted/i);
+  });
 
   it('leaves dirty files alone when no decision was submitted', async () => {
     const { db, d, commit, revert } = await prepare('unreadable', true);
@@ -423,7 +469,13 @@ describe('a KB review that did not finish', () => {
     const out = await apply(d, { llmOutput: CHANGES, formValues: {} }, db);
     expect(commit).not.toHaveBeenCalled();
     expect(revert).toHaveBeenCalledOnce();
-    expect(revert).toHaveBeenCalledWith(d.worktreePath, kb.KB_PATHSPECS, d.kbBaseline);
+    expect(revert).toHaveBeenCalledWith(
+      d.worktreePath,
+      kb.KB_PATHSPECS,
+      d.kbBaseline,
+      d.kbAfter,
+      undefined,
+    );
     expect(out).toMatchObject({
       decision: 'not_reviewed',
       commitsReviewed: 0,
@@ -567,7 +619,7 @@ describe('apply', () => {
 
   it('holds a declined empty review even if the shown leftovers were already removed', async () => {
     const { db, stamps } = fakeDb();
-    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    const revert = vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue([KB_DIR + '/billing.md']);
     const out = await apply(
       detect(),
       {
@@ -577,13 +629,19 @@ describe('apply', () => {
       db,
     );
     expect(stamps).toHaveLength(0);
-    expect(revert).toHaveBeenCalledWith('/tmp', kb.KB_PATHSPECS, detect().kbBaseline);
+    expect(revert).toHaveBeenCalledWith(
+      '/tmp',
+      kb.KB_PATHSPECS,
+      detect().kbBaseline,
+      detect().kbAfter,
+      undefined,
+    );
     expect(out.reviewedThrough).toBeNull();
     expect(out.summary).toMatch(/nothing to change.*edits.*present/i);
   });
 
   it('reverts and still stamps when the developer declines', async () => {
-    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue([KB_DIR + '/billing.md']);
     const { db, stamps } = fakeDb();
     const dir = await scratch();
     const out = await apply(
@@ -592,7 +650,13 @@ describe('apply', () => {
       db,
     );
     expect(out.decision).toBe('declined');
-    expect(kb.revertKnowledgeBase).toHaveBeenCalledWith(dir, kb.KB_PATHSPECS, detect().kbBaseline);
+    expect(kb.revertKnowledgeBase).toHaveBeenCalledWith(
+      dir,
+      kb.KB_PATHSPECS,
+      detect().kbBaseline,
+      detect().kbAfter,
+      undefined,
+    );
     // A person was shown these commits and decided against them; that is a review, and
     // re-asking every future task about the same range is the nagging failure mode.
     expect(stamps[0]?.kbSyncedCommit).toBe(detect().branchPoint);
@@ -680,7 +744,7 @@ describe('watermark holds', () => {
     const c = ctx(db);
     const warn = vi.fn();
     (c.logger as unknown as { warn: typeof warn }).warn = warn;
-    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue(undefined);
+    vi.spyOn(kb, 'revertKnowledgeBase').mockResolvedValue([KB_DIR + '/billing.md']);
     vi.spyOn(kb, 'commitKnowledgeTrees').mockResolvedValue({
       committed: false,
       commitSha: null,
