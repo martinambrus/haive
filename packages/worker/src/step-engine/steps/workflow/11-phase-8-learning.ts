@@ -1153,7 +1153,6 @@ export async function applyLearningOps(
       if (p.op === 'delete') deleted.push(rel);
       else {
         appliedBodies.set(p.id, p.oldBody);
-        if (hashes) hashes[rel] = knowledgeWriteHash(p.oldBody);
         written.push(rel);
       }
       continue;
@@ -2195,7 +2194,10 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         written,
         deleted,
         investigationWritten,
-        ...(Object.keys(knowledgeWriteHashes).length ? { knowledgeWriteHashes } : {}),
+        // An empty map distinguishes replayed writes from legacy rows without hashes.
+        ...(written.length || Object.keys(knowledgeWriteHashes).length
+          ? { knowledgeWriteHashes }
+          : {}),
         kbSync,
         kbSyncSkipped: args.detected.kbSyncSkipped ?? null,
         kbReverted,
