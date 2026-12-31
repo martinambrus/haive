@@ -303,9 +303,11 @@ export async function ensureShellContainer(
   const gitCredSecret = process.env.CONFIG_ENCRYPTION_KEY;
 
   // Grok rotates single-use refresh tokens; Amp's credential behavior is unmeasured.
-  // Neither shell gets the stored login, even read-only or as a private copy.
+  // Codex login and logout revoke the stored grant.
+  // These shells get no stored login, even read-only or as a private copy.
   // Other api_key rows still withhold logins made for elsewhere.
-  const withoutStoredLogin = provider.name === 'grok' || provider.name === 'amp';
+  const withoutStoredLogin =
+    provider.name === 'codex' || provider.name === 'grok' || provider.name === 'amp';
   const authMounts: DockerVolumeMount[] = withoutStoredLogin
     ? storedMounts.map((mount) => ({
         ...mount,
@@ -872,11 +874,10 @@ async function seedClaudeInteractiveState(
  *
  * Unlike the cli-exec sandbox this NEVER bind-mounts — it writes through `docker exec` — but the
  * home it writes into depends on the CLI. In a shell of a private-copy CLI it is the private copy,
- * discarded with the container. Grok and amp shells start with empty tmpfs homes and no stored
- * login. In codex shells it is the user's PERMANENT per-provider auth volume, mounted writable
- * (see resolveCliAuthMounts above). A wholesale overwrite is only safe for a file Haive owns
- * outright. Codex config also holds marketplace sources, installed plugins and user settings,
- * so truncating it would permanently break the user's real CLI config. For gemini it holds
+ * discarded with the container. Codex, Grok and amp shells start with empty tmpfs homes and no
+ * stored login. Codex login and logout revoke the stored grant. A wholesale overwrite is only safe
+ * for a file Haive owns outright. Codex config can also hold marketplace sources, installed plugins
+ * and user settings added in this terminal, so keep them. For gemini it holds
  * `selectedAuthType`, which the CLI in the shell needs.
  *
  * `McpConfigFile.delivery` decides which path applies. Every `cli-merge` provider registers through

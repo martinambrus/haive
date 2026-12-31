@@ -235,6 +235,7 @@ it.each([
           State: { Running: true },
           Created: '2026-11-27T10:00:00Z',
           Id: 'shell-id',
+          Mounts: [],
           Config: {
             Labels: {
               'haive.checkout.identity': mounted,
@@ -334,6 +335,7 @@ describe('short shell names', () => {
     const inspect = vi.fn(async () => ({
       Id: 'shell-id',
       State: { Running: running },
+      Mounts: [],
       Config: { Labels: owner },
     }));
     if (conflict) inspect.mockRejectedValueOnce({ statusCode: 404 });
