@@ -799,9 +799,14 @@ it.each(['native', 'ancestry', 'commit', 'frontier'] as const)(
       async (w) => {
         const run = w.run.bind(w);
         // Host git 2.43 answers 1 for the missing borrowed parent; git >=2.45 answers 128.
-        // Model that structural exit on the host as well; the plain-git image control proves it.
+        // Mock each failed-walk path independently of that Git version difference.
         let failed = false;
+        let frontierAnswer = false;
         vi.spyOn(w, 'run').mockImplementation(async (args, io) => {
+          if (mode === 'frontier' && !frontierAnswer && args.includes('--is-ancestor')) {
+            frontierAnswer = true;
+            return { code: 1, stdout: '', stderr: '' };
+          }
           if (
             !failed &&
             ((mode === 'frontier' && args[0] === 'rev-list' && args.includes('--max-parents=0')) ||
