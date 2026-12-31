@@ -10,6 +10,8 @@ import {
   type ApplyPlanPatchResult,
 } from '@haive/shared/plan';
 import { PLAN_CHAT_MESSAGE_MAX_CHARS, PLAN_CHAT_MESSAGE_LIMIT_TEXT } from '@haive/shared/schemas';
+import { safeErrorMessage } from '@haive/shared/logger';
+import { TaskCancelledError } from '../../step-definition.js';
 import { withReceipt } from '../../apply-receipt.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -480,18 +482,16 @@ export const planChatStep: StepDefinition<PlanChatDetect, PlanChatApply> = {
             }
           }
         } catch (err) {
-          // A lost transaction acknowledgement may hide a committed receipt. Never
-          // publish a failure in place of its reply or swallow an ownership refusal.
-          if (args.llmInvocationId && !(err instanceof PlanPatchError)) throw err;
+          if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
           if (err instanceof PlanPatchError && err.kind === 'repository_gone') throw err;
           // A conflict is reported to the USER rather than retried: the plan moved
           // under the agent, and the next turn re-reads it anyway.
-          const refusal = err instanceof Error ? err.message : String(err);
+          const refusal = safeErrorMessage(err);
           const id = args.llmInvocationId;
           const input = d.repositoryId;
           if (id) {
-            // The failed patch rolled back. Claim its refusal before publishing the reply,
-            // unless another pass committed a result while we were releasing the locks.
+            // A lost acknowledgement or a concurrent pass can leave a committed result.
+            // Claim a refusal only if a fresh locked read proves there is no receipt.
             await withReceipt(ctx, async (receipt, write) => {
               if (receipt) throw err;
               await write({ kind: 'plan-chat', id, input, result: { refusal } });

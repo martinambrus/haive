@@ -147,7 +147,7 @@ describe('plan chat patches use the dispatch read', () => {
         },
       );
     const queues = () => fake.rows(schema.planNodes).filter((n) => n.title === 'Queue');
-    return { fake, answer, queues };
+    return { fake, answer, queues, db: ctx.db };
   }
 
   it('keeps a refused turn refused after a crash before done', async () => {
@@ -170,6 +170,51 @@ describe('plan chat patches use the dispatch read', () => {
         patchJson: expect.objectContaining({ outcome: { applied: 0 } }),
       }),
     ]);
+  });
+
+  it('reports an applier rollback in the reply without exposing bound values', async () => {
+    const { fake, answer, queues } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table === schema.planNodes)
+        throw Object.assign(new Error('query with private value'), { params: ['private'] });
+    };
+    const failure = await answer();
+    expect(failure).toMatchObject({
+      applied: false,
+      error: 'Database operation failed',
+      continueRequested: true,
+    });
+    fake.hooks.beforeInsert = null;
+    expect(await answer()).toEqual(failure);
+    expect(queues()).toHaveLength(0);
+    expect(fake.rows(schema.planNodeMessages).at(-1)?.body).toContain('Database operation failed');
+  });
+
+  it('publishes no failure when the commit acknowledgement is lost', async () => {
+    const { db, fake, answer, queues } = await replayFixture();
+    const transaction = db.transaction.bind(db);
+    vi.spyOn(db, 'transaction').mockImplementationOnce(async (fn) => {
+      await transaction(fn);
+      throw new Error('lost acknowledgement');
+    });
+    await expect(answer()).rejects.toThrow('lost acknowledgement');
+    expect(queues()).toHaveLength(1);
+    expect(fake.rows(schema.planNodeMessages)).toHaveLength(1);
+    expect(await answer()).toMatchObject({ applied: true, created: 1 });
+    expect(queues()).toHaveLength(1);
+  });
+
+  it('publishes no failure when the receipt cannot be re-read', async () => {
+    const { fake, answer } = await replayFixture();
+    fake.hooks.beforeInsert = (table) => {
+      if (table !== schema.planNodes) return;
+      fake.hooks.beforeRead = (read) => {
+        if (read === schema.taskSteps) throw new Error('unreadable receipt');
+      };
+      throw new Error('patch failed');
+    };
+    await expect(answer()).rejects.toThrow(/unreadable receipt|patch failed/);
+    expect(fake.rows(schema.planNodeMessages)).toHaveLength(1);
   });
 
   it('rolls back the new node when the patch receipt cannot be saved', async () => {
