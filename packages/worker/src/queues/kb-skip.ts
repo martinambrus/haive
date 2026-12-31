@@ -1,7 +1,11 @@
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { taskWriteTarget } from '@haive/shared';
-import { KB_PATHSPECS, revertKnowledgeBase } from '../step-engine/steps/workflow/_kb-commit.js';
+import {
+  KB_PATHSPECS,
+  knowledgeRevertSummary,
+  revertKnowledgeBase,
+} from '../step-engine/steps/workflow/_kb-commit.js';
 import type { ExternalKbSyncDetect } from '../step-engine/steps/workflow/01e-external-kb-sync.js';
 import type { ResolvedTaskContext } from './run-list.js';
 
@@ -51,7 +55,11 @@ export async function revertSkippedKnowledge(
       if (reverted) {
         await tx
           .update(schema.taskSteps)
-          .set({ detectOutput: { ...d, kbSkipReverted: true }, updatedAt: new Date() })
+          .set({
+            detectOutput: { ...d, kbSkipReverted: true },
+            summary: knowledgeRevertSummary(reverted),
+            updatedAt: new Date(),
+          })
           .where(eq(schema.taskSteps.id, row.id));
       }
       return d;

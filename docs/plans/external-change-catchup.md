@@ -167,11 +167,11 @@ index 11 — the exact failure this commit exists to prevent. Fixed by having
 `resolveExternalDrift` RETURN the tree it measured, so the range and the writes cannot refer
 to different trees.
 
-That commit is not tidiness. `11-phase-8-learning`'s `revertKbSync` runs
-`git checkout HEAD -- KB_DIR` plus `git clean -fdq -- KB_DIR` on the worktree when a user
-declines the learning step's own KB sync. This step's edits would otherwise sit uncommitted
-from index 1.8 to `11b` at 11.5, and one decline at index 11 would destroy them silently.
-Committing at 1.8 makes `checkout HEAD` restore *to* the catch-up, not past it. Narrowing
+Committing at 1.8 gives step 11 a clean baseline that includes the approved catch-up.
+A decline compares the knowledge files just before and after the agent run. It restores
+only proposal paths from that HEAD and removes proposal additions from disk and the index.
+If a proposal file already had edits or changed again during review, the decline refuses
+and names the overlap. Narrowing
 `revertKbSync` to the agent's self-reported file list was rejected: that report is the
 agent's claim, and a revert scoped by it fails open on exactly the file the agent forgot to
 mention.

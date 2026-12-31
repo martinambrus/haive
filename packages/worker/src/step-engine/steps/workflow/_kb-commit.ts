@@ -49,6 +49,28 @@ async function knowledgeIndex(workspace: string, roots: string[]) {
       throw new Error('Resolve unmerged knowledge-base files before committing.');
     index.set(record.slice(tab + 1), record);
   }
+  // The intent bit is missing from --stage, even for an empty worktree file.
+  // Git reports these entries as additions on the unstaged side of the diff.
+  const intents = await gitRun(
+    workspace,
+    [
+      'diff',
+      '--ita-invisible-in-index',
+      '--no-renames',
+      '--name-only',
+      '--diff-filter=A',
+      '-z',
+      '--',
+      ...roots,
+    ],
+    undefined,
+    { encoding: 'latin1' },
+  );
+  if (intents.code !== 0) throw new Error('Cannot read intent-to-add knowledge entries.');
+  for (const path of intents.stdout.split('\0')) {
+    const record = index.get(path);
+    if (record) index.set(path, 'intent ' + record);
+  }
   return index;
 }
 
@@ -60,21 +82,43 @@ async function restoreKnowledgeIndex(
 ) {
   const current = await knowledgeIndex(workspace, roots);
   const records: string[] = [];
+  const intent: string[] = [];
   for (const path of new Set([...before.keys(), ...staged.keys()])) {
     const old = before.get(path);
     const added = staged.get(path);
     // Do not roll back a later index write from the terminal.
     if (old === added || current.get(path) !== added) continue;
-    records.push(old ?? `0 ${'0'.repeat(added!.split(' ')[1]!.length)}\t${path}`);
+    if (old?.startsWith('intent ')) {
+      intent.push(':(top,literal)' + path);
+      if (!added) continue;
+    } else if (old) {
+      records.push(old);
+      continue;
+    }
+    records.push(`0 ${'0'.repeat(added!.split(' ')[1]!.length)}\t${path}`);
   }
-  if (!records.length) return;
-  const result = await gitRun(workspace, ['update-index', '-z', '--index-info'], undefined, {
-    input: Buffer.from(records.join('\0') + '\0', 'latin1'),
-  });
-  if (result.code !== 0)
-    throw new Error(
+  const failure = () =>
+    new Error(
       'Knowledge commit failed and its staging could not be undone. Check the index before retrying.',
     );
+  if (records.length) {
+    const result = await gitRun(workspace, ['update-index', '-z', '--index-info'], undefined, {
+      input: Buffer.from(records.join('\0') + '\0', 'latin1'),
+    });
+    if (result.code !== 0) throw failure();
+  }
+  // An index-info record alone would stage a real empty blob.
+  if (intent.length) {
+    const result = await gitRun(
+      workspace,
+      ['add', '-N', '--pathspec-from-file=-', '--pathspec-file-nul'],
+      undefined,
+      {
+        input: Buffer.from(intent.join('\0') + '\0', 'latin1'),
+      },
+    );
+    if (result.code !== 0) throw failure();
+  }
 }
 
 /**
@@ -332,6 +376,10 @@ export async function fingerprintKnowledge(
     }
   }
   return { head, dirty: [...paths.values()] };
+}
+
+export function knowledgeRevertSummary(paths: string[]) {
+  return paths.length ? 'Reverted ' + fileList(paths) + '.' : 'No proposal files needed reverting.';
 }
 
 const fileList = (paths: readonly string[]) => paths.map((file) => JSON.stringify(file)).join(', ');

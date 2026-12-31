@@ -14,6 +14,7 @@ import {
   captureKnowledge,
   type KnowledgeReview,
   gitRun,
+  knowledgeRevertSummary,
   revertKnowledgeBase,
 } from './_kb-commit.js';
 import { EXTERNAL_KB_DIFF_ARTIFACT_NAME, buildKnowledgeDiffArtifact } from './_knowledge-diff.js';
@@ -400,6 +401,16 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       summary: '',
     };
 
+    const decline = async () =>
+      knowledgeRevertSummary(
+        await revertKnowledgeBase(
+          d.worktreePath,
+          KB_PATHSPECS,
+          d.kbBaseline,
+          d.kbAfter,
+          d.kbSnapshotError,
+        ),
+      );
     const warnHold = (reason: string): void => {
       ctx.logger.warn(
         {
@@ -473,17 +484,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       const keep = typeof kept === 'boolean' ? kept : approved;
       // Only an explicit decline authorises discarding files.
       if (keep === false) {
-        await revertKnowledgeBase(
-          d.worktreePath,
-          KB_PATHSPECS,
-          d.kbBaseline,
-          d.kbAfter,
-          d.kbSnapshotError,
-        );
+        const reverted = await decline();
         return {
           ...base,
           decision: 'declined',
-          summary: `Reverted the uncommitted knowledge-base and learnings changes since sync began. ${review.complete ? WATERMARK_HELD : review.summary}`,
+          summary: `${reverted} ${review.complete ? WATERMARK_HELD : review.summary}`,
         };
       }
       const keptResult =
@@ -534,33 +539,21 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           'Knowledge-base or learning edits appeared that no form showed. Retry this step to show them for approval; tracking is held.',
         );
       }
-      await revertKnowledgeBase(
-        d.worktreePath,
-        KB_PATHSPECS,
-        d.kbBaseline,
-        d.kbAfter,
-        d.kbSnapshotError,
-      );
+      const reverted = await decline();
       return {
         ...base,
         decision: 'not_reviewed',
-        summary: `The proposed knowledge-base edits were not shown for approval, so they were reverted. ${WATERMARK_HELD}`,
+        summary: `The proposed knowledge-base edits were not shown for approval. ${reverted} ${WATERMARK_HELD}`,
       };
     }
     if (approved === false) {
-      await revertKnowledgeBase(
-        d.worktreePath,
-        KB_PATHSPECS,
-        d.kbBaseline,
-        d.kbAfter,
-        d.kbSnapshotError,
-      );
+      const reverted = await decline();
       if (review.changes.length === 0) {
         warnHold('leftover_edits_declined');
         return {
           ...base,
           decision: 'declined',
-          summary: `Reverted the uncommitted knowledge-base and learnings changes since sync began. The nothing to change verdict was judged with those edits present. ${WATERMARK_HELD}`,
+          summary: `${reverted} The nothing to change verdict was judged with those edits present. ${WATERMARK_HELD}`,
         };
       }
       // Stamped anyway: a person was SHOWN these commits and decided against folding them
@@ -573,7 +566,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         decision: 'declined',
         commitsReviewed: d.commits.length,
         reviewedThrough: d.branchPoint,
-        summary: `Declined the proposed knowledge-base updates for ${d.commits.length} external commit(s); the edits were reverted.`,
+        summary: `Declined the proposed knowledge-base updates for ${d.commits.length} external commit(s). ${reverted}`,
       };
     }
 

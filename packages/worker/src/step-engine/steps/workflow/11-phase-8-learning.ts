@@ -59,6 +59,7 @@ import { readDiffContent } from './_commit-diff.js';
 import {
   captureKnowledge,
   KnowledgeRevertError,
+  knowledgeRevertSummary,
   type KnowledgeReview,
   revertKnowledgeBase,
 } from './_kb-commit.js';
@@ -208,6 +209,8 @@ interface LearningApply {
   /** True when the user unticked "keep KB sync" and apply reverted the agent's
    *  knowledge_base edits before commit. */
   kbReverted: boolean;
+  kbRevertedFiles?: string[];
+  summary?: string;
   /** Skill Sync: the reviewer-approved decisions 11d-skill-sync consumes — new/update
    *  ops to (re)generate and removal ops to delete. null when none proposed or kept. */
   skillSync: { newUpdate: SkillSyncOp[]; remove: SkillSyncOp[] } | null;
@@ -1955,23 +1958,24 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       const kbSync = args.detected.kbSyncSkipped ? null : parseKbSync(args.llmOutput ?? null);
       const kbHasChanges = (kbSync?.changes.length ?? 0) > 0;
       let kbReverted = false;
+      let kbRevertedFiles: string[] | undefined;
       // A saved decline still applies when the reloaded reply omits every changed path.
       if (!args.detected.kbSyncSkipped && values.keepKbSync === false) {
         if (args.detected.worktreePath !== worktreePath)
           throw new KnowledgeRevertError(
             'The knowledge-base worktree changed. Retry to reopen the review. Revert the proposal by hand, then choose Keep the knowledge-base sync edits.',
           );
-        await revertKnowledgeBase(
+        kbRevertedFiles = await revertKnowledgeBase(
           worktreePath,
           [KB_DIR],
           args.detected.kbBaseline,
           args.detected.kbAfter,
           args.detected.kbSnapshotError,
         );
-        kbReverted = true;
+        kbReverted = kbRevertedFiles.length > 0;
         ctx.logger.info(
-          { reportedFiles: kbSync?.changes.length ?? 0 },
-          'feature KB sync reverted by reviewer',
+          { revertedFiles: kbRevertedFiles.length },
+          'feature KB sync declined by reviewer',
         );
       }
 
@@ -2173,6 +2177,18 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         kbSync,
         kbSyncSkipped: args.detected.kbSyncSkipped ?? null,
         kbReverted,
+        ...(kbRevertedFiles
+          ? {
+              kbRevertedFiles,
+              summary:
+                knowledgeRevertSummary(kbRevertedFiles) +
+                ' Wrote or updated ' +
+                written.length +
+                ' learning files and deleted ' +
+                deleted.length +
+                '.',
+            }
+          : {}),
         skillSync,
         promotedCandidates,
         refineRequested: false,

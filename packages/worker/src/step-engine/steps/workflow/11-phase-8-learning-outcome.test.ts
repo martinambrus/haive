@@ -183,6 +183,8 @@ describe('reconcile outcome', () => {
     args.formValues = { keepKbSync: false };
     const out = await phase8LearningStep.apply(ctx, args);
     expect(out.kbReverted).toBe(true);
+    expect(out.kbRevertedFiles).toEqual([KB_DIR + '/a.md']);
+    expect(out.summary).toContain(KB_DIR + '/a.md');
     expect(io.revert).toHaveBeenCalledOnce();
   });
 
