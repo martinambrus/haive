@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import {
+  link,
   mkdir,
   mkdtemp,
   readdir,
@@ -436,16 +437,21 @@ it.each(['before', 'after'])('recovers a setup interrupted %s the rename', async
       expect(await readFile(path.join(await savedPath(), '.git'), 'utf8')).toBe('old pointer');
     }
     const target = move.mock.calls[0]![2];
-    expect.soft(fake.rows(schema.taskEvents)).toMatchObject([
-      {
-        taskId: ctx.taskId,
-        taskStepId: ctx.taskStepId,
-        eventType: 'worktree.set_aside',
-        payload: { worktreePath: '.haive/worktrees/feat', saved: target },
-      },
-    ]);
+    const events = fake.rows(schema.taskEvents);
+    expect.soft(events[0]).toMatchObject({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'worktree.set_aside',
+      payload: { worktreePath: '.haive/worktrees/feat', saved: target },
+    });
 
     if (when === 'before') {
+      expect.soft(events[1]).toMatchObject({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: 'worktree.set_aside_failed',
+        payload: { worktreePath: '.haive/worktrees/feat', saved: target },
+      });
       fake.patch(schema.taskSteps, ctx.taskStepId, { warningMessage: null });
     } else {
       ctx.taskStepId = '00000000-0000-4000-8000-000000000003';
@@ -590,7 +596,15 @@ it('sets successive orphans aside with their files and warns before reusing the 
     move.mockRejectedValueOnce(
       Object.assign(new Error('private rename diagnostic'), { code: 'EEXIST' }),
     );
-    await expect(apply()).rejects.toThrow(/\.haive\/worktrees\/feat.*check.*remove.*move.*Retry/is);
+    fake.hooks.beforeCommit = () => {
+      const last = fake.rows(schema.taskEvents).at(-1);
+      const note = applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage);
+      if (note?.includes('could not move'))
+        expect.soft(last?.eventType).toBe('worktree.set_aside_failed');
+    };
+    await expect(apply()).rejects.toThrow(
+      /\.haive\/worktrees\/feat`\. Check.*remove.*move.*Retry/is,
+    );
     expect(await readFile(path.join(dir, 'personal.txt'), 'utf8')).toBe('third');
     expect(warn).toHaveBeenLastCalledWith(
       {
@@ -634,6 +648,90 @@ it('keeps an orphan directory while a named snapshot is owed', async () => {
     await expect(
       writeFile(path.join(dir, 'saved'), 'overwrite', { flag: 'wx' }),
     ).rejects.toMatchObject({ code: 'EEXIST' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('finishes retiring a saved gitfile interrupted between link and unlink', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake } = setupFeature(root);
+    const saved = path.relative(root, dir) + '.set-aside-20261231T000000000Z~12345678';
+    const file = path.join(root, saved, '.git');
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'old pointer');
+    await link(file, file + '.set-aside');
+    fake.insert(schema.taskEvents, {
+      taskId: ctx.taskId,
+      eventType: 'worktree.set_aside',
+      payload: { worktreePath: path.relative(root, dir), saved, intent: true },
+    });
+    await apply();
+    expect(await readFile(file + '.set-aside', 'utf8')).toBe('old pointer');
+    expect(await readdir(path.dirname(file))).toEqual(['.git.set-aside']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not recover an empty reservation as a saved directory after a crash', async () => {
+  const root = await setupRepo();
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    const { ctx, dir, apply, fake, warn } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    move.mockImplementationOnce(async (anchor, _source, target) => {
+      await mkdir(path.join(anchor, target));
+      throw new Error('interrupted');
+    });
+    warn.mockImplementationOnce(() => {
+      throw new Error('worker stopped');
+    });
+    await expect(apply()).rejects.toThrow('worker stopped');
+    const reserved = move.mock.calls[0]![2];
+    fake.patch(schema.taskSteps, ctx.taskStepId, { warningMessage: null });
+    fake.hooks.beforeCommit = () => {
+      const current = applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage);
+      expect.soft(current).not.toContain(reserved);
+    };
+    await apply();
+    const actual = move.mock.calls[1]![2];
+    expect(await readFile(path.join(root, actual, 'notes'), 'utf8')).toBe('keep');
+    const warning = applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage);
+    expect(warning).toContain(actual);
+    expect(warning).not.toContain(reserved);
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['bad path', 'link', 'superseded'])('guards set-aside recovery (%s)', async (kind) => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake, parent } = setupFeature(root);
+    const worktreePath = path.relative(root, dir);
+    const saved =
+      worktreePath +
+      '.set-aside-' +
+      (kind === 'bad path' ? 'invalid' : '20261231T000000000Z~12345678');
+    const folder = kind === 'link' ? path.join(parent, 'target') : path.join(root, saved);
+    await mkdir(folder, { recursive: true });
+    if (kind === 'link') await symlink(folder, path.join(root, saved));
+    await writeFile(path.join(folder, '.git'), 'untouched');
+    fake.insert(schema.taskEvents, {
+      taskId: ctx.taskId,
+      eventType: 'worktree.set_aside',
+      payload: { worktreePath, saved, intent: true },
+    });
+    if (kind === 'superseded') {
+      fake.patch(schema.taskSteps, ctx.taskStepId, { status: 'pending' });
+      await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
+    } else await apply();
+    expect(await readFile(path.join(folder, '.git'), 'utf8')).toBe('untouched');
+    expect(fake.rows(schema.taskSteps)[0]?.warningMessage).toBeFalsy();
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -5,7 +5,7 @@ import { initialGitlinkWarnings } from './_gitlink-registration.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { schema, type DbTx } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
 import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
@@ -15,7 +15,13 @@ import { appendStepWarning, assertOwnsStep } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
-import { lstatNoFollow, relUnder, renameNoFollow } from '@haive/shared/fs-safe';
+import {
+  type FileIdentity,
+  lstatNoFollow,
+  relUnder,
+  removeFileIfIdentityNoFollow,
+  renameNoFollow,
+} from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../../../repo/worktree-permissions.js';
 import { ensureGitExcludeEntry, initGitWorkspace } from '../../../repo/git-init.js';
 import { findBranchClaimant } from '../../../repo/worktree-claims.js';
@@ -215,9 +221,18 @@ async function initGitRepo(
 async function retireSavedGitfile(ctx: StepContext, tx: DbTx, saved: string): Promise<void> {
   const gitfile = `${saved}/.git`;
   try {
-    const entry = await lstatNoFollow(ctx.repoPath, gitfile, { strict: true });
+    const entry = await lstatNoFollow(ctx.repoPath, gitfile, { strict: true, bigint: true });
     if (entry?.kind === 'file') {
-      await renameNoFollow(ctx.repoPath, gitfile, `${gitfile}.set-aside`, {
+      const target = `${gitfile}.set-aside`;
+      // A stop between link and unlink leaves two names for the same file.
+      // Finish only that unlink, preserving a replacement at either name.
+      const retired = await lstatNoFollow(ctx.repoPath, target, { strict: true, bigint: true });
+      if (retired?.kind === 'file' && sourceId(retired.stats) === sourceId(entry.stats)) {
+        const result = await removeFileIfIdentityNoFollow(ctx.repoPath, gitfile, retired.stats);
+        if (result === 'kept') throw new Error('The saved gitfile changed during recovery.');
+        return;
+      }
+      await renameNoFollow(ctx.repoPath, gitfile, target, {
         noReplace: true,
         regularFileOnly: true,
       });
@@ -236,6 +251,11 @@ async function retireSavedGitfile(ctx: StepContext, tx: DbTx, saved: string): Pr
 }
 
 const SET_ASIDE_EVENT = 'worktree.set_aside';
+const SET_ASIDE_FAILED = 'worktree.set_aside_failed';
+
+function sourceId({ dev, ino }: FileIdentity): string {
+  return `${dev}:${ino}`;
+}
 
 // The same note on a resumed row is deduplicated by appendStepWarning. A Retry
 // that cleared the warning or opened another row needs the target again.
@@ -247,11 +267,15 @@ async function recoverSetAsides(ctx: StepContext): Promise<void> {
   const events = await ctx.db.query.taskEvents.findMany({
     where: and(
       eq(schema.taskEvents.taskId, ctx.taskId),
-      eq(schema.taskEvents.eventType, SET_ASIDE_EVENT),
+      inArray(schema.taskEvents.eventType, [SET_ASIDE_EVENT, SET_ASIDE_FAILED]),
     ),
-    columns: { payload: true },
+    columns: { eventType: true, payload: true },
   });
-  for (const { payload } of events) {
+  const failed = new Set(
+    events.filter((e) => e.eventType === SET_ASIDE_FAILED).map((e) => e.payload?.saved),
+  );
+  for (const { eventType, payload } of events) {
+    if (eventType !== SET_ASIDE_EVENT || failed.has(payload?.saved)) continue;
     const { worktreePath, saved } = payload ?? {};
     // Only the sibling chosen by setup can authorize a gitfile rename.
     if (
@@ -263,10 +287,13 @@ async function recoverSetAsides(ctx: StepContext): Promise<void> {
       !saved.includes('~')
     )
       continue;
-    const entry = await lstatNoFollow(ctx.repoPath, saved, { strict: true }).catch(
+    const entry = await lstatNoFollow(ctx.repoPath, saved, { strict: true, bigint: true }).catch(
       rethrowWorktreePathError,
     );
     if (!entry || entry.kind === 'symlink') continue;
+    // A directory rename reserves an empty target first. Only the moved
+    // source has the recorded identity. Older intents have no identity.
+    if (payload?.sourceId !== undefined && payload.sourceId !== sourceId(entry.stats)) continue;
     await ctx.db.transaction(async (tx) => {
       await appendStepWarning(tx, ctx.taskStepId, setAsideNote(worktreePath, saved));
       if (entry.kind === 'directory') await retireSavedGitfile(ctx, tx, saved);
@@ -277,7 +304,7 @@ async function recoverSetAsides(ctx: StepContext): Promise<void> {
 async function setAsideWorktree(
   ctx: StepContext,
   worktreePath: string,
-  directory: boolean,
+  source: FileIdentity & { isDirectory(): boolean },
 ): Promise<void> {
   // A lost registration says nothing about uncommitted work. Git forbids ~ in
   // refs, so no branch can map to this sibling when its slashes are flattened.
@@ -291,7 +318,7 @@ async function setAsideWorktree(
       taskId: ctx.taskId,
       taskStepId: ctx.taskStepId,
       eventType: SET_ASIDE_EVENT,
-      payload: { worktreePath, saved, intent: true },
+      payload: { worktreePath, saved, intent: true, sourceId: sourceId(source) },
     });
   });
 
@@ -307,12 +334,18 @@ async function setAsideWorktree(
         { ...fields, cause: safeErrorDetails(err) },
         'Could not move an unregistered worktree path aside',
       );
-      const reason = `Haive could not move ${code(worktreePath)} aside to ${code(saved)}.`;
+      const reason = `Haive could not move aside the entry at ${code(worktreePath)}.`;
       await appendStepWarning(tx, ctx.taskStepId, reason);
+      await tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: SET_ASIDE_FAILED,
+        payload: { worktreePath, saved },
+      });
       return blockedWorktreePath(reason);
     }
     ctx.logger.warn(fields, 'Moved an unregistered worktree path aside');
-    if (directory) await retireSavedGitfile(ctx, tx, saved);
+    if (source.isDirectory()) await retireSavedGitfile(ctx, tx, saved);
     return null;
   });
   if (refusal) throw refusal;
@@ -552,9 +585,10 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
     if (isRegistered) {
       ctx.logger.info(branchLog, 'reusing existing worktree');
     } else {
-      const entry = await lstatNoFollow(ctx.repoPath, relative, { strict: true }).catch(
-        rethrowWorktreePathError,
-      );
+      const entry = await lstatNoFollow(ctx.repoPath, relative, {
+        strict: true,
+        bigint: true,
+      }).catch(rethrowWorktreePathError);
       if (entry?.kind === 'symlink')
         throw blockedWorktreePath(`${code(relative)} is a symbolic link.`);
       if (entry) {
@@ -563,7 +597,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
           rel: relative,
         }).catch(keptForSharer);
         if (kept) throw new Error(`${kept.message}. Choose another branch.`);
-        await setAsideWorktree(ctx, relative, entry.kind === 'directory');
+        await setAsideWorktree(ctx, relative, entry.stats);
       }
       // Git detaches HEAD if given the full ref of the branch to check out.
       // Only the starting revision for a new branch takes a full ref.
