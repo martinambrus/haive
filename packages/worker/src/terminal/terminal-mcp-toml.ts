@@ -9,7 +9,7 @@ const fs = require('fs');
 // Only an absolute CODEX_HOME: a relative one would land in the checkout (the cwd).
 const home = require('path').isAbsolute(process.env.CODEX_HOME || '') ? process.env.CODEX_HOME : '';
 const config = home ? require('path').join(home, 'config.toml') : ${JSON.stringify(path)};
-if (home) fs.mkdirSync(home, { recursive: true, mode: 0o700 });
+fs.mkdirSync(require('path').dirname(config), { recursive: true, mode: 0o700 });
 const replacing = new Set(${JSON.stringify(names)});
 function read(path) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;

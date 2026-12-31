@@ -246,23 +246,10 @@ describe('terminal of a private-copy CLI', () => {
   );
 });
 
-describe('codex terminals keep the writable login volumes', () => {
-  it.each(SCOPES)('%s terminal', async (scope) => {
-    const { open, auth, execs, created } = harness('codex');
-    await open(scope);
-
-    expect(auth.length).toBeGreaterThan(0);
-    const host = created[0]!.HostConfig;
-    expect(host.Binds).toEqual(auth.map((m) => `${m.source}:${m.target}`));
-    expect(host).not.toHaveProperty('Tmpfs');
-    expect(execs.some((e) => e.Cmd.join(' ').includes('/haive/private-copy'))).toBe(false);
-  });
-});
-
 describe('terminals without the stored login', () => {
   it.each(
     SCOPES.flatMap((scope) =>
-      (['grok', 'amp'] as const).flatMap((name) =>
+      (['codex', 'grok', 'amp'] as const).flatMap((name) =>
         (['subscription', 'api_key'] as const).map((authMode) => [scope, name, authMode] as const),
       ),
     ),
@@ -283,29 +270,45 @@ describe('terminals without the stored login', () => {
         User: '0:0',
       });
     }
+    if (name === 'codex') {
+      expect(
+        execs.some(
+          (e) => e.Cmd[0] === 'node' && e.Cmd[1] === '-e' && e.Cmd[2]?.includes('config.toml'),
+        ),
+      ).toBe(true);
+      expect(execs.some((e) => e.Cmd[0] === 'codex')).toBe(false);
+    }
     if (name === 'grok') {
       expect(execs.some((e) => e.Cmd[0] === 'grok' && e.Cmd[1] === 'mcp')).toBe(true);
     }
   });
 
-  it.each(SCOPES)('reuses a private %s grok shell on reconnect', async (scope) => {
-    const { open, created } = harness('grok');
+  const EMPTY_SHELLS = SCOPES.flatMap((scope) =>
+    (['codex', 'grok', 'amp'] as const).map((name) => [scope, name] as const),
+  );
+
+  it.each(EMPTY_SHELLS)('reuses a private %s %s shell on reconnect', async (scope, name) => {
+    const { open, created } = harness(name);
     await open(scope);
     expect((await open(scope)).created).toBe(false);
     expect(created).toHaveLength(1);
   });
 
-  it.each(SCOPES)('refuses a concurrent %s grok shell holding the stored login', async (scope) => {
-    const racingMount = harness('grok').auth[0]!.source;
-    const { open, execs } = harness('grok', 0, { racingMount, scope });
-    await expect(open(scope)).rejects.toThrow('create conflict');
-    expect(execs).toEqual([]);
-  });
+  it.each(EMPTY_SHELLS)(
+    'refuses a concurrent %s %s shell holding the stored login',
+    async (scope, name) => {
+      const racingMount = harness(name).auth[0]!.source;
+      const { open, execs } = harness(name, 0, { racingMount, scope });
+      await expect(open(scope)).rejects.toThrow('create conflict');
+      expect(execs).toEqual([]);
+    },
+  );
 
   it.each(
     SCOPES.flatMap((scope) =>
       (
         [
+          ['codex', 0],
           ['grok', 0],
           ['amp', 0],
           ['amp', 1],
@@ -338,7 +341,7 @@ describe('terminals without the stored login', () => {
   );
 
   it.each(
-    (['grok', 'amp'] as const).flatMap((name) =>
+    (['codex', 'grok', 'amp'] as const).flatMap((name) =>
       (['reuse', 'sibling'] as const).flatMap((path) =>
         (['bind', 'other-target'] as const).map((kind) => [name, path, kind] as const),
       ),
@@ -357,15 +360,18 @@ describe('terminals without the stored login', () => {
     expect(created).toHaveLength(0);
   });
 
-  it.each(SCOPES)('replaces a running %s grok shell holding the stored login', async (scope) => {
-    const mounted = harness('grok').auth[0]!.source;
-    const { open, created, remove } = harness('grok', 0, { mounted, scope });
-    const result = await open(scope);
-    expect(result.created).toBe(true);
-    expect(remove).toHaveBeenCalledExactlyOnceWith({ force: false });
-    expect(created).toHaveLength(1);
-    expect(created[0]!.HostConfig.Binds).toEqual([]);
-  });
+  it.each(EMPTY_SHELLS)(
+    'replaces a running %s %s shell holding the stored login',
+    async (scope, name) => {
+      const mounted = harness(name).auth[0]!.source;
+      const { open, created, remove } = harness(name, 0, { mounted, scope });
+      const result = await open(scope);
+      expect(result.created).toBe(true);
+      expect(remove).toHaveBeenCalledExactlyOnceWith({ force: false });
+      expect(created).toHaveLength(1);
+      expect(created[0]!.HostConfig.Binds).toEqual([]);
+    },
+  );
 });
 
 describe('a shell for an api_key row connecting elsewhere', () => {
@@ -373,7 +379,7 @@ describe('a shell for an api_key row connecting elsewhere', () => {
   afterEach(() => held.clear());
 
   it('mounts an empty directory where a login made for elsewhere is stored', async () => {
-    const { open, auth, created } = harness('codex', 0, gateway);
+    const { open, auth, created } = harness('antigravity', 0, gateway);
     held.add(auth[0]!.source);
     await open('repo');
     const host = created[0]!.HostConfig;
@@ -382,9 +388,9 @@ describe('a shell for an api_key row connecting elsewhere', () => {
   });
 
   it('replaces a running shell that still mounts it', async () => {
-    const mounted = harness('codex', 0, gateway).auth[0]!.source;
+    const mounted = harness('antigravity', 0, gateway).auth[0]!.source;
     held.add(mounted);
-    const { open, created, remove } = harness('codex', 0, { ...gateway, mounted });
+    const { open, created, remove } = harness('antigravity', 0, { ...gateway, mounted });
     await open('repo');
     expect(remove).toHaveBeenCalledOnce();
     expect(created).toHaveLength(1);
@@ -393,8 +399,8 @@ describe('a shell for an api_key row connecting elsewhere', () => {
 
 // A sibling row's login removes the volume and makes it again for its own address.
 describe('a terminal whose login is replaced while it is made', () => {
-  const vendor = ['https://api.openai.com', 'read https://api.openai.com'];
-  const labelled = (gateway: string) => JSON.stringify([...vendor, gateway, `read ${gateway}`]);
+  const vendor = ['default'];
+  const labelled = (gateway: string) => JSON.stringify([...vendor, gateway]);
   const row = { envVars: { OPENAI_BASE_URL: 'https://gw.test' } };
   afterEach(() => {
     held.clear();
@@ -405,11 +411,11 @@ describe('a terminal whose login is replaced while it is made', () => {
     ['is started with the login it checked', 'https://gw.test', true],
     ['is removed unstarted with a login made since', 'https://other.test', false],
   ] as const)('%s', async (_what, after, starts) => {
-    const volume = harness('codex', 0, row).auth[0]!.source;
+    const volume = harness('antigravity', 0, row).auth[0]!.source;
     held.add(volume);
     labels.set(volume, labelled('https://gw.test'));
     const onCreate = () => void labels.set(volume, labelled(after));
-    const { open, start, remove } = harness('codex', 0, { ...row, onCreate });
+    const { open, start, remove } = harness('antigravity', 0, { ...row, onCreate });
     if (starts) await open('repo');
     else await expect(open('repo')).rejects.toThrow(/replaced/);
     expect(start).toHaveBeenCalledTimes(starts ? 1 : 0);

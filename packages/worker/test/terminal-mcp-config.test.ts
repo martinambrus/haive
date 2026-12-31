@@ -361,6 +361,28 @@ describe('MCP servers in the other terminals', () => {
     expect(logs.warn).not.toHaveBeenCalled();
   });
 
+  it('creates Codex MCP config and its directory in an empty terminal home', async () => {
+    const { open, execs } = harness('codex');
+    await open('repo', SERVERS);
+    const script = execs.find(({ cmd }) => cmd[0] === 'node' && cmd[2]?.includes('config.toml'))!
+      .cmd[2]!;
+    const root = mkdtempSync(path.join(tmpdir(), 'terminal-codex-home-'));
+    try {
+      const config = path.join(root, '.codex', 'config.toml');
+      const result = spawnSync(
+        process.execPath,
+        ['-e', script.replace('/home/node/.codex/config.toml', config)],
+        {
+          env: { ...process.env, CODEX_HOME: '' },
+        },
+      );
+      expect(result.status, result.stderr.toString()).toBe(0);
+      expect(readFileSync(config, 'utf8')).toContain('[mcp_servers.filesystem]');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('honours CODEX_HOME in the shell environment', async () => {
     const { open, files } = harness('codex');
     const home = '/home/node/custom codex';

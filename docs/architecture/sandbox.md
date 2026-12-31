@@ -157,19 +157,20 @@ there can still read the copy, but nothing typed or written there reaches the st
 after the last disconnect, at a worker restart (so a shell started before this change does not survive
 the deploy) and, for a task shell, at task end. The providers page is the place to log in. The terminal
 container has no memory cap, so the copy costs host memory, as big as the CLI home, while the
-container lives. Codex terminals, task and repository, still mount the permanent login volume
-writable. Grok and amp terminals, task and repository, get an empty home in place of every login
-volume, whatever the row's auth mode (owner decision 2026-12-28, T994.32): Grok rotates a
-single-use refresh token under a lock kept per home, so a shell refreshing it beside an agent or the
-background refresher could strand the login, and amp's credential is unmeasured. Nothing run there
-reaches the stored login, and the shell cannot run grok or amp as the logged-in user: a login typed
+container lives. Codex, Grok and amp terminals, task and repository, get an empty home in place
+of every login volume, whatever the row's auth mode. Owner decision 174 (2026-12-31): Codex
+0.180.0 revokes the stored grant at `codex logout` and at the start of
+`codex login --device-auth`. Grok rotates a single-use refresh token under a lock kept per home,
+so a shell refreshing it beside an agent or the background refresher could strand the login, and
+amp's credential is unmeasured (owner decision 2026-12-28, T994.32). Nothing run there reaches the
+stored login, and the shell cannot run codex, grok or amp as the logged-in user: a login typed
 there ends with the container. A shell opened before this, still holding the volume, is recreated on
 the next open (grok and amp agents still mount the task volume writable).
 A Codex task shell takes no invocation claim (T994.6). Haive does not publish token rotations
-when the shell closes. Discarding the home would lose an interactive `codex login`.
-It would also lose any token the shell refreshed. The permanent login could then hold a spent
-refresh token. For task agents, Haive checks the login before admission. It publishes rotations
-from the agent's writable credential directory after the run.
+when the shell closes. Nothing typed in a terminal changes the shared login; a new login is made
+only on the providers page. For task agents,
+Haive checks the login before admission. It publishes rotations from the agent's writable credential
+directory after the run.
 
 A gemini task volume without the `haive.auth-home=private-copy` label was writable by agents and is
 rebuilt from the login volume, unless a running container still holds it, or it holds a login the
@@ -208,10 +209,10 @@ with no label, made before this, counts as the vendor's only, so a row with a cu
 once more. A row connecting anywhere else may not use it: a run, a provider Test and a terminal refuse
 and ask for a new login. An `api_key` row is not refused: a volume holding a login made for elsewhere
 is left out of its run, Test and terminal, which get an empty directory in its place and run on the
-row's key alone (`withholdsLogin`). A volume holding only settings is still mounted, except in a grok
+row's key alone (`withholdsLogin`). A volume holding only settings is still mounted, except in a codex, grok
 or amp terminal, which mounts none. A provider Test
 and a terminal may wait for an image after that check, so once their container exists, and so holds the
-volume (a grok or amp terminal holds none), they read the label again and start nothing with a volume replaced meanwhile (`watchLogin`).
+volume (a codex, grok or amp terminal holds none), they read the label again and start nothing with a volume replaced meanwhile (`watchLogin`).
 Logging in through a subscription row whose addresses differ from the label first removes the volume
 and makes a labelled one, and is refused while something still mounts it. A task copy of a login carries
 its source's label, in `api_key` mode too, so a token the CLI rotates can go back. It is recreated
@@ -1305,9 +1306,10 @@ volume there, the backup carries the entries into it.
 
 Codex task and repository shells merge the rendered TOML into `$CODEX_HOME/config.toml`
 (default `~/.codex/config.toml`) as the shell user, by sibling temp and rename (T994.19).
-Registration never launches Codex, so it cannot spend a refresh token alongside an admitted task.
+Registration never launches Codex, since even a configuration command can renew OAuth.
 It replaces incoming server names and clears `haive-*` and `ddev-control` even with no incoming
-servers (T994.20). Other servers, plugins and settings stay. The permanent home uses no marker.
+servers (T994.20). Other servers, plugins and settings stay. The home is the shell's empty tmpfs
+(decision 174), so no stored config is touched.
 Grok shells run `grok mcp remove` for the known `haive-*` names and `ddev-control` before
 `grok mcp add`. Grok's refresh behaviour is unmeasured. Gemini merges the servers into
 its settings file, antigravity gets its own `mcp_config.json`, and amp takes none. A write that fails
@@ -1683,6 +1685,9 @@ Undo: revert the change; the column is ignored by the older release
 (`ALTER TABLE cli_providers DROP COLUMN IF EXISTS auth_generation` removes it).
 
 ## Codex terminal login ownership (dormant)
+
+The private terminal copy will not be built (owner decision 174, 2026-12-31). The claim table,
+readers and helpers stay dormant until a later removal.
 
 Decisions 164-165 (2026-12-28): a Codex task or repository terminal will own its login for the shell's life, so
 agents on that login wait, and its copy is published back when the shell closes or after a crash. PR 1 added the
