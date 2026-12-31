@@ -12,6 +12,9 @@ import { taskScratchSubpath, withTaskScratchWorkspace } from './scratch-workspac
 import { gitRun, type GitRunIo, type GitRunResult } from './git-exec.js';
 import { STORED_OBJECTS_GIT_ENV } from './stored-objects.js';
 
+/** Fixed, secret-free workspace refusals that fetch may preserve verbatim. */
+export class ScanGitRefusalError extends Error {}
+
 export interface ScanGitWorkspaceOptions {
   userId: string;
   taskId: string;
@@ -22,7 +25,15 @@ export interface ScanGitWorkspace {
   /** Worker-internal argv only. The handle expires when its enclosing callback returns. */
   run(
     args: readonly string[],
-    options?: Pick<GitRunIo, 'signal' | 'timeout' | 'maxBuffer' | 'input' | 'encoding'>,
+    options?: Pick<
+      GitRunIo,
+      'signal' | 'timeout' | 'maxBuffer' | 'input' | 'encoding' | 'allowFileTransport'
+    > & {
+      /** Trusted host credential-helper environment; routing/config overrides are refused. */
+      env?: NodeJS.ProcessEnv;
+      /** Apply remote pins without accepting caller environment overrides. */
+      guardedRemote?: boolean;
+    },
   ): Promise<GitRunResult>;
 }
 
@@ -49,7 +60,7 @@ export async function scanObjectFormat(
     let width: number | undefined;
     const observe = (length: number) => {
       if (width !== undefined && width !== length)
-        throw new Error('Scan git refused mixed object-name widths');
+        throw new ScanGitRefusalError('Scan git refused mixed object-name widths');
       width = length;
     };
     for (const entry of await list('')) {
@@ -110,11 +121,11 @@ export async function withScanGitWorkspace<T>(
           (!entry && (rel === '.git' || rel === '.git/objects')) ||
           (entry && entry.kind !== 'directory')
         )
-          throw new Error(`Scan git refused source ${rel}`);
+          throw new ScanGitRefusalError(`Scan git refused source ${rel}`);
       }
       for (const name of ['alternates', 'http-alternates']) {
         if (await lstatNoFollow(repositoryRoot, `.git/objects/info/${name}`, { strict: true }))
-          throw new Error(`Scan git refused source objects/info/${name}`);
+          throw new ScanGitRefusalError(`Scan git refused source objects/info/${name}`);
       }
     };
     try {
@@ -138,7 +149,9 @@ export async function withScanGitWorkspace<T>(
             entry.stats.uid !== uid ||
             (entry.stats.mode & 0o022) !== 0
           )
-            throw new Error('Scan git refused non-private scratch directory or scan.git');
+            throw new ScanGitRefusalError(
+              'Scan git refused non-private scratch directory or scan.git',
+            );
         }
       };
       await checkStore(false);
@@ -146,7 +159,7 @@ export async function withScanGitWorkspace<T>(
       store = await openDirNoFollow(anchor, 'scan.git');
       const info = await store.stat();
       if (info.uid !== uid || info.gid !== gid || (info.mode & 0o7777) !== 0o700)
-        throw new Error('Scan git refused non-private scan.git');
+        throw new ScanGitRefusalError('Scan git refused non-private scan.git');
       const gitAnchor = `/proc/self/fd/${store.fd}`;
       for (const dir of ['objects/info', 'objects/pack', 'refs/heads', 'refs/tags'])
         await ensureDirNoFollow(gitAnchor, dir, { mode: 0o700, owner });
@@ -160,7 +173,7 @@ export async function withScanGitWorkspace<T>(
       });
       // Refuse rather than reinterpret retained refs or locally written scratch objects.
       if (existing !== null && existing !== config)
-        throw new Error('Scan git refused scratch config/object format mismatch');
+        throw new ScanGitRefusalError('Scan git refused scratch config/object format mismatch');
       await writeFileNoFollow(gitAnchor, 'config', config, { fileMode: 0o600, owner });
       if (!(await lstatNoFollow(gitAnchor, 'HEAD', { strict: true })))
         await writeFileNoFollow(gitAnchor, 'HEAD', 'ref: refs/heads/scan\n', {
@@ -178,23 +191,37 @@ export async function withScanGitWorkspace<T>(
         },
       );
       // Remove ambient Git routing and command config as well as disabling system/global config.
-      const env = Object.fromEntries([
-        ...Object.keys(process.env)
-          .filter((key) => key.startsWith('GIT_'))
-          .map((key) => [key, undefined]),
-        ...Object.entries({
-          ...STORED_OBJECTS_GIT_ENV,
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_NO_LAZY_FETCH: '1',
-        }),
-      ]);
+      const cleanEnv = () =>
+        Object.fromEntries([
+          ...Object.keys(process.env)
+            .filter((key) => key.startsWith('GIT_'))
+            .map((key) => [key, undefined]),
+          ...Object.entries({
+            ...STORED_OBJECTS_GIT_ENV,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_NO_LAZY_FETCH: '1',
+          }),
+        ]);
       return await use({
         run(args, io = {}) {
-          if (!active) return Promise.reject(new Error('Scan git workspace is closed'));
+          if (!active)
+            return Promise.reject(new ScanGitRefusalError('Scan git workspace is closed'));
           const run = (async () => {
             await checkSource();
             await checkStore();
+            const { env: credentialEnv, guardedRemote, ...runIo } = io;
+            const allowed =
+              /^GIT_(?:HAIVE_(?:USER|PASS|HOST|PROTOCOL)|ALLOW_PROTOCOL|TERMINAL_PROMPT)$/;
+            if (
+              (guardedRemote !== undefined && typeof guardedRemote !== 'boolean') ||
+              Object.entries(credentialEnv ?? {}).some(
+                ([key, value]) =>
+                  !allowed.test(key) ||
+                  (key === 'GIT_ALLOW_PROTOCOL' && value !== 'http:https:ssh'),
+              )
+            )
+              throw new ScanGitRefusalError('Scan git refused environment override');
             return gitRun(
               gitAnchor,
               [
@@ -208,9 +235,10 @@ export async function withScanGitWorkspace<T>(
                 'core.multiPackIndex=false',
                 ...args,
               ],
-              env,
+              { ...cleanEnv(), ...credentialEnv },
               {
-                ...io,
+                ...runIo,
+                guardedRemote: guardedRemote ? {} : undefined,
                 maxBuffer: io.maxBuffer ?? 1024 * 1024,
                 signal: io.signal ?? AbortSignal.timeout(300_000),
               },

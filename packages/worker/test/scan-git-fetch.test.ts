@@ -1,0 +1,687 @@
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { cp, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { TaskCancelledError } from '@haive/shared/step';
+import { readTextNoFollow } from '@haive/shared/fs-safe';
+import { startGitHttpServer } from './support/git-http-fixture.js';
+import { adminGitOwner } from './support/git-owner.js';
+import {
+  fetchScanRefs,
+  SCAN_FETCH_MAX_DEPTH,
+  SCAN_FETCH_DEEPEN_STEP,
+} from '../src/repo/scan-git-fetch.js';
+import type { ScanGitWorkspace } from '../src/repo/scan-git-workspace.js';
+
+vi.mock('../src/sandbox/sandbox-kill.js', () => ({ listCliSandboxesForTask: async () => [] }));
+const auth = vi.hoisted(() => ({ host: '', secret: '' }));
+vi.mock('../src/repo/credentials.js', () => ({
+  getDecryptedCredentials: async () => ({
+    username: 'fixture',
+    host: auth.host,
+    secret: auth.secret,
+  }),
+}));
+let template: string;
+let root: string;
+let commits: string[];
+let workspace: typeof import('../src/repo/scan-git-workspace.js');
+const taskId = '11111111-1111-4111-8111-111111111111';
+const git = (cwd: string, ...args: string[]) =>
+  execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' },
+  }).trim();
+beforeAll(async () => {
+  template = await mkdtemp(path.join(tmpdir(), 'scan-fetch-template-'));
+  git(template, 'init', '-b', 'main');
+  git(template, 'config', 'maintenance.auto', 'false');
+  commits = [];
+  for (let i = 0; i < 6; i++) {
+    git(
+      template,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit',
+      '--allow-empty',
+      '-m',
+      `commit ${i}`,
+    );
+    commits.push(git(template, 'rev-parse', 'HEAD'));
+  }
+  git(template, 'branch', '+topic', commits[3]!);
+  git(
+    template,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'tag',
+    '-a',
+    'release',
+    '-m',
+    'annotated release',
+    commits[2]!,
+  );
+  git(template, 'tag', 'tree', git(template, 'rev-parse', 'HEAD^{tree}'));
+  git(template, 'checkout', '-b', 'side', commits[1]!);
+  for (let i = 0; i < 2; i++) commit(template, `side ${i}`);
+  git(template, 'checkout', 'main');
+});
+afterAll(async () => {
+  await rm(template, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'scan-fetch-'));
+  await cp(template, path.join(root, 'source'), { recursive: true });
+  vi.stubEnv('REPO_STORAGE_ROOT', root);
+  workspace = await import('../src/repo/scan-git-workspace.js');
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await rm(root, { recursive: true, force: true });
+});
+const binding = () => ({
+  source: 'local_path' as const,
+  localPath: path.join(root, 'source'),
+  repositoryRoot: path.join(root, 'source'),
+  owner: adminGitOwner,
+});
+const use = <T>(fn: (w: ScanGitWorkspace) => Promise<T>) =>
+  workspace.withScanGitWorkspace(
+    { userId: 'owner', taskId, repositoryRoot: binding().repositoryRoot },
+    fn,
+  );
+const branch = (name = 'main') => ({ kind: 'branch' as const, name });
+
+it.each([
+  '--upload-pack=bad',
+  '-x',
+  'a:b',
+  'a..b',
+  'a.lock',
+  'a/.b',
+  'a b',
+  'a@{b',
+  'a\\b',
+  'a//b',
+])('refuses %s before any git run', async (name) => {
+  const run = vi.fn();
+  await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch(name)] })).rejects.toThrow(
+    'ref',
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+it('fetches +topic and annotated tags with distinct main and HEAD commits', async () => {
+  git(binding().repositoryRoot, 'checkout', '--detach', commits[4]!);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const res = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('+topic'), { kind: 'tag', name: 'release' }],
+    });
+    expect(res.tips.map((t) => t.sha)).toEqual([commits[3], commits[2]]);
+    for (const [argv] of spy.mock.calls.filter(([a]) => a.includes('fetch'))) {
+      expect(argv).toContain('--depth=1');
+      const refspecs = argv.slice(argv.indexOf('--end-of-options') + 2);
+      expect(refspecs.every((r) => /^\+refs\/(heads|tags)\/.+:refs\/scan\//.test(r))).toBe(true);
+    }
+    expect(
+      await readTextNoFollow(root, `owner/_scratch/${taskId}/scan.git/shallow`, { strict: true }),
+    ).toContain(commits[3]);
+  });
+});
+it('refuses a tree tag at commit resolution and a missing ref by name', async () => {
+  await use(async (w) => {
+    await expect(
+      fetchScanRefs(w, { ...binding(), refs: [{ kind: 'tag', name: 'tree' }] }),
+    ).rejects.toThrow('Scan fetch refused ref tree: not a commit');
+    await expect(fetchScanRefs(w, { ...binding(), refs: [branch('absent')] })).rejects.toThrow(
+      'Scan fetch refused missing ref absent',
+    );
+  });
+});
+it('deepens to reachable commit, even if alternates already hold it, and refuses past the bound', async () => {
+  expect(SCAN_FETCH_MAX_DEPTH).toBe(1001);
+  expect(SCAN_FETCH_DEEPEN_STEP).toBe(50);
+  await use(async (w) => {
+    const res = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch()],
+      until: { commit: commits[2]! },
+      deepenStep: 2,
+      maxDepth: 5,
+    });
+    expect(res.depth).toBe(5);
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch()],
+        until: { commit: commits[0]! },
+        deepenStep: 2,
+        maxDepth: 3,
+      }),
+    ).rejects.toThrow('depth 3');
+  });
+});
+it('deepens both sides until their merge base is visible', async () => {
+  await use(async (w) => {
+    const res = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch(), branch('side')],
+      until: { mergeBase: [0, 1] },
+      deepenStep: 2,
+      maxDepth: 5,
+    });
+    expect(res.base).toBe(commits[1]);
+    expect(res.depth).toBe(5);
+  });
+});
+it('requires named-ref reachability for a SHA and refuses invalid SHAs before git', async () => {
+  const run = vi.fn();
+  await expect(
+    fetchScanRefs({ run }, { ...binding(), refs: [], until: { commit: commits[0]! } }),
+  ).rejects.toThrow('named ref');
+  await expect(
+    fetchScanRefs({ run }, { ...binding(), refs: [branch()], until: { commit: 'ABC' } }),
+  ).rejects.toThrow('SHA');
+  expect(run).not.toHaveBeenCalled();
+});
+async function contentInventory(at: string): Promise<unknown[]> {
+  return Promise.all(
+    (await readdir(at, { withFileTypes: true }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map(async (e) => [
+        e.name,
+        e.isDirectory()
+          ? await contentInventory(path.join(at, e.name))
+          : (await readFile(path.join(at, e.name))).toString('base64'),
+      ]),
+  );
+}
+it('preserves the read-only folder bytes and ignores ambient routing set after workspace opens', async () => {
+  const before = await contentInventory(binding().repositoryRoot);
+  await use(async (w) => {
+    vi.stubEnv('GIT_DIR', path.join(root, 'redirect'));
+    vi.stubEnv('GIT_OBJECT_DIRECTORY', path.join(root, 'redirect'));
+    vi.stubEnv('GIT_CONFIG_COUNT', '1');
+    vi.stubEnv('GIT_CONFIG_KEY_0', 'core.bare');
+    vi.stubEnv('GIT_CONFIG_VALUE_0', 'false');
+    await fetchScanRefs(w, { ...binding(), refs: [branch()] });
+  });
+  expect(await contentInventory(binding().repositoryRoot)).toEqual(before);
+});
+it('uses own storage without a remote', async () => {
+  await use(async (w) => {
+    expect(
+      (
+        await fetchScanRefs(w, {
+          ...binding(),
+          source: 'upload',
+          localPath: null,
+          refs: [branch()],
+        })
+      ).tips[0]!.sha,
+    ).toBe(commits[5]);
+  });
+});
+it('authenticates HTTP via the existing helper with no token in argv, results or failures', async () => {
+  auth.secret = randomBytes(24).toString('hex');
+  const server = await startGitHttpServer(root, { username: 'fixture', password: auth.secret });
+  const remoteUrl = server.httpOrigin(binding().repositoryRoot);
+  auth.host = new URL(remoteUrl).host;
+  try {
+    const shallow = path.join(root, 'shallow');
+    git(root, 'clone', '--depth=1', `file://${binding().repositoryRoot}`, shallow);
+    await workspace.withScanGitWorkspace(
+      { userId: 'owner', taskId, repositoryRoot: shallow },
+      async (w) => {
+        const spy = vi.spyOn(w, 'run');
+        const options = {
+          ...binding(),
+          source: 'clone',
+          remoteUrl,
+          credentialsId: 'cred',
+          refs: [branch()],
+        };
+        const result = await fetchScanRefs(w, {
+          ...options,
+          until: { commit: commits[1]! },
+          deepenStep: 2,
+          maxDepth: 5,
+        });
+        expect(result.depth).toBe(5);
+        expect(JSON.stringify(result).includes(auth.secret)).toBe(false);
+        expect(JSON.stringify(spy.mock.calls.map(([args]) => args)).includes(auth.secret)).toBe(
+          false,
+        );
+        expect(await server.authCount()).toBeGreaterThan(0);
+        await expect(fetchScanRefs(w, { ...options, refs: [branch('absent')] })).rejects.toThrow(
+          'Scan fetch refused missing ref absent',
+        );
+        const failure = await fetchScanRefs(w, {
+          ...options,
+          remoteUrl: remoteUrl.replace('http://', `http://fixture:${auth.secret}@`),
+        }).catch((e: Error) => e.message);
+        expect(typeof failure).toBe('string');
+        expect(JSON.stringify(failure).includes(auth.secret)).toBe(false);
+      },
+    );
+  } finally {
+    await server.close();
+  }
+});
+it('names only the missing object on a failed history walk', async () => {
+  const missing = randomBytes(20).toString('hex');
+  const run = vi.fn(async (args: readonly string[]) =>
+    args.includes('fetch') || args.includes('cat-file') || args.includes('for-each-ref')
+      ? { code: 0, stdout: '', stderr: '' }
+      : args.includes('rev-parse')
+        ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
+        : { code: 128, stdout: '', stderr: `error: Could not read ${missing}` },
+  );
+  await expect(
+    fetchScanRefs({ run }, { ...binding(), refs: [branch()], until: { commit: commits[0]! } }),
+  ).rejects.toThrow(missing);
+});
+
+it('keeps command bounds on every call and withholds raw failed-fetch output', async () => {
+  const secret = randomBytes(24).toString('hex');
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes('for-each-ref') ? 0 : 128,
+    stdout: args.includes('for-each-ref') ? '' : secret,
+    stderr: secret,
+  }));
+  const failure = await fetchScanRefs(
+    { run },
+    { ...binding(), refs: [branch()], timeoutMs: 20, maxOutputBytes: 128 },
+  ).catch((e: Error) => e.message);
+  expect(JSON.stringify(failure).includes(secret)).toBe(false);
+  expect(run.mock.calls.length).toBeGreaterThan(1);
+  for (const [, io] of run.mock.calls) expect(io).toMatchObject({ timeout: 20, maxBuffer: 128 });
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch()],
+      until: { commit: commits[1]! },
+      deepenStep: 2,
+      maxDepth: 5,
+      timeoutMs: 2000,
+      maxOutputBytes: 4096,
+    });
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch')).length).toBeGreaterThan(1);
+    for (const [, io] of spy.mock.calls)
+      expect(io).toMatchObject({ timeout: 2000, maxBuffer: 4096 });
+  });
+});
+
+it('retains the workspace source checks on the fetch path and refuses credential routing overrides', async () => {
+  await use(async (w) => {
+    await expect(
+      w.run(['rev-parse', '--git-dir'], { env: { GIT_DIR: '/redirect' } }),
+    ).rejects.toThrow('environment override');
+    const { writeFileNoFollow } = await import('@haive/shared/fs-safe');
+    await writeFileNoFollow(
+      binding().repositoryRoot,
+      '.git/objects/info/alternates',
+      '/redirect\n',
+    );
+    await expect(fetchScanRefs(w, { ...binding(), refs: [branch()] })).rejects.toThrow(
+      'Scan git refused source objects/info/alternates',
+    );
+  });
+});
+
+it('withholds a credential even when an error formats it as an object id', async () => {
+  auth.secret = randomBytes(20).toString('hex');
+  auth.host = 'example.test';
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('merge-base'))
+      return { code: 128, stdout: '', stderr: `Could not read ${auth.secret}` };
+    return { code: 0, stdout: args.includes('rev-parse') ? commits[5]! : '', stderr: '' };
+  });
+  const error = await fetchScanRefs(
+    { run },
+    {
+      ...binding(),
+      source: 'clone',
+      remoteUrl: 'https://example.test/repo',
+      credentialsId: 'cred',
+      refs: [branch()],
+      until: { commit: commits[0]! },
+    },
+  ).catch((e: Error) => e.message);
+  expect(typeof error).toBe('string');
+  expect(JSON.stringify(error).includes(auth.secret)).toBe(false);
+});
+
+const commit = (cwd: string, message: string) => {
+  git(
+    cwd,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'commit',
+    '--allow-empty',
+    '-m',
+    message,
+  );
+  return git(cwd, 'rev-parse', 'HEAD');
+};
+it('updates retained branch refs after an advance and a rewrite, and moved tags', async () => {
+  await use(async (w) => {
+    const options = { ...binding(), refs: [branch(), { kind: 'tag' as const, name: 'release' }] };
+    await fetchScanRefs(w, options);
+    const advanced = commit(binding().repositoryRoot, 'advanced');
+    expect((await fetchScanRefs(w, options)).tips[0]!.sha).toBe(advanced);
+    git(binding().repositoryRoot, 'reset', '--hard', commits[1]!);
+    const rewritten = commit(binding().repositoryRoot, 'rewritten');
+    git(binding().repositoryRoot, 'tag', '-f', 'release', rewritten);
+    expect((await fetchScanRefs(w, options)).tips.map((t) => t.sha)).toEqual([
+      rewritten,
+      rewritten,
+    ]);
+  });
+});
+it('refuses a retained a versus a/b conflict naming both refs', async () => {
+  const source = binding().repositoryRoot;
+  git(source, 'branch', 'a');
+  await use(async (w) => {
+    await fetchScanRefs(w, { ...binding(), refs: [branch('a')] });
+    git(source, 'branch', '-D', 'a');
+    git(source, 'branch', 'a/b');
+    await expect(fetchScanRefs(w, { ...binding(), refs: [branch('a/b')] })).rejects.toThrow(
+      'Scan fetch refused conflicting refs refs/scan/heads/a/b and refs/scan/heads/a',
+    );
+  });
+});
+it.each(['GIT_OBJECT_DIRECTORY', 'GIT_CONFIG_PARAMETERS', 'GIT_ALLOW_PROTOCOL'])(
+  'refuses caller environment override %s',
+  async (key) => {
+    await use(async (w) => {
+      await expect(
+        w.run(['rev-parse', '--git-dir'], {
+          env: { [key]: key === 'GIT_ALLOW_PROTOCOL' ? 'ext:file' : '/redirect' },
+        }),
+      ).rejects.toThrow('Scan git refused environment override');
+    });
+  },
+);
+it('refuses remote guard objects instead of allowing an environment bypass', async () => {
+  await use(async (w) => {
+    await expect(
+      w.run(['rev-parse', '--git-dir'], {
+        guardedRemote: { GIT_OBJECT_DIRECTORY: '/redirect' } as unknown as boolean,
+      }),
+    ).rejects.toThrow('Scan git refused environment override');
+  });
+});
+it('names main-fix rather than the existing main when a ref is missing', async () => {
+  await use(async (w) => {
+    await expect(
+      fetchScanRefs(w, { ...binding(), refs: [branch(), branch('main-fix')] }),
+    ).rejects.toThrow('Scan fetch refused missing ref main-fix');
+  });
+});
+it('stops unrelated three-commit histories at the depth actually reached', async () => {
+  const source = binding().repositoryRoot;
+  git(source, 'checkout', '--orphan', 'unrelated');
+  for (let i = 0; i < 3; i++) commit(source, `unrelated ${i}`);
+  git(source, 'branch', '-f', 'main', commits[2]!);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch(), branch('unrelated')],
+        until: { mergeBase: [0, 1] },
+        deepenStep: 2,
+      }),
+    ).rejects.toThrow('Scan history refused at depth 3: merge base not reachable from named refs');
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch')).length).toBeLessThanOrEqual(3);
+  });
+});
+it('surfaces cancellation before starting git and after a child returns', async () => {
+  for (const before of [true, false]) {
+    const controller = new AbortController();
+    if (before) controller.abort();
+    const run = vi.fn<ScanGitWorkspace['run']>(async () => {
+      controller.abort();
+      return { code: -1, stdout: '', stderr: '' };
+    });
+    await expect(
+      fetchScanRefs(
+        { run },
+        {
+          ...binding(),
+          refs: [branch()],
+          signal: controller.signal,
+        },
+      ),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    if (before) expect(run).not.toHaveBeenCalled();
+  }
+});
+it.each(['cat-file', 'rev-parse'])('does not treat a killed %s as absence', async (command) => {
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes(command) ? -1 : 0,
+    stdout: args.includes('rev-parse') ? commits[5]! : '',
+    stderr: '',
+  }));
+  await expect(
+    fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch()],
+        until: { commit: commits[0]! },
+      },
+    ),
+  ).rejects.toThrow('Scan git gave no answer');
+});
+it('names a fetch timeout explicitly without probing refs', async () => {
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes('fetch') ? 124 : 0,
+    stdout: '',
+    stderr: '',
+  }));
+  await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch()] })).rejects.toThrow(
+    'Scan fetch timed out',
+  );
+  expect(run.mock.calls.filter(([a]) => a.includes('ls-remote'))).toHaveLength(0);
+});
+
+it.each(['advance', 'rewrite', 'tag'])(
+  'refreshes a retained ref after %s independently',
+  async (mode) => {
+    const source = binding().repositoryRoot;
+    const refs = mode === 'tag' ? [{ kind: 'tag' as const, name: 'release' }] : [branch()];
+    await use(async (w) => {
+      await fetchScanRefs(w, { ...binding(), refs });
+      if (mode === 'rewrite') git(source, 'reset', '--hard', commits[1]!);
+      const tip = commit(source, `new ${mode}`);
+      if (mode === 'tag') git(source, 'tag', '-f', 'release', tip);
+      expect((await fetchScanRefs(w, { ...binding(), refs })).tips[0]!.sha).toBe(tip);
+    });
+  },
+);
+
+// X is a short parent of both tips; the better common ancestor Y is hidden
+// behind independent longer paths. Shallow merge-base can incorrectly report X.
+function misleadingMergeHistory() {
+  const source = binding().repositoryRoot;
+  const tree = git(source, 'rev-parse', 'HEAD^{tree}');
+  const node = (label: string, ...parents: string[]) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      tree,
+      ...parents.flatMap((p) => ['-p', p]),
+      '-m',
+      label,
+    );
+  const x = commits[0]!;
+  const y = node('new common Y', x);
+  for (const name of ['left', 'right']) {
+    let tip = y;
+    for (let i = 0; i < 4; i++) tip = node(`${name} ${i}`, tip);
+    git(source, 'update-ref', `refs/heads/${name}`, node(`${name} merge X`, tip, x));
+  }
+  expect(git(source, 'merge-base', 'left', 'right')).toBe(y);
+  return y;
+}
+// Step 1 proves across shallow boundaries; the default step completes this short
+// history at once, so that case guards only the complete-history path.
+it.each([1, undefined])('proves the best merge base with deepen step %s', async (deepenStep) => {
+  const y = misleadingMergeHistory();
+  await use(async (w) => {
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      deepenStep,
+    });
+    expect(result.base).toBe(y);
+  });
+});
+it('refuses an unproven shallow merge base at the depth bound', async () => {
+  misleadingMergeHistory();
+  await use(async (w) => {
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch('left'), branch('right')],
+        until: { mergeBase: [0, 1] },
+        deepenStep: 1,
+        maxDepth: 2,
+      }),
+    ).rejects.toThrow(
+      'Scan history refused at depth 2: merge base not proven across shallow history',
+    );
+  });
+});
+// A natural root hides nothing: an unrelated history merged into one side after the
+// divergence must not block a complete base while another ref keeps the store shallow.
+it('accepts a complete base past an unrelated root while another ref keeps the store shallow', async () => {
+  const source = binding().repositoryRoot;
+  const tree = git(source, 'rev-parse', 'HEAD^{tree}');
+  const node = (label: string, ...parents: string[]) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      tree,
+      ...parents.flatMap((p) => ['-p', p]),
+      '-m',
+      label,
+    );
+  const base = commits[1]!;
+  const unrelated = node('unrelated root');
+  git(source, 'update-ref', 'refs/heads/left', node('left merge', node('left 1', base), unrelated));
+  git(source, 'update-ref', 'refs/heads/right', node('right 1', base));
+  let other = commits[2]!;
+  // Deeper than the two tips, so the deepen steps that complete them leave it shallow.
+  for (let i = 0; i < 10; i++) other = node(`other ${i}`, other);
+  git(source, 'update-ref', 'refs/heads/other', other);
+  await use(async (w) => {
+    await fetchScanRefs(w, { ...binding(), refs: [branch('other')] });
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      deepenStep: 1,
+    });
+    expect(result.base).toBe(base);
+  });
+});
+it('accepts a simple diverged base at the first deepen step', async () => {
+  const source = binding().repositoryRoot;
+  git(source, 'branch', 'left', commits[2]!);
+  git(source, 'checkout', '-b', 'right', commits[1]!);
+  commit(source, 'right tip');
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      deepenStep: 1,
+    });
+    expect(result.base).toBe(commits[1]);
+    expect(result.depth).toBe(2);
+    expect(spy.mock.calls.filter(([a]) => a.includes('fetch'))).toHaveLength(2);
+  });
+});
+
+it('bounds shallow frontier ancestry commands before attempting proof', async () => {
+  const tip = commits[5]!;
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('--is-shallow-repository')) return { code: 0, stdout: 'true', stderr: '' };
+    if (args.includes('--max-parents=0')) {
+      expect(args).toContain('--max-count=2');
+      return { code: 0, stdout: `${commits[0]}\n${commits[1]}`, stderr: '' };
+    }
+    if (args.includes('--count')) return { code: 0, stdout: '1', stderr: '' };
+    return {
+      code: 0,
+      stdout: args.includes('rev-parse') || args.includes('merge-base') ? tip : '',
+      stderr: '',
+    };
+  });
+  await expect(
+    fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch(), branch('side')],
+        until: { mergeBase: [0, 1] },
+        maxDepth: 1,
+        maxMergeBaseChecks: 1,
+      },
+    ),
+  ).rejects.toThrow('Scan history refused at depth 1');
+  expect(run.mock.calls.filter(([a]) => a.includes('--is-ancestor'))).toHaveLength(0);
+});
+it('fetches a tag named HEAD but refuses a branch named HEAD before git', async () => {
+  // Newer git refuses `git tag HEAD`; a source can still hold the ref.
+  git(binding().repositoryRoot, 'update-ref', 'refs/tags/HEAD', commits[2]!);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const result = await fetchScanRefs(w, { ...binding(), refs: [{ kind: 'tag', name: 'HEAD' }] });
+    expect(result.tips[0]!.sha).toBe(commits[2]);
+    expect(spy.mock.calls.find(([a]) => a.includes('fetch'))![0]).toContain(
+      '+refs/tags/HEAD:refs/scan/tags/HEAD',
+    );
+  });
+  const run = vi.fn();
+  await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch('HEAD')] })).rejects.toThrow(
+    'invalid ref name',
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each(['-x', 'a:b', 'a..b', 'a.lock', 'a/.b', 'a b', 'a@{b', 'a\\b', 'a//b', '', 'a\n'])(
+  'refuses invalid tag %s before git',
+  async (name) => {
+    const run = vi.fn();
+    await expect(
+      fetchScanRefs({ run }, { ...binding(), refs: [{ kind: 'tag', name }] }),
+    ).rejects.toThrow('invalid ref name');
+    expect(run).not.toHaveBeenCalled();
+  },
+);

@@ -1073,6 +1073,27 @@ snapshot issuance are separate units. A Git command that writes objects can refr
 of an object the source already holds (Git's freshen behavior); content is never changed.
 The owner accepted this (2026-12-31), so object-writing commands may run against a borrowed store.
 
+`repo/scan-git-fetch.ts` fetches validated named branches/tags into `refs/scan/` using
+the stored remote and Haive credential helper, the imported host folder (including the
+person's clone for read-only imports), or own storage when no remote exists. It shares
+stored source selection with refresh and never reads the checkout's remote config.
+Each request starts at depth 1, then deepens by at most 50 to a maximum requested depth
+of 1001, with a 30-second deadline and 1 MiB output cap per command. Ref names are checked
+in code before Git; fully qualified refspecs follow `--end-of-options`. Commit peeling
+refuses non-commit tags. Missing refs/objects, moved tips and an unreached base refuse
+explicitly (the latter names the depth); a SHA needs proven reachability through a named
+ref, never a bare-SHA fetch. A visible merge base is accepted only with complete history
+or after proving every reachable shallow boundary is its ancestor (or equal).
+Git's bounded `rev-list --max-parents=0` supplies a superset of the shallow boundaries,
+including natural roots, without reading scratch metadata by path; a listed root whose
+stored commit object names no parent is natural and hides nothing, so it is skipped. At
+most 64 roots are checked per round; a larger frontier keeps deepening. A base still
+unproven when deepening stops (the depth bound, or a step that adds nothing) is refused
+as "not proven", apart from a base that is not reachable at all. Raw transport output is withheld, credentials ride only in
+the helper environment, and remote URLs carrying credential/suffix data are refused.
+The workspace accepts only helper credentials, terminal-prompt control and `GIT_ALLOW_PROTOCOL=http:https:ssh`;
+its boolean remote guard supplies `{}` itself, and every run strips ambient `GIT_*` and checks source/private-store guards.
+
 Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
 Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.
 
