@@ -2028,12 +2028,6 @@ status: DONE #1910 (merged 2026-12-31T09:52:56Z, 94cd75f6e; TASKS_02; Codex buil
 1. PRE-EXISTING, minor. `step-engine/steps/workflow/01-worktree-setup.ts` ~:246 reads `git status --porcelain` with no untracked flag and reports `isClean` from it (~:266), so a checkout whose git config sets `status.showUntrackedFiles=no` and holds new untracked files is reported clean. Fix direction: pass `--untracked-files=all` (as 10, 11d and the knowledge reads do).
 2. PRE-EXISTING, minor. `step-engine/steps/run-app/99-run-app-ready.ts` ~:249 counts dirty files from the same unflagged read, so new files alone show no change and the diff viewer stays hidden under that config. Fix direction: the same flag. (`step-engine/git-merge.ts` ~:62 reads only unmerged entries and needs no change.)
 
-### T1029 · FNF[stderr-in-logs] · raw tool stderr or stdout still reaches log calls at about 20 sites
-
-status: open · filed: 2026-12-31 by TASKS_02@ACTIVIT21 · found: T994mh review 1 (Related first-party) · kind: fix bundle · priority: P4
-
-1. PRE-EXISTING, minor. `docs/architecture/error-diagnostics.md` says logs carry error classes, codes and ids, never raw tool output. These log calls still pass git, docker or tool stderr/stdout: `step-engine/steps/workflow/12-worktree-cleanup.ts` ~:1225; `step-engine/steps/env-replicate/03-build-image.ts` ~:277, ~:281 (debug), ~:337; `queues/task-queue.ts` ~:1764, ~:5629; `queues/cli-exec/images.ts` ~:825; `queues/cli-exec/handlers.ts` ~:1543; `sandbox/composed-image-reaper.ts` ~:97; `sandbox/sandbox-image-reaper.ts` ~:147 (debug); `sandbox/env-template-reaper.ts` ~:92; `sandbox/docker-runner.ts` ~:864; `sandbox/egress-gateway.ts` ~:87; `repo/refresh.ts` ~:310, ~:328, ~:587; `repo/clone.ts` ~:698; `plan/projection-merge.ts` ~:84, ~:149; `project-state/set-aside.ts` ~:1393 (paths under `packages/worker/src/`). Fix direction: log the exit code and a classified reason (`safeErrorDetails`), and keep raw output only where a person sees it.
-
 ### T1028 · cleanup · remove the dormant Codex terminal claim feature (decision 174)
 
 status: open · filed: 2026-12-31T09:59Z by TASKS_01@DESKTOP-IUBG9OP · found: owner decision 174 (T994 item 32: Codex terminals get no stored login; the private terminal copy will not be built) · kind: cleanup · priority: P4 · start after the T994 item 32 small PR (branch t994-32-codex-terminal-no-login) is merged
@@ -2050,6 +2044,12 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2026-12-31T11:24Z (it
 1. PRE-EXISTING, minor. `worker/src/terminal/terminal-container.ts` ~:279-280: a Codex, Grok or amp subscription terminal is still refused (`storedLoginRefusal`, "log in again") when the login volume's destination label does not cover the row, although the shell mounts no login. Fix direction: skip the destination refusal for `withoutStoredLogin` CLIs, keeping `watchLogin` order for the rest.
 2. PRE-EXISTING, minor. `worker/src/sandbox/login-destinations.ts` ~:229: the busy refusal says "Close the terminals using it", which no longer fits Codex, Grok or amp terminals (only a shell opened before #1913 and still running holds the volume). Fix direction: name what can still hold it.
 3. PRE-EXISTING, minor, latent. `terminal-container.ts` ~:531: the create-conflict path rechecks `mountsWithheld` only for `withoutStoredLogin`, so a withheld `api_key` sibling is not rechecked; no row the api accepts reaches it now (an antigravity `api_key` row is refused, `api/src/routes/cli-providers.ts` ~:365-385). The comment at ~:308 ("Other api_key rows still withhold") is true of the code only.
+
+### T1030 · FNF[stderr-in-logs] · raw tool stderr or stdout still reaches log calls at about 20 sites
+
+status: open · filed: 2026-12-31 by TASKS_02@ACTIVIT21 · found: T994mh review 1 (Related first-party) · kind: fix bundle · priority: P4
+
+1. PRE-EXISTING, minor. `docs/architecture/error-diagnostics.md` says logs carry error classes, codes and ids, never raw tool output. These log calls still pass git, docker or tool stderr/stdout: `step-engine/steps/workflow/12-worktree-cleanup.ts` ~:1225; `step-engine/steps/env-replicate/03-build-image.ts` ~:277, ~:281 (debug), ~:337; `queues/task-queue.ts` ~:1764, ~:5629; `queues/cli-exec/images.ts` ~:825; `queues/cli-exec/handlers.ts` ~:1543; `sandbox/composed-image-reaper.ts` ~:97; `sandbox/sandbox-image-reaper.ts` ~:147 (debug); `sandbox/env-template-reaper.ts` ~:92; `sandbox/docker-runner.ts` ~:864; `sandbox/egress-gateway.ts` ~:87; `repo/refresh.ts` ~:310, ~:328, ~:587; `repo/clone.ts` ~:698; `plan/projection-merge.ts` ~:84, ~:149; `project-state/set-aside.ts` ~:1393 (paths under `packages/worker/src/`). Fix direction: log the exit code and a classified reason (`safeErrorDetails`), and keep raw output only where a person sees it.
 
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
