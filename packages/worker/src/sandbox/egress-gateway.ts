@@ -216,8 +216,14 @@ async function ensureUpstreamNetwork(): Promise<string> {
   ]);
   const [internal, role, owner] = inspect.stdout.trim().split('|');
   if (internal !== 'false' || role !== 'upstream' || !ownsLabelValue(owner)) {
-    throw new ToolOutputError(
-      `network ${name} exists but is not this install's egress upstream (internal=${internal}, role=${role}, install=${owner}); refusing to use or modify it`,
+    const reason =
+      internal !== 'false'
+        ? 'not external'
+        : role !== 'upstream'
+          ? 'wrong role'
+          : 'different install';
+    throw new Error(
+      `network ${name} exists but is not this install's egress upstream (${reason}); refusing to use or modify it`,
     );
   }
   return name;
@@ -268,6 +274,7 @@ function tail(text: string, length: number): string {
 }
 
 interface DockerResult {
+  timedOut: boolean;
   exitCode: number | null;
   stdout: string;
   stderr: string;
@@ -290,14 +297,18 @@ function runDocker(args: string[], opts: DockerOpts = {}): Promise<DockerResult>
     onChildText(child, 'stderr', (text) => {
       stderr += text;
     });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
     child.on('error', (err) => {
       clearTimeout(timer);
       reject(err);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      const result: DockerResult = { exitCode: code, stdout, stderr };
+      const result: DockerResult = { exitCode: code, timedOut, stdout, stderr };
       if (code === 0 || opts.ignoreFailure) {
         resolve(result);
         return;

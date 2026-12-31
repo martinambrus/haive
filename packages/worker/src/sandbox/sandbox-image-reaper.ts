@@ -36,7 +36,11 @@ function docker(
     let stdout = '';
     let stderr = '';
     const child = spawn('docker', args);
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, timeoutMs);
     onChildText(child, 'stdout', (text) => (stdout += text));
     onChildText(child, 'stderr', (text) => (stderr += text));
     child.on('error', (err) => {
@@ -44,6 +48,7 @@ function docker(
       resolve({
         ok: false,
         exitCode: null,
+        timedOut,
         error: err.message,
         stdout,
         stderr: stderr || err.message,
@@ -51,7 +56,7 @@ function docker(
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      resolve({ ok: code === 0, exitCode: code, stdout, stderr });
+      resolve({ ok: code === 0, exitCode: code, timedOut, stdout, stderr });
     });
   });
 }
@@ -71,15 +76,7 @@ const defaultDeps: SandboxImageReaperDeps = {
   // Without --force, so docker refuses an image any container still uses.
   runner: {
     ...defaultDockerRunner,
-    async remove(ref) {
-      const result = await docker(['image', 'rm', ref], 30_000);
-      return {
-        ok: result.ok,
-        exitCode: result.exitCode,
-        error: result.error,
-        stderr: result.stderr,
-      };
-    },
+    remove: (ref) => docker(['image', 'rm', ref], 30_000),
   },
 };
 
@@ -139,10 +136,7 @@ const defaultCoreDeps: SupersededCoreReaperDeps = {
       .map((l) => l.trim())
       .filter((l) => l.length > 0);
   },
-  async remove(id) {
-    const result = await docker(['image', 'rm', id], 30_000);
-    return { ok: result.ok, exitCode: result.exitCode, error: result.error, stderr: result.stderr };
-  },
+  remove: (id) => docker(['image', 'rm', id], 30_000),
 };
 
 /** Remove this install's base images a rebuild superseded, on worker boot: untagged, and stamped

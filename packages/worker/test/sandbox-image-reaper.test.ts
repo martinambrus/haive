@@ -1,3 +1,9 @@
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  spawn: vi.fn(),
+}));
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
@@ -122,4 +128,32 @@ describe('reapSupersededSandboxCores', () => {
     };
     await expect(reapSupersededSandboxCores(failing)).resolves.toBe(0);
   });
+});
+
+it('logs a SIGKILL sent at the removal deadline as a timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(spawn).mockImplementation((_command, args) => {
+      const stdout = new EventEmitter();
+      const child = Object.assign(new EventEmitter(), {
+        stdout,
+        kill: (signal: string) => child.emit('close', null, signal),
+      });
+      if (Array.isArray(args) && args[0] === 'images')
+        Promise.resolve().then(() => {
+          stdout.emit('data', Buffer.from('sha256:timeout'));
+          child.emit('close', 0);
+        });
+      return child as never;
+    });
+    const sweep = reapSupersededSandboxCores();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(sweep).resolves.toBe(0);
+    expect(log.debug).toHaveBeenCalledWith(
+      { id: 'sha256:timeout', exitCode: null, reason: 'timed_out' },
+      expect.any(String),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

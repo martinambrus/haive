@@ -1,10 +1,11 @@
+import { serializeError } from '@haive/shared/logger';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installLabel, networkName } from '@haive/shared';
 
-type Reply = { code?: number; stdout?: string; stderr?: string; error?: Error };
+type Reply = { stall?: boolean; code?: number; stdout?: string; stderr?: string; error?: Error };
 
 const h = vi.hoisted(() => {
   const log = {
@@ -36,6 +37,10 @@ vi.mock('node:child_process', async (importOriginal) => {
       const child = Object.assign(new Emitter(), { stdout, stderr, kill: vi.fn() });
       h.fake.calls.push(args);
       const reply = h.fake.route(args) ?? defaultReply(args);
+      if (reply.stall) {
+        child.kill.mockImplementation(() => child.emit('close', null));
+        return child;
+      }
       Promise.resolve().then(() => {
         if (reply.error) {
           child.emit('error', reply.error);
@@ -155,6 +160,16 @@ describe('readiness probes the port, never reads log text (T868 item 5)', () => 
     }
     return out;
   }
+
+  it('distinguishes an egress cleanup deadline from a missing exit status', async () => {
+    const gateway = await settle(gw.createEgressGateway({ domains: [], ips: [] }));
+    h.fake.route = (args) => (args[0] === 'rm' ? { stall: true } : undefined);
+    await settle(gateway.cleanup());
+    expect(h.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'timed_out' }),
+      'failed to remove squid container',
+    );
+  });
 
   it('pins the production limits', () => {
     expect(gw.DEFAULT_SQUID_READY_TIMEOUT_MS).toBe(15_000);
@@ -312,9 +327,8 @@ describe('owned upstream network (T868 item 4)', () => {
     ['another install', 'false|upstream|someone-else'],
   ])('refuses a %s network and creates no per-run resource', async (_name, shape) => {
     h.fake.route = rolesIn(shape);
-    await expect(gw.createEgressGateway({ domains: [], ips: [] })).rejects.toThrow(
-      new RegExp(UPSTREAM),
-    );
+    const err = await gw.createEgressGateway({ domains: [], ips: [] }).catch((e: unknown) => e);
+    expect(serializeError(err)).toMatchObject({ message: expect.stringContaining(UPSTREAM) });
     expect(netCalls('create')).toHaveLength(0);
     expect(callsOf('create')).toHaveLength(0);
     expect(callsOf('rm')).toHaveLength(0);
