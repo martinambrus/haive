@@ -244,8 +244,10 @@ export function fastForwardRefusal(result: GitRunResult) {
       reason: 'no_exit',
       message: 'Git refused the fast-forward. The operation was interrupted.',
     };
-  if (/is at \w+ but expected/.test(output)) return { reason: 'ref_moved', message: 'Ref moved.' };
-  if (/\/index\.lock':/.test(output)) return { reason: 'index_lock', message: 'Index lock error.' };
+  if (/is at \w+ but expected/.test(output))
+    return { reason: 'ref_moved', message: 'Git refused the fast-forward. The ref moved.' };
+  if (/\/index\.lock':/.test(output))
+    return { reason: 'index_lock', message: 'Git refused the fast-forward. The index is locked.' };
   if (/cannot lock ref|unable to lock ref|could not lock ref/i.test(output))
     return {
       reason: 'ref_lock',
