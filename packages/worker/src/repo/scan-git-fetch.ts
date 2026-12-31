@@ -148,7 +148,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         '--no-write-fetch-head',
         '--end-of-options',
         source.address,
-        ...refs.map((r) => `${r.source}:${r.destination}`),
+        ...refs.map((r) => `+${r.source}:${r.destination}`),
       ],
       true,
     );
@@ -177,6 +177,21 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         return { kind: r.kind, name: r.name, sha };
       }),
     );
+  const retained = await run(['for-each-ref', '--format=%(refname)', 'refs/scan/']);
+  if (retained.code !== 0) throw new Error('Scan fetch could not inspect retained refs');
+  const destinations = [
+    ...retained.stdout.trim().split('\n').filter(Boolean),
+    ...refs.map((r) => r.destination),
+  ];
+  for (const ref of refs) {
+    const conflict = destinations.find(
+      (name) =>
+        name !== ref.destination &&
+        (name.startsWith(`${ref.destination}/`) || ref.destination.startsWith(`${name}/`)),
+    );
+    if (conflict)
+      throw new Error(`Scan fetch refused conflicting refs ${ref.destination} and ${conflict}`);
+  }
   await fetch('--depth=1', 1);
   const tips = await resolve();
   let depth = 1;

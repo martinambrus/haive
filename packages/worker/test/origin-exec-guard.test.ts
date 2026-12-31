@@ -245,7 +245,7 @@ function unvalidatedOriginCalls(
       return false;
     if (
       argv.elements[9]?.getText(file) !== 'source.address' ||
-      !/^\.\.\.refs\.map\(\(r\) => `\$\{r\.source\}:\$\{r\.destination\}`\)$/.test(
+      !/^\.\.\.refs\.map\(\(r\) => `\+\$\{r\.source\}:\$\{r\.destination\}`\)$/.test(
         argv.elements[10]!.getText(file),
       )
     )
