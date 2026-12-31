@@ -2634,7 +2634,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
     if (unknownPaths.length > 0) {
       ctx.logger.warn(
-        { count: unknownPaths.length, sample: unknownPaths.slice(0, 5), kbDir: KB_DIR },
+        { count: unknownPaths.length },
         'kb: reported existing-file paths are not in the knowledge base; those were not applied',
       );
     }
