@@ -75,7 +75,6 @@ function harness(
     mountType?: string;
     scope?: 'task' | 'repo';
     onCreate?: () => void;
-    terminalClaim?: boolean;
   } = {},
 ) {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
@@ -162,9 +161,6 @@ function harness(
   } as unknown as Docker;
   const db = {
     query: {
-      codexTerminalAuth: {
-        findFirst: async () => (opts.terminalClaim ? { state: 'active' } : undefined),
-      },
       cliProviders: { findFirst: async () => provider },
       cliProviderSecrets: { findMany: async () => [] },
     },
@@ -483,12 +479,4 @@ it('does not hold the Codex scope lock through terminal creation', async () => {
   const { open } = harness('codex', 0, { onCreate: () => expect(authLock.held).toBe(false) });
   await open('repo');
   expect(authLock.held).toBe(false);
-});
-
-it('opens no Codex terminal while a durable claim owns the login', async () => {
-  const { open, created, start, remove } = harness('codex', 0, { terminalClaim: true });
-  await expect(open('repo')).rejects.toThrow('A Codex terminal owns this login.');
-  expect(created).toHaveLength(0);
-  expect(start).not.toHaveBeenCalled();
-  expect(remove).not.toHaveBeenCalled();
 });

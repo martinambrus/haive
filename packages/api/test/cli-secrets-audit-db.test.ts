@@ -639,11 +639,16 @@ describe.skipIf(!url)('CLI secrets commit with their audit, on Postgres', () => 
         { userId: h.actor, name: 'claude-code', label: 'key sibling', authMode: 'api_key' },
       ])
       .returning();
+    await db
+      .update(schema.cliProviders)
+      .set({ authSignOutScope: cliAuthScope(before) })
+      .where(eq(schema.cliProviders.id, provider));
     await advanceVolumeLoginGeneration(db, before);
     const after = (await db.query.cliProviders.findFirst({
       where: eq(schema.cliProviders.id, provider),
     }))!;
     expect(after.authGeneration).not.toBe(before.authGeneration);
+    expect(after.authSignOutScope).toBeNull();
     for (const sibling of siblings) {
       const current = (await db.query.cliProviders.findFirst({
         where: eq(schema.cliProviders.id, sibling.id),

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createDatabase, tryCliAuthLock } from '../src/index.js';
+import { assertCliAuthLockOwner, createDatabase, tryCliAuthLock } from '../src/index.js';
 
 const url = process.env.CLI_AUTH_LOCK_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/cli_secrets_audit_test'))
@@ -35,6 +35,22 @@ describe.skipIf(!url)('CLI auth session lock on PostgreSQL', () => {
     expect(next).not.toBeNull();
     await next?.();
     await next?.();
+  });
+  it('verifies a delegated login backend against the exact scope and rejects lock loss', async () => {
+    const scope = randomUUID();
+    const holder = (await tryCliAuthLock(db, scope))!;
+    expect(holder).not.toBeNull();
+    try {
+      await expect(assertCliAuthLockOwner(db, scope, holder.ownerPid!)).resolves.toBeUndefined();
+      await expect(
+        assertCliAuthLockOwner(db, scope + '-other', holder.ownerPid!),
+      ).rejects.toMatchObject({ name: 'CliAuthLockLostError' });
+    } finally {
+      await holder();
+    }
+    await expect(assertCliAuthLockOwner(db, scope, holder.ownerPid!)).rejects.toMatchObject({
+      name: 'CliAuthLockLostError',
+    });
   });
   it('detects a terminated backend and refuses a protected write even after reconnect', async () => {
     const scope = randomUUID();

@@ -14,7 +14,6 @@ import type { Job } from 'bullmq';
 import Docker from 'dockerode';
 import { and, eq } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type CliAuthLock } from '@haive/database';
-import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import {
   AMP_PASTE_LOGIN_URL_PREFIX,
   AUTH_URL_PREFIXES,
@@ -355,17 +354,6 @@ export function installCliLoginBannerWebSocket(
         };
         socket.once('close', releaseUnclaimed);
         try {
-          if (
-            provider.name === 'codex' &&
-            provider.authMode === 'subscription' &&
-            !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-          ) {
-            socket.removeListener('close', releaseUnclaimed);
-            clearTimeout(unclaimedTimeout);
-            await releaseAuth();
-            closeRefused(wss, req, socket, head, auth.session, CLI_LOGIN_CLOSE_CODES.AUTH_BUSY);
-            return;
-          }
           // Capture the settings under the lock: a PATCH may have committed after
           // the first read but before we acquired its old scope.
           const lockedProvider = await db.query.cliProviders.findFirst({

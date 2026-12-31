@@ -142,7 +142,6 @@ const stored = (destinations?: string[]) =>
 function database(provider: CliProviderRecord): Database {
   return {
     query: {
-      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: { findFirst: async () => ({ ...provider }) },
       cliProviderSecrets: { findMany: async () => [] },
     },
@@ -365,41 +364,6 @@ describe('probe create fence compatibility', () => {
   });
 });
 
-it('turns a late claim-read failure into a probe refusal', async () => {
-  const provider = row();
-  const db = database(provider);
-  docker.barrier.beforeCreate = () => {
-    vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockRejectedValue(
-      new Error('synthetic read failure'),
-    );
-  };
-  const result = await probeCliPath(db, cliAdapterRegistry.get('codex'), provider);
-  expect(result.ok).toBe(false);
-  expect(result.error).toMatch(/could not be read/);
-});
-
-it('defers ownership at auth resolution without expiring the login', async () => {
-  stored();
-  const provider = row();
-  const db = database(provider);
-  const update = vi.spyOn(db, 'update');
-  vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({ state: 'active' } as never);
-  await expect(resolveAuthMounts(db, provider, 'task', null)).rejects.toMatchObject({
-    name: 'CodexLoginBusyError',
-  });
-  expect(update).not.toHaveBeenCalled();
-});
-
-it('returns Test ownership refusal without changing authentication health', async () => {
-  const provider = row();
-  const db = database(provider);
-  vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({ state: 'active' } as never);
-  const result = await probeCliPath(db, cliAdapterRegistry.get('codex'), provider);
-  expect(result).toMatchObject({ ok: false, error: 'A Codex terminal owns this login.' });
-  expect(result.authStatus).toBeUndefined();
-  expect(docker.commands).toEqual([]);
-});
-
 it('holds the scope through a standalone login volume replacement', async () => {
   const { prepareLoginVolumes } = await import('../src/sandbox/login-destinations.js');
   stored();
@@ -424,75 +388,4 @@ it('runs the Test with no claim while another holder owns the scope lock', async
     (await probeCliPath(database(provider), cliAdapterRegistry.get('codex'), provider)).ok,
   ).toBe(true);
   expect(scopeLock.held).toBe(false);
-});
-
-it('refuses terminal-owned login preparation before building or changing volumes', async () => {
-  const provider = row();
-  const db = database(provider);
-  vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({ state: 'active' } as never);
-  const inspect = vi.spyOn(docker.runner, 'inspect');
-  expect(
-    await handleLoginCreateJob(db, { providerId: provider.id, userId: provider.userId }),
-  ).toMatchObject({ ok: false });
-  expect(inspect).not.toHaveBeenCalled();
-  expect(docker.commands).toEqual([]);
-  inspect.mockRestore();
-});
-
-it('refuses a terminal claim appearing while the login image is ensured', async () => {
-  const provider = row();
-  const db = database(provider);
-  const read = vi.spyOn(db.query.codexTerminalAuth, 'findFirst');
-  const inspect = vi.spyOn(docker.runner, 'inspect').mockImplementationOnce(async () => {
-    read.mockResolvedValue({ state: 'active' } as never);
-    return { exists: true, imageId: 'sha256:synthetic', labels: {} };
-  });
-  const result = await handleLoginCreateJob(db, {
-    providerId: provider.id,
-    userId: provider.userId,
-  });
-  expect(result.ok).toBe(false);
-  expect(docker.commands).toEqual([]);
-  expect(login.create).not.toHaveBeenCalled();
-  inspect.mockRestore();
-});
-
-it('refuses standalone login volume replacement under a terminal claim', async () => {
-  const { prepareLoginVolumes } = await import('../src/sandbox/login-destinations.js');
-  const provider = row(GATEWAY);
-  const db = database(provider);
-  stored();
-  vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({ state: 'active' } as never);
-  await expect(prepareLoginVolumes(db, provider)).rejects.toMatchObject({
-    name: 'CodexLoginBusyError',
-  });
-  expect(docker.removed).toEqual([]);
-  expect(docker.created).toEqual([]);
-});
-
-it('refuses the Test launch when a claim appears after its initial check', async () => {
-  const provider = row();
-  const db = database(provider);
-  docker.barrier.beforeCreate = () => {
-    vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockResolvedValue({
-      state: 'active',
-    } as never);
-  };
-  const result = await probeCliPath(db, cliAdapterRegistry.get('codex'), provider);
-  expect(result.ok).toBe(false);
-  expect(docker.commands).toEqual([]);
-});
-
-it('starts no chown helper if a terminal owns the scope after volume preparation', async () => {
-  const provider = row();
-  const db = database(provider);
-  stored();
-  const read = vi.spyOn(db.query.codexTerminalAuth, 'findFirst');
-  const label = vi.spyOn(docker.runner, 'volumeLabel').mockImplementationOnce(async () => {
-    read.mockResolvedValue({ state: 'active' } as never);
-    return null;
-  });
-  await handleLoginCreateJob(db, { providerId: provider.id, userId: provider.userId });
-  expect(docker.commands).toEqual([]);
-  label.mockRestore();
 });

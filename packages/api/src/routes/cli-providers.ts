@@ -1165,7 +1165,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
           }
         : undefined;
       if (event) await insertAuditEvent(tx, event);
-      await assertHeld(tx);
+      await assertHeld();
       const rows = await tx
         .update(schema.cliProviders)
         .set({ ...updates, ...(authSecretNames.length ? { authGeneration: randomUUID() } : {}) })
@@ -1193,7 +1193,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
       for (const e of clearEvents) await insertAuditEvent(tx, e);
       for (const [name, value] of Object.entries(typed)) {
         const masterKek = await secretsService.getMasterKek();
-        await assertHeld(tx);
+        await assertHeld();
         await upsertProviderSecret(tx, {
           providerId: id,
           name,
@@ -1203,7 +1203,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
         });
       }
       if (secretEvent) await insertAuditEvent(tx, secretEvent);
-      await assertHeld(tx);
+      await assertHeld();
       let loginEvents: AuditEvent[] = [];
       let loginSeeded: typeof schema.cliProviders.$inferSelect | undefined;
       if (spreadsToken) {
@@ -1588,7 +1588,7 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
         const row = inserted[0]!;
         // First lock on an existing provider row; the clone is invisible until commit.
         // Order: advisory auth lock, this set lock, then secret writes.
-        await assertHeld(tx);
+        await assertHeld();
         const members = locksSource ? await lockLoginSet(tx, joinsSet ? row : source) : [];
         if (locksSource && !members.some((m) => m.id === source.id))
           throw new HttpError(
@@ -1660,7 +1660,7 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
           usageSeeded = grant.length > 0;
           if (seeded.row) return seeded.row;
         }
-        await assertHeld(tx);
+        await assertHeld();
         return row;
       }),
     { waitMs: CLI_AUTH_JOIN_WAIT_MS },
@@ -1756,7 +1756,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
   const secret = await withCliAuthWrite(db, provider, [body.secretName], (assertHeld) =>
     db.transaction(async (tx) => {
       if (usageGrant) {
-        await assertHeld(tx);
+        await assertHeld();
         // Order: advisory auth lock, this set lock first, then secret writes.
         const written = await writeUsageGrantToSet(tx, {
           userId,
@@ -1788,7 +1788,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
         );
       }
       await insertAuditEvent(tx, event);
-      await assertHeld(tx);
+      await assertHeld();
       const secret = await upsertProviderSecret(tx, {
         providerId,
         name: body.secretName,
@@ -1812,7 +1812,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
           .set({ authGeneration: randomUUID() })
           .where(eq(schema.cliProviders.id, providerId));
       }
-      await assertHeld(tx);
+      await assertHeld();
       return secret;
     }),
   );
@@ -1930,7 +1930,7 @@ cliProviderRoutes.post('/:providerId/usage-auth/complete', async (c) => {
       }
       let events: AuditEvent[] = [];
       await db.transaction(async (tx) => {
-        await assertHeld(tx);
+        await assertHeld();
         // Order: advisory auth lock, this set lock first, then secret writes.
         events = (
           await writeUsageGrantToSet(tx, {
@@ -1991,7 +1991,7 @@ cliProviderRoutes.delete('/:providerId/usage-auth', async (c) => {
     throw new HttpError(400, 'Usage tracking auth is only available for Claude Code providers');
   const events = await withCliAuthWrite(db, provider, [CLAUDE_USAGE_OAUTH_SECRET], (assertHeld) =>
     db.transaction(async (tx) => {
-      await assertHeld(tx);
+      await assertHeld();
       // Order: advisory auth lock, this set lock first, then secret and snapshot deletes.
       return deleteUsageGrantFromSet(tx, {
         userId,
@@ -2022,7 +2022,7 @@ cliProviderRoutes.delete('/:providerId/secrets/:secretName', async (c) => {
   };
   const events = await withCliAuthWrite(db, provider, [secretName], (assertHeld) =>
     db.transaction(async (tx) => {
-      await assertHeld(tx);
+      await assertHeld();
       if (isUsageGrantSecret(provider.name, secretName)) {
         // Order: advisory auth lock, this set lock first, then secret and snapshot deletes.
         const gone = await deleteUsageGrantFromSet(tx, {
@@ -2066,7 +2066,7 @@ cliProviderRoutes.delete('/:providerId/secrets/:secretName', async (c) => {
         out.push(event);
       }
       for (const e of out) await insertAuditEvent(tx, e);
-      await assertHeld(tx);
+      await assertHeld();
       return out;
     }),
   );

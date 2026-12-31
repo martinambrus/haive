@@ -202,7 +202,7 @@ it('labels Docker creation with the API attempt lease before persisting its row'
   vi.spyOn(cliAdapterRegistry, 'has').mockReturnValue(true);
   const createContainer = vi.fn(async () => ({ id: 'new-login', remove: vi.fn() }));
   const db = {
-    query: { codexTerminalAuth: { findFirst: async () => undefined } },
+    query: {},
     insert: () => ({ values: () => ({ returning: async () => [{ id: 'row' }] }) }),
   };
   await createSandboxLoginContainer(db as never, {
@@ -253,27 +253,6 @@ it('gives up on a Redis read that never answers and lets the next pass run', asy
   stop();
 });
 
-it('creates no login container while a terminal claim owns its login', async () => {
-  const { createSandboxLoginContainer } = await import('../src/sandbox/login-container.js');
-  const createContainer = vi.fn();
-  const db = { query: { codexTerminalAuth: { findFirst: async () => ({ state: 'active' }) } } };
-  await expect(
-    createSandboxLoginContainer(db as never, {
-      provider: {
-        id: 'provider',
-        userId: 'user',
-        name: 'codex',
-        authMode: 'subscription',
-        isolateAuth: false,
-      } as never,
-      commandSpec: { command: 'codex', args: ['login'], env: {} },
-      imageTag: 'fixture',
-      docker: { createContainer } as never,
-    }),
-  ).rejects.toThrow();
-  expect(createContainer).not.toHaveBeenCalled();
-});
-
 it('keeps late login creation discoverable through row persistence', async () => {
   const { createSandboxLoginContainer } = await import('../src/sandbox/login-container.js');
   const { pendingCodexAuthEffects } = await import('../src/sandbox/codex-auth-effect.js');
@@ -288,7 +267,7 @@ it('keeps late login creation discoverable through row persistence', async () =>
   const entered = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<{ id: string }[]>();
   const db = {
-    query: { codexTerminalAuth: { findFirst: async () => undefined } },
+    query: {},
     insert: () => ({
       values: () => ({
         returning: () => {

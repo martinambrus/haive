@@ -105,7 +105,7 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
       await first;
     }
   });
-  it.each(['changed', 'raced', 'failure', 'lost'] as const)(
+  it.each(['changed', 'raced', 'lost'] as const)(
     'retires a resumed marker on terminal %s with real row and lock predicates',
     async (mode) => {
       const [provider] = await db
@@ -135,10 +135,6 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
           return row;
         }) as any);
       }
-      if (mode === 'failure')
-        vi.spyOn(db.query.codexTerminalAuth, 'findFirst').mockRejectedValueOnce(
-          new Error('synthetic claim read failure'),
-        );
       const remove = vi.fn();
       const runner = {
         volumeExists: async () => {

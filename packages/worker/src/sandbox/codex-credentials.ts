@@ -30,11 +30,7 @@ export interface CodexScope {
   waitMs?: number;
   maxAuthBytes?: number;
   maxAuthDepth?: number;
-  guard?: (
-    taskId?: string,
-    signal?: AbortSignal,
-    publication?: boolean,
-  ) => DockerRunOpts['guardCreate'];
+  guard?: (taskId?: string, signal?: AbortSignal) => DockerRunOpts['guardCreate'];
   signal?: AbortSignal;
 }
 export interface CodexLogin {
@@ -630,7 +626,7 @@ export async function drainCodexPublications(
       network: 'none',
       labels: codexHelperLabels(owner),
       signal: scope.signal,
-      guardCreate: scope.guard?.(undefined, scope.signal, true),
+      guardCreate: scope.guard?.(undefined, scope.signal),
       mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
       cmd: [
         'sh',
@@ -682,7 +678,7 @@ done
       if (volume) {
         result = await runner.run({
           ...helper,
-          guardCreate: scope.guard?.(taskId, scope.signal, true),
+          guardCreate: scope.guard?.(taskId, scope.signal),
           mounts: credentialMounts(volume, '/auth', scope),
           cmd: [
             'sh',
@@ -725,7 +721,7 @@ done
     try {
       result = await runner.run({
         ...helper,
-        guardCreate: scope.guard?.(undefined, scope.signal, true),
+        guardCreate: scope.guard?.(undefined, scope.signal),
         mounts: [{ source: scope.volume, target: '/auth', readOnly: false }],
         cmd: [
           'sh',
@@ -814,11 +810,7 @@ async function coreCredentials(
     user: 'root',
     labels: codexHelperLabels(owner),
     signal: mode !== 'mirror' ? scope.signal : undefined,
-    guardCreate: scope.guard?.(
-      scope.taskId,
-      mode !== 'mirror' ? scope.signal : undefined,
-      mode === 'mirror',
-    ),
+    guardCreate: scope.guard?.(scope.taskId, mode !== 'mirror' ? scope.signal : undefined),
     mounts: credentialMounts(volume, '/auth', scope),
     cmd: ['sh', '-c', codexCredentialScript(mode, '/auth', timeoutMs, claim, undefined, scope)],
     timeoutMs: HELPER_TIMEOUT_MS,
@@ -987,7 +979,7 @@ export async function mirrorCodexCredentials(
       const result = await runner.run({
         image: SANDBOX_CORE_IMAGE,
         network: 'none',
-        guardCreate: scope?.guard?.(scope.taskId, publication, true),
+        guardCreate: scope?.guard?.(scope.taskId, publication),
         signal: publication,
         labels: codexHelperLabels(login),
         entrypoint: '',

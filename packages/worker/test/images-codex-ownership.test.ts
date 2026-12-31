@@ -4,7 +4,6 @@ import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
 const seam = vi.hoisted(() => ({
   factory: vi.fn(),
-  claim: undefined as { state: string } | undefined,
   spawn: vi.fn(async (_spec: unknown, _opts: { startRefusal?: () => Promise<string | null> }) => ({
     exitCode: 1,
     stdout: '',
@@ -34,7 +33,6 @@ const { probeCliPath } = await import('../src/queues/cli-exec/images.js');
 const { cliAdapterRegistry } = await import('../src/cli-adapters/registry.js');
 const db = {
   query: {
-    codexTerminalAuth: { findFirst: async () => seam.claim },
     cliProviderSecrets: { findMany: async () => [] },
   },
 } as unknown as Database;
@@ -48,20 +46,12 @@ const provider = (authMode: 'subscription' | 'api_key') =>
     envVars: {},
   }) as CliProviderRecord;
 beforeEach(() => {
-  seam.claim = undefined;
   seam.spawn.mockClear();
 });
 
 it('keeps API-key version probes on the plain Docker path', async () => {
   await probeCliPath(db, cliAdapterRegistry.get('codex'), provider('api_key'));
   expect(seam.spawn.mock.calls[0]?.[1].startRefusal).toBeUndefined();
-});
-it('refuses terminal-owned Test without expiring provider authentication', async () => {
-  seam.claim = { state: 'active' };
-  const result = await probeCliPath(db, cliAdapterRegistry.get('codex'), provider('subscription'));
-  expect(result.ok).toBe(false);
-  expect(result.authStatus).toBeUndefined();
-  expect(seam.spawn).not.toHaveBeenCalled();
 });
 
 it('gives Test a genuine probe identity and scope without invented task or invocation ids', async () => {

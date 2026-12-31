@@ -1,10 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type CliAuthLock, type Database } from '@haive/database';
-import {
-  cliAuthScope,
-  codexTerminalScopeAllows,
-  type CliAuthProvider,
-} from '@haive/shared/cli-auth-state';
+import { cliAuthScope, type CliAuthProvider } from '@haive/shared/cli-auth-state';
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 import { HttpError } from '../context.js';
 
@@ -17,7 +13,7 @@ export async function withCliAuthWrite<T>(
   db: Database,
   provider: CliAuthProvider,
   names: string[],
-  write: (assertHeld: (tx?: Pick<Database, 'query'>) => Promise<void>) => Promise<T>,
+  write: (assertHeld: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   if (!names.some(isSignOutSecret)) return write(async () => {});
   return withCliAuthLocks(db, [provider], async (assertHeld) => {
@@ -49,7 +45,7 @@ export const CLI_AUTH_JOIN_WAIT_MS = 10_000;
 export async function withCliAuthLocks<T>(
   db: Database,
   providers: CliAuthProvider[],
-  write: (assertHeld: (tx?: Pick<Database, 'query'>) => Promise<void>) => Promise<T>,
+  write: (assertHeld: () => Promise<void>) => Promise<T>,
   options: { waitMs?: number } = {},
 ): Promise<T> {
   const releases: CliAuthLock[] = [];
@@ -70,22 +66,7 @@ export async function withCliAuthLocks<T>(
       }
       releases.push(release);
     }
-    const assertTerminalFree = async (tx: Pick<Database, 'query'> = db) => {
-      for (const provider of providers) {
-        if (
-          provider.name === 'codex' &&
-          provider.authMode === 'subscription' &&
-          !(await codexTerminalScopeAllows(tx, cliAuthScope(provider)))
-        )
-          throw new HttpError(
-            409,
-            'A Codex terminal owns this login. End it before changing authentication.',
-            'cli_auth_busy',
-          );
-      }
-    };
-    await assertTerminalFree();
-    return await write(async (tx) => {
+    return await write(async () => {
       for (const release of releases) {
         try {
           await release.assertHeld();
@@ -97,7 +78,6 @@ export async function withCliAuthLocks<T>(
           );
         }
       }
-      await assertTerminalFree(tx);
     });
   } finally {
     await Promise.all(releases.map((release) => release()));

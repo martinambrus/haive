@@ -23,7 +23,7 @@ async function attempt(createError?: Error, cleanupError?: Error) {
   } as const;
   const insertError = new Error('original insert failure');
   const db = {
-    query: { codexTerminalAuth: { findFirst: async () => undefined } },
+    query: {},
     insert: () => ({
       values: () => ({
         returning: async () => {

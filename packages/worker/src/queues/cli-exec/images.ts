@@ -1,7 +1,7 @@
 import type { CliSpawner } from '../../cli-executor/index.js';
 import { randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
-import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
+import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -334,16 +334,7 @@ export async function probeCliPath(
     );
     // Read before the check: a login can replace a volume until a container holds it.
     replaced = await watchLogin(db, provider, mounts);
-    if (
-      provider.name === 'codex' &&
-      provider.authMode === 'subscription' &&
-      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-    )
-      return {
-        ok: false,
-        error: 'A Codex terminal owns this login.',
-        durationMs: Date.now() - startedAt,
-      };
+
     const refusal = await storedLoginRefusal(db, provider);
     if (refusal) {
       return {
@@ -407,17 +398,7 @@ export async function probeCliPath(
       const startRefusal =
         replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
           ? async () => {
-              try {
-                if (
-                  provider.name === 'codex' &&
-                  provider.authMode === 'subscription' &&
-                  !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-                )
-                  return (loginReplaced = 'A Codex terminal owns this login.');
-                return (loginReplaced = replaced ? await replaced(authMounts) : null);
-              } catch {
-                return (loginReplaced = 'The Codex login ownership could not be read. Try again.');
-              }
+              return (loginReplaced = replaced ? await replaced(authMounts) : null);
             }
           : undefined;
       const versionResult = await spawner(

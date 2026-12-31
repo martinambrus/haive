@@ -165,7 +165,6 @@ function harness(providerName: CliProviderName, failing: (cmd: string) => boolea
   } as unknown as Docker;
   const db = {
     query: {
-      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         findFirst: async () => ({
           id: PROVIDER,

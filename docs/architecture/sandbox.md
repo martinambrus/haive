@@ -1652,7 +1652,7 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
   after five retries, saying nothing was removed, or, for a job that had already started removing,
   that some credentials may be gone. A Codex subscription sign-out that finishes while its marker's scope lock is
   busy is delayed once more (every 2 s, within the same 30 minutes) only to retire its marker, and the page shows it
-  waiting until the delayed delivery reports the saved outcome (see "Codex terminal login ownership (dormant)"). The login's own jobs never take the lock,
+  waiting until the delayed delivery reports the saved outcome (see "Codex terminal login ownership"). The login's own jobs never take the lock,
   since the api session already holds it: a volume probe publishes health only by compare-and-set
   on the generation, auth mode, isolation and the exact `auth_last_checked_at` it read, which a
   sign-out advances, so a probe that read before a sign-out cannot write over it; and a sign-out
@@ -1684,72 +1684,37 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
 Undo: revert the change; the column is ignored by the older release
 (`ALTER TABLE cli_providers DROP COLUMN IF EXISTS auth_generation` removes it).
 
-## Codex terminal login ownership (dormant)
+## Codex terminal login ownership
 
-The private terminal copy will not be built (owner decision 174, 2026-12-31). The claim table,
-readers and helpers stay dormant until a later removal.
+Owner decision 174 (2026-12-31) stopped the private Codex terminal copy; Codex terminals start
+with an empty home. The claim code was removed, and the empty `codex_terminal_auth` table is
+dropped by a later migration.
 
-Decisions 164-165 (2026-12-28): a Codex task or repository terminal will own its login for the shell's life, so
-agents on that login wait, and its copy is published back when the shell closes or after a crash. PR 1 added the
-durable record and the guards that honour it; PR 2a keeps every competing credential writer visible until it has
-really finished; PR 2b-1 moves the credential copy checks and the private-home copy and link script into
-`codex-copy-verification.ts` and `private-home-preparation.ts`, unchanged, for the terminal storage to reuse. No
-production code creates a claim yet (PR 2b-2 to 2d add storage, the producer, recovery and the admin discard action,
-PR 3 turns it on; board T994 item 32), so with no claim row every path reaches the outcome it reached before.
-
-- **Record.** `codex_terminal_auth` (migration 0268) holds at most one unreleased row per `cliAuthScope` (partial
-  unique index on `scope` where `state <> 'released'`). It names the terminal, its owner, the source and credential
-  volumes, the container and the login generation it copied, never credential bytes, and has no foreign keys, so it
-  outlives the deletion of the task, terminal or provider row it describes.
-- **States.** `draining`, `preparing`, `active`, `stopping`, `publishing`, `released` and `blocked`
-  (`terminalTransitionAllowed`, `worker/src/sandbox/codex-terminal-auth.ts`). Any live state may go to `blocked`, which
-  records a `reason_code`; `blocked` goes back to `stopping` with a new `generation`. `released` needs a proof:
-  `published` from `publishing`, `never_exposed` from `draining`, `discarded_after_writer_removal` from `blocked` (the
-  admin "Discard terminal copy and log in again" action, PR 2d). `transitionCodexTerminalClaim` compares id, generation
-  and state in one update, so a late callback of an earlier pass changes nothing and is told apart as `busy`, `stale`
-  or `invalid`.
-- **Readers.** `codexTerminalScopeAllows` (`@haive/shared/cli-auth-state`) allows when there is no claim or it is
-  released, and lets an agent's task copy publish only while the claim is `draining` and only for a recorded agent
-  obligation. Any other or unknown state refuses, and a failed read refuses too. Readers: agent admission and pickup
-  (`queues/cli-exec/handlers.ts`, `resolvers.ts`), which defer with `CodexLoginBusyError` and never write
-  `auth_status`; a redelivered started row takes only this ownership check, deferring through the catch path's park
-  timing; task copy prepare, publication and teardown (`task-auth-volume.ts`): an owed publication drains before an
-  ownership refusal, and teardown keeps a copy only while its publication is owed; the auth volume reaper, which reads
-  owners first, then claims; the api's login dialog and credential writes (`cli-login-banner.ts`, `cli-auth-write.ts`).
-- **Locks.** Short credential effects run inside `withCodexAuthEffect` (`worker/src/sandbox/codex-auth-effect.ts`):
-  the scope advisory lock, then the claim read, then the effect (login volume preparation, the chown helper, the login
-  container create). A login job may instead verify by backend pid that the api still holds that lock
-  (`assertCliAuthLockOwner`). No lock spans an image build, a CLI run or a network call: a terminal open and a provider
-  Test read the claim without the lock, before reusing a running shell and again at container create or start
-  (`startRefusal`, `guardCreate`), and a refused or failed guard removes the container it created
-  (`docker-runner.ts`). So a Codex subscription Test always creates, then starts, its probe container.
-- **Effect tracking.** Each effect, and each provider Test probe, is also tracked per scope in the worker from its
-  start until it ends or its cleanup is confirmed (`trackCodexAuthEffect`, `pendingCodexAuthEffects`); a caller that
-  times out or is cancelled does not drop it, and `createCodexTerminalClaim` refuses while one is pending. A Codex
-  subscription Test takes no scope lock, so both sides register before they check: the probe tracks itself before it
-  reads the claim, and the claim checks again after its row is committed and settles it (`never_exposed`) if a probe
-  slipped in. A container
+- **Locks.** `withCodexAuthEffect` (`worker/src/sandbox/codex-auth-effect.ts`) takes the scope advisory
+  lock before a short credential effect (login volume preparation, the chown helper, the login container create).
+  A login job may instead verify by backend pid that the api still holds that lock
+  (`assertCliAuthLockOwner`). A Codex subscription Test always sets `startRefusal` (`queues/cli-exec/images.ts`), so it
+  creates, then starts, its probe container.
+- **Effect tracking.** `trackCodexAuthEffect` tracks each effect and provider Test probe per scope in the worker
+  until it ends or its cleanup is confirmed; `pendingCodexAuthEffects` returns the tracked operations.
+  A container
   whose removal Docker cannot confirm (`forceRemove` answers `unknown`) keeps its effect pending
   (`CodexAuthEffectUnconfirmedError`, which carries the original error's safe text, so the login dialog still shows the
-  real cause); a definite daemon refusal (a 4xx other than 408) means nothing was created and settles it. Nothing
-  confirms a retained effect yet, so it holds its scope until the worker restarts (PR 2c adds the inventory). The api
+  real cause); a definite daemon refusal (a 4xx other than 408) means nothing was created and settles it.
+  No production caller confirms a retained effect, so it remains tracked until the worker restarts.
+  The api
   treats releasing its lock as the end of its own hold only, never as proof the worker effect ended, and logs teardown
   failures that land after its 30 s bound. Login containers and their chown helpers carry `haive.auth.scope` (helpers
   also `haive.auth.effect=login-chown`), and Test probe containers `haive.probe.id` and `haive.auth.scope`, so a later
   inventory can find them; no task or invocation id is invented.
-- **Sign-out marker.** `cli_providers.auth_sign_out_scope` (migration 0269) is set while a sign-out job runs, so a
-  worker crash cannot let a terminal claim overtake an unfinished sign-out: `createCodexTerminalClaim` refuses while
-  it is set. Only the job that wrote it retires it, under that scope's lock, matching provider, user, scope and login
+- **Sign-out marker.** `cli_providers.auth_sign_out_scope` (migration 0269) is set while a sign-out job runs.
+  Only the job that wrote it retires it, under that scope's lock, matching provider, user, scope and login
   generation: the delivery that set it or a redelivery of the same job (`signOutStarted`, `signOutScope` in the job
   data), also after a final failure before its run starts. When that lock is busy, on either path, the job is delayed (every 2 s, up to
   `CLI_SIGN_OUT_AUTH_WAIT_MS` from enqueue, never polling inside the job), and the delayed delivery only retires the
   marker and reports the outcome the first delivery saved (`signOutRetirement`), repeating no removal. A superseded,
   expired or contending delivery leaves another job's marker alone; a new login (`advanceVolumeLoginGeneration`)
   still clears it.
-- **Undo.** Revert the commit. Both migrations are additive: an empty table and a null column change nothing, and
-  rollback is roll-forward (see [Database migrations](migrations.md)).
-- **Undo of PR 2a.** Revert its squash commit while no claim row exists; no migration or stored data.
-- **Undo of PR 2b-1.** Revert its squash commit; it moves code without changing behaviour.
 
 ## Version and package tokens in generated Dockerfiles
 

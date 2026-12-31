@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-const h = vi.hoisted(() => ({ events: [] as string[], lost: false, loseDuringRead: false }));
+const h = vi.hoisted(() => ({ events: [] as string[], lost: false }));
 vi.mock('@haive/database', async (original) => ({
   ...(await original<object>()),
   assertCliAuthLockOwner: async () => {
@@ -16,30 +16,12 @@ const provider = {
   authMode: 'subscription',
   isolateAuth: false,
 } as const;
-const db = {
-  query: {
-    codexTerminalAuth: {
-      findFirst: async () => {
-        h.events.push('read');
-        if (h.loseDuringRead) h.lost = true;
-        return undefined;
-      },
-    },
-  },
-} as unknown as Database;
+const db = {} as Database;
 beforeEach(() => {
   h.events = [];
   h.lost = false;
-  h.loseDuringRead = false;
 });
-it('performs no effect when the API backend is lost during the claim read', async () => {
-  h.loseDuringRead = true;
-  const effect = vi.fn();
-  await expect(withCodexAuthEffect(db, provider, effect, 123)).rejects.toThrow(
-    'synthetic lock loss',
-  );
-  expect(effect).not.toHaveBeenCalled();
-});
+
 it('performs no effect when the delegated lock was lost', async () => {
   h.lost = true;
   const effect = vi.fn();
@@ -47,7 +29,7 @@ it('performs no effect when the delegated lock was lost', async () => {
     'synthetic lock loss',
   );
   expect(effect).not.toHaveBeenCalled();
-  expect(h.events).toEqual(['read', 'assert']);
+  expect(h.events).toEqual(['assert']);
 });
 
 it('tracks a delegated effect after its backend ends until the operation really finishes', async () => {
