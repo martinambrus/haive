@@ -1,5 +1,10 @@
+import * as dispatcher from '../src/orchestrator/dispatcher.js';
+import * as cliJobs from '../src/queues/cli-invocation-jobs.js';
 import * as kbSkip from '../src/queues/kb-skip.js';
-import { DelayedError, type Job } from 'bullmq';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
+import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
+import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
+import { DelayedError, UnrecoverableError, type Job } from 'bullmq';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigUnavailableError, configService, logger, TASK_JOB_NAMES } from '@haive/shared';
 import {
@@ -14,6 +19,7 @@ import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 import { RevivalBusy } from '../src/queues/_revive-check.js';
 import * as runList from '../src/queues/run-list.js';
 import * as stepOwnership from '../src/step-engine/step-ownership.js';
+import * as engine from '../src/step-engine/index.js';
 import { advanceStep } from '../src/step-engine/index.js';
 import { runtimeAdmission } from '../src/sandbox/runtime-admission.js';
 import { PROVIDER_FATAL_HEADLINES } from '../src/queues/cli-exec/failure-class.js';
@@ -97,6 +103,9 @@ function comparisons(node: unknown, acc: Comparison[] = []): Comparison[] {
 const h = vi.hoisted(() => {
   const state = {
     taskEpoch: 5,
+    persistRows: false,
+    onStepWrite: (_patch: Record<string, unknown>) => {},
+    onTaskWrite: (_patch: Record<string, unknown>) => {},
     /** Reads answer empty instead of stopping the job. */
     readsAnswer: false,
     onSelect: (() => {}) as () => void,
@@ -115,6 +124,7 @@ const h = vi.hoisted(() => {
     requestedEvents: [] as unknown[],
     /** The task's status: a Stop fails it without moving the epoch. */
     taskStatus: 'running',
+    completedAt: null as Date | null,
     /** Set to hold the task on a pause. */
     pausedAt: null as Date | null,
     /** The step row an advance reads before it runs the step. */
@@ -194,6 +204,7 @@ const db = {
           type: h.state.taskType,
           repositoryId: 'repo-1',
           status: h.state.taskStatus,
+          completedAt: h.state.completedAt,
           orchestrationEpoch: h.state.taskEpoch,
           metadata: null,
           cliProviderId: null,
@@ -253,7 +264,11 @@ const db = {
                 if (fields && 'status' in fields && name === 'tasks') {
                   return [{ status: h.state.taskStatus }];
                 }
-                if (!fields && name === 'task_steps' && h.state.existingRow) {
+                if (
+                  name === 'task_steps' &&
+                  h.state.existingRow &&
+                  (!fields || (!('stepId' in fields) && 'status' in fields))
+                ) {
                   return [h.state.existingRow];
                 }
                 return [];
@@ -317,11 +332,25 @@ const db = {
                 throw new Error('the hint write failed');
               }
               const guarded = values.includes('pending') && values.includes('skipped');
-              return guarded && !h.state.sourceOwned ? [] : [{ id: 'ts-1' }];
+              if (guarded && !h.state.sourceOwned) return [];
+              if (h.state.persistRows) {
+                h.state.onStepWrite(patch);
+                h.state.existingRow = { ...h.state.existingRow, ...patch };
+                return [h.state.existingRow];
+              }
+              return [{ id: 'ts-1' }];
             }
+            h.state.onTaskWrite(patch);
             const write = taskMatches(cond);
             h.state.taskWrites.push(write);
-            if (write.landed) h.state.landedTaskPatches.push(patch);
+            if (write.landed) {
+              h.state.landedTaskPatches.push(patch);
+              if (h.state.persistRows && typeof patch.status === 'string') {
+                h.state.taskStatus = patch.status;
+                if (typeof patch.currentStepId === 'string')
+                  h.state.currentStepId = patch.currentStepId;
+              }
+            }
             return write.landed ? [{ id: 'task-1' }] : [];
           },
         }),
@@ -357,7 +386,6 @@ vi.mock('bullmq', async (importOriginal) => ({
 vi.mock('../src/step-engine/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/step-engine/index.js')>()),
   upsertRow: vi.fn(async () => h.state.parkRow),
-  advanceStep: vi.fn(async () => ({ status: 'superseded', row: h.state.parkRow })),
 }));
 vi.mock('../src/sandbox/runtime-admission.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/runtime-admission.js')>()),
@@ -503,12 +531,19 @@ stepRegistry.register({
 } as StepDefinition);
 
 beforeEach(() => {
+  vi.spyOn(engine, 'advanceStep').mockImplementation(async () => ({
+    status: 'superseded',
+    row: h.state.parkRow as never,
+  }));
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 });
 
 afterEach(() => {
   h.state.taskEpoch = 5;
+  h.state.persistRows = false;
+  h.state.onStepWrite = () => {};
+  h.state.onTaskWrite = () => {};
   h.state.readsAnswer = false;
   h.state.onSelect = () => {};
   h.state.onRead = () => {};
@@ -520,6 +555,7 @@ afterEach(() => {
   h.state.maxFixRounds = undefined;
   h.state.requestedEvents = [];
   h.state.taskStatus = 'running';
+  h.state.completedAt = null;
   h.state.pausedAt = null;
   h.state.existingRow = null;
   h.state.parkRow = {};
@@ -545,8 +581,632 @@ afterEach(() => {
   h.state.laterModuleRows = null;
   h.state.moduleReads = 0;
   vi.restoreAllMocks();
-  vi.mocked(advanceStep).mockClear();
   setContainerCleanupRunner(null);
+});
+
+describe('infrastructure failures in a task job', () => {
+  const stepId = 'epoch-chain-runtime';
+  const fault = (code: string) => Object.assign(new Error('opaque failure'), { code });
+  const cleanup = vi.fn(async () => 0);
+
+  beforeEach(() => {
+    cleanup.mockClear();
+    setContainerCleanupRunner(cleanup);
+    h.state.readsAnswer = true;
+    h.state.taskType = 'epoch_chain';
+    h.state.currentStepId = stepId;
+  });
+
+  // These deliveries use the real runner and retain the committed step between attempts.
+  function realPass(id: string) {
+    vi.mocked(advanceStep).mockRestore();
+    h.state.persistRows = true;
+    h.state.currentStepId = id;
+    const step = stepRegistry.require(id);
+    h.state.existingRow = {
+      id: 'ts-1',
+      taskId: 'task-1',
+      stepId: id,
+      round: 0,
+      runSeq: step.metadata.index,
+      status: 'pending',
+      detectOutput: null,
+      formSchema: null,
+      formValues: null,
+      waitingStartedAt: null,
+      iterationCount: 0,
+    };
+    return step;
+  }
+
+  it('retries a real detect pass without ending its row', async () => {
+    const step = realPass(stepId);
+    const error = fault('40001');
+    const detect = vi.spyOn(step, 'detect');
+    const apply = vi.spyOn(step, 'apply');
+    detect.mockRejectedValueOnce(error);
+    const advance = job();
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(h.state.existingRow).toMatchObject({ status: 'running' });
+    expect(h.state.events).not.toContain('step.failed');
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.existingRow).toMatchObject({ status: 'done' });
+    expect(h.state.taskStatus).toBe('completed');
+    expect(detect).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'fails a side-effecting apply without replay (answered gate %s)',
+    async (answered) => {
+      const step = realPass(stepId);
+      if (answered)
+        Object.assign(h.state.existingRow!, {
+          status: 'waiting_form',
+          detectOutput: {},
+          formSchema: { title: 'Commit', fields: [] },
+          formValues: {},
+        });
+      const commit = vi.fn();
+      const error = fault('40P01');
+      vi.spyOn(step, 'apply').mockImplementation(async () => {
+        commit();
+        throw error;
+      });
+      await deliver(answered ? job({ stepId, formValues: {} }) : job());
+      expect(commit).toHaveBeenCalledOnce();
+      expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+      expect(h.state.taskStatus).toBe('failed');
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    'retries only the hand-off after a done write error (committed %s)',
+    async (committed) => {
+      const step = realPass(stepId);
+      const apply = vi.spyOn(step, 'apply');
+      const error = fault('40P01');
+      h.state.onStepWrite = (patch) => {
+        if (patch.status !== 'done') return;
+        if (committed) h.state.existingRow = { ...h.state.existingRow, ...patch };
+        throw error;
+      };
+      const advance = job();
+      if (committed) {
+        await expect(deliver(advance)).rejects.toBe(error);
+        await deliver({ ...advance, attemptsMade: 1 } as Job);
+      } else await deliver(advance);
+      expect(h.state.existingRow!.status).toBe(committed ? 'done' : 'failed');
+      expect(h.state.taskStatus).toBe(committed ? 'completed' : 'failed');
+      expect(apply).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('retries a CLI park hand-off without dispatching a second run', async ({ onTestFinished }) => {
+    const step = realPass(stepId);
+    stepRegistry.override({
+      ...step,
+      attachmentContext: 'none',
+      llm: { requiredCapabilities: [], toolProfile: 'none', buildPrompt: () => 'fixture' },
+    });
+    onTestFinished(() => stepRegistry.override(step));
+    vi.spyOn(dispatcher, 'resolveTaskDispatch').mockResolvedValue({
+      mode: 'cli',
+      providerId: 'provider-1',
+      invocation: { kind: 'cli', spec: { command: 'fixture', args: [] } },
+    } as never);
+    const run = { id: 'run-1', endedAt: null };
+    vi.spyOn(stepOwnership, 'insertOwnedRun').mockResolvedValue(run as never);
+    const enqueue = vi.spyOn(cliJobs, 'enqueueCliInvocation').mockImplementation(async () => {
+      // The next delivery can see the queued invocation before it starts.
+      h.state.endedRuns = [run];
+    });
+    const error = fault('08006');
+    h.state.onTaskWrite = () => {
+      if (h.state.existingRow?.status !== 'waiting_cli') return;
+      h.state.onTaskWrite = () => {};
+      throw error;
+    };
+
+    const advance = job();
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(h.state.existingRow).toMatchObject({ status: 'waiting_cli', waitingStartedAt: null });
+    expect(h.state.taskStatus).toBe('running');
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.events).toContain('step.waiting_cli');
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  describe.each(['START', 'ADVANCE'])('%s after apply succeeds', (kind) => {
+    it.each(['open', 'unreadable', 'failed', 'done'])(
+      'retries a lost hand-off only with a durable outcome (%s)',
+      async (outcome) => {
+        const start = kind === 'START';
+        const step = realPass(start ? 'epoch-chain-first' : stepId);
+        if (start) h.state.taskStatus = 'queued';
+        else Object.assign(h.state.existingRow!, { status: 'waiting_cli', detectOutput: {} });
+        const attempt = start ? job({}, TASK_JOB_NAMES.START) : job();
+        const apply = vi.spyOn(step, 'apply');
+        const writeError = fault('CONNECTION_CLOSED');
+        const handoffError = fault('08006');
+        h.state.onStepWrite = (patch) => {
+          if (patch.status === 'done' && outcome !== 'done') throw writeError;
+          if (patch.status !== 'failed' && patch.status !== 'done') return;
+          vi.spyOn(db.query.tasks, 'findFirst').mockImplementationOnce(async () => {
+            if (outcome === 'unreadable') failQuery(writeError);
+            throw handoffError;
+          });
+          if (patch.status === 'failed') {
+            // A lost acknowledgement makes writeEnd return the original row even on commit.
+            if (outcome === 'failed') h.state.existingRow = { ...h.state.existingRow, ...patch };
+            throw writeError;
+          }
+        };
+
+        if (outcome === 'done' || outcome === 'failed') {
+          await expect(deliver(attempt)).rejects.toBe(handoffError);
+          expect(h.state.existingRow!.status).toBe(outcome);
+          await deliver({ ...attempt, attemptsMade: 1 } as Job);
+          expect(h.state.events).toContain(`step.${outcome}`);
+        } else {
+          await expect(deliver(attempt)).rejects.toBeInstanceOf(UnrecoverableError);
+          expect(attempt.updateData).not.toHaveBeenCalled();
+          expect(h.state.taskStatus).toBe('failed');
+          expect(cleanup).toHaveBeenCalledOnce();
+        }
+        expect(apply).toHaveBeenCalledOnce();
+      },
+    );
+  });
+
+  it('fails and settles a real step once on the final attempt with its original message', async () => {
+    const step = realPass(stepId);
+    const error = fault('CONNECTION_CLOSED');
+    const detect = vi.spyOn(step, 'detect').mockRejectedValue(error);
+    const advance = job();
+    for (let attemptsMade = 0; attemptsMade < 2; attemptsMade++) {
+      await expect(deliver({ ...advance, attemptsMade } as Job)).rejects.toBe(error);
+      expect(h.state.taskStatus).toBe('running');
+      expect(cleanup).not.toHaveBeenCalled();
+    }
+    await deliver({ ...advance, attemptsMade: 2 } as Job);
+    expect(detect).toHaveBeenCalledTimes(3);
+    expect(h.state.events.filter((e) => e === 'step.failed')).toHaveLength(1);
+    expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+    expect(h.state.landedTaskPatches.filter((p) => p.status === 'failed')).toEqual([
+      expect.objectContaining({ errorMessage: error.message }),
+    ]);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('resumes a real first step in the same START budget after a failed detect', async () => {
+    const first = realPass('epoch-chain-first');
+    h.state.taskStatus = 'queued';
+    const start = job({}, TASK_JOB_NAMES.START);
+    const error = fault('40P01');
+    const detect = vi.spyOn(first, 'detect').mockRejectedValueOnce(error);
+    await expect(deliver(start)).rejects.toBe(error);
+    expect(start.data).toMatchObject({ stepId: first.metadata.id, epoch: 5 });
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(detect).toHaveBeenCalledTimes(2);
+    expect(h.state.existingRow!.status).toBe('done');
+    expect(h.state.events.filter((e) => e === 'task.running')).toHaveLength(1);
+  });
+
+  it('fails a CLI continuation whose apply throws a transient error, without replaying apply', async () => {
+    const step = realPass(stepId);
+    const saved = { accepted: true };
+    Object.assign(h.state.existingRow!, {
+      status: 'waiting_cli',
+      detectOutput: {},
+      formValues: saved,
+    });
+    const error = fault('40001');
+    const apply = vi.spyOn(step, 'apply').mockRejectedValueOnce(error);
+    await deliver(job());
+    expect(apply).toHaveBeenCalledOnce();
+    expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+  });
+
+  it('keeps failure handling while an unanswered form is still parked', async () => {
+    const step = realPass(stepId);
+    Object.assign(h.state.existingRow!, { status: 'waiting_form', waitingStartedAt: new Date() });
+    const error = fault('40001');
+    vi.spyOn(step, 'detect').mockRejectedValueOnce(error);
+    await deliver(job());
+    expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  it('keeps loop_back for a permanent error on a real fixLoopOnError step', async () => {
+    const step = realPass(stepId);
+    const error = fault('23505');
+    vi.spyOn(step, 'apply').mockRejectedValue(error);
+    await expect(
+      advanceStep({
+        db: db as never,
+        taskId: 'task-1',
+        userId: 'user-1',
+        epoch: 5,
+        repoPath: '/unused',
+        workspacePath: '/unused',
+        cliProviderId: null,
+        stepDef: { ...step, fixLoopOnError: true },
+        moduleDeactivation: null,
+        canRetry: true,
+      }),
+    ).resolves.toMatchObject({
+      status: 'loop_back',
+      diagnosis: error.message,
+      row: { status: 'done', errorMessage: error.message },
+    });
+  });
+
+  it('retries an answer sent after the task failed and lets the form reopen it', async () => {
+    const advance = job({ stepId, formValues: { accepted: true } });
+    h.state.taskStatus = 'failed';
+    h.state.completedAt = new Date(advance.timestamp - 1);
+    h.state.existingRow = { status: 'waiting_form', id: 'ts-1', round: 0 };
+    const error = fault('40001');
+    failQuery(error);
+    await expect(deliver(advance)).rejects.toBe(error);
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.taskStatus).toBe('running');
+    expect(advanceStep).toHaveBeenCalledWith(
+      expect.objectContaining({ formValues: advance.data.formValues, epoch: 5 }),
+    );
+  });
+
+  it.each([false, true])(
+    'logs a retry with task identity and safe diagnosis (marked %s)',
+    async (marked) => {
+      const key = Object.getOwnPropertySymbols(logger).find(
+        (s) => s.description === 'pino.stream',
+      )!;
+      const stream = (logger as unknown as Record<symbol, { write: (line: string) => void }>)[key]!;
+      const lines: string[] = [];
+      vi.spyOn(stream, 'write').mockImplementation((line) => {
+        lines.push(line);
+      });
+      const error = fault('40P01');
+      if (marked) Object.assign(error, { [LOG_DETAILS_ONLY]: true });
+      failQuery(error);
+      await expect(deliver(job())).rejects.toBe(error);
+      expect(lines.map((line) => JSON.parse(line))).toContainEqual(
+        expect.objectContaining({
+          taskId: 'task-1',
+          err: marked
+            ? { type: 'Error', code: '40P01' }
+            : expect.objectContaining({ message: error.message }),
+        }),
+      );
+      if (marked) expect(lines.join('')).not.toContain(error.message);
+    },
+  );
+
+  it('fails immediately on a wrapped unique violation and hides the bound values', async () => {
+    const error = new DrizzleQueryError('select $1', ['private'], fault('23505'));
+    failQuery(error);
+    await expect(deliver(job())).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(h.state.landedTaskPatches).toEqual([
+      expect.objectContaining({ status: 'failed', errorMessage: 'Database operation failed' }),
+    ]);
+    expect(cleanup).toHaveBeenCalledOnce();
+  });
+
+  function failQuery(error: Error) {
+    vi.spyOn(db, 'select').mockImplementationOnce(() => {
+      throw error;
+    });
+  }
+
+  function job(
+    data: Record<string, unknown> = { stepId, epoch: 5 },
+    name: string = TASK_JOB_NAMES.ADVANCE_STEP,
+  ) {
+    return {
+      id: 'retry-job',
+      name,
+      timestamp: Date.now(),
+      data: { taskId: 'task-1', userId: 'user-1', ...data },
+      attemptsMade: 0,
+      opts: { attempts: 3 },
+      updateData: vi.fn(async function (this: Job, next: Job['data']) {
+        this.data = next;
+      }),
+    } as unknown as Job;
+  }
+
+  // A new delivery sees the status committed by the preceding one.
+  async function deliver(attempt: Job) {
+    const before = h.state.landedTaskPatches.length;
+    try {
+      await processTaskJob(attempt, 'tok');
+    } finally {
+      for (const patch of h.state.landedTaskPatches.slice(before)) {
+        if (typeof patch.status === 'string') h.state.taskStatus = patch.status;
+      }
+    }
+  }
+
+  it('completes on redelivery after the first advance query lost its connection', async () => {
+    const advance = job();
+    const error = fault('CONNECTION_CLOSED');
+    failQuery(error);
+    await expect(deliver(advance)).rejects.toBe(error);
+    const firstStatus = h.state.taskStatus;
+    vi.mocked(advanceStep).mockResolvedValueOnce({
+      status: 'done',
+      row: { id: 'ts-1', round: 0 },
+      output: null,
+    } as never);
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect([firstStatus, h.state.taskStatus]).toEqual(['running', 'completed']);
+    expect(advanceStep).toHaveBeenCalledOnce();
+    expect(h.state.events).toContain('task.completed');
+  });
+
+  it('fails and settles once with the old message after exhausting wrapped serialization failures', async () => {
+    const error = new DrizzleQueryError('select $1', ['private'], fault('40001'));
+    const advance = job();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      advance.attemptsMade = attempt;
+      failQuery(error);
+      await expect(deliver(advance)).rejects.toBe(error);
+      expect(h.state.taskStatus).toBe(attempt < 2 ? 'running' : 'failed');
+      expect(cleanup).toHaveBeenCalledTimes(attempt < 2 ? 0 : 1);
+    }
+    expect(h.state.taskWrites).toEqual([{ epochs: [5], landed: true }]);
+    expect(h.state.landedTaskPatches[0]?.errorMessage).toBe('Database operation failed');
+  });
+
+  it.each([
+    '08006',
+    '08P01',
+    '40P01',
+    '57P01',
+    '57P02',
+    '57P03',
+    'CONNECT_TIMEOUT',
+    'CONNECTION_DESTROYED',
+    'CONNECTION_ENDED',
+    'ECONNRESET',
+    'ENOTFOUND',
+    REDIS_UNAVAILABLE_CODE,
+  ])('leaves the task open on %s', async (code) => {
+    const error = new Error('wrapper', { cause: fault(code) });
+    failQuery(error);
+    await expect(deliver(job())).rejects.toBe(error);
+    expect(h.state.taskWrites).toEqual([]);
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('retries a typed configuration store outage', async () => {
+    const error = new ConfigUnavailableError('get');
+    failQuery(error);
+    await expect(deliver(job())).rejects.toBe(error);
+    expect(h.state.taskWrites).toEqual([]);
+  });
+
+  it.each(['23505', '57014', '08', '57P04', 'EIO'])(
+    'fails immediately on %s despite misleading text',
+    async (code) => {
+      const error = Object.assign(new Error('CONNECTION_CLOSED 40001'), { code });
+      failQuery(error);
+      await expect(deliver(job())).rejects.toBeInstanceOf(UnrecoverableError);
+      expect(h.state.landedTaskPatches).toEqual([
+        expect.objectContaining({ status: 'failed', errorMessage: error.message }),
+      ]);
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(['Stop', 'Retry'])('drops a stamped advance after %s during backoff', async (action) => {
+    // A parked answer would pass the ordinary failed-task guard without the retry check.
+    const advance = job({ stepId, epoch: 5, formValues: { accepted: true } });
+    h.state.existingRow = { status: 'waiting_form', id: 'ts-1', round: 0 };
+    const error = fault('40P01');
+    failQuery(error);
+    await expect(deliver(advance)).rejects.toBe(error);
+    if (action === 'Stop') {
+      h.state.taskStatus = 'failed';
+      h.state.completedAt = new Date(advance.timestamp + 1);
+    } else h.state.taskEpoch++;
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.taskWrites).toEqual([]);
+    expect(h.state.stepPatches).toEqual([]);
+    expect(advanceStep).not.toHaveBeenCalled();
+  });
+
+  it('cannot fail an unstamped advance that never read an epoch', async () => {
+    const advance = job({ stepId });
+    advance.attemptsMade = 2;
+    const error = fault('08006');
+    vi.spyOn(db.query.tasks, 'findFirst').mockRejectedValueOnce(error);
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(h.state.taskWrites).toEqual([]);
+  });
+
+  it.each(['START', 'submit', 'overtaken'])(
+    'closes only the owned step when the retry fence fails after %s',
+    async (kind) => {
+      const start = kind === 'START';
+      const step = realPass(start ? 'epoch-chain-first' : stepId);
+      if (start) h.state.taskStatus = 'queued';
+      else Object.assign(h.state.existingRow!, { status: 'waiting_form', formValues: {} });
+      const attempt = start ? job({}, TASK_JOB_NAMES.START) : job({ stepId, formValues: {} });
+      const error = new DrizzleQueryError('select $1', ['private'], fault('40P01'));
+      vi.spyOn(step, 'detect').mockRejectedValueOnce(error);
+      vi.mocked(attempt.updateData).mockImplementationOnce(async () => {
+        if (kind === 'overtaken') {
+          h.state.taskEpoch++;
+          h.state.existingRow!.status = 'running';
+        }
+        throw new Error('write refused');
+      });
+      await expect(deliver(attempt)).rejects.toBeInstanceOf(UnrecoverableError);
+      expect(attempt.updateData).toHaveBeenCalledOnce();
+      if (kind === 'overtaken') {
+        expect(h.state.existingRow!.status).toBe('running');
+        expect(h.state.taskStatus).toBe('running');
+        expect(cleanup).not.toHaveBeenCalled();
+        return;
+      }
+      expect(h.state.existingRow).toMatchObject({
+        status: 'failed',
+        errorMessage: 'Database operation failed',
+        endedAt: expect.any(Date),
+      });
+      expect(h.state.taskStatus).toBe('failed');
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('refuses an unsafe redelivery if the queue cannot save the epoch', async () => {
+    const advance = job({ stepId });
+    vi.mocked(advance.updateData).mockRejectedValueOnce(new Error('write refused'));
+    const error = fault('08006');
+    failQuery(error);
+    await expect(deliver(advance)).rejects.toBeInstanceOf(UnrecoverableError);
+    expect(h.state.taskWrites).toEqual([{ epochs: [5], landed: true }]);
+    expect(h.state.landedTaskPatches[0]?.errorMessage).toBe(error.message);
+  });
+
+  it.each(['Stop', 'Retry'])('keeps an unstamped form answer out after %s', async (action) => {
+    const advance = job({ stepId, formValues: { accepted: true } });
+    const error = fault('40001');
+    vi.spyOn(db.query.repositories, 'findFirst').mockRejectedValueOnce(error);
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(advance.updateData).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ epoch: 5 }),
+    );
+    h.state.existingRow = { status: 'waiting_form', id: 'ts-1', round: 0 };
+    if (action === 'Stop') {
+      h.state.taskStatus = 'failed';
+      h.state.completedAt = new Date(advance.timestamp + 1);
+    } else h.state.taskEpoch++;
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.taskWrites).toEqual([]);
+    expect(h.state.stepPatches).toEqual([]);
+    expect(advanceStep).not.toHaveBeenCalled();
+  });
+
+  it.each([5, 6])('only claims the queued START on its original epoch (now %i)', async (epoch) => {
+    h.state.taskStatus = 'queued';
+    const start = job({}, TASK_JOB_NAMES.START);
+    const error = fault('57P01');
+    vi.spyOn(db.query.repositories, 'findFirst').mockRejectedValueOnce(error);
+    await expect(deliver(start)).rejects.toBe(error);
+    expect(h.state.taskWrites).toEqual([]);
+    h.state.taskEpoch = epoch;
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(h.state.events).toEqual(epoch === 5 ? ['task.running'] : []);
+    expect(advanceStep).toHaveBeenCalledTimes(epoch === 5 ? 1 : 0);
+  });
+
+  it.each([false, true])(
+    'finishes a retried ADVANCE park without re-entering the form (autoSubmit %s)',
+    async (autoSubmit) => {
+      const step = realPass(stepId);
+      const schema = {
+        title: 'Review',
+        fields: [],
+        autoSubmit,
+        submitAction: autoSubmit ? 'submit' : 'retry',
+      };
+      Object.assign(h.state.existingRow!, { formSchema: schema, pauseFormOnRetry: true });
+      const apply = vi.spyOn(step, 'apply');
+      const advance = job();
+      const error = fault('40P01');
+      h.state.onTaskWrite = (patch) => {
+        if (patch.status === 'waiting_user') throw error;
+      };
+      await expect(deliver(advance)).rejects.toBe(error);
+      const marker = h.state.existingRow!.waitingStartedAt;
+      expect(marker).toBeInstanceOf(Date);
+      expect(h.state.taskStatus).toBe('running');
+      h.state.onTaskWrite = () => {};
+      await deliver({ ...advance, attemptsMade: 1 } as Job);
+      expect(h.state.taskStatus).toBe('waiting_user');
+      expect(h.state.events).toEqual(['step.waiting_form']);
+      expect(h.state.existingRow).toMatchObject({
+        status: 'waiting_form',
+        formSchema: schema,
+        formValues: null,
+        pauseFormOnRetry: false,
+      });
+      expect(h.state.existingRow!.waitingStartedAt).toBe(marker);
+      expect(h.state.stepPatches.filter((p) => p.status === 'waiting_form')).toHaveLength(1);
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
+  it('re-enters a form parked before the retried job was queued', async () => {
+    const step = realPass(stepId);
+    const parkedAt = new Date(Date.now() - 60_000);
+    Object.assign(h.state.existingRow!, {
+      status: 'waiting_form',
+      waitingStartedAt: parkedAt,
+      formSchema: { title: 'Review', fields: [], autoSubmit: true, submitAction: 'submit' },
+      pauseFormOnRetry: false,
+    });
+    const apply = vi.spyOn(step, 'apply');
+    await deliver({ ...job(), attemptsMade: 1 } as Job);
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it('finishes a claimed START form park on redelivery without replacing its marker', async () => {
+    const first = realPass('epoch-chain-first');
+    h.state.taskStatus = 'queued';
+    h.state.existingRow!.formSchema = { title: 'Review', fields: [], submitAction: 'retry' };
+    const apply = vi.spyOn(first, 'apply');
+    const start = job({}, TASK_JOB_NAMES.START);
+    const error = fault('40P01');
+    h.state.onTaskWrite = (patch) => {
+      if (patch.status === 'waiting_user') throw error;
+    };
+    await expect(deliver(start)).rejects.toBe(error);
+    expect(h.state.existingRow).toMatchObject({
+      status: 'waiting_form',
+      waitingStartedAt: expect.any(Date),
+    });
+    const marker = h.state.existingRow!.waitingStartedAt;
+    expect(h.state.taskStatus).toBe('running');
+    h.state.onTaskWrite = () => {};
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(h.state.taskStatus).toBe('waiting_user');
+    expect(h.state.events).toEqual(['task.running', 'step.waiting_form']);
+    expect(h.state.existingRow!.waitingStartedAt).toBe(marker);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each([5, 6])('recovers a claimed START only at its original epoch (now %i)', async (epoch) => {
+    h.state.taskStatus = 'queued';
+    h.state.currentStepId = 'epoch-chain-first';
+    const start = job({ epoch: 5 }, TASK_JOB_NAMES.START);
+    const error = fault('40P01');
+    vi.mocked(advanceStep)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({
+        status: 'done',
+        row: { id: 'ts-1', round: 0 },
+        output: null,
+      } as never);
+    await expect(deliver(start)).rejects.toBe(error);
+    h.state.taskEpoch = epoch;
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(h.state.events.filter((e) => e === 'task.running')).toHaveLength(1);
+    expect(advanceStep).toHaveBeenCalledTimes(epoch === 5 ? 2 : 1);
+    if (epoch === 5) {
+      expect(h.state.add).toHaveBeenCalledWith(
+        TASK_JOB_NAMES.ADVANCE_STEP,
+        expect.objectContaining({ stepId: 'epoch-chain-next', epoch: 5 }),
+        expect.anything(),
+      );
+    } else expect(h.state.add).not.toHaveBeenCalled();
+  });
 });
 
 describe('a task job that fails', () => {

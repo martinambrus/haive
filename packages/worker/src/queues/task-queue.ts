@@ -25,6 +25,7 @@ import {
   finalizeAttempts,
   withAttemptOwner,
 } from '../step-engine/steps/workflow/_fix-attempts.js';
+import { retryableTaskError } from '../task-retry.js';
 import { REDIS_UNAVAILABLE_CODE } from '@haive/shared/constants';
 import { composedLspAllowedSet } from '@haive/shared/cli-preferred-provider';
 import { ExecutionContractError } from '@haive/shared/modularity';
@@ -48,11 +49,11 @@ import {
   clearIntegrationWaitCause,
   type IntegrationBlock,
 } from '../step-engine/step-integrations.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import { safeProcessor } from './safe-processor.js';
 import { removeNoFollow } from '@haive/shared/fs-safe';
-import { DelayedError, Queue, Worker, type Job } from 'bullmq';
+import { DelayedError, Queue, UnrecoverableError, Worker, type Job } from 'bullmq';
 import Docker from 'dockerode';
 import {
   and,
@@ -280,6 +281,7 @@ import {
 import { resetStepAndDownstream } from './_step-reset.js';
 import {
   foldAbandonedPark,
+  foldCliParkOnResume,
   foldOrphanedCliParkOnBoot,
   foldOtherTaskParks,
   markCliParkBegin,
@@ -312,9 +314,26 @@ interface HeldTask {
   /** The epoch the job read the task at, before resolving the rest of its context. */
   readEpoch?: number;
   /** A START's claim landed, so the task is one this job started. */
-  claimed?: boolean;
+  claimedStepId?: string;
   /** The queue gives this job no further attempt after this one. */
-  lastAttempt?: boolean;
+  lastAttempt: boolean;
+  /** Only the runner can identify a step it left open for redelivery. */
+  retryStepRowId?: string;
+  /** A hand-off error must not send an unfinished side effect through the runner again. */
+  verifyBeforeRetry?: string;
+  /** The original enqueue time distinguishes a later Stop from an answer sent after failure. */
+  retryTimestamp?: number;
+  expectedEpoch?: number;
+}
+
+function stepRetryOptions(held: HeldTask) {
+  return {
+    canRetry: !held.lastAttempt,
+    onRetryStep(rowId: string, action: 'open' | 'verify') {
+      if (action === 'verify') held.verifyBeforeRetry = rowId;
+      else held.retryStepRowId = rowId;
+    },
+  };
 }
 
 async function resolveTaskContext(
@@ -325,8 +344,39 @@ async function resolveTaskContext(
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
   });
-  if (!task) return null;
-  if (held) held.readEpoch = task.orchestrationEpoch ?? 0;
+  if (!task) {
+    if (held) logger.warn({ taskId }, 'task job skipped: task not found');
+    return null;
+  }
+  if (held) {
+    held.readEpoch = task.orchestrationEpoch ?? 0;
+    // Epoch guard: a retry/reset bumps the task's orchestration epoch, so a START or advance-step
+    // job that explicitly carries an OLDER epoch is stale — skip it. This enforces the
+    // "a retry stops in-flight work first" invariant: it invalidates queued/duplicate jobs
+    // from before the retry, while still allowing a legit same-epoch stalled-recovery
+    // re-delivery (which the same-step concurrency guard below cannot tell apart). A job
+    // with no epoch (un-stamped / pre-deploy enqueue) is allowed — never falsely skipped.
+    // Stop preserves the epoch. A retry of an old answer must not use the exception
+    // that lets a fresh submit reopen a failed task, even if its form is still parked.
+    if (
+      (held.expectedEpoch != null && held.expectedEpoch !== held.readEpoch) ||
+      (held.retryTimestamp != null &&
+        task.status === 'failed' &&
+        task.completedAt != null &&
+        task.completedAt.getTime() > held.retryTimestamp)
+    ) {
+      logger.info(
+        {
+          taskId,
+          jobEpoch: held.expectedEpoch,
+          taskEpoch: held.readEpoch,
+          taskStatus: task.status,
+        },
+        'task job skipped: superseded before pickup',
+      );
+      return null;
+    }
+  }
 
   let repoPath: string | null = null;
   if (task.repositoryId) {
@@ -3715,14 +3765,11 @@ function readFixLoopGateAction(
 async function handleStartTask(
   db: Database,
   payload: TaskJobPayload,
-  held?: HeldTask,
+  held: HeldTask,
 ): Promise<void> {
   const ctx = await resolveTaskContext(db, payload.taskId, held);
-  if (held && ctx) held.ctx = ctx;
-  if (!ctx) {
-    logger.warn({ taskId: payload.taskId }, 'start-task: task not found');
-    return;
-  }
+  if (!ctx) return;
+  held.ctx = ctx;
   if (ctx.deadAt) {
     logger.info({ taskId: ctx.taskId }, 'start-task skipped: the task is dead');
     return;
@@ -3778,7 +3825,7 @@ async function handleStartTask(
     );
     return;
   }
-  if (held) held.claimed = true;
+  held.claimedStepId = first.metadata.id;
   let startProviders: CliProviderRecord[] | undefined;
   await checkPinnedStepPersonas({
     db,
@@ -3817,6 +3864,7 @@ async function handleStartTask(
     });
     const providers = await loadProviders(db, ctx.userId);
     const result = await advanceStep({
+      ...stepRetryOptions(held),
       db,
       taskId: ctx.taskId,
       userId: ctx.userId,
@@ -3836,6 +3884,7 @@ async function handleStartTask(
       epoch: ctx.orchestrationEpoch,
       moduleDeactivation,
     });
+    held.verifyBeforeRetry = result.verifyBeforeRetry;
     await handleResult(db, ctx, first.metadata.id, result);
   } finally {
     release();
@@ -3902,16 +3951,13 @@ const FAILED_ADVANCE_SKIPPED = 'advance-step skipped: the task failed and nothin
 async function handleAdvanceStep(
   db: Database,
   payload: TaskJobPayload,
-  jobId?: string,
-  jobTimestamp?: number,
-  held?: HeldTask,
+  jobId: string | undefined,
+  jobTimestamp: number | undefined,
+  held: HeldTask,
 ): Promise<void> {
-  const ctx = await resolveTaskContext(db, payload.taskId);
-  if (held && ctx) held.ctx = ctx;
-  if (!ctx) {
-    logger.warn({ taskId: payload.taskId }, 'advance-step: task not found');
-    return;
-  }
+  const ctx = await resolveTaskContext(db, payload.taskId, held);
+  if (!ctx) return;
+  held.ctx = ctx;
   // Terminal task: nothing may advance it, ever. Cancel does not purge the task's queued or
   // delayed advance jobs, so a park loop kept ticking on a cancelled task and the park's own
   // pointer stamp (markTaskRunningWithStep, which clears completedAt by design for auto-resume)
@@ -3936,26 +3982,10 @@ async function handleAdvanceStep(
     throw new Error('advance-step requires stepId');
   }
 
+  // A claimed START owes only a running task its first hand-off. A park that
+  // committed despite a lost reply must keep its marker and its waiting status.
+  if (held.claimedStepId && ctx.status !== 'running') return;
   const round = payload.round ?? 0;
-
-  // Epoch guard: a retry/reset bumps the task's orchestration epoch, so an advance-step
-  // job that explicitly carries an OLDER epoch is stale — skip it. This enforces the
-  // "a retry stops in-flight work first" invariant: it invalidates queued/duplicate jobs
-  // from before the retry, while still allowing a legit same-epoch stalled-recovery
-  // re-delivery (which the same-step concurrency guard below cannot tell apart). A job
-  // with no epoch (un-stamped / pre-deploy enqueue) is allowed — never falsely skipped.
-  if (payload.epoch != null && payload.epoch < ctx.orchestrationEpoch) {
-    logger.warn(
-      {
-        taskId: ctx.taskId,
-        stepId: payload.stepId,
-        jobEpoch: payload.epoch,
-        taskEpoch: ctx.orchestrationEpoch,
-      },
-      'advance-step skipped: stale orchestration epoch (a retry/reset superseded this job)',
-    );
-    return;
-  }
 
   // Every advance with no answer is queued for the step the task points at, so one for a step and
   // round it has moved past is left over, such as one queued before a restart for a row boot
@@ -4157,19 +4187,32 @@ async function handleAdvanceStep(
     return;
   }
 
+  // The park already spent the one-shot pause. Re-entering the runner on a
+  // lost hand-off could auto-submit the form or invalidate an answer in flight.
+  // A retry finishes only a park written after its job was queued. An older park
+  // is what the job came for (an auto-continue wake-up), so it runs normally.
+  const resumePark =
+    (held.claimedStepId ||
+      (held.retryTimestamp != null &&
+        existing?.waitingStartedAt != null &&
+        existing.waitingStartedAt.getTime() >= held.retryTimestamp)) &&
+    payload.formValues == null &&
+    existing?.status === 'waiting_form' &&
+    existing.waitingStartedAt != null;
   const stale = staleSubmitAction(existing, payload.formValues != null, jobTimestamp, ctx.status);
   if (stale !== 'proceed') {
     logger.warn(
       { taskId: ctx.taskId, stepId: payload.stepId, round, jobId, stale },
       'advance-step skipped: a submit sent before this form was reopened',
     );
-    if (stale === 'repark' && existing) {
-      await handleResult(db, ctx, payload.stepId, {
-        status: 'waiting_form',
-        row: existing,
-        formSchema: existing.formSchema as FormSchema,
-      });
-    }
+    if (stale === 'drop') return;
+  }
+  if ((resumePark || stale === 'repark') && existing) {
+    await handleResult(db, ctx, payload.stepId, {
+      status: 'waiting_form',
+      row: existing,
+      formSchema: existing.formSchema as FormSchema,
+    });
     return;
   }
 
@@ -4221,7 +4264,7 @@ async function handleAdvanceStep(
     return;
   }
   if (entryGuard.kind === 'retry') {
-    if (held?.lastAttempt) {
+    if (held.lastAttempt) {
       await failStepTransition(
         db,
         ctx,
@@ -4737,6 +4780,7 @@ async function handleAdvanceStep(
       moduleDeactivation ?? (await moduleDeactivationMessage(db, payload.stepId, { lock: true }));
     const providers = await loadProviders(db, ctx.userId);
     const result = await advanceStep({
+      ...stepRetryOptions(held),
       db,
       taskId: ctx.taskId,
       userId: ctx.userId,
@@ -4758,6 +4802,7 @@ async function handleAdvanceStep(
       epoch: ctx.orchestrationEpoch,
       moduleDeactivation: moduleDecision,
     });
+    held.verifyBeforeRetry = result.verifyBeforeRetry;
     await handleResult(db, ctx, payload.stepId, result);
   } finally {
     // Drop the slot reservation this step's admission took. The boot path already releases it
@@ -5711,8 +5756,11 @@ async function handleCleanupRepoResources(
   await dropRepoCleanupRow(db, payload.cleanupId);
 }
 
+/** A START whose job data fenceTaskRetry stamped after it claimed the first step. */
+type ClaimedStartPayload = TaskJobPayload & { claimedStart?: true };
+
 type TaskWorkerPayload =
-  | TaskJobPayload
+  | ClaimedStartPayload
   | AbortLeftMergePayload
   | UndoLeftMergePayload
   | RepoRagCleanupPayload
@@ -5787,10 +5835,20 @@ async function takeStepHold(key: string): Promise<() => void> {
 /** One task-queue job. The hold is taken outside the job's own try: a deferral is not a failure,
  *  and that catch fails the task. */
 export async function processTaskJob(job: Job<TaskWorkerPayload>, token?: string): Promise<void> {
+  // Only a START that already claimed its first step carries the marker, that step and epoch.
+  // Resume it under the same hold and attempt budget as an ordinary advance. An epoch alone
+  // does not prove a claim: the marker is written only by fenceTaskRetry.
+  const payload = job.data as ClaimedStartPayload;
+  const claimedStepId =
+    job.name === TASK_JOB_NAMES.START && payload.claimedStart === true && payload.epoch != null
+      ? payload.stepId
+      : undefined;
   const release =
-    job.name === TASK_JOB_NAMES.ADVANCE_STEP ? await holdStepAdvance(job, token) : null;
+    job.name === TASK_JOB_NAMES.ADVANCE_STEP || claimedStepId
+      ? await holdStepAdvance(job, token)
+      : null;
   try {
-    await runTaskJob(job);
+    await runTaskJob(job, claimedStepId);
   } catch (err) {
     if (err instanceof RevivalBusy || err instanceof MaintenanceStateUnreadable) {
       logger.info(
@@ -5808,10 +5866,117 @@ export async function processTaskJob(job: Job<TaskWorkerPayload>, token?: string
   }
 }
 
-async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
+async function hasDurableStepOutcome(db: Database, rowId: string): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({
+        status: schema.taskSteps.status,
+        waitingStartedAt: schema.taskSteps.waitingStartedAt,
+      })
+      .from(schema.taskSteps)
+      .where(eq(schema.taskSteps.id, rowId))
+      .limit(1);
+    if (!row) return false;
+    return (
+      row.status === 'done' ||
+      row.status === 'failed' ||
+      row.status === 'skipped' ||
+      (row.waitingStartedAt != null &&
+        (row.status === 'waiting_form' || row.status === 'waiting_cli' || row.status === 'pending'))
+    );
+  } catch (err) {
+    logger.warn({ rowId, ...safeErrorDetails(err) }, 'could not confirm step outcome for retry');
+    return false;
+  }
+}
+
+async function fenceTaskRetry(
+  job: Job<TaskWorkerPayload>,
+  payload: TaskJobPayload,
+  held: HeldTask,
+): Promise<boolean> {
+  // START, first submits and clarifications can arrive unstamped. Persist the
+  // original pickup epoch, never a later reset's, across backoff and worker death.
+  // Before the first successful task read there is no ownership to preserve.
+  if (held.readEpoch === undefined) return true;
+  const stamped = payload as ClaimedStartPayload;
+  if (
+    payload.epoch != null &&
+    (!held.claimedStepId ||
+      (payload.stepId === held.claimedStepId && stamped.claimedStart === true))
+  )
+    return true;
+  try {
+    await job.updateData({
+      ...payload,
+      epoch: held.readEpoch,
+      ...(held.claimedStepId
+        ? { stepId: held.claimedStepId, round: 0, claimedStart: true as const }
+        : {}),
+    });
+    return true;
+  } catch (err) {
+    logger.warn(
+      { taskId: payload.taskId, jobId: job.id, ...safeErrorDetails(err) },
+      'could not fence task retry',
+    );
+    return false;
+  }
+}
+
+/** A refused retry save ends the pass the runner left open. Lock the step
+ *  before the task, as Retry does, so a lost epoch or a Stop preserves both. */
+async function failUnfencedPass(
+  db: Database,
+  taskId: string,
+  epoch: number,
+  rowId: string,
+  message: string,
+): Promise<void> {
+  const failed = await db.transaction(async (tx) => {
+    const open = and(
+      eq(schema.taskSteps.id, rowId),
+      eq(schema.taskSteps.taskId, taskId),
+      inArray(schema.taskSteps.status, ['pending', 'running', 'waiting_cli', 'waiting_form']),
+    );
+    const [row] = await tx
+      .select({ id: schema.taskSteps.id })
+      .from(schema.taskSteps)
+      .where(open)
+      .for('no key update');
+    if (!(await writeTaskFailed(tx, taskId, message, epoch, OPEN_TASK_STATUSES))) return false;
+    if (row) {
+      await foldCliParkOnResume(tx, rowId);
+      const now = new Date();
+      await tx
+        .update(schema.taskSteps)
+        .set({
+          status: 'failed',
+          statusMessage: null,
+          errorMessage: scrubWorkerErrorPaths(message),
+          endedAt: now,
+          updatedAt: now,
+          integrationWait: null,
+          aiFixContext: null,
+          ...CLEAR_STEP_USAGE_STAMP,
+        })
+        .where(open)
+        .returning({ id: schema.taskSteps.id });
+    }
+    return true;
+  });
+  if (failed) await settleFailedTask(db, taskId);
+}
+
+async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): Promise<void> {
   const db = getDb();
-  const held: HeldTask = {};
-  held.lastAttempt = (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1);
+  const payload = job.data as TaskJobPayload;
+  const held: HeldTask = {
+    lastAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
+    retryTimestamp: job.attemptsMade > 0 ? job.timestamp : undefined,
+    expectedEpoch: payload.epoch,
+    claimedStepId,
+  };
   try {
     if (job.name === RESTORE_CLEANUP) {
       await cleanupDiscardedRestore(db, job.data as RestoreCleanup);
@@ -5842,10 +6007,9 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
       return;
     }
 
-    const payload = job.data as TaskJobPayload;
-    if (job.name === TASK_JOB_NAMES.START) {
+    if (job.name === TASK_JOB_NAMES.START && !claimedStepId) {
       await handleStartTask(db, payload, held);
-    } else if (job.name === TASK_JOB_NAMES.ADVANCE_STEP) {
+    } else if (job.name === TASK_JOB_NAMES.ADVANCE_STEP || claimedStepId) {
       await handleAdvanceStep(db, payload, job.id, job.timestamp, held).catch((err: unknown) => {
         if (!(err instanceof NewWorkHeld)) throw err;
         logger.info(
@@ -5875,30 +6039,30 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
       err instanceof GuardRetry
     )
       throw err;
-    const message = safeErrorMessage(err);
-    const taskId = (job.data as TaskJobPayload).taskId;
-    logger.error({ taskId, jobName: job.name, err }, 'task job failed');
+    const { taskId, stepId, round } = payload;
+    const advances = job.name === TASK_JOB_NAMES.START || job.name === TASK_JOB_NAMES.ADVANCE_STEP;
+    const deadTask = err instanceof UnresolvedStepError || err instanceof ExecutionContractError;
     if (
-      taskId &&
-      job.name !== RESTORE_CLEANUP &&
-      job.name !== TASK_JOB_NAMES.CLEANUP_REPO_RAG &&
-      job.name !== TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES &&
-      job.name !== TASK_JOB_NAMES.ABORT_LEFT_MERGE &&
-      job.name !== TASK_JOB_NAMES.UNDO_LEFT_MERGE &&
-      job.name !== TASK_JOB_NAMES.SETTLE_STOPPED
+      advances &&
+      !deadTask &&
+      !held.lastAttempt &&
+      retryableTaskError(err) &&
+      (!held.verifyBeforeRetry || (await hasDurableStepOutcome(db, held.verifyBeforeRetry))) &&
+      (await fenceTaskRetry(job, payload, held))
     ) {
+      logger.error({ taskId, jobName: job.name, err }, 'task job failed; retrying');
+      throw err;
+    }
+    const message = safeErrorMessage(err);
+    logger.error({ taskId, jobName: job.name, err }, 'task job failed');
+    if (taskId && advances) {
       // Only at the epoch this job holds the task at: a Retry that moved it on owns it now.
-      const epoch =
-        held.ctx?.orchestrationEpoch ?? (job.data as TaskJobPayload).epoch ?? held.readEpoch;
-      // A START that claimed nothing holds no task: it fails only one nobody has started, and none
-      // when it read no epoch, since it cannot tell a Retry's newer generation from its own.
-      const unclaimed = job.name === TASK_JOB_NAMES.START && !held.claimed;
-      if (!unclaimed || epoch !== undefined) {
-        if (
-          (err instanceof UnresolvedStepError || err instanceof ExecutionContractError) &&
-          epoch !== undefined
-        ) {
-          const { stepId, round } = job.data as TaskJobPayload;
+      // An unstamped job whose task read failed has no epoch at which it may write.
+      const epoch = held.ctx?.orchestrationEpoch ?? payload.epoch ?? held.readEpoch;
+      // A START that claimed nothing holds no task: it fails only one nobody has started.
+      const unclaimed = job.name === TASK_JOB_NAMES.START && !held.claimedStepId;
+      if (epoch !== undefined) {
+        if (deadTask) {
           const dead = await markTaskDeadFromJob(
             db,
             taskId,
@@ -5923,10 +6087,20 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
           if (dead) return;
         }
         const statuses = unclaimed ? STARTABLE_TASK_STATUSES : OPEN_TASK_STATUSES;
-        await markTaskFailed(db, taskId, message, epoch, statuses).catch((cleanupErr) => {
+        const failure = held.retryStepRowId
+          ? failUnfencedPass(db, taskId, epoch, held.retryStepRowId, message)
+          : markTaskFailed(db, taskId, message, epoch, statuses);
+        await failure.catch((cleanupErr) => {
           logger.warn({ err: cleanupErr, taskId }, 'markTaskFailed during catch failed');
         });
       }
+    }
+    // BullMQ would otherwise deliver permanent failures again, including
+    // answers that could reopen the very task this catch just failed.
+    if (advances && !held.lastAttempt) {
+      // The original was logged above. Its display copy can contain tool
+      // output and the new BullMQ error no longer carries its log policy.
+      throw Object.assign(new UnrecoverableError(message), { [LOG_DETAILS_ONLY]: true });
     }
     throw err;
   }
@@ -5948,7 +6122,7 @@ export function startTaskWorker(): Worker<TaskWorkerPayload> {
     logger.info({ jobId: job.id, name: job.name }, 'task job completed');
   });
   worker.on('failed', (job, err) => {
-    logger.warn({ jobId: job?.id, name: job?.name, err }, 'task job failed');
+    logger.warn({ jobId: job?.id, jobName: job?.name, err }, 'task job failed');
   });
 
   return worker;

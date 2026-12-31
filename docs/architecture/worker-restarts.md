@@ -568,12 +568,16 @@ queued, a task a repository deletion cancelled — logs and returns, where it us
 task from its first step or revive a cancelled one. The pointer is load-bearing: a task Retry
 leaves it on the step that failed, so under a pause the advance START queues for a first step
 already `done` read the chain as moved and was dropped, leaving a `running` task nothing drove. A
-START that throws before its claim fails the task only while it is still `queued` at
-the epoch it read, since a Retry can re-queue the task in between, and fails nothing when it could
-not read the task at all; `markTaskFailed` never writes over `cancelled` or `completed` from any
-caller. Once START has claimed, its redelivery is
-no longer a recovery path: a START that dies after the claim is recovered by the reconcile and the
-re-driver above, as any advance is.
+START that throws before its claim retries a transient error while attempts remain and the
+retry can be fenced. Otherwise it fails the task only while it is still `queued` at
+the epoch it read, since a Retry can re-queue the task in between. It fails nothing without
+a carried or observed epoch. `markTaskFailed` never writes over `cancelled` or `completed` from any
+caller. When a claimed START qualifies for retry, `fenceTaskRetry` saves the first step id,
+epoch and `claimedStart: true` on START. Only a redelivery carrying all three takes the
+advance hold and resumes that step at the original epoch with the
+remaining attempts. A form already parked on a still-running task needs only its task hand-off,
+so the original marker survives. A crash before the job saves its claim leaves the reconcile
+and the re-driver above responsible for recoverable rows.
 
 **A duplicate delivery re-drives the hand-off the step finished with.** A loop_back hand-off for a
 round the task has already left, or one whose fix-loop gate is already parked, is refused before it
@@ -634,7 +638,44 @@ failed) waits for the holder in this process instead: running beside it is what 
 and failing the attempt could lose it, since its three attempts (backed off 5 s, then 10 s) run out
 long before a holder's apply does. The hold is
 taken outside the job's own catch, since that
-catch fails the task, and it is per process, like the queue's single worker. A deferred advance can
+catch can fail the task, and it is per process, like the queue's single worker. START and advance
+jobs use the backoff above for coded connection losses, configuration store outages,
+serialization failures, deadlocks and database shutdowns that reach the job catch.
+Before retrying an unstamped job that read the task, the worker saves its pickup epoch on
+the job. If that save fails after the runner left a step open for retry, one transaction
+locks the step first and fails both rows at the pickup epoch with the original sanitized
+error. A permanent job error or an exhausted retry budget takes the ordinary failure path.
+Without a carried or observed epoch the catch
+cannot fail the task.
+
+Before such a retry, the job confirms the step's outcome with a fresh read (a terminal step, or a
+park with its wait marker) when `advanceStep` throws after a phase that cannot be
+replayed or a hand-off fails after it returns `done`, `skipped`, `failed`, `loop_back` or `revise`.
+A normal `waiting_cli` (including a fan-out re-park), `waiting_form`, `deferred`, `claim_blocked`
+or `integration_blocked` result can retry its hand-off without that check. The hand-off itself
+may still need to write the wait marker. Redelivery resumes the step and reuses any live run.
+
+The runner can leave a step open for a transient retry during pending admission, detect,
+form preparation before parking, generator CLI dispatch or a `waiting_cli` continuation only
+until the pass does work that cannot be replayed. A later dispatch or reopened-form detect
+that throws after `apply` follows ordinary failure handling. A failed generator enqueue
+tries to supersede its reservation. A retried ADVANCE with no answer that finds `waiting_form` with
+`waiting_started_at` set at or after the job was queued finishes only the hand-off, preserving the original marker and
+the manual pause even when the form would otherwise auto-submit.
+Boot resets or demotes a running row as described above. A retry, like stalled redrive, keeps
+the row, its generation, saved inputs and receipts. Live runs retain their normal barriers.
+If the done write throws, the runner checks that it landed before allowing hand-off replay.
+All other phases keep ordinary failure handling. An unanswered park belongs to the person.
+No `apply` is retried, a CLI continuation's included: repeating it can repeat a write or lose
+its result (plan chat commits its patch before it saves the reply). Gate 3
+can commit an answered form's changes before the verification stamp lands. Mining dispatch
+releases unsent agents as failed, so replay can fold results from agents that never ran.
+DAG dispatch and merge can leave outstanding claims or repository changes. AI-fix dispatch
+preserves the diagnosis that prompted the repair. During mining or loop reply consumption,
+the pending dispatch or final verdict
+can exist only in memory. Cancellation, ownership loss and special park signals keep their
+own handlers. The final attempt uses the existing step failure message and fix-loop routing.
+A deferred advance can
 then run after the pass it waited behind failed the step, so an advance on a `failed` task is
 dropped (`failedTaskRefusesAdvance`): a Retry, a Resume and the allowance auto-resume each set the
 task `running` first. An answer submitted to a form still parked is the one exception, since
@@ -1008,7 +1049,7 @@ for the job's own catch too, which fails the task only at the epoch the job hold
 read, or the one a reset the job made itself moved it to, and only from an open status, so a Stop that
 failed the task (which moves no epoch) keeps its error and `completed_at`. Such a reset (a fix-loop re-entry, a
 revise, boot recovery's) compare-and-swaps that epoch in the write that bumps it, kept last as the
-api Retry keeps its own, and a lost swap rolls the whole reset back and hands nothing off. The hand-off after it points the task at the target only while the task is still at that epoch, and the job for the target is enqueued after the commit; a process that dies between the two leaves the pointer moved with no job, which the stalled re-drive finds and runs with the recorded diagnosis (`custom-fix-recovery-db.test.ts` pins it for loop_back; an enqueue that throws inside a live job fails the task through the job's catch instead), and a
+api Retry keeps its own, and a lost swap rolls the whole reset back and hands nothing off. The hand-off after it points the task at the target only while the task is still at that epoch, and the job for the target is enqueued after the commit; a process that dies between the two leaves the pointer moved with no job, which the stalled re-drive finds and runs with the recorded diagnosis (`custom-fix-recovery-db.test.ts` pins it for loop_back; a transient enqueue failure can also leave recovery to the sweep once the original job's epoch or pointer is stale), and a
 fix round's request and `started` event are written in the same transaction, since a round a Retry overtook
 would otherwise count toward the cap. A new round usually has no row to reset, so no swap is taken; when a stale
 row exists at the next round, loop_back and gate Continue both reset it (from the first row of the target-to-end range that exists there, since a validation-only round has no target row; see [Fix loop](fix-loop.md)) inside that transaction and take the swap
@@ -1205,7 +1246,9 @@ poller stamps that returned epoch directly: reading it back after commit could a
 concurrent Retry's epoch or lose the stamp on a read failure. A failed transaction retains
 the old epoch and watch, and its caller queues nothing.
 
-A first form submit carries no epoch on purpose, so it cannot be fenced. `isStaleSubmit` drops one that
+A first form submit carries no epoch on purpose. An infrastructure retry after pickup carries the epoch the job read.
+It drops an answer if the task failed after the job was queued. An answer sent after failure
+still goes through the usual form and gate checks. `isStaleSubmit` drops one that
 lands on a form parked after the job was queued, such as a form a `ReopenStepFormError` reopened,
 which would otherwise answer the new form with what was typed into the old one.
 

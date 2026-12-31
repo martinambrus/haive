@@ -1029,6 +1029,24 @@ it('real git leaves a no-change branch unmerged while a sibling commit lands onc
   }
 });
 
+it('fails a DAG coder dispatch on 40P01 even with a task attempt left', async () => {
+  const h = fixture([issue('A', { outcome: 'pending' })]);
+  Object.assign(h.step, { taskId: 'task', stepId: 'custom.execute', detectOutput: {} });
+  const enqueue = vi
+    .spyOn(h.params.deps, 'enqueueCliInvocation')
+    .mockRejectedValueOnce(Object.assign(new Error('enqueue failed'), { code: '40P01' }));
+  const result = await advanceStep({
+    ...h.params,
+    db: h.db,
+    repoPath: '/repo',
+    stepDef: h.stepDef,
+    moduleDeactivation: null,
+    canRetry: true,
+  } as never);
+  expect(enqueue).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({ status: 'failed', row: { status: 'failed' } });
+});
+
 it.each([undefined, 'fail-step', 'record-and-continue'])(
   'apply publishes counts only for the opt-in policy (%s)',
   async (policy) => {

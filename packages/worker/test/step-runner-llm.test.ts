@@ -2270,6 +2270,36 @@ describe('prepare park control', () => {
     },
   );
 
+  it.each([false, true])(
+    'retries a generator dispatch after releasing a 40P01 enqueue (preForm %s)',
+    async (preForm) => {
+      const state = freshState();
+      const stepDef = baseStep();
+      stepDef.llm = { ...stepDef.llm!, preForm };
+      const error = Object.assign(new Error('enqueue failed'), { code: '40P01' });
+      const enqueue = vi.fn().mockRejectedValueOnce(error);
+      const params = {
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef,
+        providers: [makeProvider()],
+        canRetry: true,
+        deps: { enqueueCliInvocation: enqueue },
+      };
+      await expect(advanceStep(params)).rejects.toBe(error);
+      expect(state.updates).toContainEqual(
+        expect.objectContaining({ table: 'cli_invocations', supersededAt: expect.any(Date) }),
+      );
+      expect(state.taskStepRow.status).toBe('running');
+      await expect(advanceStep(params)).resolves.toMatchObject({ status: 'waiting_cli' });
+      expect(enqueue).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it('keeps ordinary core preparation dispatching', async () => {
     const state = freshState();
     const stepDef = baseStep();

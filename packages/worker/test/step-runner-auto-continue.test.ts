@@ -520,7 +520,10 @@ function run(
   state: MockState,
   stepDef: StepDefinition,
   formValues?: Record<string, unknown>,
-  dispatch: Pick<Parameters<typeof advanceStep>[0], 'providers' | 'deps' | 'epoch' | 'round'> = {},
+  dispatch: Pick<
+    Parameters<typeof advanceStep>[0],
+    'providers' | 'deps' | 'epoch' | 'round' | 'canRetry'
+  > = {},
 ) {
   return advanceStep({
     db: makeMockDb(state),
@@ -2336,6 +2339,25 @@ describe('App session stale preview', () => {
       expect(state.appSessionEvent?.payload).not.toHaveProperty('defaults');
     },
   );
+});
+
+it('fails the reopened form row when detect throws transiently after apply', async () => {
+  const state = freshState();
+  const def = makeStep({ form: () => ZERO_FIELD_FORM });
+  const error = Object.assign(new Error('refresh failed'), { code: '40001' });
+  const detect = vi.spyOn(def, 'detect').mockResolvedValueOnce({}).mockRejectedValueOnce(error);
+  def.apply = async () => {
+    throw new ReopenStepFormError();
+  };
+
+  expect((await run(state, def, {}, { canRetry: true })).status).toBe('failed');
+  expect(detect).toHaveBeenCalledTimes(2);
+  expect(state.taskStepRow).toMatchObject({
+    status: 'failed',
+    errorMessage: error.message,
+    pauseFormOnRetry: true,
+    formValues: null,
+  });
 });
 
 it.each([false, true])(
