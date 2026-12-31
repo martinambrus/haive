@@ -194,7 +194,8 @@ it('reports a failed inspection of the exited runner before resume admission', a
   const result = ensureDdevStarted(task, subpath);
   await expect(result).rejects.toBeInstanceOf(DdevRunnerStartError);
   await expect(result).rejects.toMatchObject({ cause, message: cause.message });
-  await expect(result).rejects.toSatisfy((error: Error) => !(LOG_DETAILS_ONLY in error));
+  await expect(result).rejects.toSatisfy((error: Error) => LOG_DETAILS_ONLY in error);
+  expect(serializeError(cause)).toEqual({ type: 'Error' });
   expect(h.acquire).not.toHaveBeenCalled();
   expect(mutations()).toEqual([]);
 });
@@ -465,6 +466,7 @@ describe('cold DDEV runner acquisition', () => {
       expect.soft((error as Error).message).toBe(cause.message);
       expect(bootFailureReason(error)).toBe(stderr.split('\n')[0]);
       expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
+      expect(serializeError(cause)).toEqual({ type: 'Error', code: 125 });
       expect(runs).toBe(stage === 'image build' ? 0 : stage === 'pull after name conflict' ? 2 : 1);
       expect(h.release).toHaveBeenCalledOnce();
     },

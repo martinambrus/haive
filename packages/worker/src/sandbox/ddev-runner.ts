@@ -17,7 +17,7 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
+import { bootCommandDetails, bootFailureReason, scrubBootOutput } from './boot-failure.js';
 import {
   requireRunnerPresence,
   RunnerProbeError,
@@ -404,6 +404,12 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
 /** The runtime could not provide a runner, its Docker daemon or a required port. */
 export class DdevRunnerStartError extends Error {}
 
+function runnerStartFailure(message: string, cause: unknown): DdevRunnerStartError {
+  // A caller can log the retained cause separately from the step's diagnosis.
+  if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
+  return withToolOutput(new DdevRunnerStartError(message, { cause }));
+}
+
 function failRunnerStart(cause: unknown): never {
   // A probe controls retries and a collision must still refuse ownership.
   if (
@@ -413,7 +419,7 @@ function failRunnerStart(cause: unknown): never {
   )
     throw cause;
   // Keep the full exec diagnosis for the step while logs get only the class and code.
-  const error = withToolOutput(new DdevRunnerStartError(safeErrorMessage(cause), { cause }));
+  const error = runnerStartFailure(safeErrorMessage(cause), cause);
   // Preserve the panel's choice of stderr over the command echoed in an exec error.
   throw Object.assign(error, { bootSummary: bootFailureReason(cause, 800) });
 }
@@ -3937,8 +3943,12 @@ async function waitForNestedDocker(
   return false;
 }
 
+function resumeDetails(cause: unknown, container: string) {
+  return { reason: 'ddev_resume_failed', container, exitCode: bootCommandDetails(cause).exitCode };
+}
+
 function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHandle): Error {
-  const bootDetails = { reason: 'ddev_resume_failed', container };
+  const bootDetails = resumeDetails(cause, container);
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
@@ -3946,7 +3956,7 @@ function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHand
     return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint, bootDetails });
   // Resume only verifies and starts the outer runner and updates Haive's restore
   // record. The project's own DDEV start runs later, after resume succeeds.
-  return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), {
+  return Object.assign(runnerStartFailure(message, cause), {
     bootHint,
     bootDetails,
   });
@@ -4087,7 +4097,8 @@ async function ensureDdevStartedInner(
       // The first inspection and restore lookup decide whether to resume at all.
       // Keep their original diagnosis without claiming a restart was attempted.
       if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
-      throw Object.assign(new DdevRunnerStartError(safeErrorMessage(cause), { cause }), {
+      throw Object.assign(runnerStartFailure(safeErrorMessage(cause), cause), {
+        bootDetails: resumeDetails(cause, existing.container),
         bootSummary: bootFailureReason(cause, 800, existing.projectDir),
       });
     }));
