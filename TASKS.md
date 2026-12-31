@@ -1992,7 +1992,7 @@ status: done 2026-12-29T21:20Z by TASKS_03@DESKTOP-IUBG9OP: MERGED #1899 as 82f1
 
 ### T1024 · FNF[onboarding-kb-prompt-followups-2] · two minor onboarding prompt and skill-id leftovers after T1022
 
-status: open · filed: 2026-12-29T21:42Z by TASKS_03@DESKTOP-IUBG9OP · found: T1022 review and Codex driver (`.claude/tmp/codex-run/DAY-1228/t1022/`)
+status: items 1 and 3 taken · owner: TASKS_02@ACTIVIT21 · since: 2026-12-31T09:38Z · last: 2026-12-31T09:38Z (item 2 stays: align only if 11d is touched) · filed: 2026-12-29T21:42Z by TASKS_03@DESKTOP-IUBG9OP · found: T1022 review and Codex driver (`.claude/tmp/codex-run/DAY-1228/t1022/`)
 
 1. 09_2 QA resolve Output format orders staging each proposed section body in the draft file, yet still accepts inline `content` for a short section (`09_2-qa-resolve.ts` ~:267-275). PRE-EXISTING, minor: pick one rule and say it once.
 2. 11d skill sync filters its dispatch ids with `isSingleLine` rather than `isListableName` (`11d-skill-sync.ts` ~:581). PRE-EXISTING, minor; the T1022 review judged it unreachable (ids come from `sanitizeSkillId`, update ids must name an owned directory ~:488-505): align only if 11d is touched for another reason.
