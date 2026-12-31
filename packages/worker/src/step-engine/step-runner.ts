@@ -4864,9 +4864,10 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // reach its barrier or failure handler even if auto-continue was switched off.
       // A pre-form call still owes its first pause after the call succeeds.
       // A detection repair consumed before the worker died is the only CLI work a step can hold
-      // before its form: boot recovery demotes it to waiting_cli with no detection saved.
+      // before its form: boot recovery demotes it to waiting_cli. The worker may also have died
+      // after saving the repaired detection and before saving the confirm, so this advance did not
+      // detect: then no step work other than the repair proves the confirm is still owed.
       const beforeFormAfterRepair =
-        detectedNow &&
         current.status === 'waiting_cli' &&
         !stepDef.llm?.preForm &&
         current.formValues == null &&
@@ -4877,7 +4878,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             eq(schema.taskEvents.eventType, 'step.ai_fix_consumed'),
             sql`${schema.taskEvents.payload}->>'phase' = 'detect'`,
           ),
-        })) !== undefined;
+        })) !== undefined &&
+        (detectedNow || !(await hasStepWorkBeyondRepairs(db, current.id)));
       const resumingPostFormWork =
         current.status === 'waiting_cli' && !stepDef.llm?.preForm && !beforeFormAfterRepair;
       // Formless steps use the normal waiting_form plumbing. Continue posts {}
@@ -6873,6 +6875,24 @@ async function countLlmAttempts(db: Database, taskStepId: string): Promise<numbe
       ),
     );
   return rows.length;
+}
+
+/** Whether the step holds a live invocation other than a Retry with AI repair (a generator
+ *  or a mining agent). None means the only CLI work it did since its last reset was a repair. */
+async function hasStepWorkBeyondRepairs(db: Database, taskStepId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: schema.cliInvocations.id })
+    .from(schema.cliInvocations)
+    .where(
+      and(
+        eq(schema.cliInvocations.taskStepId, taskStepId),
+        isNull(schema.cliInvocations.supersededAt),
+        sql`not exists (select 1 from ${schema.taskEvents}
+          where ${schema.taskEvents.id} = ${schema.cliInvocations.id}
+            and ${schema.taskEvents.eventType} = 'step.ai_fix_consumed')`,
+      ),
+    );
+  return rows.length > 0;
 }
 
 /** Appended to the prompt of any step re-dispatched after an output truncation. */

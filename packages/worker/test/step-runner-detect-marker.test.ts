@@ -60,6 +60,8 @@ function makeMockDb(state: MockState): Database {
     query: {
       userStepCliPreferences: { findFirst: async () => undefined },
       taskStepCliChoices: { findFirst: async () => undefined },
+      // No Retry with AI repair mark: a resumed row is post-form work.
+      taskEvents: { findFirst: async () => undefined },
       tasks: {
         findFirst: async () => ({
           id: 'task-1',

@@ -2912,6 +2912,48 @@ describe('advanceStep LLM phase', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it('parks for Continue when the worker died after saving the repaired detection', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const apply = vi.spyOn(step, 'apply');
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    // The repair was consumed and detection ran again and was saved; the worker died before the
+    // confirm was saved, and boot recovery demoted the row to waiting_cli.
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      consumedAt: new Date(),
+    });
+    Object.assign(state.taskStepRow, {
+      status: 'waiting_cli',
+      aiFixContext: null,
+      detectOutput: { ok: true },
+    });
+    state.inserts.push({
+      table: 'task_events',
+      row: {
+        id: state.cliInvocationRow!.id,
+        taskStepId: state.taskStepRow.id,
+        eventType: 'step.ai_fix_consumed',
+        payload: { invocationId: state.cliInvocationRow!.id, phase: 'detect' },
+      },
+    });
+    expect(await advance()).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [] },
+      row: { detectOutput: { ok: true } },
+    });
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
   it.each([
     { reason: 'no provider', providers: null, why: /provider/i },
     { reason: 'skipped dispatch', providers: [], why: /provider/i },

@@ -106,7 +106,8 @@ function makeMockDb(state: MockState): Database {
         }),
       },
       cliInvocations: { findFirst: async () => undefined },
-      taskEvents: { findMany: async () => [] },
+      // No Retry with AI repair mark: a resumed row is post-form work.
+      taskEvents: { findFirst: async () => undefined, findMany: async () => [] },
     },
   } as unknown as Database;
   return db;
