@@ -1,4 +1,4 @@
-import { headBoundaryWants, originTrackingArgs } from './git-fetch.js';
+import { headBoundaryWants, originTrackingArgs, storedFetchSource } from './git-fetch.js';
 import { suspendCheckoutSessions } from './interactive-checkout.js';
 import { assertRepoJobOwner, ObsoleteRepoJobError, repoJobPredicate } from './job-owner.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
@@ -336,7 +336,7 @@ async function sourceFor(
   dest: string,
 ): Promise<RefreshSource | null> {
   if (payload.source === 'local_path') {
-    const folder = payload.localPath;
+    const folder = storedFetchSource(payload)?.address;
     if (!folder) return null;
     return {
       label: 'the folder it was imported from',

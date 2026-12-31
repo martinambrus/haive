@@ -1,0 +1,237 @@
+import path from 'node:path';
+import { isBranchName } from '@haive/shared/git-args';
+import {
+  isAllowedGitTransportUrl,
+  hasAmbiguousGitUserinfo,
+  gitRemoteIdentity,
+} from '@haive/shared/schemas';
+import { buildCredentialHelper, scrubSecret } from './git-push.js';
+import { storedFetchSource } from './git-fetch.js';
+import { gitRemoteGuardArgs, type GitRemoteOwner } from './git-remote-guard.js';
+import type { GitRunResult } from './git-exec.js';
+import type { ScanGitWorkspace } from './scan-git-workspace.js';
+
+export const SCAN_FETCH_TIMEOUT_MS = 30_000;
+export const SCAN_FETCH_DEEPEN_STEP = 50;
+export const SCAN_FETCH_MAX_DEPTH = 1001;
+export const SCAN_FETCH_OUTPUT_BYTES = 1024 * 1024;
+export const SCAN_FETCH_REF_LIMIT = 32;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+export interface ScanFetchRef {
+  kind: 'branch' | 'tag';
+  name: string;
+}
+export interface ScanFetchOptions {
+  /** Stored repository fields, never values read from the checkout's Git config. */
+  source: string;
+  localPath?: string | null;
+  remoteUrl?: string | null;
+  credentialsId?: string | null;
+  /** Managed checkout, or the person's own clone for a read-only import. */
+  repositoryRoot: string;
+  owner: GitRemoteOwner;
+  refs: readonly ScanFetchRef[];
+  /** SHA requests must be reachable through a named ref. No bare-SHA fetches. */
+  until?: { commit: string } | { mergeBase: readonly [number, number] };
+  signal?: AbortSignal;
+  maxDepth?: number;
+  deepenStep?: number;
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+}
+
+function checkedRef(ref: ScanFetchRef) {
+  // In-code validation precedes ALL Git commands, including the first fetch.
+  if ((ref.kind !== 'branch' && ref.kind !== 'tag') || !isBranchName(ref.name))
+    throw new Error('Scan fetch refused invalid ref name');
+  const category = ref.kind === 'branch' ? 'heads' : 'tags';
+  return {
+    ...ref,
+    source: `refs/${category}/${ref.name}`,
+    destination: `refs/scan/${category}/${ref.name}`,
+  };
+}
+
+function limit(value: number | undefined, maximum: number) {
+  const n = value ?? maximum;
+  if (!Number.isSafeInteger(n) || n < 1 || n > maximum)
+    throw new Error('Scan fetch refused invalid bound');
+  return n;
+}
+
+/** Host-only service; call inside withScanGitWorkspace's held task section.
+ * Fetch writes only the scratch store. Borrowed objects can be freshened by Git
+ * (mtime only), as accepted for R2; source refs/config/worktree are never written.
+ * Raw transport text, URLs and helper secrets never leave this service. */
+export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFetchOptions) {
+  if (!options.refs.length || options.refs.length > SCAN_FETCH_REF_LIMIT)
+    throw new Error(
+      'Scan fetch requires a bounded list of named refs; bare SHA fetch is unsupported',
+    );
+  const refs = options.refs.map(checkedRef);
+  const until = options.until;
+  if (until && 'commit' in until && !SHA.test(until.commit))
+    throw new Error('Scan fetch refused invalid commit SHA');
+  if (
+    until &&
+    'mergeBase' in until &&
+    until.mergeBase.some((i) => !Number.isInteger(i) || i < 0 || i >= refs.length)
+  )
+    throw new Error('Scan fetch refused invalid merge-base refs');
+  const maxDepth = limit(options.maxDepth, SCAN_FETCH_MAX_DEPTH);
+  const step = limit(options.deepenStep, SCAN_FETCH_DEEPEN_STEP);
+  const io = {
+    timeout: limit(options.timeoutMs, SCAN_FETCH_TIMEOUT_MS),
+    maxBuffer: limit(options.maxOutputBytes, SCAN_FETCH_OUTPUT_BYTES),
+    signal: options.signal,
+  };
+  const selected = storedFetchSource(options);
+  if (options.source === 'local_path' && !selected)
+    throw new Error('Scan fetch refused missing folder source');
+  const source = selected ?? { kind: 'folder' as const, address: options.repositoryRoot };
+  const local = source.kind === 'folder';
+  if (
+    local
+      ? !path.isAbsolute(source.address)
+      : !isAllowedGitTransportUrl(source.address) ||
+        hasAmbiguousGitUserinfo(source.address) ||
+        gitRemoteIdentity(source.address) !== source.address
+  )
+    throw new Error('Scan fetch refused source address');
+
+  let credential: Awaited<ReturnType<typeof buildCredentialHelper>> | undefined;
+  let guard: Awaited<ReturnType<typeof gitRemoteGuardArgs>> = { argv: [], env: {} };
+  try {
+    if (!local) {
+      guard = await gitRemoteGuardArgs(options.owner, [source.address]);
+      if (options.credentialsId) {
+        if (!('db' in options.owner)) throw new Error('Credential owner required');
+        credential = await buildCredentialHelper(
+          options.owner.db,
+          options.credentialsId,
+          options.owner.userId,
+          options.remoteUrl,
+        );
+      }
+    }
+  } catch {
+    throw new Error('Scan fetch could not prepare the stored source or credential');
+  }
+  const run = async (args: string[], transport = false): Promise<GitRunResult> => {
+    try {
+      return await workspace.run(args, {
+        ...io,
+        ...(transport
+          ? {
+              allowFileTransport: local,
+              guardedRemote: guard.argv.length ? guard.env : undefined,
+              env: { ...credential?.env, GIT_TERMINAL_PROMPT: '0' },
+            }
+          : {}),
+      });
+    } catch {
+      // Neither raw causes nor child output may expose a URL, password or local path.
+      throw new Error('Scan git command could not complete');
+    }
+  };
+  const fetch = async (depthArg: string, depth: number) => {
+    const result = await run(
+      [
+        ...guard.argv,
+        ...(credential?.argv ?? []),
+        'fetch',
+        depthArg,
+        '--no-tags',
+        '--refmap=',
+        '--no-recurse-submodules',
+        '--no-write-fetch-head',
+        '--end-of-options',
+        source.address,
+        ...refs.map((r) => `${r.source}:${r.destination}`),
+      ],
+      true,
+    );
+    if (result.code !== 0) {
+      const missing = refs.find((r) =>
+        result.stderr.includes(`couldn't find remote ref ${r.source}`),
+      );
+      if (missing) throw new Error(`Scan fetch refused missing ref ${missing.name}`);
+      throw new Error(
+        `Scan fetch failed for refs ${refs.map((r) => r.name).join(', ')} at depth ${depth}`,
+      );
+    }
+  };
+  const resolve = async () =>
+    Promise.all(
+      refs.map(async (r) => {
+        const result = await run([
+          'rev-parse',
+          '--verify',
+          '--end-of-options',
+          `${r.destination}^{commit}`,
+        ]);
+        const sha = result.stdout.trim();
+        if (result.code !== 0 || !SHA.test(sha))
+          throw new Error(`Scan fetch refused ref ${r.name}: not a commit`);
+        return { kind: r.kind, name: r.name, sha };
+      }),
+    );
+  await fetch('--depth=1', 1);
+  const tips = await resolve();
+  let depth = 1;
+  let base: string | undefined;
+  const walk = async (args: string[]) => {
+    const result = await run(args);
+    if (result.code !== 0 && result.code !== 1) {
+      const object = scrubSecret(result.stderr, credential?.secret ?? null).match(
+        /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/,
+      )?.[0];
+      throw new Error(
+        object
+          ? `Scan history refused missing object ${object}`
+          : 'Scan history walk could not complete',
+      );
+    }
+    return result;
+  };
+  const reached = async () => {
+    if (!until) return true;
+    if ('commit' in until) {
+      if (
+        (await run(['cat-file', '-e', '--end-of-options', `${until.commit}^{commit}`])).code !== 0
+      )
+        return false;
+      for (const tip of tips) {
+        if (
+          (await walk(['merge-base', '--is-ancestor', '--end-of-options', until.commit, tip.sha]))
+            .code === 0
+        )
+          return true;
+      }
+      return false;
+    }
+    const result = await walk([
+      'merge-base',
+      '--end-of-options',
+      ...until.mergeBase.map((i) => tips[i]!.sha),
+    ]);
+    if (result.code === 1) return false;
+    base = result.stdout.trim();
+    if (!SHA.test(base)) throw new Error('Scan history refused ambiguous merge base');
+    return true;
+  };
+  while (!(await reached())) {
+    if (depth >= maxDepth)
+      throw new Error(
+        `Scan history refused at depth ${depth}: base not reachable from named refs; bare SHA fetch is unsupported`,
+      );
+    const increment = Math.min(step, maxDepth - depth);
+    depth += increment;
+    await fetch(`--deepen=${increment}`, depth);
+    const current = await resolve();
+    if (current.some((t, i) => t.sha !== tips[i]!.sha))
+      throw new Error(`Scan history refused: named ref moved at depth ${depth}`);
+  }
+  return { tips, depth, ...(base ? { base } : {}) };
+}

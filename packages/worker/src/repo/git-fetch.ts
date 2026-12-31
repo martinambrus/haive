@@ -1,5 +1,16 @@
 import { gitRun } from './git-exec.js';
 
+/** Stored source selection shared by refresh and scan fetch. Never consult Git config. */
+export function storedFetchSource(binding: {
+  source: string;
+  localPath?: string | null;
+  remoteUrl?: string | null;
+}): { kind: 'folder' | 'remote'; address: string } | null {
+  if (binding.source === 'local_path')
+    return binding.localPath ? { kind: 'folder', address: binding.localPath } : null;
+  return binding.remoteUrl ? { kind: 'remote', address: binding.remoteUrl } : null;
+}
+
 /** A depth-one clone maps only its initial branch. Update the tracking ref we
  * read, and ignore extra fetch mappings that could also move local branches.
  * A refspec with a destination turns on tag auto-follow, so tags are refused:

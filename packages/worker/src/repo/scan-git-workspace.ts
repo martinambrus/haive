@@ -22,7 +22,19 @@ export interface ScanGitWorkspace {
   /** Worker-internal argv only. The handle expires when its enclosing callback returns. */
   run(
     args: readonly string[],
-    options?: Pick<GitRunIo, 'signal' | 'timeout' | 'maxBuffer' | 'input' | 'encoding'>,
+    options?: Pick<
+      GitRunIo,
+      | 'signal'
+      | 'timeout'
+      | 'maxBuffer'
+      | 'input'
+      | 'encoding'
+      | 'allowFileTransport'
+      | 'guardedRemote'
+    > & {
+      /** Trusted host credential-helper environment; routing/config overrides are refused. */
+      env?: NodeJS.ProcessEnv;
+    },
   ): Promise<GitRunResult>;
 }
 
@@ -178,23 +190,29 @@ export async function withScanGitWorkspace<T>(
         },
       );
       // Remove ambient Git routing and command config as well as disabling system/global config.
-      const env = Object.fromEntries([
-        ...Object.keys(process.env)
-          .filter((key) => key.startsWith('GIT_'))
-          .map((key) => [key, undefined]),
-        ...Object.entries({
-          ...STORED_OBJECTS_GIT_ENV,
-          GIT_CONFIG_NOSYSTEM: '1',
-          GIT_CONFIG_GLOBAL: '/dev/null',
-          GIT_NO_LAZY_FETCH: '1',
-        }),
-      ]);
+      const cleanEnv = () =>
+        Object.fromEntries([
+          ...Object.keys(process.env)
+            .filter((key) => key.startsWith('GIT_'))
+            .map((key) => [key, undefined]),
+          ...Object.entries({
+            ...STORED_OBJECTS_GIT_ENV,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_NO_LAZY_FETCH: '1',
+          }),
+        ]);
       return await use({
         run(args, io = {}) {
           if (!active) return Promise.reject(new Error('Scan git workspace is closed'));
           const run = (async () => {
             await checkSource();
             await checkStore();
+            const { env: credentialEnv, ...runIo } = io;
+            const allowed =
+              /^GIT_(?:HAIVE_(?:USER|PASS|HOST|PROTOCOL)|ALLOW_PROTOCOL|TERMINAL_PROMPT)$/;
+            if (Object.keys(credentialEnv ?? {}).some((key) => !allowed.test(key)))
+              throw new Error('Scan git refused environment override');
             return gitRun(
               gitAnchor,
               [
@@ -208,9 +226,9 @@ export async function withScanGitWorkspace<T>(
                 'core.multiPackIndex=false',
                 ...args,
               ],
-              env,
+              { ...cleanEnv(), ...credentialEnv },
               {
-                ...io,
+                ...runIo,
                 maxBuffer: io.maxBuffer ?? 1024 * 1024,
                 signal: io.signal ?? AbortSignal.timeout(300_000),
               },
