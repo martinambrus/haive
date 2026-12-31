@@ -4960,11 +4960,16 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         !resumingPostFormWork
       ) {
         // A successful empty proposal needs no warning. A missing result does.
+        const oversizedPlanFocus =
+          (meta.id === '01f-external-plan-sync' || meta.id === '11f-plan-reconcile') &&
+          (detected as { focusTooLarge?: boolean } | null)?.focusTooLarge;
         persistedSchema = synthesizeConfirmSchema(
           meta.title,
           optionalFailure
             ? `The optional CLI call ${optionalFailure === 'failed' ? 'failed' : 'was unavailable'}. Select Continue to proceed without its result.`
-            : meta.description,
+            : oversizedPlanFocus
+              ? 'The plan focus and required evidence exceed the prompt budget. Select Continue to proceed without a plan review.'
+              : meta.description,
         );
         current = await updateRow(db, current.id, { formSchema: persistedSchema });
       }

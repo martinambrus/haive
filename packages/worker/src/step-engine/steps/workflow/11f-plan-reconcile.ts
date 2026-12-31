@@ -360,7 +360,7 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     if (!args.llmOutput) {
       result.summary =
         'Plan reconciliation was skipped because no agent output was available ' +
-        '(no provider, failed CLI, or optional dispatch refusal). No plan changes were applied.';
+        '(no provider, failed CLI, prompt did not fit, or optional dispatch refusal). No plan changes were applied.';
       return result;
     }
 

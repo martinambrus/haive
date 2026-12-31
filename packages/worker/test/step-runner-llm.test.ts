@@ -1071,13 +1071,14 @@ describe('plan writers through the real runner dispatch', () => {
     broken = false,
     writer: StepDefinition = planChatStep as StepDefinition,
     maxChars = writer.metadata.id === '01-plan-chat' ? 18_000 : 32_000,
-    manual?: 'failed' | 'no provider' | 'refused' | 'budget',
+    manual?: 'failed' | 'no provider' | 'refused' | 'budget' | 'oversized focus',
   ) => {
     const state = freshState();
     if (manual) state.autoContinue = false;
     state.taskStepRow.stepId = writer.metadata.id;
     const detected = {
       repositoryId: 'repo-1',
+      focusTooLarge: manual === 'oversized focus',
       nodeId: 'focus',
       nodeTitle: 'Focus',
       nodeVersion: 7,
@@ -1320,8 +1321,31 @@ describe('plan writers through the real runner dispatch', () => {
         });
         Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
         const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
-        expect((await resume()).status).toBe('done');
+        expect(await resume()).toMatchObject({
+          status: 'done',
+          output: { summary: expect.stringContaining('prompt did not fit') },
+        });
         expect(dispatch).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+      });
+
+      it('explains an oversized plan focus before Continue', async () => {
+        const { result, enqueue, state, resume } = await run(
+          false,
+          writer as StepDefinition,
+          undefined,
+          'oversized focus',
+        );
+        expect(result).toMatchObject({
+          status: 'waiting_form',
+          formSchema: {
+            fields: [],
+            submitLabel: 'Continue',
+            description: expect.stringMatching(/plan focus.*exceed.*prompt budget/i),
+          },
+        });
+        Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+        expect((await resume()).status).toBe('done');
         expect(enqueue).not.toHaveBeenCalled();
       });
 
