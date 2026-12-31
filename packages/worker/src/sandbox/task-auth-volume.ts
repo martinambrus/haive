@@ -2636,7 +2636,7 @@ export function codexLoginForRun(
               signal,
               mode === 'check',
             );
-            // Owed publications may drain first; neither that role nor its scope admits a new run.
+            // After owed publications drain, a scope lock holder must finish or defer this run before it starts.
             await underLock(async () => {}, signal);
             return run(scope);
           },

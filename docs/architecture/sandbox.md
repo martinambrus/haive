@@ -1690,6 +1690,31 @@ Owner decision 174 (2026-12-31) stopped the private Codex terminal copy; Codex t
 with an empty home. The claim code was removed, and the empty `codex_terminal_auth` table is
 dropped by a later migration.
 
+- **Locks.** `withCodexAuthEffect` (`worker/src/sandbox/codex-auth-effect.ts`) takes the scope advisory
+  lock before a short credential effect (login volume preparation, the chown helper, the login container create).
+  A login job may instead verify by backend pid that the api still holds that lock
+  (`assertCliAuthLockOwner`). So a Codex subscription Test always creates, then starts, its probe container.
+- **Effect tracking.** `trackCodexAuthEffect` tracks each effect and provider Test probe per scope in the worker
+  until it ends or its cleanup is confirmed; `pendingCodexAuthEffects` returns the tracked operations.
+  A container
+  whose removal Docker cannot confirm (`forceRemove` answers `unknown`) keeps its effect pending
+  (`CodexAuthEffectUnconfirmedError`, which carries the original error's safe text, so the login dialog still shows the
+  real cause); a definite daemon refusal (a 4xx other than 408) means nothing was created and settles it.
+  No production caller confirms a retained effect, so it remains tracked until the worker restarts.
+  The api
+  treats releasing its lock as the end of its own hold only, never as proof the worker effect ended, and logs teardown
+  failures that land after its 30 s bound. Login containers and their chown helpers carry `haive.auth.scope` (helpers
+  also `haive.auth.effect=login-chown`), and Test probe containers `haive.probe.id` and `haive.auth.scope`, so a later
+  inventory can find them; no task or invocation id is invented.
+- **Sign-out marker.** `cli_providers.auth_sign_out_scope` (migration 0269) is set while a sign-out job runs.
+  Only the job that wrote it retires it, under that scope's lock, matching provider, user, scope and login
+  generation: the delivery that set it or a redelivery of the same job (`signOutStarted`, `signOutScope` in the job
+  data), also after a final failure before its run starts. When that lock is busy, on either path, the job is delayed (every 2 s, up to
+  `CLI_SIGN_OUT_AUTH_WAIT_MS` from enqueue, never polling inside the job), and the delayed delivery only retires the
+  marker and reports the outcome the first delivery saved (`signOutRetirement`), repeating no removal. A superseded,
+  expired or contending delivery leaves another job's marker alone; a new login (`advanceVolumeLoginGeneration`)
+  still clears it.
+
 ## Version and package tokens in generated Dockerfiles
 
 `isVersionToken` / `assertVersionToken` (`@haive/shared`, `tooling/version-token.ts`) own the

@@ -398,11 +398,7 @@ export async function probeCliPath(
       const startRefusal =
         replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
           ? async () => {
-              try {
-                return (loginReplaced = replaced ? await replaced(authMounts) : null);
-              } catch {
-                return (loginReplaced = 'The Codex login ownership could not be read. Try again.');
-              }
+              return (loginReplaced = replaced ? await replaced(authMounts) : null);
             }
           : undefined;
       const versionResult = await spawner(

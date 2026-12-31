@@ -13,7 +13,7 @@ export async function withCliAuthWrite<T>(
   db: Database,
   provider: CliAuthProvider,
   names: string[],
-  write: (assertHeld: (tx?: Pick<Database, 'query'>) => Promise<void>) => Promise<T>,
+  write: (assertHeld: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   if (!names.some(isSignOutSecret)) return write(async () => {});
   return withCliAuthLocks(db, [provider], async (assertHeld) => {
@@ -45,7 +45,7 @@ export const CLI_AUTH_JOIN_WAIT_MS = 10_000;
 export async function withCliAuthLocks<T>(
   db: Database,
   providers: CliAuthProvider[],
-  write: (assertHeld: (tx?: Pick<Database, 'query'>) => Promise<void>) => Promise<T>,
+  write: (assertHeld: () => Promise<void>) => Promise<T>,
   options: { waitMs?: number } = {},
 ): Promise<T> {
   const releases: CliAuthLock[] = [];

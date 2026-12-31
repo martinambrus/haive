@@ -120,7 +120,7 @@ export async function watchLogin(
   };
 }
 
-/** Destination compatibility only; ownership is handled separately by admission callers. */
+/** Destination compatibility only. */
 export async function storedLoginRefusal(
   db: Database,
   row: LoginRow,
