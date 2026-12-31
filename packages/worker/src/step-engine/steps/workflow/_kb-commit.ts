@@ -127,8 +127,23 @@ async function restoreKnowledgeIndex(
   roots: string[],
   before: Map<string, string>,
   staged: Map<string, string>,
+  parent: string,
 ) {
   const current = await knowledgeIndex(workspace, roots);
+  // A plain commit can take our staged entries without changing the index.
+  // Restoring one that now matches HEAD would stage a revert of that commit.
+  const head = await knowledgeHead(workspace);
+  let pending: Set<string> | undefined;
+  if (head && head !== parent) {
+    const diff = await gitRun(
+      workspace,
+      ['diff', '--cached', '--no-renames', '--name-only', '-z', head, '--', ...roots],
+      STORED_OBJECTS_GIT_ENV,
+      { encoding: 'latin1' },
+    );
+    if (diff.code !== 0) throw new Error('Cannot check the knowledge index against the new HEAD.');
+    pending = new Set(diff.stdout.split('\0'));
+  }
   const records: string[] = [];
   const intent: string[] = [];
   for (const path of new Set([...before.keys(), ...staged.keys()])) {
@@ -136,6 +151,7 @@ async function restoreKnowledgeIndex(
     const added = staged.get(path);
     // Do not roll back a later index write from the terminal.
     if (old === added || current.get(path) !== added) continue;
+    if (pending && !pending.has(path)) continue;
     if (old?.startsWith('intent ')) {
       intent.push(path);
       if (!added) continue;
@@ -219,6 +235,16 @@ async function matchesStagedKnowledge(
     if (mode !== (previous === '100755' ? '100755' : '100644')) return false;
   }
   return (await worktreeIdentity(workspace, expected.path, { oid, scratch })) === version;
+}
+
+async function knowledgeHead(workspace: string) {
+  const head = await gitRun(
+    workspace,
+    ['rev-parse', '-q', '--verify', 'HEAD^{commit}'],
+    STORED_OBJECTS_GIT_ENV,
+  );
+  if (head.code !== 0 && head.code !== 1) throw new Error('Cannot read knowledge-base HEAD.');
+  return head.code === 0 ? head.stdout.trim() : '';
 }
 
 async function knowledgeRef(workspace: string) {
@@ -334,13 +360,7 @@ export async function commitKnowledgeTrees(
   const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
   if (!roots.length) return empty;
   const ref = await knowledgeRef(workspace);
-  const head = await gitRun(
-    workspace,
-    ['rev-parse', '-q', '--verify', 'HEAD^{commit}'],
-    STORED_OBJECTS_GIT_ENV,
-  );
-  if (head.code !== 0 && head.code !== 1) throw new Error('Cannot read knowledge-base HEAD.');
-  const parent = head.code === 0 ? head.stdout.trim() : '';
+  const parent = await knowledgeHead(workspace);
   const before = await knowledgeIndex(workspace, roots);
   const scratch = 'kb-index-' + randomUUID();
   const env = { ...STORED_OBJECTS_GIT_ENV, GIT_INDEX_FILE: join(tmpdir(), scratch, 'index') };
@@ -417,8 +437,21 @@ export async function commitKnowledgeTrees(
         'HEAD switched branches. Review the knowledge changes and submit again.',
       );
     const moved = await gitRun(workspace, ['update-ref', ref, commitSha, parent], identity);
-    if (moved.code !== 0)
+    if (moved.code !== 0) {
+      // A lock failure alone does not mean another commit won the race.
+      if (!gitGaveNoAnswer(moved)) {
+        const actual = await gitRun(
+          workspace,
+          ['rev-parse', '-q', '--verify', ref],
+          STORED_OBJECTS_GIT_ENV,
+        );
+        if ((actual.code === 0 && actual.stdout.trim() !== parent) || (actual.code === 1 && parent))
+          throw new KnowledgeCommitRefusedError(
+            'HEAD moved. Review the knowledge changes and submit again.',
+          );
+      }
       throw new Error(`git update-ref failed for knowledge-base HEAD (exit ${moved.code})`);
+    }
     // The real index supplied these exact entries, including deletions. Resetting
     // them now could undo a later terminal add, even on one of the selected paths.
     return {
@@ -433,6 +466,7 @@ export async function commitKnowledgeTrees(
       roots,
       before,
       staged ?? (await knowledgeIndex(workspace, roots)),
+      parent,
     );
     throw error;
   } finally {

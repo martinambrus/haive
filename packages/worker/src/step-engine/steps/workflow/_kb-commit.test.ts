@@ -12,6 +12,7 @@ import * as stagedCredentials from './_staged-credentials.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import {
+  KnowledgeCommitRefusedError,
   KB_PATHSPECS,
   commitKnowledgeTrees,
   fingerprintKnowledge,
@@ -451,6 +452,25 @@ describe('revertKnowledgeBase', () => {
     await expect(commitSelected()).rejects.toThrow(/HEAD/);
     expect(await show('rev-parse', 'HEAD')).toBe(moved);
     expect(await show('diff', '--cached', '--name-only')).toBe(KB_DIR + '/added.md\n');
+  });
+
+  it('reopens without staging a revert when a plain commit takes the knowledge entries', async ({
+    onTestFinished,
+  }) => {
+    await makeRepo(true);
+    const run = gitExec.gitRun;
+    const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1][0] === 'update-ref') await git(repo, ['commit', '-qm', 'other']);
+      return run(...args);
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const error = await commitSelected().catch((err: unknown) => err);
+    expect.soft(error).toBeInstanceOf(KnowledgeCommitRefusedError);
+    expect(await show('log', '-1', '--format=%s')).toBe('other\n');
+    expect(await show('show', 'HEAD:' + selected)).toBe('declined edit\n');
+    expect(await show('diff', '--cached', '--name-only')).toBe('');
   });
 
   it('scans the captured credential even when the real index is swapped and restored', async ({
