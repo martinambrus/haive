@@ -87,7 +87,11 @@ export function bootFailureDetails(err: unknown) {
   }
   if (bootDetails?.reason === 'app_unresponsive')
     return { container: bootDetails.container, reason: bootDetails.reason };
-  if (bootDetails?.reason !== 'ddev_start_failed' && bootDetails?.reason !== 'ddev_resume_failed')
+  if (
+    bootDetails?.reason !== 'ddev_start_failed' &&
+    bootDetails?.reason !== 'ddev_inspection_failed' &&
+    bootDetails?.reason !== 'ddev_resume_failed'
+  )
     return {};
   const { reason, container, exitCode } = bootDetails;
   return { reason, container, exitCode };

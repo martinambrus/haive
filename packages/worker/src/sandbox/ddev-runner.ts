@@ -3948,12 +3948,16 @@ async function waitForNestedDocker(
   return false;
 }
 
-function resumeDetails(cause: unknown, container: string) {
-  return { reason: 'ddev_resume_failed', container, exitCode: bootCommandDetails(cause).exitCode };
+function ddevFailureDetails(
+  reason: 'ddev_inspection_failed' | 'ddev_resume_failed',
+  cause: unknown,
+  container: string,
+) {
+  return { reason, container, exitCode: bootCommandDetails(cause).exitCode };
 }
 
 function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHandle): Error {
-  const bootDetails = resumeDetails(cause, container);
+  const bootDetails = ddevFailureDetails('ddev_resume_failed', cause, container);
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
@@ -4103,7 +4107,7 @@ async function ensureDdevStartedInner(
       // Keep their original diagnosis without claiming a restart was attempted.
       if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
       throw Object.assign(runnerStartFailure(safeErrorMessage(cause), cause), {
-        bootDetails: resumeDetails(cause, existing.container),
+        bootDetails: ddevFailureDetails('ddev_inspection_failed', cause, existing.container),
         bootSummary: bootFailureReason(cause, 800, existing.projectDir),
       });
     }));

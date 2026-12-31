@@ -3284,7 +3284,8 @@ it.each(['inspect', 'start'])(
     const cause = Object.assign(new Error(output), { stderr: output, code: 125 });
     const docker = h.exec.getMockImplementation()!;
     h.exec.mockImplementation(async (bin: string, args: string[]) => {
-      if (args[0] === verb) throw cause;
+      // The earlier formatted inspection decides whether to attempt a resume.
+      if (args[0] === verb && args.length === 2) throw cause;
       return docker(bin, args);
     });
     const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
