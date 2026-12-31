@@ -153,10 +153,22 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       true,
     );
     if (result.code !== 0) {
-      const missing = refs.find((r) =>
-        result.stderr.includes(`couldn't find remote ref ${r.source}`),
-      );
-      if (missing) throw new Error(`Scan fetch refused missing ref ${missing.name}`);
+      for (const ref of refs) {
+        const probe = await run(
+          [
+            ...guard.argv,
+            ...(credential?.argv ?? []),
+            'ls-remote',
+            '--exit-code',
+            '--',
+            source.address,
+            ref.source,
+          ],
+          true,
+        );
+        if (probe.code === 2) throw new Error(`Scan fetch refused missing ref ${ref.name}`);
+        if (probe.code !== 0) break;
+      }
       throw new Error(
         `Scan fetch failed for refs ${refs.map((r) => r.name).join(', ')} at depth ${depth}`,
       );
