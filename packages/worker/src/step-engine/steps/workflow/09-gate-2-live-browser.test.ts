@@ -605,6 +605,7 @@ describe('gate-2 live browser bring-up', () => {
     );
     const detected = await detect();
     expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+    expect(detected.liveBrowser?.restoreFailed).toBe(true);
     const output = await gate2VerifyApprovalStep.apply(ctx, {
       detected,
       formValues: { decision: 'reject' },

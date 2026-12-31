@@ -303,6 +303,8 @@ interface VerifyGateDetect {
     mailpitUrl?: string | null;
     reason?: string;
     acquisitionFailed?: boolean;
+    /** The project's database could not be restored: a recommendation never approves past it. */
+    restoreFailed?: boolean;
     consoleErrors?: string[];
     networkErrors?: string[];
   } | null;
@@ -1001,10 +1003,16 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         useGenericReason ||
         (acquiring === 'ddev' &&
           (err instanceof DdevRunnerStartError || runnerRefused || restoreGuardFailed(err)));
+      // A restore that the project's dump may have failed goes to Reject, so it is not approved by default.
+      const restoreFailed =
+        !acquisitionFailed &&
+        ((err instanceof DdevRestoreRefused && err.reason === 'restore_failed') ||
+          err instanceof DdevSnapshotRestoreError);
       liveBrowser = {
         available: false,
         appUrl: null,
         ...(acquisitionFailed && { acquisitionFailed: true }),
+        ...(restoreFailed && { restoreFailed: true }),
         reason: useGenericReason
           ? 'The runner was unavailable. Runtime health was not verified.'
           : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
@@ -1707,6 +1715,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             !cAudit?.incomplete &&
             adversarialOk &&
             !detected.liveBrowser?.acquisitionFailed &&
+            !detected.liveBrowser?.restoreFailed &&
             runtimeSmokeOk &&
             houseRulesOk
               ? 'approve'
