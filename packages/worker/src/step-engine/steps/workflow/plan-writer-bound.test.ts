@@ -479,6 +479,85 @@ it.each(['commitsOmitted', 'pathsOmitted'] as const)(
 );
 
 it.each([planReconcileStep, externalPlanSyncStep])(
+  'replays the approved proposal once ($metadata.id)',
+  async (step) => {
+    const read = fixture(2);
+    const fake = createFakeDb({
+      repositories: schema.repositories,
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      planNodes: schema.planNodes,
+      planMirrorState: schema.planMirrorState,
+    });
+    const repositoryId = node(90).id;
+    const taskId = node(92).id;
+    const taskStepId = node(93).id;
+    fake.insert(schema.repositories, { id: repositoryId, userId: node(91).id, name: 'repo' });
+    fake.insert(schema.tasks, {
+      id: taskId,
+      repositoryId,
+      status: 'running',
+      orchestrationEpoch: 0,
+      deadAt: null,
+    });
+    fake.insert(schema.taskSteps, {
+      id: taskStepId,
+      taskId,
+      stepId: step.metadata.id,
+      status: 'running',
+      rerunGeneration: 0,
+    });
+    for (const n of read.nodes) fake.insert(schema.planNodes, { ...n, repositoryId });
+    fake.insert(schema.planMirrorState, { repositoryId, revision: 1 });
+    const actual = await vi.importActual<typeof import('@haive/shared/plan')>('@haive/shared/plan');
+    vi.mocked(applyPlanPatch).mockReset().mockImplementation(actual.applyPlanPatch);
+    vi.mocked(stampExternalWatermark).mockClear();
+    const target = read.nodes[1]!;
+    const create = step === externalPlanSyncStep;
+    const op = create
+      ? { op: 'upsert', nodeRef: 'new', title: 'Added', parentRef: target.id, ordinal: 1 }
+      : { op: 'upsert', nodeRef: target.id, status: 'done', expectedVersion: target.version };
+    const apply = () =>
+      step.apply(
+        {
+          db: fake.db,
+          taskId,
+          taskStepId,
+          epoch: 0,
+          rerunGeneration: 0,
+          throwIfCancelled() {},
+          logger: { warn: vi.fn() },
+        } as never,
+        {
+          detected: { ...detected(read), repositoryId },
+          llmOutput: { ops: [op] },
+          llmInvocationId: node(94).id,
+          formValues: { applyOps: ['0'] },
+        } as never,
+      );
+    try {
+      fake.hooks.beforeUpdate = (table) => {
+        if (table === schema.taskSteps) throw new Error('receipt unavailable');
+      };
+      await expect(apply()).rejects.toThrow('receipt unavailable');
+      expect(fake.rows(schema.planNodes)).toHaveLength(2);
+      expect(fake.rows(schema.planNodes)[1]?.version).toBe(target.version);
+      expect(stampExternalWatermark).not.toHaveBeenCalled();
+      fake.hooks.beforeUpdate = null;
+      vi.mocked(applyPlanPatch).mockClear();
+      const first = await apply();
+      expect(first).toMatchObject({ decision: 'applied', applied: 1 });
+      expect(await apply()).toEqual(first);
+      expect(fake.rows(schema.planNodes)).toHaveLength(create ? 3 : 2);
+      expect(applyPlanPatch).toHaveBeenCalledOnce();
+      if (create) expect(stampExternalWatermark).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.mocked(applyPlanPatch).mockReset();
+    }
+  },
+);
+
+it.each([planReconcileStep, externalPlanSyncStep])(
   'applies unversioned code links through the real applier while reporting a dropped field op ($metadata.id)',
   async (step) => {
     const read = fixture(2);

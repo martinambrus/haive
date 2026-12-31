@@ -1,4 +1,3 @@
-import { applyPlanPatchWithRetry as applyPlanPatch } from '../../../plan/patch-retry.js';
 import { CONFIG_KEYS, configService, type FormSchema, type FormValues } from '@haive/shared';
 import { findPlanRoot, PlanPatchError } from '@haive/shared/plan';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -16,7 +15,8 @@ import {
   boundedPlanWriterPrompt,
   planFocusTooLarge,
   describeOversizedPlanFocus,
-  filterProposalReadVersions,
+  applyApprovedProposal,
+  approvedProposalIndices,
   type WorkflowPlanRead,
   describeDropped,
   describePlanOp,
@@ -422,13 +422,7 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
           'The proposed plan changes were not shown for approval. No changes were applied; the watermark is held.',
       };
     }
-    const ticked = new Set(
-      Array.isArray(values.applyOps)
-        ? values.applyOps.filter((v): v is string => typeof v === 'string')
-        : [],
-    );
-    const chosen = ops.filter((_, i) => ticked.has(String(i)));
-
+    const chosen = approvedProposalIndices(ops, values.applyOps);
     if (ops.length === 0 || chosen.length === 0) {
       await stamp();
       return {
@@ -453,22 +447,15 @@ export const externalPlanSyncStep: StepDefinition<ExternalPlanSyncDetect, Extern
     // its own op rather than the developer's whole approved set.
     let applied;
     try {
-      const proposal = filterProposalReadVersions(chosen, d.planRead);
-      applied = await applyPlanPatch(
-        ctx.db,
-        { ops: proposal.ops, summary: 'plan catch-up for commits made outside the workflow' },
-        {
-          repositoryId: d.repositoryId,
-          origin: 'user',
-          sourceTaskId: ctx.taskId,
-          derivedAtCommit: d.branchPoint,
-          onUnresolvableRef: 'drop',
-          // The agent wrote the links, and the form never showed one it could not read.
-          onInvalidCodeLink: 'strip',
-          requireExpectedVersion: true,
-        },
+      applied = await applyApprovedProposal(
+        ctx,
+        args.llmInvocationId,
+        d.repositoryId,
+        ops,
+        chosen,
+        d.planRead,
+        d.branchPoint,
       );
-      applied.dropped.unshift(...proposal.dropped);
     } catch (err) {
       if (!(err instanceof PlanPatchError) || err.kind !== 'conflict') throw err;
       // Not stamped: the range stays unreviewed, so the next run proposes against the new plan.

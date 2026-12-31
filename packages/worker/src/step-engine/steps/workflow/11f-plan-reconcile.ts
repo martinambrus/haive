@@ -1,4 +1,3 @@
-import { applyPlanPatchWithRetry as applyPlanPatch } from '../../../plan/patch-retry.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { CONFIG_KEYS, configService, type FormSchema, type FormValues } from '@haive/shared';
@@ -16,7 +15,8 @@ import {
   boundedPlanWriterPrompt,
   planFocusTooLarge,
   describeOversizedPlanFocus,
-  filterProposalReadVersions,
+  applyApprovedProposal,
+  approvedProposalIndices,
   type WorkflowPlanRead,
   describeDropped,
   describePlanOp,
@@ -385,12 +385,7 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
         'The proposed plan changes were not shown for approval. No plan changes were applied. Retry this step to offer the proposals again.';
       return result;
     }
-    const ticked = new Set(
-      Array.isArray(values.applyOps)
-        ? values.applyOps.filter((v): v is string => typeof v === 'string')
-        : [],
-    );
-    const chosen = ops.filter((_, i) => ticked.has(String(i)));
+    const chosen = approvedProposalIndices(ops, values.applyOps);
     if (chosen.length === 0) {
       result.decision = 'declined';
       result.summary = `Declined all ${ops.length} proposed plan change(s).`;
@@ -410,20 +405,14 @@ export const planReconcileStep: StepDefinition<PlanReconcileDetect, PlanReconcil
     // and the form never showed one it could not read.
     let applied;
     try {
-      const proposal = filterProposalReadVersions(chosen, d.planRead);
-      applied = await applyPlanPatch(
-        ctx.db,
-        { ops: proposal.ops, summary: 'plan reconcile after task implementation' },
-        {
-          repositoryId: d.repositoryId,
-          origin: 'user',
-          sourceTaskId: ctx.taskId,
-          onUnresolvableRef: 'drop',
-          onInvalidCodeLink: 'strip',
-          requireExpectedVersion: true,
-        },
+      applied = await applyApprovedProposal(
+        ctx,
+        args.llmInvocationId,
+        d.repositoryId,
+        ops,
+        chosen,
+        d.planRead,
       );
-      applied.dropped.unshift(...proposal.dropped);
     } catch (err) {
       if (!(err instanceof PlanPatchError) || err.kind !== 'conflict') throw err;
       result.decision = 'conflict';

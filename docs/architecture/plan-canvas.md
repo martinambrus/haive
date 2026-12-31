@@ -17,10 +17,10 @@ order: they acquire no earlier node/conflict row and cannot form this cross-row 
 
 | Writer                                                                | Lock order                                                                                                                                           |
 | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Canvas edits, workflow proposals, advisory decisions, task completion | optional ancestry P → repository KEY SHARE → plan rows in op order → mirror outbox                                                                   |
+| Canvas edits, advisory decisions, task completion                     | optional ancestry P → repository KEY SHARE → plan rows in op order → mirror outbox                                                                   |
 | Clarify, build/10_8, coverage, agent sequence folds                   | mining claim → optional P → repository KEY SHARE → plan rows → mirror outbox → claim note, all in one transaction                                    |
 | Deterministic sequence                                                | ordinary patch transaction                                                                                                                           |
-| Plan chat                                                             | task key → step FOR UPDATE → task FOR SHARE → optional P → repository KEY SHARE → plan rows → mirror outbox → receipt; transcript follows commit     |
+| Plan chat and approved workflow proposals (with an LLM invocation ID) | task key → step FOR UPDATE → task FOR SHARE → optional P → repository KEY SHARE → plan rows → mirror outbox → receipt; chat reply follows commit     |
 | Task creation's taskable flag                                         | pool-backed patch after task creation commits; no admission row remains held                                                                         |
 | Plan question answer                                                  | plan merge → project state → plan mirror → repository KEY SHARE → conflict → node → base/conflict/outbox                                             |
 | Code-link staleness                                                   | repository KEY SHARE → code links → mirror outbox; flush follows commit                                                                              |

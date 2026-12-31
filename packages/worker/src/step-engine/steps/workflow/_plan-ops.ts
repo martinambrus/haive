@@ -1,7 +1,18 @@
 import { schema, type Database } from '@haive/database';
 import { eq } from 'drizzle-orm';
-import { isPlanNodeId, loadPlanNodes, loadPlanEdges, stripNodeRefPrefix } from '@haive/shared/plan';
-import { PromptBudgetExceededError } from '../../step-definition.js';
+import {
+  applyPlanPatch,
+  isPlanNodeId,
+  loadPlanNodes,
+  loadPlanEdges,
+  stripNodeRefPrefix,
+} from '@haive/shared/plan';
+import { applyInvocationPatchOnce } from '../plan/_plan-patch-receipt.js';
+import {
+  PromptBudgetExceededError,
+  StepSupersededError,
+  type StepContext,
+} from '../../step-definition.js';
 import type { ChatPlanRead } from '../../../plan/chat-snapshot-contract.js';
 import { PLAN_CHAT_SNAPSHOT_PATH } from '../../../plan/chat-snapshot-contract.js';
 import { fencedAgentBlock, UNTRUSTED_FENCE_LEGEND } from '../_untrusted-repo.js';
@@ -181,6 +192,61 @@ export function filterProposalReadVersions(
     return false;
   });
   return { ops: kept, dropped };
+}
+
+// The invocation fixes the proposal. Bind its receipt to the approved subset in
+// proposal order so a different selection cannot inherit its counts or watermark.
+export function approvedProposalIndices(ops: ProposedOp[], selection: unknown): number[] {
+  const ticked = new Set(Array.isArray(selection) ? selection : []);
+  return ops.flatMap((_, i) => (ticked.has(String(i)) ? [i] : []));
+}
+
+export async function applyApprovedProposal(
+  ctx: StepContext,
+  invocationId: string | null | undefined,
+  repositoryId: string,
+  ops: ProposedOp[],
+  indices: number[],
+  read?: WorkflowPlanRead,
+  derivedAtCommit?: string,
+) {
+  const proposal = filterProposalReadVersions(
+    indices.map((i) => ops[i]!),
+    read,
+  );
+  const applied = await applyInvocationPatchOnce(
+    ctx,
+    {
+      kind: derivedAtCommit ? 'external-plan-sync' : 'plan-reconcile',
+      invocationId,
+      repositoryId,
+      input: JSON.stringify([repositoryId, derivedAtCommit, indices]),
+    },
+    async (db, repositoryLockTimeoutMs) => {
+      const summary = derivedAtCommit
+        ? 'plan catch-up for commits made outside the workflow'
+        : 'plan reconcile after task implementation';
+      const patch = await applyPlanPatch(
+        db,
+        { ops: proposal.ops, summary },
+        {
+          repositoryId,
+          origin: 'user',
+          sourceTaskId: ctx.taskId,
+          derivedAtCommit,
+          onUnresolvableRef: 'drop',
+          // The agent wrote the links, and the form never showed one it could not read.
+          onInvalidCodeLink: 'strip',
+          requireExpectedVersion: true,
+          repositoryLockTimeoutMs,
+        },
+      );
+      patch.dropped.unshift(...proposal.dropped);
+      return patch;
+    },
+  );
+  if ('refusal' in applied) throw new StepSupersededError(ctx.taskStepId);
+  return applied;
 }
 
 /** Only a parsed empty proposal establishes that the agent found nothing to change. */
