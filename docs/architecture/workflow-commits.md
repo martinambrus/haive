@@ -202,6 +202,15 @@ task's worktree hold uncommitted changes: a Retry of the learning step can repor
 earlier run's edits stand. A task with no worktree is not checked, since edits at the repository root
 may be the person's own.
 
+11b automatically includes Haive's learning writes and deletions and the files from accepted
+01e and step 11 proposals that were clean before the run and still match its end snapshot.
+A skipped, declined or unmeasured run grants no automatic selection. Other dirty files stay
+unchecked. Auto-continue pauses for edits to a measured proposal and preselects those files
+for confirmation. The form shows up to eight choices and counts the rest. A human submit
+reopens if an included file changes or another knowledge file becomes dirty. In composition,
+11b restores `commit-reviewed` for push and cleanup. It can leave files dirty, so cleanup
+still checks the worktree before removal.
+
 After its commit lands, gate 3 reads the new HEAD sha and the changed files. A read git gave no answer for (`gitGaveNoAnswer`) is retried once; if it still has none, `tasks.commit_sha` keeps whatever an earlier round stored (NULL on a first round) and a step warning names the read; a plain non-zero exit still writes NULL. A NULL sha means `haiveOwnShas` cannot recognise that commit as Haive's own later.
 
 Run app's Finish commits only what the form showed. The form pins the reviewed paths, their parent

@@ -754,7 +754,7 @@ export const CORE_COMPOSABLE_STEPS: readonly CoreComposableStepEntry[] = [
     group: 'finish',
     dispatchesCli: true,
     requires: [needWorktree],
-    provides: ['commit', 'clean-tree'],
+    provides: ['commit', 'clean-tree', 'commit-reviewed'],
     precedes: ['learnings'],
   },
   {
@@ -797,7 +797,8 @@ export const CORE_COMPOSABLE_STEPS: readonly CoreComposableStepEntry[] = [
     dispatchesCli: false,
     requires: [needWorktree, { needs: 'learnings', reason: 'Commits the captured learnings.' }],
     // Skill sync is optional (absent on plan_tasklist); it must precede this when present.
-    provides: ['clean-tree', 'knowledge-committed'],
+    // Review can leave personal knowledge edits in the worktree.
+    provides: ['commit-reviewed', 'knowledge-committed'],
     precedes: ['pushed', 'rag-scope', 'reindexed'],
   },
   {
@@ -851,7 +852,7 @@ export const CORE_COMPOSABLE_STEPS: readonly CoreComposableStepEntry[] = [
     requires: [
       needWorktree,
       { needs: 'commit', reason: 'Pushes the committed work.' },
-      { needs: 'clean-tree', reason: 'Nothing may be left uncommitted.' },
+      { needs: 'commit-reviewed', reason: 'Review pending changes before pushing commits.' },
     ],
     provides: ['pushed'],
     precedes: ['db-saved'],
@@ -874,7 +875,7 @@ export const CORE_COMPOSABLE_STEPS: readonly CoreComposableStepEntry[] = [
     dispatchesCli: true,
     requires: [
       { needs: 'commit', reason: 'Merges or opens a PR for the committed work.' },
-      { needs: 'clean-tree', reason: 'Nothing may be left uncommitted.' },
+      { needs: 'commit-reviewed', reason: 'Review pending changes before worktree cleanup.' },
     ],
     provides: ['pr', 'cleaned'],
     removes: ['worktree'],

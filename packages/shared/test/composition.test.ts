@@ -41,6 +41,17 @@ describe('validateComposition', () => {
     expect(validateComposition(['make-worktree', 'use-worktree'], catalog)).toEqual([]);
   });
 
+  it('requires a new commit decision after a custom tree editor', () => {
+    const steps = catalogOf(
+      entry('gate', { provides: ['commit-reviewed'] }),
+      { ...entry('edit'), removes: ['clean-tree'] },
+      entry('push', { needs: ['commit-reviewed'] }),
+    );
+    expect(validateComposition(['gate', 'edit', 'push'], steps)).toEqual([
+      expect.objectContaining({ kind: 'unmet-need', needs: 'commit-reviewed' }),
+    ]);
+  });
+
   it('reports a need that only a later step provides', () => {
     expect(validateComposition(['use-worktree', 'make-worktree'], catalog)).toEqual([
       {

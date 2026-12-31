@@ -406,14 +406,14 @@ describe('core composable catalog', () => {
     },
   );
 
-  it('keeps the built-in workflow tree committed before push and cleanup', () => {
+  it('requires review in the built-in workflow before push and cleanup', () => {
     const order = stepRegistry
       .listByWorkflow('workflow')
       .map((s) => s.metadata.id)
       .filter((id) => catalog.has(id));
     expect(
       validateComposition(order, catalog).filter(
-        (i) => i.kind === 'unmet-need' && i.needs === 'clean-tree',
+        (i) => i.kind === 'unmet-need' && i.needs === 'commit-reviewed',
       ),
     ).toEqual([]);
   });
@@ -434,12 +434,18 @@ describe('core composable catalog', () => {
       expect.objectContaining({
         kind: 'unmet-need',
         stepId: '11a-gate-4-push',
-        needs: 'clean-tree',
+        needs: 'commit-reviewed',
       }),
     );
   });
 
-  it('refuses push and cleanup over learning files nobody committed', () => {
+  it('does not promise a clean tree after a scoped knowledge commit', () => {
+    expect(catalog.get('11b-kb-commit')!.provides).not.toContain('clean-tree');
+    for (const id of ['11a-gate-4-push', '12-worktree-cleanup'])
+      expect(catalog.get(id)!.requires.map((r) => r.needs)).not.toContain('clean-tree');
+  });
+
+  it('refuses push and cleanup before the knowledge commit decision', () => {
     const head = [
       '01-worktree-setup',
       '07-phase-2-implement',
@@ -451,12 +457,12 @@ describe('core composable catalog', () => {
       expect.objectContaining({
         kind: 'unmet-need',
         stepId: '11a-gate-4-push',
-        needs: 'clean-tree',
+        needs: 'commit-reviewed',
       }),
       expect.objectContaining({
         kind: 'unmet-need',
         stepId: '12-worktree-cleanup',
-        needs: 'clean-tree',
+        needs: 'commit-reviewed',
       }),
     ]);
     expect(
@@ -791,7 +797,7 @@ describe('core composable catalog', () => {
       expect.objectContaining({
         kind: 'unmet-need',
         stepId: '11a-gate-4-push',
-        needs: 'clean-tree',
+        needs: 'commit-reviewed',
       }),
     );
   });

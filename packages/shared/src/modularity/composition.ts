@@ -153,7 +153,12 @@ export function validateComposition(
       provided.set(token, index);
       everProvided.add(token);
     }
-    for (const token of entry.removes ?? []) provided.delete(token);
+    for (const token of entry.removes ?? []) {
+      provided.delete(token);
+      // Any tree editor, including a module or prompt step, invalidates the last
+      // commit decision even when a scoped review left the tree dirty.
+      if (token === 'clean-tree') provided.delete('commit-reviewed');
+    }
   });
   for (const { index, stepId, token } of entailed) {
     const later = stepIds.slice(index + 1).some((id) => catalog.get(id)?.provides.includes(token));
