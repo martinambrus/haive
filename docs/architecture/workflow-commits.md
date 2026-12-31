@@ -207,7 +207,7 @@ written learning without a hash, its deletions also need review. 11b includes fi
 01e and step 11 proposals that were clean before the run and still match its end snapshot.
 A skipped, declined or unmeasured run grants no automatic selection. Other dirty files stay
 unchecked. Auto-continue pauses for edits to a pending measured proposal and preselects those files
-for confirmation. The form shows up to eight choices and counts the rest. A human submit
+for confirmation. The form offers every path. Summaries name up to eight and count the rest. A human submit
 reopens if an included file changes or another knowledge file becomes dirty. In composition,
 11b restores `commit-reviewed` for push and cleanup. It can leave files dirty, so cleanup
 still checks the worktree before removal.

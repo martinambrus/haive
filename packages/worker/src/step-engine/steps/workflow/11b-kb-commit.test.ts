@@ -345,7 +345,9 @@ describe('11b knowledge changes', () => {
     const detected = await kbCommitStep.detect!(ctx);
     const form = kbCommitStep.form!(ctx, detected)!;
     const field = form.fields.find((f) => f.id === 'additionalPaths');
-    expect(field?.type === 'multi-select' && field.options).toHaveLength(8);
+    expect(field?.type === 'multi-select' && field.options.map((o) => o.value)).toEqual(
+      Array.from({ length: 10 }, (_, i) => KB + '/mine-' + i + '.md'),
+    );
     expect(form.description).toContain('2 more');
     expect(form.description).not.toContain('mine-9.md');
     expect(detected.statusSummary).not.toContain('mine-9.md');
@@ -358,6 +360,14 @@ describe('11b knowledge changes', () => {
     expect(result.summary).toContain('and 2 more');
     expect(result.summary).not.toContain('mine-9.md');
     expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+    await kbCommitStep.apply(
+      stubCtx,
+      applyArgs(detected, {
+        commit: true,
+        additionalPaths: [KB + '/mine-9.md'],
+      }),
+    );
+    expect((await git(dir, ['show', '--format=', '--name-only'])).trim()).toBe(KB + '/mine-9.md');
   });
 
   it('reopens a human submit for changed automatic files and new paths', async ({

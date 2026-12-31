@@ -263,16 +263,12 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
 
   form(_ctx, detected): FormSchema {
     const automatic = new Set(detected.automatic);
-    // Give inline corrections the first slots so an unrelated file cannot
-    // displace them from the confirmation list.
+    // Show inline corrections first so reviewers can find the files named in the notice.
     const offered = new Set(detected.changedProposal);
     for (const { path } of detected.snapshot?.dirty ?? []) {
       if (!automatic.has(path)) offered.add(path);
     }
-    const options = [...offered]
-      .slice(0, MAX_NAMED_PATHS)
-      .map((path) => ({ value: path, label: displayPath(path) }));
-    const omitted = offered.size - options.length;
+    const options = [...offered].map((path) => ({ value: path, label: displayPath(path) }));
     return {
       title: 'Commit knowledge base',
       description: [
@@ -284,7 +280,6 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
         options.length
           ? 'Select any other files you want to commit. Unchecked files stay in the working copy.'
           : '',
-        omitted ? omitted + ' more files are outside this list and will stay uncommitted.' : '',
         detected.knowledgeDiffArtifactPath
           ? 'Review the changes below. The form will reopen if an included file changes or another knowledge file becomes dirty.'
           : '',
