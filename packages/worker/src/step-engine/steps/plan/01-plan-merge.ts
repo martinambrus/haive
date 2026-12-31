@@ -306,6 +306,16 @@ function conflictPromptLines(d: PlanMergeDetect): string[] {
   ];
 }
 
+// The files the pass names are data: conflicted files on a conflict pass, the review files too
+// on a revision. Shared by the fixer's prompt and the Retry with AI repair prompt.
+function mergeDataGuard(d: PlanMergeDetect): readonly string[] {
+  return d.reviewPaths?.length ? mergeReviewGuard(conflictTotal(d) > 0) : REPO_IS_DATA_MERGE_LINES;
+}
+
+function haiveOwnFilesLine(d: PlanMergeDetect): string {
+  return conflictTotal(d) ? HAIVE_OWN_FILES_LINE : HAIVE_OWN_FILES_REVIEW_LINE;
+}
+
 /** The resolution prompt. The agent's working directory is the merge worktree itself. */
 function buildPrompt(d: PlanMergeDetect): string {
   const review = d.reviewPaths?.filter(fitsPromptLine) ?? [];
@@ -317,7 +327,7 @@ function buildPrompt(d: PlanMergeDetect): string {
     'Your working directory IS the merge. Every path below is relative to it and can be',
     'opened and edited directly.',
     '',
-    ...(d.reviewPaths?.length ? mergeReviewGuard(conflictTotal(d) > 0) : REPO_IS_DATA_MERGE_LINES),
+    ...mergeDataGuard(d),
     '',
     ...(d.pendingGuidance ? ['', `What the user asked for: ${d.pendingGuidance}`, ''] : []),
     ...conflictPromptLines(d),
@@ -343,7 +353,7 @@ function buildPrompt(d: PlanMergeDetect): string {
             : 'Change no other file: only the conflicted files are committed.',
         ]
       : ['Change only the files listed for review.']),
-    conflictTotal(d) ? HAIVE_OWN_FILES_LINE : HAIVE_OWN_FILES_REVIEW_LINE,
+    haiveOwnFilesLine(d),
     'Do NOT run git — it is unavailable here; the orchestrator stages and commits the merge',
     'after you finish. Do NOT run tests or any other commands.',
     '',
@@ -578,6 +588,11 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 20 * 60 * 1000,
     worktreeRel: ({ detected }) => (detected as PlanMergeDetect).worktreeRelPath,
+    // A repair in the merge tree reads the same files as this pass's fixer, so it gets its guards.
+    repairGuard: ({ detected }) => {
+      const d = detected as PlanMergeDetect;
+      return [...mergeDataGuard(d), '', haiveOwnFilesLine(d)];
+    },
     // Nothing left to resolve or review, or the budget for this set is spent — either way
     // there is nothing to ask an agent, and form() offers the complementary form.
     skipIf: ({ detected }) => !needsAgentPass(detected as PlanMergeDetect),
@@ -594,14 +609,20 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     },
     // Each fixer starts from the tree the merge left, whatever an earlier one that failed, was
     // stopped or was re-dispatched left behind.
-    prepareWorkspace: async ({ ctx, detected }) => {
+    prepareWorkspace: async ({ ctx, detected, repair }) => {
       const d = detected as PlanMergeDetect;
       await checkPlanScratchOwner(ctx.repoPath, ctx.taskId);
+      // A collect pass can force-remove the scratch without another fixer. Only an
+      // answer pass with a usable baseline can preserve a repair's stray edits.
+      const refusal =
+        'Retry with AI cannot safely preserve edits in this merge working copy, so use Retry to continue.';
+      if (repair && (!d.fixBaseline || 'unavailable' in d.fixBaseline || !needsAgentPass(d)))
+        throw new Error(refusal);
       if (!d.fixBaseline) return;
       // One git could not record has nothing to report before a first fixer, but one an earlier pass
       // recorded may already hold what its fixer changed.
       if ('unavailable' in d.fixBaseline && !d.fixBaselineReused) return;
-      await moveAsideFixerLeftovers(
+      const leftovers = await moveAsideFixerLeftovers(
         ctx.db,
         d.worktreePath,
         {
@@ -612,6 +633,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         },
         `origin/${d.branch}`,
       );
+      if (repair && leftovers?.unchecked) throw new Error(refusal);
     },
     buildPrompt: ({ detected }) => buildPrompt(detected as PlanMergeDetect),
     bypassStub: () => 'test bypass — no change',

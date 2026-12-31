@@ -217,7 +217,9 @@ describe('plan merge: a fixer that did not finish', () => {
     const first = await planMergeStep.detect!(ctx);
     expect(first.fixBaseline).toMatchObject({ resolving: ['README.md'] });
     const wt = first.worktreePath;
-    // It staged a change outside the conflict, and its run failed: apply never ran.
+    const repair = { ctx, detected: first, formValues: {}, repair: true as const };
+    await planMergeStep.llm!.prepareWorkspace!(repair);
+    // The repair staged a change outside the conflict and failed before apply.
     await writeFile(path.join(wt, 'notes.txt'), 'scratch\n', 'utf8');
     await git(wt, ['add', 'notes.txt']);
 
@@ -244,6 +246,10 @@ describe('plan merge: a fixer that did not finish', () => {
     });
     expect(out.resolved).toBe(true);
     expect(await gitCode(wt, ['cat-file', '-e', 'HEAD:notes.txt'])).not.toBe(0);
+    // A saved answer pass no longer protects a repair once the merge has closed.
+    await expect(planMergeStep.llm!.prepareWorkspace!(repair)).rejects.toThrow(
+      'Retry with AI cannot safely preserve edits',
+    );
   });
 
   it('commits nothing while the index holds what a fixer staged outside the conflict', async () => {

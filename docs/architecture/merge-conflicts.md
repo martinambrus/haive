@@ -303,8 +303,9 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   handled the same way, its note going into the conversation rather than a step warning, since the
   revise loop resets the row every turn. Its recorded tree is kept for the whole merge rather than
   spent, as a `plan_merge.fix_baseline` task event beside the transcript, since a Retry resets the
-  row and only that conversation can resume its open merge. Nothing but its fixers
-  writes in the scratch worktree, so what one that failed, was stopped or was re-dispatched left is
+  row and only that conversation can resume its open merge. Retry with AI can write in the scratch worktree only on an
+  answer pass with a verified fixer baseline. A collect pass can remove the worktree without
+  another check, so it refuses the repair. What a fixer or repair left is
   moved aside before the next is sent in (`llm.prepareWorkspace`) and before Save or Pull removes
   the worktree, reported by the event alone; Save or Pull fails and keeps the worktree when that
   cannot be done. Save and Pull move it aside and write that event in a transaction of their own,

@@ -9,6 +9,7 @@ import {
   relocateFixerChanges,
   revParse,
   type FixBaseline,
+  type FixerLeftovers,
   type FixBaselineUnavailable,
 } from '../step-engine/git-merge.js';
 import { taskSecretMaskPolicy } from '../queues/cli-exec/secret-mask.js';
@@ -104,7 +105,7 @@ export async function moveAsideFixerLeftovers(
   recorded: RecordedFixBaseline,
   branch: string,
   afterCommit?: (markReported: () => Promise<void>) => void,
-): Promise<void> {
+): Promise<FixerLeftovers | null> {
   const leftovers = await relocateFixerChanges(
     worktreePath,
     recorded.baseline,
@@ -126,6 +127,7 @@ export async function moveAsideFixerLeftovers(
     );
   }
   if (leftovers?.indexHeld) throw new Error(fixerIndexHeldNote(leftovers.indexHeld));
+  return leftovers;
 }
 
 /** What fixers left in a merge a conversation left open, moved aside before it is discarded. */

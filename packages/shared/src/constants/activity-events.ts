@@ -36,6 +36,7 @@ export const UPGRADE_APPLY_RETIRED_EVENT = 'upgrade.apply_retired';
  * (the gate rows show them to people). */
 export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'step.cleanup_defaults',
+  'step.ai_fix_consumed',
   'learning.reconciled',
   'guidance.injected',
   'guidance.recurred',

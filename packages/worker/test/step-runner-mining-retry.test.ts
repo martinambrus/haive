@@ -460,6 +460,8 @@ function makeMockDb(state: MockState): Database {
       },
       envTemplates: { findFirst: async () => undefined },
       repositories: { findFirst: async () => undefined },
+      // The detection-repair mark a step parked before its form reads; none here.
+      taskEvents: { findFirst: async () => undefined },
       // Every fan-out reads what is attached to the task; nothing is, unless a test says so.
       taskAttachments: { findMany: async () => [] },
     },

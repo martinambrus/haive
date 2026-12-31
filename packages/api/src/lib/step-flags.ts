@@ -126,9 +126,10 @@ export async function canRetryWithAi(
       eq(schema.cliInvocations.id, state.fixInvocationId),
       eq(schema.cliInvocations.taskStepId, step.id),
     ),
-    columns: { startedAt: true, consumedAt: true, supersededAt: true },
+    columns: { startedAt: true, consumedAt: true, supersededAt: true, providerFatalClass: true },
   });
-  if (!run) return false;
+  // Ingestion halts on a provider refusal even if Retry supersedes the saved fixer.
+  if (!run || run.providerFatalClass === 'content_filter') return false;
   // Retry supersedes unconsumed runs. The executor refunds that attempt on the
   // active issue, as it does for a run that never started, before checking each budget.
   const refund = run.supersededAt != null || run.consumedAt == null || run.startedAt == null;

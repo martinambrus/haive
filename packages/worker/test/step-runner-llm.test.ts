@@ -12,12 +12,16 @@ vi.mock('../src/step-engine/steps/workflow/_check-tamper-store.js', () => ({
 }));
 import { loadTamperHistory } from '../src/step-engine/steps/workflow/_check-tamper-store.js';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as boundary from '../src/repo/worktree-git-boundary.js';
 import {
   MAX_AUTH_PROBE_UNKNOWNS,
   CliAuthRetryableError,
   CliLoginRequiredError,
 } from '../src/sandbox/cli-auth-errors.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { StepPrepareParkError, TaskCancelledError } from '@haive/shared/step';
 vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', () => ({
@@ -27,7 +31,8 @@ vi.mock('../src/step-engine/steps/workflow/_fix-test-store.js', () => ({
 }));
 vi.mock('../src/repo/worktree-git-boundary.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  resolveInvocationWorkerTree: async () => '/tmp',
+  resolveInvocationWorkerTree: async (_db: Database, _task: string, rel?: string) =>
+    rel ? `/tmp/${rel}` : '/tmp',
 }));
 import {
   beginFixTestCapture,
@@ -96,9 +101,16 @@ import { gate3CommitStep } from '../src/step-engine/steps/workflow/10-gate-3-com
 import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
 import { PromptTooLargeError } from '../src/cli-adapters/prompt-delivery.js';
 import { AGENT_RULES_MARKER } from '../src/orchestrator/agent-rules.js';
-import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../src/step-engine/steps/_untrusted-repo.js';
+import { HAIVE_OWN_FILES_LINE, HAIVE_OWN_FILES_REVIEW_LINE } from '../src/step-engine/git-merge.js';
+import {
+  mergeReviewGuard,
+  REPO_IS_DATA_MERGE_LINES,
+  UNTRUSTED_CLOSE,
+  UNTRUSTED_OPEN,
+} from '../src/step-engine/steps/_untrusted-repo.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalPlanSyncStep } from '../src/step-engine/steps/workflow/01f-external-plan-sync.js';
+import { planMergeStep } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { planChatStep } from '../src/step-engine/steps/plan/01-plan-chat.js';
 import * as attachmentsContext from '../src/step-engine/attachments-context.js';
 import * as archiveExpansion from '../src/attachments/expand-archives.js';
@@ -111,14 +123,13 @@ import * as planMirror from '../src/plan/mirror.js';
 import * as externalDrift from '../src/step-engine/steps/workflow/_external-drift.js';
 
 interface MockState {
+  autoContinue?: boolean;
   roundChoice?: CliProviderRecord;
   /** The user's saved per-step CLI pick, as `user_step_cli_preferences` stores it. */
   savedPref?: { cliProviderId: string; effortLevel: string | null };
   taskStepRow: Record<string, unknown>;
   cliInvocationRow: Record<string, unknown> | null;
-  /** Rows the WIDE invocation reads see — the trailing-history counters
-   *  (countTrailingOrphans and friends read `limit(10)`, newest first). Unset means
-   *  "the history is just the live row", which is what every test predating it assumes. */
+  /** Newest first. When supplied, retain past reservations across dispatches. */
   cliInvocationHistory?: Record<string, unknown>[];
   /** Task ledger events, as `loadLedgerEntries` reads them. Unset means an empty ledger. */
   taskEvents?: { payload: Record<string, unknown>; taskStepId: string | null }[];
@@ -142,6 +153,11 @@ interface MockDbOptions {
 
 function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = false): Database {
   let nextId = state.inserts.length + 1;
+  function invocations() {
+    const row = state.cliInvocationRow;
+    const history = state.cliInvocationHistory ?? [];
+    return row ? [row, ...history.filter((run) => run.id !== row.id)] : history;
+  }
   const db = {
     select: (projection?: Record<string, unknown>) =>
       projection?.authUnknownCount
@@ -179,12 +195,23 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
             from: (table: unknown) => {
               const tableName = tableNameOf(table);
               // Every row of the table, for the un-limited/un-ordered form of the query.
-              const allRows = async () =>
-                tableName === 'task_steps' && state.taskStepRow.id
-                  ? [state.taskStepRow]
-                  : tableName === 'cli_invocations'
-                    ? (state.cliInvocationHistory ?? [])
-                    : [];
+              const allRows = async (condition: SQL) => {
+                if (tableName === 'task_steps' && state.taskStepRow.id) return [state.taskStepRow];
+                if (tableName !== 'cli_invocations') return [];
+                const { sql } = new PgDialect().sqlToQuery(condition);
+                const rows = invocations().filter(
+                  (run) => !run.supersededAt && run.mode !== 'agent_mining',
+                );
+                if (!sql.includes('step.ai_fix_consumed')) return rows;
+                expect(sql).toContain('not exists');
+                expect(sql).toContain('"task_events"."id" = "cli_invocations"."id"');
+                const repairs = new Set(
+                  state.inserts
+                    .filter(({ row }) => row.eventType === 'step.ai_fix_consumed')
+                    .map(({ row }) => row.id),
+                );
+                return rows.filter((run) => !repairs.has(run.id));
+              };
               return {
                 where: (_cond: SQL) => ({
                   limit: async (_n: number) => {
@@ -198,27 +225,35 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
                       expect(sql).toContain('"superseded_at" is null');
                       expect(sql).toContain('"mode" not in');
                       expect(params.slice(1)).toEqual(['agent_mining', 'dag_parallel']);
-                      const row = state.cliInvocationRow;
-                      return row &&
-                        row.taskStepId === params[0] &&
-                        row.endedAt === null &&
-                        row.supersededAt == null &&
-                        !params.slice(1).includes(row.mode)
-                        ? [row]
-                        : [];
+                      return invocations()
+                        .filter(
+                          (row) =>
+                            row.taskStepId === params[0] &&
+                            row.endedAt === null &&
+                            row.supersededAt == null &&
+                            !params.slice(1).includes(row.mode),
+                        )
+                        .slice(0, _n);
                     }
                     return [];
                   },
                   orderBy: (_o: unknown) => ({
                     limit: async (n: number) => {
                       if (tableName === 'cli_invocations') {
-                        // limit(1) is the "latest live invocation" read; anything wider is a
-                        // trailing-history count, which needs more than the one live row.
-                        if (n > 1 && state.cliInvocationHistory)
-                          return state.cliInvocationHistory.slice(0, n);
-                        return state.cliInvocationRow && !state.cliInvocationRow.consumedAt
-                          ? [state.cliInvocationRow]
-                          : [];
+                        if (n > 1) return invocations().slice(0, n);
+                        // Filter before LIMIT so a newer generator cannot mask a named repair.
+                        const { sql, params } = new PgDialect().sqlToQuery(_cond);
+                        const id = /"id" = \$(\d+)/.exec(sql);
+                        return invocations()
+                          .filter(
+                            (run) =>
+                              (!id || run.id === params[Number(id[1]) - 1]) &&
+                              (run.taskStepId == null || run.taskStepId === params[0]) &&
+                              !run.consumedAt &&
+                              !run.supersededAt &&
+                              run.mode !== 'agent_mining',
+                          )
+                          .slice(0, n);
                       }
                       return [];
                     },
@@ -235,7 +270,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
                   // without this the await yielded the builder object itself — not iterable, so
                   // the dispatch threw and the step came back `failed`.
                   then: (onOk: (r: unknown) => unknown, onErr?: (e: unknown) => unknown) =>
-                    allRows().then(onOk, onErr),
+                    allRows(_cond).then(onOk, onErr),
                   // The lock a run is recorded under: the row, while it is still the pass's own.
                   for: async () =>
                     tableName === 'task_steps' &&
@@ -254,6 +289,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
         ...state,
         taskStepRow: { ...state.taskStepRow },
         cliInvocationRow: state.cliInvocationRow && { ...state.cliInvocationRow },
+        cliInvocationHistory: state.cliInvocationHistory?.map((row) => ({ ...row })),
         updates: [...state.updates],
         inserts: [...state.inserts],
       };
@@ -272,6 +308,7 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
             if (tableName === 'task_steps') {
               state.taskStepRow = { ...state.taskStepRow, ...row };
             } else if (tableName === 'cli_invocations') {
+              if (state.cliInvocationHistory) state.cliInvocationHistory = invocations();
               state.cliInvocationRow = { ...row, endedAt: null };
             }
             return [row];
@@ -316,8 +353,6 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
           state.taskStepRow = { ...state.taskStepRow, ...v };
           return [state.taskStepRow];
         }
-        if (tableName === 'cli_invocations' && v.consumedAt && state.cliInvocationRow)
-          Object.assign(state.cliInvocationRow, v);
         return [];
       };
       return {
@@ -325,16 +360,15 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
           const rows = opts.refuseUpdate?.(tableName, v, state, inTransaction) ? [] : apply(v);
           return {
             where: (condition: SQL) => {
-              // A cli_invocations supersede drops the row from the live/unconsumed set, so a
-              // re-dispatch on re-entry sees no ended invocation and dispatches a fresh one.
-              // A repair reservation can supersede an older generator after inserting its own row.
-              if (
-                tableName === 'cli_invocations' &&
-                v.supersededAt &&
-                state.cliInvocationRow &&
-                new PgDialect().sqlToQuery(condition).params.includes(state.cliInvocationRow.id)
-              )
-                state.cliInvocationRow = null;
+              if (tableName === 'cli_invocations' && (v.supersededAt || v.consumedAt)) {
+                const { params } = new PgDialect().sqlToQuery(condition);
+                for (const run of invocations()) {
+                  if (!params.includes(run.id)) continue;
+                  Object.assign(run, v);
+                  if (v.supersededAt && run === state.cliInvocationRow)
+                    state.cliInvocationRow = null;
+                }
+              }
               return { returning: async () => rows };
             },
           };
@@ -360,10 +394,14 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       },
       cliProviders: { findFirst: async () => state.roundChoice },
       tasks: {
-        findFirst: async (opts?: { columns?: { customSteps?: boolean } }) =>
-          opts?.columns?.customSteps && state.customSteps !== undefined
-            ? { customSteps: state.customSteps, type: 'custom-type' }
-            : undefined,
+        findFirst: async (opts?: {
+          columns?: { customSteps?: boolean; autoContinue?: boolean };
+        }) =>
+          opts?.columns?.autoContinue
+            ? { autoContinue: state.autoContinue }
+            : opts?.columns?.customSteps && state.customSteps !== undefined
+              ? { customSteps: state.customSteps, type: 'custom-type' }
+              : undefined,
       },
       taskTypeDefinitions: {
         findFirst: async () =>
@@ -374,7 +412,16 @@ function makeMockDb(state: MockState, opts: MockDbOptions = {}, inTransaction = 
       // resolveTaskDispatch resolves the invocation's MCP surface so the prompt can
       // state it; that reads the step-04 tooling output and the env template.
       taskSteps: { findFirst: async () => undefined },
-      taskEvents: { findFirst: async () => undefined, findMany: async () => [] },
+      taskEvents: {
+        // Only the detection-repair mark is read through findFirst.
+        findFirst: async () =>
+          state.inserts.find(
+            ({ row }) =>
+              row.eventType === 'step.ai_fix_consumed' &&
+              (row.payload as { phase?: string } | undefined)?.phase === 'detect',
+          )?.row,
+        findMany: async () => [],
+      },
       envTemplates: { findFirst: async () => undefined },
       repositories: { findFirst: async () => undefined },
     },
@@ -2459,6 +2506,238 @@ describe('advanceStep LLM phase', () => {
     },
   );
 
+  function retryFixture(
+    stepDef = baseStep(),
+    providers: CliProviderRecord[] | null = [makeProvider()],
+    repoPath = '/tmp',
+  ) {
+    const state = freshState();
+    state.cliInvocationHistory = [];
+    Object.assign(state.taskStepRow, {
+      stepId: stepDef.metadata.id,
+      status: 'running',
+      detectOutput: { foo: 'bar' },
+      aiFixContext: { priorError: 'old failure', priorOutput: '' },
+    });
+    const enqueueCliInvocation = vi.fn();
+    const advance = () =>
+      advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath,
+        workspacePath: repoPath,
+        cliProviderId: 'prov-1',
+        stepDef,
+        providers: providers ?? undefined,
+        deps: { enqueueCliInvocation },
+      });
+    return { state, advance, enqueueCliInvocation };
+  }
+
+  const worktreeRel = '.haive/worktrees/plan-merge';
+  async function worktreeFixture(step: StepDefinition, exists = true) {
+    const root = await mkdtemp(join(tmpdir(), 'repair-'));
+    const workspace = join(root, worktreeRel);
+    const resolve = vi.spyOn(boundary, 'resolveInvocationWorkerTree').mockResolvedValue(workspace);
+    onTestFinished(async () => {
+      resolve.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    });
+    if (exists) await mkdir(workspace, { recursive: true });
+    const fixture = retryFixture(step, undefined, root);
+    fixture.state.taskStepRow.detectOutput = { worktreeRelPath: worktreeRel };
+    return { ...fixture, workspace };
+  }
+
+  it('refuses a repair after the saved working copy was removed', async () => {
+    const step = baseStep();
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    const { state, advance, enqueueCliInvocation } = await worktreeFixture(step, false);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      // The failure the person asked to repair stays first.
+      error:
+        "old failure\n\nRetry with AI could not find this step's working copy, so use Retry to continue.",
+    });
+    expect(state.cliInvocationRow).toBeNull();
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+  });
+
+  it('uses the saved plan merge working copy for repair dispatch, capture and enqueue', async () => {
+    const step = baseStep();
+    const resolver = vi.fn(planMergeStep.llm!.worktreeRel!);
+    step.llm!.worktreeRel = resolver;
+    const { state, advance, enqueueCliInvocation, workspace } = await worktreeFixture(step);
+    const detectOutput = { worktreeRelPath: worktreeRel };
+    const formValues = { choice: 'keep' };
+    Object.assign(state.taskStepRow, { detectOutput, formValues });
+    const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch');
+    try {
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(resolver).toHaveBeenCalledWith({ detected: detectOutput, formValues });
+      expect(dispatch.mock.calls[0]![2]).toMatchObject({
+        worktreeRel,
+        invokeOpts: { cwd: workspace },
+      });
+      expect(beginFixTestCapture).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ workspace, worktreeRel }),
+      );
+      expect(enqueueCliInvocation.mock.calls[0]![0]).toMatchObject({ worktreeRel });
+      expect(state.cliInvocationRow!.prompt).toContain('Diagnose the root cause');
+    } finally {
+      dispatch.mockRestore();
+    }
+  });
+
+  it('refuses a repair on a plan merge collect pass before it can leave unreported edits', async () => {
+    const step = baseStep();
+    step.metadata.workflowType = 'plan_merge';
+    step.llm = planMergeStep.llm;
+    const { state, advance, enqueueCliInvocation, workspace } = await worktreeFixture(step);
+    state.taskStepRow.detectOutput = {
+      worktreeRelPath: worktreeRel,
+      worktreePath: workspace,
+      conflicts: [],
+      attempts: 0,
+    };
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error:
+        'old failure\n\nRetry with AI cannot safely preserve edits in this merge working copy, so use Retry to continue.',
+    });
+    expect(state.cliInvocationRow).toBeNull();
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      pass: 'a conflict pass',
+      shape: { conflicts: ['a.txt'] },
+      data: REPO_IS_DATA_MERGE_LINES.join('\n'),
+      own: HAIVE_OWN_FILES_LINE,
+    },
+    {
+      pass: 'a review-only pass',
+      shape: { conflicts: [], reviewPaths: ['a.txt'] },
+      data: mergeReviewGuard(false).join('\n'),
+      own: HAIVE_OWN_FILES_REVIEW_LINE,
+    },
+  ])('gives a plan merge repair the guards of $pass', async ({ shape, data, own }) => {
+    const step = baseStep();
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    step.llm!.repairGuard = planMergeStep.llm!.repairGuard;
+    const { state, advance } = await worktreeFixture(step);
+    state.taskStepRow.detectOutput = { worktreeRelPath: worktreeRel, ...shape };
+    expect((await advance()).status).toBe('waiting_cli');
+    const prompt = String(state.cliInvocationRow!.prompt);
+    expect(prompt).toContain(data);
+    expect(prompt).toContain(own);
+    expect(prompt.indexOf(data)).toBeLessThan(prompt.indexOf('Failure error:'));
+    if ('reviewPaths' in shape) {
+      // The conflict-only guard would leave the files under review unguarded.
+      expect(prompt).not.toContain(REPO_IS_DATA_MERGE_LINES.join('\n'));
+      expect(prompt).not.toContain(HAIVE_OWN_FILES_LINE);
+    }
+  });
+
+  it('adds no merge guard to a worktree repair whose step declares none', async () => {
+    const step = baseStep();
+    step.metadata.workflowType = 'plan_merge';
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    const { state, advance } = await worktreeFixture(step);
+    expect((await advance()).status).toBe('waiting_cli');
+    const prompt = String(state.cliInvocationRow!.prompt);
+    expect(prompt).not.toContain(REPO_IS_DATA_MERGE_LINES.join('\n'));
+    expect(prompt).not.toContain(HAIVE_OWN_FILES_REVIEW_LINE);
+  });
+
+  it('releases the repair reservation if the working copy belongs to another task', async () => {
+    const step = baseStep();
+    step.llm!.worktreeRel = () => '.haive/worktrees/plan-merge';
+    step.llm!.prepareWorkspace = async () => {
+      throw new Error('The merge worktree belongs to another task.');
+    };
+    const { state, advance, enqueueCliInvocation } = await worktreeFixture(step);
+    expect(await advance()).toMatchObject({
+      status: 'failed',
+      error: 'old failure\n\nThe merge worktree belongs to another task.',
+    });
+    expect(state.cliInvocationRow).toBeNull();
+    expect(enqueueCliInvocation).not.toHaveBeenCalled();
+  });
+
+  it.each([null, {}, { worktreeRelPath: '' }, { worktreeRelPath: '.' }])(
+    'refuses a root repair when the saved working copy is missing (%j)',
+    async (detectOutput) => {
+      const step = baseStep();
+      step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+      const detect = vi.fn(async () => ({ worktreeRelPath: '.haive/worktrees/plan-merge' }));
+      step.detect = detect;
+      const { state, advance, enqueueCliInvocation } = retryFixture(step);
+      state.taskStepRow.detectOutput = detectOutput;
+      expect(await advance()).toMatchObject({
+        status: 'failed',
+        error:
+          "old failure\n\nRetry with AI could not find this step's working copy, so use Retry to continue.",
+      });
+      expect(detect).not.toHaveBeenCalled();
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      expect(state.cliInvocationRow).toBeNull();
+      expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps both Gate 3 message attempts after a repair across advances', async () => {
+    const { state, advance, enqueueCliInvocation } = retryFixture(gate3CommitStep);
+    state.taskStepRow.detectOutput = {
+      hasGit: true,
+      workspacePath: '/tmp',
+      dirtyFiles: 1,
+      diffSummary: 'a.txt | 1 +',
+      diffArtifactPath: null,
+      changedFileCount: 1,
+      diffArtifactTruncated: false,
+    };
+    expect((await advance()).status).toBe('waiting_cli');
+    const repairId = state.cliInvocationRow!.id;
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      rawOutput: 'fixed',
+    });
+    expect((await advance()).status).toBe('waiting_cli');
+    expect(state.taskStepRow.aiFixContext).toBeNull();
+    expect(state.cliInvocationHistory).toContainEqual(
+      expect.objectContaining({ id: repairId, consumedAt: expect.any(Date) }),
+    );
+    for (const status of ['waiting_cli', 'waiting_form']) {
+      expect(state.cliInvocationRow!.prompt).toContain('Write a git commit message');
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0, rawOutput: '{}' });
+      expect((await advance()).status).toBe(status);
+    }
+    expect(enqueueCliInvocation).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits for the recorded repair even with a newer stale result on the same step', async () => {
+    const { state, advance, enqueueCliInvocation } = retryFixture();
+    await advance();
+    const repair = state.cliInvocationRow!;
+    state.cliInvocationHistory = [repair];
+    state.cliInvocationRow = {
+      id: 'stale',
+      taskStepId: 'ts-1',
+      mode: 'cli',
+      endedAt: new Date(),
+      exitCode: 0,
+    };
+    expect((await advance()).status).toBe('waiting_cli');
+    expect(state.taskStepRow.aiFixContext).toMatchObject({ invocationId: repair.id });
+    expect(state.cliInvocationRow.consumedAt).toBeUndefined();
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'repairs before generating pre-form output on AI retry (old generator present: %s)',
     async (oldGenerator) => {
@@ -2471,6 +2750,7 @@ describe('advanceStep LLM phase', () => {
       });
       // An older worker could already have run the generator with the repair still pending.
       if (oldGenerator) {
+        state.cliInvocationHistory = [];
         state.cliInvocationRow = {
           id: 'old-generator',
           taskStepId: 'ts-1',
@@ -2501,6 +2781,12 @@ describe('advanceStep LLM phase', () => {
       expect(repair.prompt).toContain('broken boot command');
       expect(enqueueCliInvocation.mock.calls[0]![0].invocationId).toBe(repair.id);
       expect(state.taskStepRow.aiFixContext).toMatchObject({ invocationId: repair.id });
+      if (oldGenerator) {
+        expect(state.cliInvocationHistory).toContainEqual(
+          expect.objectContaining({ id: 'old-generator', supersededAt: expect.any(Date) }),
+        );
+        expect(repair.supersededAt).toBeUndefined();
+      }
       expect((await advanceStep(params)).status).toBe('waiting_cli');
       expect(enqueueCliInvocation).toHaveBeenCalledTimes(1);
 
@@ -2533,32 +2819,222 @@ describe('advanceStep LLM phase', () => {
     },
   );
 
-  it('drops the repair request when detection fails before the fixer can run', async () => {
-    const state = freshState();
-    Object.assign(state.taskStepRow, {
-      status: 'running',
-      aiFixContext: { priorError: 'old failure', priorOutput: '' },
+  it.each([true, false])(
+    'repairs a detection failure once and detects again after the repair (recovered: %s)',
+    async (recovered) => {
+      const step = baseStep();
+      delete step.llm;
+      const detect = vi.fn(async () => {
+        throw new Error('detection failed');
+      });
+      step.detect = detect;
+      const { state, advance, enqueueCliInvocation } = retryFixture(step);
+      state.taskStepRow.detectOutput = null;
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(state.cliInvocationRow!.prompt).toContain('detection failed');
+      expect(state.cliInvocationRow!.prompt).not.toContain('old failure');
+      expect((await advance()).status).toBe('waiting_cli');
+      expect(detect).toHaveBeenCalledOnce();
+      Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0 });
+      if (recovered) step.detect = async () => ({ recovered: true });
+      const result = await advance();
+      if (recovered)
+        expect(result).toMatchObject({
+          status: 'done',
+          row: { detectOutput: { recovered: true } },
+        });
+      else expect(result).toMatchObject({ status: 'failed', error: 'detection failed' });
+      expect(
+        enqueueCliInvocation.mock.calls.filter(([job]) => job.taskStepId === 'ts-1'),
+      ).toHaveLength(1);
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+    },
+  );
+
+  it('parks for Continue after repairing detection in manual mode', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const apply = vi.spyOn(step, 'apply');
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 0 });
+    expect(await advance()).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [] },
+      row: { detectOutput: { ok: true }, aiFixContext: null },
     });
-    const enqueueCliInvocation = vi.fn(async () => {});
-    const result = await advanceStep({
-      db: makeMockDb(state),
-      taskId: 'task-1',
-      userId: 'user-1',
-      repoPath: '/tmp',
-      workspacePath: '/tmp',
-      cliProviderId: 'prov-1',
-      stepDef: {
-        ...baseStep(),
-        async detect() {
-          throw new Error('detection failed');
-        },
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('parks for Continue when boot recovery demotes a consumed detection repair', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const apply = vi.spyOn(step, 'apply');
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    // The worker died after the repair was consumed and before the confirm was saved. Boot
+    // recovery counts the consumed run as CLI work and demotes the row to waiting_cli.
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      consumedAt: new Date(),
+    });
+    Object.assign(state.taskStepRow, { status: 'waiting_cli', aiFixContext: null });
+    // The consume transaction wrote the repair's mark with the row it changed.
+    state.inserts.push({
+      table: 'task_events',
+      row: {
+        id: state.cliInvocationRow!.id,
+        taskStepId: state.taskStepRow.id,
+        eventType: 'step.ai_fix_consumed',
+        payload: { invocationId: state.cliInvocationRow!.id, phase: 'detect' },
       },
-      providers: [makeProvider()],
-      deps: { enqueueCliInvocation },
     });
-    expect(result).toMatchObject({ status: 'failed', error: 'detection failed' });
+    expect(await advance()).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [] },
+      row: { detectOutput: { ok: true } },
+    });
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('parks for Continue when the worker died after saving the repaired detection', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const apply = vi.spyOn(step, 'apply');
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    // The repair was consumed and detection ran again and was saved; the worker died before the
+    // confirm was saved, and boot recovery demoted the row to waiting_cli.
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      consumedAt: new Date(),
+    });
+    Object.assign(state.taskStepRow, {
+      status: 'waiting_cli',
+      aiFixContext: null,
+      detectOutput: { ok: true },
+    });
+    state.inserts.push({
+      table: 'task_events',
+      row: {
+        id: state.cliInvocationRow!.id,
+        taskStepId: state.taskStepRow.id,
+        eventType: 'step.ai_fix_consumed',
+        payload: { invocationId: state.cliInvocationRow!.id, phase: 'detect' },
+      },
+    });
+    expect(await advance()).toMatchObject({
+      status: 'waiting_form',
+      formSchema: { fields: [] },
+      row: { detectOutput: { ok: true } },
+    });
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('does not ask again when a generator ran after the repaired detection', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    const repair = state.cliInvocationRow!;
+    Object.assign(repair, { endedAt: new Date(), exitCode: 0, consumedAt: new Date() });
+    state.inserts.push({
+      table: 'task_events',
+      row: {
+        id: repair.id,
+        taskStepId: state.taskStepRow.id,
+        eventType: 'step.ai_fix_consumed',
+        payload: { invocationId: repair.id, phase: 'detect' },
+      },
+    });
+    // Detection was saved and a generator has been running since: that is post-form work, so
+    // the resumed row reaches its result without a second confirm.
+    Object.assign(state.taskStepRow, {
+      status: 'waiting_cli',
+      aiFixContext: null,
+      detectOutput: { ok: true },
+    });
+    state.cliInvocationRow = {
+      ...repair,
+      id: 'inv-generator',
+      consumedAt: null,
+      endedAt: null,
+      exitCode: null,
+    };
+    state.cliInvocationHistory = [repair];
+    const result = await advance();
+    expect(result.status).toBe('waiting_cli');
+    expect(state.taskStepRow.formSchema ?? null).toBeNull();
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { reason: 'no provider', providers: null, why: /provider/i },
+    { reason: 'skipped dispatch', providers: [], why: /provider/i },
+    {
+      reason: 'unsafe local model',
+      providers: [{ ...makeProvider(), name: 'ollama' as const, model: 'qwen3-coder:30b' }],
+      why: /local Ollama/i,
+    },
+  ])(
+    'keeps the detection error before the repair refusal ($reason)',
+    async ({ providers, why }) => {
+      const step = baseStep();
+      step.metadata.unsafeForLocalModels = true;
+      step.detect = async () => {
+        throw new Error('probe failed');
+      };
+      const { state, advance, enqueueCliInvocation } = retryFixture(step, providers);
+      state.taskStepRow.detectOutput = null;
+      const result = await advance();
+      expect(result).toMatchObject({ status: 'failed', error: state.taskStepRow.errorMessage });
+      expect(state.taskStepRow.errorMessage).toMatch(
+        /^probe failed\n+Retry with AI could not start a repair/,
+      );
+      expect(state.taskStepRow.errorMessage).toMatch(why);
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not send a cancellation during detection to the repair agent', async () => {
+    const step = baseStep();
+    step.detect = async () => {
+      throw new TaskCancelledError();
+    };
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('failed');
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
-    expect(state.taskStepRow.aiFixContext).toBeNull();
   });
 
   it("threads a step's toolProfile onto the retry_ai fix agent's payload too", async () => {
