@@ -95,7 +95,7 @@ vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => fa
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
 import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
-import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
+import { configService, logger, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
 import {
@@ -431,7 +431,7 @@ describe('cold DDEV runner acquisition', () => {
     presence = '';
   });
 
-  it.each(['image build', 'daemon', 'pull after name conflict', 'port with access off', 'network'])(
+  it.each(['image build', 'daemon', 'pull after name conflict', 'port with access off'])(
     'reports a failure of the outer runner (%s) with its cause',
     async (stage) => {
       const stderr =
@@ -454,44 +454,52 @@ describe('cold DDEV runner acquisition', () => {
           runs++;
           if (stage === 'pull after name conflict' && runs === 1)
             throw new Error('Container name already in use');
-          if (stage !== 'network') throw cause;
-          presence = 'running';
-          return reply('runner-id');
-        }
-        if (stage === 'network') {
-          if (args[0] === 'ps' && !args.includes('name=^/' + handle.container + '$'))
-            return reply();
-          if (args[0] === 'network' && args[1] === 'connect') throw cause;
-          if (args[0] === 'exec' && args.at(-1)?.endsWith('ddev start'))
-            throw Object.assign(new Error('project started'), {
-              code: 1,
-              stderr: 'project started',
-            });
+          throw cause;
         }
         return docker(bin, args);
       });
-      vi.stubEnv('SANDBOX_NETWORK', 'sandbox');
-      try {
-        const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
-        expect(error).toBeInstanceOf(DdevRunnerStartError);
-        expect((error as Error).cause).toBe(cause);
-        expect(bootFailureReason(error)).toBe(stderr);
-        expect(runs).toBe(
-          stage === 'image build' ? 0 : stage === 'pull after name conflict' ? 2 : 1,
-        );
-        expect(h.release).toHaveBeenCalledOnce();
-        if (stage === 'network')
-          expect(mutations().map(([, args]) => args)).toContainEqual([
-            'rm',
-            '-f',
-            '-v',
-            'runner-id',
-          ]);
-      } finally {
-        vi.unstubAllEnvs();
-      }
+      const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect(bootFailureReason(error)).toBe(stderr);
+      expect(runs).toBe(stage === 'image build' ? 0 : stage === 'pull after name conflict' ? 2 : 1);
+      expect(h.release).toHaveBeenCalledOnce();
     },
   );
+
+  it('warns and completes boot without removing the runner when network connect fails', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        presence = 'running';
+        return reply('runner-id');
+      }
+      if (args[0] === 'ps' && !args.includes('name=^/' + handle.container + '$')) return reply();
+      if (args[0] === 'exec' && args.at(-1)?.endsWith('ddev utility configyaml --full-yaml'))
+        return reply('# Complete processed project configuration:\nomit_containers: [db]\n');
+      if (args[0] === 'network' && args[1] === 'connect')
+        throw Object.assign(new Error('private Docker output'), { code: 1 });
+      return docker(bin, args);
+    });
+    vi.stubEnv('SANDBOX_NETWORK', 'sandbox');
+    try {
+      await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject(handle);
+      expect(warn).toHaveBeenCalledWith(
+        {
+          cause: { name: 'Error', code: 1 },
+          kind: 'ddev',
+          id: 'runner-id',
+          sandboxNetwork: 'sandbox',
+        },
+        'runner network connect failed',
+      );
+      expect(mutations().map(([, args]) => args[0])).toEqual(['run']);
+      expect(h.release).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('keeps a repository boundary refusal as a project failure', async () => {
     const cause = new Error('.haive in user/repo is a file or a link');

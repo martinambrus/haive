@@ -653,7 +653,7 @@ export async function startDdevRunner(params: {
   // join), so the api's VNC bridge and sandboxed CLIs reach the runner by DNS
   // name. The default bridge stays primary — the runner needs internet for
   // nested-daemon image pulls and the sandbox network is internal-only.
-  await connectNewRunner('ddev', params.taskId, createdId).catch(failRunnerStart);
+  await connectNewRunner('ddev', params.taskId, createdId);
 
   const runnerId = createdId;
   if (!(await waitForNestedDocker(name, runnerId, params.bootScope))) {

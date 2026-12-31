@@ -41,9 +41,6 @@ export async function connectNewRunner(
     await exec('docker', ['network', 'connect', sandboxNetwork, id], { timeout: 15_000 });
   } catch (err) {
     if (/already exists in network/.test(safeErrorMessage(err))) return;
-    // The DDEV boot still owns this new runner and can remove it before the
-    // project starts. Without this network the browser bridge cannot reach it.
-    if (kind === 'ddev') throw err;
     logger.warn(
       { cause: safeErrorDetails(err), kind, id, sandboxNetwork },
       'runner network connect failed',
