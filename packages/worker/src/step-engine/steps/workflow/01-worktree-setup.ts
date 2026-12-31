@@ -8,7 +8,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
-import { LOG_DETAILS_ONLY, scrubErrorPaths } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -207,6 +207,28 @@ async function initGitRepo(
     }
   }
   ctx.logger.info({ initBranch }, 'initialized new git repository');
+}
+
+// Git can reuse the pruned administrative directory on the next add. A live
+// gitfile in the saved folder would then point at the new branch and index.
+async function retireSavedGitfile(ctx: StepContext, saved: string): Promise<string> {
+  const gitfile = `${saved}/.git`;
+  try {
+    const entry = await lstatNoFollow(ctx.repoPath, gitfile, { strict: true });
+    if (entry?.kind === 'file') {
+      await renameNoFollow(ctx.repoPath, gitfile, `${gitfile}.set-aside`, {
+        noReplace: true,
+        regularFileOnly: true,
+      });
+    }
+    return '';
+  } catch (err) {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, saved, cause: safeErrorDetails(err) },
+      'Could not set the saved gitfile aside',
+    );
+    return ` Haive could not set ${code(gitfile)} aside. Git commands in that folder may act on the task branch.`;
+  }
 }
 
 export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = {
@@ -465,8 +487,9 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
           { taskId: ctx.taskId, worktreePath: relative, saved },
           'Moved an unregistered worktree path aside',
         );
+        const caution = entry.kind === 'directory' ? await retireSavedGitfile(ctx, saved) : '';
         await warnStep(ctx, [
-          `${code(saved)} holds what was at ${code(relative)} before setup. You can remove it once you have checked it for work you want to keep.`,
+          `${code(saved)} holds what was at ${code(relative)} before setup.${caution} You can remove it once you have checked it for work you want to keep.`,
         ]);
       }
       // Git detaches HEAD if given the full ref of the branch to check out.

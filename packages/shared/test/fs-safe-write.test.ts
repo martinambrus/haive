@@ -659,6 +659,13 @@ describe('fs-safe write primitives', () => {
       expect(await readFile(path.join(root, 'src', 'a.txt'), 'utf8')).toBe('hello');
     });
 
+    it('refuses a directory in place of a regular file even when the destination is free', async () => {
+      await expect(
+        renameNoFollow(root, 'src', 'saved', { noReplace: true, regularFileOnly: true }),
+      ).rejects.toMatchObject({ reason: 'not-regular-file' });
+      expect(await readFile(path.join(root, 'src', 'a.txt'), 'utf8')).toBe('hello');
+    });
+
     it('noReplace moves a directory and refuses a taken name', async () => {
       await mkdir(path.join(root, 'from', 'inner'), { recursive: true });
       await writeFile(path.join(root, 'from', 'inner', 'f.txt'), 'x', 'utf8');
