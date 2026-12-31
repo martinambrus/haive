@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { resolveExternalDrift } from './_external-drift.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +11,9 @@ import * as kb from './_kb-commit.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { holdReopenedForm } from '../../step-runner.js';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import {
   externalKbSyncStep,
@@ -416,6 +418,8 @@ describe('a KB review that did not finish', () => {
       '-qm',
       'base',
     );
+    // The reopened form writes its diff under the same exclusion as a task worktree.
+    await writeFile(path.join(worktreePath, '.git/info/exclude'), '.haive/\n');
     await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
     const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
     const file = KB_DIR + '/billing.md';
@@ -425,6 +429,45 @@ describe('a KB review that did not finish', () => {
     const context = ctx(db);
     const detected = detect({ worktreePath, kbBaseline, kbAfter });
     return { run, file, db, stamps, context, detected };
+  }
+
+  async function restartDuringReopen(
+    detected: ExternalKbSyncDetect,
+    refusal: Promise<unknown>,
+    db: Database,
+  ) {
+    const fake = createFakeDb({ taskSteps: schema.taskSteps });
+    const id = randomUUID();
+    fake.insert(schema.taskSteps, {
+      id,
+      taskId: randomUUID(),
+      stepId: '01e-external-kb-sync',
+      status: 'running',
+      detectOutput: detected,
+      formValues: { applyKbSync: true },
+    });
+    const error = await refusal.catch((err) => err);
+    if (!(error instanceof kb.KnowledgeCommitRefusedError)) throw error;
+    const retained = await holdReopenedForm(
+      fake.db as unknown as Database,
+      id,
+      undefined,
+      new Date(),
+      undefined,
+      undefined,
+      { error },
+    );
+    expect(retained).toEqual(detected);
+    // The worker dies after the hold commits and before it can save the new form.
+    vi.resetModules();
+    const { externalKbSyncStep: fresh } = await import('./01e-external-kb-sync.js');
+    const row = JSON.parse(JSON.stringify(fake.rows(schema.taskSteps)[0]));
+    expect(row).toMatchObject({ formValues: null, formSchema: null, pauseFormOnRetry: true });
+    const next: ExternalKbSyncDetect = row.detectOutput;
+    expect(next).toEqual(detected);
+    await fresh.prepareForm!(ctx(db), next, CHANGES);
+    expect(fresh.form!(ctx(db), next, CHANGES)).not.toBeNull();
+    return { fresh, next };
   }
 
   it('reopens 01e approval with the original proposal after a write during the scan', async () => {
@@ -437,21 +480,25 @@ describe('a KB review that did not finish', () => {
       return result;
     });
     const answer = { llmOutput: CHANGES, formValues: { applyKbSync: true } };
-    await expect(
-      externalKbSyncStep.apply(context, {
-        detected,
-        ...answer,
-        iteration: 0,
-        previousIterations: [],
-      }),
-    ).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true, reuseFormValues: true });
+    const result = externalKbSyncStep.apply(context, {
+      detected,
+      ...answer,
+      iteration: 0,
+      previousIterations: [],
+    });
+    await expect(result).rejects.toMatchObject({
+      name: 'ReopenStepFormError',
+      notice: true,
+      reuseFormValues: true,
+    });
     expect(stamps).toHaveLength(0);
     expect(await run('ls-files', '-s')).toBe('');
-    const next = await externalKbSyncStep.detect!(context);
-    expect(next).toBe(detected);
+    const { fresh, next } = await restartDuringReopen(detected, result, db);
     // Only the original proposal matches the agent's end snapshot on resubmit.
     await writeFile(target, 'reviewed');
-    await expect(apply(next, answer, db)).resolves.toMatchObject({ committed: true });
+    await expect(
+      fresh.apply(ctx(db), { detected: next, ...answer, iteration: 0, previousIterations: [] }),
+    ).resolves.toMatchObject({ committed: true });
     expect(await run('show', 'HEAD:' + file)).toBe('reviewed');
     expect(stamps).toHaveLength(1);
   });
@@ -474,9 +521,15 @@ describe('a KB review that did not finish', () => {
     await expect(result).rejects.not.toThrow(value);
     expect(stamps).toHaveLength(0);
     expect(await run('ls-files', '-s')).toBe('');
-    const next = await externalKbSyncStep.detect!(context);
+    const { fresh, next } = await restartDuringReopen(detected, result, db);
     expect(next).toMatchObject({ kbBaseline: detected.kbBaseline, kbAfter: detected.kbAfter });
-    await apply(next, { llmOutput: CHANGES, formValues: { applyKbSync: false } }, db);
+    await fresh.apply(ctx(db), {
+      detected: next,
+      llmOutput: CHANGES,
+      formValues: { applyKbSync: false },
+      iteration: 0,
+      previousIterations: [],
+    });
     expect(await run('status', '--porcelain')).toBe('');
   });
 

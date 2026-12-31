@@ -13,7 +13,6 @@ import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import {
   KB_PATHSPECS,
   commitKnowledgeTrees,
-  KnowledgeCommitRefusedError,
   warnKnowledgeScan,
   captureKnowledge,
   type KnowledgeReview,
@@ -218,10 +217,6 @@ function buildPrompt(d: ExternalKbSyncDetect): string {
   ].join('\n');
 }
 
-// Reopening an approval refreshes the diff without another agent run.
-// Keep its original boundaries so retry and decline still refer to that proposal.
-const refusedReview = new WeakMap<StepContext, ExternalKbSyncDetect>();
-
 export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKbSyncApply> = {
   metadata: {
     id: '01e-external-kb-sync',
@@ -247,11 +242,6 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
   },
 
   async detect(ctx: StepContext): Promise<ExternalKbSyncDetect> {
-    const refused = refusedReview.get(ctx);
-    if (refused) {
-      refusedReview.delete(ctx);
-      return refused;
-    }
     await ctx.emitProgress('Looking for commits made outside the workflow...');
     const drift = await resolveExternalDrift(ctx, 'kb');
     // The tree the drift was MEASURED in, never ctx.workspacePath — that is only the
@@ -505,9 +495,6 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         userId: ctx.userId,
         taskId: ctx.taskId,
         signal: ctx.signal,
-      }).catch((error: unknown) => {
-        if (error instanceof KnowledgeCommitRefusedError) refusedReview.set(ctx, d);
-        throw error;
       });
       await warnKnowledgeScan(ctx, result);
       if (result.left?.length) {
