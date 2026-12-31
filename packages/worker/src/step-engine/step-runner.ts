@@ -835,6 +835,25 @@ async function failDispatch(
   };
 }
 
+async function clearPreviousCanaryIdentity(ctx: StepContext, stepId: string): Promise<void> {
+  // A failed CLI never reaches apply, and a bad reply fails validation before
+  // apply can record the new identity. Invalidate the previous answer on skip,
+  // dispatch and recovery, while this pass still owns the task.
+  if (ctx.epoch != null && MODEL_HEALTH_STEP_IDS.includes(stepId)) {
+    try {
+      await ctx.db
+        .update(schema.tasks)
+        .set({ modelIdentity: null, updatedAt: new Date() })
+        .where(and(continuationTaskTarget(ctx, stepId), isNotNull(schema.tasks.modelIdentity)));
+    } catch (err) {
+      ctx.logger.warn(
+        { ...safeErrorDetails(err), taskId: ctx.taskId },
+        'could not clear the previous canary identity',
+      );
+    }
+  }
+}
+
 async function resolveLlmPhase(
   db: Database,
   stepDef: StepDefinition,
@@ -856,27 +875,7 @@ async function resolveLlmPhase(
 
   const llmSpec = stepDef.llm!;
 
-  // A failed CLI never reaches apply, and a bad reply fails validation before
-  // apply can record the new identity. Invalidate the previous answer on both
-  // dispatch and recovery, while this pass still owns the task.
-  if (ctx.epoch != null && MODEL_HEALTH_STEP_IDS.includes(stepDef.metadata.id)) {
-    try {
-      await db
-        .update(schema.tasks)
-        .set({ modelIdentity: null, updatedAt: new Date() })
-        .where(
-          and(
-            continuationTaskTarget(ctx, stepDef.metadata.id),
-            isNotNull(schema.tasks.modelIdentity),
-          ),
-        );
-    } catch (err) {
-      ctx.logger.warn(
-        { ...safeErrorDetails(err), taskId: ctx.taskId },
-        'could not clear the previous canary identity',
-      );
-    }
-  }
+  await clearPreviousCanaryIdentity(ctx, stepDef.metadata.id);
 
   // Filter out CONSUMED invocations as well as superseded ones. A
   // consumed row is one whose output the runner has already incorporated
@@ -4348,6 +4347,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       const should = await stepRunDecision(ctx, stepDef);
       if (!should) {
         await foldCliParkOnResume(db, row.id);
+        // A restart after the skip commits only replays the hand-off.
+        await clearPreviousCanaryIdentity(ctx, meta.id);
         const updated = await openPendingStep(db, taskId, params.epoch, row.id, {
           status: 'skipped',
           endedAt: new Date(),

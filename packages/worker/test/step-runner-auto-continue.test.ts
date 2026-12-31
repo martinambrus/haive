@@ -9,6 +9,7 @@ vi.mock('../src/step-engine/step-output-contract.js', async (original) => {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import {
+  CONFIG_KEYS,
   configService,
   extractFormDefaults,
   FIX_LOOP_ACTION_FIELD,
@@ -376,6 +377,7 @@ function makeMockDb(state: MockState): Database {
               )
                 return [];
               if (tableName === 'tasks' && state.taskRow) {
+                if ('modelIdentity' in v && !taskFenceHolds(cond, state.taskRow)) return [];
                 Object.assign(state.taskRow, v);
                 state.updates.push({ table: tableName, patch: v });
                 return [state.taskRow];
@@ -1024,6 +1026,49 @@ describe('advanceStep auto-continue', () => {
     expect(radio && 'default' in radio ? radio.default : undefined).toBe('skip');
     expect(checkbox && 'default' in checkbox ? checkbox.default : undefined).toBe(false);
   });
+
+  it.each([
+    ['workflow', 'new-provider', 2, 'skipped', null],
+    ['onboarding', null, 2, 'skipped', null],
+    ['workflow', null, undefined, 'skipped', 'previous-model'],
+    ['onboarding', null, 1, 'superseded', 'previous-model'],
+  ] as const)(
+    'handles a skipped %s canary with provider %s and epoch %s',
+    async (pipeline, cliProviderId, epoch, status, expectedModel) => {
+      const step = makeModelHealthStep(pipeline) as StepDefinition;
+      const state = freshState();
+      state.taskStepRow.stepId = step.metadata.id;
+      state.taskRow = {
+        id: 'task-1',
+        userId: 'user-1',
+        status: 'running',
+        currentStepId: step.metadata.id,
+        currentRound: 0,
+        orchestrationEpoch: 2,
+        modelIdentity: { served: 'previous-model' },
+      };
+      const enabled = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        const result = await advanceStep({
+          db: makeMockDb(state),
+          taskId: 'task-1',
+          userId: 'user-1',
+          repoPath: '/tmp',
+          workspacePath: '/tmp',
+          cliProviderId,
+          stepDef: step,
+          epoch,
+        });
+        expect(result.status).toBe(status);
+        expect(
+          enabled.mock.calls.some(([key]) => key === CONFIG_KEYS.MODEL_HEALTH_CHECK_ENABLED),
+        ).toBe(cliProviderId !== null);
+        expect(state.taskRow.modelIdentity).toEqual(expectedModel && { served: expectedModel });
+      } finally {
+        enabled.mockRestore();
+      }
+    },
+  );
 
   it.each([
     ['workflow', 1, 'Provider unavailable'],
