@@ -17,6 +17,7 @@ import {
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
+import { withToolOutput } from '../tool-output-error.js';
 import {
   requireRunnerPresence,
   RunnerProbeError,
@@ -411,8 +412,10 @@ function failRunnerStart(cause: unknown): never {
     cause instanceof DdevBootAbortedError
   )
     throw cause;
+  // Keep the full exec diagnosis for the step while logs get only the class and code.
+  const error = withToolOutput(new DdevRunnerStartError(safeErrorMessage(cause), { cause }));
   // Preserve the panel's choice of stderr over the command echoed in an exec error.
-  throw new DdevRunnerStartError(bootFailureReason(cause, 800), { cause });
+  throw Object.assign(error, { bootSummary: bootFailureReason(cause, 800) });
 }
 
 function failRunnerCreation(cause: unknown, repoSubpath: string): never {

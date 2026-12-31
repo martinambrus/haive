@@ -94,7 +94,7 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => false }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
 import { configService, logger, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
@@ -411,7 +411,7 @@ it.each(['stop', 'rm'])(
 
 it('drops anonymous volumes when repairing an idle DDEV runner mount', async () => {
   h.stale = true;
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', coldReached);
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', 'runner-id']);
   expect(h.down).toHaveBeenCalledExactlyOnceWith(handle.container);
 });
@@ -423,7 +423,7 @@ it.each(['workspace', 'dockerd'])('recovers %s during a running task step', asyn
     status = 'stopped';
     dockerd = 'down';
   }
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', coldReached);
 });
 
 describe('cold DDEV runner acquisition', () => {
@@ -437,8 +437,8 @@ describe('cold DDEV runner acquisition', () => {
       const stderr =
         stage === 'port with access off'
           ? 'Bind for 127.0.0.1:56102 failed: port is already allocated'
-          : 'Docker failed during ' + stage;
-      const cause = Object.assign(new Error('Command failed: docker ' + stage), {
+          : 'Docker progress\nDocker failed during ' + stage;
+      const cause = Object.assign(new Error('Command failed: docker ' + stage + '\n' + stderr), {
         code: 125,
         cmd: 'docker ' + stage,
         stderr,
@@ -461,7 +461,9 @@ describe('cold DDEV runner acquisition', () => {
       const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
       expect(error).toBeInstanceOf(DdevRunnerStartError);
       expect((error as Error).cause).toBe(cause);
-      expect(bootFailureReason(error)).toBe(stderr);
+      expect.soft((error as Error).message).toBe(cause.message);
+      expect(bootFailureReason(error)).toBe(stderr.split('\n')[0]);
+      expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
       expect(runs).toBe(stage === 'image build' ? 0 : stage === 'pull after name conflict' ? 2 : 1);
       expect(h.release).toHaveBeenCalledOnce();
     },
