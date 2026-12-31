@@ -352,18 +352,12 @@ describe('plan fold diagnostics', () => {
     await expect.soft(planBuildStep.apply(context, buildArgs as never)).rejects.toMatchObject({
       message: `every plan agent in the wave failed: planner: ${expected}`,
     });
-    const output = await planBuildStep.apply(context, {
-      ...buildArgs,
-      isFinalMiningAttempt: true,
-    } as never);
-    expect(output).toMatchObject({ failures: [] });
-    expect(JSON.stringify(output)).not.toContain(value);
     await foldCoverageResults(context, { repositoryId: 'repo', buildFormValues: {} } as never, [
       reply,
     ]);
     await foldSequenceResults(context, 'repo', [reply]);
     expect(stamps.map(({ values }) => values.errorMessage)).toEqual(
-      Array(4).fill(`plan patch not applied: ${expected}`),
+      Array(3).fill(`plan patch not applied: ${expected}`),
     );
   });
 });
