@@ -497,9 +497,7 @@ async function withScanObjects<T>(
     const code = await exited;
     if (b.signal.aborted) throw refused('time_limit', undefined, b.limits.timeoutMs);
     if (gitGaveNoAnswer({ code }) && !stoppedForFailure) throw new CommittedSnapshotError();
-    // A precise protocol refusal survives only the kill we used to stop its child.
-    if (failure instanceof CommittedSnapshotError || failure instanceof SnapshotConsumerError)
-      throw failure;
+    // A failure inside the callback outranks the kill we used to stop its child.
     if (failure) throw failure;
     if (gitGaveNoAnswer({ code })) throw new CommittedSnapshotError();
     if (code !== 0) throw new CommittedSnapshotError();
