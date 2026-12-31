@@ -2570,6 +2570,30 @@ describe('advanceStep LLM phase', () => {
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
   });
 
+  it('keeps a repeated repair refusal once and appends a different refusal', async () => {
+    const step = baseStep();
+    step.llm!.worktreeRel = planMergeStep.llm!.worktreeRel;
+    const { state, advance } = await worktreeFixture(step, false);
+    const first = await advance();
+    expect(first.status).toBe('failed');
+    const priorError = first.row.errorMessage;
+    // The retry route moves the last failure into the new request.
+    Object.assign(state.taskStepRow, {
+      status: 'running',
+      errorMessage: null,
+      endedAt: null,
+      aiFixContext: { priorError, priorOutput: '' },
+    });
+    expect(await advance()).toMatchObject({ status: 'failed', error: priorError });
+
+    const next = retryFixture(step, null);
+    next.state.taskStepRow.aiFixContext = { priorError, priorOutput: '' };
+    expect(await next.advance()).toMatchObject({
+      status: 'failed',
+      error: `${priorError}\n\nRetry with AI could not start a repair (no CLI provider is available).`,
+    });
+  });
+
   it('uses the saved plan merge working copy for repair dispatch, capture and enqueue', async () => {
     const step = baseStep();
     const resolver = vi.fn(planMergeStep.llm!.worktreeRel!);

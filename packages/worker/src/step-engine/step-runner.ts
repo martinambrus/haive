@@ -1617,7 +1617,8 @@ const MISSING_REPAIR_WORKTREE =
  *  the retry_ai route moved that error into `aiFixContext`, and failing the step clears it. */
 function repairRefused(priorError: string | null | undefined, refusal: string): string {
   const prior = priorError?.trim();
-  return prior ? `${prior}\n\n${refusal}` : refusal;
+  if (!prior) return refusal;
+  return prior.endsWith(refusal) ? prior : `${prior}\n\n${refusal}`;
 }
 
 /** AI-assisted retry: when the retry_ai action set `aiFixContext` on the step,
