@@ -15,10 +15,15 @@ import { getBullRedis, getRedis } from '../redis.js';
 import { pendingDatabaseRestore } from '../repo/database-restore.js';
 import { DATABASE_SAVE_STEP_ID } from '../repo/database-snapshots.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { bootFailureDetails, serializeBootError } from '../sandbox/boot-failure.js';
+import {
+  bootFailureDetails,
+  isBootCommandError,
+  serializeBootError,
+} from '../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
+  appRunnerHandleForTask,
   ensureAppRunnerStarted,
   publishedContainerPorts,
   readRunnerSpec,
@@ -314,7 +319,14 @@ async function replaceAppRunner(
   kept: () => boolean,
 ): Promise<void> {
   const handle = await withRunnerReplacement(taskId, () =>
-    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard }),
+    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard }).catch(
+      (err: unknown) => {
+        // The removal guard also runs inside ensure. Preserve its non-command failures by identity.
+        if (!isBootCommandError(err)) throw err;
+        const { projectDir, container } = appRunnerHandleForTask(taskId, repoSubpath);
+        rethrowRelaunchFailure(err, projectDir, container);
+      },
+    ),
   );
   const app = await bootedApp(db, taskId);
   // A kept runner still runs its app, or whatever took it is starting one.

@@ -1,3 +1,6 @@
+import { randomBytes } from 'node:crypto';
+import { serializeError } from '@haive/shared/logger';
+import { AppRelaunchError } from '../sandbox/app-relaunch-error.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   RUNNER_SUBPATH_LABEL,
@@ -939,6 +942,26 @@ describe('a replacement that did not run', () => {
     await expect(runRunnerAccessJob(TASK)).resolves.toBe('replaced');
     expect(h.state.runners.get(APP)!.bindings).toBe('{}');
     expect(h.state.owed.size).toBe(0);
+  });
+
+  it('reports a replacement boot command failure as a relaunch failure', async () => {
+    appRunner();
+    const output = randomBytes(16).toString('hex');
+    h.state.dies = Object.assign(new Error(output), {
+      cmd: output,
+      stderr: 'open /repos/' + SUBPATH + '/app.js:7 from /host/private',
+      code: 125,
+    });
+    const error = await runRunnerAccessJob(TASK).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(AppRelaunchError);
+    expect(error).toMatchObject({ message: 'open app.js:7 from [path]', cause: h.state.dies });
+    expect(JSON.stringify(serializeError(error))).not.toContain(output);
+    expect(bootFailureDetails(error)).toEqual({
+      container: APP,
+      reason: 'nonzero_exit',
+      exitCode: 125,
+    });
+    expect(h.state.owed.has(TASK)).toBe(true);
   });
 
   it('keeps project files and hides host paths when a replacement relaunch throws', async () => {
