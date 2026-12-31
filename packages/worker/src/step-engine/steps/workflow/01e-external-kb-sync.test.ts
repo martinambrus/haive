@@ -166,6 +166,17 @@ describe('form', () => {
     expect(form(detect(), { changes: [] })).toBeNull();
   });
 
+  it('offers a decline when neither the report nor ordinary status shows the measured proposal', () => {
+    const d = detect({
+      kbDirty: false,
+      kbAfter: {
+        head: 'a'.repeat(40),
+        dirty: [{ path: KB_DIR + '/a.md', identity: '?\nnew', tracked: false, indexed: false }],
+      },
+    });
+    expect(form(d, { changes: [] })?.fields.map((field) => field.id)).toContain('applyKbSync');
+  });
+
   it('shows the commits and states a cap it applied', () => {
     const schema = form(detect({ commitsOmitted: 12 }), CHANGES);
     expect(schema?.description).toContain('teammate: add billing export');

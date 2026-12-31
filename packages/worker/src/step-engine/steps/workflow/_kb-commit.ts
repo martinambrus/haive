@@ -240,6 +240,18 @@ function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
   });
 }
 
+// An unfinished measurement still needs a review decision, but has no reliable count.
+// Older reviews without a run measurement can only show the reported changes.
+export function knowledgeProposalCount(
+  { kbBaseline, kbAfter }: KnowledgeReview,
+  reported = 0,
+): number | null {
+  if (kbBaseline?.openRun) return null;
+  if (kbAfter === undefined) return reported;
+  if (!kbBaseline || !kbAfter) return null;
+  return proposalPaths(kbBaseline, kbAfter).length;
+}
+
 /** A reroll owns its earlier proposal too. Refresh every other path at pickup,
  * so edits between attempts can never become part of the next proposal. */
 export function knowledgeRunBaseline(

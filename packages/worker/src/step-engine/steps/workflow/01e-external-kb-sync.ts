@@ -14,6 +14,7 @@ import {
   captureKnowledge,
   type KnowledgeReview,
   gitRun,
+  knowledgeProposalCount,
   knowledgeRevertSummary,
   revertKnowledgeBase,
 } from './_kb-commit.js';
@@ -318,7 +319,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
     const review = reviewStatus(llmOutput);
-    if (!review.changes.length && !detected.kbDirty) return null;
+    if (!review.changes.length && !detected.kbDirty && knowledgeProposalCount(detected) === 0)
+      return null;
 
     const n = detected.commits.length;
     const paragraphs = [

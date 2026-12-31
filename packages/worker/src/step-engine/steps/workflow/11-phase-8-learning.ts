@@ -59,6 +59,7 @@ import { readDiffContent } from './_commit-diff.js';
 import {
   captureKnowledge,
   KnowledgeRevertError,
+  knowledgeProposalCount,
   knowledgeRevertSummary,
   type KnowledgeReview,
   revertKnowledgeBase,
@@ -1641,7 +1642,10 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     const entries = parsed ?? [];
     const investigation = detected.isBugFix ? parseInvestigation(llmOutput ?? null) : null;
     const kbSync = detected.kbSyncSkipped ? null : parseKbSync(llmOutput ?? null);
-    const kbChanged = (kbSync?.changes.length ?? 0) > 0;
+    const kbCount = detected.kbSyncSkipped
+      ? 0
+      : knowledgeProposalCount(detected, kbSync?.changes.length);
+    const kbCountLabel = kbCount === null ? '' : ` (${kbCount} file${kbCount === 1 ? '' : 's'})`;
     const globalCandidates = parseGlobalCandidates(llmOutput ?? null);
     const skillOps = parseSkillSync(
       llmOutput ?? null,
@@ -1687,7 +1691,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         defaultOpen: true,
       });
     }
-    if (kbChanged && kbSync) {
+    if (kbSync?.changes.length) {
       infoSections.push({
         title: `Knowledge base sync (${kbSync.classification}, ${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'})`,
         preview: kbSync.changes
@@ -1745,9 +1749,11 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             : 'No learnings were drafted for this task.'
           : '',
         detected.isBugFix ? 'Bug fix — a knowledge-base investigation was drafted below.' : '',
-        kbChanged
-          ? 'Feature KB sync — the agent updated the knowledge base; review the changes below.'
-          : '',
+        kbCount === null
+          ? 'Feature KB sync — the run could not be fully measured. Review the knowledge base before deciding.'
+          : kbCount > 0
+            ? 'Feature KB sync — the agent updated the knowledge base; review the changes below.'
+            : '',
         skillOps.length > 0
           ? 'Skill sync — the agent proposed skill changes for what this task built/changed/removed; review below.'
           : '',
@@ -1787,12 +1793,12 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               },
             ]
           : []),
-        ...(kbChanged && kbSync
+        ...(kbCount !== 0
           ? [
               {
                 type: 'checkbox' as const,
                 id: 'keepKbSync',
-                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review`,
+                label: `Keep the knowledge-base sync edits${kbCountLabel}; untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review`,
                 default: true,
               },
             ]
