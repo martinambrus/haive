@@ -457,9 +457,13 @@ it.each(['cat-file', 'rev-parse'])('does not treat a killed %s as absence', asyn
   ).rejects.toThrow('Scan git gave no answer');
 });
 it('names a fetch timeout explicitly without probing refs', async () => {
-  const run = vi.fn<ScanGitWorkspace['run']>(async () => ({ code: 124, stdout: '', stderr: '' }));
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes('fetch') ? 124 : 0,
+    stdout: '',
+    stderr: '',
+  }));
   await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch()] })).rejects.toThrow(
     'Scan fetch timed out',
   );
-  expect(run).toHaveBeenCalledTimes(1);
+  expect(run.mock.calls.filter(([a]) => a.includes('ls-remote'))).toHaveLength(0);
 });

@@ -12,6 +12,9 @@ import { taskScratchSubpath, withTaskScratchWorkspace } from './scratch-workspac
 import { gitRun, type GitRunIo, type GitRunResult } from './git-exec.js';
 import { STORED_OBJECTS_GIT_ENV } from './stored-objects.js';
 
+/** Fixed, secret-free workspace refusals that fetch may preserve verbatim. */
+export class ScanGitRefusalError extends Error {}
+
 export interface ScanGitWorkspaceOptions {
   userId: string;
   taskId: string;
@@ -57,7 +60,7 @@ export async function scanObjectFormat(
     let width: number | undefined;
     const observe = (length: number) => {
       if (width !== undefined && width !== length)
-        throw new Error('Scan git refused mixed object-name widths');
+        throw new ScanGitRefusalError('Scan git refused mixed object-name widths');
       width = length;
     };
     for (const entry of await list('')) {
@@ -118,11 +121,11 @@ export async function withScanGitWorkspace<T>(
           (!entry && (rel === '.git' || rel === '.git/objects')) ||
           (entry && entry.kind !== 'directory')
         )
-          throw new Error(`Scan git refused source ${rel}`);
+          throw new ScanGitRefusalError(`Scan git refused source ${rel}`);
       }
       for (const name of ['alternates', 'http-alternates']) {
         if (await lstatNoFollow(repositoryRoot, `.git/objects/info/${name}`, { strict: true }))
-          throw new Error(`Scan git refused source objects/info/${name}`);
+          throw new ScanGitRefusalError(`Scan git refused source objects/info/${name}`);
       }
     };
     try {
@@ -146,7 +149,9 @@ export async function withScanGitWorkspace<T>(
             entry.stats.uid !== uid ||
             (entry.stats.mode & 0o022) !== 0
           )
-            throw new Error('Scan git refused non-private scratch directory or scan.git');
+            throw new ScanGitRefusalError(
+              'Scan git refused non-private scratch directory or scan.git',
+            );
         }
       };
       await checkStore(false);
@@ -154,7 +159,7 @@ export async function withScanGitWorkspace<T>(
       store = await openDirNoFollow(anchor, 'scan.git');
       const info = await store.stat();
       if (info.uid !== uid || info.gid !== gid || (info.mode & 0o7777) !== 0o700)
-        throw new Error('Scan git refused non-private scan.git');
+        throw new ScanGitRefusalError('Scan git refused non-private scan.git');
       const gitAnchor = `/proc/self/fd/${store.fd}`;
       for (const dir of ['objects/info', 'objects/pack', 'refs/heads', 'refs/tags'])
         await ensureDirNoFollow(gitAnchor, dir, { mode: 0o700, owner });
@@ -168,7 +173,7 @@ export async function withScanGitWorkspace<T>(
       });
       // Refuse rather than reinterpret retained refs or locally written scratch objects.
       if (existing !== null && existing !== config)
-        throw new Error('Scan git refused scratch config/object format mismatch');
+        throw new ScanGitRefusalError('Scan git refused scratch config/object format mismatch');
       await writeFileNoFollow(gitAnchor, 'config', config, { fileMode: 0o600, owner });
       if (!(await lstatNoFollow(gitAnchor, 'HEAD', { strict: true })))
         await writeFileNoFollow(gitAnchor, 'HEAD', 'ref: refs/heads/scan\n', {
@@ -200,7 +205,8 @@ export async function withScanGitWorkspace<T>(
         ]);
       return await use({
         run(args, io = {}) {
-          if (!active) return Promise.reject(new Error('Scan git workspace is closed'));
+          if (!active)
+            return Promise.reject(new ScanGitRefusalError('Scan git workspace is closed'));
           const run = (async () => {
             await checkSource();
             await checkStore();
@@ -215,7 +221,7 @@ export async function withScanGitWorkspace<T>(
                   (key === 'GIT_ALLOW_PROTOCOL' && value !== 'http:https:ssh'),
               )
             )
-              throw new Error('Scan git refused environment override');
+              throw new ScanGitRefusalError('Scan git refused environment override');
             return gitRun(
               gitAnchor,
               [

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { TaskCancelledError } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
 import {
   isAllowedGitTransportUrl,
@@ -8,8 +9,8 @@ import {
 import { buildCredentialHelper, scrubSecret } from './git-push.js';
 import { storedFetchSource } from './git-fetch.js';
 import { gitRemoteGuardArgs, type GitRemoteOwner } from './git-remote-guard.js';
-import type { GitRunResult } from './git-exec.js';
-import type { ScanGitWorkspace } from './scan-git-workspace.js';
+import { gitGaveNoAnswer, GIT_TIMED_OUT, type GitRunResult } from './git-exec.js';
+import { ScanGitRefusalError, type ScanGitWorkspace } from './scan-git-workspace.js';
 
 export const SCAN_FETCH_TIMEOUT_MS = 30_000;
 export const SCAN_FETCH_DEEPEN_STEP = 50;
@@ -66,6 +67,7 @@ function limit(value: number | undefined, maximum: number) {
  * (mtime only), as accepted for R2; source refs/config/worktree are never written.
  * Raw transport text, URLs and helper secrets never leave this service. */
 export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFetchOptions) {
+  if (options.signal?.aborted) throw new TaskCancelledError();
   if (!options.refs.length || options.refs.length > SCAN_FETCH_REF_LIMIT)
     throw new Error(
       'Scan fetch requires a bounded list of named refs; bare SHA fetch is unsupported',
@@ -120,8 +122,10 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     throw new Error('Scan fetch could not prepare the stored source or credential');
   }
   const run = async (args: string[], transport = false): Promise<GitRunResult> => {
+    if (options.signal?.aborted) throw new TaskCancelledError();
+    let result: GitRunResult;
     try {
-      return await workspace.run(args, {
+      result = await workspace.run(args, {
         ...io,
         ...(transport
           ? {
@@ -131,10 +135,21 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
             }
           : {}),
       });
-    } catch {
+    } catch (error) {
+      if (options.signal?.aborted || error instanceof TaskCancelledError)
+        throw new TaskCancelledError();
+      if (error instanceof ScanGitRefusalError) throw error;
       // Neither raw causes nor child output may expose a URL, password or local path.
       throw new Error('Scan git command could not complete');
     }
+    if (options.signal?.aborted) throw new TaskCancelledError();
+    if (gitGaveNoAnswer(result))
+      throw new Error(
+        result.code === GIT_TIMED_OUT && args.includes('fetch')
+          ? 'Scan fetch timed out'
+          : 'Scan git gave no answer',
+      );
+    return result;
   };
   const fetch = async (depthArg: string, depth: number) => {
     const result = await run(
