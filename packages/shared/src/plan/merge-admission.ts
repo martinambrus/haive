@@ -138,6 +138,8 @@ async function scratchChanges(root: string): Promise<string[] | null> {
   if (records.pop() !== '') return null;
   const paths: string[] = [];
   for (const record of records) {
+    // Header lines (`# stash N` under status.showStash) describe no path.
+    if (record.startsWith('# ')) continue;
     if (record.startsWith('? ')) {
       paths.push(record.slice(2));
       continue;

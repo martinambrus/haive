@@ -1152,6 +1152,26 @@ describe('PlanMergePanel with a merge task', () => {
     },
   );
 
+  it('keeps a refused unowned Discard message when the refresh brings the changed answer', async () => {
+    vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+    const refused = deferred<void>();
+    net.discardUnownedPlanMerge.mockReturnValueOnce(refused.promise);
+    const rerender = await open(taskResponse(PLAN_MERGE_STEP_ID, { parked: true }));
+    rerender(null, { reason: 'plan_merge_unowned', scratchId: 'A' });
+    await settle();
+    await press('Discard');
+    refused.reject({ message: 'The saved merge changed. Review it before you discard it.' });
+    await settle();
+    expect(onChanged).toHaveBeenCalled();
+    // The refresh that refusal asks for returns the changed answer under a new id.
+    rerender(null, { reason: 'plan_merge_unowned', scratchId: 'B' });
+    await settle();
+    expect(shown().find((el) => el.type === FormError)?.props.message).toBe(
+      'The saved merge changed. Review it before you discard it.',
+    );
+    expect(labelled('Discard')?.props.disabled).toBe(false);
+  });
+
   it.each([
     ['answer', 'success'],
     ['answer', 'error'],

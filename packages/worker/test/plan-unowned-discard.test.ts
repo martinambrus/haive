@@ -231,6 +231,32 @@ it('logs discard refusals and the removed commit and gives a next step for a loc
   }
 });
 
+it('reads the scratch token when git config shows the stash in status', async () => {
+  const { dir: root } = await checkout.copy();
+  const scratch = join(root, '.haive/worktrees/plan-merge');
+  git(root, 'worktree', 'add', '--detach', scratch);
+  const tracked = join(scratch, 'my answer');
+  await writeFile(tracked, 'saved');
+  git(scratch, 'add', 'my answer');
+  git(scratch, 'commit', '-m', 'answer');
+  await writeFile(tracked, 'stashed');
+  git(scratch, 'stash');
+  git(root, 'config', 'status.showStash', 'true');
+  await writeFile(join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+  const repositoryId = randomUUID();
+  const fake = createFakeDb({ repositories: schema.repositories, tasks: schema.tasks });
+  fake.insert(schema.repositories, {
+    id: repositoryId,
+    userId: randomUUID(),
+    status: 'ready',
+    storagePath: root,
+  });
+  const db = fake.db as unknown as Database;
+  h.db = db;
+  // `# stash 1` is a header line, not a path: it must not make the answer unverifiable.
+  expect((await planScratchRefusal(db, repositoryId, root))?.reason).toBe('plan_merge_unowned');
+});
+
 it.each(['an unstaged edit', 'a second edit', 'a new untracked file'])(
   'refuses a stale Discard after %s in the scratch',
   async (change) => {

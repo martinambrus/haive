@@ -146,7 +146,14 @@ export function PlanMergePanel({
       lastTaskIdRef.current = taskId;
       setNotice(null);
     }
-  }, [taskId, scratchId]);
+  }, [taskId]);
+
+  // A refused Discard refreshes the page, which brings the changed answer's new id. Its message
+  // says why Discard is back, so only the request ends here: `isCurrent` already drops a late reply.
+  useEffect(() => {
+    discardRequest.current = null;
+    setBusy(false);
+  }, [scratchId]);
 
   useEffect(() => {
     if (!taskId) {
