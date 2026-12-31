@@ -2,7 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -204,6 +204,29 @@ describe('a git that hangs', () => {
       /git ls-remote timed out after 0 s/,
     );
     expect(seen.options.at(-1)!.timeout).toBe(100);
+  });
+
+  it('logs the timeout line of a run that printed nothing, and keeps output out of logs', async () => {
+    const { serializeError } = await import('@haive/shared/logger');
+    const fakeGit = async (name: string, body: string) => {
+      const bin = path.join(dir, name);
+      await mkdir(bin, { recursive: true });
+      await writeFile(path.join(bin, 'git'), `#!/bin/sh\n${body}\n`);
+      await chmod(path.join(bin, 'git'), 0o755);
+      return { PATH: `${bin}:${process.env.PATH}` };
+    };
+    const quiet = await gitExec(['rev-parse', 'HEAD'], {
+      cwd: dir,
+      timeout: 50,
+      env: await fakeGit('quiet-bin', 'sleep 1'),
+    }).catch((error: unknown) => error);
+    expect(serializeError(quiet)).toMatchObject({ message: 'git rev-parse timed out after 0 s' });
+    const failed = await gitExec(['rev-parse', 'HEAD'], {
+      cwd: dir,
+      env: await fakeGit('noisy-bin', 'printf private-output >&2; exit 3'),
+    }).catch((error: unknown) => error);
+    expect(failed).toBeInstanceOf(Error);
+    expect(JSON.stringify(serializeError(failed))).not.toContain('private-output');
   });
 
   it('keeps the caller timeout instead of the default', async () => {

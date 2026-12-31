@@ -81,6 +81,10 @@ function withLine(stderr: string, line: string): string {
   return `${stderr}${stderr === '' || stderr.endsWith('\n') ? '' : '\n'}${line}\n`;
 }
 
+function hasText(value: unknown): boolean {
+  return (typeof value === 'string' || Buffer.isBuffer(value)) && value.length > 0;
+}
+
 /** Node's timeout kill is a SIGTERM with no exit code; a maxBuffer kill carries a string code. */
 function killedByTimeout(err: { killed?: boolean; signal?: string; code?: unknown }): boolean {
   return err.killed === true && err.signal === 'SIGTERM' && typeof err.code !== 'string';
@@ -395,7 +399,10 @@ export async function gitExec(
   } catch (err) {
     const e = err as Error & { killed?: boolean; signal?: string; code?: unknown };
     if (timeout > 0 && killedByTimeout(e)) e.message = timedOutLine(argv, timeout);
-    if (err instanceof Error && ('stdout' in err || 'stderr' in err)) throw withToolOutput(err);
+    // Only output keeps the error out of logs: a timeout that printed nothing logs its own line.
+    const output = err as { stdout?: unknown; stderr?: unknown };
+    if (err instanceof Error && (hasText(output.stdout) || hasText(output.stderr)))
+      throw withToolOutput(err);
     throw err;
   }
   if (plan.after) {
