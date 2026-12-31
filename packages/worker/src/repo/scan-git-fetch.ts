@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { TaskCancelledError } from '@haive/shared';
+import { TaskCancelledError } from '@haive/shared/step';
 import { isBranchName } from '@haive/shared/git-args';
 import {
   isAllowedGitTransportUrl,
@@ -119,6 +119,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       }
     }
   } catch {
+    if (options.signal?.aborted) throw new TaskCancelledError();
     throw new Error('Scan fetch could not prepare the stored source or credential');
   }
   const run = async (args: string[], transport = false): Promise<GitRunResult> => {
@@ -143,9 +144,12 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       throw new Error('Scan git command could not complete');
     }
     if (options.signal?.aborted) throw new TaskCancelledError();
-    if (gitGaveNoAnswer(result))
+    if (
+      gitGaveNoAnswer(result) &&
+      (!transport || (result.code === GIT_TIMED_OUT && args.some((arg) => arg === 'fetch')))
+    )
       throw new Error(
-        result.code === GIT_TIMED_OUT && args.includes('fetch')
+        result.code === GIT_TIMED_OUT && args.some((arg) => arg === 'fetch')
           ? 'Scan fetch timed out'
           : 'Scan git gave no answer',
       );
