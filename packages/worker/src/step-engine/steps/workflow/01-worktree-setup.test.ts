@@ -428,7 +428,7 @@ it('does not publish the saved path for a superseded step', async () => {
 
 it('sets successive orphans aside with their files and warns before reusing the path', async () => {
   const root = await setupRepo();
-  const { fake, warn, parent, dir, apply } = setupFeature(root);
+  const { ctx, fake, warn, parent, dir, apply } = setupFeature(root);
   const saved = new Map<string, string>();
   const move = vi.spyOn(fsSafe, 'renameNoFollow');
   try {
@@ -458,9 +458,22 @@ it('sets successive orphans aside with their files and warns before reusing the 
     }
     await mkdir(dir);
     await writeFile(path.join(dir, 'personal.txt'), 'third');
-    move.mockRejectedValueOnce(Object.assign(new Error('collision'), { code: 'EEXIST' }));
+    move.mockRejectedValueOnce(
+      Object.assign(new Error('private rename diagnostic'), { code: 'EEXIST' }),
+    );
     await expect(apply()).rejects.toThrow(/\.haive\/worktrees\/feat.*check.*remove.*move.*Retry/is);
     expect(await readFile(path.join(dir, 'personal.txt'), 'utf8')).toBe('third');
+    expect(warn).toHaveBeenLastCalledWith(
+      {
+        taskId: ctx.taskId,
+        worktreePath: '.haive/worktrees/feat',
+        saved: move.mock.calls.at(-1)![2],
+        cause: { name: 'Error', code: 'EEXIST' },
+      },
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private rename diagnostic');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(root);
   } finally {
     move.mockRestore();
     await rm(root, { recursive: true, force: true });

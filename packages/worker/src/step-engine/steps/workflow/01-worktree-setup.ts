@@ -481,7 +481,11 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
         const saved = `${relative}.set-aside-${stamp}~${randomUUID().slice(0, 8)}`;
         try {
           await renameNoFollow(ctx.repoPath, relative, saved, { noReplace: true });
-        } catch {
+        } catch (err) {
+          ctx.logger.warn(
+            { taskId: ctx.taskId, worktreePath: relative, saved, cause: safeErrorDetails(err) },
+            'Could not move an unregistered worktree path aside',
+          );
           throw blockedWorktreePath(`Haive could not move ${code(relative)} aside.`);
         }
         ctx.logger.warn(
