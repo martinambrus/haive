@@ -509,7 +509,7 @@ it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
       round: 0,
       detectOutput: { kbBaseline, kbAfter, worktreePath: '/tmp', old: true },
     });
-    const tail = ['waiting_form', 'done', 'skipped'].map((status, i) =>
+    const tail = ['waiting_form', 'done', 'skipped', 'skipped'].map((status, i) =>
       fake.insert(schema.taskSteps, {
         taskId: task.id,
         stepId:
@@ -521,7 +521,10 @@ it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
         status,
         runSeq: i + 2,
         round: 0,
-        detectOutput: target.detectOutput,
+        detectOutput:
+          i === 3
+            ? { ...(target.detectOutput as object), kbSkipReverted: true }
+            : target.detectOutput,
       }),
     );
     await fake.db.transaction((tx) =>
@@ -535,6 +538,7 @@ it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
       saved,
       saved,
       null,
+      stepId === '01e-external-kb-sync' ? saved : null,
       null,
     ]);
   },

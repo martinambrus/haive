@@ -40,14 +40,23 @@ export function knowledgeRetry(row: {
   const revising =
     row.stepId === '11-phase-8-learning' &&
     (row.output as { refineRequested?: boolean } | null)?.refineRequested === true;
-  if (row.status === 'skipped' || (row.status === 'done' && !revising)) return null;
+  if (row.status === 'done' && !revising) return null;
   const prior = row.detectOutput as {
     worktreePath?: string;
     kbBaseline?: { head: string; openRun?: boolean };
     kbAfter?: unknown;
     kbSnapshotError?: string;
+    kbSkipReverted?: boolean;
   } | null;
   if (!prior?.worktreePath || (!prior.kbBaseline && prior.kbAfter === undefined)) return null;
+  // The API records Skip before the worker restores the files and saves its receipt.
+  if (
+    row.status === 'skipped' &&
+    (row.stepId !== '01e-external-kb-sync' ||
+      prior.kbSkipReverted ||
+      (prior.kbAfter === undefined && !prior.kbBaseline?.openRun))
+  )
+    return null;
   const { worktreePath, kbBaseline, kbAfter, kbSnapshotError } = prior;
   return { kbRetry: true, worktreePath, kbBaseline, kbAfter, kbSnapshotError };
 }

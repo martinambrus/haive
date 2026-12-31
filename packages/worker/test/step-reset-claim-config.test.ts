@@ -166,7 +166,7 @@ it.each([
       round: 0,
       detectOutput: { kbBaseline, kbAfter, worktreePath: '/tmp', old: true },
     });
-    ['waiting_form', 'done', 'skipped'].forEach((status, i) =>
+    ['waiting_form', 'done', 'skipped', 'skipped'].forEach((status, i) =>
       fake.insert(schema.taskSteps, {
         taskId: task.id,
         stepId:
@@ -178,7 +178,10 @@ it.each([
         status,
         runSeq: i + 2,
         round: 0,
-        detectOutput: target.detectOutput,
+        detectOutput:
+          i === 3
+            ? { ...(target.detectOutput as object), kbSkipReverted: true }
+            : target.detectOutput,
       }),
     );
     await resetStepAndDownstream(
@@ -196,6 +199,7 @@ it.each([
       saved,
       saved,
       null,
+      stepId === '01e-external-kb-sync' ? saved : null,
       null,
     ]);
   },
