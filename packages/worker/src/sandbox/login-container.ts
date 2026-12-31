@@ -4,7 +4,6 @@ import { CodexAuthEffectUnconfirmedError, withCodexAuthEffect } from './codex-au
 import { CLI_LOGIN_LABEL, CLI_LOGIN_LEASE_LABEL } from '@haive/shared/cli-login-lease';
 import { INSTALL_LABEL, installId } from '@haive/shared';
 import Docker from 'dockerode';
-import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONTAINER_FAMILY, containerName, logger } from '@haive/shared';
 import { cliAdapterRegistry } from '../cli-adapters/registry.js';
@@ -170,27 +169,4 @@ export async function createSandboxLoginContainer(
     },
     opts.authLockPid,
   );
-}
-
-/** Remove a login container's docker resource and mark the row destroyed. */
-export async function teardownLoginContainer(
-  db: Database,
-  containerRowId: string,
-  docker: Docker,
-): Promise<void> {
-  const row = await db.query.containers.findFirst({
-    where: eq(schema.containers.id, containerRowId),
-  });
-  if (!row) return;
-  if (row.dockerContainerId) {
-    try {
-      await docker.getContainer(row.dockerContainerId).remove({ force: true });
-    } catch (err) {
-      log.warn({ err, dockerContainerId: row.dockerContainerId }, 'docker remove failed');
-    }
-  }
-  await db
-    .update(schema.containers)
-    .set({ status: 'destroyed', destroyedAt: new Date() })
-    .where(eq(schema.containers.id, containerRowId));
 }
