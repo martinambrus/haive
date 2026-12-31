@@ -607,10 +607,15 @@ export async function revertKnowledgeBase(
     if (after === null && snapshotError) throw refuse(snapshotError);
     return [];
   }
-  if (!before || !after)
+  if (!before || !after) {
+    // An old review has no authority to undo edits. A verified clean tree
+    // needs no destructive action and can safely acknowledge the decline.
+    const current = await checkedSnapshot();
+    if (current.dirty.every((entry) => entry.identity.startsWith('!'))) return [];
     throw refuse(
       snapshotError ?? 'No complete knowledge-base baseline and end snapshot were saved.',
     );
+  }
   const proposed = proposalPaths(before, after);
   if (!proposed.length) return [];
   if (snapshotError) throw refuse(snapshotError + ' ' + fileList(proposed));

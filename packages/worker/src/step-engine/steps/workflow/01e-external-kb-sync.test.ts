@@ -169,6 +169,10 @@ describe('form', () => {
     expect(form(detect(), { changes: [] })).toBeNull();
   });
 
+  it('does not park on a clean unmeasured run', () => {
+    expect(form(detect({ kbAfter: null, kbDirty: false }), { changes: [] })).toBeNull();
+  });
+
   it('offers a decline when neither the report nor ordinary status shows the measured proposal', () => {
     const d = detect({
       kbDirty: false,
@@ -286,6 +290,37 @@ describe('a KB review that did not finish', () => {
     expect(vi.mocked(kb.revertKnowledgeBase)).not.toHaveBeenCalled();
     expect(stamps).toHaveLength(0);
   });
+  it('declines a missing measurement only when the tree is still clean', async () => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    expect(
+      (
+        await gitRun(worktreePath, [
+          '-c',
+          'user.name=T',
+          '-c',
+          'user.email=t@example.com',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'base',
+        ])
+      ).code,
+    ).toBe(0);
+    const { db } = fakeDb();
+    const decline = () =>
+      apply(
+        detect({ worktreePath, kbAfter: null }),
+        { llmOutput: { changes: [] }, formValues: { applyKbSync: false } },
+        db,
+      );
+    await expect(decline()).resolves.toMatchObject({ decision: 'declined' });
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    await writeFile(path.join(worktreePath, KB_DIR, 'mine.md'), 'personal');
+    await expect(decline()).rejects.toThrow(/baseline/);
+  });
+
   it('defers a named fingerprint error to the decline', async () => {
     vi.restoreAllMocks();
     const worktreePath = await scratch();

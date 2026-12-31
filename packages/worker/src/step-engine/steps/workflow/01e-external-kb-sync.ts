@@ -323,7 +323,12 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // Parking a form on any of them asks the developer to confirm that nothing happened.
     if (!detected.repositoryId || detected.commits.length === 0) return null;
     const review = reviewStatus(llmOutput);
-    if (!review.changes.length && !detected.kbDirty && knowledgeProposalCount(detected) === 0)
+    if (
+      !review.changes.length &&
+      !detected.kbDirty &&
+      (knowledgeProposalCount(detected) === 0 ||
+        (detected.kbAfter === null && !detected.kbBaseline?.openRun))
+    )
       return null;
 
     const n = detected.commits.length;
