@@ -330,7 +330,8 @@ interface CommitIntent {
 
 type Receipt = NonNullable<typeof schema.taskSteps.$inferSelect.applyReceipt>;
 const COMMIT_KIND = 'gate3-commit';
-const reflogAction = (receipt: Receipt) => 'haive-gate3-' + receipt.id;
+// A git reflog label, not a Docker or Postgres resource name, so it stays out of the naming module.
+const reflogAction = (receipt: Receipt) => `${COMMIT_KIND}-${receipt.id}`;
 
 // Git writes the action with the ref update, even if the worker never sees git commit return.
 // A terminal edit may have moved HEAD again, so read the marked revision's paths on recovery.
