@@ -1,4 +1,4 @@
-import type { ProviderFatalClass } from '@haive/shared/step';
+import { PROVIDER_CONTENT_FILTER_HEADLINE, type ProviderFatalClass } from '@haive/shared/step';
 import {
   CLI_AUTH_BUSY,
   CLI_AUTH_PROBE_UNKNOWN,
@@ -359,7 +359,7 @@ export const PROVIDER_FATAL_HEADLINES: Record<ProviderFatalClass, string> = {
   rate_limit: 'Provider rate limit or quota exhausted',
   auth: 'CLI authentication failed',
   server_error: 'Provider server error (service unavailable)',
-  content_filter: 'Provider refused the prompt (content filter)',
+  content_filter: PROVIDER_CONTENT_FILTER_HEADLINE,
 };
 
 // --- Volatile upstream text -------------------------------------------------

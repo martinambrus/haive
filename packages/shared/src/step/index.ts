@@ -4,6 +4,17 @@ import type {
 } from '../modularity/execution-contract.js';
 import type { RolePortDeclarations } from '../step-engine/role-port-declarations.js';
 import type { CommittedSnapshotOmission, CommittedSnapshotRef } from '../committed-snapshot.js';
+export {
+  DAG_NO_CHANGE_MARKER,
+  DAG_BLOCKED_BY_MARKER,
+  DAG_FINAL_FAILURE_MARKER,
+  PROVIDER_CONTENT_FILTER_HEADLINE,
+  issueNoChange,
+  issueBlocked,
+  issueFinalFailure,
+  classifyDagIssue,
+} from './dag-outcomes.js';
+export type { DagIssueState, DagIssueReason } from './dag-outcomes.js';
 export type { CommittedSnapshotRef } from '../committed-snapshot.js';
 import type { StepOutputContractRef, LegacyStepRoleId } from '../step-engine/output-contracts.js';
 import type { Database, DbTx } from '@haive/database';

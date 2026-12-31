@@ -4,11 +4,15 @@ import * as step from '@haive/shared/step';
 import { serializeError } from '../src/logger/errors.js';
 
 describe('public step entry', () => {
-  it('exports only the eleven runtime constructors', () => {
+  it('exports the control constructors and DAG outcome helpers', () => {
     expect(Object.keys(step).sort()).toEqual([
       'AdvisedStepError',
+      'DAG_BLOCKED_BY_MARKER',
+      'DAG_FINAL_FAILURE_MARKER',
+      'DAG_NO_CHANGE_MARKER',
       'MiningRetryError',
       'MiningWaveError',
+      'PROVIDER_CONTENT_FILTER_HEADLINE',
       'PromptBudgetExceededError',
       'ReopenStepFormError',
       'RetryableParseError',
@@ -17,6 +21,10 @@ describe('public step entry', () => {
       'StepPrepareParkError',
       'StepSupersededError',
       'TaskCancelledError',
+      'classifyDagIssue',
+      'issueBlocked',
+      'issueFinalFailure',
+      'issueNoChange',
     ]);
   });
 

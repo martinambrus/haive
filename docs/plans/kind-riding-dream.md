@@ -632,7 +632,9 @@ themes ahead of `diminishing` ones and most severe first within each:
 - findings triage could offer no remediation for (a landing branch without the scanned commit, a
   read-only folder import, a detached HEAD), with the reason triage gave;
 - findings whose DAG issue did not merge: refused by the provider (the Haive-classified `content_filter` headline in
-  `errorMessage`), failed, cancelled, blocked by a failed issue, split, skipped or unconfirmed, naming which;
+  `errorMessage`), failed, blocked by a failed issue, split, skipped or unconfirmed, naming which
+  (`classifyDagIssue`); an issue a claim holder supplied (`resolution` `supplied_by_holder` or
+  `claim_undelivered`) classifies as unconfirmed, so the report names it from its resolution;
 - findings whose DAG issue made no change (the no-change marker), as possibly already fixed on the
   landing tip and unconfirmed;
 - findings whose DAG issue merged, as remediation attempted and unconfirmed: a merge proves the
@@ -660,8 +662,7 @@ Each entry's reason is derived from structural state — the triage step's outpu
 `task_dag_issues` outcome, marker and `mergeStatus` reached through the plan id and `issueKey` its finding's
 `raw` records, `review_findings.disposition` and `raw` — never from a
 message column or an agent's prose, the rule `step-banners.ts` keeps for banners. The per-issue
-classifiers and markers are worker-only (`dag-outcomes.ts`) and the runner exposes outcome counts
-alone, so they must be exported to modules (see Core changes). The section never
+classifier and markers come from `@haive/shared/step`, the code the worker counts outcomes with. The section never
 claims a finding was fixed: `fixed` stays unwritten (`review-findings.md`), and only a later
 scan's affirmative re-check clears one. What the scan never looked at — a REFUSED dimension, a per-file cap's truncation, an
 symlink, a submodule — is a coverage gap, not a found defect, and sits beside the section
@@ -1031,6 +1032,8 @@ after verification*, never on empty output, and still stop at the budget.
   and the dangling-reference rule when a module is removed.
 - Provider refusal handling (`isProviderOutage`, `issueRefused`, the DAG's content-filter branches).
   Do not broaden workflow success semantics.
+- The per-issue DAG classifier `classifyDagIssue`, its three predicates and the host markers in
+  `@haive/shared/step`, which the worker's outcome counts use too.
 - Snapshot mounts and their mining-row columns, so a replayed or recovered agent reads the same
   revision. The mount carries a Haive-generated inventory of tracked paths from the pinned tree (not a
   boolean supplied by an agent) and keeps the normal tracked-file secret policy, so a committed `.env`
@@ -1069,7 +1072,6 @@ Remediation comes later.
   checks (`originGitRun` and the credential helper are worker-only), with the issuer accepting that
   repository. Diff targets and remediation need it.
 - A pre-dispatch refusal path for `dagExecute` (see `scan-remediate`).
-- The per-issue DAG classifiers and markers exported to modules (see `scan-report`).
 - A max option on the changed-range formatter, unless the module uses the host-plumbing
   `parseDiffHunks` (see Scan targets).
 - Owner call: whether slice 1's accepted local-CI route stands for remediation, or this module

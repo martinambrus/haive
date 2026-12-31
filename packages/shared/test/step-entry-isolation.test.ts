@@ -72,8 +72,13 @@ function closureOf(entry: string, seen = new Set<string>(), emitted = false): Se
 }
 
 describe('step SDK entry isolation', () => {
-  it('emits no runtime imports or re-exports for the control classes', () => {
-    expect(specifiersOf(parse(path.resolve(ROOT, manifest.exports['./step']!.import)))).toEqual([]);
+  it('limits the step runtime to dependency-free DAG classifiers', () => {
+    const entry = path.resolve(ROOT, manifest.exports['./step']!.import);
+    expect(specifiersOf(parse(entry))).toEqual(['./dag-outcomes.js']);
+    expect([...closureOf(entry, new Set(), true)]).toEqual([
+      entry,
+      path.join(ROOT, 'dist/step/dag-outcomes.js'),
+    ]);
   });
 
   it('maps each SDK entry to its own emitted types and JavaScript', () => {
