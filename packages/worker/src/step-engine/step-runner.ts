@@ -5282,8 +5282,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         current = mergeResult.current;
       }
 
-      if (!stepDef.agentMining && !stepDef.dagExecute && !stepDef.mergeResolve)
-        retryPhase = continuation();
+      // From here the pass reaches `apply`, which can commit a write before it
+      // fails (plan chat commits its patch before the reply). Keep ordinary failure.
+      retryPhase = null;
       const previousIterations = stepIterationsAsRecords(current);
       const iteration = previousIterations.length;
       // For llm.retry steps, tell apply whether this is the final attempt so it can

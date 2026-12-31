@@ -649,15 +649,16 @@ cannot fail the task.
 
 Inside a step, the runner permits a transient retry only during pending admission, detect,
 form preparation before parking, generator CLI dispatch, a CLI continuation that keeps the
-row `waiting_cli`, or the hand-off after a confirmed `done` write. A failed generator enqueue
+row `waiting_cli` until its pass reaches `apply`, or the hand-off after a confirmed `done` write. A failed generator enqueue
 tries to supersede its reservation. A retried ADVANCE with no answer that finds `waiting_form` with
-`waiting_started_at` set finishes only the hand-off, preserving the original marker and
+`waiting_started_at` set at or after the job was queued finishes only the hand-off, preserving the original marker and
 the manual pause even when the form would otherwise auto-submit.
 Boot resets or demotes a running row as described above. A retry, like stalled redrive, keeps
 the row, its generation, saved inputs and receipts. Live runs retain their normal barriers.
 If the done write throws, the runner checks that it landed before allowing hand-off replay.
 All other phases keep ordinary failure handling. An unanswered park belongs to the person.
-Outside a CLI continuation, repeating `apply` can repeat a write or lose its result. Gate 3
+No `apply` is retried, a CLI continuation's included: repeating it can repeat a write or lose
+its result (plan chat commits its patch before it saves the reply). Gate 3
 can commit an answered form's changes before the verification stamp lands. Mining dispatch
 releases unsent agents as failed, so replay can fold results from agents that never ran.
 DAG dispatch and merge can leave outstanding claims or repository changes. AI-fix dispatch

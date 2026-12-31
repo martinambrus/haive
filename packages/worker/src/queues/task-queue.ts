@@ -4185,8 +4185,13 @@ async function handleAdvanceStep(
 
   // The park already spent the one-shot pause. Re-entering the runner on a
   // lost hand-off could auto-submit the form or invalidate an answer in flight.
+  // A retry finishes only a park written after its job was queued. An older park
+  // is what the job came for (an auto-continue wake-up), so it runs normally.
   const resumePark =
-    (held.claimedStepId || held.retryTimestamp != null) &&
+    (held.claimedStepId ||
+      (held.retryTimestamp != null &&
+        existing?.waitingStartedAt != null &&
+        existing.waitingStartedAt.getTime() >= held.retryTimestamp)) &&
     payload.formValues == null &&
     existing?.status === 'waiting_form' &&
     existing.waitingStartedAt != null;

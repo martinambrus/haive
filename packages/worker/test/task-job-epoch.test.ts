@@ -715,7 +715,7 @@ describe('infrastructure failures in a task job', () => {
     expect(h.state.events.filter((e) => e === 'task.running')).toHaveLength(1);
   });
 
-  it('preserves a CLI continuation and its saved answer until apply succeeds', async () => {
+  it('fails a CLI continuation whose apply throws a transient error, without replaying apply', async () => {
     const step = realPass(stepId);
     const saved = { accepted: true };
     Object.assign(h.state.existingRow!, {
@@ -725,15 +725,9 @@ describe('infrastructure failures in a task job', () => {
     });
     const error = fault('40001');
     const apply = vi.spyOn(step, 'apply').mockRejectedValueOnce(error);
-    const advance = job();
-    await expect(deliver(advance)).rejects.toBe(error);
-    expect(h.state.existingRow).toMatchObject({ status: 'waiting_cli', formValues: saved });
-    await deliver({ ...advance, attemptsMade: 1 } as Job);
-    expect(apply).toHaveBeenLastCalledWith(
-      expect.anything(),
-      expect.objectContaining({ formValues: saved }),
-    );
-    expect(h.state.taskStatus).toBe('completed');
+    await deliver(job());
+    expect(apply).toHaveBeenCalledOnce();
+    expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
   });
 
   it('keeps failure handling while an unanswered form is still parked', async () => {
@@ -1068,6 +1062,20 @@ describe('infrastructure failures in a task job', () => {
       expect(apply).not.toHaveBeenCalled();
     },
   );
+
+  it('re-enters a form parked before the retried job was queued', async () => {
+    const step = realPass(stepId);
+    const parkedAt = new Date(Date.now() - 60_000);
+    Object.assign(h.state.existingRow!, {
+      status: 'waiting_form',
+      waitingStartedAt: parkedAt,
+      formSchema: { title: 'Review', fields: [], autoSubmit: true, submitAction: 'submit' },
+      pauseFormOnRetry: false,
+    });
+    const apply = vi.spyOn(step, 'apply');
+    await deliver({ ...job(), attemptsMade: 1 } as Job);
+    expect(apply).toHaveBeenCalledOnce();
+  });
 
   it('finishes a claimed START form park on redelivery without replacing its marker', async () => {
     const first = realPass('epoch-chain-first');
