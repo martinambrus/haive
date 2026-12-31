@@ -102,6 +102,7 @@ const h = vi.hoisted(() => {
   const state = {
     taskEpoch: 5,
     persistRows: false,
+    onStepWrite: (_patch: Record<string, unknown>) => {},
     onTaskWrite: (_patch: Record<string, unknown>) => {},
     /** Reads answer empty instead of stopping the job. */
     readsAnswer: false,
@@ -261,7 +262,11 @@ const db = {
                 if (fields && 'status' in fields && name === 'tasks') {
                   return [{ status: h.state.taskStatus }];
                 }
-                if (!fields && name === 'task_steps' && h.state.existingRow) {
+                if (
+                  name === 'task_steps' &&
+                  h.state.existingRow &&
+                  (!fields || (!('stepId' in fields) && 'status' in fields))
+                ) {
                   return [h.state.existingRow];
                 }
                 return [];
@@ -327,6 +332,7 @@ const db = {
               const guarded = values.includes('pending') && values.includes('skipped');
               if (guarded && !h.state.sourceOwned) return [];
               if (h.state.persistRows) {
+                h.state.onStepWrite(patch);
                 h.state.existingRow = { ...h.state.existingRow, ...patch };
                 return [h.state.existingRow];
               }
@@ -534,6 +540,7 @@ beforeEach(() => {
 afterEach(() => {
   h.state.taskEpoch = 5;
   h.state.persistRows = false;
+  h.state.onStepWrite = () => {};
   h.state.onTaskWrite = () => {};
   h.state.readsAnswer = false;
   h.state.onSelect = () => {};
@@ -610,31 +617,74 @@ describe('infrastructure failures in a task job', () => {
     return step;
   }
 
-  it.each(['detect', 'apply'] as const)(
-    'retries a real %s pass without ending its row',
-    async (phase) => {
+  it('retries a real detect pass without ending its row', async () => {
+    const step = realPass(stepId);
+    const error = fault('40001');
+    const detect = vi.spyOn(step, 'detect');
+    const apply = vi.spyOn(step, 'apply');
+    detect.mockRejectedValueOnce(error);
+    const advance = job();
+    await expect(deliver(advance)).rejects.toBe(error);
+    expect(h.state.existingRow).toMatchObject({ status: 'running' });
+    expect(h.state.events).not.toContain('step.failed');
+    await deliver({ ...advance, attemptsMade: 1 } as Job);
+    expect(h.state.existingRow).toMatchObject({ status: 'done' });
+    expect(h.state.taskStatus).toBe('completed');
+    expect(detect).toHaveBeenCalledTimes(2);
+    expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    'fails a side-effecting apply without replay (answered gate %s)',
+    async (answered) => {
       const step = realPass(stepId);
-      const error = fault('40001');
-      const detect = vi.spyOn(step, 'detect');
+      if (answered)
+        Object.assign(h.state.existingRow!, {
+          status: 'waiting_form',
+          detectOutput: {},
+          formSchema: { title: 'Commit', fields: [] },
+          formValues: {},
+        });
+      const commit = vi.fn();
+      const error = fault('40P01');
+      vi.spyOn(step, 'apply').mockImplementation(async () => {
+        commit();
+        throw error;
+      });
+      await deliver(answered ? job({ stepId, formValues: {} }) : job());
+      expect(commit).toHaveBeenCalledOnce();
+      expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
+      expect(h.state.taskStatus).toBe('failed');
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    'retries only the hand-off after a done write error (committed %s)',
+    async (committed) => {
+      const step = realPass(stepId);
       const apply = vi.spyOn(step, 'apply');
-      if (phase === 'detect') detect.mockRejectedValueOnce(error);
-      else apply.mockRejectedValueOnce(error);
+      const error = fault('40P01');
+      h.state.onStepWrite = (patch) => {
+        if (patch.status !== 'done') return;
+        if (committed) h.state.existingRow = { ...h.state.existingRow, ...patch };
+        throw error;
+      };
       const advance = job();
-      await expect(deliver(advance)).rejects.toBe(error);
-      expect(h.state.existingRow).toMatchObject({ status: 'running' });
-      expect(h.state.events).not.toContain('step.failed');
-      await deliver({ ...advance, attemptsMade: 1 } as Job);
-      expect(h.state.existingRow).toMatchObject({ status: 'done' });
-      expect(h.state.taskStatus).toBe('completed');
-      expect(detect).toHaveBeenCalledTimes(phase === 'detect' ? 2 : 1);
-      expect(apply).toHaveBeenCalledTimes(phase === 'apply' ? 2 : 1);
+      if (committed) {
+        await expect(deliver(advance)).rejects.toBe(error);
+        await deliver({ ...advance, attemptsMade: 1 } as Job);
+      } else await deliver(advance);
+      expect(h.state.existingRow!.status).toBe(committed ? 'done' : 'failed');
+      expect(h.state.taskStatus).toBe(committed ? 'completed' : 'failed');
+      expect(apply).toHaveBeenCalledOnce();
     },
   );
 
   it('fails and settles a real step once on the final attempt with its original message', async () => {
     const step = realPass(stepId);
     const error = fault('CONNECTION_CLOSED');
-    const apply = vi.spyOn(step, 'apply').mockRejectedValue(error);
+    const detect = vi.spyOn(step, 'detect').mockRejectedValue(error);
     const advance = job();
     for (let attemptsMade = 0; attemptsMade < 2; attemptsMade++) {
       await expect(deliver({ ...advance, attemptsMade } as Job)).rejects.toBe(error);
@@ -642,7 +692,7 @@ describe('infrastructure failures in a task job', () => {
       expect(cleanup).not.toHaveBeenCalled();
     }
     await deliver({ ...advance, attemptsMade: 2 } as Job);
-    expect(apply).toHaveBeenCalledTimes(3);
+    expect(detect).toHaveBeenCalledTimes(3);
     expect(h.state.events.filter((e) => e === 'step.failed')).toHaveLength(1);
     expect(h.state.existingRow).toMatchObject({ status: 'failed', errorMessage: error.message });
     expect(h.state.landedTaskPatches.filter((p) => p.status === 'failed')).toEqual([

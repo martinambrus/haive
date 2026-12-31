@@ -4341,18 +4341,28 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
   bindStepPass(ctx);
   let opened = row.status !== 'pending';
   let current = row;
-  let consumingResults = false;
-  // Match the rows recovery can advance. An unanswered park belongs to the
-  // person, and replay cannot recover a follow-up known only to this pass.
+  // Only these phases can yield to another task delivery. Admission has no step
+  // work to repeat. Detection and form preparation can reuse saved inputs until
+  // the form parks. A CLI continuation keeps its reply and answers on waiting_cli.
+  // Generator dispatch supersedes a failed enqueue. A confirmed done row replays
+  // only its hand-off. Everything else keeps ordinary failure handling.
+  type RetryPhase = 'admission' | 'detect' | 'form' | 'continuation' | 'generator' | 'handoff';
+  const continuation = () => (current.status === 'waiting_cli' ? 'continuation' : null);
+  let retryPhase: RetryPhase | null = row.status === 'pending' ? 'admission' : continuation();
   const retryPass = (error: unknown) =>
     params.canRetry &&
     !signal.aborted &&
-    !consumingResults &&
-    (current.status === 'pending' ||
-      current.status === 'running' ||
-      current.status === 'waiting_cli' ||
-      (current.status === 'waiting_form' && current.waitingStartedAt == null)) &&
+    retryPhase !== null &&
+    !(current.status === 'waiting_form' && current.waitingStartedAt != null) &&
     retryableTaskError(error);
+
+  const generator = async (detected: unknown, values: FormValues | null) => {
+    const previous = retryPhase;
+    retryPhase = 'generator';
+    const result = await resolveLlmPhase(db, stepDef, current, ctx, detected, values, params);
+    retryPhase = previous;
+    return result;
+  };
 
   try {
     if (
@@ -4523,6 +4533,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         phase: 'detect' | 'step' = 'step',
       ): Promise<AdvanceStepResult | null> => {
         if (stepDef.dagExecute || stepDef.mergeResolve) return null;
+        retryPhase = null;
         const fixResult = await resolveAiFixPhase(db, stepDef, current, ctx, params, phase);
         if (!fixResult.resolved) return fixResult.result;
         current = fixResult.current;
@@ -4541,7 +4552,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           : null;
       if (retry || detected === null || detected === undefined) {
         // Re-running detection could create a different merge tree from the one that failed.
-        if (current.aiFixContext && stepDef.llm?.worktreeRel)
+        if (current.aiFixContext && stepDef.llm?.worktreeRel) {
+          retryPhase = null;
           return (
             await failDispatch(
               db,
@@ -4549,12 +4561,14 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               repairRefused(current.aiFixContext.priorError, MISSING_REPAIR_WORKTREE),
             )
           ).result;
+        }
         // A repair dispatched from a failed detection has no saved output. Settle
         // it before probing the tree again, including on a duplicate advance.
         if (current.aiFixContext?.invocationId) {
           const parked = await repair('detect');
           if (parked) return parked;
         }
+        retryPhase = 'detect';
         try {
           detected = stepDef.detect ? await stepDef.detect(ctx) : null;
           const previousHead = retry?.kbBaseline?.head ?? retry?.kbAfter?.head;
@@ -4612,6 +4626,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         });
       }
 
+      retryPhase = null;
       // Durable originals and the owned edit-form park commit together, so a reset
       // cannot discard a recovered submission or let a superseded pass append it.
       const legacyValues =
@@ -4655,6 +4670,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         if (parked) return parked;
       }
 
+      retryPhase = continuation();
       // --- Pre-form LLM phase ---
       let decisionFormRequired = heldAtStart?.decisionForm === true;
       let optionalFailure: 'failed' | 'unavailable' | undefined;
@@ -4666,11 +4682,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       const refreshDecisionDetection = async (): Promise<AdvanceStepResult | null> => {
         const deferred = await deferPreFormContinuation(db, ctx, current);
         if (deferred) return deferred;
+        retryPhase = 'detect';
         detected = await stepDef.detect!(ctx);
         current = await updateRow(db, current.id, {
           detectOutput: detected,
           detectCliProviderId: ctx.cliProviderId ?? null,
         });
+        retryPhase = continuation();
         llmOutput = null;
         llmInvocationId = null;
         return null;
@@ -4689,15 +4707,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         if (skip) {
           ctx.logger.info({ phase: 'llm.preForm' }, 'skipping llm phase via skipIf predicate');
         } else {
-          const llmResult = await resolveLlmPhase(
-            db,
-            stepDef,
-            current,
-            ctx,
-            detected,
-            null,
-            params,
-          );
+          const llmResult = await generator(detected, null);
           if (!llmResult.resolved) return llmResult.result;
           llmOutput = llmResult.llmOutput;
           llmInvocationId = llmResult.llmInvocationId;
@@ -4740,15 +4750,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
                 ),
               });
               await markLatestInvocationConsumed(db, current.id, ctx.taskId);
-              const reroll = await resolveLlmPhase(
-                db,
-                stepDef,
-                current,
-                ctx,
-                detected,
-                null,
-                params,
-              );
+              const reroll = await generator(detected, null);
               if (!reroll.resolved) return reroll.result;
               llmOutput = reroll.llmOutput;
               llmInvocationId = reroll.llmInvocationId;
@@ -4793,7 +4795,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             });
             await markCompletedInvocationConsumed(db, current.id, llmInvocationId);
           }
-          const followup = await resolveLlmPhase(db, stepDef, current, ctx, detected, null, params);
+          const followup = await generator(detected, null);
           if (!followup.resolved) return followup.result;
           if (
             !stepDef.llm.allowPreFormDecisionFallback ||
@@ -4823,6 +4825,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
       }
 
+      retryPhase = 'form';
       // --- Form ---
       // Auto-continue flag + gate-1 pre-answers for this step. One indexed PK
       // lookup; a missing row (unit-test fixtures) behaves like autoContinue=true
@@ -5134,6 +5137,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           }
         }
         if (!formValues) {
+          retryPhase = null;
           current = await updateRow(db, current.id, {
             status: 'waiting_form',
             // Stamped with the park rather than after it, so a submit redelivered before the task is
@@ -5152,6 +5156,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
       }
 
+      retryPhase = null;
       // A continuation re-enters a step parked on its CLI with its answers already saved: they were
       // validated when they were saved, and the row stays `waiting_cli` while apply runs, so a worker
       // that dies here leaves a parked step that boot recovery re-drives instead of one it resets.
@@ -5210,15 +5215,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         if (skip) {
           ctx.logger.info({ phase: 'llm.postForm' }, 'skipping llm phase via skipIf predicate');
         } else {
-          const llmResult = await resolveLlmPhase(
-            db,
-            stepDef,
-            current,
-            ctx,
-            detected,
-            formValues,
-            params,
-          );
+          const llmResult = await generator(detected, formValues);
           if (!llmResult.resolved) return llmResult.result;
           llmOutput = llmResult.llmOutput;
           llmInvocationId = llmResult.llmInvocationId;
@@ -5226,6 +5223,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
       }
 
+      // Released agents can look like settled replies. DAG and merge work can
+      // also leave claims or repository writes that cannot simply be repeated.
+      retryPhase = null;
       // --- Agent mining phase (fan-out N CLI jobs, wait for all) ---
       let agentMiningResults: AgentMiningResult[] | undefined;
       let newAgentMiningResults: AgentMiningResult[] | undefined;
@@ -5279,6 +5279,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         current = mergeResult.current;
       }
 
+      if (!stepDef.agentMining && !stepDef.dagExecute && !stepDef.mergeResolve)
+        retryPhase = continuation();
       const previousIterations = stepIterationsAsRecords(current);
       const iteration = previousIterations.length;
       // For llm.retry steps, tell apply whether this is the final attempt so it can
@@ -5357,6 +5359,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           }
           break;
         } catch (applyErr) {
+          if (applyErr instanceof ReopenStepFormError) retryPhase = null;
           if (applyErr instanceof ReopenStepFormError && applyErr.rerunPreForm) {
             validatePreFormReopen(stepDef, applyErr);
             if (!reenteredPreForm) {
@@ -5404,7 +5407,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               current = { ...current, rerunGeneration: nextGeneration };
               ctx.rerunGeneration = nextGeneration;
             }
+            retryPhase = 'detect';
             const refreshedDetected = await stepDef.detect(ctx);
+            retryPhase = 'form';
             if (stepDef.prepareForm) {
               await stepDef.prepareForm(ctx, refreshedDetected, llmOutput);
             }
@@ -5412,6 +5417,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               meta.id,
               stepDef.form(ctx, refreshedDetected, llmOutput),
             );
+            retryPhase = null;
             if (!refreshedSchema && applyErr.rerunPreForm) {
               const boundary = synthesizeConfirmSchema(meta.title, meta.description);
               current = await updateRow(db, current.id, {
@@ -5506,7 +5512,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             // creation, e.g. the plan builder) folds each wave exactly once. Steps
             // that fold idempotently (08c, by fingerprint) never read it back.
             // Until the next wave is reserved, only this stack has its dispatches.
-            consumingResults = true;
             await consumeFoldedMiningRows(db, current.id, applyArgs.agentMiningResults, new Date());
             const { sent: dispatched, lost } = await dispatchMiningAgents(
               db,
@@ -5517,7 +5522,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               applyErr.dispatches,
               null,
             );
-            consumingResults = false;
             if (dispatched > 0) {
               ctx.logger.info(
                 { stepId: meta.id, agentIds: applyErr.dispatches.map((d) => d.agentId) },
@@ -5619,6 +5623,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             !retryPass(applyErr) &&
             (retry.retryOn?.(applyErr) ?? true)
           ) {
+            retryPhase = null;
             const attempt = await countLlmAttempts(db, current.id);
             if (attempt < retry.maxAttempts) {
               const reason = safeErrorMessage(applyErr);
@@ -5638,15 +5643,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
                 ),
               });
               await markLatestInvocationConsumed(db, current.id, ctx.taskId);
-              const retryLlm = await resolveLlmPhase(
-                db,
-                stepDef,
-                current,
-                ctx,
-                detected,
-                formValues,
-                params,
-              );
+              const retryLlm = await generator(detected, formValues);
               // A fresh enqueue always parks in waiting_cli (resolved:false); return it
               // so the orchestrator re-enters when the retry invocation completes. If it
               // somehow resolved synchronously, fall through and rethrow.
@@ -5663,6 +5660,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         }
       }
 
+      retryPhase = null;
       // A Stop/Cancel that landed DURING apply() must win over every routing decision
       // below, not just over the `done` write. The check further down guards only that
       // one exit; the loop hook, fixLoop, restartLoop and revise all return earlier, so a
@@ -5739,7 +5737,6 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         // enqueues a fresh CLI run instead of replaying the same output.
         // Once consumed, the reply cannot drive apply again. Only a saved
         // request for another iteration authorizes a fresh dispatch.
-        consumingResults = true;
         await markLatestInvocationConsumed(db, current.id);
         const newEntry: StepIterationEntry = {
           iteration,
@@ -5761,21 +5758,12 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           'loop pass completed',
         );
         if (continueRequested && !exhaustedBudget) {
-          consumingResults = false;
           // Re-enter LLM phase to enqueue iteration N+1. This single
           // recursive resolveLlmPhase call (a) inserts a fresh
           // cli_invocations row, (b) flips status to waiting_cli, and
           // (c) returns. The orchestrator picks up where we left off when
           // that invocation completes.
-          const llmResult = await resolveLlmPhase(
-            db,
-            stepDef,
-            current,
-            ctx,
-            detected,
-            formValues,
-            params,
-          );
+          const llmResult = await generator(detected, formValues);
           if (!llmResult.resolved) return llmResult.result;
           // Shouldn't reach here — resolveLlmPhase always returns
           // unresolved (waiting_cli) for fresh enqueues.
@@ -5823,7 +5811,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // The row is still done; handleResult turns loop_back into a new round at implement and
       // revise into a reset of its target.
-      const finalize = (patch: UpdatePatch) => {
+      const writeDone = (patch: UpdatePatch) => {
         if ((reenteredPreForm || heldAtStart) && persistedSchema === null)
           patch = { ...patch, pauseFormOnRetry: false };
         if (meta.id === '08a-browser-setup') return publishBrowserSetup(ctx, patch);
@@ -5832,6 +5820,26 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             (output as { insightCheckpoint?: unknown } | null)?.insightCheckpoint)
           ? publishInsightStep(ctx, patch)
           : updateRow(db, current.id, patch);
+      };
+      const finalize = async (patch: UpdatePatch) => {
+        try {
+          const finished = await writeDone(patch);
+          retryPhase = 'handoff';
+          return finished;
+        } catch (err) {
+          // A lost acknowledgement can hide a committed write. Without proof
+          // of completion a retry could repeat apply, including a git commit.
+          if (params.canRetry && retryableTaskError(err)) {
+            const [saved] = await db
+              .select({ status: schema.taskSteps.status })
+              .from(schema.taskSteps)
+              .where(eq(schema.taskSteps.id, current.id))
+              .limit(1)
+              .catch(() => []);
+            if (saved?.status === 'done') retryPhase = 'handoff';
+          }
+          throw err;
+        }
       };
       if (
         (meta.id === '08-phase-5-verify' &&
@@ -5922,6 +5930,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // Keep any accepted answer and let the delayed advance re-enter admission.
       if (!(err instanceof RuntimeAdmissionDeferredError)) throw err;
       throwIfCancelled();
+      retryPhase = null;
       ctx.logger.warn({ err: err.cause }, 'runtime admission deferred');
       const retry = await updateRow(db, current.id, {
         statusMessage: `${err.message} ${meta.title} will retry automatically.`,

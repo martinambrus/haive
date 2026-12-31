@@ -3860,6 +3860,36 @@ describe('a fan-out step that ends while agents it queued are still live', () =>
       (u) => u.set.status === 'failed' && conditionValues(u.where).includes('ts-1'),
     );
 
+  it('fails a real mining dispatch on 40P01 without passing released agents to apply', async () => {
+    const state = freshState([]);
+    state.taskStepRow.status = 'running';
+    const stepDef = threeAgentStep();
+    const apply = vi.spyOn(stepDef, 'apply');
+    const enqueue = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('enqueue failed'), { code: '40P01' }));
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef,
+      providers: [makeProvider()],
+      canRetry: true,
+      deps: { enqueueCliInvocation: enqueue },
+    });
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ status: 'failed', row: { status: 'failed' } });
+    expect(
+      state.miningUpdateLog?.filter((u) =>
+        String(u.set.errorMessage).startsWith('dispatch failed before the agent was queued'),
+      ),
+    ).toHaveLength(3);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
   it('ends and supersedes the runs it queued and fails every agent of the step', async () => {
     const state = freshState([]);
     const result = await runWithEnqueueFailingAfter(state, 1);
