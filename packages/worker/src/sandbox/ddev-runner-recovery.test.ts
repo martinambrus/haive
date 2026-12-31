@@ -14,6 +14,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   exec: vi.fn(),
   down: vi.fn(),
+  task: vi.fn(),
+  state: vi.fn(),
+  snapshot: vi.fn(),
+  upload: vi.fn(),
   acquire: vi.fn(),
   release: vi.fn(),
   stale: false,
@@ -72,14 +76,11 @@ vi.mock('../repo/worktree-permissions.js', () => ({
 vi.mock('../db.js', () => ({
   getDb: () => ({
     query: {
-      tasks: {
-        findFirst: async () =>
-          h.held || h.continuing
-            ? { status: 'running', deadAt: null, repositoryId: h.continuing ? 'repo' : undefined }
-            : null,
-      },
+      tasks: { findFirst: h.task },
+      databaseSnapshots: { findFirst: h.snapshot },
+      dbUploads: { findFirst: h.upload },
       taskSteps: { findFirst: async () => (h.held ? { id: 'running-step' } : undefined) },
-      taskDatabaseStates: { findFirst: async () => null },
+      taskDatabaseStates: { findFirst: h.state },
     },
   }),
 }));
@@ -126,6 +127,16 @@ let status: string;
 
 beforeEach(() => {
   vi.restoreAllMocks();
+  h.task
+    .mockReset()
+    .mockImplementation(async () =>
+      h.held || h.continuing
+        ? { status: 'running', deadAt: null, repositoryId: h.continuing ? 'repo' : undefined }
+        : null,
+    );
+  h.state.mockReset().mockResolvedValue(null);
+  h.snapshot.mockReset();
+  h.upload.mockReset();
   h.stale = false;
   h.held = false;
   h.continuing = false;
@@ -438,6 +449,39 @@ describe('cold DDEV runner acquisition', () => {
   beforeEach(() => {
     presence = '';
   });
+
+  it.each(['task', 'state', 'snapshot', 'upload'] as const)(
+    'attributes the cold boot dump %s read to Haive',
+    async (read) => {
+      if (read === 'upload') h.task.mockResolvedValueOnce({ dbUploadId: 'upload' });
+      if (read === 'snapshot') h.state.mockResolvedValueOnce({ sourceSnapshotId: 'saved' });
+      const cause = Object.assign(new Error('query with private values'), {
+        params: ['private'],
+        code: '08006',
+      });
+      h[read].mockRejectedValueOnce(cause);
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect((error as Error).message).toBe('Database operation failed');
+      expect(bootFailureReason(error)).toBe('Database operation failed');
+      expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: '08006' });
+      if (read === 'task' || read === 'upload') expect(h.state).not.toHaveBeenCalled();
+      expect(mutations()).toEqual([]);
+    },
+  );
+
+  it.each([undefined, { status: 'deleting' }])(
+    'attributes an unavailable cold boot snapshot to Haive (case %#)',
+    async (snapshot) => {
+      h.state.mockResolvedValueOnce({ sourceSnapshotId: 'saved' });
+      h.snapshot.mockResolvedValueOnce(snapshot);
+      const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect(bootFailureReason(error)).toBe('The selected database snapshot is unavailable');
+      expect(mutations()).toEqual([]);
+    },
+  );
 
   it.each(['image build', 'daemon', 'pull after name conflict', 'port with access off'])(
     'reports a failure of the outer runner (%s) with its cause',

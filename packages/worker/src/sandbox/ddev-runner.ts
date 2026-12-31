@@ -377,9 +377,11 @@ async function resolveDumpMounts(taskId: string): Promise<DockerVolumeMount[]> {
 
 /** `_uploads/<owner>/<file>` for the task's completed dump, or null. */
 export async function resolveDumpSubpath(taskId: string): Promise<string | null> {
-  const task = await getDb()
-    .query.tasks.findFirst({ where: eq(schema.tasks.id, taskId), columns: { dbUploadId: true } })
-    .catch(() => null);
+  // Only a successful lookup can rule out an upload and allow the saved snapshot instead.
+  const task = await getDb().query.tasks.findFirst({
+    where: eq(schema.tasks.id, taskId),
+    columns: { dbUploadId: true },
+  });
   if (!task?.dbUploadId) {
     const state = await getDb().query.taskDatabaseStates.findFirst({
       where: eq(schema.taskDatabaseStates.taskId, taskId),
@@ -392,12 +394,10 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
       throw new Error('The selected database snapshot is unavailable');
     return databaseSnapshotRel(snapshot);
   }
-  const dump = await getDb()
-    .query.dbUploads.findFirst({
-      where: eq(schema.dbUploads.id, task.dbUploadId),
-      columns: { dumpPath: true, status: true },
-    })
-    .catch(() => null);
+  const dump = await getDb().query.dbUploads.findFirst({
+    where: eq(schema.dbUploads.id, task.dbUploadId),
+    columns: { dumpPath: true, status: true },
+  });
   if (!dump?.dumpPath || dump.status !== 'complete') return null;
   const upload = splitUploadPath(XDEBUG_REPO_STORAGE_ROOT, dump.dumpPath);
   return upload ? upload.rel : null;
@@ -453,7 +453,7 @@ export async function startDdevRunner(params: {
   const tag = await ensureDdevRunnerImage(params.bootScope?.signal).catch(failRunnerStart);
   params.bootScope?.throwIfAborted();
   const name = runnerName(params.taskId);
-  const dumpMounts = await resolveDumpMounts(params.taskId);
+  const dumpMounts = await resolveDumpMounts(params.taskId).catch(failRunnerStart);
   // Drop any stale runner from a prior attempt (with its anon volume). A DinD
   // runner's teardown (nested dockerd + the anon /var/lib/docker volume) can be
   // slow; if the rm overruns its timeout the `docker run` below hits a name
