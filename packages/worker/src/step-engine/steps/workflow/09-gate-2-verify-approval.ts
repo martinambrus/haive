@@ -93,7 +93,7 @@ import {
 } from '../../../sandbox/app-runner.js';
 import { ensureAppRunnerServing, ensureDdevWithProgress } from './_app-runtime.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
-import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RunnerCollisionError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
@@ -962,7 +962,10 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       );
       // DDEV also boots the project during acquisition. Reject can report a project
       // failure even when it would not qualify for an automatic repair round.
-      const useGenericReason = acquiring === 'app' || err instanceof RunnerProbeError;
+      const useGenericReason =
+        acquiring === 'app' ||
+        err instanceof RunnerProbeError ||
+        err instanceof RunnerCollisionError;
       // A busy or unreadable lifecycle lock, unverified runner ownership and a failed
       // database replay all block acquisition before the browser can test the app.
       const runnerRefused =

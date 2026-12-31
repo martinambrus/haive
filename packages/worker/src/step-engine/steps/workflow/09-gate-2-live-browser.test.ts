@@ -103,7 +103,7 @@ import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
 import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
-import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RunnerCollisionError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
 import { TaskCancelledError } from '../../step-definition.js';
@@ -515,6 +515,11 @@ describe('gate-2 live browser bring-up', () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(
       new DdevRestoreRefused('foreign-runner', 'Cannot verify the exited runner and its workspace'),
     );
+    await expectAcquisitionFailure();
+  });
+
+  it('keeps a runner ownership collision out of the Reject diagnosis', async () => {
+    m.ensureDdevWithProgress.mockRejectedValueOnce(new RunnerCollisionError('ddev'));
     await expectAcquisitionFailure();
   });
 
