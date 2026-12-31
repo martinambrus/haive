@@ -783,8 +783,12 @@ is considered. Independent work proceeds.
 code hook requiring `failurePolicy: 'record-and-continue'`; core and module definition
 validation rejects any other combination, and execution checks it again. It runs after
 blocked-dependency propagation, before worktree creation, only when that level has pending
-work and no coder has been dispatched. It receives all pending issue keys of the logical
-level, including when claim batches are enabled. Null permits dispatch. A nonempty string
+work and no coder has ever been dispatched. It runs before the first dispatch of each
+level, not before redispatch after a killed/truncated coder or a later claim batch.
+The first invocation insert and `mergeState.coderDispatched` stamp commit together;
+merge cursors, batch settlement and ordinary Retry retain that stamp even when issue
+invocation pointers are cleared or invocations superseded. It receives all pending
+issue keys of the logical level. Null permits dispatch. A nonempty string
 refuses the remaining work; empty or invalid returns and thrown probes fail the step,
 without recording a refusal or entering an implementation fix loop or automatic retry.
 Cancellation and ownership loss retain their usual control signals.

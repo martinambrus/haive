@@ -2737,3 +2737,32 @@ it('R6 boot recovery of an orphaned executor keeps its refusal and never re-prob
   expect(h.enqueued).toEqual([]);
   expect(h.invocations).toEqual([]);
 });
+
+it.each(['killed', 'truncated'])(
+  'R6 never probes a level again after its %s coder loses the issue invocation pointer',
+  async (kind) => {
+    const h = fixture([issue('A', { outcome: 'pending' })]);
+    const hook = vi.fn().mockResolvedValue(null);
+    refusalHook(h, hook);
+    await h.run();
+    expect(h.enqueued).toHaveLength(1);
+    Object.assign(h.invocations[0], {
+      exitCode: kind === 'killed' ? 137 : 0,
+      endedAt: new Date(),
+      errorMessage: kind === 'truncated' ? OUTPUT_TRUNCATION_HEADLINE : null,
+      parsedOutput: null,
+      rawOutput: '',
+      supersededAt: null,
+    });
+    // Folding resets the pointer; fail the next dispatch to inspect that durable boundary.
+    vi.mocked(resolveTaskDispatch).mockRejectedValueOnce(new Error('redispatch interrupted'));
+    await expect(h.run()).rejects.toThrow('redispatch interrupted');
+    expect(h.rows[0]).toMatchObject({ outcome: 'pending', cliInvocationId: null });
+    h.invocations[0].supersededAt = new Date();
+    hook.mockResolvedValue('must not refuse coders that already ran');
+    await h.run();
+    expect(hook).toHaveBeenCalledOnce();
+    expect(h.enqueued).toHaveLength(2);
+    expect(h.rows[0].concerns ?? '').not.toContain('DAG_HOST_DISPATCH_REFUSED:');
+  },
+);

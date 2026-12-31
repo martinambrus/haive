@@ -206,7 +206,11 @@ it.each(['downstream Retry', 'worker reset', 'boot recovery', 'executor Retry', 
       concerns: 'DAG_HOST_DISPATCH_REFUSED: moved',
     });
     if (mixed) {
-      fake.insert(schema.taskDagLevels, { dagPlanId: plan.id, level: 0 });
+      fake.insert(schema.taskDagLevels, {
+        dagPlanId: plan.id,
+        level: 0,
+        mergeState: { coderDispatched: true, activeConflict: 'F' },
+      });
       fake.insert(schema.taskDagIssues, {
         taskId,
         dagPlanId: plan.id,
@@ -234,10 +238,14 @@ it.each(['downstream Retry', 'worker reset', 'boot recovery', 'executor Retry', 
     expect(
       fake.rows(schema.taskDagLevels).find((l) => l.id === level.id)?.checkpointedAt === null,
     ).toBe(allowed);
-    if (mixed)
+    if (mixed) {
+      expect(fake.rows(schema.taskDagLevels).find((l) => l.level === 0)?.mergeState).toEqual({
+        coderDispatched: true,
+      });
       expect(fake.rows(schema.taskDagIssues)[1]).toMatchObject({
         outcome: 'pending',
         worktreePath: '/repo/keep',
       });
+    }
   },
 );

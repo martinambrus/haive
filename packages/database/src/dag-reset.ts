@@ -109,7 +109,11 @@ export async function resetDagCurrentLevelForRetry(
   // Current level = the lowest level not yet checkpointed (mirrors resolveDagPhase's
   // `levels.find(l => l.checkpointedAt === null)` over an asc-ordered scan).
   const levelRows = await tx
-    .select({ id: schema.taskDagLevels.id, level: schema.taskDagLevels.level })
+    .select({
+      id: schema.taskDagLevels.id,
+      level: schema.taskDagLevels.level,
+      mergeState: schema.taskDagLevels.mergeState,
+    })
     .from(schema.taskDagLevels)
     .where(
       and(
@@ -125,7 +129,11 @@ export async function resetDagCurrentLevelForRetry(
     // A prior executor may have checkpointed the journalled level. Retry still
     // owns the lowest unfinished level even before batch adoption runs again.
     [curLevel] = await tx
-      .select({ id: schema.taskDagLevels.id, level: schema.taskDagLevels.level })
+      .select({
+        id: schema.taskDagLevels.id,
+        level: schema.taskDagLevels.level,
+        mergeState: schema.taskDagLevels.mergeState,
+      })
       .from(schema.taskDagLevels)
       .where(
         and(
@@ -277,7 +285,13 @@ export async function resetDagCurrentLevelForRetry(
   if (curLevel && ordinary.length > 0)
     await tx
       .update(schema.taskDagLevels)
-      .set({ phase: 'pending', mergeState: null, updatedAt: now })
+      .set({
+        phase: 'pending',
+        mergeState: (curLevel.mergeState as { coderDispatched?: boolean } | null)?.coderDispatched
+          ? { coderDispatched: true }
+          : null,
+        updatedAt: now,
+      })
       .where(eq(schema.taskDagLevels.id, curLevel.id));
 
   return ids.length;

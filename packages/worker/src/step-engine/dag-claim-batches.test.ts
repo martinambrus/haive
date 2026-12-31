@@ -692,6 +692,12 @@ describe('partial DAG claim batches', () => {
     expect(await h.run()).toMatchObject({ resolved: true });
     expect(h.checkpoints).toEqual(['level-0']);
   });
+  it('R6 claim settlement retains the level first-dispatch stamp', async () => {
+    const h = fixture([issue('A')]);
+    h.levels[0].mergeState = { coderDispatched: true, activeConflict: 'A' };
+    expect(await h.run()).toMatchObject({ resolved: true });
+    expect(h.levels[0].mergeState).toEqual({ coderDispatched: true });
+  });
   it('off does not access the batch journal and keeps the level executor', async () => {
     const h = fixture([issue('A')]);
     deferred(h, 'A');
