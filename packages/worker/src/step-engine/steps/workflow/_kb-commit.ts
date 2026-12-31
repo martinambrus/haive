@@ -89,7 +89,7 @@ async function restoreKnowledgeIndex(
     // Do not roll back a later index write from the terminal.
     if (old === added || current.get(path) !== added) continue;
     if (old?.startsWith('intent ')) {
-      intent.push(':(top,literal)' + path);
+      intent.push(path);
       if (!added) continue;
     } else if (old) {
       records.push(old);
@@ -109,12 +109,27 @@ async function restoreKnowledgeIndex(
   }
   // An index-info record alone would stage a real empty blob.
   if (intent.length) {
+    // After dropping our staged blobs, surviving intent files are untracked.
+    // Ask Git for the original path bytes so a vanished file cannot make
+    // add -N fail for all the others and mask the commit's own error.
+    const files = await gitRun(
+      workspace,
+      ['ls-files', '--others', '-z', '--', ...roots],
+      undefined,
+      { encoding: 'latin1' },
+    );
+    if (files.code !== 0) throw failure();
+    const present = new Set(files.stdout.split('\0'));
+    const restore = intent
+      .filter((path) => present.has(path))
+      .map((path) => ':(top,literal)' + path);
+    if (!restore.length) return;
     const result = await gitRun(
       workspace,
       ['add', '-N', '--pathspec-from-file=-', '--pathspec-file-nul'],
       undefined,
       {
-        input: Buffer.from(intent.join('\0') + '\0', 'latin1'),
+        input: Buffer.from(restore.join('\0') + '\0', 'latin1'),
       },
     );
     if (result.code !== 0) throw failure();

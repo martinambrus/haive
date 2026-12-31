@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import * as gitCommit from '../../../repo/git-commit.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
@@ -233,6 +234,37 @@ describe('revertKnowledgeBase', () => {
     expect(await exists(added())).toBe(false);
     expect((await exec('git', ['-C', repo, 'status', '--porcelain'])).stdout).toBe('');
     await revertKnowledgeBase(repo, KB_PATHSPECS, before, await snapshot());
+  });
+
+  it('keeps the original commit failure when an intent-to-add file vanished', async () => {
+    await makeRepo(true);
+    const other = path.join(repo, KB_DIR, 'other.md');
+    await writeFile(other, 'still here');
+    await git(repo, ['add', '-N', '--', added(), other]);
+    const err = new Error('original commit failure');
+    const commit = vi.spyOn(gitCommit, 'gitCommitStaged').mockImplementationOnce(async () => {
+      await rm(added());
+      throw err;
+    });
+    const empty = { findFirst: async () => null };
+    try {
+      await expect(
+        commitKnowledgeTrees({
+          workspace: repo,
+          message: 'sync',
+          db: { query: { users: empty, tasks: empty } } as never,
+          taskId: 't',
+          userId: 'u',
+        }),
+      ).rejects.toBe(err);
+      expect((await exec('git', ['-C', repo, 'diff', '--cached', '--name-only'])).stdout).toBe('');
+      expect((await exec('git', ['-C', repo, 'status', '--porcelain', '--', other])).stdout).toBe(
+        ' A ' + KB_DIR + '/other.md\n',
+      );
+      expect(await exists(added())).toBe(false);
+    } finally {
+      commit.mockRestore();
+    }
   });
 
   it('rolls back only its staging on commit failure, including a partially staged personal file', async () => {
