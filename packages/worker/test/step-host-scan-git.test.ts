@@ -1,3 +1,7 @@
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { logger } from '@haive/shared';
@@ -314,4 +318,60 @@ it('enforces a real diff command deadline through the host wrapper', async () =>
       timeoutMs: 1,
     }),
   ).toEqual({ ok: false, reason: 'Scan diff exceeded time bound 1 ms' });
+});
+
+it('runs a real owner line diff and propagates cancellation to its Git command', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'host-line-diff-'));
+  const actualWorkspace = await vi.importActual<typeof import('../src/repo/scan-git-workspace.js')>(
+    '../src/repo/scan-git-workspace.js',
+  );
+  const actualReads = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  vi.stubEnv('REPO_STORAGE_ROOT', root);
+  try {
+    git('init', '-q');
+    git('config', 'maintenance.auto', 'false');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.test');
+    await writeFile(path.join(root, 'text'), 'before\n');
+    git('add', 'text');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+    await writeFile(path.join(root, 'text'), 'after\n');
+    git('commit', '-qam', 'target');
+    const target = git('rev-parse', 'HEAD');
+    const f = setup();
+    f.repo.storagePath = root;
+    vi.mocked(diffReads.readScanLineDiff).mockImplementation(actualReads.readScanLineDiff);
+    let cancel = false;
+    let commandSignal: AbortSignal | undefined;
+    vi.mocked(withScanGitWorkspace).mockImplementation((options, use) =>
+      actualWorkspace.withScanGitWorkspace(options, (w) =>
+        use({
+          run: (args, io) => {
+            if (cancel && args.includes('--unified=0')) {
+              commandSignal = io?.signal;
+              f.controller.abort();
+            }
+            return w.run(args, io);
+          },
+        }),
+      ),
+    );
+    const input = { base, target, paths: ['text'] };
+    expect(await f.host.readScanLineDiff(input)).toMatchObject({
+      ok: true,
+      value: [{ status: 'ready', hunks: [{ start: 1, count: 1 }] }],
+    });
+    cancel = true;
+    await expect(f.host.readScanLineDiff(input)).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(commandSignal).toBeInstanceOf(AbortSignal);
+    expect(commandSignal!.aborted).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });
