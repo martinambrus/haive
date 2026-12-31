@@ -1,3 +1,4 @@
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { createHash } from 'node:crypto';
 import { readTextNoFollow } from '@haive/shared/fs-safe';
 import { and, eq } from 'drizzle-orm';
@@ -803,8 +804,11 @@ export async function foldCoverageResults(
       )
         throw err;
       hadFailure = true;
-      const message = err instanceof Error ? err.message : String(err);
-      ctx.logger.warn({ err, agentId: result.agentId }, 'coverage decomposition patch failed');
+      const message = safeErrorMessage(err);
+      ctx.logger.warn(
+        { ...safeErrorDetails(err), agentId: result.agentId },
+        'coverage decomposition patch failed',
+      );
       await stampMiningError(ctx, result.agentId, `${APPLY_FAILURE_PREFIX} ${message}`);
     }
   }
@@ -815,7 +819,7 @@ async function refreshPlanMirror(ctx: StepContext, repositoryId: string): Promis
   try {
     await writePlanMirror(ctx.db, repositoryId, ctx.repoPath);
   } catch (err) {
-    ctx.logger.warn({ err }, 'plan mirror write failed after coverage decomposition');
+    ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed after coverage decomposition');
   }
 }
 

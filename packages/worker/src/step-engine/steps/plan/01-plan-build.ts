@@ -1,3 +1,4 @@
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { and, eq } from 'drizzle-orm';
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
 import {
@@ -903,7 +904,7 @@ export function createPlanBuildStep(
           )
             throw err;
           notApplied += 1;
-          const message = err instanceof Error ? err.message : String(err);
+          const message = safeErrorMessage(err);
           failures.push(`${result.agentTitle ?? result.agentId}: ${message}`);
           // Durable, on the agent's OWN row. `failures` is local to this apply
           // pass and the next wave rebuilds it, so a wave that lost nodes
@@ -922,7 +923,7 @@ export function createPlanBuildStep(
             .catch((e: unknown) => {
               // Best-effort: losing the annotation must not also lose the wave.
               ctx.logger.warn(
-                { err: e, agentId: result.agentId },
+                { ...safeErrorDetails(e), agentId: result.agentId },
                 'could not record apply failure',
               );
             });
@@ -1012,7 +1013,7 @@ export function createPlanBuildStep(
       } catch (err) {
         // The mirror is a projection; failing to write it must not lose the plan
         // that was just built.
-        ctx.logger.warn({ err }, 'plan mirror write failed (non-fatal)');
+        ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed (non-fatal)');
       }
 
       return {

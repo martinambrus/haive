@@ -4,10 +4,21 @@ import { PlanPatchError } from '@haive/shared/plan';
 import type { ApplyPlanPatchResult } from '@haive/shared/plan';
 import type { AgentMiningResult, StepContext } from '../../step-definition.js';
 import { applyAgentPatch, applyAgentPatchOnce } from './_plan-prompt.js';
-import { partialApplyNote } from './01-plan-build.js';
+import { foldSequenceResults } from './03-plan-sequence.js';
+import { partialApplyNote, planBuildStep } from './01-plan-build.js';
 import { foldCoverageResults } from './02-plan-coverage.js';
 import { ensureSemanticExpansionResolution } from './_plan-semantic-stop.js';
 
+vi.mock('../../../repo/git-exec.js', async (original) => ({
+  ...(await original<typeof import('../../../repo/git-exec.js')>()),
+  gitExec: async () => ({ stdout: 'head' }),
+}));
+vi.mock('../../../plan/mirror.js', () => ({ writePlanMirror: async () => [] }));
+vi.mock('@haive/shared/plan', async (original) => ({
+  ...(await original<typeof import('@haive/shared/plan')>()),
+  loadPlanSkeletons: async () => [{ id: 'root', parentId: null }],
+  loadPlanEdges: async () => [],
+}));
 vi.mock('./_plan-prompt.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./_plan-prompt.js')>();
   return { ...actual, applyAgentPatch: vi.fn() };
@@ -44,7 +55,7 @@ function conditionValues(node: unknown, acc: unknown[] = []): unknown[] {
   return acc;
 }
 
-/** The claim is the one write carrying `consumed_at`; every other write is a stamp, recorded with
+/** The claim sets only `consumed_at`; every other write is a stamp, recorded with
  *  whether it went through the transaction. */
 function fakeDb(opts: { claimedElsewhere?: boolean } = {}) {
   const claims: unknown[] = [];
@@ -52,7 +63,7 @@ function fakeDb(opts: { claimedElsewhere?: boolean } = {}) {
   const update = (inTransaction: boolean) => () => ({
     set: (values: Record<string, unknown>) => ({
       where: (cond: unknown) => {
-        if ('consumedAt' in values) {
+        if ('consumedAt' in values && !('status' in values)) {
           claims.push(cond);
           return { returning: async () => (opts.claimedElsewhere ? [] : [{ id: 'row' }]) };
         }
@@ -61,7 +72,10 @@ function fakeDb(opts: { claimedElsewhere?: boolean } = {}) {
       },
     }),
   });
-  const db: Record<string, unknown> = { update: update(false) };
+  const db: Record<string, unknown> = {
+    update: update(false),
+    select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+  };
   db.transaction = async (fn: (tx: unknown) => unknown) =>
     fn({ ...db, update: update(true), inTransaction: true });
   return { db: db as unknown as Database, claims, stamps };
@@ -300,5 +314,95 @@ describe('foldCoverageResults', () => {
     expect(vi.mocked(applyAgentPatch)).not.toHaveBeenCalled();
     expect(out.hadFailure).toBe(false);
     expect(stamps).toEqual([]);
+  });
+});
+
+describe('plan fold diagnostics', () => {
+  class PostgresError extends Error {}
+  const value = ['sample', 'plan', 'title'].join(' ');
+  const bound = Object.assign(new PostgresError(`write failed for ${value}`), {
+    code: '23505',
+    parameters: [value],
+  });
+  const reply = {
+    agentId: 'planner',
+    status: 'done',
+    output: { ops: [{ op: 'upsert', nodeRef: 'self', ordinal: 1 }] },
+  } as AgentMiningResult;
+  beforeEach(() => {
+    vi.mocked(applyAgentPatch).mockReset();
+  });
+  const buildArgs = {
+    detected: { repositoryId: 'repo', mode: 'greenfield' },
+    formValues: {},
+    agentMiningResults: [reply],
+  };
+
+  it.each([
+    { kind: 'bound query', error: bound, expected: 'Database operation failed' },
+    {
+      kind: 'Haive refusal',
+      error: new PlanPatchError('invalid', 'A second root is not allowed.'),
+      expected: 'A second root is not allowed.',
+    },
+  ])('stores the right text for a $kind across all three folds', async ({ error, expected }) => {
+    const { db, stamps } = fakeDb();
+    const context = ctx(db);
+    const warn = vi.spyOn(context.logger, 'warn');
+    vi.mocked(applyAgentPatch).mockRejectedValue(error);
+    await expect.soft(planBuildStep.apply(context, buildArgs as never)).rejects.toMatchObject({
+      message: `every plan agent in the wave failed: planner: ${expected}`,
+    });
+    const output = await planBuildStep.apply(context, {
+      ...buildArgs,
+      isFinalMiningAttempt: true,
+    } as never);
+    expect(output).toMatchObject({ failures: [] });
+    expect(JSON.stringify(output)).not.toContain(value);
+    await foldCoverageResults(context, { repositoryId: 'repo', buildFormValues: {} } as never, [
+      reply,
+    ]);
+    await foldSequenceResults(context, 'repo', [reply]);
+    expect(stamps.map(({ values }) => values.errorMessage)).toEqual(
+      Array(4).fill(`plan patch not applied: ${expected}`),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(value);
+  });
+
+  it.each(['coverage', 'sequence'])(
+    'logs only structural fields for a bound %s error',
+    async (fold) => {
+      const context = ctx(fakeDb().db);
+      const warn = vi.spyOn(context.logger, 'warn');
+      vi.mocked(applyAgentPatch).mockRejectedValueOnce(bound);
+      if (fold === 'coverage')
+        await foldCoverageResults(context, { repositoryId: 'repo', buildFormValues: {} } as never, [
+          reply,
+        ]);
+      else await foldSequenceResults(context, 'repo', [reply]);
+      expect(warn).toHaveBeenCalledWith(
+        { name: 'PostgresError', code: '23505', agentId: reply.agentId },
+        expect.any(String),
+      );
+    },
+  );
+
+  it('logs only structural fields when the build failure stamp itself hits a bound error', async () => {
+    const { db } = fakeDb();
+    const context = ctx(db);
+    const warn = vi.spyOn(context.logger, 'warn');
+    vi.mocked(applyAgentPatch).mockRejectedValueOnce(new Error('Invalid plan.'));
+    vi.spyOn(db, 'update').mockReturnValue({
+      set: () => ({
+        where: async () => {
+          throw bound;
+        },
+      }),
+    } as never);
+    await expect(planBuildStep.apply(context, buildArgs as never)).rejects.toThrow('Invalid plan.');
+    expect(warn).toHaveBeenCalledWith(
+      { name: 'PostgresError', code: '23505', agentId: reply.agentId },
+      'could not record apply failure',
+    );
   });
 });
