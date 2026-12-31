@@ -272,7 +272,7 @@ function buildPrompt(args: LlmBuildArgs): string {
     'This is not a style preference. Every answer you write travels back in ONE reply, and a',
     'reply long enough to carry all of them is one you will start shortening to fit. Writing',
     'each body as its own file removes that limit, so write them in full and keep the JSON',
-    'small. An inline `content` string is still accepted for a short section.',
+    'small.',
     '',
     'Then emit exactly ONE JSON object inside a ```json fenced code block:',
     '```',

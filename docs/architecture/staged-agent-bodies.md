@@ -16,7 +16,8 @@ a measured failure:
 
 - **Inline still wins.** `sections`/`content` present is used as-is, so a model that ignores
   the contract — or a `detect_output`/step output replayed from before it existed — behaves
-  exactly as it always did.
+  exactly as it always did. The prompts state one rule, a file for every body: they never
+  invite an inline body, even a short one, since that is the shape that shortens.
 - **The dir must be handed to the sandbox user.** The worker runs as root and the CLI sandbox
   as uid 1000, so a plain `mkdir` yields `root:root 0755` and the agent writes NOTHING into it
   — MEASURED, an 8-minute run produced zero bodies. `prepareAgentWritableDir` chowns the whole

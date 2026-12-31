@@ -477,7 +477,7 @@ function buildKnowledgePrompt(args: LlmBuildArgs): string {
     'This is not a style preference. A whole knowledge base does not fit in one reply, and',
     'an answer shortened to fit is worse than the one you would have written. Writing each',
     'body as its own file removes that limit, so write them in full and keep the JSON',
-    'small. Inline `sections` are still accepted for a short entry.',
+    'small.',
     '',
     'Then emit exactly ONE JSON object inside a ```json fenced code block:',
     '```',
