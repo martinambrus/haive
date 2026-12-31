@@ -572,7 +572,7 @@ START that throws before its claim retries a transient error while attempts rema
 retry can be fenced. Otherwise it fails the task only while it is still `queued` at
 the epoch it read, since a Retry can re-queue the task in between. It fails nothing without
 a carried or observed epoch. `markTaskFailed` never writes over `cancelled` or `completed` from any
-caller. After a successful claim, an infrastructure retry saves the first step and epoch on
+caller. When a claimed START qualifies for retry, the worker saves the first step and epoch on
 START. Redelivery takes the advance hold and resumes that step at the original epoch with the
 remaining attempts. A form already parked on a still-running task needs only its task hand-off,
 so the original marker survives. A crash before the job saves its claim leaves the reconcile
@@ -638,21 +638,31 @@ and failing the attempt could lose it, since its three attempts (backed off 5 s,
 long before a holder's apply does. The hold is
 taken outside the job's own catch, since that
 catch can fail the task, and it is per process, like the queue's single worker. START and advance
-jobs retry coded connection losses, configuration store outages, serialization failures, deadlocks
-and database shutdowns with the backoff above. Before retrying an unstamped job that read the task,
-the worker saves its pickup epoch on the job. A refused save, a permanent job error or an exhausted
-job retry budget takes the ordinary failure path. Without a carried or observed epoch the catch
+jobs use the backoff above for coded connection losses, configuration store outages,
+serialization failures, deadlocks and database shutdowns that reach the job catch.
+Before retrying an unstamped job that read the task, the worker saves its pickup epoch on
+the job. If that save fails after the runner left a step open for retry, one transaction
+locks the step first and fails both rows at the pickup epoch with the original sanitized
+error. A permanent job error or an exhausted retry budget takes the ordinary failure path.
+Without a carried or observed epoch the catch
 cannot fail the task.
 
-Inside a step, a transient throw leaves the last durable state for the next delivery. Pending
-admission, detect, form preparation, an answered form, CLI dispatch and continuation, mining,
-DAG and merge work, apply and the done write re-enter through the same advance as crash recovery.
+Inside a step, the runner permits a transient retry only during pending admission, detect,
+form preparation before parking, generator CLI dispatch, a CLI continuation that keeps the
+row `waiting_cli`, or the hand-off after a confirmed `done` write. A failed generator enqueue
+tries to supersede its reservation. A retried ADVANCE with no answer that finds `waiting_form` with
+`waiting_started_at` set finishes only the hand-off, preserving the original marker and
+the manual pause even when the form would otherwise auto-submit.
 Boot resets or demotes a running row as described above. A retry, like stalled redrive, keeps
 the row, its generation, saved inputs and receipts. Live runs retain their normal barriers.
-A committed done write replays only the hand-off. Apply can run again before that write commits.
-An unanswered form with a live marker, consumption of folded mining results before the next
-wave is reserved, and loop reply consumption through the iteration write (through finalization
-for a stopping loop) keep ordinary failure handling. The pending dispatch or final verdict
+If the done write throws, the runner checks that it landed before allowing hand-off replay.
+All other phases keep ordinary failure handling. An unanswered park belongs to the person.
+Outside a CLI continuation, repeating `apply` can repeat a write or lose its result. Gate 3
+can commit an answered form's changes before the verification stamp lands. Mining dispatch
+releases unsent agents as failed, so replay can fold results from agents that never ran.
+DAG dispatch and merge can leave outstanding claims or repository changes. AI-fix dispatch
+preserves the diagnosis that prompted the repair. During mining or loop reply consumption,
+the pending dispatch or final verdict
 can exist only in memory. Cancellation, ownership loss and special park signals keep their
 own handlers. The final attempt uses the existing step failure message and fix-loop routing.
 A deferred advance can
