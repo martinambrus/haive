@@ -3054,6 +3054,49 @@ describe('advanceStep LLM phase', () => {
     },
   );
 
+  it.each([
+    { reason: 'no provider', providers: null, why: /provider/i },
+    { reason: 'skipped dispatch', providers: [], why: /provider/i },
+    { reason: 'persona failure', providers: [makeProvider()], why: /persona unavailable/i },
+    {
+      reason: 'unsafe local model',
+      providers: [{ ...makeProvider(), name: 'ollama' as const, model: 'qwen3-coder:30b' }],
+      why: /local Ollama/i,
+    },
+  ])(
+    'keeps the step error before the repair refusal ($reason)',
+    async ({ reason, providers, why }) => {
+      const step = baseStep();
+      step.metadata.unsafeForLocalModels = true;
+      if (reason === 'persona failure') {
+        const dispatch = vi.spyOn(dispatchEngine, 'resolveTaskDispatch').mockResolvedValueOnce({
+          mode: 'skip',
+          providerId: null,
+          providerName: null,
+          adapter: null,
+          provider: null,
+          invocation: null,
+          reason: 'dispatch refused',
+          personaFailure: 'Persona unavailable.',
+        });
+        onTestFinished(() => {
+          dispatch.mockRestore();
+        });
+      }
+      const { state, advance, enqueueCliInvocation } = retryFixture(step, providers);
+      const result = await advance();
+      expect(result).toMatchObject({ status: 'failed', error: state.taskStepRow.errorMessage });
+      expect(state.taskStepRow.errorMessage).toMatch(
+        /^old failure\n\nRetry with AI could not start a repair/,
+      );
+      expect(state.taskStepRow.errorMessage).toMatch(why);
+      if (reason === 'unsafe local model')
+        expect(state.taskStepRow.errorHint).toMatchObject({ type: 'local_model_destructive' });
+      expect(state.taskStepRow.aiFixContext).toBeNull();
+      expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not send a cancellation during detection to the repair agent', async () => {
     const step = baseStep();
     step.detect = async () => {

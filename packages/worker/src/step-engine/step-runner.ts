@@ -555,7 +555,7 @@ async function enforceLocalModelGuard(
   current: TaskStepRow,
   ctx: StepContext,
   plan: DispatchPlan,
-  detectionError?: string,
+  repairError?: string,
 ): Promise<AdvanceStepResult | null> {
   if (!stepDef.metadata.unsafeForLocalModels || !isLocalOllama(plan.provider)) return null;
   // Per-step manual override from the "Override and run" UI button (a retry that
@@ -585,8 +585,8 @@ async function enforceLocalModelGuard(
     return null;
   }
   const msg =
-    detectionError !== undefined
-      ? detectionRepairFailure(detectionError, 'this step is blocked for local Ollama models')
+    repairError !== undefined
+      ? repairStartFailure(repairError, 'this step is blocked for local Ollama models')
       : `Step "${stepDef.metadata.id}" rewrites long-lived project files and is blocked for ` +
         `local Ollama models (low reliability for this work). Pick a commercial provider — or ` +
         `cloud/remote Ollama — for this step, use "Override and run" to proceed on this model ` +
@@ -1603,8 +1603,11 @@ async function resolveLlmPhase(
   return { resolved: false, result: { status: 'waiting_cli', row: updated } };
 }
 
-function detectionRepairFailure(error: string, reason: string): string {
-  return `${error}\n\nRetry with AI could not start a repair (${reason.replace(/\.$/, '')}).`;
+function repairStartFailure(error: string, reason: string): string {
+  return repairRefused(
+    error,
+    `Retry with AI could not start a repair (${reason.replace(/\.$/, '')}).`,
+  );
 }
 
 const MISSING_REPAIR_WORKTREE =
@@ -1715,14 +1718,11 @@ async function resolveAiFixPhase(
     return { resolved: true, current: updated };
   }
 
-  const detectionError = phase === 'detect' ? fixCtx.priorError : undefined;
   if (!params.providers || !params.deps) {
     return failDispatch(
       db,
       current,
-      detectionError !== undefined
-        ? detectionRepairFailure(detectionError, 'no CLI provider is available')
-        : 'retry_ai requires a CLI provider but none is available',
+      repairStartFailure(fixCtx.priorError, 'no CLI provider is available'),
     );
   }
 
@@ -1818,13 +1818,11 @@ async function resolveAiFixPhase(
     return failDispatch(
       db,
       current,
-      detectionError !== undefined
-        ? detectionRepairFailure(detectionError, plan.personaFailure ?? plan.reason)
-        : (plan.personaFailure ?? `retry_ai: no cli provider available: ${plan.reason}`),
+      repairStartFailure(fixCtx.priorError, plan.personaFailure ?? plan.reason),
     );
   }
 
-  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan, detectionError);
+  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan, fixCtx.priorError);
   if (fixGuard) return { resolved: false, result: fixGuard };
 
   const fixMode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';
