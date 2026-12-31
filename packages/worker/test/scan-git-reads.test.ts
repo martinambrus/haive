@@ -1,3 +1,4 @@
+import * as fsSafe from '@haive/shared/fs-safe';
 import * as childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { Transform } from 'node:stream';
@@ -16,6 +17,10 @@ import {
   readTaskSnapshotFile,
 } from '../src/repo/committed-snapshot.js';
 import { readScanTreeDiff, readScanLineDiff } from '../src/repo/scan-git-reads.js';
+vi.mock('@haive/shared/fs-safe', async (original) => {
+  const actual = await original<typeof import('@haive/shared/fs-safe')>();
+  return { ...actual, ensureDirNoFollow: vi.fn(actual.ensureDirNoFollow) };
+});
 vi.mock('node:child_process', async (original) => {
   const actual = await original<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
@@ -515,4 +520,33 @@ it('refuses missing blob objects on both sides rather than reporting absence', a
   await expect(
     use((w) => readScanLineDiff(w, { base: commits[0]!, target: commits[1]!, paths: ['missing'] })),
   ).rejects.toThrow('Scan diff refused missing or invalid objects');
+});
+
+it('preserves an fs-safe refusal from inside the scan callback as the generic error cause', async () => {
+  await symlink('/nonexistent/blocked', path.join(root, 'blocked'));
+  const actual =
+    await vi.importActual<typeof import('@haive/shared/fs-safe')>('@haive/shared/fs-safe');
+  let original: unknown;
+  vi.mocked(fsSafe.ensureDirNoFollow).mockImplementation(async (anchor, rel, options) => {
+    if (rel.includes('committed-snapshots/')) {
+      try {
+        await actual.readFileNoFollow(root, 'blocked', { strict: true });
+      } catch (error) {
+        original = error;
+        throw error;
+      }
+    }
+    return actual.ensureDirNoFollow(anchor, rel, options);
+  });
+  try {
+    const error = await issueScanCommittedSnapshot(target, opts()).catch((error: unknown) => error);
+    expect(original).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      message: expect.stringContaining('SNAPSHOT_INVALID'),
+      cause: original,
+    });
+    expect((error as Error).message).not.toContain('blocked');
+  } finally {
+    vi.mocked(fsSafe.ensureDirNoFollow).mockImplementation(actual.ensureDirNoFollow);
+  }
 });

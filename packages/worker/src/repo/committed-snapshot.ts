@@ -506,8 +506,9 @@ async function withScanObjects<T>(
     // A precise protocol refusal survives only the kill we used to stop its child.
     if (failure instanceof CommittedSnapshotError || failure instanceof SnapshotConsumerError)
       throw failure;
+    if (failure) throw failure;
     if (gitGaveNoAnswer({ code })) throw new CommittedSnapshotError();
-    if (failure || code !== 0) throw new CommittedSnapshotError();
+    if (code !== 0) throw new CommittedSnapshotError();
     return value;
   } finally {
     await dir.close();
