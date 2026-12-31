@@ -121,18 +121,23 @@ export function PlanMergePanel({
   const taskId = merge?.taskId ?? null;
   // Retain the last displayed merge so its outcome can be recovered after the page removes it.
   const lastTaskIdRef = useRef(taskId);
-  // An answer or discard can settle after the page switches to another conversation.
-  const displayedTaskIdRef = useRef(taskId);
-  displayedTaskIdRef.current = taskId;
+  // A poll can replace a conversation or an unowned answer while a request is pending.
+  const scratchId = !merge && scratch?.reason === 'plan_merge_unowned' ? scratch.scratchId : null;
+  const displayed = useRef({ taskId, scratchId });
+  displayed.current = { taskId, scratchId };
+  const discardRequest = useRef<symbol | null>(null);
   const isStaleReply = (replyTaskId: string): boolean =>
-    displayedTaskIdRef.current !== null && displayedTaskIdRef.current !== replyTaskId;
+    displayed.current.scratchId !== null ||
+    (displayed.current.taskId !== null && displayed.current.taskId !== replyTaskId);
   const discarding = taskId !== null && discardedTaskId === taskId;
   const dead = taskId !== null && deadTaskId === taskId;
   useEffect(() => {
     setDraft('');
     setError(null);
     setLiveStep(null);
+    discardRequest.current = null;
     setBusy(false);
+    setDiscardFailure(null);
     setDiscardedTaskId(null);
     setDeadTaskId(null);
     // An ended outcome survives the refresh to null, but belongs to no later conversation.
@@ -141,7 +146,7 @@ export function PlanMergePanel({
       lastTaskIdRef.current = taskId;
       setNotice(null);
     }
-  }, [taskId]);
+  }, [taskId, scratchId]);
 
   useEffect(() => {
     if (!taskId) {
@@ -290,34 +295,42 @@ export function PlanMergePanel({
       setError((e as ApiError).message ?? 'Could not discard the merge');
       // The page may have removed the merge while recovery was suppressed by this request.
       // Clearing the ref alone does not re-run that effect.
-      if (displayedTaskIdRef.current === null) setPollRestart((n) => n + 1);
+      if (displayed.current.taskId === null) setPollRestart((n) => n + 1);
     } finally {
       if (!isStaleReply(merge.taskId)) setBusy(false);
     }
   }
 
-  async function discardUnowned(scratchId: string): Promise<void> {
+  async function discardUnowned(): Promise<void> {
+    if (!scratchId) return;
     if (
       !window.confirm(
         'Discard the saved merge and all changes in its scratch worktree? Your checkout and branch will stay as they are.',
       )
     )
       return;
+    const request = Symbol();
+    discardRequest.current = request;
+    const isCurrent = () =>
+      displayed.current.scratchId === scratchId && discardRequest.current === request;
     onDiscard?.();
     setBusy(true);
     setError(null);
     try {
       await discardUnownedPlanMerge(repositoryId, scratchId);
     } catch (e) {
-      if (!displayedTaskIdRef.current) {
+      if (isCurrent()) {
         const message = (e as ApiError).message ?? 'Could not discard the saved merge.';
         if ((e as ApiError).code === 'plan_merge_discard_blocked')
           setDiscardFailure({ scratchId, message });
         else setError(message);
       }
     } finally {
-      setBusy(false);
-      onChanged();
+      if (isCurrent()) {
+        discardRequest.current = null;
+        setBusy(false);
+        onChanged();
+      }
     }
   }
 
@@ -348,12 +361,7 @@ export function PlanMergePanel({
           className="flex items-center justify-between gap-2 rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
         >
           <InlineMarkdown body="Haive could not match the saved merge to a task. Discard removes the saved answer and its scratch worktree. Your checkout and branch stay as they are." />
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={busy}
-            onClick={() => void discardUnowned(scratch.scratchId)}
-          >
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void discardUnowned()}>
             Discard
           </Button>
         </div>

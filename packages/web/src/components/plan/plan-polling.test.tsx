@@ -74,6 +74,7 @@ vi.mock('react', async (importOriginal) => ({
 const net = vi.hoisted(() => ({
   get: vi.fn(),
   post: vi.fn(),
+  discardUnownedPlanMerge: vi.fn(),
   discardPlanMerge: vi.fn(),
   submitPlanMergeTurn: vi.fn(),
   endPlanChat: vi.fn(),
@@ -85,6 +86,7 @@ const net = vi.hoisted(() => ({
 vi.mock('@/lib/api-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api-client')>()),
   api: { get: net.get, post: net.post },
+  discardUnownedPlanMerge: net.discardUnownedPlanMerge,
   discardPlanMerge: net.discardPlanMerge,
   submitPlanMergeTurn: net.submitPlanMergeTurn,
   endPlanChat: net.endPlanChat,
@@ -218,6 +220,7 @@ beforeEach(() => {
   net.get.mockReset();
   net.getPlanMessages.mockReset().mockImplementation(async () => net.messages);
   net.post.mockReset().mockResolvedValue(undefined);
+  net.discardUnownedPlanMerge.mockReset();
   net.discardPlanMerge.mockReset();
   net.submitPlanMergeTurn.mockReset().mockResolvedValue(undefined);
   net.endPlanChat.mockReset().mockResolvedValue(undefined);
@@ -1114,6 +1117,40 @@ describe('PlanMergePanel with a merge task', () => {
     expect(onSettled).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(1);
   });
+
+  it.each(['scratch', 'task'])(
+    'ignores a late unowned Discard failure after polling a new %s',
+    async (target) => {
+      vi.stubGlobal('window', { confirm: vi.fn(() => true) });
+      const old = deferred<void>();
+      const next = deferred<{ ok: boolean; cancelled: boolean }>();
+      net.discardUnownedPlanMerge.mockReturnValueOnce(old.promise);
+      const rerender = await open(taskResponse(PLAN_MERGE_STEP_ID, { parked: true }));
+      rerender(null, { reason: 'plan_merge_unowned', scratchId: 'A' });
+      await settle();
+      await press('Discard');
+      expect(labelled('Discard')?.props.disabled).toBe(true);
+      if (target === 'scratch') {
+        rerender(null, { reason: 'plan_merge_unowned', scratchId: 'B' });
+        net.discardUnownedPlanMerge.mockReturnValueOnce(next.promise);
+      } else {
+        rerender({ ...merge, taskId: 'task-2' });
+        net.discardPlanMerge.mockReturnValueOnce(next.promise);
+      }
+      await settle();
+      expect.soft(labelled('Discard')?.props.disabled).toBe(false);
+      await press('Discard');
+      const changedBefore = onChanged.mock.calls.length;
+      old.reject(new Error('Error from A'));
+      await settle();
+      expect.soft(shown().find((el) => el.type === FormError)?.props.message).toBeNull();
+      expect.soft(labelled('Discard')?.props.disabled).toBe(true);
+      expect(onChanged).toHaveBeenCalledTimes(changedBefore);
+      next.resolve({ ok: true, cancelled: false });
+      await settle();
+      expect(labelled('Discard')?.props.disabled).toBe(false);
+    },
+  );
 
   it.each([
     ['answer', 'success'],
