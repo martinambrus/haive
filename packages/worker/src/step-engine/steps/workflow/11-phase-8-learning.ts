@@ -1342,6 +1342,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     workflowType: 'workflow',
     index: 11,
     title: 'Phase 8: Learning capture',
+    writesFilesBeforeForm: true,
     description: `Collects durable learnings from the completed workflow run and writes them to ${LEARNINGS_DIR}/ for future reference.`,
     requiresCli: false,
   },

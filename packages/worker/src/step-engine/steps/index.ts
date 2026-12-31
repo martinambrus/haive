@@ -165,9 +165,14 @@ function assertCliDispatchListInSync(registry: StepRegistry): void {
   // a step with no task_steps row has no other source for either. Assert them too, so a
   // retitled or re-homed step fails the boot instead of mislabelling a dropdown.
   const drift = CLI_DISPATCH_STEPS.flatMap((entry) => {
-    const meta = registry.get(entry.id)?.metadata;
-    if (!meta) return [];
+    const step = registry.get(entry.id);
+    if (!step) return [];
+    const { metadata: meta } = step;
     const problems: string[] = [];
+    if (meta.writesFilesBeforeForm !== entry.writesFilesBeforeForm)
+      problems.push('writesFilesBeforeForm differs');
+    if (meta.writesFilesBeforeForm && !step.llm?.preForm)
+      problems.push('writesFilesBeforeForm requires llm.preForm');
     if (meta.workflowType !== entry.workflowType) {
       problems.push(`workflowType '${entry.workflowType}' != '${meta.workflowType}'`);
     }

@@ -532,6 +532,59 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it.each([
+    ['01e-external-kb-sync', { applyKbSync: true }],
+    ['11-phase-8-learning', { keepKbSync: true, writeFiles: true }],
+    ['08-knowledge-acquisition', { selectedTopics: ['auth'] }],
+    ['00b-estimate', { estimatedHours: 2 }],
+  ] as const)('AI retry respects the file review boundary for %s', async (stepId, formValues) => {
+    const snapshots = {
+      worktreePath: '/fixture',
+      kbBaseline: { head: 'a'.repeat(40), dirty: [] },
+      kbAfter: { head: 'a'.repeat(40), dirty: [{ path: 'topic.md', identity: 'old' }] },
+    };
+    const tracked = stepId === '01e-external-kb-sync' || stepId === '11-phase-8-learning';
+    const detectOutput = { ...(tracked ? snapshots : {}), stale: true };
+    const formSchema = { title: 'Old review', fields: [] };
+    const t = setup({
+      stepId,
+      status: 'failed',
+      errorMessage: 'apply failed',
+      detectOutput,
+      detectCliProviderId: USER,
+      formSchema,
+      formValues,
+      pauseFormOnRetry: false,
+    });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId });
+    seedStepCatalog(t.fake);
+    const res = await app.request(`/${TASK}/steps/${stepId}/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'retry_ai' }),
+    });
+    expect(res.status).toBe(200);
+    expect(t.step(TARGET_ROW)).toMatchObject({
+      status: 'running',
+      aiFixContext: { priorError: 'apply failed' },
+      ...(stepId === '00b-estimate'
+        ? {
+            detectOutput,
+            detectCliProviderId: USER,
+            formSchema,
+            formValues,
+            pauseFormOnRetry: false,
+          }
+        : {
+            detectOutput: tracked ? { kbRetry: true, ...snapshots } : null,
+            detectCliProviderId: null,
+            formSchema: null,
+            formValues: null,
+            pauseFormOnRetry: true,
+          }),
+    });
+  });
+
   it.each(['01e-external-kb-sync', '11-phase-8-learning'])(
     'keeps the original %s baseline when retrying with a different CLI',
     async (stepId) => {

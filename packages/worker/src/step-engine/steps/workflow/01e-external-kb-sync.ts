@@ -227,6 +227,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     // prompt — that read is the whole reason this is not at the tail.
     index: 1.8,
     title: 'Knowledge base catch-up',
+    writesFilesBeforeForm: true,
     description:
       'Brings the knowledge base in line with commits that reached this repository outside ' +
       'the workflow. Skipped when nothing landed since the last catch-up.',

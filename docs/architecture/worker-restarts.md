@@ -845,6 +845,7 @@ since they hold the task row, answering 503 when a pass still holds a row after 
 see the batch below). Both kill the task's CLI
 sandboxes only once that has committed: a refused action then leaves every run alive, and a dying
 run's completion finds its invocation already superseded.
+When a pre-form agent writes files, Retry with AI discards the old review and answers, preserves proposal measurements across detection and pauses for fresh approval before applying the new edits.
 The loop Resume, `retry_ai`, Skip and a CLI switch on a failed or parked step take the task back
 to their step the same way, through one helper (`moveTaskToStep`), and queue their advance at
 the epoch it moved to; a CLI switch on a `pending` row only invalidates its cached form, since

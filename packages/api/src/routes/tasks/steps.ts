@@ -1,4 +1,4 @@
-import { knowledgeRetry } from '@haive/shared/knowledge-paths';
+import { knowledgeRetry, resetFileReviewForAiRetry } from '@haive/shared/knowledge-paths';
 import { isRenameBackup, pendingDatabaseRestore } from '@haive/shared/database-restore';
 import {
   assertClaimRevivalPrepared,
@@ -53,6 +53,7 @@ import {
 } from '@haive/database';
 import { computeFoldContribution } from '@haive/shared/timing';
 import {
+  CLI_DISPATCH_STEPS,
   clarifyStepRequestSchema,
   logger,
   MERGE_CLARIFICATION_ANSWERED_EVENT,
@@ -2129,7 +2130,7 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
   }
 
   if (body.action === 'retry_ai') {
-    // AI-assisted retry keeps the step's detect/form/values.
+    // AI-assisted retry keeps the step's inputs unless the agent can replace reviewed files.
     // Record the failure context and a marker for the worker's repair phase.
     if (step.status !== 'failed') {
       throw new HttpError(409, 'retry_ai is only available on a failed step');
@@ -2191,6 +2192,10 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .update(schema.taskSteps)
         .set({
           status: 'running',
+          ...(CLI_DISPATCH_STEPS.find((entry) => entry.id === held.stepId)?.writesFilesBeforeForm &&
+          (held.formSchema != null || held.formValues != null)
+            ? resetFileReviewForAiRetry(held)
+            : {}),
           // A migration keeps the save-decision generation and its approved form.
           applyReceipt: migrationToRecheck(held),
           errorMessage: null,

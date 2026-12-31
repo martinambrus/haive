@@ -61,6 +61,18 @@ export function knowledgeRetry(row: {
   return { kbRetry: true, worktreePath, kbBaseline, kbAfter, kbSnapshotError };
 }
 
+// A fresh agent can replace the files the person reviewed. Keep only the measurements
+// needed to distinguish the unfinished proposal from the person's own edits.
+export function resetFileReviewForAiRetry(row: Parameters<typeof knowledgeRetry>[0]) {
+  return {
+    detectOutput: knowledgeRetry(row),
+    detectCliProviderId: null,
+    formSchema: null,
+    formValues: null,
+    pauseFormOnRetry: true,
+  };
+}
+
 /** Where knowledge lived before `.haive-data/` — and still lives in any repo whose KB
  *  predates that move.
  *
