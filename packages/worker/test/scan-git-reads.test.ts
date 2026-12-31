@@ -521,6 +521,58 @@ it('refuses missing blob objects on both sides rather than reporting absence', a
     use((w) => readScanLineDiff(w, { base: commits[0]!, target: commits[1]!, paths: ['missing'] })),
   ).rejects.toThrow('Scan diff refused missing or invalid objects');
 });
+it('refuses one missing blob named on both sides, where the patch alone would be empty', async () => {
+  const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
+  const tree = execFileSync('git', ['mktree', '--missing'], {
+    cwd: scan,
+    input: `100644 blob ${'5'.repeat(40)}\tmissing\n`,
+    encoding: 'utf8',
+  }).trim();
+  const [base, target] = ['base\n', 'target\n'].map((message) =>
+    execFileSync(
+      'git',
+      ['-c', 'user.name=Fixture', '-c', 'user.email=f@example.test', 'commit-tree', tree],
+      { cwd: scan, input: message, encoding: 'utf8' },
+    ).trim(),
+  );
+  await expect(
+    use((w) => readScanLineDiff(w, { base: base!, target: target!, paths: ['missing'] })),
+  ).rejects.toThrow('Scan diff refused missing or invalid objects');
+});
+// A path below a gitlink has no tree entry: git lists nothing for it, as for any absent path.
+it('reads a file replaced by a gitlink of the same directory name, and paths below a gitlink', async () => {
+  const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
+  const git = (args: string[], input = '') =>
+    execFileSync('git', args, { cwd: scan, input, encoding: 'utf8' }).trim();
+  const blob = git(['hash-object', '-w', '--stdin'], 'one\ntwo\n');
+  const lib = git(['mktree'], `100644 blob ${blob}\ta.c\n`);
+  const commit = (entries: string, message: string) =>
+    git(
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=f@example.test',
+        'commit-tree',
+        git(['mktree', '--missing'], entries),
+      ],
+      message,
+    );
+  const base = commit(`040000 tree ${lib}\tlib\n`, 'base\n');
+  const target = commit(`160000 commit ${'6'.repeat(40)}\tlib\n`, 'target\n');
+  const again = commit(`160000 commit ${'6'.repeat(40)}\tlib\n`, 'again\n');
+  const [file] = await use((w) => readScanLineDiff(w, { base, target, paths: ['lib/a.c'] }));
+  expect(file).toMatchObject({ path: 'lib/a.c', status: 'ready', binary: false });
+  if (file?.status === 'ready') {
+    expect(file.diff).toContain('deleted file mode 100644');
+    expect(file.diff).not.toContain('Subproject commit');
+    expect(file.removed).toEqual([{ start: 1, count: 2 }]);
+  }
+  const [below] = await use((w) =>
+    readScanLineDiff(w, { base: target, target: again, paths: ['lib/a.c'] }),
+  );
+  expect(below).toEqual({ path: 'lib/a.c', status: 'absent-in-both' });
+});
 
 it('preserves an fs-safe refusal from inside the scan callback as the generic error cause', async () => {
   await symlink('/nonexistent/blocked', path.join(root, 'blocked'));
