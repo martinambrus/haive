@@ -214,6 +214,16 @@ function unvalidatedOriginCalls(
       fds.initializer.elements[0]?.getText(file) === bundle.text
     );
   }
+  function functionText(name: string): string {
+    const declaration = file.statements.find(
+      (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name,
+    );
+    return declaration
+      ? ts
+          .createPrinter({ removeComments: true })
+          .printNode(ts.EmitHint.Unspecified, declaration, file)
+      : '';
+  }
   function insideScanFetch(node: ts.CallExpression): boolean {
     if (
       !definesScanFetch ||
@@ -243,8 +253,10 @@ function unvalidatedOriginCalls(
         argv.elements[6]?.getText(file) === "'--'" &&
         argv.elements[7]?.getText(file) === 'source.address' &&
         argv.elements[8]?.getText(file) === '...(ref ? [ref.source] : [])' &&
-        /\bcheckedRef\(/.test(owner.getText(file)) &&
-        owner.getText(file).includes('withScanGitSource(workspace, options,')
+        functionText('readRefs').includes(
+          "branch === undefined ? undefined : checkedRef({ kind: 'branch', name: branch })",
+        ) &&
+        functionText('readRefs').includes('withScanGitSource(workspace, options,')
       );
     }
     if (isProbe) {
@@ -288,12 +300,16 @@ function unvalidatedOriginCalls(
     while (owner && !(ts.isFunctionDeclaration(owner) && owner.name?.text === 'fetchScanRefs'))
       owner = owner.parent;
     if (!owner || !ts.isFunctionDeclaration(owner)) return false;
-    const text = owner.getText(file);
+    const text = functionText('fetchScanRefs');
     return (
       text.includes('options.refs.map(checkedRef)') &&
-      file.text.includes('storedFetchSource(options)') &&
-      file.text.includes('gitRemoteGuardArgs(options.owner, [source.address])') &&
-      file.text.includes('gitRemoteIdentity(source.address) !== source.address') &&
+      functionText('withScanGitSource').includes('storedFetchSource(options)') &&
+      functionText('withScanGitSource').includes(
+        'gitRemoteGuardArgs(options.owner, [source.address])',
+      ) &&
+      functionText('withScanGitSource').includes(
+        'gitRemoteIdentity(source.address) !== source.address',
+      ) &&
       text.includes('withScanGitSource(workspace, options,')
     );
   }
@@ -368,7 +384,10 @@ describe('origin network operations', () => {
       ['storedFetchSource(options)', 'uncheckedSource()'],
       ['${r.source}:${r.destination}', '${r.name}'],
     ])
-      expect(scan(text.replace(from!, to!)).length, from).toBeGreaterThan(0);
+      expect(
+        scan(text.replace(from!, to!) + `\n// ${from}\nfunction decoy() { ${from}; }`).length,
+        from,
+      ).toBeGreaterThan(0);
     expect(scan(text + "\ngitRun(cwd, ['fetch', url]);").length).toBeGreaterThan(0);
   });
   it('reserves source listings for checked names through the shared scan transport', async () => {
@@ -379,7 +398,7 @@ describe('origin network operations', () => {
     const scan = (text: string) => unvalidatedOriginCalls(text, false, false, false, false, true);
     expect(scan(source)).toEqual([]);
     for (const [from, to] of [
-      ['checkedRef(', 'uncheckedRef('],
+      ["checkedRef({ kind: 'branch', name: branch })", 'undefined'],
       ['withScanGitSource(workspace, options,', 'uncheckedTransport(workspace, options,'],
       ["'--refs'", "'--symref'"],
       ["'--',", "'--end-of-options',"],
