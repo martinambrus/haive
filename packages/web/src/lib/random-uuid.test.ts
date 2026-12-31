@@ -33,16 +33,24 @@ describe('randomUuid', () => {
 });
 
 // The browser code runs on whatever origin the install is reached at.
-it('no web source calls crypto.randomUUID directly', async () => {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+it('no browser source calls crypto.randomUUID directly', async () => {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+  const roots = ['packages/web/src', 'packages/web-kit/src', 'modules'];
+  const scanned: string[] = [];
   const offenders: string[] = [];
-  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || !/\.tsx?$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name))
-      continue;
-    const file = path.join(entry.parentPath, entry.name);
-    if (/crypto\.randomUUID\s*\(/.test(await readFile(file, 'utf8'))) {
-      offenders.push(path.relative(root, file));
+  for (const root of roots) {
+    const dir = path.join(repo, root);
+    for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || !/\.tsx?$/.test(entry.name) || /\.test\.tsx?$/.test(entry.name))
+        continue;
+      const file = path.relative(repo, path.join(entry.parentPath, entry.name));
+      if (root === 'modules' && !/^modules\/[^/]+\/src\/(web|dashboard)\//.test(file)) continue;
+      scanned.push(file);
+      if (/crypto\s*\??\.\s*randomUUID\s*\(/.test(await readFile(path.join(repo, file), 'utf8')))
+        offenders.push(file);
     }
   }
+  // The walk must reach the steer viewer, or it proves nothing.
+  expect(scanned).toContain('packages/web/src/components/terminal/CliStreamViewer.tsx');
   expect(offenders).toEqual([]);
 });
