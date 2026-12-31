@@ -1231,6 +1231,10 @@ it('refuses to recreate such a runner for updated mounts', async () => {
     constructor: DdevRunnerStartError,
     message: `Cannot recreate the DDEV runner with updated mounts. ${await keepDdevDatabase(task)}`,
   });
+  // Haive's own refusal carries no tool output: cleanup logs keep its reason.
+  expect(serializeError(await result.catch((err: unknown) => err))).toMatchObject({
+    message: expect.stringContaining('Cannot recreate the DDEV runner with updated mounts.'),
+  });
 
   expect(verbs()).not.toContain('rm');
 });
