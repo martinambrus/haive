@@ -1,4 +1,5 @@
 import {
+  fieldLengthIssue,
   isFieldRequired,
   isFieldVisible,
   type FormField,
@@ -70,8 +71,13 @@ function processField(
   // them to null, so every answer gained a key per note (and per reopen notice): a step that
   // accepts an exact key set (translator tr-review) refused every submission.
   if (field.type === 'note' || field.type === 'global-kb-status') return;
-  if (visible && field.type === 'text' && field.requiredWhen) conditional.push(field);
   const raw = input[field.id];
+  const issue = fieldLengthIssue(field, raw);
+  if (issue) {
+    issues.push(issue);
+    return;
+  }
+  if (visible && field.type === 'text' && field.requiredWhen) conditional.push(field);
   const coerced = coerceField(field, raw, issues, visible);
   if (coerced !== undefined) data[field.id] = coerced;
 }

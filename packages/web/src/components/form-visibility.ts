@@ -2,7 +2,7 @@ import type { FormField, FormValues } from '@haive/shared';
 import { isFieldVisible as sharedIsFieldVisible } from '@haive/shared/schemas';
 
 /** Evaluate a field's optional `visibleWhen` predicate against the current form
- *  values. A field whose predicate fails is not rendered (or validated).
+ *  values. A field whose predicate fails is neither rendered nor required.
  *
  *  Re-exported from @haive/shared/schemas rather than reimplemented: the renderer
  *  and `validateFormValues` MUST agree on what is visible. They did not, and a field

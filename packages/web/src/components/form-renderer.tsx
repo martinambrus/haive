@@ -659,6 +659,7 @@ function FieldControl({
         <Input
           id={field.id}
           type="text"
+          maxLength={field.maxLength}
           value={(value as string) ?? ''}
           placeholder={field.placeholder}
           disabled={disabled}
@@ -670,6 +671,7 @@ function FieldControl({
         <textarea
           id={field.id}
           rows={field.rows ?? 4}
+          maxLength={field.maxLength}
           value={(value as string) ?? ''}
           placeholder={field.placeholder}
           disabled={disabled}

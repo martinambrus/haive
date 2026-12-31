@@ -112,3 +112,29 @@ it('requires a leaf only when its accordion is visible', () => {
   expect(validateRequired(schema, { ship: true })).toBe('City is required');
   expect(validateRequired(schema, { ship: true, city: 'Oslo' })).toBeNull();
 });
+
+it.each(['text', 'textarea'] as const)(
+  'checks the untrimmed UTF-16 length of optional %s',
+  (type) => {
+    const schema: FormSchema = {
+      title: 'Review',
+      fields: [{ type, id: 'reply', label: 'Your answer', maxLength: 3 }],
+    };
+    expect(validateRequired(schema, {})).toBeNull();
+    expect(validateRequired(schema, { reply: '🌱 ' })).toBeNull();
+    expect(validateRequired(schema, { reply: ' 🌱 ' })).toBe(
+      'Your answer must be at most 3 characters',
+    );
+  },
+);
+
+it('checks the length of a hidden answer that the form still submits', () => {
+  const schema: FormSchema = {
+    title: 'Review',
+    fields: [
+      { type: 'textarea', id: 'draft', label: 'Draft', hidden: true, maxLength: 2, default: 'abc' },
+    ],
+  };
+  expect(validateRequired(schema, { draft: 'xyz' })).toBe('Draft must be at most 2 characters');
+  expect(validateRequired(schema, { draft: '' })).toBe('Draft must be at most 2 characters');
+});
