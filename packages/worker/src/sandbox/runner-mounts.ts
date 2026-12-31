@@ -10,11 +10,13 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { repoGitDataBoundary, type GitDataBoundary } from '../queues/cli-exec/gitfile-mask.js';
 import { worktreesBoundary } from '../queues/cli-exec/worktrees-boundary.js';
 import { WORKER_REPO_STORAGE_ROOT } from '../repo/worktree-git-boundary.js';
 import { splitRepoSubpath } from '../repo/worktree-paths.js';
 import type { DockerVolumeMount } from './docker-runner.js';
+import { runnerStartFailure } from './runner-start-error.js';
 import { wrapperVolumeName, wrapperWorkerRoot } from './wrapper-paths.js';
 
 // The repository mounts of a runtime runner (app and DDEV), the browser IDE and the task terminal:
@@ -92,6 +94,9 @@ export async function mountMaskFiles(
         readOnly: true,
       });
     }
+  }).catch((cause: unknown) => {
+    // Only Haive writes the wrappers volume. Repository boundary checks run before this turn.
+    throw runnerStartFailure(safeErrorMessage(cause), cause);
   });
   return mounts;
 }
