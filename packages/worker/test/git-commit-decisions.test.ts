@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { safeErrorMessage, serializeError } from '@haive/shared/logger';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { gitCommitStaged, gitStageScopedPaths } from '../src/repo/git-commit.js';
 import { gitRun } from '../src/repo/git-exec.js';
@@ -7,7 +9,9 @@ vi.mock('../src/repo/git-exec.js', () => ({ gitRun: vi.fn() }));
 vi.mock('../src/repo/git-workspace.js', () => ({ gitWorkspaceStatus: async () => 'ok' }));
 const codes = [128, 2, -1, 124];
 const failure = (code: number) => ({ code, stdout: '', stderr: 'opaque diagnostic' });
-beforeEach(() => vi.mocked(gitRun).mockReset());
+beforeEach(() => {
+  vi.mocked(gitRun).mockReset();
+});
 
 function expectNoWrite() {
   expect(
@@ -54,4 +58,19 @@ describe('commit read decisions with a fake git seam', () => {
       expectNoWrite();
     });
   });
+});
+
+it.each(['add', 'commit'])('keeps git %s output for the step and out of logs', async (command) => {
+  const marker = randomBytes(16).toString('hex');
+  vi.mocked(gitRun).mockImplementation(async (_, args) => {
+    if (args[0] === command) return { code: 128, stdout: marker, stderr: '' };
+    return { code: args[0] === 'diff' ? 1 : 0, stdout: '', stderr: '' };
+  });
+  const attempt =
+    command === 'add'
+      ? gitStageScopedPaths('/unit/repo', ['present'], [])
+      : gitCommitStaged('/unit/repo', 'commit');
+  const error = await attempt.catch((err: unknown) => err);
+  expect(safeErrorMessage(error)).toBe(`git ${command} failed: ${marker}`);
+  expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
 });
