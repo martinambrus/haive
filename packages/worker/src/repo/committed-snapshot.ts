@@ -21,6 +21,10 @@ import {
   renameNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import { spawn } from 'node:child_process';
+import { gitGaveNoAnswer, hardenGitArgs } from './git-exec.js';
+import { quoteAlternatePath } from './scan-git-workspace.js';
+import { STORED_OBJECTS_GIT_ENV } from './stored-objects.js';
 import { runGitTool } from './git-tool.js';
 import type { RunToolOptions } from './tool-spawn.js';
 import { withTaskScratchWorkspace } from './scratch-workspace.js';
@@ -176,6 +180,8 @@ export interface SnapshotOptions {
   repositoryRoot: string;
   storageRoot?: string;
   limits?: Partial<typeof SNAPSHOT_LIMITS>;
+  /** Worker-only: require the task's retained scan store for issuance. */
+  scanObjects?: boolean;
 }
 type Entry = { path: string; oid: string; mode: '100644' | '100755'; size: number };
 export interface ResolvedCommittedSnapshot {
@@ -240,6 +246,10 @@ async function withObjects<T>(
   ) => Promise<T>,
   b: ReturnType<typeof budget>,
 ): Promise<T> {
+  if (opts.scanObjects) {
+    const scanRel = `${taskScratchSubpath(opts.scope.userId, opts.scope.taskId)}/scan.git`;
+    return withScanObjects(opts, scanRel, use, b);
+  }
   const dir = await openDirNoFollow(opts.repositoryRoot, '.git');
   // An abort rejects the tool while its dialogue may still be reading through `dir`.
   let dialogue: Promise<void> | undefined;
@@ -323,6 +333,176 @@ async function withObjects<T>(
     return value;
   } finally {
     await dialogue?.catch(() => undefined);
+    await dir.close();
+  }
+}
+
+/** Called only while owned() holds the task section, never inside a scan callback.
+ * The alternate and minimal config must still be exactly those R2 wrote. Host Git
+ * reads by path as the worker user; no checkout config or ambient routing is loaded. */
+async function withScanObjects<T>(
+  opts: SnapshotOptions,
+  scanRel: string,
+  use: (
+    git: (kind: string, oid: string, cap: number, at?: string) => Promise<Buffer>,
+  ) => Promise<T>,
+  b: ReturnType<typeof budget>,
+): Promise<T> {
+  const storage = opts.storageRoot ?? storageRoot();
+  for (const rel of [scanRel, path.posix.dirname(scanRel)]) {
+    const info = await lstatNoFollow(storage, rel, { strict: true });
+    if (
+      info?.kind !== 'directory' ||
+      info.stats.uid !== process.getuid?.() ||
+      (info.stats.mode & 0o022) !== 0 ||
+      (rel === scanRel && (info.stats.mode & 0o7777) !== 0o700)
+    )
+      throw new CommittedSnapshotError();
+  }
+  const dir = await openDirNoFollow(storage, scanRel);
+  try {
+    const anchor = `/proc/self/fd/${dir.fd}`;
+    for (const [root, rels] of [
+      [opts.repositoryRoot, ['.git', '.git/objects', '.git/objects/pack', '.git/objects/info']],
+      [anchor, ['objects', 'objects/pack', 'objects/info']],
+    ] as const) {
+      for (const rel of rels) {
+        const info = await lstatNoFollow(root, rel, { strict: true });
+        if (
+          (!info && (rel === '.git' || rel === '.git/objects' || rel === 'objects')) ||
+          (info && info.kind !== 'directory')
+        )
+          throw new CommittedSnapshotError();
+      }
+      for (const rel of [
+        'objects/info/http-alternates',
+        ...(root === anchor ? [] : ['objects/info/alternates']),
+      ])
+        if (await lstatNoFollow(root, root === anchor ? rel : `.git/${rel}`, { strict: true }))
+          throw new CommittedSnapshotError();
+    }
+    const read = async (rel: string) =>
+      (await readFileNoFollow(anchor, rel, { strict: true, maxBytes: 4096 }))?.data.toString();
+    if (
+      (await read('objects/info/alternates')) !==
+      `${quoteAlternatePath(path.resolve(opts.repositoryRoot, '.git/objects'))}\n`
+    )
+      throw new CommittedSnapshotError();
+    const config = await read('config');
+    if (
+      config !== '[core]\n\trepositoryformatversion = 0\n\tbare = true\n' &&
+      config !==
+        '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectFormat = sha256\n'
+    )
+      throw new CommittedSnapshotError();
+    const child = spawn(
+      'git',
+      hardenGitArgs([
+        '--git-dir=.',
+        '--bare',
+        '-c',
+        'safe.directory=*',
+        '-c',
+        'core.commitGraph=false',
+        '-c',
+        'core.multiPackIndex=false',
+        'cat-file',
+        '--batch-command',
+      ]),
+      {
+        cwd: anchor,
+        env: {
+          PATH: process.env.PATH,
+          LANG: 'C',
+          ...STORED_OBJECTS_GIT_ENV,
+          GIT_CONFIG_NOSYSTEM: '1',
+          GIT_CONFIG_GLOBAL: '/dev/null',
+          GIT_NO_LAZY_FETCH: '1',
+        },
+        stdio: ['pipe', 'pipe', 'ignore'],
+        signal: b.signal,
+        killSignal: 'SIGKILL',
+      },
+    );
+    // Always reap the child before releasing the held store, including protocol failures.
+    const exited = new Promise<number>((resolve) => {
+      child.once('error', () => resolve(-1));
+      child.once('close', (code) => resolve(code ?? -1));
+    });
+    child.stdin.on('error', () => undefined);
+    let value!: T;
+    let failure: unknown;
+    let stoppedForFailure = false;
+    try {
+      const input = child.stdin,
+        output = child.stdout;
+      const chunks = output[Symbol.asyncIterator]();
+      let pending = Buffer.alloc(0);
+      async function read(size: number): Promise<Buffer> {
+        const data = Buffer.allocUnsafe(size);
+        let remaining = size;
+        while (remaining > 0) {
+          if (pending.length === 0) {
+            const next = await chunks.next();
+            if (next.done) throw new Error('Git object stream ended early');
+            pending = Buffer.from(next.value);
+          }
+          const take = Math.min(remaining, pending.length);
+          pending.copy(data, size - remaining, 0, take);
+          pending = pending.subarray(take);
+          remaining -= take;
+        }
+        return data;
+      }
+      value = await use(async (kind, oid, cap, at) => {
+        b.check();
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new CommittedSnapshotError();
+        input.write(`${kind === '-s' ? 'info' : 'contents'} ${oid}\n`);
+        let header = '';
+        for (let i = 0; i < 256; i++) {
+          const byte = (await read(1))[0]!;
+          if (byte === 10) break;
+          header += String.fromCharCode(byte);
+        }
+        const match = /^([0-9a-f]+) (commit|tree|blob) ([0-9]+)$/.exec(header);
+        const size = Number(match?.[3]);
+        if (!match || match[1] !== oid || !Number.isSafeInteger(size) || size < 0)
+          throw refused('invalid_object', at);
+        if (kind === '-s') {
+          if (match[2] !== 'blob') throw refused('invalid_object', at);
+          return Buffer.from(String(size));
+        }
+        if (match[2] !== kind) throw refused('invalid_object', at);
+        if (size > cap) {
+          // A blob's cap is its recorded size, so only a commit or tree meets a limit.
+          if (kind === 'blob') throw refused('invalid_object', at);
+          throw refused('object_limit', at, cap);
+        }
+        const data = await read(size);
+        if ((await read(1))[0] !== 10 || objectHash(kind, data, oid.length) !== oid)
+          throw refused('invalid_object', at);
+        b.check();
+        return data;
+      });
+    } catch (error) {
+      failure = error;
+    } finally {
+      child.stdin.end();
+      if (failure) {
+        stoppedForFailure =
+          child.exitCode === null && child.signalCode === null && child.kill('SIGKILL');
+        child.stdout.destroy();
+      }
+    }
+    const code = await exited;
+    if (b.signal.aborted) throw refused('time_limit', undefined, b.limits.timeoutMs);
+    if (gitGaveNoAnswer({ code }) && !stoppedForFailure) throw new CommittedSnapshotError();
+    // A failure inside the callback outranks the kill we used to stop its child.
+    if (failure) throw failure;
+    if (gitGaveNoAnswer({ code })) throw new CommittedSnapshotError();
+    if (code !== 0) throw new CommittedSnapshotError();
+    return value;
+  } finally {
     await dir.close();
   }
 }
@@ -600,6 +780,19 @@ export async function issueCommittedSnapshot(
   return (await issue(commitOid, opts)).ref;
 }
 
+/** Fetch/deepen must have returned before this call acquires its own task section. */
+export async function issueScanCommittedSnapshot(commitOid: string, opts: SnapshotOptions) {
+  const { ref, data } = await issue(commitOid, { ...opts, scanObjects: true });
+  return { ref, tracked: data.entries.map((e) => e.path), omissions: data.omissions };
+}
+export async function issueTaskScanCommittedSnapshot(
+  db: Database,
+  taskId: string,
+  commitOid: string,
+) {
+  return issueScanCommittedSnapshot(commitOid, await hostSnapshotOptions(db, taskId));
+}
+
 async function issue(commitOid: string, opts: SnapshotOptions) {
   try {
     return await owned(opts, (anchor, namespace) => {
@@ -623,6 +816,12 @@ async function issue(commitOid: string, opts: SnapshotOptions) {
             fileMode: 0o400,
             durable: true,
           });
+          await writeFileNoFollow(
+            anchor,
+            `${artifact}/object-source`,
+            opts.scanObjects ? 'scan' : 'head',
+            { mode: 'create-exclusive', fileMode: 0o400, durable: true },
+          );
           await materialize(anchor, artifact, data.entries, git, b);
           return { ref, data };
         },
@@ -665,27 +864,34 @@ export async function resolveCommittedSnapshots(
   try {
     const parsed = parseCommittedSnapshotRefs(refs);
     if (!parsed.snapshotRef) return null;
-    return await owned(opts, (anchor, namespace) => {
+    return await owned(opts, async (anchor, namespace) => {
       const b = budget(opts);
-      return withObjects(
-        opts,
-        async (git) => {
-          async function resolve(ref: CommittedSnapshotRef): Promise<ResolvedCommittedSnapshot> {
-            b.check();
-            assertScope(ref, opts.scope);
-            const identity = JSON.stringify([
-              opts.scope,
-              opts.repositoryRoot,
-              opts.storageRoot ?? storageRoot(),
-              ref,
-            ]);
-            const cached = cache?.get(ref.inventoryId);
-            if (cached) {
-              if (cached.identity !== identity) throw new CommittedSnapshotError();
-              return cached.snapshot;
-            }
-            const artifact = `${namespace}/${ref.inventoryId}`;
-            const stored = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
+      async function resolve(ref: CommittedSnapshotRef): Promise<ResolvedCommittedSnapshot> {
+        b.check();
+        assertScope(ref, opts.scope);
+        const identity = JSON.stringify([
+          opts.scope,
+          opts.repositoryRoot,
+          opts.storageRoot ?? storageRoot(),
+          ref,
+        ]);
+        const cached = cache?.get(ref.inventoryId);
+        if (cached) {
+          if (cached.identity !== identity) throw new CommittedSnapshotError();
+          return cached.snapshot;
+        }
+        const artifact = `${namespace}/${ref.inventoryId}`;
+        const stored = await storedInventory(anchor, artifact, ref, b.maxInventoryBytes);
+        const source = await readFileNoFollow(anchor, `${artifact}/object-source`, {
+          strict: true,
+          maxBytes: 4,
+        });
+        if (source && (source.truncated || !['head', 'scan'].includes(source.data.toString())))
+          throw new CommittedSnapshotError();
+        // Old HEAD artifacts predate this host-only marker and keep their original reader.
+        return withObjects(
+          { ...opts, scanObjects: source?.data.toString() === 'scan' },
+          async (git) => {
             const data = await inventory(ref.commitOid, opts, git, b);
             if (data.treeOid !== ref.treeOid || data.body !== stored)
               throw new CommittedSnapshotError();
@@ -699,22 +905,22 @@ export async function resolveCommittedSnapshots(
             };
             cache?.set(ref.inventoryId, { identity, snapshot });
             return snapshot;
-          }
-          const snapshots = {
-            target: await resolve(parsed.snapshotRef!),
-            base: parsed.baseSnapshotRef ? await resolve(parsed.baseSnapshotRef) : null,
-          };
-          if (consume) {
-            try {
-              await consume(snapshots);
-            } catch (cause) {
-              throw new SnapshotConsumerError(cause);
-            }
-          }
-          return snapshots;
-        },
-        b,
-      );
+          },
+          b,
+        );
+      }
+      const snapshots = {
+        target: await resolve(parsed.snapshotRef!),
+        base: parsed.baseSnapshotRef ? await resolve(parsed.baseSnapshotRef) : null,
+      };
+      if (consume) {
+        try {
+          await consume(snapshots);
+        } catch (cause) {
+          throw new SnapshotConsumerError(cause);
+        }
+      }
+      return snapshots;
     });
   } catch (error) {
     if (error instanceof SnapshotConsumerError) throw error;

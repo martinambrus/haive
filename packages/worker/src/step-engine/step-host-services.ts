@@ -1,4 +1,5 @@
 import { withScanGitWorkspace, ScanGitRefusalError } from '../repo/scan-git-workspace.js';
+import { readScanTreeDiff, readScanLineDiff, SCAN_DIFF_LIMITS } from '../repo/scan-git-reads.js';
 import { listSourceRefs, resolveSourceTip, isAncestor } from '../repo/scan-git-ancestry.js';
 import {
   SCAN_FETCH_TIMEOUT_MS,
@@ -40,6 +41,7 @@ import { gitGaveNoAnswer, gitRun } from '../repo/git-exec.js';
 import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 import {
   issueTaskCommittedSnapshot,
+  issueTaskScanCommittedSnapshot,
   readTaskSnapshotFile,
   SNAPSHOT_LIMITS,
 } from '../repo/committed-snapshot.js';
@@ -84,6 +86,7 @@ export function createStepHostServices(
       source: Omit<ScanFetchOptions, 'refs'>,
     ) => Promise<T>,
     ancestry = false,
+    readBudget = SCAN_FETCH_TIMEOUT_MS,
   ): Promise<ScanGitRead<T>> {
     return hostCall(ctx, async () => {
       const { task } = await verifyIdentity();
@@ -113,13 +116,15 @@ export function createStepHostServices(
             const budget = ancestry
               ? SCAN_FETCH_TIMEOUT_MS *
                 (1 + Math.ceil((SCAN_FETCH_MAX_DEPTH - 1) / SCAN_FETCH_DEEPEN_STEP))
-              : SCAN_FETCH_TIMEOUT_MS;
+              : readBudget;
             const clock = new AbortController();
             let depth = 0;
             const timeoutReason = () =>
               ancestry
                 ? `Scan ancestry read timed out at depth ${depth}`
-                : 'Scan git read timed out';
+                : readBudget !== SCAN_FETCH_TIMEOUT_MS
+                  ? `Scan diff exceeded time bound ${readBudget} ms`
+                  : 'Scan git read timed out';
             let expire!: () => void;
             const expired = new Promise<never>((_, reject) => {
               expire = () => reject(new ScanGitRefusalError(timeoutReason()));
@@ -224,6 +229,52 @@ export function createStepHostServices(
     return result.stdout.trim();
   }
   return {
+    issueScanSnapshot(commitOid) {
+      const oid = commitOid;
+      return hostCall(ctx, async () => {
+        await verifyIdentity();
+        return issueTaskScanCommittedSnapshot(ctx.db, ctx.taskId, oid);
+      });
+    },
+    readScanTreeDiff(input) {
+      const captured = { ...input };
+      return scanRead(
+        (w, source) =>
+          readScanTreeDiff(
+            {
+              run: (args, io) =>
+                w.run(args, {
+                  ...io,
+                  signal: AbortSignal.any([source.signal!, ...(io?.signal ? [io.signal] : [])]),
+                }),
+            },
+            captured,
+          ),
+        false,
+        SCAN_DIFF_LIMITS.timeoutMs,
+      );
+    },
+    readScanLineDiff(input) {
+      const captured = {
+        ...input,
+        paths: Array.isArray(input.paths) ? [...input.paths] : input.paths,
+      };
+      return scanRead(
+        (w, source) =>
+          readScanLineDiff(
+            {
+              run: (args, io) =>
+                w.run(args, {
+                  ...io,
+                  signal: AbortSignal.any([source.signal!, ...(io?.signal ? [io.signal] : [])]),
+                }),
+            },
+            captured,
+          ),
+        false,
+        SCAN_DIFF_LIMITS.timeoutMs,
+      );
+    },
     listSourceRefs() {
       return scanRead((w, source) => listSourceRefs(w, source));
     },

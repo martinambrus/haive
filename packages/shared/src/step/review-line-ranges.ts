@@ -38,7 +38,10 @@ export function parseDiffHunks(diff: string): Map<string, DiffFile> {
   let inHeader = false;
 
   const flush = (): void => {
-    if (path) files.set(path, { deleted, hunks });
+    if (path) {
+      const previous = files.get(path);
+      files.set(path, { deleted, hunks: [...(previous?.hunks ?? []), ...hunks] });
+    }
     path = null;
     deleted = false;
     hunks = [];

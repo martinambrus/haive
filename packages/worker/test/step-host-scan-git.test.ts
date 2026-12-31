@@ -1,3 +1,7 @@
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { logger } from '@haive/shared';
@@ -5,6 +9,8 @@ import { TaskCancelledError, type StepContext } from '@haive/shared/step';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
 import { ScanGitTimeoutError } from '../src/repo/scan-git-fetch.js';
 import { storedFetchSource } from '../src/repo/git-fetch.js';
+import * as diffReads from '../src/repo/scan-git-reads.js';
+import { issueTaskScanCommittedSnapshot } from '../src/repo/committed-snapshot.js';
 import * as reads from '../src/repo/scan-git-ancestry.js';
 import { withScanGitWorkspace, ScanGitRefusalError } from '../src/repo/scan-git-workspace.js';
 
@@ -25,6 +31,15 @@ vi.mock('../src/repo/scan-git-ancestry.js', () => ({
     isAncestor: true,
     depth: 1,
   })),
+}));
+vi.mock('../src/repo/scan-git-reads.js', async (original) => ({
+  ...(await original<object>()),
+  readScanTreeDiff: vi.fn(async () => []),
+  readScanLineDiff: vi.fn(async () => []),
+}));
+vi.mock('../src/repo/committed-snapshot.js', async (original) => ({
+  ...(await original<object>()),
+  issueTaskScanCommittedSnapshot: vi.fn(async () => ({ ref: {}, tracked: [], omissions: [] })),
 }));
 beforeEach(() => vi.clearAllMocks());
 function setup() {
@@ -195,4 +210,171 @@ it('includes depth when an individual ancestry command times out', async () => {
       { kind: 'branch', name: 'main' },
     ]),
   ).toEqual({ ok: false, reason: 'Scan ancestry read timed out at depth 51' });
+});
+
+it('binds scratch snapshot and diff reads to the captured owner and task', async () => {
+  const f = setup();
+  const taskId = f.ctx.taskId;
+  f.ctx.taskId = randomUUID();
+  const input = { base: 'a'.repeat(40), target: 'b'.repeat(40) };
+  await f.host.issueScanSnapshot(input.target);
+  expect(issueTaskScanCommittedSnapshot).toHaveBeenCalledWith(f.ctx.db, taskId, input.target);
+  expect(await f.host.readScanTreeDiff(input)).toEqual({ ok: true, value: [] });
+  expect(await f.host.readScanLineDiff({ ...input, paths: ['text'] })).toEqual({
+    ok: true,
+    value: [],
+  });
+  expect(diffReads.readScanTreeDiff).toHaveBeenCalled();
+  expect(diffReads.readScanLineDiff).toHaveBeenCalled();
+  f.task.userId = randomUUID();
+  await expect(f.host.issueScanSnapshot(input.target)).rejects.toThrow('ownership');
+  await expect(f.host.readScanTreeDiff(input)).rejects.toThrow('ownership');
+  f.task.userId = f.repo.userId;
+  f.repo.userId = randomUUID();
+  await expect(f.host.readScanLineDiff({ ...input, paths: [] })).rejects.toThrow('ownership');
+});
+
+it('runs real diff reads through the owner-bound signal wrapper and rejects foreign tasks', async () => {
+  const actual = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
+  vi.mocked(diffReads.readScanLineDiff).mockImplementation(actual.readScanLineDiff);
+  const run = vi.fn(async (args: string[], io?: { signal?: AbortSignal }) => {
+    expect(io?.signal).toBeInstanceOf(AbortSignal);
+    return { code: 0, stderr: '', stdout: args.includes('cat-file') ? 'commit\n' : 'M\0text\0' };
+  });
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) => use({ run }));
+  const f = setup();
+  const input = { base: 'a'.repeat(40), target: 'b'.repeat(40) };
+  expect(await f.host.readScanTreeDiff(input)).toEqual({
+    ok: true,
+    value: [{ path: 'text', status: 'modified' }],
+  });
+  expect(await f.host.readScanLineDiff(input as never)).toEqual({
+    ok: false,
+    reason: 'Scan line diff refused invalid paths',
+  });
+  f.task.userId = randomUUID();
+  run.mockClear();
+  await expect(f.host.readScanTreeDiff(input)).rejects.toThrow('ownership');
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('cancels a real diff read through the host signal wrapper', async () => {
+  const actual = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
+  const f = setup();
+  let started!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let observed = false;
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) =>
+    use({
+      run: async (_args, io) => {
+        started();
+        return new Promise((resolve) =>
+          io!.signal!.addEventListener(
+            'abort',
+            () => {
+              observed = true;
+              resolve({ code: -1, noExit: 'ABORT_ERR', stdout: '', stderr: '' });
+            },
+            { once: true },
+          ),
+        );
+      },
+    }),
+  );
+  const pending = f.host.readScanTreeDiff({ base: 'a'.repeat(40), target: 'b'.repeat(40) });
+  const assertion = expect(pending).rejects.toBeInstanceOf(TaskCancelledError);
+  await entered;
+  f.controller.abort();
+  await assertion;
+  expect(observed).toBe(true);
+});
+
+it('enforces a real diff command deadline through the host wrapper', async () => {
+  const actual = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
+  const run = vi.fn(async (_args: string[], io?: { timeout?: number }) => {
+    expect(io!.timeout).toBeLessThanOrEqual(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { code: 124, stdout: '', stderr: '' };
+  });
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) => use({ run }));
+  vi.useFakeTimers();
+  try {
+    const pending = setup().host.readScanTreeDiff({
+      base: 'a'.repeat(40),
+      target: 'b'.repeat(40),
+      timeoutMs: 1,
+    });
+    await vi.waitFor(() => expect(run).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await pending).toEqual({ ok: false, reason: 'Scan diff exceeded time bound 1 ms' });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('runs a real owner line diff and propagates cancellation to its Git command', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'host-line-diff-'));
+  const actualWorkspace = await vi.importActual<typeof import('../src/repo/scan-git-workspace.js')>(
+    '../src/repo/scan-git-workspace.js',
+  );
+  const actualReads = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+    '../src/repo/scan-git-reads.js',
+  );
+  const git = (...args: string[]) =>
+    execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  vi.stubEnv('REPO_STORAGE_ROOT', root);
+  try {
+    git('init', '-q');
+    git('config', 'maintenance.auto', 'false');
+    git('config', 'user.name', 'Fixture');
+    git('config', 'user.email', 'fixture@example.test');
+    await writeFile(path.join(root, 'text'), 'before\n');
+    git('add', 'text');
+    git('commit', '-qm', 'base');
+    const base = git('rev-parse', 'HEAD');
+    await writeFile(path.join(root, 'text'), 'after\n');
+    git('commit', '-qam', 'target');
+    const target = git('rev-parse', 'HEAD');
+    const f = setup();
+    f.repo.storagePath = root;
+    vi.mocked(diffReads.readScanLineDiff).mockImplementation(actualReads.readScanLineDiff);
+    let cancel = false;
+    let commandSignal: AbortSignal | undefined;
+    vi.mocked(withScanGitWorkspace).mockImplementation((options, use) =>
+      actualWorkspace.withScanGitWorkspace(options, (w) =>
+        use({
+          run: (args, io) => {
+            if (cancel && args.includes('--unified=0')) {
+              commandSignal = io?.signal;
+              f.controller.abort();
+            }
+            return w.run(args, io);
+          },
+        }),
+      ),
+    );
+    const input = { base, target, paths: ['text'] };
+    expect(await f.host.readScanLineDiff(input)).toMatchObject({
+      ok: true,
+      value: [{ status: 'ready', hunks: [{ start: 1, count: 1 }] }],
+    });
+    cancel = true;
+    await expect(f.host.readScanLineDiff(input)).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(commandSignal).toBeInstanceOf(AbortSignal);
+    expect(commandSignal!.aborted).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });

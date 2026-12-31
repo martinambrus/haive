@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -329,5 +329,19 @@ describe('G5 the gate 3 tree with no edits, main reset back to A', () => {
     expect(stored.fingerprint).not.toBeNull();
     expect(Object.keys(stored.files ?? {}).sort()).toEqual(['loose.txt', 'task.txt']);
     await expect(assertGate3TreeUnchanged(tree, stored)).resolves.toBeUndefined();
+  });
+});
+
+it('keeps both type-change blocks in the review scope caller', async () => {
+  await rm(path.join(tree, 'b.txt'));
+  await symlink('task.txt', path.join(tree, 'b.txt'));
+  await commit(tree, 'replace file with link');
+  const map = await collectChangedLineMap(ctx(), tree);
+  expect(map?.get('b.txt')).toEqual({
+    whole: false,
+    ranges: [
+      [0, 1],
+      [1, 1],
+    ],
   });
 });
