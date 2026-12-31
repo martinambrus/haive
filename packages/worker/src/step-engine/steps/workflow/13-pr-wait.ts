@@ -3,7 +3,6 @@ import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-re
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
-import { safeErrorMessage } from '@haive/shared/logger';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { StepSupersededError, updateOwnedStep } from '../../step-ownership.js';
 import { describeChanges, readUncommittedChanges } from '../../../repo/worktree-changes.js';
@@ -87,10 +86,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
       // A DDEV database still owed a restore refuses removal; say so rather than drop it.
       for (const result of shed)
         if (result.status === 'rejected')
-          ctx.logger.warn(
-            { err: safeErrorMessage(result.reason) },
-            'PR wait kept a runtime it could not shed',
-          );
+          ctx.logger.warn({ err: result.reason }, 'PR wait kept a runtime it could not shed');
     }
     return {
       ragUsage: await readUsage(ctx),
