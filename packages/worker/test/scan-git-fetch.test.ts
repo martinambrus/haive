@@ -10,6 +10,7 @@ import { startGitHttpServer } from './support/git-http-fixture.js';
 import { adminGitOwner } from './support/git-owner.js';
 import {
   fetchScanRefs,
+  ScanGitTimeoutError,
   SCAN_FETCH_MAX_DEPTH,
   SCAN_FETCH_DEEPEN_STEP,
   SCAN_FETCH_MERGE_BASE_CHECK_LIMIT,
@@ -1044,5 +1045,62 @@ it.each(['deepen', 'bound'] as const)(
       await expect(result).resolves.toMatchObject({ base: commits[1], depth: 3 });
       expect(fetches).toBe(2);
     }
+  },
+);
+
+it('R4 reports initial and deepened depths from fetchScanRefs', async () => {
+  let fetches = 0;
+  const depths: [number, number][] = [];
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('fetch')) fetches++;
+    return {
+      code: args.includes('--is-ancestor') && fetches === 1 ? 1 : 0,
+      stdout: args.includes('--is-shallow-repository')
+        ? 'true'
+        : args.includes('--count')
+          ? String(fetches * 2 - 1)
+          : args[0] === 'rev-parse'
+            ? commits[5]!
+            : '',
+      stderr: '',
+    };
+  });
+  await expect(
+    fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch()],
+        until: { commit: commits[4]! },
+        deepenStep: 2,
+        maxDepth: 3,
+        onDepth: (depth) => depths.push([depth, fetches]),
+      },
+    ),
+  ).resolves.toMatchObject({ depth: 3 });
+  expect(depths).toEqual([
+    [1, 1],
+    [3, 2],
+  ]);
+});
+it.each(['fetch', 'merge-base'])(
+  'R4 runner exit 124 from %s becomes ScanGitTimeoutError',
+  async (command) => {
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+      code: args.includes(command) ? 124 : 0,
+      stdout: args[0] === 'rev-parse' ? commits[5]! : '',
+      stderr: '',
+    }));
+    await expect(
+      fetchScanRefs(
+        { run },
+        {
+          ...binding(),
+          refs: [branch()],
+          until: { commit: commits[4]! },
+        },
+      ),
+    ).rejects.toBeInstanceOf(ScanGitTimeoutError);
+    expect(run.mock.calls.some(([args]) => args.includes('ls-remote'))).toBe(false);
   },
 );
