@@ -144,8 +144,12 @@ async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: K
     if (!out.kbReverted && !out.kbRevertedFiles && !out.kbSyncSkipped) includeRun(learning.detect);
     const deleted = new Set(out.deleted);
     // Older receipts name the learning files but cannot attest their bytes.
-    // Keep replacements with their deletions only for those legacy receipts.
-    const legacy = new Set(out.written?.length && !out.knowledgeWriteHashes ? out.written : []);
+    const legacy = new Set<string>();
+    if (!out.knowledgeWriteHashes) {
+      for (const file of out.written ?? []) legacy.add(file);
+      if (out.investigationWritten && !out.investigationWritten.startsWith('global-kb:'))
+        legacy.add(out.investigationWritten);
+    }
     for (const entry of snapshot.dirty) {
       const expected = deleted.has(entry.path) ? null : out.knowledgeWriteHashes?.[entry.path];
       if (expected !== undefined ? matchesKnowledgeWrite(entry, expected) : legacy.has(entry.path))

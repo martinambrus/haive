@@ -461,6 +461,9 @@ describe('11b knowledge changes', () => {
     await rm(path.join(dir, old));
     await write(dir, update, 'second');
     await write(dir, lesson, 'replacement');
+    const investigationWritten = KB + '/investigations/incident.md';
+    await mkdir(path.dirname(path.join(dir, investigationWritten)));
+    await write(dir, investigationWritten, 'investigation');
     await write(dir, mine, 'personal');
     fake.insert(schema.taskSteps, {
       id: randomUUID(),
@@ -468,7 +471,7 @@ describe('11b knowledge changes', () => {
       stepId: '11-phase-8-learning',
       round: 1,
       status: 'done',
-      output: { written: [lesson, update], deleted: [old] },
+      output: { written: [lesson, update], deleted: [old], investigationWritten },
     });
     const detected = await kbCommitStep.detect!(ctx);
     vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
@@ -478,7 +481,7 @@ describe('11b knowledge changes', () => {
     });
     expect(
       (await git(dir, ['show', '--format=', '--name-only'])).trim().split('\n').sort(),
-    ).toEqual([lesson, old, update].sort());
+    ).toEqual([lesson, old, update, investigationWritten].sort());
   });
 
   it.for(['before', 'after'])(
