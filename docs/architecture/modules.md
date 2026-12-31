@@ -1083,8 +1083,8 @@ refuses non-commit tags. Missing refs/objects, moved tips and an unreached base 
 explicitly (the latter names the depth); a SHA needs proven reachability through a named
 ref, never a bare-SHA fetch. Raw transport output is withheld, credentials ride only in
 the helper environment, and remote URLs carrying credential/suffix data are refused.
-The workspace's credential-only environment extension and file-transport/remote-pin options
-retain every pre-run source/private-store check and strip ambient `GIT_*` on each run.
+The workspace accepts only helper credentials, terminal-prompt control and `GIT_ALLOW_PROTOCOL=http:https:ssh`;
+its boolean remote guard supplies `{}` itself, and every run strips ambient `GIT_*` and checks source/private-store guards.
 
 Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
 Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.

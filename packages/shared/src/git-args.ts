@@ -197,8 +197,8 @@ function withoutNestedWorktrees(
  *
  * A flag already present is left alone, so a caller that names its own `--upload-pack` keeps it.
  * Every verb refuses the file transport (a local path, a `file://` URL, a bundle file), because
- * git starts a transport under commands that are not transport verbs. Two callers opt in through
- * the second argument: the host-folder refresh and the fixed held-bundle fetch.
+ * git starts a transport under commands that are not transport verbs. Three callers opt in through
+ * the second argument: host-folder refresh, fixed held-bundle fetch and scan fetch.
  */
 export function hardenGitArgs(
   args: readonly string[],
