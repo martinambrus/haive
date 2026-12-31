@@ -1693,7 +1693,8 @@ dropped by a later migration.
 - **Locks.** `withCodexAuthEffect` (`worker/src/sandbox/codex-auth-effect.ts`) takes the scope advisory
   lock before a short credential effect (login volume preparation, the chown helper, the login container create).
   A login job may instead verify by backend pid that the api still holds that lock
-  (`assertCliAuthLockOwner`). So a Codex subscription Test always creates, then starts, its probe container.
+  (`assertCliAuthLockOwner`). A Codex subscription Test always sets `startRefusal` (`queues/cli-exec/images.ts`), so it
+  creates, then starts, its probe container.
 - **Effect tracking.** `trackCodexAuthEffect` tracks each effect and provider Test probe per scope in the worker
   until it ends or its cleanup is confirmed; `pendingCodexAuthEffects` returns the tracked operations.
   A container
