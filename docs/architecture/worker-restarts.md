@@ -572,8 +572,9 @@ START that throws before its claim retries a transient error while attempts rema
 retry can be fenced. Otherwise it fails the task only while it is still `queued` at
 the epoch it read, since a Retry can re-queue the task in between. It fails nothing without
 a carried or observed epoch. `markTaskFailed` never writes over `cancelled` or `completed` from any
-caller. When a claimed START qualifies for retry, the worker saves the first step and epoch on
-START. Redelivery takes the advance hold and resumes that step at the original epoch with the
+caller. When a claimed START qualifies for retry, `fenceTaskRetry` saves the first step id,
+epoch and `claimedStart: true` on START. Only a redelivery carrying all three takes the
+advance hold and resumes that step at the original epoch with the
 remaining attempts. A form already parked on a still-running task needs only its task hand-off,
 so the original marker survives. A crash before the job saves its claim leaves the reconcile
 and the re-driver above responsible for recoverable rows.
@@ -649,9 +650,16 @@ error. A permanent job error or an exhausted retry budget takes the ordinary fai
 Without a carried or observed epoch the catch
 cannot fail the task.
 
-Inside a step, the runner permits a transient retry only during pending admission, detect,
-form preparation before parking, generator CLI dispatch, a CLI continuation that keeps the
-row `waiting_cli` until its pass reaches `apply`, or the hand-off after a confirmed `done` write. A failed generator enqueue
+The fresh read above is required when `advanceStep` throws after a phase that cannot be
+replayed or a hand-off fails after it returns `done`, `skipped`, `failed`, `loop_back` or `revise`.
+A normal `waiting_cli` (including a fan-out re-park), `waiting_form`, `deferred`, `claim_blocked`
+or `integration_blocked` result can retry its hand-off without that check. The hand-off itself
+may still need to write the wait marker. Redelivery resumes the step and reuses any live run.
+
+The runner can leave a step open for a transient retry during pending admission, detect,
+form preparation before parking, generator CLI dispatch or a `waiting_cli` continuation only
+until the pass does work that cannot be replayed. A later dispatch or reopened-form detect
+that throws after `apply` follows ordinary failure handling. A failed generator enqueue
 tries to supersede its reservation. A retried ADVANCE with no answer that finds `waiting_form` with
 `waiting_started_at` set at or after the job was queued finishes only the hand-off, preserving the original marker and
 the manual pause even when the form would otherwise auto-submit.
