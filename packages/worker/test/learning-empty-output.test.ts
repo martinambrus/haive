@@ -201,6 +201,9 @@ describe('learning results with no entries', () => {
   it('shows sync proposals and an explicit no-learnings state in the form', () => {
     const form = phase8LearningStep.form!(context(), detected, emptyReply)!;
     expect(form.description).toContain('No learnings were drafted');
+    expect(form.fields.find((field) => field.id === 'keepKbSync')?.label).toContain(
+      'Edits you make to the knowledge base while the agent runs count as the agent’s edits, so unticking also removes them.',
+    );
     expect(form.infoSections).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ title: 'Knowledge base sync (feature_update, 3 files)' }),

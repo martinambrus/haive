@@ -1613,7 +1613,7 @@ export default function TaskDetailPage() {
               ? step.stepId === '01-worktree-setup'
                 ? 'Work from the project root (the repo’s current branch) instead of an isolated branch/worktree? You can still commit your edits at the end.'
                 : step.stepId === '01e-external-kb-sync'
-                  ? 'Skip this step and remove the finished knowledge proposal? Your own edits stay. Overlapping files need manual review.'
+                  ? 'Skip this step and remove the finished knowledge proposal? Your own edits from before the sync or during review stay. Overlapping files need manual review. Edits you make to the knowledge base or learnings while the agent runs count as the agent’s edits, so skipping also removes them.'
                   : 'Skip this step and continue to the next step?'
               : action === 'resume'
                 ? (step.agentCounts?.failed ?? 0) > 0

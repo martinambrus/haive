@@ -170,6 +170,8 @@ to different trees.
 Committing at 1.8 gives step 11 a clean baseline that includes the approved catch-up.
 A decline compares the knowledge files just before and after the agent run. It restores
 only proposal paths from that HEAD and removes proposal additions from disk and the index.
+Edits you make to the knowledge base or learnings while the agent runs count as the agent’s
+edits, so declining also removes them.
 If a proposal file already had edits or changed again during review, the decline refuses
 and names the overlap. Narrowing
 `revertKbSync` to the agent's self-reported file list was rejected: that report is the

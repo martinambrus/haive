@@ -1798,7 +1798,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               {
                 type: 'checkbox' as const,
                 id: 'keepKbSync',
-                label: `Keep the knowledge-base sync edits${kbCountLabel}; untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review`,
+                label: `Keep the knowledge-base sync edits${kbCountLabel}; untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review. Edits you make to the knowledge base while the agent runs count as the agent’s edits, so unticking also removes them.`,
                 default: true,
               },
             ]

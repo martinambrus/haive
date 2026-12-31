@@ -183,6 +183,9 @@ describe('form', () => {
     expect(schema?.description).toContain('+12');
     expect(schema?.fields.map((f) => f.id)).toEqual(['applyKbSync', 'commitMessage']);
     expect(schema?.description).toMatch(/Unticking.*before.*sync/);
+    expect(schema?.description).toContain(
+      'Edits you make to the knowledge base or learnings while the agent runs count as the agent’s edits, so unticking also removes them.',
+    );
   });
 });
 

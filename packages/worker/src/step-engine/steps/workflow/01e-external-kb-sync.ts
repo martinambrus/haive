@@ -341,7 +341,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
-      'Unticking removes only the proposal. Edits made before the sync or during review are preserved. If they overlap the proposal, review those files by hand.',
+      'Unticking removes only the proposal. Edits made before the sync or during review are preserved. If they overlap the proposal, review those files by hand. Edits you make to the knowledge base or learnings while the agent runs count as the agent’s edits, so unticking also removes them.',
       ...(review.complete && !review.changes.length
         ? [
             'These edits may come from an earlier run. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
