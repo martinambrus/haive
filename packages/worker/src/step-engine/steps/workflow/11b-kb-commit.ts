@@ -167,11 +167,13 @@ async function knowledgeChoices(ctx: StepContext, workspace: string, snapshot: K
     }
     // Replay can prove an operation ran without attesting the current bytes.
     // Leave its deletions for review too, even if a measured run also removed them.
+    // A final write with a recorded hash supersedes an earlier deletion.
     const incomplete =
       out.knowledgeWriteHashes &&
       out.written?.some((path) => out.knowledgeWriteHashes?.[path] === undefined);
     if (incomplete) {
       for (const path of deleted) {
+        if (typeof out.knowledgeWriteHashes?.[path] === 'string') continue;
         paths.delete(path);
         measured.delete(path);
       }

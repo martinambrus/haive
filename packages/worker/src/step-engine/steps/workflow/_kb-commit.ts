@@ -11,9 +11,15 @@ import {
 import { warnStep } from '../../../project-state/branch-revert.js';
 import { scanStagedCredentials, stagedCredentialsWarning } from './_staged-credentials.js';
 import type { Database } from '@haive/database';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import {
+  copyFileNoFollow,
   decodeUtf8Strict,
+  ensureDirNoFollow,
+  removeNoFollow,
   lstatNoFollow,
   openFileNoFollow,
   readLinkNoFollow,
@@ -21,9 +27,14 @@ import {
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
-import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { ToolOutputError } from '../../../tool-output-error.js';
+import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../../../repo/git-exec.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
-import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
+import {
+  cleanCommitMessage,
+  gitStageScopedPaths,
+  scopedCommitRefusal,
+} from '../../../repo/git-commit.js';
 
 export const FALLBACK_GIT_IDENTITY = {
   GIT_AUTHOR_NAME: 'Haive',
@@ -121,8 +132,42 @@ async function restoreKnowledgeIndex(
   roots: string[],
   before: Map<string, string>,
   staged: Map<string, string>,
+  parent: string,
 ) {
   const current = await knowledgeIndex(workspace, roots);
+  // A plain commit can take our staged entries without changing the index.
+  // Restoring one that now matches HEAD would stage a revert of that commit.
+  const head = await knowledgeHead(workspace);
+  // Only a path the competing commit changed, and whose index entry it now holds, was taken.
+  let taken: Set<string> | undefined;
+  if (head && head !== parent) {
+    const diff = await gitRun(
+      workspace,
+      ['diff', '--cached', '--no-renames', '--name-only', '-z', head, '--', ...roots],
+      STORED_OBJECTS_GIT_ENV,
+      { encoding: 'latin1' },
+    );
+    if (diff.code !== 0) throw new Error('Cannot check the knowledge index against the new HEAD.');
+    const pending = new Set(diff.stdout.split('\0'));
+    const moved = await gitRun(
+      workspace,
+      [
+        'diff-tree',
+        '--no-commit-id',
+        '-r',
+        '--no-renames',
+        '--name-only',
+        '-z',
+        ...(parent ? [parent, head] : ['--root', head]),
+        '--',
+        ...roots,
+      ],
+      STORED_OBJECTS_GIT_ENV,
+      { encoding: 'latin1' },
+    );
+    if (moved.code !== 0) throw new Error('Cannot read what the new HEAD changed.');
+    taken = new Set(moved.stdout.split('\0').filter((path) => path && !pending.has(path)));
+  }
   const records: string[] = [];
   const intent: string[] = [];
   for (const path of new Set([...before.keys(), ...staged.keys()])) {
@@ -130,6 +175,7 @@ async function restoreKnowledgeIndex(
     const added = staged.get(path);
     // Do not roll back a later index write from the terminal.
     if (old === added || current.get(path) !== added) continue;
+    if (taken?.has(path)) continue;
     if (old?.startsWith('intent ')) {
       intent.push(path);
       if (!added) continue;
@@ -188,6 +234,7 @@ async function matchesStagedKnowledge(
   workspace: string,
   staged: ReadonlyMap<string, string>,
   expected: KnowledgePath,
+  scratch: string,
 ) {
   const key = Buffer.from(expected.path).toString('latin1');
   const record = staged.get(key);
@@ -199,9 +246,83 @@ async function matchesStagedKnowledge(
     return true;
   }
   if (!record) return false;
-  // Git can normalize line endings or keep the index mode during add. Compare the
-  // raw worktree versions here and let the post-scan diff check against the index.
-  return (await worktreeIdentity(workspace, expected.path)) === version;
+  const [mode, oid] = record.split(' ', 2);
+  if (!oid || !mode || !['100644', '100755', '120000'].includes(mode)) return false;
+  const link = version.startsWith('link:');
+  const previous = expected.identity.split(' ', 5)[4];
+  if (link !== (mode === '120000')) {
+    if (mode !== '120000' || previous !== '120000') return false;
+    // Git keeps the link mode when it checks out the target text as a regular file.
+    const config = await gitRun(workspace, ['config', '--bool', '--get', 'core.symlinks']);
+    if (config.code !== 0 || config.stdout.trim() !== 'false') return false;
+  }
+  const executable = (Number(version.split(':')[0]) & 0o100) !== 0;
+  if (mode !== '120000' && executable !== (mode === '100755')) {
+    // When Git ignores the executable bit, add keeps the prior index mode.
+    const config = await gitRun(workspace, ['config', '--bool', '--get', 'core.fileMode']);
+    if (config.code !== 0 || config.stdout.trim() !== 'false') return false;
+    if (mode !== (previous === '100755' ? '100755' : '100644')) return false;
+  }
+  return (await worktreeIdentity(workspace, expected.path, { oid, scratch })) === version;
+}
+
+async function knowledgeHead(workspace: string) {
+  const head = await gitRun(
+    workspace,
+    ['rev-parse', '-q', '--verify', 'HEAD^{commit}'],
+    STORED_OBJECTS_GIT_ENV,
+  );
+  if (head.code !== 0 && head.code !== 1) throw new Error('Cannot read knowledge-base HEAD.');
+  return head.code === 0 ? head.stdout.trim() : '';
+}
+
+async function knowledgeRef(workspace: string) {
+  const ref = await gitRun(workspace, ['symbolic-ref', '-q', 'HEAD']);
+  if (ref.code === 1) return 'HEAD';
+  if (ref.code !== 0) throw new Error('Cannot read the knowledge-base branch.');
+  return ref.stdout.trim();
+}
+
+function commitFailure(command: string, result: GitRunResult) {
+  return new ToolOutputError(
+    `git ${command} failed: ${result.stderr || result.stdout || `exit ${result.code}`}`,
+  );
+}
+
+// Start from the captured parent so no unrelated entry in the real index can
+// enter either the scan or the commit. The empty tree also pins an unborn base.
+async function knowledgeTree(
+  workspace: string,
+  parent: string,
+  scope: string[],
+  staged: ReadonlyMap<string, string>,
+  env: Record<string, string>,
+) {
+  const run = async (args: string[], input?: Buffer) => {
+    const result = await gitRun(workspace, ['-c', 'core.splitIndex=false', ...args], env, {
+      input,
+    });
+    if (result.code !== 0) throw commitFailure(args[0]!, result);
+    return result.stdout.trim();
+  };
+  await run(['read-tree', parent || '--empty']);
+  const base = parent || (await run(['write-tree']));
+  const records = scope.map((spec) => {
+    const key = Buffer.from(spec.slice(':(top,literal)'.length)).toString('latin1');
+    return staged.get(key) ?? `0 ${'0'.repeat(base.length)}\t${key}`;
+  });
+  await run(
+    ['update-index', '-z', '--index-info'],
+    Buffer.from(records.join('\0') + '\0', 'latin1'),
+  );
+  const diff = await gitRun(
+    workspace,
+    ['diff', '--cached', '--quiet', '--ignore-submodules=none', base],
+    env,
+  );
+  if (diff.code !== 0 && diff.code !== 1)
+    throw new Error(`git staged read failed: exit ${diff.code}`);
+  return { base, tree: diff.code === 1 ? await run(['write-tree']) : null };
 }
 
 /**
@@ -263,16 +384,23 @@ export async function commitKnowledgeTrees(
       // A literal directory pathspec would still stage every file below it.
       const entry = await lstatNoFollow(wa.anchor, wa.prefix + file, { strict: true });
       if (entry && entry.kind !== 'file' && entry.kind !== 'symlink')
-        throw new Error('Cannot stage a knowledge directory or special file.');
+        throw new KnowledgeCommitRefusedError(
+          displayKnowledgePath(file) +
+            ' changed before staging. Nothing was committed. Review the changes and submit again.',
+        );
       (entry ? present : absent).push(':(top,literal)' + file);
     }
   }
   const roots = [...present, ...absent];
   const empty = { committed: false, commitSha: null, message: 'nothing to commit' };
   if (!roots.length) return empty;
+  const ref = await knowledgeRef(workspace);
+  const parent = await knowledgeHead(workspace);
   const before = await knowledgeIndex(workspace, roots);
+  const scratch = 'kb-index-' + randomUUID();
+  const env = { ...STORED_OBJECTS_GIT_ENV, GIT_INDEX_FILE: join(tmpdir(), scratch, 'index') };
+  await ensureDirNoFollow(tmpdir(), scratch, { mode: 0o700 });
   let staged: Map<string, string> | undefined;
-  let credentialWarning: string | null = null;
   try {
     // The commit snapshot already excluded recovery files. Combining the exclusions with
     // a single literal file can make Git silently skip an untracked addition.
@@ -282,7 +410,7 @@ export async function commitKnowledgeTrees(
     const mismatches: string[] = [];
     for (const file of paths) {
       const expected = opts.expected?.get(file);
-      if (expected && !(await matchesStagedKnowledge(workspace, staged, expected)))
+      if (expected && !(await matchesStagedKnowledge(workspace, staged, expected, scratch)))
         mismatches.push(file);
     }
     if (mismatches.length)
@@ -293,16 +421,21 @@ export async function commitKnowledgeTrees(
     if (!scope.length) return empty;
     const userEnv = await resolveGitEnv(opts.db, { userId: opts.userId, taskId: opts.taskId });
     const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-    const scan = await scanStagedCredentials(workspace, { pathspecs: scope, signal: opts.signal });
-    credentialWarning = stagedCredentialsWarning(scan);
+    const { base, tree } = await knowledgeTree(workspace, parent, scope, staged, env);
+    const scan = await scanStagedCredentials(workspace, {
+      base,
+      env,
+      pathspecs: scope,
+      signal: opts.signal,
+    });
+    const credentialWarning = stagedCredentialsWarning(scan);
     if (scan.hits.length || scan.omitted) {
       throw new KnowledgeCredentialError(
         'Commit refused. Remove the possible credentials from the named files (at the knowledge-base commit step you can also untick them) and submit again.\n\n' +
           credentialWarning,
       );
     }
-    // `git commit --only` takes the worktree bytes, and the scan read the index: a file
-    // written while the scan ran would be committed unscanned.
+    // Reopen for visible concurrent edits even though the tree already pins the scanned bytes.
     const drift = await gitRun(workspace, ['diff', '--name-only', '-z', '--', ...scope]);
     if (drift.code !== 0) throw new Error(`git diff failed (exit ${drift.code})`);
     // A staged deletion can reappear as an untracked file, even one ignored by Git.
@@ -323,23 +456,63 @@ export async function commitKnowledgeTrees(
         listKnowledgePaths([...changed]) +
           ' changed during the scan. Nothing was committed. Review the changes and submit again.',
       );
-    if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
+    const refused = await scopedCommitRefusal(workspace);
+    if (refused) throw new Error(refused);
+    if (!tree) return empty;
+    const identity = { ...STORED_OBJECTS_GIT_ENV, ...commitEnv };
+    const cleaned = await cleanCommitMessage(workspace, message);
+    const made = await gitRun(
+      workspace,
+      ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', cleaned],
+      identity,
+    );
+    if (made.code !== 0) throw commitFailure('commit', made);
+    const commitSha = made.stdout.trim();
+    if ((await knowledgeRef(workspace)) !== ref)
+      throw new KnowledgeCommitRefusedError(
+        'HEAD switched branches. Review the knowledge changes and submit again.',
+      );
+    const subject = cleaned.split('\n', 1)[0]!;
+    const moved = await gitRun(
+      workspace,
+      ['update-ref', '-m', `commit: ${subject}`, ref, commitSha, parent],
+      identity,
+    );
+    if (moved.code !== 0) {
+      // A lock failure alone does not mean another commit won the race.
+      if (!gitGaveNoAnswer(moved)) {
+        const actual = await gitRun(
+          workspace,
+          ['rev-parse', '-q', '--verify', ref],
+          STORED_OBJECTS_GIT_ENV,
+        );
+        if ((actual.code === 0 && actual.stdout.trim() !== parent) || (actual.code === 1 && parent))
+          throw new KnowledgeCommitRefusedError(
+            'HEAD moved. Review the knowledge changes and submit again.',
+          );
+      }
+      throw commitFailure('update-ref', moved);
+    }
+    // The real index supplied these exact entries, including deletions. Resetting
+    // them now could undo a later terminal add, even on one of the selected paths.
+    return {
+      committed: true,
+      commitSha,
+      message,
+      ...(credentialWarning ? { credentialWarning } : {}),
+    };
   } catch (error) {
     await restoreKnowledgeIndex(
       workspace,
       roots,
       before,
       staged ?? (await knowledgeIndex(workspace, roots)),
+      parent,
     );
     throw error;
+  } finally {
+    await removeNoFollow(tmpdir(), scratch, { recursive: true }).catch(() => false);
   }
-  const sha = await gitRun(workspace, ['rev-parse', 'HEAD']);
-  return {
-    committed: true,
-    commitSha: sha.code === 0 ? sha.stdout.trim() : null,
-    message,
-    ...(credentialWarning ? { credentialWarning } : {}),
-  };
 }
 
 interface KnowledgePath {
@@ -497,18 +670,29 @@ export function knowledgeRunBaseline(
   };
 }
 
-async function worktreeIdentity(worktree: string, file: string): Promise<string> {
+// During commit the same read must prove both the review digest and the staged
+// blob. Two separate worktree checks could each see a different rewrite.
+async function worktreeIdentity(
+  worktree: string,
+  file: string,
+  staged?: { oid: string; scratch: string },
+) {
+  const oid = staged?.oid;
   const { anchor, prefix } = workspaceAnchor(worktree);
   const rel = prefix + file;
   const entry = await lstatNoFollow(anchor, rel, { strict: true });
   if (!entry) return 'absent';
   const hash = createHash('sha256');
+  const blob =
+    oid && createHash(oid.length === 64 ? 'sha256' : 'sha1').update(`blob ${entry.stats.size}\0`);
   if (entry.kind === 'symlink') {
     const target = await readLinkNoFollow(anchor, rel, { strict: true });
     if (target === null || target.includes('\ufffd'))
       throw new Error('Cannot verify a knowledge-base link.');
+    if (blob && blob.update(target).digest('hex') !== oid) return null;
     return 'link:' + hash.update(target).digest('hex');
   }
+  if (oid && entry.kind !== 'file') return null;
   // Cleaning a directory pathspec can also match children that nobody reviewed.
   if (entry.kind !== 'file')
     throw new Error(
@@ -517,7 +701,27 @@ async function worktreeIdentity(worktree: string, file: string): Promise<string>
   const handle = await openFileNoFollow(anchor, rel, 'read', { strict: true });
   if (!handle) throw new Error('Cannot verify a knowledge-base file.');
   try {
-    for await (const chunk of handle.createReadStream({ autoClose: false })) hash.update(chunk);
+    for await (const chunk of handle.createReadStream({ autoClose: false })) {
+      hash.update(chunk);
+      if (blob) blob.update(chunk);
+    }
+    const raw = blob ? blob.digest('hex') : undefined;
+    if (staged && raw !== oid) {
+      // Git can normalize line endings. Verify a private copy against the raw
+      // blob before asking Git to convert it, without buffering a whole file.
+      const copy = join(staged.scratch, 'conversion');
+      await copyFileNoFollow(anchor, rel, tmpdir(), copy, { preserveMode: false, mode: 0o600 });
+      try {
+        const input = join(tmpdir(), copy);
+        const checked = await gitRun(worktree, ['hash-object', '--no-filters', '--', input]);
+        if (checked.code !== 0 || checked.stdout.trim() !== raw) return null;
+        // A non-deterministic clean filter can fail this comparison on every submit.
+        const converted = await gitRun(worktree, ['hash-object', `--path=${file}`, '--', input]);
+        if (converted.code !== 0 || converted.stdout.trim() !== oid) return null;
+      } finally {
+        await removeNoFollow(tmpdir(), copy);
+      }
+    }
     return entry.stats.mode + ':' + hash.digest('hex');
   } finally {
     await handle.close();

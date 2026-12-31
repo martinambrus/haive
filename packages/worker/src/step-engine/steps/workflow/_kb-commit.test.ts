@@ -1,17 +1,19 @@
+import { safeErrorMessage, serializeError } from '@haive/shared/logger';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { revertSkippedKnowledge } from '../../../queues/kb-skip.js';
+import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import * as gitCommit from '../../../repo/git-commit.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import {
+  KnowledgeCommitRefusedError,
   KB_PATHSPECS,
   commitKnowledgeTrees,
   fingerprintKnowledge,
@@ -358,7 +360,9 @@ describe('revertKnowledgeBase', () => {
     await writeFile(other, 'still here');
     await git(repo, ['add', '-N', '--', added(), other]);
     const err = new Error('original commit failure');
-    const commit = vi.spyOn(gitCommit, 'gitCommitStaged').mockImplementationOnce(async () => {
+    const run = gitExec.gitRun;
+    const commit = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1][0] !== 'commit-tree') return run(...args);
       await rm(added());
       throw err;
     });
@@ -382,6 +386,196 @@ describe('revertKnowledgeBase', () => {
     } finally {
       commit.mockRestore();
     }
+  });
+
+  const selected = KB_DIR + '/tracked.md';
+  const show = async (...args: string[]) => (await exec('git', ['-C', repo, ...args])).stdout;
+  const commitSelected = async (message = 'sync') => {
+    const empty = { findFirst: async () => null };
+    const review = await fingerprintKnowledge(repo, KB_PATHSPECS, 'commit');
+    return commitKnowledgeTrees({
+      workspace: repo,
+      paths: [selected],
+      expected: new Map(review.dirty.map((entry) => [entry.path, entry])),
+      message,
+      db: { query: { users: empty, tasks: empty } } as never,
+      taskId: 't',
+      userId: 'u',
+    });
+  };
+
+  it.for(['edit', 'credential'])(
+    'commits the scanned blob despite a last-moment %s',
+    async (kind, { onTestFinished }) => {
+      await makeRepo(true);
+      await git(repo, ['add', '--', added()]);
+      const late =
+        kind === 'edit' ? 'later edit' : 'password = "' + randomBytes(24).toString('hex') + '"';
+      const run = gitExec.gitRun;
+      let scanned: string | undefined;
+      const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (dir, args, env, io) => {
+        if (args.includes('--unified=0'))
+          scanned = (await run(dir, ['rev-parse', ':' + selected], env)).stdout;
+        if (args[0] === 'commit' || args[0] === 'commit-tree') await writeFile(tracked(), late);
+        return run(dir, args, env, io);
+      });
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
+      const result = await commitSelected();
+      expect(result.commitSha).toBe((await show('rev-parse', 'HEAD')).trim());
+      expect(await readFile(tracked(), 'utf8')).toBe(late);
+      expect(scanned).toBeDefined();
+      expect(await show('rev-parse', 'HEAD:' + selected)).toBe(scanned);
+      expect(await show('show', 'HEAD:' + selected)).toBe('declined edit\n');
+      expect(await show('diff', '--cached', '--name-only')).toBe(KB_DIR + '/added.md\n');
+      expect(await show('diff', '--name-only')).toBe(selected + '\n');
+    },
+  );
+
+  it('refuses a moved HEAD at publication and rolls back only its own staging', async ({
+    onTestFinished,
+  }) => {
+    await makeRepo(true);
+    await git(repo, ['add', '--', added()]);
+    const run = gitExec.gitRun;
+    let moved: string | undefined;
+    const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1][0] === 'commit' || args[1][0] === 'update-ref') {
+        await git(repo, ['commit', '--allow-empty', '--only', '-qm', 'other']);
+        moved = await show('rev-parse', 'HEAD');
+      }
+      return run(...args);
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    await expect(commitSelected()).rejects.toThrow(/HEAD/);
+    expect(await show('rev-parse', 'HEAD')).toBe(moved);
+    expect(await show('diff', '--cached', '--name-only')).toBe(KB_DIR + '/added.md\n');
+  });
+
+  it('restores a staged version that a competing commit did not take', async ({
+    onTestFinished,
+  }) => {
+    await makeRepo(true);
+    // A person staged their own version, then put the file back as HEAD has it.
+    await writeFile(tracked(), 'person staged\n');
+    await git(repo, ['add', '--', selected]);
+    await writeFile(tracked(), 'original\n');
+    const run = gitExec.gitRun;
+    const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1][0] === 'update-ref')
+        await git(repo, ['commit', '--allow-empty', '--only', '-qm', 'other']);
+      return run(...args);
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const empty = { findFirst: async () => null };
+    const review = await fingerprintKnowledge(repo, KB_PATHSPECS, 'commit');
+    await expect(
+      commitKnowledgeTrees({
+        workspace: repo,
+        paths: [selected, KB_DIR + '/added.md'],
+        expected: new Map(review.dirty.map((entry) => [entry.path, entry])),
+        message: 'sync',
+        db: { query: { users: empty, tasks: empty } } as never,
+        taskId: 't',
+        userId: 'u',
+      }),
+    ).rejects.toThrow(/HEAD/);
+    expect(await show('show', ':' + selected)).toBe('person staged\n');
+  });
+
+  it('reopens without staging a revert when a plain commit takes the knowledge entries', async ({
+    onTestFinished,
+  }) => {
+    await makeRepo(true);
+    const run = gitExec.gitRun;
+    const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+      if (args[1][0] === 'update-ref') await git(repo, ['commit', '-qm', 'other']);
+      return run(...args);
+    });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const error = await commitSelected().catch((err: unknown) => err);
+    expect.soft(error).toBeInstanceOf(KnowledgeCommitRefusedError);
+    expect(await show('log', '-1', '--format=%s')).toBe('other\n');
+    expect(await show('show', 'HEAD:' + selected)).toBe('declined edit\n');
+    expect(await show('diff', '--cached', '--name-only')).toBe('');
+  });
+
+  it('records only the knowledge subject in the reflog', async () => {
+    await makeRepo(true);
+    await commitSelected('sync knowledge\n\nDetails');
+    expect(await show('reflog', '-1', '--format=%gs')).toBe('commit: sync knowledge\n');
+  });
+
+  it('cleans knowledge message whitespace and keeps comment lines', async () => {
+    await makeRepo(true);
+    await commitSelected('sync  \n\n\n# keep \t\n\n\n  body  \n\n');
+    expect(await show('log', '-1', '--format=format:%B')).toBe('sync\n\n# keep\n\n  body\n');
+  });
+
+  it.for(['write-tree', 'commit-tree', 'update-ref'])(
+    'keeps the %s diagnosis for the reviewer and out of logs',
+    async (command, { onTestFinished }) => {
+      await makeRepo(true);
+      const run = gitExec.gitRun;
+      const spy = vi
+        .spyOn(gitExec, 'gitRun')
+        .mockImplementation(async (...args) =>
+          args[1].includes(command)
+            ? { code: 128, stdout: '', stderr: 'opaque diagnostic' }
+            : run(...args),
+        );
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
+      const error = await commitSelected().catch((err: unknown) => err);
+      expect.soft(safeErrorMessage(error)).toContain('opaque diagnostic');
+      expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+      expect(await show('diff', '--cached', '--name-only')).toBe('');
+    },
+  );
+
+  it('verifies a link checked out as a file with core.symlinks=false', async () => {
+    await makeRepo(false, false);
+    await symlink('old-target', tracked());
+    await git(repo, ['add', '--', selected]);
+    await git(repo, ['commit', '-qm', 'link']);
+    await git(repo, ['config', 'core.symlinks', 'false']);
+    await rm(tracked());
+    await git(repo, ['checkout', '--', selected]);
+    await writeFile(tracked(), 'new-target');
+    expect((await commitSelected()).committed).toBe(true);
+    expect(await show('ls-tree', 'HEAD', '--', selected)).toMatch(/^120000 blob /);
+    expect(await show('show', 'HEAD:' + selected)).toBe('new-target');
+  });
+
+  it('scans the captured credential even when the real index is swapped and restored', async ({
+    onTestFinished,
+  }) => {
+    await makeRepo(true);
+    const body = 'password = "' + randomBytes(24).toString('hex') + '"';
+    await writeFile(tracked(), body);
+    const scan = stagedCredentials.scanStagedCredentials;
+    const spy = vi
+      .spyOn(stagedCredentials, 'scanStagedCredentials')
+      .mockImplementationOnce(async (...args) => {
+        await git(repo, ['reset', '-q', 'HEAD', '--', selected]);
+        const result = await scan(...args);
+        await git(repo, ['add', '--', selected]);
+        return result;
+      });
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    await expect(commitSelected()).rejects.toThrow('credential assignment');
+    expect((await show('rev-parse', 'HEAD')).trim()).toBe(before.head);
+    expect(await show('diff', '--cached', '--name-only')).toBe('');
   });
 
   const scanEdits = ['edited', 'recreated', 'staged externally'];
@@ -447,7 +641,7 @@ describe('revertKnowledgeBase', () => {
     const index = async () => (await exec('git', ['-C', repo, 'ls-files', '-s'])).stdout;
     const original = await index();
     const empty = { findFirst: async () => null };
-    shim = await killGit(['commit']);
+    shim = await killGit(['commit-tree']);
     await expect(
       commitKnowledgeTrees({
         workspace: repo,

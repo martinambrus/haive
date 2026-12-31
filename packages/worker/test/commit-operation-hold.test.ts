@@ -2,9 +2,11 @@ import { execFile } from 'node:child_process';
 import { access, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { openDirNoFollow } from '@haive/shared/fs-safe';
+import { KB_DIR } from '@haive/shared/knowledge-paths';
+import { commitKnowledgeTrees } from '../src/step-engine/steps/workflow/_kb-commit.js';
+import { openDirNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { describe, expect, it } from 'vitest';
-import { gitCommitStaged, gitStageScopedPaths, wholeIndexRefusal } from '../src/repo/git-commit.js';
+import { gitCommitStaged, wholeIndexRefusal } from '../src/repo/git-commit.js';
 import { commitGitPreview, gitPreview } from '../src/repo/git-preview.js';
 import { commitRecorded } from '../src/step-engine/steps/onboarding/_stage-paths.js';
 import { gitTemplate } from './support/git-template.js';
@@ -71,6 +73,12 @@ async function commitAsPush(root: string, worktree: string): Promise<string[]> {
     await held.close();
   }
 }
+
+it('cleans recorded message whitespace and keeps comment lines', async () => {
+  const repo = await fixture();
+  await commitRecorded(repo, PLAN, 'recorded  \n\n\n# keep  ', GIT_ENV);
+  expect(await git(repo, ['log', '-1', '--format=format:%B'])).toBe('recorded\n\n# keep\n');
+});
 
 describe('a partial commit holds while a git operation is open', () => {
   it.each([
@@ -230,10 +238,20 @@ async function resolve(repo: string): Promise<void> {
   await git(repo, ['add', 'a.md']);
 }
 
-/** What `commitKnowledgeTrees` does. */
-async function commitScoped(repo: string): Promise<boolean> {
-  const scope = await gitStageScopedPaths(repo, ['b.md'], []);
-  return gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>, scope);
+const knowledgeFile = KB_DIR + '/entry.md';
+
+async function commitScoped(repo: string, deletion = false): Promise<boolean> {
+  if (!deletion) await writeFileNoFollow(repo, knowledgeFile, 'entry\n', { createParents: true });
+  const empty = { findFirst: async () => null };
+  const result = await commitKnowledgeTrees({
+    workspace: repo,
+    paths: [knowledgeFile],
+    message: 'chore: x',
+    db: { query: { users: empty, tasks: empty } } as never,
+    taskId: 't',
+    userId: 'u',
+  });
+  return result.committed;
 }
 
 const staged = async (repo: string) =>
@@ -249,19 +267,30 @@ describe('a scoped commit holds while a git operation is open', () => {
       `git scoped commit refused during an open ${word}; finish or abort it first`,
     );
     expect(await head(repo)).toBe(before);
-    expect(await staged(repo)).not.toContain('b.md');
+    expect(await staged(repo)).not.toContain(knowledgeFile);
   });
 
-  it('commits nothing already staged in a rebase', async () => {
+  it('holds a staged knowledge deletion during a rebase even when no add is needed', async () => {
     const repo = await fixture();
-    // git will not start a rebase over a staged change, so it is staged once the rebase has stopped.
+    await commitScoped(repo);
     await expect(git(repo, ['rebase', '-x', 'false', 'HEAD~1'])).rejects.toThrow();
-    await git(repo, ['add', 'b.md']);
+    await git(repo, ['rm', '--', knowledgeFile]);
     const before = await head(repo);
-    await expect(
-      gitCommitStaged(repo, 'chore: x', GIT_ENV as Record<string, string>, ['b.md']),
-    ).rejects.toThrow('git scoped commit refused during an open rebase');
+    await expect(commitScoped(repo, true)).rejects.toThrow(
+      'git scoped commit refused during an open rebase',
+    );
     expect(await head(repo)).toBe(before);
+    expect(await staged(repo)).toContain(knowledgeFile);
+  });
+
+  it('commits knowledge on a detached HEAD without moving the branch', async () => {
+    const repo = await fixture();
+    const before = await head(repo);
+    await git(repo, ['checkout', '--detach']);
+    expect(await commitScoped(repo)).toBe(true);
+    expect(await git(repo, ['rev-parse', 'HEAD^'])).toBe(before);
+    expect(await git(repo, ['rev-parse', 'main'])).toBe(before);
+    expect(await git(repo, ['show', 'HEAD:' + knowledgeFile])).toBe('entry\n');
   });
 
   it('a linked worktree mid-rebase is refused', async () => {

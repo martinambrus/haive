@@ -46,17 +46,14 @@ describe('commit read decisions with a fake git seam', () => {
     expectNoWrite();
   });
 
-  describe.each(['whole index', 'scoped changes'] as const)('%s', (scope) => {
-    it.each(codes)('rejects a merge read with exit %i', async (code) => {
-      const paths = scope === 'scoped changes' ? ['owned'] : undefined;
-      vi.mocked(gitRun)
-        .mockResolvedValueOnce({ code: paths ? 1 : 0, stdout: '', stderr: '' })
-        .mockResolvedValueOnce(failure(code));
-      await expect(gitCommitStaged('/unit/repo', 'commit', undefined, paths)).rejects.toThrow(
-        'git merge read failed: git rev-parse --git-path MERGE_HEAD failed in /unit/repo: opaque diagnostic',
-      );
-      expectNoWrite();
-    });
+  it.each(codes)('rejects a merge read with exit %i', async (code) => {
+    vi.mocked(gitRun)
+      .mockResolvedValueOnce({ code: 0, stdout: '', stderr: '' })
+      .mockResolvedValueOnce(failure(code));
+    await expect(gitCommitStaged('/unit/repo', 'commit')).rejects.toThrow(
+      'git merge read failed: git rev-parse --git-path MERGE_HEAD failed in /unit/repo: opaque diagnostic',
+    );
+    expectNoWrite();
   });
 });
 

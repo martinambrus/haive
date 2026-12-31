@@ -18,6 +18,7 @@ import { schema, type Database } from '@haive/database';
 import { safeErrorMessage } from '@haive/shared/logger';
 import { inArray } from 'drizzle-orm';
 import { RULES_FILE_READ_CAP } from '@haive/shared/rules-files';
+import { cleanCommitMessage } from '../../../repo/git-commit.js';
 import { GIT_MAX_BUFFER, gitExec, gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import {
   GitOperationUnreadableError,
@@ -1286,10 +1287,11 @@ export async function commitRecorded(
       return [];
     }
     const tree = (await run(['write-tree'], temp)).stdout.trim();
+    const cleaned = await cleanCommitMessage(cwd, message);
     const commit = (
-      await run(['commit-tree', tree, ...(parent !== '' ? ['-p', parent] : []), '-m', message])
+      await run(['commit-tree', tree, ...(parent !== '' ? ['-p', parent] : []), '-m', cleaned])
     ).stdout.trim();
-    const subject = message.split('\n')[0]!;
+    const subject = cleaned.split('\n')[0]!;
     await run(['update-ref', '-m', `commit: ${subject}`, 'HEAD', commit, parent]);
     onCommitted?.(commit);
     // The commit has landed; a real index another writer holds locked is retried, then reported.

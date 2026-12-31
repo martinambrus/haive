@@ -545,6 +545,9 @@ describe('a KB review that did not finish', () => {
       notice: true,
       reuseFormValues: true,
     });
+    await expect(result).rejects.toThrow(
+      'left uncommitted for the knowledge-base commit step (11b)',
+    );
     expect(stamps).toHaveLength(0);
     expect(await run('ls-files', '-s')).toBe('');
     const { fresh, next } = await restartDuringReopen(detected, result, db);
@@ -573,6 +576,9 @@ describe('a KB review that did not finish', () => {
     await expect(result).rejects.toThrow(file);
     await expect(result).rejects.toThrow('credential assignment');
     await expect(result).rejects.not.toThrow(value);
+    await expect(result).rejects.toThrow(
+      'left uncommitted for the knowledge-base commit step (11b)',
+    );
     expect(stamps).toHaveLength(0);
     expect(await run('ls-files', '-s')).toBe('');
     const { fresh, next } = await restartDuringReopen(detected, result, db);

@@ -17,6 +17,11 @@ A refused decision can request `ReopenStepFormError({ reuseFormValues: true })`:
 `reconcileReusedFormValues` and default overlay prefill the refreshed form, excluding human-only
 fields. These freshly submitted values take precedence over reconciled defaults, including an explicit "none". It still parks with null answers and a fresh marker, so only a new submit can continue.
 
+A refused knowledge commit holds the review across a restart. 11b parks as `waiting_cli`
+with no CLI run so boot preserves the selection in `detect_output`. It refreshes the diff
+before showing the form again. 01e keeps its original `detect_output` so resubmission
+still checks the proposal measured before and after the agent ran.
+
 **Nothing starts before the configuration store answers.** `bootstrap()` runs through
 `retryWhileConfigUnavailable` (see [Error diagnostics](error-diagnostics.md), "Configuration store
 outage"), and the step engine, the sandbox reap, the reconcile, the queues, the module jobs and

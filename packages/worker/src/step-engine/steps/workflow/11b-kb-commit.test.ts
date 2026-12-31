@@ -386,6 +386,49 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
   });
 
+  it.for(['rewrite', 'directory', 'fifo'])(
+    'reopens review for a %s between staging and the scan',
+    async (kind, { onTestFinished }) => {
+      const { dir, ctx } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      await write(dir, revised, 'reviewed');
+      const detected = await kbCommitStep.detect!(ctx);
+      const head = await git(dir, ['rev-parse', 'HEAD']);
+      const stage = gitCommit.gitStageScopedPaths;
+      vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+        if (kind === 'rewrite') await write(dir, revised, 'unreviewed');
+        const scope = await stage(...args);
+        const target = path.join(dir, revised);
+        await rm(target);
+        if (kind === 'directory') await mkdir(target);
+        else if (kind === 'fifo') await exec('mkfifo', [target]);
+        else await write(dir, revised, 'reviewed');
+        return scope;
+      });
+      if (kind === 'rewrite') {
+        // Restore the staged bytes after the identity read so the later drift check sees no change.
+        const scan = stagedCredentials.scanStagedCredentials;
+        vi.spyOn(stagedCredentials, 'scanStagedCredentials').mockImplementationOnce(
+          async (...args) => {
+            await write(dir, revised, 'unreviewed');
+            return scan(...args);
+          },
+        );
+      }
+      await expect(
+        kbCommitStep.apply(
+          stubCtx,
+          applyArgs(detected, { commit: true, additionalPaths: [revised] }),
+        ),
+      ).rejects.toMatchObject({
+        name: 'ReopenStepFormError',
+        message: expect.stringContaining(revised),
+      });
+      expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+      expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+    },
+  );
+
   it('reopens 11b for an edit and a recreated deletion just before git add', async ({
     onTestFinished,
   }) => {
@@ -441,16 +484,17 @@ describe('11b knowledge changes', () => {
   });
 
   it.for(['exceeds the Git output buffer', 'fails'])(
-    'commits unchanged bytes even when reading the staged blob %s',
+    'warns and commits unchanged bytes when reading the staged patch %s',
     async (fault, { onTestFinished }) => {
       const { dir, ctx } = await setup();
       onTestFinished(() => rm(dir, { recursive: true, force: true }));
       const file = KB + '/résumé.md';
       await write(dir, file, 'reviewed');
       const detected = await kbCommitStep.detect!(ctx);
+      const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
       const run = gitExec.gitRun;
       vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args, env, io) => {
-        if (args[0] !== 'cat-file' || args[1] !== 'blob') return run(cwd, args, env, io);
+        if (args[0] !== 'diff' || !args.includes('--unified=0')) return run(cwd, args, env, io);
         if (fault === 'fails') return { code: 128, stdout: '', stderr: '' };
         return run(cwd, args, env, { ...io, maxBuffer: 4 });
       });
@@ -458,6 +502,9 @@ describe('11b knowledge changes', () => {
         stubCtx,
         applyArgs(detected, { commit: true, additionalPaths: [file] }),
       );
+      expect(warn).toHaveBeenCalledWith(stubCtx, [
+        expect.stringContaining(fault === 'fails' ? 'unreadable' : 'oversized'),
+      ]);
       expect(await git(dir, ['show', 'HEAD:' + file])).toBe('reviewed');
     },
   );
@@ -843,6 +890,35 @@ describe('11b knowledge changes', () => {
     expect(output).toMatchObject({ written: [lesson], deleted: [old] });
     const committed = await git(dir, ['diff', '--name-only', head.trim(), 'HEAD']);
     expect(committed.includes(old)).toBe(committed.includes(lesson));
+  });
+
+  it('keeps a verified replacement automatic alongside an unhashed replay', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx, fake } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const replay = '.haive-data/learnings/replayed.md';
+    await write(dir, lesson, 'replacement');
+    await write(dir, replay, 'replayed');
+    await rm(path.join(dir, old));
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      stepId: '11-phase-8-learning',
+      round: 1,
+      status: 'done',
+      output: {
+        written: [replay, lesson],
+        deleted: [old, lesson],
+        knowledgeWriteHashes: {
+          [lesson]: createHash('sha256').update('replacement').digest('hex'),
+        },
+      },
+    });
+    const detected = await kbCommitStep.detect!(ctx);
+    expect(detected.automatic).toEqual([lesson]);
+    await write(dir, lesson, 'later edit');
+    expect((await kbCommitStep.detect!(ctx)).automatic).toEqual([]);
   });
 
   it('commits legacy learning replacements, updates and deletions together', async ({

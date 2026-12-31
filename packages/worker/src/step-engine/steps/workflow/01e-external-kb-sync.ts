@@ -12,6 +12,7 @@ import { isListableName } from './_impl-changes.js';
 import { hasAnyKey, parseAgentJson } from './_agent-json.js';
 import {
   KB_PATHSPECS,
+  KnowledgeCommitRefusedError,
   commitKnowledgeTrees,
   warnKnowledgeScan,
   captureKnowledge,
@@ -496,6 +497,11 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         userId: ctx.userId,
         taskId: ctx.taskId,
         signal: ctx.signal,
+      }).catch((error: unknown) => {
+        if (error instanceof KnowledgeCommitRefusedError)
+          error.message +=
+            '\n\nOn resubmission, any file that differs from the original proposal is left uncommitted for the knowledge-base commit step (11b).';
+        throw error;
       });
       await warnKnowledgeScan(ctx, result);
       if (result.left?.length) {

@@ -63,7 +63,9 @@ function context(repo: string): StepContext {
   } as unknown as StepContext;
 }
 const mutations = () =>
-  vi.mocked(gitRun).mock.calls.filter(([, args]) => ['add', 'commit'].includes(args[0]!));
+  vi
+    .mocked(gitRun)
+    .mock.calls.filter(([, args]) => ['add', 'commit', 'commit-tree'].includes(args[0]!));
 const knowledge = (workspace: string) =>
   commitKnowledgeTrees({
     paths: [KB_DIR + '/entry.md'],

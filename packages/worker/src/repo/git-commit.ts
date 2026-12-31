@@ -98,39 +98,34 @@ export async function gitStageScopedPaths(
   return [...kept, ...scope];
 }
 
-/** Commit the whole index, or only the supplied paths after the caller stages them.
- *  Scoped commits leave unrelated staged work alone and refuse an open merge, rebase,
- *  cherry-pick or revert. A whole-index commit refuses the last three and concludes a merge.
+// commit-tree stores the message verbatim. Match the whitespace cleanup of
+// git commit -m while preserving lines that start with a comment character.
+export async function cleanCommitMessage(cwd: string, message: string): Promise<string> {
+  const cleaned = await gitRun(cwd, ['stripspace'], undefined, { input: Buffer.from(message) });
+  if (cleaned.code !== 0)
+    throw new ToolOutputError(
+      `git stripspace failed: ${cleaned.stderr || cleaned.stdout || `exit ${cleaned.code}`}`,
+    );
+  return cleaned.stdout;
+}
+
+/** Commit the whole index. Refuse an open rebase, cherry-pick or revert and conclude a merge.
  *  A failed read is never an empty index, and a failed commit is never a no-op, regardless of
  *  git's display copy. */
 export async function gitCommitStaged(
   cwd: string,
   message: string,
   env?: Record<string, string>,
-  paths?: readonly string[],
 ): Promise<boolean> {
-  if (paths?.length === 0) throw new Error('git scoped commit requires at least one path');
-  const scope = paths ? ['--', ...paths] : [];
-  const staged = await gitRun(cwd, [
-    'diff',
-    '--cached',
-    '--quiet',
-    '--ignore-submodules=none',
-    ...scope,
-  ]);
+  const staged = await gitRun(cwd, ['diff', '--cached', '--quiet', '--ignore-submodules=none']);
   if (staged.code !== 0 && staged.code !== 1) {
     throw new ToolOutputError(`git staged read failed: ${staged.stderr || staged.stdout}`);
   }
   const open = await openGitOperation(cwd);
-  if (open !== null && (paths || open !== 'MERGE_HEAD'))
-    throw new Error(refusal(paths ? 'scoped commit' : 'commit', open));
+  if (open !== null && open !== 'MERGE_HEAD') throw new Error(refusal('commit', open));
   // Git needs no staged change to conclude a merge.
   if (staged.code === 0 && open !== 'MERGE_HEAD') return false;
-  const commit = await gitRun(
-    cwd,
-    ['commit', ...(paths ? ['--only'] : []), '-m', message, ...scope],
-    env,
-  );
+  const commit = await gitRun(cwd, ['commit', '-m', message], env);
   if (commit.code !== 0) {
     throw new ToolOutputError(`git commit failed: ${commit.stderr || commit.stdout}`);
   }
