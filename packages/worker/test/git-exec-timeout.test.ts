@@ -223,9 +223,10 @@ describe('a git that hangs', () => {
     expect(serializeError(quiet)).toMatchObject({ message: 'git rev-parse timed out after 0 s' });
     const failed = await gitExec(['rev-parse', 'HEAD'], {
       cwd: dir,
+      timeout: 0,
       env: await fakeGit('noisy-bin', 'printf private-output >&2; exit 3'),
     }).catch((error: unknown) => error);
-    expect(failed).toBeInstanceOf(Error);
+    expect(failed).toMatchObject({ code: 3, stderr: 'private-output' });
     expect(JSON.stringify(serializeError(failed))).not.toContain('private-output');
   });
 
