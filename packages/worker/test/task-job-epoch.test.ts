@@ -16,6 +16,7 @@ import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
 import { RevivalBusy } from '../src/queues/_revive-check.js';
 import * as runList from '../src/queues/run-list.js';
 import * as stepOwnership from '../src/step-engine/step-ownership.js';
+import * as engine from '../src/step-engine/index.js';
 import { advanceStep } from '../src/step-engine/index.js';
 import { runtimeAdmission } from '../src/sandbox/runtime-admission.js';
 import { PROVIDER_FATAL_HEADLINES } from '../src/queues/cli-exec/failure-class.js';
@@ -99,6 +100,8 @@ function comparisons(node: unknown, acc: Comparison[] = []): Comparison[] {
 const h = vi.hoisted(() => {
   const state = {
     taskEpoch: 5,
+    persistRows: false,
+    onTaskWrite: (_patch: Record<string, unknown>) => {},
     /** Reads answer empty instead of stopping the job. */
     readsAnswer: false,
     onSelect: (() => {}) as () => void,
@@ -319,11 +322,24 @@ const db = {
                 throw new Error('the hint write failed');
               }
               const guarded = values.includes('pending') && values.includes('skipped');
-              return guarded && !h.state.sourceOwned ? [] : [{ id: 'ts-1' }];
+              if (guarded && !h.state.sourceOwned) return [];
+              if (h.state.persistRows) {
+                h.state.existingRow = { ...h.state.existingRow, ...patch };
+                return [h.state.existingRow];
+              }
+              return [{ id: 'ts-1' }];
             }
+            h.state.onTaskWrite(patch);
             const write = taskMatches(cond);
             h.state.taskWrites.push(write);
-            if (write.landed) h.state.landedTaskPatches.push(patch);
+            if (write.landed) {
+              h.state.landedTaskPatches.push(patch);
+              if (h.state.persistRows && typeof patch.status === 'string') {
+                h.state.taskStatus = patch.status;
+                if (typeof patch.currentStepId === 'string')
+                  h.state.currentStepId = patch.currentStepId;
+              }
+            }
             return write.landed ? [{ id: 'task-1' }] : [];
           },
         }),
@@ -359,7 +375,6 @@ vi.mock('bullmq', async (importOriginal) => ({
 vi.mock('../src/step-engine/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/step-engine/index.js')>()),
   upsertRow: vi.fn(async () => h.state.parkRow),
-  advanceStep: vi.fn(async () => ({ status: 'superseded', row: h.state.parkRow })),
 }));
 vi.mock('../src/sandbox/runtime-admission.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/runtime-admission.js')>()),
@@ -505,12 +520,18 @@ stepRegistry.register({
 } as StepDefinition);
 
 beforeEach(() => {
+  vi.spyOn(engine, 'advanceStep').mockImplementation(async () => ({
+    status: 'superseded',
+    row: h.state.parkRow as never,
+  }));
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
 });
 
 afterEach(() => {
   h.state.taskEpoch = 5;
+  h.state.persistRows = false;
+  h.state.onTaskWrite = () => {};
   h.state.readsAnswer = false;
   h.state.onSelect = () => {};
   h.state.onRead = () => {};
@@ -547,7 +568,6 @@ afterEach(() => {
   h.state.laterModuleRows = null;
   h.state.moduleReads = 0;
   vi.restoreAllMocks();
-  vi.mocked(advanceStep).mockClear();
   setContainerCleanupRunner(null);
 });
 
@@ -564,9 +584,27 @@ describe('infrastructure failures in a task job', () => {
     h.state.currentStepId = stepId;
   });
 
-  afterEach(() => {
-    vi.mocked(advanceStep).mockReset();
-  });
+  // These deliveries use the real runner and retain the committed step between attempts.
+  function realPass(id: string) {
+    vi.mocked(advanceStep).mockRestore();
+    h.state.persistRows = true;
+    h.state.currentStepId = id;
+    const step = stepRegistry.require(id);
+    h.state.existingRow = {
+      id: 'ts-1',
+      taskId: 'task-1',
+      stepId: id,
+      round: 0,
+      runSeq: step.metadata.index,
+      status: 'pending',
+      detectOutput: null,
+      formSchema: null,
+      formValues: null,
+      waitingStartedAt: null,
+      iterationCount: 0,
+    };
+    return step;
+  }
 
   function failQuery(error: Error) {
     vi.spyOn(db, 'select').mockImplementationOnce(() => {
@@ -736,16 +774,55 @@ describe('infrastructure failures in a task job', () => {
     expect(advanceStep).toHaveBeenCalledTimes(epoch === 5 ? 1 : 0);
   });
 
-  it('leaves a committed START claim to recovery without running the first step twice', async () => {
+  it('finishes a claimed START form park on redelivery without replacing its marker', async () => {
+    const first = realPass('epoch-chain-first');
     h.state.taskStatus = 'queued';
+    h.state.existingRow!.formSchema = { title: 'Review', fields: [], submitAction: 'retry' };
+    const apply = vi.spyOn(first, 'apply');
     const start = job({}, TASK_JOB_NAMES.START);
     const error = fault('40P01');
-    vi.mocked(advanceStep).mockRejectedValueOnce(error);
+    h.state.onTaskWrite = (patch) => {
+      if (patch.status === 'waiting_user') throw error;
+    };
     await expect(deliver(start)).rejects.toBe(error);
-    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(h.state.existingRow).toMatchObject({
+      status: 'waiting_form',
+      waitingStartedAt: expect.any(Date),
+    });
+    const marker = h.state.existingRow!.waitingStartedAt;
     expect(h.state.taskStatus).toBe('running');
-    expect(h.state.events).toEqual(['task.running']);
-    expect(advanceStep).toHaveBeenCalledOnce();
+    h.state.onTaskWrite = () => {};
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(h.state.taskStatus).toBe('waiting_user');
+    expect(h.state.events).toEqual(['task.running', 'step.waiting_form']);
+    expect(h.state.existingRow!.waitingStartedAt).toBe(marker);
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each([5, 6])('recovers a claimed START only at its original epoch (now %i)', async (epoch) => {
+    h.state.taskStatus = 'queued';
+    h.state.currentStepId = 'epoch-chain-first';
+    const start = job({ epoch: 5 }, TASK_JOB_NAMES.START);
+    const error = fault('40P01');
+    vi.mocked(advanceStep)
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce({
+        status: 'done',
+        row: { id: 'ts-1', round: 0 },
+        output: null,
+      } as never);
+    await expect(deliver(start)).rejects.toBe(error);
+    h.state.taskEpoch = epoch;
+    await deliver({ ...start, attemptsMade: 1 } as Job);
+    expect(h.state.events.filter((e) => e === 'task.running')).toHaveLength(1);
+    expect(advanceStep).toHaveBeenCalledTimes(epoch === 5 ? 2 : 1);
+    if (epoch === 5) {
+      expect(h.state.add).toHaveBeenCalledWith(
+        TASK_JOB_NAMES.ADVANCE_STEP,
+        expect.objectContaining({ stepId: 'epoch-chain-next', epoch: 5 }),
+        expect.anything(),
+      );
+    } else expect(h.state.add).not.toHaveBeenCalled();
   });
 });
 

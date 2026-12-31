@@ -571,9 +571,11 @@ already `done` read the chain as moved and was dropped, leaving a `running` task
 START that throws before its claim fails the task only while it is still `queued` at
 the epoch it read, since a Retry can re-queue the task in between, and fails nothing when it could
 not read the task at all; `markTaskFailed` never writes over `cancelled` or `completed` from any
-caller. Once START has claimed, its redelivery is
-no longer a recovery path: a START that dies after the claim is recovered by the reconcile and the
-re-driver above, as any advance is.
+caller. After a successful claim, an infrastructure retry saves the first step and epoch on
+START. Redelivery takes the advance hold and resumes that step at the original epoch with the
+remaining attempts. A form already parked on a still-running task needs only its task hand-off,
+so the original marker survives. A crash before the job saves its claim leaves the reconcile
+and the re-driver above responsible for recoverable rows.
 
 **A duplicate delivery re-drives the hand-off the step finished with.** A loop_back hand-off for a
 round the task has already left, or one whose fix-loop gate is already parked, is refused before it

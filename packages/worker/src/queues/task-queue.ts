@@ -313,7 +313,7 @@ interface HeldTask {
   /** The epoch the job read the task at, before resolving the rest of its context. */
   readEpoch?: number;
   /** A START's claim landed, so the task is one this job started. */
-  claimed?: boolean;
+  claimedStepId?: string;
   /** The queue gives this job no further attempt after this one. */
   lastAttempt: boolean;
   retry: boolean;
@@ -3806,7 +3806,7 @@ async function handleStartTask(
     );
     return;
   }
-  held.claimed = true;
+  held.claimedStepId = first.metadata.id;
   let startProviders: CliProviderRecord[] | undefined;
   await checkPinnedStepPersonas({
     db,
@@ -3961,6 +3961,9 @@ async function handleAdvanceStep(
     throw new Error('advance-step requires stepId');
   }
 
+  // A claimed START owes only a running task its first hand-off. A park that
+  // committed despite a lost reply must keep its marker and its waiting status.
+  if (held.claimedStepId && ctx.status !== 'running') return;
   const round = payload.round ?? 0;
 
   // Every advance with no answer is queued for the step the task points at, so one for a step and
@@ -4163,19 +4166,24 @@ async function handleAdvanceStep(
     return;
   }
 
+  // The step parked before START lost the task write. Finish that hand-off
+  // without offering a new form or invalidating an answer in flight.
+  const resumePark =
+    held.claimedStepId && existing?.status === 'waiting_form' && existing.waitingStartedAt != null;
   const stale = staleSubmitAction(existing, payload.formValues != null, jobTimestamp, ctx.status);
   if (stale !== 'proceed') {
     logger.warn(
       { taskId: ctx.taskId, stepId: payload.stepId, round, jobId, stale },
       'advance-step skipped: a submit sent before this form was reopened',
     );
-    if (stale === 'repark' && existing) {
-      await handleResult(db, ctx, payload.stepId, {
-        status: 'waiting_form',
-        row: existing,
-        formSchema: existing.formSchema as FormSchema,
-      });
-    }
+    if (stale === 'drop') return;
+  }
+  if ((resumePark || stale === 'repark') && existing) {
+    await handleResult(db, ctx, payload.stepId, {
+      status: 'waiting_form',
+      row: existing,
+      formSchema: existing.formSchema as FormSchema,
+    });
     return;
   }
 
@@ -5793,10 +5801,17 @@ async function takeStepHold(key: string): Promise<() => void> {
 /** One task-queue job. The hold is taken outside the job's own try: a deferral is not a failure,
  *  and that catch fails the task. */
 export async function processTaskJob(job: Job<TaskWorkerPayload>, token?: string): Promise<void> {
+  // Only a START that already claimed its first step carries that step and epoch.
+  // Resume it under the same hold and attempt budget as an ordinary advance.
+  const payload = job.data as TaskJobPayload;
+  const claimedStepId =
+    job.name === TASK_JOB_NAMES.START && payload.epoch != null ? payload.stepId : undefined;
   const release =
-    job.name === TASK_JOB_NAMES.ADVANCE_STEP ? await holdStepAdvance(job, token) : null;
+    job.name === TASK_JOB_NAMES.ADVANCE_STEP || claimedStepId
+      ? await holdStepAdvance(job, token)
+      : null;
   try {
-    await runTaskJob(job);
+    await runTaskJob(job, claimedStepId);
   } catch (err) {
     if (err instanceof RevivalBusy || err instanceof MaintenanceStateUnreadable) {
       logger.info(
@@ -5853,9 +5868,15 @@ async function fenceTaskRetry(
   // START, first submits and clarifications can arrive unstamped. Persist the
   // original pickup epoch, never a later reset's, across backoff and worker death.
   // Before the first successful task read there is no ownership to preserve.
-  if (payload.epoch != null || held.readEpoch === undefined) return true;
+  if (held.readEpoch === undefined) return true;
+  if (payload.epoch != null && (!held.claimedStepId || payload.stepId === held.claimedStepId))
+    return true;
   try {
-    await job.updateData({ ...payload, epoch: held.readEpoch });
+    await job.updateData({
+      ...payload,
+      epoch: held.readEpoch,
+      ...(held.claimedStepId ? { stepId: held.claimedStepId, round: 0 } : {}),
+    });
     return true;
   } catch (err) {
     logger.warn(
@@ -5866,13 +5887,14 @@ async function fenceTaskRetry(
   }
 }
 
-async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
+async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): Promise<void> {
   const db = getDb();
   const payload = job.data as TaskJobPayload;
   const held: HeldTask = {
     lastAttempt: (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1),
     retry: job.attemptsMade > 0,
     expectedEpoch: payload.epoch,
+    claimedStepId,
   };
   try {
     if (job.name === RESTORE_CLEANUP) {
@@ -5904,9 +5926,9 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
       return;
     }
 
-    if (job.name === TASK_JOB_NAMES.START) {
+    if (job.name === TASK_JOB_NAMES.START && !claimedStepId) {
       await handleStartTask(db, payload, held);
-    } else if (job.name === TASK_JOB_NAMES.ADVANCE_STEP) {
+    } else if (job.name === TASK_JOB_NAMES.ADVANCE_STEP || claimedStepId) {
       await handleAdvanceStep(db, payload, job.id, job.timestamp, held).catch((err: unknown) => {
         if (!(err instanceof NewWorkHeld)) throw err;
         logger.info(
@@ -5955,7 +5977,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
       // An unstamped job whose task read failed has no epoch at which it may write.
       const epoch = held.ctx?.orchestrationEpoch ?? payload.epoch ?? held.readEpoch;
       // A START that claimed nothing holds no task: it fails only one nobody has started.
-      const unclaimed = job.name === TASK_JOB_NAMES.START && !held.claimed;
+      const unclaimed = job.name === TASK_JOB_NAMES.START && !held.claimedStepId;
       if (epoch !== undefined) {
         if (deadTask) {
           const dead = await markTaskDeadFromJob(
