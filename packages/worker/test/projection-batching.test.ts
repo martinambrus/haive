@@ -1,3 +1,4 @@
+import { serializeError } from '@haive/shared/logger';
 import { vi, expect, it } from 'vitest';
 import { writeFile, readFile, rename, unlink, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -18,6 +19,7 @@ import {
 } from '../src/project-state/set-aside.js';
 const calls = vi.hoisted(() => ({
   count: 0,
+  failDiff: false,
   afterRewrite: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock('../src/repo/git-exec.js', async (original) => {
@@ -26,6 +28,8 @@ vi.mock('../src/repo/git-exec.js', async (original) => {
     ...real,
     gitRun: (...args: Parameters<typeof real.gitRun>) => {
       calls.count++;
+      if (calls.failDiff && args[1].includes('--cached') && args[1].includes('-R'))
+        return Promise.resolve({ code: 128, stdout: '', stderr: ' private diff output ' });
       return real.gitRun(...args);
     },
   };
@@ -149,4 +153,20 @@ it('reads an entire committed state tree with one listing and one blob batch', a
   calls.count = 0;
   expect(await readStateTree(dir, 'HEAD')).toEqual(renderProjectState(data));
   expect(calls.count).toBe(2);
+});
+
+it('keeps staged diff output in the failure and out of the log', async () => {
+  const { dir, data } = await fixture.copy();
+  await writeFile(join(dir, plan), 'pending');
+  await git(dir, ['add', plan]);
+  calls.failDiff = true;
+  try {
+    const err = await setAsideHaiveProjections(fixtureDb(data), 'repo', dir).catch(
+      (e: unknown) => e,
+    );
+    expect(err).toMatchObject({ message: 'git diff failed: private diff output' });
+    expect(serializeError(err)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+  } finally {
+    calls.failDiff = false;
+  }
 });
