@@ -1071,9 +1071,15 @@ export interface ScanAncestry {
 }
 export type ScanGitRead<T> = { ok: true; value: T } | { ok: false; reason: string };
 
+export interface ScanSourceRefs {
+  refs: ScanSourceRef[];
+  /** Listed entries rejected by Haive ref-name validation. */
+  skipped: number;
+}
+
 export interface StepHostServices {
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
-  listSourceRefs(): Promise<ScanGitRead<ScanSourceRef[]>>;
+  listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
   /** Named refs supply bounded history; oids are immutable operands, never re-resolved names. */
   isAncestor(

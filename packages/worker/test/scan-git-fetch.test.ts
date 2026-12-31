@@ -253,7 +253,7 @@ it('authenticates HTTP via the existing helper with no token in argv, results or
         const { listSourceRefs, resolveSourceTip } =
           await import('../src/repo/scan-git-ancestry.js');
         expect((await resolveSourceTip(w, options, 'main')).oid).toBe(commits[5]);
-        expect((await listSourceRefs(w, options)).some((r) => r.name === 'main')).toBe(true);
+        expect((await listSourceRefs(w, options)).refs.some((r) => r.name === 'main')).toBe(true);
         const result = await fetchScanRefs(w, {
           ...options,
           until: { commit: commits[1]! },
@@ -700,7 +700,7 @@ it('R4 resolves moving source tips, refuses missing names and bounds listings', 
     await expect(resolveSourceTip(w, binding(), 'absent')).rejects.toThrow('absent');
     await expect(listSourceRefs(w, { ...binding(), maxEntries: 1 })).rejects.toThrow('entry');
     await expect(listSourceRefs(w, { ...binding(), maxOutputBytes: 16 })).rejects.toThrow();
-    const refs = await listSourceRefs(w, binding());
+    const { refs } = await listSourceRefs(w, binding());
     expect(refs.some((r) => r.kind === 'tag' && r.name === 'release')).toBe(true);
     expect(refs.some((r) => r.kind === 'branch' && r.name === 'main' && r.oid === advanced)).toBe(
       true,
@@ -746,4 +746,15 @@ it('R4 validates immutable operands and source branch names before any Git comma
     isAncestor({ run }, { ...binding(), refs: [branch()] }, '--bad', commits[5]!),
   ).rejects.toThrow('SHA');
   expect(run).not.toHaveBeenCalled();
+});
+
+it('R4 skips rejected source refs and counts them', async () => {
+  const { listSourceRefs } = await import('../src/repo/scan-git-ancestry.js');
+  git(binding().localPath, 'update-ref', 'refs/heads/HEAD', commits[5]!);
+  await use(async (w) => {
+    const result = await listSourceRefs(w, binding());
+    expect(result).toMatchObject({ skipped: 1 });
+    expect(result.refs.some((r) => r.name === 'main')).toBe(true);
+    expect(result.refs.some((r) => r.kind === 'branch' && r.name === 'HEAD')).toBe(false);
+  });
 });

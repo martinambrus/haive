@@ -1,4 +1,4 @@
-import type { ScanSourceRef, ScanAncestry } from '@haive/shared/step';
+import type { ScanSourceRef, ScanSourceRefs, ScanAncestry } from '@haive/shared/step';
 import {
   checkedRef,
   fetchScanRefs,
@@ -17,7 +17,7 @@ async function readRefs(
   workspace: ScanGitWorkspace,
   options: ScanSourceOptions & { maxEntries?: number },
   branch?: string,
-): Promise<ScanSourceRef[]> {
+): Promise<ScanSourceRefs> {
   const maxEntries = limit(options.maxEntries, SCAN_SOURCE_REF_LIMIT);
   const ref = branch === undefined ? undefined : checkedRef({ kind: 'branch', name: branch });
   return withScanGitSource(workspace, options, async ({ run, guard, credential, source }) => {
@@ -37,23 +37,32 @@ async function readRefs(
     );
     if (result.code === 2) {
       if (ref) throw new ScanGitRefusalError(`Scan source refused missing ref ${ref.name}`);
-      return [];
+      return { refs: [], skipped: 0 };
     }
     if (result.code !== 0)
       throw new ScanGitRefusalError('Scan source listing failed or exceeded its time/byte bound');
     const lines = result.stdout.trim().split('\n').filter(Boolean);
     if (lines.length > maxEntries)
       throw new ScanGitRefusalError('Scan source listing exceeded entry bound');
-    return lines.map((line) => {
+    let skipped = 0;
+    const refs: ScanSourceRef[] = [];
+    for (const line of lines) {
       const match = /^([0-9a-f]{40}|[0-9a-f]{64})\trefs\/(heads|tags)\/(.+)$/.exec(line);
       if (!match) throw new ScanGitRefusalError('Scan source listing refused malformed entry');
       const kind = match[2] === 'heads' ? ('branch' as const) : ('tag' as const);
       const name = match[3]!;
-      checkedRef({ kind, name });
+      try {
+        checkedRef({ kind, name });
+      } catch (error) {
+        if (!(error instanceof ScanGitRefusalError)) throw error;
+        skipped++;
+        continue;
+      }
       if (ref && (kind !== 'branch' || name !== ref.name))
         throw new ScanGitRefusalError('Scan source returned an unexpected ref');
-      return { kind, name, oid: match[1]! };
-    });
+      refs.push({ kind, name, oid: match[1]! });
+    }
+    return { refs, skipped };
   });
 }
 
@@ -69,7 +78,7 @@ export async function resolveSourceTip(
   branch: string,
 ) {
   checkedRef({ kind: 'branch', name: branch });
-  const refs = await readRefs(workspace, options, branch);
+  const { refs } = await readRefs(workspace, options, branch);
   if (refs.length !== 1) throw new ScanGitRefusalError(`Scan source refused missing ref ${branch}`);
   return refs[0]!;
 }
