@@ -68,6 +68,7 @@ function mkCtx(
     logger,
     db: {
       query: {
+        taskEvents: { findMany: async () => [] },
         tasks: {
           findFirst: async () => {
             taskCalls += 1;
@@ -298,7 +299,7 @@ function setupFeature(root: string) {
   fake.insert(schema.taskSteps, { id: ctx.taskStepId, status: 'running' });
   Object.assign(ctx.db.query.tasks, { findMany: async () => [] });
   Object.assign(ctx.db.query, {
-    taskEvents: { findFirst: async () => null },
+    taskEvents: { findFirst: async () => null, findMany: fake.db.query.taskEvents.findMany },
     taskSteps: fake.db.query.taskSteps,
   });
   Object.assign(ctx.db, { update: fake.db.update, transaction: fake.db.transaction });
@@ -403,8 +404,99 @@ it('keeps the saved path in Activity when add fails and Retry clears the warning
       eventType: 'worktree.set_aside',
       payload: { saved, worktreePath: '.haive/worktrees/feat' },
     });
+    const row = await fake.db.query.taskSteps.findFirst();
+    expect(applyWarningPatch(null, row?.warningMessage)).toContain(saved);
     expect(HIDDEN_ACTIVITY_EVENT_TYPES).not.toContain(events[0]!.eventType);
     expect(JSON.stringify(events)).not.toContain(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['before', 'after'])('recovers a setup interrupted %s the rename', async (when) => {
+  const root = await setupRepo();
+  const { ctx, dir, apply, savedPath, fake, warn } = setupFeature(root);
+  const move = vi.spyOn(fsSafe, 'renameNoFollow');
+  try {
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, '.git'), 'old pointer');
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    if (when === 'before') {
+      move.mockRejectedValueOnce(new Error('interrupted'));
+      await expect(apply()).rejects.toThrow(/could not move.*aside/i);
+      const row = await fake.db.query.taskSteps.findFirst();
+      expect
+        .soft(applyWarningPatch(null, row?.warningMessage ?? null))
+        .toMatch(/could not move.*aside/i);
+      expect(await readFile(path.join(dir, 'notes'), 'utf8')).toBe('keep');
+    } else {
+      // The first log after the move is still before the gitfile retirement.
+      warn.mockImplementationOnce(() => {
+        throw new Error('interrupted');
+      });
+      await expect(apply()).rejects.toThrow('interrupted');
+      expect(await readFile(path.join(await savedPath(), '.git'), 'utf8')).toBe('old pointer');
+    }
+    const target = move.mock.calls[0]![2];
+    expect.soft(fake.rows(schema.taskEvents)).toMatchObject([
+      {
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: 'worktree.set_aside',
+        payload: { worktreePath: '.haive/worktrees/feat', saved: target },
+      },
+    ]);
+
+    if (when === 'before') {
+      fake.patch(schema.taskSteps, ctx.taskStepId, { warningMessage: null });
+    } else {
+      ctx.taskStepId = '00000000-0000-4000-8000-000000000003';
+      fake.insert(schema.taskSteps, { id: ctx.taskStepId, status: 'running' });
+    }
+    await apply();
+    const saved = await savedPath();
+    const row = await fake.db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, ctx.taskStepId),
+    });
+    const warning = applyWarningPatch(null, row?.warningMessage ?? null);
+    expect.soft(warning).toContain(path.relative(root, saved));
+    if (when === 'before') expect(warning).not.toContain(target);
+    expect(await readFile(path.join(saved, 'notes'), 'utf8')).toBe('keep');
+    expect(await readdir(saved)).not.toContain('.git');
+    expect(await readFile(path.join(saved, '.git.set-aside'), 'utf8')).toBe('old pointer');
+  } finally {
+    move.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('leaves the source in place if committing the intent fails', async () => {
+  const root = await setupRepo();
+  try {
+    const { dir, apply, fake, parent } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    fake.hooks.beforeCommit = () => {
+      throw new Error('commit failed');
+    };
+    await expect(apply()).rejects.toThrow('commit failed');
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+    expect(await readdir(parent)).toEqual(['feat']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('checks ownership again when Retry takes the step after the intent', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake, parent } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    fake.hooks.beforeCommit = () => {
+      fake.patch(schema.taskSteps, ctx.taskStepId, { status: 'pending' });
+    };
+    await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
+    expect(fake.rows(schema.taskEvents)).toHaveLength(1);
+    expect(await readdir(parent)).toEqual(['feat']);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -421,6 +513,7 @@ it('does not publish the saved path for a superseded step', async () => {
       .where(eq(schema.taskSteps.id, ctx.taskStepId));
     await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
     expect(fake.rows(schema.taskEvents)).toHaveLength(0);
+    expect(await readdir(path.dirname(dir))).toEqual(['feat']);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -519,7 +612,10 @@ it('keeps an orphan directory while a named snapshot is owed', async () => {
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'saved'), 'backup');
     Object.assign(ctx.db.query, {
-      taskEvents: { findFirst: async () => ({ id: 'owed', payload: { snapshot: 'saved' } }) },
+      taskEvents: {
+        findMany: async () => [],
+        findFirst: async () => ({ id: 'owed', payload: { snapshot: 'saved' } }),
+      },
     });
     Object.assign(ctx.db, { insert: () => ({ values: async () => {} }) });
     await expect(

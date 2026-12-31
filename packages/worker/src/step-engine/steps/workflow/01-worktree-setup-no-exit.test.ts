@@ -186,6 +186,7 @@ function mkApplyCtx(root: string): StepContext {
               ? null
               : { title: 'Add DDEV', description: null, metadata: null, repositoryId: 'r1' },
         },
+        taskEvents: { findMany: async () => [] },
         repositories: { findFirst: async () => null },
       },
       select: () => ({
@@ -377,7 +378,9 @@ it('feature setup stops before moving an orphan on a failed prune', async () => 
   await writeFile(path.join(dir, 'notes'), 'keep');
   shim = await failGit(['worktree', 'prune'], { stderr: 'private git diagnostic' });
   const ctx = mkApplyCtx(root);
-  Object.assign(ctx.db.query, { taskEvents: { findFirst: async () => null } });
+  Object.assign(ctx.db.query, {
+    taskEvents: { findFirst: async () => null, findMany: async () => [] },
+  });
   Object.assign(ctx.db.query.tasks, { findMany: async () => [] });
   await expect(worktreeSetupStep.apply(ctx, applyArgs({ currentBranch: 'main' }))).rejects.toThrow(
     /git worktree prune failed.*private git diagnostic.*retry/is,

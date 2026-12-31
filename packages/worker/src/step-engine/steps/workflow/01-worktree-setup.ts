@@ -5,13 +5,13 @@ import { initialGitlinkWarnings } from './_gitlink-registration.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
-import { schema } from '@haive/database';
+import { and, eq } from 'drizzle-orm';
+import { schema, type DbTx } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
 import { LOG_DETAILS_ONLY, safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
-import { appendStepWarning } from '../../step-ownership.js';
+import { appendStepWarning, assertOwnsStep } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
@@ -212,7 +212,7 @@ async function initGitRepo(
 
 // Git can reuse the pruned administrative directory on the next add. A live
 // gitfile in the saved folder would then point at the new branch and index.
-async function retireSavedGitfile(ctx: StepContext, saved: string): Promise<string> {
+async function retireSavedGitfile(ctx: StepContext, tx: DbTx, saved: string): Promise<void> {
   const gitfile = `${saved}/.git`;
   try {
     const entry = await lstatNoFollow(ctx.repoPath, gitfile, { strict: true });
@@ -222,14 +222,100 @@ async function retireSavedGitfile(ctx: StepContext, saved: string): Promise<stri
         regularFileOnly: true,
       });
     }
-    return '';
   } catch (err) {
     ctx.logger.warn(
       { taskId: ctx.taskId, saved, cause: safeErrorDetails(err) },
       'Could not set the saved gitfile aside',
     );
-    return ` Haive could not set ${code(gitfile)} aside. Git commands in that folder may act on the task branch.`;
+    await appendStepWarning(
+      tx,
+      ctx.taskStepId,
+      `Haive could not set ${code(gitfile)} aside. Git commands in that folder may act on the task branch.`,
+    );
   }
+}
+
+const SET_ASIDE_EVENT = 'worktree.set_aside';
+
+// The same note on a resumed row is deduplicated by appendStepWarning. A Retry
+// that cleared the warning or opened another row needs the target again.
+function setAsideNote(worktreePath: string, saved: string): string {
+  return `Haive chose ${code(saved)} to save what was at ${code(worktreePath)} before setup. Check the saved copy for work you want to keep before removing it.`;
+}
+
+async function recoverSetAsides(ctx: StepContext): Promise<void> {
+  const events = await ctx.db.query.taskEvents.findMany({
+    where: and(
+      eq(schema.taskEvents.taskId, ctx.taskId),
+      eq(schema.taskEvents.eventType, SET_ASIDE_EVENT),
+    ),
+    columns: { payload: true },
+  });
+  for (const { payload } of events) {
+    const { worktreePath, saved } = payload ?? {};
+    // Only the sibling chosen by setup can authorize a gitfile rename.
+    if (
+      typeof worktreePath !== 'string' ||
+      typeof saved !== 'string' ||
+      path.dirname(worktreePath) !== WORKTREE_SUBDIR ||
+      path.dirname(saved) !== WORKTREE_SUBDIR ||
+      !saved.startsWith(`${worktreePath}.set-aside-`) ||
+      !saved.includes('~')
+    )
+      continue;
+    const entry = await lstatNoFollow(ctx.repoPath, saved, { strict: true }).catch(
+      rethrowWorktreePathError,
+    );
+    if (!entry || entry.kind === 'symlink') continue;
+    await ctx.db.transaction(async (tx) => {
+      await appendStepWarning(tx, ctx.taskStepId, setAsideNote(worktreePath, saved));
+      if (entry.kind === 'directory') await retireSavedGitfile(ctx, tx, saved);
+    });
+  }
+}
+
+async function setAsideWorktree(
+  ctx: StepContext,
+  worktreePath: string,
+  directory: boolean,
+): Promise<void> {
+  // A lost registration says nothing about uncommitted work. Git forbids ~ in
+  // refs, so no branch can map to this sibling when its slashes are flattened.
+  const stamp = new Date().toISOString().replace(/[-:.]/g, '');
+  const saved = `${worktreePath}.set-aside-${stamp}~${randomUUID().slice(0, 8)}`;
+  // Commit the intent before touching the folder. A worker can die after the
+  // rename with nothing left at the source to tell the next setup what moved.
+  await ctx.db.transaction(async (tx) => {
+    await appendStepWarning(tx, ctx.taskStepId, setAsideNote(worktreePath, saved));
+    await tx.insert(schema.taskEvents).values({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: SET_ASIDE_EVENT,
+      payload: { worktreePath, saved, intent: true },
+    });
+  });
+
+  // Retry can take the row between transactions. Hold it across both renames
+  // and commit any failure warning before refusing setup.
+  const refusal = await ctx.db.transaction(async (tx) => {
+    await assertOwnsStep(tx, ctx.taskStepId);
+    const fields = { taskId: ctx.taskId, worktreePath, saved };
+    try {
+      await renameNoFollow(ctx.repoPath, worktreePath, saved, { noReplace: true });
+    } catch (err) {
+      ctx.logger.warn(
+        { ...fields, cause: safeErrorDetails(err) },
+        'Could not move an unregistered worktree path aside',
+      );
+      const reason = `Haive could not move ${code(worktreePath)} aside to ${code(saved)}.`;
+      await appendStepWarning(tx, ctx.taskStepId, reason);
+      return blockedWorktreePath(reason);
+    }
+    ctx.logger.warn(fields, 'Moved an unregistered worktree path aside');
+    if (directory) await retireSavedGitfile(ctx, tx, saved);
+    return null;
+  });
+  if (refusal) throw refusal;
 }
 
 export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = {
@@ -447,6 +533,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       throw new Error(`${JSON.stringify(base)} is not a branch name git accepts`);
     }
 
+    await recoverSetAsides(ctx);
     await ensureGitExcludeEntry(ctx.repoPath);
 
     const worktreePath = path.join(ctx.repoPath, WORKTREE_SUBDIR, dirName);
@@ -476,39 +563,7 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
           rel: relative,
         }).catch(keptForSharer);
         if (kept) throw new Error(`${kept.message}. Choose another branch.`);
-        // A lost registration says nothing about uncommitted work. Git forbids ~ in
-        // refs, so no branch can map to this sibling when its slashes are flattened.
-        const stamp = new Date().toISOString().replace(/[-:.]/g, '');
-        const saved = `${relative}.set-aside-${stamp}~${randomUUID().slice(0, 8)}`;
-        try {
-          await renameNoFollow(ctx.repoPath, relative, saved, { noReplace: true });
-        } catch (err) {
-          ctx.logger.warn(
-            { taskId: ctx.taskId, worktreePath: relative, saved, cause: safeErrorDetails(err) },
-            'Could not move an unregistered worktree path aside',
-          );
-          throw blockedWorktreePath(`Haive could not move ${code(relative)} aside.`);
-        }
-        ctx.logger.warn(
-          { taskId: ctx.taskId, worktreePath: relative, saved },
-          'Moved an unregistered worktree path aside',
-        );
-        const caution = entry.kind === 'directory' ? await retireSavedGitfile(ctx, saved) : '';
-        // Retry clears the warning. Commit the Activity entry under the same
-        // ownership check before a failed worktree add can send setup back here.
-        await ctx.db.transaction(async (tx) => {
-          await appendStepWarning(
-            tx,
-            ctx.taskStepId,
-            `${code(saved)} holds what was at ${code(relative)} before setup.${caution} You can remove it once you have checked it for work you want to keep.`,
-          );
-          await tx.insert(schema.taskEvents).values({
-            taskId: ctx.taskId,
-            taskStepId: ctx.taskStepId,
-            eventType: 'worktree.set_aside',
-            payload: { worktreePath: relative, saved },
-          });
-        });
+        await setAsideWorktree(ctx, relative, entry.kind === 'directory');
       }
       // Git detaches HEAD if given the full ref of the branch to check out.
       // Only the starting revision for a new branch takes a full ref.

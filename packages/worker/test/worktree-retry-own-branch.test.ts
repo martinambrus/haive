@@ -148,6 +148,7 @@ function mkCtx(root: string, row: TaskRow): StepContext {
           );
         },
       },
+      taskEvents: { findMany: async () => [] },
       repositories: { findFirst: async () => null },
     },
     select: () => ({
