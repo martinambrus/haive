@@ -40,8 +40,8 @@ export interface StepMetadata {
   title: string;
   description: string;
   requiresCli: boolean;
-  /** The pre-form agent writes files that apply can publish, keep or discard.
-   *  Mirror this in CLI_DISPATCH_STEPS so AI retry can invalidate the review. */
+  /** The form approves this run's output, including files, proposed changes or a plan.
+   *  Mirror this in CLI_DISPATCH_STEPS so a new agent run cannot reuse the approval. */
   writesFilesBeforeForm?: boolean;
   requiredCapabilities?: StepCapability[];
   /** When set, this step uses multiple CLIs by role (one provider per role).
@@ -427,7 +427,12 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     title: 'Knowledge base catch-up',
     writesFilesBeforeForm: true,
   },
-  { id: '01f-external-plan-sync', workflowType: 'workflow', title: 'Plan catch-up' },
+  {
+    id: '01f-external-plan-sync',
+    workflowType: 'workflow',
+    title: 'Plan catch-up',
+    writesFilesBeforeForm: true,
+  },
   {
     id: '03-phase-0a-discovery',
     workflowType: 'workflow',
@@ -475,7 +480,12 @@ export const CLI_DISPATCH_STEPS: readonly CliDispatchStep[] = [
     writesFilesBeforeForm: true,
   },
   { id: '11d-skill-sync', workflowType: 'workflow', title: 'Skill sync' },
-  { id: '11f-plan-reconcile', workflowType: 'workflow', title: 'Plan reconcile' },
+  {
+    id: '11f-plan-reconcile',
+    workflowType: 'workflow',
+    title: 'Plan reconcile',
+    writesFilesBeforeForm: true,
+  },
   { id: '13-pr-wait', workflowType: 'workflow', title: 'Pull request' },
   // kb-author
   { id: '01-kb-enrich', workflowType: 'kb_author', title: 'Knowledge base enrichment' },

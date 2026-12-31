@@ -536,6 +536,8 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     ['01e-external-kb-sync', { applyKbSync: true }],
     ['11-phase-8-learning', { keepKbSync: true, writeFiles: true }],
     ['08-knowledge-acquisition', { selectedTopics: ['auth'] }],
+    ['01f-external-plan-sync', { applyOps: ['0'] }],
+    ['11f-plan-reconcile', { applyOps: ['0'] }],
   ] as const;
 
   it.each(runApprovals)(

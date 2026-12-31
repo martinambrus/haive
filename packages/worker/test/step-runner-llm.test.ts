@@ -1129,6 +1129,127 @@ describe('step attachment context through the real runner', () => {
   );
 });
 
+describe('AI retry after an approved apply fails', () => {
+  async function retryApproval(
+    step: StepDefinition,
+    detected: Record<string, unknown>,
+    previous: unknown,
+    answers: Record<string, unknown>,
+    replacement: unknown,
+    fresh: Record<string, unknown>,
+  ) {
+    const state = freshState();
+    state.autoContinue = false;
+    Object.assign(state.taskStepRow, {
+      stepId: step.metadata.id,
+      status: 'waiting_cli',
+      detectOutput: detected,
+    });
+    state.cliInvocationRow = {
+      id: 'old-run',
+      taskStepId: 'ts-1',
+      mode: 'cli',
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: previous,
+    };
+    // Use the step's real review form and intercept apply before it can write anything.
+    const apply = vi.fn(baseStep().apply).mockRejectedValueOnce(new Error('apply failed'));
+    const params = {
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: vi.fn() },
+      stepDef: {
+        metadata: step.metadata,
+        detect: async () => detected,
+        llm: { ...baseStep().llm!, preForm: step.llm!.preForm },
+        form: step.form,
+        apply,
+      },
+    };
+    const first = await advanceStep(params);
+    // The single-agent sprint form answers itself with {}.
+    if (first.status === 'waiting_form') {
+      Object.assign(state.taskStepRow, { formValues: answers, waitingStartedAt: null });
+      expect((await advanceStep(params)).status).toBe('failed');
+    } else {
+      expect(first.status).toBe('failed');
+    }
+    expect(apply).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        formValues: expect.objectContaining(answers),
+        llmOutput: previous,
+      }),
+    );
+    apply.mockClear();
+
+    // A retry queued by an older API can arrive with both the review and its answers.
+    state.autoContinue = true;
+    Object.assign(state.taskStepRow, {
+      status: 'running',
+      endedAt: null,
+      errorMessage: null,
+      aiFixContext: { priorError: 'apply failed', priorOutput: '' },
+    });
+    state.cliInvocationRow.supersededAt = new Date();
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    expect(state.cliInvocationRow!.prompt).toContain('Diagnose the root cause');
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      rawOutput: 'fixed',
+    });
+    expect((await advanceStep(params)).status).toBe('waiting_cli');
+    Object.assign(state.cliInvocationRow!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: replacement,
+    });
+    const review = await advanceStep({ ...params, formValues: answers });
+    expect(apply.mock.calls).toHaveLength(0);
+    expect(review).toMatchObject({
+      status: 'waiting_form',
+      row: { formValues: null, waitingStartedAt: expect.any(Date) },
+    });
+    expect(JSON.stringify(review.row.formSchema)).toContain('Replacement');
+    Object.assign(state.taskStepRow, { formValues: fresh, waitingStartedAt: null });
+    expect((await advanceStep(params)).status).toBe('done');
+    expect(apply).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({
+        formValues: expect.objectContaining(fresh),
+        llmOutput: replacement,
+      }),
+    );
+  }
+
+  it.each([externalPlanSyncStep, planReconcileStep])(
+    '$metadata.id asks again when operation zero changes',
+    async (step) => {
+      const proposed = (title: string) => ({ ops: [{ op: 'upsert', nodeRef: 'new', title }] });
+      await retryApproval(
+        step as StepDefinition,
+        {
+          repositoryId: 'repo-1',
+          nodeTitles: {},
+          changedPaths: ['src/change.ts'],
+          commits: [{ sha: 'a'.repeat(40), subject: 'External edit' }],
+        },
+        proposed('Old node'),
+        { applyOps: ['0'] },
+        proposed('Replacement node'),
+        { applyOps: [] },
+      );
+    },
+  );
+});
+
 describe('manual external knowledge-base review', () => {
   afterEach(() => vi.restoreAllMocks());
 
