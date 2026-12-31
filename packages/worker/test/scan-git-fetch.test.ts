@@ -616,3 +616,30 @@ it('bounds shallow frontier ancestry commands before attempting proof', async ()
   ).rejects.toThrow('Scan history refused at depth 1');
   expect(run.mock.calls.filter(([a]) => a.includes('--is-ancestor'))).toHaveLength(0);
 });
+it('fetches a tag named HEAD but refuses a branch named HEAD before git', async () => {
+  git(binding().repositoryRoot, 'tag', 'HEAD', commits[2]!);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const result = await fetchScanRefs(w, { ...binding(), refs: [{ kind: 'tag', name: 'HEAD' }] });
+    expect(result.tips[0]!.sha).toBe(commits[2]);
+    expect(spy.mock.calls.find(([a]) => a.includes('fetch'))![0]).toContain(
+      '+refs/tags/HEAD:refs/scan/tags/HEAD',
+    );
+  });
+  const run = vi.fn();
+  await expect(fetchScanRefs({ run }, { ...binding(), refs: [branch('HEAD')] })).rejects.toThrow(
+    'invalid ref name',
+  );
+  expect(run).not.toHaveBeenCalled();
+});
+
+it.each(['-x', 'a:b', 'a..b', 'a.lock', 'a/.b', 'a b', 'a@{b', 'a\\b', 'a//b', '', 'a\n'])(
+  'refuses invalid tag %s before git',
+  async (name) => {
+    const run = vi.fn();
+    await expect(
+      fetchScanRefs({ run }, { ...binding(), refs: [{ kind: 'tag', name }] }),
+    ).rejects.toThrow('invalid ref name');
+    expect(run).not.toHaveBeenCalled();
+  },
+);

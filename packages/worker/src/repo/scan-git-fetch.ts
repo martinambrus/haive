@@ -47,8 +47,13 @@ export interface ScanFetchOptions {
 
 function checkedRef(ref: ScanFetchRef) {
   // In-code validation precedes ALL Git commands, including the first fetch.
-  if ((ref.kind !== 'branch' && ref.kind !== 'tag') || !isBranchName(ref.name))
-    throw new Error('Scan fetch refused invalid ref name');
+  // Prefix tags before reusing the shared ref-component rules: HEAD and @ are
+  // legal tag components. Branch-only special-name restrictions stay unchanged.
+  const valid =
+    ref.kind === 'branch'
+      ? isBranchName(ref.name)
+      : ref.kind === 'tag' && !ref.name.startsWith('-') && isBranchName(`tags/${ref.name}`);
+  if (!valid) throw new Error('Scan fetch refused invalid ref name');
   const category = ref.kind === 'branch' ? 'heads' : 'tags';
   return {
     ...ref,
