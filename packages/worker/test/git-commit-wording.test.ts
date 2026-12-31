@@ -181,6 +181,7 @@ describe.each(sites)('%s commit decisions', (site) => {
     repo = (await template.copy()).dir;
     ({ ctx, writes } = context(repo));
     vi.mocked(gitRun).mockClear();
+    control.exec.mockClear();
   });
 
   afterEach(async () => {
@@ -205,6 +206,11 @@ describe.each(sites)('%s commit decisions', (site) => {
   const stagedReadFailure =
     site === 'skill sync' ? /^git status read failed:/ : /^git staged read failed:/;
   const trackedRead = site === 'skill sync' ? 'ls-tree' : 'ls-files';
+
+  // Skill sync uses gitExec for its private index. The other sites use gitRun.
+  const ran = (...commands: string[]) =>
+    vi.mocked(gitRun).mock.calls.some(([, args]) => commands.includes(args[0]!)) ||
+    control.exec.mock.calls.some(([args]) => commands.includes(args[0]));
 
   const ownChange = () =>
     site === 'skill sync'
@@ -307,9 +313,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       );
 
       await expect(apply()).rejects.toThrow(/^git tracked paths read failed:/);
-      expect(
-        vi.mocked(gitRun).mock.calls.some(([, args]) => ['add', 'commit'].includes(args[0]!)),
-      ).toBe(false);
+      expect(ran('add', 'commit', 'commit-tree')).toBe(false);
     });
 
     it.each([128])('rejects a failed missing-root staged read: %i', async (code) => {
@@ -319,9 +323,7 @@ describe.each(sites)('%s commit decisions', (site) => {
       );
 
       await expect(apply()).rejects.toThrow(stagedReadFailure);
-      expect(
-        vi.mocked(gitRun).mock.calls.some(([, args]) => ['add', 'commit'].includes(args[0]!)),
-      ).toBe(false);
+      expect(ran('add', 'commit', 'commit-tree')).toBe(false);
     });
 
     it.each([128])('rejects a failed merge read even with scoped changes: %i', async (code) => {
@@ -332,7 +334,7 @@ describe.each(sites)('%s commit decisions', (site) => {
           : undefined,
       );
       await expect(apply()).rejects.toThrow(/^git merge read failed:/);
-      expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'commit')).toBe(false);
+      expect(ran('commit', 'commit-tree')).toBe(false);
     });
 
     it('leaves an open merge alone even with no changes in its own paths', async () => {
@@ -485,10 +487,8 @@ describe.each(sites)('%s commit decisions', (site) => {
       expect(await command(repo, ['rev-parse', 'HEAD'])).toBe(head);
       expect(writes).toEqual([]);
       expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'commit')).toBe(false);
+      expect(ran('commit-tree')).toBe(site === 'run-app');
       if (site === 'run-app') {
-        expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'commit-tree')).toBe(
-          true,
-        );
         expect(vi.mocked(gitRun).mock.calls.some(([, args]) => args[0] === 'reset')).toBe(false);
       }
     },
