@@ -4594,7 +4594,12 @@ async function reconcileDdevAccess(
   const onPhase = opts.onPhase ?? opts.onProgress;
   const directAccess = await resolveTaskDirectAccess(taskId).catch(failRunnerStart);
   const id = await taskRunnerId(handle);
-  const ports = await readDdevPublishedPorts(id, { strict: true });
+  const ports = await readDdevPublishedPorts(id, { strict: true }).catch((cause: Error) =>
+    failRunnerStart(
+      cause,
+      ddevFailureDetails('ddev_inspection_failed', cause.cause, handle.container),
+    ),
+  );
   scope.throwIfAborted();
   const mounts = await readRunnerMountsVersion(id);
   if (mounts === null) {

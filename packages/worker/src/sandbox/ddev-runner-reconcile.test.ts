@@ -2049,10 +2049,11 @@ describe('cold restore series', () => {
     expect(bootFailureDetails(error)).toMatchObject({ reason: 'ddev_inspection_failed' });
   });
 
-  it.each(['inspect', 'stop', 'stopped', 'force', 'retain-volume'])(
+  it.each(['inspect', 'ports', 'stop', 'stopped', 'force', 'retain-volume'])(
     'keeps the Docker exit code during runner replacement (%s)',
     async (stage) => {
-      h.checkout = stage === 'force' || stage === 'retain-volume';
+      const inspection = stage === 'inspect' || stage === 'ports';
+      h.checkout = stage === 'ports' || stage === 'force' || stage === 'retain-volume';
       if (stage === 'inspect') h.owed = 'saved';
       if (stage === 'stopped') h.presence = 'exited';
       if (stage === 'retain-volume') {
@@ -2065,21 +2066,36 @@ describe('cold restore series', () => {
         if (args.at(-1)?.includes('configyaml')) return { stdout: omitted, stderr: '' };
         if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker'))
           return { stdout: 'volume', stderr: '' };
+        if (
+          stage === 'ports' &&
+          args[0] === 'inspect' &&
+          args.at(-2)?.includes('haive.ddev.httpsport')
+        )
+          throw cause;
         if (args[0] === 'inspect' && args.at(-2)?.includes('.State.Status')) throw cause;
         if (args[0] === 'stop' || args[0] === 'rm') throw cause;
         return docker(bin, args);
       });
       const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
       expect(error).toBeInstanceOf(DdevRunnerStartError);
-      expect((error as Error).cause).toBe(cause);
+      if (stage === 'ports') {
+        expect(error).toHaveProperty(
+          'message',
+          'Cannot inspect DDEV published ports for runner-id',
+        );
+        expect(((error as Error).cause as Error).cause).toBe(cause);
+      } else expect((error as Error).cause).toBe(cause);
       expect(bootFailureDetails(error)).toEqual({
-        reason: stage === 'inspect' ? 'ddev_inspection_failed' : 'ddev_removal_failed',
+        reason: inspection ? 'ddev_inspection_failed' : 'ddev_removal_failed',
         container: ddevRunnerName(task),
         exitCode: 125,
       });
       expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
       expect(serializeError(cause)).toEqual({ type: 'Error', code: 125 });
-      if (stage === 'inspect') expect(verbs()).not.toContain('stop');
+      if (inspection) {
+        expect(verbs()).not.toContain('stop');
+        expect(verbs()).not.toContain('rm');
+      }
       expect(verbs()).not.toContain('run');
     },
   );
