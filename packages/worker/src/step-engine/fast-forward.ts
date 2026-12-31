@@ -1,4 +1,4 @@
-import { logger, safeErrorDetails } from '@haive/shared/logger';
+import { logger } from '@haive/shared/logger';
 import { GIT_OPERATION_STATE_ENTRIES } from '@haive/shared/git-args';
 import { headCommit, landPlanMerge, PlanLandingError } from '../plan/merge.js';
 import { checkoutMatches, type NamedCheckout } from '../repo/checkout-head.js';
@@ -54,6 +54,10 @@ export async function fastForwardStatus(
   return status.stdout ? 'dirty' : 'clean';
 }
 
+function moveDetails(before: NamedCheckout, tip: string, err: unknown) {
+  return { branch: before.ref.replace(/^refs\/heads\//, ''), before: before.sha, tip, err };
+}
+
 /** Git can write new files before either the index or HEAD changes. Bound the
  * strict hand-back to the exact commit pair passed to the failed move. */
 async function recoverFailedMove(
@@ -84,7 +88,10 @@ async function recoverFailedMove(
     try {
       await handBackAfterMove(repoPath, before.sha, true, tip);
     } catch (err) {
-      logger.warn({ err }, 'could not restore file ownership after a failed fast-forward');
+      logger.warn(
+        moveDetails(before, tip, err),
+        'could not restore file ownership after a failed fast-forward',
+      );
       return {
         hold: 'Git failed and file ownership could not be restored. Check the checkout before retrying.',
       };
@@ -110,7 +117,7 @@ export async function fastForwardCheckout(
     if ((await headCommit(repoPath)) === before.sha) {
       const status = await recoverFailedMove(repoPath, before, tip);
       if (typeof status === 'object') {
-        logger.warn(safeErrorDetails(err), 'fast-forward threw and recovery is on hold');
+        logger.warn(moveDetails(before, tip, err), 'fast-forward threw and recovery is on hold');
         throw new Error(status.hold, { cause: err });
       }
     }
@@ -147,7 +154,10 @@ export async function landPlanMergeWithRecovery(
       true,
     );
     if (typeof status === 'object') {
-      logger.warn(safeErrorDetails(err), 'plan fast-forward recovery is on hold');
+      logger.warn(
+        { branch, before: err.before, tip, err },
+        'plan fast-forward recovery is on hold',
+      );
       throw new Error(`${status.hold} ${err.message}`, { cause: err });
     }
     throw err;
