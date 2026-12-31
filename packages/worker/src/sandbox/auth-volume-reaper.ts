@@ -1,7 +1,7 @@
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import { schema, type Database } from '@haive/database';
-import { and, eq, isNotNull, isNull, ne } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import {
   cliAuthIdSlug,
   cliAuthTaskVolumePrefix,
@@ -146,15 +146,7 @@ export async function reapOrphanedAuthVolumes(
     users: slugs(await db.select({ id: schema.users.id }).from(schema.users)),
   };
 
-  // Owner deletion never cancels a terminal's publication obligation. Protect both
-  // resources before considering owner liveness or removing any container mounting them.
-  const claims = await db.query.codexTerminalAuth.findMany({
-    where: ne(schema.codexTerminalAuth.state, 'released'),
-    columns: { sourceVolume: true, credentialVolume: true },
-  });
-  const retained = new Set(claims.flatMap((claim) => [claim.sourceVolume, claim.credentialVolume]));
-
-  const orphans = selectOrphanAuthVolumes(names, live).filter((name) => !retained.has(name));
+  const orphans = selectOrphanAuthVolumes(names, live);
   if (orphans.length === 0) return 0;
 
   log.warn(

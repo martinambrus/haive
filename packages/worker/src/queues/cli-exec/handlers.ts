@@ -1,6 +1,5 @@
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
-import { codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { calculateInvocationCompletion } from './invocation-completion.js';
 import {
   taskWriteTarget,
@@ -627,15 +626,6 @@ async function runCliExecJob(
   // this total without charging the time spent preparing the run.
   const waitedMs = codexLoginWaitedMs(payload);
   const expired = waitedMs >= (budgetJob?.codexMaxWaitMs ?? CODEX_LOGIN_MAX_WAIT_MS);
-  if (
-    row.startedAt &&
-    row.cliProvider?.name === 'codex' &&
-    row.cliProvider.authMode === 'subscription' &&
-    !(await codexTerminalScopeAllows(db, cliAuthScope(row.cliProvider)))
-  ) {
-    if (expired) throw timeout();
-    return deferStartedCodex(row.startedAt, 'checking');
-  }
   if (wait && !expired) return deferCodexLogin(db, payload, budgetJob, waitedMs, wait);
   if (
     !wait &&
@@ -1682,12 +1672,6 @@ export async function handleLoginCreateJob(
   }
 
   // The API owns admission; worker-side tracking survives release of that delegated backend.
-  if (
-    provider.name === 'codex' &&
-    provider.authMode === 'subscription' &&
-    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-  )
-    return { ok: false, error: 'A Codex terminal owns this login.' };
   const adapter = cliAdapterRegistry.get(provider.name);
   const executable =
     provider.wrapperPath?.trim() || provider.executablePath?.trim() || adapter.defaultExecutable;
@@ -2105,25 +2089,6 @@ async function runSignOutJob(
     }
     assertInWindow();
     if (
-      provider.name === 'codex' &&
-      provider.authMode === 'subscription' &&
-      !(await codexTerminalScopeAllows(db, lockedScope))
-    ) {
-      if (!job) throw new CodexLoginBusyError();
-      await deferJob(
-        job,
-        30_000,
-        job.token!,
-        () =>
-          job.updateData({
-            ...job.data,
-            signOutWaitReason: 'auth_busy',
-          }),
-        deadline,
-      );
-      throw new DelayedError();
-    }
-    if (
       resuming &&
       job?.data?.signOutScope !== undefined &&
       job.data.signOutScope !== lockedScope
@@ -2143,7 +2108,6 @@ async function runSignOutJob(
     if (provider.name === 'codex' && provider.authMode === 'subscription') {
       await db.transaction(async (tx) => {
         await release.assertHeld();
-        if (!(await codexTerminalScopeAllows(tx, lockedScope))) throw new CodexLoginBusyError();
         await tx
           .update(schema.cliProviders)
           .set({ authSignOutScope: lockedScope })

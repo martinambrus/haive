@@ -103,7 +103,6 @@ it.each(['gone', 'unknown'] as const)(
     const db = {
       query: {
         cliProviders: { findFirst: async () => row },
-        codexTerminalAuth: { findFirst: async () => undefined },
       },
     };
     h.run.mockResolvedValue({ exitCode: null, timedOut: true, containerRemoval });
@@ -123,7 +122,6 @@ it('tracks the whole login job while delegated volume preparation is unfinished'
   const db = {
     query: {
       cliProviders: { findFirst: async () => row },
-      codexTerminalAuth: { findFirst: async () => undefined },
     },
   };
   const entered = Promise.withResolvers<void>(),
@@ -151,7 +149,6 @@ it('returns the daemon safe text from a real Codex login create rejection', asyn
   const db = {
     query: {
       cliProviders: { findFirst: async () => row },
-      codexTerminalAuth: { findFirst: async () => undefined },
     },
   };
   h.create.mockImplementationOnce((database, opts) =>

@@ -2526,7 +2526,6 @@ describe('a task copy and the addresses its login was made for', () => {
     ({
       selectDistinct: () => ({ from: () => ({ where: async () => [] }) }),
       query: {
-        codexTerminalAuth: { findFirst: async () => undefined, findMany: async () => [] },
         cliInvocations: { findFirst: async () => (live ? { id: 'run' } : undefined) },
       },
     }) as unknown as Database;
@@ -2649,7 +2648,6 @@ it('R2.8 warns once across phases for an unverifiable pre-label copy', async () 
   const db = {
     selectDistinct: () => ({ from: () => ({ where: async () => [{ providerId: provider.id }] }) }),
     query: {
-      codexTerminalAuth: { findFirst: async () => undefined, findMany: async () => [] },
       cliProviders: { findFirst: async () => provider },
       tasks: { findFirst: async () => undefined },
     },

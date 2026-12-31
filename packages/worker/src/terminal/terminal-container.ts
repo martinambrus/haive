@@ -1,4 +1,3 @@
-import { cliAuthScope, codexTerminalScopeAllows } from '@haive/shared/cli-auth-state';
 import { RunnerCollisionError } from '../sandbox/runner-probe.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -284,12 +283,6 @@ export async function ensureShellContainer(
   const replaced = withoutStoredLogin ? undefined : await watchLogin(db, provider, storedMounts);
   const refusal = withoutStoredLogin ? null : await storedLoginRefusal(db, provider);
   if (refusal) throw new Error(refusal);
-  if (
-    provider.name === 'codex' &&
-    provider.authMode === 'subscription' &&
-    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-  )
-    throw new Error('A Codex terminal owns this login.');
 
   // Resolve the same composed sandbox image cli-exec-queue uses so the
   // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template
@@ -332,12 +325,7 @@ export async function ensureShellContainer(
   const identity = repoMount?.subpath ? await checkoutIdentity(repoMount.subpath) : null;
   const hasTheseMounts = (info: Docker.ContainerInspectInfo) =>
     !opts.mountsIdentity || info.Config.Labels?.[SHELL_MOUNTS_LABEL] === opts.mountsIdentity;
-  if (
-    provider.name === 'codex' &&
-    provider.authMode === 'subscription' &&
-    !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-  )
-    throw new Error('A Codex terminal owns this login.');
+
   try {
     const inspect = await inspectOwnedShell(docker, containerName, opts);
     const containerId = inspect.Id;
@@ -558,12 +546,6 @@ export async function ensureShellContainer(
   const containerId = shellContainer.id;
   // The container holds its volumes now; the image build above gave a login time to replace one.
   try {
-    if (
-      provider.name === 'codex' &&
-      provider.authMode === 'subscription' &&
-      !(await codexTerminalScopeAllows(db, cliAuthScope(provider)))
-    )
-      throw new Error('A Codex terminal owns this login.');
     const late = await replaced?.(authMounts);
     if (late) throw new Error(late);
   } catch (err) {

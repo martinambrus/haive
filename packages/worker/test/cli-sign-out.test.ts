@@ -75,7 +75,6 @@ interface DbCalls {
 function makeDb(row: ReturnType<typeof makeProviderRow> | null, calls: DbCalls): Database {
   const db = {
     query: {
-      codexTerminalAuth: { findFirst: async () => undefined },
       cliProviders: {
         async findFirst() {
           return row;
@@ -857,26 +856,6 @@ it('Grok sign-out removes retired copies even after its login volume is gone', a
   expect(runner.existing.size).toBe(1);
 });
 
-it('defers a resumed Codex sign-out owned by a terminal before any removal', async () => {
-  const row = makeProviderRow({ name: 'codex' });
-  const db = makeDb(row, { updateSet: null });
-  (db.query as unknown as Record<string, unknown>).codexTerminalAuth = {
-    findFirst: async () => ({ state: 'active' }),
-  };
-  const runner = makeRunner({ existing: [] });
-  const job = {
-    timestamp: Date.now(),
-    token: 'tok',
-    data: { signOutStarted: true },
-    moveToDelayed: vi.fn(),
-    updateData: vi.fn(),
-  };
-  await expect(
-    handleSignOutJob(db, { providerId: row.id, userId: row.userId }, runner, job as never),
-  ).rejects.toMatchObject({ name: 'DelayedError' });
-  expect(runner.removed).toEqual([]);
-});
-
 it('clears sign-out exclusion on a settled partial removal failure', async () => {
   vi.useFakeTimers();
   const row = {
@@ -945,7 +924,7 @@ it('an expired queued job cannot retire another same-generation job marker', asy
   expect(calls.updateSet).toBeNull();
 });
 
-it.each(['changed', 'raced', 'failure', 'lost'] as const)(
+it.each(['changed', 'raced', 'lost'] as const)(
   'retires the persisted resumed marker on terminal %s',
   async (mode) => {
     const { cliAuthScope } = await import('@haive/shared/cli-auth-state');
@@ -970,10 +949,6 @@ it.each(['changed', 'raced', 'failure', 'lost'] as const)(
       });
     const original = new Error('original operation failure');
     const db = makeDb(row, calls);
-    if (mode === 'failure')
-      (db.query.codexTerminalAuth as any).findFirst = async () => {
-        throw original;
-      };
     if (mode === 'lost') lock.release.assertHeld.mockRejectedValueOnce(original);
     try {
       await expect(
@@ -983,11 +958,7 @@ it.each(['changed', 'raced', 'failure', 'lost'] as const)(
           makeRunner(),
           job as never,
         ),
-      ).rejects.toThrow(
-        mode === 'failure' || mode === 'lost'
-          ? original
-          : /settings changed while it was interrupted/,
-      );
+      ).rejects.toThrow(mode === 'lost' ? original : /settings changed while it was interrupted/);
       expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
     } finally {
       lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
