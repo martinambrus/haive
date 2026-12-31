@@ -5756,8 +5756,11 @@ async function handleCleanupRepoResources(
   await dropRepoCleanupRow(db, payload.cleanupId);
 }
 
+/** A START whose job data fenceTaskRetry stamped after it claimed the first step. */
+type ClaimedStartPayload = TaskJobPayload & { claimedStart?: true };
+
 type TaskWorkerPayload =
-  | TaskJobPayload
+  | ClaimedStartPayload
   | AbortLeftMergePayload
   | UndoLeftMergePayload
   | RepoRagCleanupPayload
@@ -5832,11 +5835,14 @@ async function takeStepHold(key: string): Promise<() => void> {
 /** One task-queue job. The hold is taken outside the job's own try: a deferral is not a failure,
  *  and that catch fails the task. */
 export async function processTaskJob(job: Job<TaskWorkerPayload>, token?: string): Promise<void> {
-  // Only a START that already claimed its first step carries that step and epoch.
-  // Resume it under the same hold and attempt budget as an ordinary advance.
-  const payload = job.data as TaskJobPayload;
+  // Only a START that already claimed its first step carries the marker, that step and epoch.
+  // Resume it under the same hold and attempt budget as an ordinary advance. An epoch alone
+  // does not prove a claim: the marker is written only by fenceTaskRetry.
+  const payload = job.data as ClaimedStartPayload;
   const claimedStepId =
-    job.name === TASK_JOB_NAMES.START && payload.epoch != null ? payload.stepId : undefined;
+    job.name === TASK_JOB_NAMES.START && payload.claimedStart === true && payload.epoch != null
+      ? payload.stepId
+      : undefined;
   const release =
     job.name === TASK_JOB_NAMES.ADVANCE_STEP || claimedStepId
       ? await holdStepAdvance(job, token)
@@ -5893,13 +5899,20 @@ async function fenceTaskRetry(
   // original pickup epoch, never a later reset's, across backoff and worker death.
   // Before the first successful task read there is no ownership to preserve.
   if (held.readEpoch === undefined) return true;
-  if (payload.epoch != null && (!held.claimedStepId || payload.stepId === held.claimedStepId))
+  const stamped = payload as ClaimedStartPayload;
+  if (
+    payload.epoch != null &&
+    (!held.claimedStepId ||
+      (payload.stepId === held.claimedStepId && stamped.claimedStart === true))
+  )
     return true;
   try {
     await job.updateData({
       ...payload,
       epoch: held.readEpoch,
-      ...(held.claimedStepId ? { stepId: held.claimedStepId, round: 0 } : {}),
+      ...(held.claimedStepId
+        ? { stepId: held.claimedStepId, round: 0, claimedStart: true as const }
+        : {}),
     });
     return true;
   } catch (err) {
