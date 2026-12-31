@@ -3084,7 +3084,11 @@ async function recordDispatchRefusal(
     scrubErrorPaths(reason.slice(0, 8192)),
   )
     .split(/\s+/)
-    .map((token) => (/^(?:\/|~\/|[A-Za-z]:[\\/])/.test(token) ? '[path]' : token))
+    // An absolute path anywhere in a token (`label:/x`, `file:///x`, `(/x`), never a relative ref
+    // such as `origin/main`.
+    .map((token) =>
+      /(?:^|[^A-Za-z0-9._-])(?:\/|~\/|[A-Za-z]:[\\/])/.test(token) ? '[path]' : token,
+    )
     .join(' ')
     .trim()
     .slice(0, 1024)}`;
@@ -3799,7 +3803,9 @@ export async function resolveDagPhase(
               .select()
               .from(schema.taskDagLevels)
               .where(eq(schema.taskDagLevels.id, curLevel.id));
-            if (!level) throw new StepSupersededError(current.id);
+            // A level another pass checkpointed (a refusal among them) is not ours to stamp: the
+            // stamp would drop the refusal's executor id that a Retry reopens by.
+            if (!level || level.checkpointedAt !== null) throw new StepSupersededError(current.id);
             await tx
               .update(schema.taskDagLevels)
               .set({

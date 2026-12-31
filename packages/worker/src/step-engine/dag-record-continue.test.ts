@@ -2743,6 +2743,8 @@ it.each(['killed', 'truncated'])(
     refusalHook(h, hook);
     await h.run();
     expect(h.enqueued).toHaveLength(1);
+    // Stamped at the first dispatch itself, before any coder reset could stamp it.
+    expect(h.levels[0].mergeState).toMatchObject({ coderDispatched: true });
     Object.assign(h.invocations[0], {
       exitCode: kind === 'killed' ? 137 : 0,
       endedAt: new Date(),
@@ -2771,12 +2773,26 @@ it('R6 refusal clears stale errors and preserves slashed refs while scrubbing ab
     vi
       .fn()
       .mockResolvedValue(
-        'origin/main feature/landing and/or /private/repo ~/secret/repo C:\\private\\repo',
+        'origin/main feature/landing and/or /private/repo ~/secret/repo C:\\private\\repo label:/var/x file:///var/y',
       ),
   );
   await h.run();
   expect(h.rows[0].errorMessage).toBeNull();
   expect(h.rows[0].concerns).toContain('origin/main feature/landing and/or');
-  for (const path of ['/private/repo', '~/secret/repo', 'C:\\private\\repo'])
+  for (const path of ['/private/repo', '~/secret/repo', 'C:\\private\\repo', '/var/x', '/var/y'])
     expect(h.rows[0].concerns).not.toContain(path);
+});
+
+it('R6 a pass that probed before another pass recorded the refusal never stamps that level', async () => {
+  const h = fixture([issue('A', { outcome: 'pending' })]);
+  // Pass A commits its refusal while this pass is still in its own probe.
+  const hook = vi.fn().mockImplementation(async () => {
+    h.levels[0].checkpointedAt = new Date();
+    h.levels[0].mergeState = { dispatchRefusedByStepId: 'executor-a' };
+    return null;
+  });
+  refusalHook(h, hook);
+  await expect(h.run()).rejects.toThrow(StepSupersededError);
+  expect(h.levels[0].mergeState).toEqual({ dispatchRefusedByStepId: 'executor-a' });
+  expect(h.enqueued).toEqual([]);
 });
