@@ -1,3 +1,6 @@
+import { toolingDisplayJson } from '@haive/shared/tooling-context';
+import { code } from '../../markdown-literal.js';
+
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import type { Database } from '@haive/database';
 import { createHash } from 'node:crypto';
@@ -30,6 +33,14 @@ export interface KbCommitResult {
   committed: boolean;
   commitSha: string | null;
   message: string;
+  left?: string[];
+}
+
+export const displayKnowledgePath = (file: string) => code(toolingDisplayJson(file));
+const MAX_NAMED_PATHS = 8;
+export function listKnowledgePaths(paths: string[], limit = MAX_NAMED_PATHS) {
+  const shown = paths.slice(0, limit).map(displayKnowledgePath).join(', ');
+  return paths.length > limit ? shown + ' and ' + (paths.length - limit) + ' more' : shown;
 }
 
 export { gitRun } from '../../../repo/git-exec.js';
@@ -164,13 +175,17 @@ export async function commitKnowledgeTrees(
   } & ({ paths: readonly string[] } | { review: KnowledgeReview }),
 ): Promise<KbCommitResult> {
   const { workspace, message } = opts;
-  const paths =
-    'paths' in opts
-      ? opts.paths
-      : measuredKnowledgePaths(
-          opts.review,
-          await fingerprintKnowledge(workspace, KB_PATHSPECS, 'commit'),
-        );
+  if ('review' in opts) {
+    const { review, ...commit } = opts;
+    const current = await fingerprintKnowledge(workspace, KB_PATHSPECS, 'commit');
+    const paths = measuredKnowledgePaths(review, current);
+    const result = await commitKnowledgeTrees({ ...commit, paths });
+    // The viewer covers both trees, including files an incomplete agent report omitted.
+    const committed = new Set(result.committed ? paths : []);
+    const left = current.dirty.map((entry) => entry.path).filter((file) => !committed.has(file));
+    return { ...result, left };
+  }
+  const { paths } = opts;
   const present: string[] = [];
   const absent: string[] = [];
   const wa = workspaceAnchor(workspace);

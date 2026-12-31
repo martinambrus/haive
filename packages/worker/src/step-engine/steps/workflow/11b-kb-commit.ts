@@ -1,9 +1,8 @@
 import type { FormSchema } from '@haive/shared';
-import { toolingDisplayJson } from '@haive/shared/tooling-context';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { warnStep } from '../../../project-state/branch-revert.js';
-import { code, codeBlock } from '../../markdown-literal.js';
+import { codeBlock } from '../../markdown-literal.js';
 import type { ExternalKbSyncApply } from './01e-external-kb-sync.js';
 import {
   ReopenStepFormError,
@@ -23,6 +22,8 @@ import {
   gitRun,
   fingerprintKnowledge,
   measuredKnowledgePaths,
+  listKnowledgePaths as listPaths,
+  displayKnowledgePath as displayPath,
   matchesKnowledgeWrite,
   type KnowledgeReview,
   type KnowledgeBaseline,
@@ -133,13 +134,6 @@ async function automaticPaths(ctx: StepContext, workspace: string, snapshot: Kno
     }
   }
   return [...paths];
-}
-
-const displayPath = (file: string) => code(toolingDisplayJson(file));
-const MAX_NAMED_PATHS = 8;
-function listPaths(paths: string[], limit = MAX_NAMED_PATHS) {
-  const shown = paths.slice(0, limit).map(displayPath).join(', ');
-  return paths.length > limit ? shown + ' and ' + (paths.length - limit) + ' more' : shown;
 }
 
 export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {

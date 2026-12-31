@@ -4,6 +4,8 @@ import { safeErrorDetails } from '@haive/shared/logger';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { RESOURCE_LIMITS } from '@haive/shared/fs-safe';
+import { warnStep } from '../../../project-state/branch-revert.js';
+
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance } from '../_retrieval-guidance.js';
 import { isListableName } from './_impl-changes.js';
@@ -14,6 +16,7 @@ import {
   captureKnowledge,
   type KnowledgeReview,
   gitRun,
+  listKnowledgePaths,
   knowledgeProposalCount,
   knowledgeRevertSummary,
   revertKnowledgeBase,
@@ -474,8 +477,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
     }
 
     const values = (args.formValues ?? {}) as FormValues;
-    const commitProposal = () =>
-      commitKnowledgeTrees({
+    let remaining = '';
+    const commitProposal = async () => {
+      const result = await commitKnowledgeTrees({
         workspace: d.worktreePath,
         review: d,
         message:
@@ -485,6 +489,16 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         userId: ctx.userId,
         taskId: ctx.taskId,
       });
+      if (result.left?.length) {
+        const note =
+          'Left uncommitted ' +
+          listKnowledgePaths(result.left) +
+          '. Review these files at the knowledge-base commit step.';
+        await warnStep(ctx, [note]);
+        remaining = ' ' + note;
+      }
+      return result;
+    };
     // The runner reloads the original detection on submit. The checkbox survives that reload,
     // while the status seen by prepareForm does not. A formless continuation has no checkbox.
     const kept = args.autoSubmitted ? undefined : values.keepKbEdits;
@@ -517,7 +531,8 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
         commitSha: keptResult.commitSha,
         summary:
           (keptResult.committed ? 'Committed the kept knowledge-base edits. ' : '') +
-          (review.complete ? WATERMARK_HELD : review.summary),
+          (review.complete ? WATERMARK_HELD : review.summary) +
+          remaining,
       };
     }
     // Retry can report no changes because an earlier unapproved run already edited disk.
@@ -590,8 +605,9 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       committed: result.committed,
       commitSha: result.commitSha,
       summary:
-        review.summary ||
-        `Reviewed ${d.commits.length} external commit(s) and updated ${review.changes.length} knowledge-base file(s).`,
+        (review.summary ||
+          `Reviewed ${d.commits.length} external commit(s) and ${review.changes.length} proposed knowledge-base update(s).`) +
+        remaining,
     };
   },
 };

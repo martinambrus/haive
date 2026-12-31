@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
+import * as warnings from '../../../project-state/branch-revert.js';
+
 import * as kb from './_kb-commit.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import * as probe from '../../workspace-probe.js';
@@ -337,8 +339,9 @@ describe('a KB review that did not finish', () => {
       await write('edited.md', 'agent');
       const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
       await write('edited.md', 'manual');
-      const { db } = fakeDb();
-      await apply(
+      const { db, stamps } = fakeDb();
+      const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+      const out = await apply(
         detect({ worktreePath, kbBaseline, kbAfter }),
         {
           llmOutput: complete ? CHANGES : null,
@@ -346,12 +349,53 @@ describe('a KB review that did not finish', () => {
         },
         db,
       );
+      expect(out.summary).toContain(KB_DIR + '/edited.md');
+      expect(warn).toHaveBeenCalledWith(expect.anything(), [expect.stringContaining('edited.md')]);
+      expect(stamps).toHaveLength(complete ? 1 : 0);
+
       expect(await run('show', '--format=', '--name-only')).toBe(KB_DIR + '/*.md');
       expect(await run('status', '--porcelain', '--untracked-files=all')).toBe(
         '?? ' + KB_DIR + '/edited.md\n?? ' + KB_DIR + '/mine.md',
       );
     },
   );
+
+  it.each([true, false])('names unmeasured files left on disk (complete=%s)', async (complete) => {
+    vi.restoreAllMocks();
+    const worktreePath = await scratch();
+    expect((await gitRun(worktreePath, ['init', '-q'])).code).toBe(0);
+    expect(
+      (
+        await gitRun(worktreePath, [
+          '-c',
+          'user.name=T',
+          '-c',
+          'user.email=t@example.com',
+          'commit',
+          '--allow-empty',
+          '-qm',
+          'base',
+        ])
+      ).code,
+    ).toBe(0);
+    const file = KB_DIR + '/billing.md';
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    await writeFile(path.join(worktreePath, file), 'agent');
+    const { db, stamps } = fakeDb();
+    const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
+    const out = await apply(
+      detect({ worktreePath, kbBaseline: undefined, kbAfter: complete ? undefined : null }),
+      {
+        llmOutput: complete ? CHANGES : null,
+        formValues: complete ? { applyKbSync: true } : { keepKbEdits: true },
+      },
+      db,
+    );
+    expect(out.committed).toBe(false);
+    expect(out.summary).toContain(file);
+    expect(warn).toHaveBeenCalledWith(expect.anything(), [expect.stringContaining(file)]);
+    expect(stamps).toHaveLength(complete ? 1 : 0);
+  });
 
   it('removes a declined learnings-only leftover in a real repository', async () => {
     vi.restoreAllMocks();
