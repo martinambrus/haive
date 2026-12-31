@@ -112,6 +112,13 @@ it('records only the preview subject in the reflog', async () => {
   expect(await git(repo, ['reflog', '-1', '--format=%gs'])).toBe('commit: session\n');
 });
 
+it('cleans preview message whitespace and keeps comment lines', async () => {
+  const repo = await setup();
+  await safeFs.writeFileNoFollow(repo, 'a.txt', 'reviewed');
+  await commitGitPreview(repo, await gitPreview(repo), 'session \n\n\n# keep  ', identity);
+  expect(await git(repo, ['log', '-1', '--format=format:%B'])).toBe('session\n\n# keep\n');
+});
+
 it('surfaces a ref lock failure without claiming the branch changed', async () => {
   const repo = await setup();
   await safeFs.writeFileNoFollow(repo, 'a.txt', 'reviewed');

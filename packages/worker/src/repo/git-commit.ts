@@ -98,6 +98,17 @@ export async function gitStageScopedPaths(
   return [...kept, ...scope];
 }
 
+// commit-tree stores the message verbatim. Match the whitespace cleanup of
+// git commit -m while preserving lines that start with a comment character.
+export async function cleanCommitMessage(cwd: string, message: string): Promise<string> {
+  const cleaned = await gitRun(cwd, ['stripspace'], undefined, { input: Buffer.from(message) });
+  if (cleaned.code !== 0)
+    throw new ToolOutputError(
+      `git stripspace failed: ${cleaned.stderr || cleaned.stdout || `exit ${cleaned.code}`}`,
+    );
+  return cleaned.stdout;
+}
+
 /** Commit the whole index, or only the supplied paths after the caller stages them.
  *  Scoped commits leave unrelated staged work alone and refuse an open merge, rebase,
  *  cherry-pick or revert. A whole-index commit refuses the last three and concludes a merge.

@@ -72,6 +72,12 @@ async function commitAsPush(root: string, worktree: string): Promise<string[]> {
   }
 }
 
+it('cleans recorded message whitespace and keeps comment lines', async () => {
+  const repo = await fixture();
+  await commitRecorded(repo, PLAN, 'recorded  \n\n\n# keep  ', GIT_ENV);
+  expect(await git(repo, ['log', '-1', '--format=format:%B'])).toBe('recorded\n\n# keep\n');
+});
+
 describe('a partial commit holds while a git operation is open', () => {
   it.each([
     ['merge conflict', 'merge', ['merge', 'side']],

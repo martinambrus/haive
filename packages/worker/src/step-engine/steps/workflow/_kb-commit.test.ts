@@ -479,6 +479,12 @@ describe('revertKnowledgeBase', () => {
     expect(await show('reflog', '-1', '--format=%gs')).toBe('commit: sync knowledge\n');
   });
 
+  it('cleans knowledge message whitespace and keeps comment lines', async () => {
+    await makeRepo(true);
+    await commitSelected('sync  \n\n\n# keep \t\n\n\n  body  \n\n');
+    expect(await show('log', '-1', '--format=format:%B')).toBe('sync\n\n# keep\n\n  body\n');
+  });
+
   it('scans the captured credential even when the real index is swapped and restored', async ({
     onTestFinished,
   }) => {

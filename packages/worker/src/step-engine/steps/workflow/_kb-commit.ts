@@ -29,7 +29,11 @@ import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
-import { gitStageScopedPaths, scopedCommitRefusal } from '../../../repo/git-commit.js';
+import {
+  cleanCommitMessage,
+  gitStageScopedPaths,
+  scopedCommitRefusal,
+} from '../../../repo/git-commit.js';
 
 export const FALLBACK_GIT_IDENTITY = {
   GIT_AUTHOR_NAME: 'Haive',
@@ -425,9 +429,10 @@ export async function commitKnowledgeTrees(
     if (refused) throw new Error(refused);
     if (!tree) return empty;
     const identity = { ...STORED_OBJECTS_GIT_ENV, ...commitEnv };
+    const cleaned = await cleanCommitMessage(workspace, message);
     const made = await gitRun(
       workspace,
-      ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message],
+      ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', cleaned],
       identity,
     );
     if (made.code !== 0) throw new Error(`git commit failed (exit ${made.code})`);
@@ -436,7 +441,7 @@ export async function commitKnowledgeTrees(
       throw new KnowledgeCommitRefusedError(
         'HEAD switched branches. Review the knowledge changes and submit again.',
       );
-    const subject = message.split('\n', 1)[0]!;
+    const subject = cleaned.split('\n', 1)[0]!;
     const moved = await gitRun(
       workspace,
       ['update-ref', '-m', `commit: ${subject}`, ref, commitSha, parent],
