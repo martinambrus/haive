@@ -888,6 +888,35 @@ describe('11b knowledge changes', () => {
     expect(committed.includes(old)).toBe(committed.includes(lesson));
   });
 
+  it('keeps a verified replacement automatic alongside an unhashed replay', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx, fake } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    const replay = '.haive-data/learnings/replayed.md';
+    await write(dir, lesson, 'replacement');
+    await write(dir, replay, 'replayed');
+    await rm(path.join(dir, old));
+    fake.insert(schema.taskSteps, {
+      id: randomUUID(),
+      taskId: ctx.taskId,
+      stepId: '11-phase-8-learning',
+      round: 1,
+      status: 'done',
+      output: {
+        written: [replay, lesson],
+        deleted: [old, lesson],
+        knowledgeWriteHashes: {
+          [lesson]: createHash('sha256').update('replacement').digest('hex'),
+        },
+      },
+    });
+    const detected = await kbCommitStep.detect!(ctx);
+    expect(detected.automatic).toEqual([lesson]);
+    await write(dir, lesson, 'later edit');
+    expect((await kbCommitStep.detect!(ctx)).automatic).toEqual([]);
+  });
+
   it('commits legacy learning replacements, updates and deletions together', async ({
     onTestFinished,
   }) => {
