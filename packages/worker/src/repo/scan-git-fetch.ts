@@ -283,7 +283,6 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     );
     return { shallow: shallow.stdout.trim() === 'true', counts };
   };
-  let previous: Awaited<ReturnType<typeof historyState>> | undefined;
   let noProgress = false;
   while (!(await reached())) {
     const state = await historyState();
@@ -297,13 +296,12 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         }`,
       );
     const increment = Math.min(step, maxDepth - depth);
-    previous = state;
     await fetch(`--deepen=${increment}`, depth + increment);
     const current = await resolve();
     if (current.some((t, i) => t.sha !== tips[i]!.sha))
       throw new Error(`Scan history refused: named ref moved at depth ${depth + increment}`);
     const after = await historyState();
-    noProgress = after.counts.every((count, i) => count === previous.counts[i]);
+    noProgress = after.counts.every((count, i) => count === state.counts[i]);
     if (!noProgress) depth += increment;
     if (!after.shallow) depth = Math.min(depth, Math.max(...after.counts));
   }
