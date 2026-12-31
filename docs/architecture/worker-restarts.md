@@ -62,9 +62,10 @@ made it. A move never counts toward
   like the parked ones. A Retry with AI repair of a failed detection is such a run once consumed,
   so a step demoted before its next detection was saved comes back as `waiting_cli` with no
   detection. It has not reached its form yet. Consuming that repair records
-  `step.ai_fix_consumed` with `phase: 'detect'`, and a step that has to detect again, has no
-  answer and finds that mark owes the person its manual-mode confirm (`beforeFormAfterRepair` in
-  `step-runner.ts`); `waiting_cli` alone reads as work after the form. Without agent work it is reset and re-run. That recovery reset keeps durable
+  `step.ai_fix_consumed` with `phase: 'detect'`, and a step that has no answer and finds that mark owes the person its manual-mode confirm
+  (`beforeFormAfterRepair` in `step-runner.ts`) when it has to detect again, or when its detection
+  was saved before the restart and it holds no live run other than marked repairs
+  (`hasStepWorkBeyondRepairs`); `waiting_cli` alone reads as work after the form. Without agent work it is reset and re-run. That recovery reset keeps durable
   `apply_receipt` records and their approved detect/form inputs; explicit Retry or an
   upstream rerun clears receipts, including a pending downstream row that holds one.
   A direct Retry of a failed custom migration keeps a completed snapshot receipt and

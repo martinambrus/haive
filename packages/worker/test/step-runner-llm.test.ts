@@ -2954,6 +2954,49 @@ describe('advanceStep LLM phase', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it('does not ask again when a generator ran after the repaired detection', async () => {
+    const step = baseStep();
+    delete step.form;
+    step.detect = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('probe failed'))
+      .mockResolvedValue({ ok: true });
+    const { state, advance, enqueueCliInvocation } = retryFixture(step);
+    state.autoContinue = false;
+    state.taskStepRow.detectOutput = null;
+    expect((await advance()).status).toBe('waiting_cli');
+    const repair = state.cliInvocationRow!;
+    Object.assign(repair, { endedAt: new Date(), exitCode: 0, consumedAt: new Date() });
+    state.inserts.push({
+      table: 'task_events',
+      row: {
+        id: repair.id,
+        taskStepId: state.taskStepRow.id,
+        eventType: 'step.ai_fix_consumed',
+        payload: { invocationId: repair.id, phase: 'detect' },
+      },
+    });
+    // Detection was saved and a generator has been running since: that is post-form work, so
+    // the resumed row reaches its result without a second confirm.
+    Object.assign(state.taskStepRow, {
+      status: 'waiting_cli',
+      aiFixContext: null,
+      detectOutput: { ok: true },
+    });
+    state.cliInvocationRow = {
+      ...repair,
+      id: 'inv-generator',
+      consumedAt: null,
+      endedAt: null,
+      exitCode: null,
+    };
+    state.cliInvocationHistory = [repair];
+    const result = await advance();
+    expect(result.status).toBe('waiting_cli');
+    expect(state.taskStepRow.formSchema ?? null).toBeNull();
+    expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { reason: 'no provider', providers: null, why: /provider/i },
     { reason: 'skipped dispatch', providers: [], why: /provider/i },

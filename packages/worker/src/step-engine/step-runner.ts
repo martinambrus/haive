@@ -4867,7 +4867,10 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       // before its form: boot recovery demotes it to waiting_cli. The worker may also have died
       // after saving the repaired detection and before saving the confirm, so this advance did not
       // detect: then no step work other than the repair proves the confirm is still owed.
+      // Only a manual-mode confirm still to be made can use the answer, so the reads wait for it.
       const beforeFormAfterRepair =
+        !persistedSchema &&
+        !autoContinue &&
         current.status === 'waiting_cli' &&
         !stepDef.llm?.preForm &&
         current.formValues == null &&
