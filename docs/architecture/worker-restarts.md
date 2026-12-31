@@ -640,9 +640,7 @@ long before a holder's apply does. The hold is
 taken outside the job's own catch, since that
 catch can fail the task, and it is per process, like the queue's single worker. START and advance
 jobs use the backoff above for coded connection losses, configuration store outages,
-serialization failures, deadlocks and database shutdowns that reach the job catch, but after a
-phase that cannot be replayed, the job retries only if a fresh read confirms a terminal step
-or a park with its wait marker.
+serialization failures, deadlocks and database shutdowns that reach the job catch.
 Before retrying an unstamped job that read the task, the worker saves its pickup epoch on
 the job. If that save fails after the runner left a step open for retry, one transaction
 locks the step first and fails both rows at the pickup epoch with the original sanitized
@@ -650,7 +648,8 @@ error. A permanent job error or an exhausted retry budget takes the ordinary fai
 Without a carried or observed epoch the catch
 cannot fail the task.
 
-The fresh read above is required when `advanceStep` throws after a phase that cannot be
+Before such a retry, the job confirms the step's outcome with a fresh read (a terminal step, or a
+park with its wait marker) when `advanceStep` throws after a phase that cannot be
 replayed or a hand-off fails after it returns `done`, `skipped`, `failed`, `loop_back` or `revise`.
 A normal `waiting_cli` (including a fan-out re-park), `waiting_form`, `deferred`, `claim_blocked`
 or `integration_blocked` result can retry its hand-off without that check. The hand-off itself
