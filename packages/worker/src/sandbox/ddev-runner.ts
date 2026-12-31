@@ -4122,7 +4122,11 @@ async function ensureDdevStartedInner(
           ? cause
           : runnerStartFailure(safeErrorMessage(cause), cause);
       throw Object.assign(failure, {
-        bootDetails: ddevFailureDetails('ddev_inspection_failed', cause, existing.container),
+        bootDetails: ddevFailureDetails(
+          'ddev_inspection_failed',
+          failure.cause,
+          existing.container,
+        ),
         bootSummary: bootFailureReason(cause, 800, existing.projectDir),
       });
     }));

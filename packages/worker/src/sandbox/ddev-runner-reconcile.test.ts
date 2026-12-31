@@ -2030,6 +2030,27 @@ describe('cold restore series', () => {
     expect(bootFailureDetails(error)).toMatchObject({ reason: 'ddev_inspection_failed' });
   });
 
+  it('keeps the exit code of a wrapped data volume inspection failure', async () => {
+    exitedRunner();
+    h.owed = renameDump;
+    h.detachedVolume = 'retained-volume';
+    const cause = Object.assign(new Error('inspect failed'), { code: 125, stderr: 'private' });
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'inspect' && args.at(-2)?.includes('/var/lib/docker')) throw cause;
+      return docker(bin, args);
+    });
+
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect((error as Error).cause).toBe(cause);
+    expect(bootFailureDetails(error)).toEqual({
+      reason: 'ddev_inspection_failed',
+      container: ddevRunnerName(task),
+      exitCode: 125,
+    });
+  });
+
   it('attributes an invalid snapshot name in a saved receipt to Haive', async () => {
     simulate('mariadb_11.4.zst');
     h.owed = 'invalid name';
