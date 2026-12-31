@@ -890,9 +890,9 @@ async function reachDone(
         params,
         pushing,
         // The base may only have been ahead of origin, with nothing merged.
-        `Pushing '${state.baseBranch}' to origin failed: ${
-          (err as Error).message
-        } The local '${state.baseBranch}' keeps its commits — retry the push.`,
+        `Pushing '${state.baseBranch}' to origin failed: ${safeErrorMessage(
+          err,
+        )} The local '${state.baseBranch}' keeps its commits — retry the push.`,
       );
       return {
         resolved: false,
@@ -2193,7 +2193,7 @@ async function resolveMergePhaseInMove(
           current,
           params,
           state,
-          `The plan's base could not be read from the checkout (${(err as Error).message}); nothing was merged. Retry this step.`,
+          `The plan's base could not be read from the checkout (${safeErrorMessage(err)}); nothing was merged. Retry this step.`,
           'plan base unread',
         );
       }

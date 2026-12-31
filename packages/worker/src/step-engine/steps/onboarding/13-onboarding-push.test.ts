@@ -1,6 +1,7 @@
 import { fixtureBase, networkGitArgs, httpOrigin } from '../../../../test/support/git-http.js';
 import { adminGitOwner } from '../../../../test/support/git-owner.js';
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -9,15 +10,22 @@ import type { StepContext } from '../../step-definition.js';
 import { failGit } from '../../../../test/support/fake-git.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
 
+const step12 = vi.hoisted(() => ({ credentialId: null as string | null }));
 vi.mock('./_helpers.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_helpers.js')>()),
   loadPreviousStepOutput: async () => ({
-    output: { pushRequested: true, pushCredentialId: null, pushSetUpstream: true, branch: 'main' },
+    output: {
+      pushRequested: true,
+      pushCredentialId: step12.credentialId,
+      pushSetUpstream: true,
+      branch: 'main',
+    },
   }),
 }));
 
 import type { MergeResolveState } from '@haive/database';
 import { openResolverMerge } from '../../merge-landing.js';
+import * as gitPush from '../../../repo/git-push.js';
 import { onboardingPushStep } from './13-onboarding-push.js';
 
 const exec = promisify(execFile);
@@ -89,6 +97,27 @@ afterEach(async () => {
 });
 
 describe('13-onboarding-push detect', () => {
+  it('keeps bound values of a failed credential read out of the detected text', async () => {
+    const dir = await makeRepo();
+    await addBareOrigin(dir);
+    const bound = 'bound-' + randomBytes(8).toString('hex');
+    const spy = vi.spyOn(gitPush, 'buildCredentialHelper').mockRejectedValue(
+      Object.assign(new Error('select failed for ' + bound), {
+        query: 'select 1 where id = $1',
+        parameters: [bound],
+      }),
+    );
+    step12.credentialId = 'cred-1';
+    try {
+      const detected = await onboardingPushStep.detect!(mkCtx(dir));
+      expect(JSON.stringify(detected)).toContain('credential load failed');
+      expect(JSON.stringify(detected)).not.toContain(bound);
+    } finally {
+      step12.credentialId = null;
+      spy.mockRestore();
+    }
+  });
+
   it('rejects when git cannot read the origin, instead of reporting nothing to push', async () => {
     const dir = await makeRepo();
     await addBareOrigin(dir);
