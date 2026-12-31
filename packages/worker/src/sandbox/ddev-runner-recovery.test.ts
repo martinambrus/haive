@@ -176,6 +176,23 @@ beforeEach(() => {
   });
 });
 
+it('reports a failed inspection of the exited runner before resume admission', async () => {
+  presence = 'exited';
+  h.continuing = true;
+  h.owed = 'saved';
+  const docker = h.exec.getMockImplementation()!;
+  const cause = new Error('docker inspect failed');
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'inspect' && args.at(-2)?.includes('.State.Status')) throw cause;
+    return docker(bin, args);
+  });
+  const result = ensureDdevStarted(task, subpath);
+  await expect(result).rejects.toBeInstanceOf(DdevRunnerStartError);
+  await expect(result).rejects.toMatchObject({ cause, message: cause.message });
+  expect(h.acquire).not.toHaveBeenCalled();
+  expect(mutations()).toEqual([]);
+});
+
 describe('DDEV recovery keeps runners when a probe gave no answer', () => {
   const failures = [
     ['timeout', { killed: true, signal: 'SIGTERM' }],

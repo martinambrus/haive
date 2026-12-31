@@ -17,6 +17,7 @@ import {
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
+import { withToolOutput } from '../tool-output-error.js';
 import {
   requireRunnerPresence,
   RunnerProbeError,
@@ -3910,14 +3911,9 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
   if (cause instanceof DdevRestoreRefused)
     return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
-  // Docker can put the bind failure below the first line shown to the owner.
-  const stderr = (cause as { stderr?: unknown } | null)?.stderr;
-  const portCollision =
-    (typeof stderr === 'string' && isHostPortCollision(stderr)) ||
-    (cause instanceof Error && isHostPortCollision(cause.message));
-  const Failure =
-    cause instanceof DdevRunnerStartError || portCollision ? DdevRunnerStartError : Error;
-  return Object.assign(new Failure(message, { cause }), { bootHint });
+  // Resume only verifies and starts the outer runner and updates Haive's restore
+  // record. The project's own DDEV start runs later, after resume succeeds.
+  return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), { bootHint });
 }
 
 async function verifyDdevRunner(
@@ -4049,7 +4045,19 @@ async function ensureDdevStartedInner(
   const admit = () =>
     acquireRuntimeSlot(taskId, 'ddev', runtimeWaitProgress(opts.onProgress), opts.signal);
   const resume =
-    presence !== null && !presence.running && (await ddevHoldsUnrestoredWork(presence.id, taskId));
+    presence !== null &&
+    !presence.running &&
+    (await ddevHoldsUnrestoredWork(presence.id, taskId).catch((cause: unknown) => {
+      // The first inspection and restore lookup decide whether to resume at all.
+      // Keep their original diagnosis without claiming a restart was attempted.
+      if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
+      throw Object.assign(
+        withToolOutput(new DdevRunnerStartError(safeErrorMessage(cause), { cause })),
+        {
+          bootSummary: bootFailureReason(cause, 800, existing.projectDir),
+        },
+      );
+    }));
   if (resume) {
     beginRunnerReplacement(taskId);
     const releaseSlot = await admit();

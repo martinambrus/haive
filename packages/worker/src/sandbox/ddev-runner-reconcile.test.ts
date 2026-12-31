@@ -1,6 +1,7 @@
 import { schema } from '@haive/database';
 import { ensureRuntimeForTask } from '../queues/runtime-ensure-queue.js';
 import { getDb } from '../db.js';
+import * as restores from '../repo/database-restore.js';
 import { createFakeDb } from '@haive/database/testing';
 import { serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
@@ -3186,6 +3187,7 @@ function exitedRunner(fault = '') {
     if (args[0] === 'ps' && fault === 'owner') return { stdout: 'exited|runner-id|progress-other' };
     if (args[0] === 'inspect' && args.length === 2) {
       expect(args[1]).toBe('runner-id');
+      if (fault === 'inspect') throw new Error('docker inspect failed');
       return {
         stdout: JSON.stringify([
           {
@@ -3279,7 +3281,28 @@ it('clears the interrupted attempt before starting the runner even if start fail
   expect(h.owed).toBe('saved');
 });
 
-it.each(['timeout', 'port', 'dockerd down'])(
+it.each(['oweDatabaseRestore', 'recordDatabaseProbeMiss'] as const)(
+  'reports a resume write failure in %s before starting the runner',
+  async (write) => {
+    exitedRunner();
+    h.started = true;
+    h.probeOnly = write === 'recordDatabaseProbeMiss';
+    const cause = Object.assign(new Error('failed query with private values'), {
+      params: ['private'],
+      code: '08006',
+    });
+    vi.spyOn(restores, write).mockRejectedValueOnce(cause);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect(error).toMatchObject({ message: expect.stringContaining('Database operation failed') });
+    expect((error as Error).cause).toBe(cause);
+    expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: '08006' });
+    expect(verbs()).not.toContain('start');
+    expect(h.started).toBe(true);
+  },
+);
+
+it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
   'reports a resume %s as a runner start failure',
   async (fault) => {
     vi.useFakeTimers();
@@ -3293,7 +3316,10 @@ it.each(['timeout', 'port', 'dockerd down'])(
     const error = await failure;
     expect(error).toBeInstanceOf(DdevRunnerStartError);
     expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
-    expect(verbs().filter((verb) => verb === 'start')).toHaveLength(1);
+    if (fault === 'changed')
+      expect((error as Error).message).toContain('Runner changed during restart');
+    expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError' });
+    expect(verbs().filter((verb) => verb === 'start')).toHaveLength(fault === 'inspect' ? 0 : 1);
     expect(verbs()).not.toContain('rm');
     expect(h.owed).toBe('saved');
   },
