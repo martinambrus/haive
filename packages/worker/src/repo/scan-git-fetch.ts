@@ -248,17 +248,44 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     if (!SHA.test(base)) throw new Error('Scan history refused ambiguous merge base');
     return true;
   };
+  const historyState = async () => {
+    const shallow = await run(['rev-parse', '--is-shallow-repository']);
+    if (shallow.code !== 0 || !['true', 'false'].includes(shallow.stdout.trim()))
+      throw new Error('Scan history could not inspect shallow state');
+    const counts = await Promise.all(
+      tips.map(async (tip) => {
+        const result = await walk(['rev-list', '--count', '--end-of-options', tip.sha]);
+        const count = Number(result.stdout.trim());
+        if (result.code !== 0 || !Number.isSafeInteger(count) || count < 1)
+          throw new Error('Scan history could not count commits');
+        return count;
+      }),
+    );
+    return { shallow: shallow.stdout.trim() === 'true', counts };
+  };
+  let previous: Awaited<ReturnType<typeof historyState>> | undefined;
+  let noProgress = false;
   while (!(await reached())) {
-    if (depth >= maxDepth)
+    const state = await historyState();
+    if (!state.shallow) depth = Math.min(depth, Math.max(...state.counts));
+    if (depth >= maxDepth || !state.shallow || noProgress)
       throw new Error(
-        `Scan history refused at depth ${depth}: base not reachable from named refs; bare SHA fetch is unsupported`,
+        `Scan history refused at depth ${depth}: ${
+          until && 'mergeBase' in until
+            ? 'merge base not reachable from named refs'
+            : 'base not reachable from named refs; bare SHA fetch is unsupported'
+        }`,
       );
     const increment = Math.min(step, maxDepth - depth);
-    depth += increment;
-    await fetch(`--deepen=${increment}`, depth);
+    previous = state;
+    await fetch(`--deepen=${increment}`, depth + increment);
     const current = await resolve();
     if (current.some((t, i) => t.sha !== tips[i]!.sha))
-      throw new Error(`Scan history refused: named ref moved at depth ${depth}`);
+      throw new Error(`Scan history refused: named ref moved at depth ${depth + increment}`);
+    const after = await historyState();
+    noProgress = after.counts.every((count, i) => count === previous.counts[i]);
+    if (!noProgress) depth += increment;
+    if (!after.shallow) depth = Math.min(depth, Math.max(...after.counts));
   }
   return { tips, depth, ...(base ? { base } : {}) };
 }
