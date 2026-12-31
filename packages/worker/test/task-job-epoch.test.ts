@@ -1,3 +1,4 @@
+import * as kbSkip from '../src/queues/kb-skip.js';
 import { DelayedError, type Job } from 'bullmq';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigUnavailableError, configService, logger, TASK_JOB_NAMES } from '@haive/shared';
@@ -1414,6 +1415,25 @@ describe('a hand-off that a Retry overtakes after its epoch check', () => {
   const retryLands = () => {
     h.state.taskEpoch = 6;
   };
+
+  it('holds a skipped 01e hand-off until its knowledge cleanup owns the task', async () => {
+    h.state.readsAnswer = true;
+    const def = runList.requireTaskStep(ctx() as never, 'epoch-chain-first');
+    const resolve = vi.spyOn(runList, 'requireTaskStep').mockReturnValueOnce(def);
+    const cleanup = vi.spyOn(kbSkip, 'revertSkippedKnowledge').mockResolvedValueOnce(false);
+    try {
+      await handleResult(db as never, ctx() as never, '01e-external-kb-sync', {
+        status: 'skipped',
+        row,
+      } as never);
+      expect(cleanup).toHaveBeenCalledWith(db, ctx(), row);
+      expect(h.state.add).not.toHaveBeenCalled();
+      expect(h.state.taskWrites).toEqual([]);
+    } finally {
+      cleanup.mockRestore();
+      resolve.mockRestore();
+    }
+  });
 
   it('hands the successor off at the epoch the job holds', async () => {
     h.state.readsAnswer = true;

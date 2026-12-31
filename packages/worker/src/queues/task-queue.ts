@@ -1,3 +1,4 @@
+import { revertSkippedKnowledge } from './kb-skip.js';
 import {
   latestRestoreEvent,
   isRenameBackup,
@@ -2464,7 +2465,8 @@ async function failStepTransition(
           and(
             taskWriteTarget(ctx.taskId, { epoch: ctx.orchestrationEpoch }),
             eq(schema.tasks.userId, ctx.userId),
-            row.status === 'skipped' && row.stepId === '07c-ddev-reconcile'
+            row.status === 'skipped' &&
+              (row.stepId === '07c-ddev-reconcile' || row.stepId === '01e-external-kb-sync')
               ? and(
                   eq(schema.tasks.currentStepId, row.stepId),
                   eq(schema.tasks.currentRound, row.round),
@@ -2586,6 +2588,19 @@ export async function handleResult(
     }
     case 'done':
     case 'skipped': {
+      if (result.status === 'skipped' && stepId === '01e-external-kb-sync') {
+        try {
+          if (!(await revertSkippedKnowledge(db, ctx, result.row))) return;
+        } catch (error) {
+          await failStepTransition(
+            db,
+            ctx,
+            result.row,
+            scrubWorkerErrorPaths(safeErrorMessage(error)),
+          );
+          return;
+        }
+      }
       if (result.status === 'skipped' && stepId === '07c-ddev-reconcile') {
         const snapshot = await owedDatabaseRestore(db, ctx.taskId);
         if (isRenameBackup(ctx.taskId, snapshot ?? null)) {

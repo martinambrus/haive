@@ -1,3 +1,6 @@
+import { schema } from '@haive/database';
+import { createFakeDb } from '@haive/database/testing';
+import { revertSkippedKnowledge } from '../../../queues/kb-skip.js';
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,7 +44,7 @@ describe('revertKnowledgeBase', () => {
   const tracked = (): string => path.join(repo, KB_DIR, 'tracked.md');
   const added = (): string => path.join(repo, KB_DIR, 'added.md');
 
-  async function makeRepo(withTrackedKb: boolean): Promise<void> {
+  async function makeRepo(withTrackedKb: boolean, withProposal = true): Promise<void> {
     repo = await mkdtemp(path.join(tmpdir(), 'haive-kb-revert-'));
     await git(repo, ['init', '-q']);
     await git(repo, ['config', 'user.email', 't@example.com']);
@@ -56,6 +59,7 @@ describe('revertKnowledgeBase', () => {
       head: (await exec('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout.trim(),
       dirty: [],
     };
+    if (!withProposal) return;
     if (withTrackedKb) await writeFile(tracked(), 'declined edit\n');
     await writeFile(added(), 'declined new file\n');
   }
@@ -150,6 +154,63 @@ describe('revertKnowledgeBase', () => {
     expect(await index()).toBe(original);
     expect(await readFile(tracked(), 'utf8')).toBe('unstaged');
     expect(await exists(added())).toBe(true);
+  });
+
+  it('cleans a skipped 01e once, only while the same generation still owns the task', async () => {
+    await makeRepo(true, false);
+    const personal = path.join(repo, KB_DIR, 'personal.md');
+    await writeFile(personal, 'mine');
+    const baseline = await snapshot();
+    await writeFile(tracked(), 'proposal');
+    await writeFile(added(), 'new');
+    const learning = path.join(repo, LEARNINGS_DIR, 'lesson.md');
+    await mkdir(path.dirname(learning), { recursive: true });
+    await writeFile(learning, 'new learning');
+    const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
+    const stepId = '01e-external-kb-sync';
+    const task = fake.insert(schema.tasks, {
+      userId: '00000000-0000-4000-8000-000000000001',
+      currentStepId: stepId,
+      currentRound: 0,
+      orchestrationEpoch: 1,
+      status: 'running',
+      deadAt: null,
+    });
+    const row = fake.insert(schema.taskSteps, {
+      taskId: task.id,
+      stepId,
+      status: 'skipped',
+      round: 0,
+      rerunGeneration: 2,
+      detectOutput: {
+        repositoryId: 'r',
+        hasKbDir: true,
+        commits: [{}],
+        worktreePath: repo,
+        kbBaseline: baseline,
+      },
+    });
+    const ctx = {
+      taskId: task.id,
+      userId: '00000000-0000-4000-8000-000000000001',
+      orchestrationEpoch: 1,
+    };
+    const skip = (generation: number) =>
+      revertSkippedKnowledge(
+        fake.db as never,
+        ctx as never,
+        { ...row, rerunGeneration: generation } as never,
+      );
+    expect(await skip(1)).toBe(false);
+    expect(await exists(added())).toBe(true);
+    expect(await skip(2)).toBe(true);
+    expect(await exists(added())).toBe(false);
+    expect(await readFile(tracked(), 'utf8')).toBe('original\n');
+    expect(await readFile(personal, 'utf8')).toBe('mine');
+    expect(await exists(learning)).toBe(false);
+    await writeFile(added(), 'later edit');
+    expect(await skip(2)).toBe(true);
+    expect(await readFile(added(), 'utf8')).toBe('later edit');
   });
 
   it('restores a tracked KB when the other reviewed tree is absent', async () => {
