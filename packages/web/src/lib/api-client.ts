@@ -2016,6 +2016,13 @@ export interface PlanMergeFailure {
 }
 
 export interface PlanMergeResponse {
+  scratch?:
+    | { reason: 'plan_merge_shared' }
+    | { reason: 'plan_merge_unowned'; scratchId: string }
+    | { reason: 'plan_merge_cancelled'; taskId: string; finished: boolean }
+    | { reason: 'plan_merge_failed' | 'plan_merge_open'; taskId: string }
+    | { reason: 'plan_merge_unverified' }
+    | null;
   merge: PlanMergeState | null;
   failedMerge: PlanMergeFailure | null;
 }
@@ -2438,6 +2445,12 @@ export function startPlanMerge(
  *  it answers with state rather than a 404. */
 export function getPlanMerge(repositoryId: string): Promise<PlanMergeResponse> {
   return api.get<PlanMergeResponse>(`${planBase(repositoryId)}/merge`);
+}
+
+export function discardUnownedPlanMerge(repositoryId: string, scratchId: string) {
+  return api.delete<{ ok: true }>(
+    `${planBase(repositoryId)}/merge/unowned?scratchId=${encodeURIComponent(scratchId)}`,
+  );
 }
 
 export function discardPlanMerge(

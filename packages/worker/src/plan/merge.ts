@@ -638,9 +638,36 @@ async function isAncestor(dir: string, older: string, newer: string): Promise<bo
 // but also a checkout merge dropped by a reset, even one from the same origin.
 // Cross an earlier merge only if the scratch itself moved from its first parent
 // to that merge. If the reflog expired, leave the ambiguous answer for Revise.
-async function legacyAnswerBase(dir: string, head: string, answer: string): Promise<string> {
+async function legacyAnswerBase(
+  dir: string,
+  head: string,
+  answer: string,
+  checkoutRoot: string | null,
+): Promise<string> {
   const log = await gitRun(dir, ['reflog', 'show', '--format=%H%x09%gs', 'HEAD']);
   if (log.code !== 0) throw new Error(`git reflog (plan merge) failed (exit ${log.code}).`);
+  // A fast-forward into the checkout leaves the scratch reflog untouched. Once
+  // the checkout drops that landing, crossing it would silently undo the reset.
+  // Revise needs every scratch resolution, including those that once landed.
+  let landed: Set<string> | undefined;
+  let checkoutUnchanged = false;
+  if (checkoutRoot) {
+    const checkout = await gitRun(checkoutRoot, ['reflog', 'show', '--format=%H', 'HEAD']);
+    if (checkout.code !== 0)
+      throw new Error(`git reflog (plan checkout) failed (exit ${checkout.code}).`);
+    const history = checkout.stdout.trim().split('\n');
+    // Expiry can erase both the landing and the reset, leaving an apparently
+    // continuous log. Only trust a log unchanged since before this scratch.
+    const options = { strict: true, bigint: true } as const;
+    const journal = await lstatNoFollow(checkoutRoot, '.git/logs/HEAD', options);
+    const scratch = await lstatNoFollow(checkoutRoot, relUnder(checkoutRoot, dir), options);
+    checkoutUnchanged =
+      history[0] === head &&
+      journal?.kind === 'file' &&
+      scratch?.kind === 'directory' &&
+      journal.stats.ctimeNs < scratch.stats.birthtimeNs;
+    landed = new Set(history);
+  }
   const entries = log.stdout.split('\n');
   const tips = entries.map((line) => line.split('\t', 1)[0]);
   let index = tips.indexOf(answer);
@@ -649,9 +676,22 @@ async function legacyAnswerBase(dir: string, head: string, answer: string): Prom
     if (!(await commitOf(dir, `${current}^2`))) break;
     const parent = await commitOf(dir, `${current}^1`);
     if (!parent) break;
+    if (landed?.has(current)) break;
+    // A divergent checkout cannot fast-forward to the answer. It can still
+    // use the immediate parent to diagnose that ordinary refusal, but it
+    // must not cross an earlier answer without proof either.
+    if (
+      landed &&
+      !checkoutUnchanged &&
+      (current !== answer || (await isAncestor(dir, head, answer)))
+    )
+      break;
     // A forward checkout or reset records the same pair as a merge made here.
     if (index >= 0 && /\t(?:checkout|reset):/.test(entries[index]!)) break;
-    if (current !== answer && (index < 0 || tips[index] !== current || tips[index + 1] !== parent))
+    if (
+      (landed || current !== answer) &&
+      (index < 0 || tips[index] !== current || tips[index + 1] !== parent)
+    )
       break;
     current = parent;
     if (index >= 0) index++;
@@ -669,7 +709,7 @@ async function checkoutAdvancedFromAnswer(
 ): Promise<boolean> {
   const base = await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF);
   if (!base) {
-    const prior = await legacyAnswerBase(planMergeWorktreePath(dir), head, answer);
+    const prior = await legacyAnswerBase(planMergeWorktreePath(dir), head, answer, dir);
     if (!(await isAncestor(dir, prior, head))) throw new PlanCheckoutMovedBackError();
     return false;
   }
@@ -758,7 +798,7 @@ async function confirmationProjectionTree(
 export class PlanCheckoutMovedBackError extends Error {
   constructor() {
     super(
-      'The checkout moved back. Nothing was pushed. Revise with “Change something” to merge on the current checkout, or choose “Discard” here or Cancel on the task page.',
+      'The checkout moved back or Haive could not verify the starting point of the saved merge. Nothing was pushed. Revise with “Change something” to merge on the current checkout, or choose “Discard” here or Cancel on the task page.',
     );
   }
 }
@@ -775,7 +815,7 @@ export async function planConfirmationTip(
   if (await isAncestor(dir, head, answer)) {
     const base =
       (await commitOf(planMergeWorktreePath(dir), PLAN_BASE_REF)) ??
-      (await legacyAnswerBase(planMergeWorktreePath(dir), head, answer));
+      (await legacyAnswerBase(planMergeWorktreePath(dir), head, answer, dir));
     if (base !== head && !(await isAncestor(dir, base, head)))
       throw new PlanCheckoutMovedBackError();
     return answer;
@@ -839,7 +879,7 @@ export async function replacedResolutions(dir: string, prior: PriorRef): Promise
     throw new Error(`git diff (plan revision) failed (exit ${changed.code}).`);
   if (!changed.stdout) return [];
   const candidates = new Set(changed.stdout.split('\0').filter(Boolean));
-  const base = prior.base ?? (await legacyAnswerBase(dir, prior.head, prior.sha));
+  const base = prior.base ?? (await legacyAnswerBase(dir, prior.head, prior.sha, null));
   const history = await gitRun(dir, [
     'rev-list',
     '--first-parent',

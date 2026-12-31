@@ -1,9 +1,18 @@
-import { assertCheckoutMutationOwner } from '@haive/shared/checkout-access';
+import {
+  assertCheckoutMutationOwner,
+  requireCheckoutAccess,
+  CheckoutUnavailableError,
+} from '@haive/shared/checkout-access';
 import {
   admitUnderFence,
   withAdmittedCheckoutMutation,
 } from '../lib/admitted-checkout-mutation.js';
-import { scrubErrorPaths } from '@haive/shared/logger';
+import {
+  QueueAddTimeoutError,
+  QueueOutcomeUnknownError,
+  QueueUnavailableError,
+} from '../lib/queue-bounded.js';
+import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { Hono } from 'hono';
 import { z } from 'zod';
 import { access } from 'node:fs/promises';
@@ -82,7 +91,12 @@ import { boundedLockWait } from '../lib/repository-busy.js';
 import { enqueueStart } from '../lib/task-start.js';
 import { loadUsableProvider, writeStepCliChoice } from '../lib/step-cli-choice.js';
 import { loadOpenPlanAdvisories, OPEN_PLAN_TASK_STATES } from '../lib/plan-advisories.js';
-import { enqueuePlanMirrorRefresh, pullPlanMirror, savePlanMirror } from '../lib/plan-mirror.js';
+import {
+  discardUnownedPlanMerge,
+  enqueuePlanMirrorRefresh,
+  pullPlanMirror,
+  savePlanMirror,
+} from '../lib/plan-mirror.js';
 import { cancelTaskIfOpen, enqueueCancelJob } from '../lib/cancel-task.js';
 import { stopActiveCliInvocations } from '../lib/task-control.js';
 import { auditCancelledTaskPause } from './tasks/_helpers.js';
@@ -507,6 +521,26 @@ function latestPlanMergeOutcome(
       eq(schema.tasks.repositoryId, repositoryId),
       eq(schema.tasks.type, 'plan_merge'),
       inArray(schema.tasks.status, ['failed', 'completed']),
+    ),
+    orderBy: [
+      desc(sql`coalesce(${schema.tasks.completedAt}, ${schema.tasks.createdAt})`),
+      desc(schema.tasks.createdAt),
+      desc(schema.tasks.id),
+    ],
+    columns: { id: true, status: true, createdAt: true, completedAt: true },
+  });
+}
+
+/** This repository's latest merge that is still failed, whatever ended after it. */
+function latestFailedPlanMerge(
+  repositoryId: string,
+  db: Pick<ReturnType<typeof getDb>, 'query'> = getDb(),
+) {
+  return db.query.tasks.findFirst({
+    where: and(
+      eq(schema.tasks.repositoryId, repositoryId),
+      eq(schema.tasks.type, 'plan_merge'),
+      eq(schema.tasks.status, 'failed'),
     ),
     orderBy: [
       desc(sql`coalesce(${schema.tasks.completedAt}, ${schema.tasks.createdAt})`),
@@ -1433,7 +1467,7 @@ planRoutes.post('/:id/plan/merge', requireNewWorkAllowed, async (c) => {
  *  outcomes: an older conversation retried later can fail after a newer one succeeded.
  *  A cancellation does not resolve a failure, and message copy never determines state. */
 planRoutes.get('/:id/plan/merge', async (c) => {
-  const { repositoryId } = await requireOwnedRepo(c);
+  const { repositoryId, repo } = await requireOwnedRepo(c);
   const [task, latestOutcome] = await Promise.all([
     findOpenPlanMerge(repositoryId),
     latestPlanMergeOutcome(repositoryId),
@@ -1447,7 +1481,40 @@ planRoutes.get('/:id/plan/merge', async (c) => {
           completedAt: latestOutcome.completedAt,
         }
       : null;
-  if (!task) return c.json({ merge: null, failedMerge });
+  if (!task) {
+    const root = repo.storagePath ?? repo.localPath;
+    // This poll is advisory. Only the worker decides whether the same scratch
+    // can still be discarded, under the checkout lease and merge lock.
+    let scratch = null;
+    if (root) {
+      try {
+        await requireCheckoutAccess(getDb(), repositoryId, { mode: 'read' });
+        scratch = await planScratchRefusal(getDb(), repositoryId, root);
+      } catch (err) {
+        if (!(err instanceof CheckoutUnavailableError)) throw err;
+      }
+    }
+    // A failure on any import of the folder keeps its answer, and a merge that completed here
+    // after this repository's own failure hides that failure above. Link it anyway: when the
+    // answer is held only by task history, its task's Cancel is the way out, which the shared
+    // notice alone would not offer. When a live merge or an owner record on the other import
+    // holds it, the Cancel frees nothing but loses nothing either.
+    if (!failedMerge && scratch?.reason === 'plan_merge_shared') {
+      const failed = await latestFailedPlanMerge(repositoryId);
+      if (failed)
+        return c.json({
+          merge: null,
+          failedMerge: {
+            taskId: failed.id,
+            status: failed.status,
+            createdAt: failed.createdAt,
+            completedAt: failed.completedAt,
+          },
+          scratch,
+        });
+    }
+    return c.json({ merge: null, failedMerge, scratch });
+  }
   const rows = await getDb()
     .select({ payload: schema.taskEvents.payload, createdAt: schema.taskEvents.createdAt })
     .from(schema.taskEvents)
@@ -1476,6 +1543,43 @@ planRoutes.get('/:id/plan/merge', async (c) => {
     },
     failedMerge,
   });
+});
+
+// A distinct endpoint keeps a stale Discard from falling through to task cancellation.
+planRoutes.delete('/:id/plan/merge/unowned', requireNewWorkAllowed, async (c) => {
+  const { userId, repositoryId, repo } = await requireOwnedRepo(c);
+  const scratchId = z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .parse(c.req.query('scratchId'));
+  await requireCheckoutAccess(getDb(), repositoryId, { mode: 'mutation' });
+  await refuseWhileMergeOpen(repositoryId);
+  const root = repo.storagePath ?? repo.localPath;
+  const scratch = root ? await planScratchRefusal(getDb(), repositoryId, root) : null;
+  if (scratch && scratch.reason !== 'plan_merge_unowned') throw new PlanMergeConflictError(scratch);
+  if (!scratch || scratch.scratchId !== scratchId)
+    throw new HttpError(409, 'The saved merge changed. Refresh the plan before discarding it.');
+  await admitUnderFence(getDb());
+  try {
+    if (await discardUnownedPlanMerge({ repositoryId, userId, scratchId }))
+      return c.json({ ok: true });
+  } catch (err) {
+    if (err instanceof QueueUnavailableError) throw err;
+    logger.warn({ repositoryId, ...safeErrorDetails(err) }, 'plan merge discard did not complete');
+    if (err instanceof QueueAddTimeoutError) throw new QueueOutcomeUnknownError();
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(
+      409,
+      err instanceof Error
+        ? scrubErrorPaths(err)
+        : 'Could not confirm the discard. Refresh the plan and try again.',
+      'plan_merge_discard_failed',
+    );
+  }
+  throw new HttpError(
+    409,
+    'The saved merge could not be discarded. Check its status and try again.',
+  );
 });
 
 /** Abandon it. Cancels the task; the worker then removes the scratch worktree unless another

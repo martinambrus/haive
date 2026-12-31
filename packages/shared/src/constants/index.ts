@@ -131,6 +131,7 @@ export const QUEUE_NAMES = {
 export const PLAN_MIRROR_JOB_NAMES = {
   REFRESH: 'refresh-plan-mirror',
   SAVE: 'save-plan-mirror',
+  DISCARD_UNOWNED_MERGE: 'discard-unowned-plan-merge',
   SAVE_HAIVE_DATA: 'save-haive-data',
   SWEEP: 'sweep-plan-mirrors',
   SYNC_CHECKOUT: 'sync-checkout',
@@ -148,6 +149,8 @@ export const PLAN_MIRROR_JOB_NAMES = {
 export interface PlanMirrorJobPayload {
   repositoryId?: string;
   userId?: string;
+  /** DISCARD_UNOWNED_MERGE only. The worker rechecks the answer under the merge lock. */
+  scratchId?: string;
   /** SAVE only. Refresh always writes files but never changes Git history. */
   push?: boolean;
   commitMessage?: string;

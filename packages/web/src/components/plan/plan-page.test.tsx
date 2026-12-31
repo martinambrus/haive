@@ -67,6 +67,7 @@ const net = vi.hoisted(() => ({
   sequence: vi.fn(),
   merge: vi.fn(),
   startMerge: vi.fn(),
+  discardScratch: vi.fn(),
   nodeCount: 1,
   originUrl: 'https://example.com/repo.git',
   ordering: null as { activeTaskId: string } | null,
@@ -102,6 +103,7 @@ vi.mock('@/lib/api-client', async (original) => ({
   getPlanUnread: async () => ({ counts: {} }),
   getPlanMerge: net.merge,
   startPlanMerge: net.startMerge,
+  discardUnownedPlanMerge: net.discardScratch,
   getRepoOnboardingStatus: async () => ({ onboarded: true }),
   savePlanSnapshot: net.snapshotAction,
   pullPlanSnapshot: net.snapshotAction,
@@ -245,27 +247,191 @@ describe('plan page failed merge recovery', () => {
     expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(1);
   });
 
-  it('links the cancelled holder a refused merge start names', async () => {
-    net.merge.mockResolvedValue({ merge: null, failedMerge: null });
+  it.each([null, { reason: 'plan_merge_cancelled', taskId: 'holder', finished: false }])(
+    'links the cancelled holder a refused merge start names with scratch %j',
+    async (scratch) => {
+      net.merge.mockResolvedValue({ merge: null, failedMerge: null });
+      net.snapshotAction.mockResolvedValue({
+        conflict: { paths: ['a'], autoResolved: [], unrelated: false },
+      });
+      const view = createRenderer(() => <PlanPage />);
+      await flush(view);
+      fire.click(buttons(view.tree(), /^pull$/i)[0]!);
+      await flush(view);
+      net.merge.mockResolvedValue({ merge: null, failedMerge: failure, scratch });
+      const message =
+        'Cancelled merge task holder has not finished discarding its answer. Check for index.lock.';
+      net.startMerge.mockRejectedValue(
+        Object.assign(new Error(message), {
+          code: 'plan_merge_cancelled',
+          body: { taskId: 'holder' },
+        }),
+      );
+      fire.click(buttons(view.tree(), /resolve with an agent/i)[0]!);
+      await flush(view);
+      expect(textOf(view.tree())).toContain(message);
+      expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+      expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(0);
+    },
+  );
+
+  it('keeps an unowned refusal through refresh and clears it on Discard', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'shown' },
+    });
     net.snapshotAction.mockResolvedValue({
       conflict: { paths: ['a'], autoResolved: [], unrelated: false },
     });
+    const message = 'Review the saved answer before discarding.';
+    net.startMerge.mockRejectedValue(
+      Object.assign(new Error(message), { code: 'plan_merge_unowned' }),
+    );
     const view = createRenderer(() => <PlanPage />);
     await flush(view);
     fire.click(buttons(view.tree(), /^pull$/i)[0]!);
     await flush(view);
-    net.merge.mockResolvedValue({ merge: null, failedMerge: failure });
-    const message = 'Cancelled merge task holder has not finished discarding its answer.';
-    net.startMerge.mockRejectedValue(
-      Object.assign(new Error(message), {
-        code: 'plan_merge_cancelled',
-        body: { taskId: 'holder' },
-      }),
-    );
     fire.click(buttons(view.tree(), /resolve with an agent/i)[0]!);
     await flush(view);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush(view);
     expect(textOf(view.tree())).toContain(message);
+    net.merge.mockResolvedValue({ merge: null, failedMerge: null, scratch: null });
+    fire.click(buttons(view.tree(), /^discard$/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).not.toContain(message);
+  });
+
+  it('explains a shared folder hold without linking another user’s task', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_shared' },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(textOf(view.tree())).toMatch(/another repository/i);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(1);
+    expect(textOf(view.tree())).toMatch(/cancel/i);
+    expect(textOf(view.tree())).not.toContain('Open the task to retry');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+  });
+
+  it('explains an unverifiable saved merge when no failed task can be linked', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unverified' },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(textOf(view.tree())).toMatch(/could not verify the saved merge/i);
+    expect(textOf(view.tree())).toContain('.haive/worktrees/plan-merge');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    expect(
+      findAll(view.tree(), (h) => String(h.props.href ?? '').startsWith('/tasks/')),
+    ).toHaveLength(0);
+  });
+
+  it('keeps Discard available after a transient worker refusal', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'busy' },
+    });
+    net.discardScratch.mockRejectedValueOnce(
+      Object.assign(new Error('Try again in a moment.'), { code: 'plan_merge_discard_failed' }),
+    );
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^discard$/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).toContain('Try again in a moment.');
+    const retry = buttons(view.tree(), /^discard$/i);
+    expect(retry).toHaveLength(1);
+    fire.click(retry[0]!);
+    await flush(view);
+    expect(net.discardScratch).toHaveBeenCalledTimes(2);
+    expect(textOf(view.tree())).not.toContain('Try again in a moment.');
+  });
+
+  it('shows a removal refusal without offering the same Discard again', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'locked' },
+    });
+    net.discardScratch.mockRejectedValueOnce(
+      Object.assign(new Error('Check the worktree lock.'), { code: 'plan_merge_discard_blocked' }),
+    );
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^discard$/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).toContain('Check the worktree lock.');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'new' },
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush(view);
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(1);
+    expect(textOf(view.tree())).not.toContain('Check the worktree lock.');
+  });
+
+  it('offers a confirmed Discard for an unowned answer without a live task', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'shown' },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(textOf(view.tree())).not.toContain('Open the task to retry');
+    const discard = buttons(view.tree(), /^discard$/i)[0]!;
+    expect(discard).toBeDefined();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    fire.click(discard);
+    expect(net.discardScratch).not.toHaveBeenCalled();
+    net.merge.mockResolvedValue({ merge: null, failedMerge: failure, scratch: null });
+    fire.click(discard);
+    await flush(view);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(net.discardScratch).toHaveBeenCalledExactlyOnceWith('repo-1', 'shown');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    expect(textOf(view.tree())).toContain('Open the task to retry');
+  });
+
+  it('explains how to retry finished cleanup after a reload without a conflict', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_cancelled', taskId: 'holder', finished: true },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(buttons(view.tree(), /resolve with an agent/i)).toHaveLength(0);
+    expect(textOf(view.tree())).toMatch(/pull first/i);
+  });
+
+  it('links the cancelled scratch holder instead of offering a blocked Retry on reload', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: failure,
+      scratch: { reason: 'plan_merge_cancelled', taskId: 'holder', finished: false },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
     expect(findAll(view.tree(), (h) => h.props.href === '/tasks/holder')).toHaveLength(1);
+    expect(findAll(view.tree(), (h) => h.props.href === '/tasks/failed-merge')).toHaveLength(0);
+    expect(textOf(view.tree())).toMatch(/cleanup/i);
+    net.merge.mockResolvedValue({ merge: null, failedMerge: failure, scratch: null });
+    await vi.advanceTimersByTimeAsync(10_000);
+    await flush(view);
+    expect(textOf(view.tree())).toContain('Open the task to retry');
   });
 
   it('shows the unresolved failure and task Retry link on a fresh page load', async () => {

@@ -15,6 +15,7 @@ import {
   claimPlanScratch,
   checkPlanScratchOwner,
   planScratchOwner,
+  lockPlanScratch,
 } from '@haive/shared/plan-merge-admission';
 import { lockPlanMerge } from '@haive/shared/plan';
 import type { Database, DbTx } from '@haive/database';
@@ -1013,8 +1014,8 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
   },
 });
 
-/** Discard a cancelled conversation's scratch worktree unless another conversation of the repository
- *  owns it or is live. A newer failure protects an unmarked legacy worktree too.
+/** Discard a cancelled conversation's scratch worktree unless another conversation in this folder
+ *  owns it or is live. A newer failure or a failure on another import protects an unmarked legacy worktree too.
  *  Never throws: a cancel must finish. */
 export async function discardPlanMerge(db: Database, taskId: string): Promise<void> {
   const note = (conn: Database | DbTx, eventType: string, payload: Record<string, unknown>) =>
@@ -1033,28 +1034,43 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
     if (!repoPath) return;
     const repositoryId = task.repositoryId;
     const skipIfHeld = async (tx: DbTx): Promise<boolean> => {
+      const ids = await lockPlanScratch(tx, repositoryId, repoPath);
+      // A shared folder can belong to another user. Keep their task id
+      // out of this conversation's activity.
+      const skipped = (otherTaskId: string) =>
+        note(
+          tx,
+          'plan_merge.discard_skipped',
+          ids.length > 1 ? { sharedFolder: true } : { otherTaskId },
+        );
       const owner = await planScratchOwner(repoPath);
       if (owner && owner !== taskId) {
-        await note(tx, 'plan_merge.discard_skipped', { otherTaskId: owner });
+        await skipped(owner);
         return true;
       }
       const [other] = await tx.query.tasks.findMany({
         where: and(
-          eq(schema.tasks.repositoryId, repositoryId),
+          inArray(schema.tasks.repositoryId, ids),
           eq(schema.tasks.type, 'plan_merge'),
           ne(schema.tasks.id, taskId),
           or(
             inArray(schema.tasks.status, [...PLAN_MERGE_LIVE_STATUSES]),
             owner
               ? undefined
-              : and(eq(schema.tasks.status, 'failed'), gt(schema.tasks.createdAt, task.createdAt)),
+              : and(
+                  eq(schema.tasks.status, 'failed'),
+                  or(
+                    ne(schema.tasks.repositoryId, repositoryId),
+                    gt(schema.tasks.createdAt, task.createdAt),
+                  ),
+                ),
           ),
         ),
         columns: { id: true },
         limit: 1,
       });
       if (!other) return false;
-      await note(tx, 'plan_merge.discard_skipped', { otherTaskId: other.id });
+      await skipped(other.id);
       return true;
     };
     const worktreePath = planMergeWorktreePath(repoPath);
@@ -1062,7 +1078,6 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
     // Commit and mark the report before teardown: once the worktree is gone, a retry cannot
     // rediscover its open merge and report what was moved aside.
     const relocation = await db.transaction(async (tx) => {
-      await lockPlanMerge(tx, repositoryId);
       if (await skipIfHeld(tx)) return { skipped: true };
       let phase: 'relocating' | 'reported' = 'relocating';
       try {
@@ -1089,7 +1104,6 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
       return;
     }
     await db.transaction(async (tx) => {
-      await lockPlanMerge(tx, repositoryId);
       // Another conversation may have taken the worktree after the report committed.
       if (await skipIfHeld(tx)) return;
       const aborted = await abortGitMerge(worktreePath).catch((err: unknown) => ({

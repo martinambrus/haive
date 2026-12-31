@@ -1,17 +1,22 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
-const h = vi.hoisted(() => ({ db: undefined as unknown, lock: vi.fn() }));
+const h = vi.hoisted(() => ({ db: undefined as unknown, lock: vi.fn(), add: vi.fn() }));
 vi.mock('../src/lib/cancel-task.js', () => ({
   enqueueCancelJob: vi.fn(),
   cancelTaskIfOpen: vi.fn(),
 }));
 import { enqueueCancelJob } from '../src/lib/cancel-task.js';
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
-vi.mock('../src/queues.js', () => ({ getTaskQueue: vi.fn() }));
+vi.mock('../src/queues.js', () => ({
+  getTaskQueue: vi.fn(),
+  getPlanMirrorQueue: () => ({ add: h.add }),
+  getPlanMirrorQueueEvents: () => ({}),
+}));
 vi.mock('../src/lib/plan-mirror.js', () => ({
   enqueuePlanMirrorRefresh: vi.fn(),
   pullPlanMirror: vi.fn(),
+  discardUnownedPlanMerge: vi.fn(),
   savePlanMirror: vi.fn(),
 }));
 vi.mock('../src/lib/spawn-plan-task.js', () => ({ spawnPlanTask: vi.fn() }));
@@ -38,8 +43,8 @@ import { randomUUID } from 'node:crypto';
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { configService } from '@haive/shared';
-import { pullPlanMirror, savePlanMirror } from '../src/lib/plan-mirror.js';
+import { configService, logger } from '@haive/shared';
+import { discardUnownedPlanMerge, pullPlanMirror, savePlanMirror } from '../src/lib/plan-mirror.js';
 import { planRoutes } from '../src/routes/plan.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
@@ -71,6 +76,12 @@ beforeEach(() => {
     cliProviders: schema.cliProviders,
   });
   fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo', status: 'ready' });
+  // The fake cannot sort by coalesce, so a test with several outcomes inserts them newest first.
+  const tasks = fake.db.query.tasks!;
+  const findFirst = tasks.findFirst.bind(tasks);
+  vi.spyOn(tasks, 'findFirst').mockImplementation((opts) =>
+    findFirst(opts?.orderBy ? { ...opts, orderBy: [] } : opts),
+  );
   h.db = fake.db;
   events = [];
   fake.hooks.beforeCommit = () => {
@@ -159,12 +170,262 @@ describe('plan merge admission after a failed conversation', () => {
             error: expect.stringContaining(id),
           });
           expect(spawnPlanTask).not.toHaveBeenCalled();
+          const read = await app.request('/' + REPO + '/plan/merge');
+          expect(await read.json()).toMatchObject({
+            failedMerge: { status: 'failed' },
+            scratch: { reason: 'plan_merge_cancelled', taskId: id, finished: state === 'finished' },
+          });
+          expect(enqueueCancelJob).toHaveBeenCalledOnce();
         }
       } finally {
         await rm(root, { recursive: true, force: true });
       }
     },
   );
+
+  it('refuses a stale Discard after a scratch edit and withholds the token if status fails', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-edit-'));
+    try {
+      await cp(template, root, { recursive: true });
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      git(root, 'worktree', 'add', '--detach', scratch);
+      await writeFile(path.join(scratch, 'answer'), 'staged');
+      git(scratch, 'add', 'answer');
+      const admin = path.join(root, '.git/worktrees/plan-merge');
+      await writeFile(path.join(admin, 'haive-plan-task'), randomUUID());
+      fake.patch(schema.repositories, REPO, { storagePath: root });
+      const url = '/' + REPO + '/plan/merge';
+      const get = async () =>
+        (await (await app.request(url)).json()) as { scratch: { scratchId: string } };
+      const before = await get();
+      await writeFile(path.join(scratch, 'answer'), 'unstaged');
+      const res = await app.request(url + '/unowned?scratchId=' + before.scratch.scratchId, {
+        method: 'DELETE',
+      });
+      expect.soft(res.status).toBe(409);
+      expect.soft(discardUnownedPlanMerge).not.toHaveBeenCalled();
+      await writeFile(path.join(admin, 'index'), 'broken');
+      expect((await get()).scratch).toEqual({ reason: 'plan_merge_unverified' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['running', 'failed'])(
+    'blocks GET and DELETE for a shared folder with a %s owner',
+    async (status) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-shared-'));
+      try {
+        await cp(template, root, { recursive: true });
+        const scratch = path.join(root, '.haive/worktrees/plan-merge');
+        git(root, 'worktree', 'add', '--detach', scratch);
+        git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+        const alias = randomUUID(),
+          owner = randomUUID(),
+          otherUser = randomUUID();
+        await writeFile(path.join(root, '.git/worktrees/plan-merge/haive-plan-task'), owner);
+        const repo = { source: 'local_path', writable: false, localPath: root, storagePath: root };
+        fake.patch(schema.repositories, REPO, repo);
+        const url = '/' + REPO + '/plan/merge';
+        const old = (await (await app.request(url)).json()) as { scratch: { scratchId: string } };
+        fake.insert(schema.repositories, {
+          ...repo,
+          storagePath: root + '/.',
+          id: alias,
+          status: 'ready',
+          userId: otherUser,
+        });
+        fake.insert(schema.tasks, {
+          id: owner,
+          repositoryId: alias,
+          userId: otherUser,
+          type: 'plan_merge',
+          title: 'Merge',
+          status,
+        });
+        const state = (await (await app.request(url)).json()) as { scratch: unknown };
+        expect.soft(state.scratch).toEqual({ reason: 'plan_merge_shared' });
+        const response = await app.request(url + '/unowned?scratchId=' + old.scratch.scratchId, {
+          method: 'DELETE',
+        });
+        expect.soft(await response.json()).toMatchObject({ code: 'plan_merge_shared' });
+        expect(discardUnownedPlanMerge).not.toHaveBeenCalled();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each([
+    ['worker', 409, 'plan_merge_discard_failed', /checkout is busy/],
+    ['blocked', 409, 'plan_merge_discard_blocked', /unlock the worktree/],
+    ['enqueue', 503, 'queue_outcome_unknown', /may still complete/i],
+    ['wait', 503, 'plan_merge_discard_timeout', /timed out/i],
+    ['offline', 503, 'queue_unavailable', /unavailable/i],
+  ] as const)(
+    'reports a discard %s failure without logging remote text',
+    async (stage, status, code, message) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-discard-'));
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      try {
+        await cp(template, root, { recursive: true });
+        const scratch = path.join(root, '.haive/worktrees/plan-merge');
+        git(root, 'worktree', 'add', '--detach', scratch);
+        git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+        await writeFile(path.join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+        fake.patch(schema.repositories, REPO, { storagePath: root });
+        const url = '/' + REPO + '/plan/merge';
+        const state = (await (await app.request(url)).json()) as { scratch: { scratchId: string } };
+        const actual = await vi.importActual<typeof import('../src/lib/plan-mirror.js')>(
+          '../src/lib/plan-mirror.js',
+        );
+        vi.mocked(discardUnownedPlanMerge).mockImplementationOnce(actual.discardUnownedPlanMerge);
+        const waiting = Promise.withResolvers<void>();
+        const stalled = () => {
+          waiting.resolve();
+          return new Promise(() => {});
+        };
+        h.add.mockImplementationOnce(async () => {
+          if (stage === 'enqueue') return stalled();
+          if (stage === 'offline') throw new Error('private redis details');
+          return {
+            waitUntilFinished: () => {
+              if (stage === 'wait') return stalled();
+              if (stage === 'blocked') return { discardBlocked: 'Please unlock the worktree.' };
+              throw new Error('The checkout is busy at /private/repo');
+            },
+          };
+        });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const pending = app.request(url + '/unowned?scratchId=' + state.scratch.scratchId, {
+          method: 'DELETE',
+        });
+        if (stage === 'enqueue' || stage === 'wait') {
+          await waiting.promise;
+          await vi.advanceTimersByTimeAsync(120_000);
+        }
+        const res =
+          stage === 'wait' ? await Promise.race([pending, Promise.resolve(null)]) : await pending;
+        expect(res?.status).toBe(status);
+        const body = await res!.json();
+        expect(body).toMatchObject({ code, error: expect.stringMatching(message) });
+        expect(JSON.stringify(body)).not.toContain('private');
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ repositoryId: REPO, name: expect.any(String) }),
+          expect.any(String),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|checkout is busy/);
+      } finally {
+        warn.mockRestore();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('links the last failed holder of an unmarked answer across two imports', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-failures-'));
+    try {
+      await cp(template, root, { recursive: true });
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      git(root, 'worktree', 'add', '--detach', scratch);
+      git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+      const repo = { source: 'local_path', writable: false, localPath: root, status: 'ready' };
+      const alias = randomUUID();
+      fake.patch(schema.repositories, REPO, repo);
+      fake.insert(schema.repositories, { ...repo, id: alias, userId: USER });
+      const task = { type: 'plan_merge', title: 'Merge', userId: USER, status: 'failed' };
+      const old = randomUUID();
+      const holder = randomUUID();
+      fake.insert(schema.tasks, {
+        ...task,
+        id: old,
+        repositoryId: alias,
+        createdAt: new Date(1),
+        completedAt: new Date(2),
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: holder,
+        repositoryId: REPO,
+        createdAt: new Date(3),
+        completedAt: new Date(4),
+      });
+      const read = async (id: string) => (await app.request('/' + id + '/plan/merge')).json();
+      const held = {
+        failedMerge: { taskId: holder },
+        scratch: { reason: 'plan_merge_failed', taskId: holder },
+      };
+      expect.soft(await read(REPO)).toMatchObject(held);
+      expect(await read(alias)).toMatchObject({
+        failedMerge: { taskId: old },
+        scratch: { reason: 'plan_merge_shared' },
+      });
+      fake.patch(schema.tasks, old, { status: 'cancelled', completedAt: new Date(5) });
+      expect(await read(REPO)).toMatchObject(held);
+      expect(enqueueCancelJob).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('links an older failure hidden by a later completed merge when the folder is shared', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plan-merge-hidden-'));
+    try {
+      await cp(template, root, { recursive: true });
+      const scratch = path.join(root, '.haive/worktrees/plan-merge');
+      git(root, 'worktree', 'add', '--detach', scratch);
+      git(scratch, 'commit', '--allow-empty', '-m', 'answer');
+      const repo = { source: 'local_path', writable: false, localPath: root, status: 'ready' };
+      const alias = randomUUID();
+      fake.patch(schema.repositories, REPO, repo);
+      fake.insert(schema.repositories, { ...repo, id: alias, userId: USER });
+      const task = { type: 'plan_merge', title: 'Merge', userId: USER };
+      const failed = randomUUID();
+      // The fake ignores orderBy, so rows go in newest first, as the real order reads them. The
+      // other import's failure comes first, so only the repository filter keeps it out.
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'failed',
+        repositoryId: alias,
+        createdAt: new Date(7),
+        completedAt: new Date(8),
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'cancelled',
+        repositoryId: alias,
+        createdAt: new Date(5),
+        completedAt: new Date(6),
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: randomUUID(),
+        status: 'completed',
+        repositoryId: REPO,
+        createdAt: new Date(3),
+        completedAt: new Date(4),
+      });
+      fake.insert(schema.tasks, {
+        ...task,
+        id: failed,
+        status: 'failed',
+        repositoryId: REPO,
+        createdAt: new Date(1),
+        completedAt: new Date(2),
+      });
+      const res = await app.request('/' + REPO + '/plan/merge');
+      expect(await res.json()).toMatchObject({
+        merge: null,
+        failedMerge: { taskId: failed, status: 'failed' },
+        scratch: { reason: 'plan_merge_shared' },
+      });
+      expect(enqueueCancelJob).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 
   // An unmarked scratch: only task history can name its holder.
   it.each([
@@ -196,7 +457,11 @@ describe('plan merge admission after a failed conversation', () => {
         await cp(template, root, { recursive: true });
         git(root, 'worktree', 'add', '-q', '--detach', scratch);
         git(scratch, 'commit', '--allow-empty', '-qm', 'answer');
-        fake.patch(schema.repositories, REPO, { storagePath: root });
+        fake.patch(schema.repositories, REPO, {
+          localPath: root,
+          source: 'local_path',
+          writable: false,
+        });
         const ids = history.map(() => randomUUID());
         history.forEach(([status, created, completed], i) =>
           fake.insert(schema.tasks, {
@@ -220,8 +485,28 @@ describe('plan merge admission after a failed conversation', () => {
         const body = (await res.json()) as Record<string, unknown>;
         expect(body).toMatchObject({ code });
         expect(body.taskId).toBe(named === null ? undefined : ids[named]);
-        if (code === 'plan_merge_unowned')
-          expect(body.error).toContain('git worktree remove --force .haive/worktrees/plan-merge');
+        if (code === 'plan_merge_unowned') {
+          const url = '/' + REPO + '/plan/merge';
+          const state = (await (await app.request(url)).json()) as {
+            scratch: { scratchId: string };
+          };
+          expect(state.scratch).toMatchObject({ reason: code, scratchId: expect.any(String) });
+          expect(body.error).toContain('Discard');
+          const { scratchId } = state.scratch;
+          const discard = () =>
+            app.request(url + '/unowned?scratchId=' + scratchId, { method: 'DELETE' });
+          vi.mocked(discardUnownedPlanMerge).mockResolvedValue(true);
+          expect((await discard()).status).toBe(200);
+          expect(discardUnownedPlanMerge).toHaveBeenCalledExactlyOnceWith({
+            repositoryId: REPO,
+            userId: USER,
+            scratchId,
+          });
+          fake.patch(schema.tasks, ids[1]!, { status: 'running' });
+          expect((await discard()).status).toBe(409);
+          expect(discardUnownedPlanMerge).toHaveBeenCalledOnce();
+          expect(enqueueCancelJob).not.toHaveBeenCalled();
+        }
       } finally {
         await rm(root, { recursive: true, force: true });
       }

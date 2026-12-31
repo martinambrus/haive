@@ -1,4 +1,11 @@
-import { boundedAdd, addBestEffort } from './queue-bounded.js';
+import { HttpError } from '../context.js';
+import { safeErrorDetails } from '@haive/shared/logger';
+import {
+  boundedAdd,
+  addBestEffort,
+  QueueAddTimeoutError,
+  QueueUnavailableError,
+} from './queue-bounded.js';
 import { randomUUID } from 'node:crypto';
 import {
   PLAN_MIRROR_JOB_NAMES,
@@ -106,6 +113,64 @@ export async function enqueuePlanMirrorRefresh(
     'plan mirror refresh enqueue failed; sweep will retry',
     { repositoryId },
   );
+}
+
+/** How long a Discard request waits for the worker before it answers 503. */
+export const PLAN_DISCARD_WAIT_MS = 120_000;
+
+export async function discardUnownedPlanMerge(
+  args: {
+    repositoryId: string;
+    userId: string;
+    scratchId: string;
+  },
+  waitMs = PLAN_DISCARD_WAIT_MS,
+): Promise<boolean> {
+  const job = await boundedAdd(() =>
+    getPlanMirrorQueue().add(PLAN_MIRROR_JOB_NAMES.DISCARD_UNOWNED_MERGE, args, {
+      removeOnComplete: 100,
+      removeOnFail: 100,
+    }),
+  ).catch((err: unknown) => {
+    if (err instanceof QueueAddTimeoutError) throw err;
+    logger.warn(
+      { repositoryId: args.repositoryId, ...safeErrorDetails(err) },
+      'plan discard enqueue failed',
+    );
+    throw new QueueUnavailableError();
+  });
+  // BullMQ rejects both timeouts and worker refusals with a plain Error.
+  // Own the deadline and leave its timer as a backstop to remove listeners.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new HttpError(
+              503,
+              'Timed out waiting for the discard. It may still complete. Refresh the plan to check.',
+              'plan_merge_discard_timeout',
+            ),
+          ),
+        waitMs,
+      );
+    });
+    const result: unknown = await Promise.race([
+      job.waitUntilFinished(getPlanMirrorQueueEvents(), waitMs + 1000),
+      timeout,
+    ]);
+    if (
+      result &&
+      typeof result === 'object' &&
+      'discardBlocked' in result &&
+      typeof result.discardBlocked === 'string'
+    )
+      throw new HttpError(409, result.discardBlocked, 'plan_merge_discard_blocked');
+    return result === true;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Pull is synchronous for the same reason Save is, and for one more: it is the

@@ -44,6 +44,7 @@ import {
   type PlanMergeConflict,
   type PlanMergeState,
   type PlanMergeFailure,
+  type PlanMergeResponse,
   type CliProvider,
   type CliProvidersResponse,
   getPlanBuildClis,
@@ -168,17 +169,14 @@ export default function PlanPage() {
   const pickedRef = useRef<ReadonlySet<string>>(new Set());
   const describeHintRef = useRef(false);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | { message: string; taskId?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [snapshotBusy, setSnapshotBusy] = useState(false);
   const [merge, setMerge] = useState<PlanMergeState | null>(null);
+  const [scratch, setScratch] = useState<PlanMergeResponse['scratch']>(null);
   const [failedMerge, setFailedMerge] = useState<PlanMergeFailure | null>(null);
   const [conflict, setConflict] = useState<PlanMergeConflict | null>(null);
   const [startingMerge, setStartingMerge] = useState(false);
-  // The task a merge refusal names. Shown only beside that refusal's own message.
-  const [mergeRefusal, setMergeRefusal] = useState<{ message: string; taskId: string } | null>(
-    null,
-  );
   usePlanPending(activity.report, startingMerge);
   const [mergeProviders, setMergeProviders] = useState<CliProvider[]>([]);
   const [mergeProviderId, setMergeProviderId] = useState('');
@@ -357,6 +355,10 @@ export default function PlanPage() {
     try {
       const res = await getPlanMerge(repositoryId);
       setMerge(res.merge);
+      setScratch(res.scratch ?? null);
+      // An empty read can mean cleanup just finished or the checkout is
+      // unavailable. Neither explains why the person's start was refused.
+      if (res.merge) setError((current) => (typeof current === 'string' ? current : null));
       setFailedMerge(res.failedMerge ?? null);
     } catch {
       /* a merge state that will not load must not break the page */
@@ -1001,13 +1003,13 @@ export default function PlanPage() {
         </div>
       </div>
 
-      <FormError message={error} />
-      {mergeRefusal && error === mergeRefusal.message && (
+      <FormError message={typeof error === 'string' ? error : (error?.message ?? null)} />
+      {error && typeof error !== 'string' && error.taskId && !scratch && (
         <Link
           className="text-sm text-indigo-300 hover:underline"
-          href={`/tasks/${encodeURIComponent(mergeRefusal.taskId)}`}
+          href={`/tasks/${encodeURIComponent(error.taskId)}`}
         >
-          Open task {mergeRefusal.taskId}
+          Open task {error.taskId}
         </Link>
       )}
       <FormError message={snapshot?.lastError ? `Plan snapshot: ${snapshot.lastError}` : null} />
@@ -1016,7 +1018,9 @@ export default function PlanPage() {
         reportActivity={activity.report}
         repositoryId={repositoryId}
         merge={merge}
-        failedMerge={failedMerge}
+        failedMerge={error && typeof error !== 'string' ? null : failedMerge}
+        onDiscard={() => setError((current) => (typeof current === 'string' ? current : null))}
+        scratch={scratch}
         onChanged={() => void refreshMerge()}
         onSettled={() => {
           setConflict(null);
@@ -1084,15 +1088,15 @@ export default function PlanPage() {
                 )
                   .catch((e) => {
                     const message = e instanceof Error ? e.message : 'Could not start';
-                    setError(message);
-                    // The refusal names the conversation that holds the answer, a cancelled one
-                    // included, which the failed-merge refresh below does not list.
+                    // Keep the recovery advice even when the panel also names the holder.
                     const refusal = e as ApiError | null;
                     const taskId =
                       typeof refusal?.code === 'string' && refusal.code.startsWith('plan_merge_')
                         ? (refusal.body as { taskId?: unknown } | undefined)?.taskId
                         : null;
-                    setMergeRefusal(typeof taskId === 'string' ? { message, taskId } : null);
+                    if (typeof taskId === 'string') setError({ message, taskId });
+                    else if (refusal?.code === 'plan_merge_unowned') setError({ message });
+                    else setError(message);
                   })
                   // A merge may have failed since the last poll. Show its task with the refusal.
                   .finally(() => refreshMerge().finally(() => setStartingMerge(false)));

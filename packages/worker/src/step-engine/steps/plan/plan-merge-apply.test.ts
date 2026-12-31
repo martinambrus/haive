@@ -1,5 +1,9 @@
 import { gitTemplate } from '../../../../test/support/git-template.js';
-import { ensurePlanMergeWorktree, planConfirmationTip } from '../../../plan/merge.js';
+import {
+  ensurePlanMergeWorktree,
+  planConfirmationTip,
+  replacedResolutions,
+} from '../../../plan/merge.js';
 import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -126,6 +130,7 @@ function fakeDb() {
         findMany: async () => flags.others,
       },
       repositories: {
+        findMany: async () => [{ id: 'r1', storagePath: flags.repoPath }],
         findFirst: async () => ({ credentialsSecretId: null, storagePath: flags.repoPath }),
       },
       users: {
@@ -469,6 +474,92 @@ it.each(['checkout', 'reset'])('does not cross a legacy %s onto a dropped merge'
     /checkout moved back/i,
   );
 });
+
+it('does not cross an unpushed legacy landing after a checkout reset', async () => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  const base = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const landed = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await git(local, ['merge', '--ff-only', landed]);
+  // The push never landed on origin. Detect stacks the next answer in the same scratch.
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  await planMergeStep.detect!(ctx);
+  const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect((await git(wt, ['rev-parse', 'HEAD^1'])).trim()).toBe(landed);
+  expect(
+    await gitCode(wt, ['show-ref', '--verify', '--quiet', 'refs/worktree/haive-plan-base']),
+  ).toBe(1);
+  await git(local, ['reset', '--hard', base]);
+  await expect(planConfirmationTip(local, base, answer, {})).rejects.toThrow(
+    /checkout moved back/i,
+  );
+  expect((await git(wt, ['rev-parse', 'HEAD'])).trim()).toBe(answer);
+});
+
+it('lists the first replaced resolution when Revise follows a dropped legacy landing', async () => {
+  const { local, remote, ctx, wt } = await parkedAnswer();
+  const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+  const first = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+  await git(local, ['merge', '--ff-only', first]);
+  await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+  await planMergeStep.detect!(ctx);
+  const sha = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+  expect((await git(wt, ['rev-parse', 'HEAD^1'])).trim()).toBe(first);
+  await git(local, ['reset', '--hard', head]);
+  await git(wt, ['reset', '--hard', head]);
+  // The new merge took the incoming README cleanly, replacing the first answer.
+  await git(wt, ['restore', '--staged', '--source=origin/main', 'README.md']);
+  expect(await replacedResolutions(wt, { sha, head })).toContain('README.md');
+});
+
+it.each([false, true])(
+  'refuses partial checkout reflog evidence after a dropped landing (advanced: %s)',
+  async (advanced) => {
+    const { local, remote, ctx, wt } = await parkedAnswer();
+    const base = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    const first = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+    await git(local, ['merge', '--ff-only', first]);
+    await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+    await planMergeStep.detect!(ctx);
+    const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await git(local, ['reset', '--hard', base]);
+    // Drop both sides of the move while retaining older evidence in the checkout.
+    await git(local, ['reflog', 'delete', 'HEAD@{0}']);
+    await git(local, ['reflog', 'delete', 'HEAD@{0}']);
+    if (advanced) await git(local, ['commit', '--allow-empty', '-m', 'new checkout work']);
+    const log = await git(local, ['reflog', 'show', '--format=%H', 'HEAD']);
+    expect(log).toContain(base);
+    expect(log).not.toContain(first);
+    expect(await git(wt, ['reflog', 'show', '--format=%H', 'HEAD'])).toContain(first);
+    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    await expect(planConfirmationTip(local, head, answer, {})).rejects.toThrow(
+      /checkout moved back/i,
+    );
+  },
+);
+
+it.each(['switched back', 'advanced'])(
+  'explains uncertain legacy history when the checkout %s without a reset',
+  async (move) => {
+    const { local, remote, ctx, wt } = await parkedAnswer();
+    if (move === 'advanced') {
+      await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+      await planMergeStep.detect!(ctx);
+      await git(local, ['commit', '--allow-empty', '-m', 'checkout advanced']);
+    } else {
+      await git(local, ['switch', '-c', 'side']);
+      await git(local, ['switch', 'main']);
+    }
+    await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await expect(planConfirmationTip(local, head, answer, {})).rejects.toThrow(
+      /could not verify.*starting point.*nothing was pushed.*revise.*discard/i,
+    );
+  },
+);
 
 it('confirms legacy stacked answers on an unmoved checkout', async () => {
   const { local, remote, ctx, wt } = await parkedAnswer();

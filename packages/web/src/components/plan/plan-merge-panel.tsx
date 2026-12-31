@@ -8,10 +8,12 @@ import {
   PLAN_MERGE_STEP_ID,
   api,
   discardPlanMerge,
+  discardUnownedPlanMerge,
   submitPlanMergeTurn,
   type ApiError,
   type PlanMergeState,
   type PlanMergeFailure,
+  type PlanMergeResponse,
   type Task,
   type TaskStep,
 } from '@/lib/api-client';
@@ -26,7 +28,7 @@ const POLL_MS = 2000;
 const DEAD_POLL_MS = 30_000;
 const ENDED_MERGE_STATUSES = new Set<Task['status']>(['completed', 'cancelled', 'failed']);
 
-type MergeNotice = { taskId: string; text: string; retry?: boolean };
+type MergeNotice = { taskId: string; text: string; retry?: boolean; link?: string };
 
 function mergeOutcome(
   taskId: string,
@@ -67,6 +69,8 @@ export function PlanMergePanel({
   repositoryId,
   merge,
   failedMerge,
+  scratch,
+  onDiscard,
   onChanged,
   onSettled,
   reportActivity,
@@ -79,6 +83,8 @@ export function PlanMergePanel({
   merge: PlanMergeState | null;
   /** Durable outcome polled by the page. Null clears a superseded local failure notice. */
   failedMerge?: PlanMergeFailure | null;
+  scratch?: PlanMergeResponse['scratch'];
+  onDiscard?: () => void;
   /** Re-read the merge (new turns in the transcript). */
   onChanged: () => void;
   /** Called when an end is polled or recovered, or a discard settles (including when
@@ -90,6 +96,10 @@ export function PlanMergePanel({
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [discardFailure, setDiscardFailure] = useState<{
+    scratchId: string;
+    message: string;
+  } | null>(null);
   const [notice, setNotice] = useState<MergeNotice | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   // Refs, not poll dependencies: the page passes both inline and the poll calls them when it
@@ -111,18 +121,23 @@ export function PlanMergePanel({
   const taskId = merge?.taskId ?? null;
   // Retain the last displayed merge so its outcome can be recovered after the page removes it.
   const lastTaskIdRef = useRef(taskId);
-  // An answer or discard can settle after the page switches to another conversation.
-  const displayedTaskIdRef = useRef(taskId);
-  displayedTaskIdRef.current = taskId;
+  // A poll can replace a conversation or an unowned answer while a request is pending.
+  const scratchId = !merge && scratch?.reason === 'plan_merge_unowned' ? scratch.scratchId : null;
+  const displayed = useRef({ taskId, scratchId });
+  displayed.current = { taskId, scratchId };
+  const discardRequest = useRef<symbol | null>(null);
   const isStaleReply = (replyTaskId: string): boolean =>
-    displayedTaskIdRef.current !== null && displayedTaskIdRef.current !== replyTaskId;
+    displayed.current.scratchId !== null ||
+    (displayed.current.taskId !== null && displayed.current.taskId !== replyTaskId);
   const discarding = taskId !== null && discardedTaskId === taskId;
   const dead = taskId !== null && deadTaskId === taskId;
   useEffect(() => {
     setDraft('');
     setError(null);
     setLiveStep(null);
+    discardRequest.current = null;
     setBusy(false);
+    setDiscardFailure(null);
     setDiscardedTaskId(null);
     setDeadTaskId(null);
     // An ended outcome survives the refresh to null, but belongs to no later conversation.
@@ -132,6 +147,13 @@ export function PlanMergePanel({
       setNotice(null);
     }
   }, [taskId]);
+
+  // A refused Discard refreshes the page, which brings the changed answer's new id. Its message
+  // says why Discard is back, so only the request ends here: `isCurrent` already drops a late reply.
+  useEffect(() => {
+    discardRequest.current = null;
+    setBusy(false);
+  }, [scratchId]);
 
   useEffect(() => {
     if (!taskId) {
@@ -280,20 +302,145 @@ export function PlanMergePanel({
       setError((e as ApiError).message ?? 'Could not discard the merge');
       // The page may have removed the merge while recovery was suppressed by this request.
       // Clearing the ref alone does not re-run that effect.
-      if (displayedTaskIdRef.current === null) setPollRestart((n) => n + 1);
+      if (displayed.current.taskId === null) setPollRestart((n) => n + 1);
     } finally {
       if (!isStaleReply(merge.taskId)) setBusy(false);
     }
   }
 
-  const shownNotice =
-    merge === null && failedMerge !== undefined
-      ? failedMerge
+  async function discardUnowned(): Promise<void> {
+    if (!scratchId) return;
+    if (
+      !window.confirm(
+        'Discard the saved merge and all changes in its scratch worktree? Your checkout and branch will stay as they are.',
+      )
+    )
+      return;
+    const request = Symbol();
+    discardRequest.current = request;
+    const isCurrent = () =>
+      displayed.current.scratchId === scratchId && discardRequest.current === request;
+    onDiscard?.();
+    setBusy(true);
+    setError(null);
+    try {
+      await discardUnownedPlanMerge(repositoryId, scratchId);
+    } catch (e) {
+      if (isCurrent()) {
+        const message = (e as ApiError).message ?? 'Could not discard the saved merge.';
+        if ((e as ApiError).code === 'plan_merge_discard_blocked')
+          setDiscardFailure({ scratchId, message });
+        else setError(message);
+      }
+    } finally {
+      if (isCurrent()) {
+        discardRequest.current = null;
+        setBusy(false);
+        onChanged();
+      }
+    }
+  }
+
+  if (!merge && scratch?.reason === 'plan_merge_shared' && !failedMerge)
+    return (
+      <div
+        role="status"
+        className="rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
+      >
+        <InlineMarkdown body="Another repository using this folder holds the merge. Resolve it from that repository first." />
+      </div>
+    );
+
+  // With no failed task to link, an answer Haive cannot verify still needs to say why
+  // Discard is missing: the worker never removes a scratch whose content it cannot bind.
+  if (!merge && scratch?.reason === 'plan_merge_unverified' && !failedMerge)
+    return (
+      <>
+        <div
+          role="status"
+          className="rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
+        >
+          <InlineMarkdown body="Haive could not verify the saved merge, so it offers no Discard. Check the scratch worktree `.haive/worktrees/plan-merge`: its registration, or a nested repository or submodule inside it. Save and Pull still work." />
+        </div>
+        <FormError message={error} />
+      </>
+    );
+
+  // A poll can return the same locked registration. Keep the worker's
+  // recovery advice until the answer changes or the person reloads.
+  if (
+    !merge &&
+    scratch?.reason === 'plan_merge_unowned' &&
+    discardFailure?.scratchId === scratch.scratchId
+  )
+    return <FormError message={discardFailure.message} />;
+
+  if (!merge && scratch?.reason === 'plan_merge_unowned')
+    return (
+      <>
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
+        >
+          <InlineMarkdown body="Haive could not match the saved merge to a task. Discard removes the saved answer and its scratch worktree. Your checkout and branch stay as they are." />
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void discardUnowned()}>
+            Discard
+          </Button>
+        </div>
+        <FormError message={error} />
+      </>
+    );
+
+  // The cancel job may still be removing the scratch after our own Discard.
+  if (
+    !merge &&
+    scratch?.reason === 'plan_merge_cancelled' &&
+    !scratch.finished &&
+    scratch.taskId === discardRequestedRef.current
+  )
+    return null;
+
+  // A cancellation can leave an older failure visible while its own answer
+  // still blocks Retry. Only the scratch holder can explain that refusal.
+  let shownNotice = notice;
+  if (!merge) {
+    if (scratch?.reason === 'plan_merge_shared' && failedMerge) {
+      // The hold carries no sibling id. Only this repository's failed
+      // conversation can be cancelled from here.
+      shownNotice = {
+        taskId: failedMerge.taskId,
+        text: 'Another repository using this folder may hold the merge. You can still cancel this repository’s failed merge.',
+        link: 'Open the failed task',
+      };
+    } else if (scratch?.reason === 'plan_merge_cancelled') {
+      shownNotice = {
+        taskId: scratch.taskId,
+        text: scratch.finished
+          ? 'The cancelled merge still has a saved answer. To retry cleanup, choose Resolve with an agent. If it is missing, choose Pull first to check for conflicts.'
+          : 'Cleanup for the cancelled merge is pending. Wait for it to finish before retrying.',
+        link: 'Open the cancelled task',
+      };
+    } else if (scratch?.reason === 'plan_merge_failed') {
+      shownNotice = mergeOutcome(scratch.taskId, { status: 'failed' });
+    } else if (scratch?.reason === 'plan_merge_open') {
+      shownNotice = {
+        taskId: scratch.taskId,
+        text: 'Another merge is open.',
+        link: 'Open the merge task',
+      };
+    } else if (scratch?.reason === 'plan_merge_unverified' && failedMerge) {
+      shownNotice = {
+        taskId: failedMerge.taskId,
+        text: 'Haive could not verify the saved merge. Check the worktree registration before retrying.',
+      };
+    } else if (failedMerge !== undefined) {
+      shownNotice = failedMerge
         ? mergeOutcome(failedMerge.taskId, failedMerge)
         : notice?.retry
           ? null
-          : notice
-      : notice;
+          : notice;
+    }
+  }
   const outcome =
     shownNotice && (merge === null || merge.taskId === shownNotice.taskId) ? (
       <div
@@ -301,7 +448,7 @@ export function PlanMergePanel({
         className="rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
       >
         <InlineMarkdown body={shownNotice.text} />
-        {shownNotice.retry && (
+        {(shownNotice.retry || shownNotice.link) && (
           <Link
             href={`/tasks/${shownNotice.taskId}`}
             onClick={() =>
@@ -309,7 +456,7 @@ export function PlanMergePanel({
             }
             className="text-indigo-300 underline"
           >
-            Open the task to retry
+            {shownNotice.link ?? 'Open the task to retry'}
           </Link>
         )}
       </div>
