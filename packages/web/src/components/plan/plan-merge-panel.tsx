@@ -351,6 +351,21 @@ export function PlanMergePanel({
       </div>
     );
 
+  // With no failed task to link, an answer Haive cannot verify still needs to say why
+  // Discard is missing: the worker never removes a scratch whose content it cannot bind.
+  if (!merge && scratch?.reason === 'plan_merge_unverified' && !failedMerge)
+    return (
+      <>
+        <div
+          role="status"
+          className="rounded-md border border-neutral-800 px-3 py-2 text-xs text-neutral-400"
+        >
+          <InlineMarkdown body="Haive could not verify the saved merge, so it offers no Discard. Check the scratch worktree `.haive/worktrees/plan-merge`: its registration, or a nested repository or submodule inside it. Save and Pull still work." />
+        </div>
+        <FormError message={error} />
+      </>
+    );
+
   // A poll can return the same locked registration. Keep the worker's
   // recovery advice until the answer changes or the person reloads.
   if (

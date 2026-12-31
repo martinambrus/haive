@@ -318,6 +318,22 @@ describe('plan page failed merge recovery', () => {
     expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
   });
 
+  it('explains an unverifiable saved merge when no failed task can be linked', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unverified' },
+    });
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    expect(textOf(view.tree())).toMatch(/could not verify the saved merge/i);
+    expect(textOf(view.tree())).toContain('.haive/worktrees/plan-merge');
+    expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
+    expect(
+      findAll(view.tree(), (h) => String(h.props.href ?? '').startsWith('/tasks/')),
+    ).toHaveLength(0);
+  });
+
   it('keeps Discard available after a transient worker refusal', async () => {
     net.merge.mockResolvedValue({
       merge: null,
