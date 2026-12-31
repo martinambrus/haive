@@ -958,8 +958,10 @@ describe('plan writers through the real runner dispatch', () => {
     broken = false,
     writer: StepDefinition = planChatStep as StepDefinition,
     maxChars = writer.metadata.id === '01-plan-chat' ? 18_000 : 32_000,
+    manual?: 'failed' | 'no provider' | 'refused',
   ) => {
     const state = freshState();
+    if (manual) state.autoContinue = false;
     state.taskStepRow.stepId = writer.metadata.id;
     const detected = {
       repositoryId: 'repo-1',
@@ -1001,18 +1003,26 @@ describe('plan writers through the real runner dispatch', () => {
       },
     };
     const enqueue = vi.fn();
-    const result = await advanceStep({
-      db: makeMockDb(state),
-      taskId: 'task-1',
-      userId: 'user-1',
-      repoPath: '/tmp',
-      workspacePath: '/tmp',
-      stepDef,
-      cliProviderId: 'prov-1',
-      providers: [makeProvider()],
-      deps: { enqueueCliInvocation: enqueue },
-    });
-    return { result, state, detected, enqueue, buildPrompt, prefix, suffix };
+    const advance = (providers: CliProviderRecord[] | undefined) =>
+      advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        stepDef,
+        cliProviderId: 'prov-1',
+        providers,
+        deps: { enqueueCliInvocation: enqueue },
+      });
+    const resume = () => advance([makeProvider()]);
+    const result =
+      manual === 'no provider'
+        ? await advance(undefined)
+        : manual === 'refused'
+          ? await advance([])
+          : await resume();
+    return { result, state, detected, enqueue, buildPrompt, prefix, suffix, resume };
   };
 
   it.each([planReconcileStep, externalPlanSyncStep])(
@@ -1129,6 +1139,53 @@ describe('plan writers through the real runner dispatch', () => {
       expect(patch.mock.lastCall?.[1]).toMatchObject({ ops: [valid] });
       expect(planOps.readPlanSnapshot).toHaveBeenCalledOnce();
       expect(stepDef.detect).not.toHaveBeenCalled();
+    },
+  );
+
+  describe.each([planReconcileStep, externalPlanSyncStep])(
+    '$metadata.id manual Continue',
+    (writer) => {
+      it.each(['failed', 'no provider', 'refused'] as const)(
+        'proceeds without another optional call (%s)',
+        async (mode) => {
+          const { state, enqueue, result, resume } = await run(
+            false,
+            writer as StepDefinition,
+            undefined,
+            mode,
+          );
+          let parked = result;
+          if (mode === 'failed') {
+            expect(result.status).toBe('waiting_cli');
+            Object.assign(state.cliInvocationRow!, { endedAt: new Date(), exitCode: 1 });
+            parked = await resume();
+          }
+          expect(parked).toMatchObject({
+            status: 'waiting_form',
+            formSchema: { fields: [], submitLabel: 'Continue' },
+          });
+          const calls = () =>
+            enqueue.mock.calls.filter(([job]) => job.taskStepId === 'ts-1').length;
+          const expected = mode === 'failed' ? 1 : 0;
+          expect(calls()).toBe(expected);
+          // The API saved Continue. A provider may now be available even when none was before.
+          Object.assign(state.taskStepRow, { formValues: {}, waitingStartedAt: null });
+          const done = await resume();
+          expect(calls()).toBe(expected);
+          expect(done).toMatchObject({
+            status: 'done',
+            output: { summary: expect.stringContaining('no agent output was available') },
+          });
+          expect(parked).toMatchObject({
+            formSchema: {
+              description:
+                mode === 'failed'
+                  ? expect.stringMatching(/optional .*failed.*continue.*without/i)
+                  : expect.stringMatching(/optional .*unavailable.*continue.*without/i),
+            },
+          });
+        },
+      );
     },
   );
 

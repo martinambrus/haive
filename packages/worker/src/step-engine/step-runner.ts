@@ -512,7 +512,7 @@ type LlmResolved =
       llmInvocationId: string | null;
       current: TaskStepRow;
       decisionForm?: true;
-      optionalInvocationFailed?: true;
+      optionalFailure?: 'failed' | 'unavailable';
       /** Explicit prepare:false, distinct from optional degradation and test bypass. */
       prepareRefused?: true;
     }
@@ -925,7 +925,7 @@ async function resolveLlmPhase(
           resolved: true,
           llmOutput: null,
           llmInvocationId: invocation.id,
-          optionalInvocationFailed: true,
+          optionalFailure: 'failed',
           current,
         };
       }
@@ -1077,6 +1077,23 @@ async function resolveLlmPhase(
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
 
+  const unavailable = () => ({
+    resolved: true as const,
+    llmOutput: null,
+    llmInvocationId: null,
+    optionalFailure: 'unavailable' as const,
+    current,
+  });
+  // An unavailable call left no invocation to replay. Once its empty confirm has
+  // parked, Continue must still apply without a result even if a provider is now ready.
+  if (
+    llmSpec.optional &&
+    llmSpec.preForm &&
+    current.status === 'waiting_form' &&
+    (current.formSchema as FormSchema | null)?.fields.length === 0
+  )
+    return unavailable();
+
   const heldContinuation = await heldPreFormContinuation(db, stepDef, current);
   if (heldContinuation) {
     const deferred = await deferPreFormContinuation(db, ctx, current);
@@ -1086,9 +1103,7 @@ async function resolveLlmPhase(
   // No invocation exists yet — dispatch one
   if (!params.providers || !params.deps) {
     // Best-effort LLM with no providers available: skip rather than fail.
-    if (llmSpec.optional) {
-      return { resolved: true, llmOutput: null, llmInvocationId: null, current };
-    }
+    if (llmSpec.optional) return unavailable();
     const failed = await updateRow(db, current.id, {
       status: 'failed',
       errorMessage: 'step requires CLI invocation but no providers or deps supplied',
@@ -1326,7 +1341,7 @@ async function resolveLlmPhase(
     return null;
   });
 
-  if (!plan) return { resolved: true, llmOutput: null, llmInvocationId: null, current };
+  if (!plan) return unavailable();
   if (plan.mode === 'skip' || !plan.invocation) {
     // The worker supplies providers/deps even when every provider is disabled or
     // incompatible. Optional enrichment must degrade here just as it does when
@@ -1336,7 +1351,7 @@ async function resolveLlmPhase(
         { reason: plan.reason },
         'optional llm dispatch unavailable; degrading to null',
       );
-      return { resolved: true, llmOutput: null, llmInvocationId: null, current };
+      return unavailable();
     }
     const failed = await updateRow(db, current.id, {
       status: 'failed',
@@ -4549,7 +4564,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
 
       // --- Pre-form LLM phase ---
       let decisionFormRequired = heldAtStart?.decisionForm === true;
-      let optionalInvocationFailed = false;
+      let optionalFailure: 'failed' | 'unavailable' | undefined;
       let llmOutput: unknown = decisionFormRequired ? null : undefined;
       // The invocation llmOutput came from, so a step that records review findings can
       // attribute them durably (review_findings.cli_invocation_id). Tracks llmOutput at every
@@ -4594,7 +4609,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           llmOutput = llmResult.llmOutput;
           llmInvocationId = llmResult.llmInvocationId;
           current = llmResult.current;
-          optionalInvocationFailed = llmResult.optionalInvocationFailed === true;
+          optionalFailure = llmResult.optionalFailure;
           if (llmResult.decisionForm) {
             decisionFormRequired = true;
             const deferred = await refreshDecisionDetection();
@@ -4645,7 +4660,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
               llmOutput = reroll.llmOutput;
               llmInvocationId = reroll.llmInvocationId;
               current = reroll.current;
-              optionalInvocationFailed = reroll.optionalInvocationFailed === true;
+              optionalFailure = reroll.optionalFailure;
               if (reroll.decisionForm) {
                 decisionFormRequired = true;
                 const deferred = await refreshDecisionDetection();
@@ -4893,12 +4908,11 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
         !submitted &&
         !resumingPostFormWork
       ) {
-        // A failed optional call and a successful empty proposal can both leave
-        // nothing to review. Only the failed call needs an explanation.
+        // A successful empty proposal needs no warning. A missing result does.
         persistedSchema = synthesizeConfirmSchema(
           meta.title,
-          optionalInvocationFailed
-            ? 'The optional CLI call failed. Select Continue to proceed without its result.'
+          optionalFailure
+            ? `The optional CLI call ${optionalFailure === 'failed' ? 'failed' : 'was unavailable'}. Select Continue to proceed without its result.`
             : meta.description,
         );
         current = await updateRow(db, current.id, { formSchema: persistedSchema });
