@@ -121,7 +121,7 @@ it.each(['EMFILE', 'ENFILE'])('never stamps an unread plan as absent on %s', asy
   expect(await stampPlanMirrorHashesAtBoot(db as unknown as Database)).toBe(0);
   expect(fake.rows(schema.planMirrorState)[0]?.syncedHash).toBeNull();
   expect(logger.warn).toHaveBeenCalledWith(
-    { name: 'Error', code, repositoryId: REPO },
+    { err, repositoryId: REPO },
     'plan mirror hash not stamped at boot',
   );
 });

@@ -1007,7 +1007,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
     // an abandoned conversation keeps it, which is what makes it resumable.
     await removePlanMergeWorktree(ctx.repoPath);
     await writePlanMirror(ctx.db, d.repositoryId, ctx.repoPath).catch((err: unknown) => {
-      ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed (non-fatal)');
+      ctx.logger.warn({ err }, 'plan mirror write failed (non-fatal)');
     });
 
     result.summary =

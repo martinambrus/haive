@@ -1,4 +1,3 @@
-import { safeErrorDetails } from '@haive/shared/logger';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
 import { CONFIG_KEYS, configService } from '@haive/shared';
@@ -470,10 +469,7 @@ export const planClarifyStep: StepDefinition<PlanClarifyDetect, PlanClarifyApply
       try {
         await writePlanMirror(ctx.db, repositoryId, ctx.repoPath);
       } catch (err) {
-        ctx.logger.warn(
-          safeErrorDetails(err),
-          'plan mirror write failed after clarifying questions',
-        );
+        ctx.logger.warn({ err }, 'plan mirror write failed after clarifying questions');
       }
       return { rounds: rounds.filter((r) => r.round > 0).length, outcome: 'built' };
     }

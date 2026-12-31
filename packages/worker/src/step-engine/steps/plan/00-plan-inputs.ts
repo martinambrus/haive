@@ -1,4 +1,3 @@
-import { safeErrorDetails } from '@haive/shared/logger';
 import {
   chmodNoFollow,
   chownNoFollow,
@@ -165,10 +164,7 @@ async function stillAttachedUnderLock(
       return row !== undefined;
     });
   } catch (err) {
-    ctx.logger.warn(
-      { ...safeErrorDetails(err), file: a.filename },
-      'plan inputs: could not recheck an attachment',
-    );
+    ctx.logger.warn({ err, file: a.filename }, 'plan inputs: could not recheck an attachment');
     return true;
   }
 }
@@ -209,7 +205,7 @@ async function storeSidecar(
         () => true,
         (err: unknown) => {
           ctx.logger.warn(
-            { ...safeErrorDetails(err), file: attachment.filename },
+            { err, file: attachment.filename },
             'plan inputs: could not store the extracted text',
           );
           return false;
@@ -219,7 +215,7 @@ async function storeSidecar(
     });
   } catch (err) {
     ctx.logger.warn(
-      { ...safeErrorDetails(err), file: attachment.filename },
+      { err, file: attachment.filename },
       'plan inputs: could not store the extracted text',
     );
     if (write !== null && (await write)) {
@@ -377,7 +373,7 @@ async function loadPlanInputsRow(
     const [row] = await readPlanInputsRow(ctx.db, ctx.taskId);
     return row?.output ? { id: row.id, output: row.output as PlanInputsApply } : null;
   } catch (err) {
-    ctx.logger.warn(safeErrorDetails(err), 'could not read prepared plan inputs');
+    ctx.logger.warn({ err }, 'could not read prepared plan inputs');
     return null;
   }
 }
@@ -429,7 +425,7 @@ export async function loadLiveAttachments(ctx: StepContext): Promise<LiveAttachm
       names: new Set(rows.map((r) => r.filename)),
     };
   } catch (err) {
-    ctx.logger.warn(safeErrorDetails(err), 'plan inputs: could not read the task attachments');
+    ctx.logger.warn({ err }, 'plan inputs: could not read the task attachments');
     return null;
   }
 }
@@ -612,7 +608,7 @@ async function rewritePlanInputsIndex(
     await removePlanInputsIndex(ctx.repoPath, ctx.taskId);
     return null;
   } catch (err) {
-    ctx.logger.warn(safeErrorDetails(err), 'plan inputs: could not rewrite the index');
+    ctx.logger.warn({ err }, 'plan inputs: could not rewrite the index');
     return null;
   }
 }
@@ -632,10 +628,7 @@ async function recordPlanInputs(
         and(eq(schema.taskSteps.id, recorded.id), eq(schema.taskSteps.output, recorded.output)),
       );
   } catch (err) {
-    ctx.logger.warn(
-      safeErrorDetails(err),
-      'plan inputs: could not record the inputs attached since',
-    );
+    ctx.logger.warn({ err }, 'plan inputs: could not record the inputs attached since');
   }
 }
 
@@ -870,7 +863,7 @@ export const planInputsStep: StepDefinition<PlanInputsDetect, PlanInputsApply> =
       // still names every file, so a refused write is no reason to fail the build.
       indexPath = await writePlanInputsIndex(ctx.repoPath, ctx.taskId, inputs, archiveNotes).catch(
         (err: unknown) => {
-          ctx.logger.warn(safeErrorDetails(err), 'plan inputs: could not write the index');
+          ctx.logger.warn({ err }, 'plan inputs: could not write the index');
           return null;
         },
       );

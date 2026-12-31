@@ -1,4 +1,4 @@
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { applyPlanPatchWithRetry as applyPlanPatch } from '../../../plan/patch-retry.js';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
@@ -734,10 +734,7 @@ export async function foldSequenceResults(
       if (err instanceof PlanPatchError && (err.kind === 'busy' || err.kind === 'repository_gone'))
         throw err;
       const message = safeErrorMessage(err);
-      ctx.logger.warn(
-        { ...safeErrorDetails(err), agentId: result.agentId },
-        'plan sequencing patch failed',
-      );
+      ctx.logger.warn({ err, agentId: result.agentId }, 'plan sequencing patch failed');
       await stampMiningError(ctx, result.agentId, `${APPLY_FAILURE_PREFIX} ${message}`);
     }
   }
@@ -1019,7 +1016,7 @@ export function createPlanSequenceStep(opts: {
         try {
           await writePlanMirror(ctx.db, d.repositoryId!, ctx.repoPath);
         } catch (err) {
-          ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed after sequencing');
+          ctx.logger.warn({ err }, 'plan mirror write failed after sequencing');
         }
       };
 

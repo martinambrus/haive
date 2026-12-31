@@ -1,4 +1,3 @@
-import { safeErrorDetails } from '@haive/shared/logger';
 import { schema } from '@haive/database';
 import type { StepContext } from '../../step-definition.js';
 
@@ -35,6 +34,6 @@ export async function recordCodeLinksDropped(
       payload: { agentId, count: stripped.length, sample: stripped.slice(0, SAMPLE_SIZE) },
     });
   } catch (err) {
-    ctx.logger.warn({ ...safeErrorDetails(err), agentId }, 'could not record dropped code links');
+    ctx.logger.warn({ err, agentId }, 'could not record dropped code links');
   }
 }

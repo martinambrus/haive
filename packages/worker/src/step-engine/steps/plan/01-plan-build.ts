@@ -1,4 +1,4 @@
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { and, eq } from 'drizzle-orm';
 import { LATE_LOCK_WAIT_MS, schema } from '@haive/database';
 import {
@@ -923,7 +923,7 @@ export function createPlanBuildStep(
             .catch((e: unknown) => {
               // Best-effort: losing the annotation must not also lose the wave.
               ctx.logger.warn(
-                { ...safeErrorDetails(e), agentId: result.agentId },
+                { err: e, agentId: result.agentId },
                 'could not record apply failure',
               );
             });
@@ -1013,7 +1013,7 @@ export function createPlanBuildStep(
       } catch (err) {
         // The mirror is a projection; failing to write it must not lose the plan
         // that was just built.
-        ctx.logger.warn(safeErrorDetails(err), 'plan mirror write failed (non-fatal)');
+        ctx.logger.warn({ err }, 'plan mirror write failed (non-fatal)');
       }
 
       return {
