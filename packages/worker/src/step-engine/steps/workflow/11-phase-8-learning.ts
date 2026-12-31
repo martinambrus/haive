@@ -56,7 +56,12 @@ import {
   KnowledgeStatusError,
 } from './_knowledge-diff.js';
 import { readDiffContent } from './_commit-diff.js';
-import { fingerprintKnowledge, type KnowledgeReview, revertKnowledgeBase } from './_kb-commit.js';
+import {
+  fingerprintKnowledge,
+  KnowledgeRevertError,
+  type KnowledgeReview,
+  revertKnowledgeBase,
+} from './_kb-commit.js';
 import type { CommitDiffFile } from '@haive/shared/commit-diff-artifact';
 import {
   loadOutstandingLearningInstruction,
@@ -1954,7 +1959,9 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       // A saved decline still applies when the reloaded reply omits every changed path.
       if (!args.detected.kbSyncSkipped && values.keepKbSync === false) {
         if (args.detected.worktreePath !== worktreePath)
-          throw new Error('The knowledge-base worktree changed. Review the proposal by hand.');
+          throw new KnowledgeRevertError(
+            'The knowledge-base worktree changed. Retry to reopen the review. Revert the proposal by hand, then choose Keep the knowledge-base sync edits.',
+          );
         await revertKnowledgeBase(
           worktreePath,
           [KB_DIR],

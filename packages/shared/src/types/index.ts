@@ -35,6 +35,7 @@ export type AuthMode = 'subscription' | 'api_key';
  * breaking existing consumers.
  */
 export type StepErrorHint =
+  | { type: 'knowledge_overlap' }
   | {
       type: 'cli_login_required';
       providerId: string;

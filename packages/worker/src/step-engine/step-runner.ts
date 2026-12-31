@@ -1,3 +1,4 @@
+import { KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
 import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { join } from 'node:path';
 import { lstatNoFollow, RESOURCE_LIMITS } from '@haive/shared/fs-safe';
@@ -5959,6 +5960,7 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     // decides per error, so a step can loop back on the failures its implementer authored
     // and still hard-fail on the ones no amount of re-implementing would clear.
     const routeErrorToFixLoop =
+      !(err instanceof KnowledgeRevertError) &&
       !(err instanceof StepOutputContractInvalidError) &&
       !(err instanceof DataEdgePlanError) &&
       !(err instanceof CliLoginRequiredError) &&
@@ -6010,7 +6012,9 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       status: 'failed',
       statusMessage: null,
       errorMessage: storedError,
-      ...(err instanceof CliLoginRequiredError ? { errorHint: err.hint } : {}),
+      ...(err instanceof CliLoginRequiredError || err instanceof KnowledgeRevertError
+        ? { errorHint: err.hint }
+        : {}),
       endedAt: new Date(),
     });
     if (stepDef.agentMining && failed !== row) await releaseStepAgents(db, row.id, storedError);

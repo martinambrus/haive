@@ -156,7 +156,9 @@ export interface KnowledgeReview {
   kbSnapshotError?: string;
 }
 
-export class KnowledgeRevertError extends Error {}
+export class KnowledgeRevertError extends Error {
+  readonly hint = { type: 'knowledge_overlap' } as const;
+}
 
 function byPath(snapshot: KnowledgeBaseline) {
   return new Map(snapshot.dirty.map((entry) => [entry.path, entry]));
@@ -306,7 +308,16 @@ export async function revertKnowledgeBase(
   snapshotError?: string,
   assertOwner?: () => Promise<void>,
 ): Promise<string[]> {
-  const refuse = (message: string) => new KnowledgeRevertError(message);
+  const choice = pathspecs.includes(LEARNINGS_DIR)
+    ? 'Keep and commit or Apply'
+    : 'Keep the knowledge-base sync edits';
+  const refuse = (message: string) =>
+    new KnowledgeRevertError(
+      message +
+        ' Retry to reopen the review. Revert the proposal in those files by hand, then choose ' +
+        choice +
+        '.',
+    );
   if (snapshotError) throw refuse(snapshotError);
   if (!before || !after)
     throw refuse('No complete knowledge-base baseline and end snapshot were saved.');

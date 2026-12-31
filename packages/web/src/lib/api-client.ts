@@ -1252,6 +1252,7 @@ export interface TaskStep {
 }
 
 export type StepErrorHint =
+  | { type: 'knowledge_overlap' }
   | {
       type: 'cli_login_required';
       providerId: string;

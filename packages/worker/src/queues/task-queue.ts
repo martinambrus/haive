@@ -2069,7 +2069,7 @@ export async function finishFailedStep(
   db: Database,
   task: { taskId: string; orchestrationEpoch: number },
   stepId: string,
-  row: { id: string },
+  row: { id: string; errorHint?: { type: string } | null },
   error: string,
   statuses?: readonly TaskStatus[],
 ): Promise<boolean> {
@@ -2077,7 +2077,9 @@ export async function finishFailedStep(
     return false;
   }
   try {
-    await recordFailedStepHint(db, task.taskId, task.orchestrationEpoch, stepId, row);
+    // An earlier optional CLI failure cannot turn a personal edit into a provider retry.
+    if (row.errorHint?.type !== 'knowledge_overlap')
+      await recordFailedStepHint(db, task.taskId, task.orchestrationEpoch, stepId, row);
   } catch (err) {
     logger.warn({ err, taskId: task.taskId, stepId }, 'failed-step hint not recorded');
   }
@@ -2437,6 +2439,7 @@ async function failStepTransition(
   ctx: ResolvedTaskContext,
   row: typeof schema.taskSteps.$inferSelect,
   message: string,
+  hint?: KnowledgeRevertError['hint'],
 ): Promise<boolean> {
   try {
     await db.transaction(async (tx) => {
@@ -2445,6 +2448,7 @@ async function failStepTransition(
         .set({
           status: 'failed',
           errorMessage: message,
+          ...(hint ? { errorHint: hint } : {}),
           endedAt: new Date(),
           updatedAt: new Date(),
           integrationWait: null,
@@ -2483,7 +2487,14 @@ async function failStepTransition(
     if (!(err instanceof ParkOvertaken)) throw err;
     return false;
   }
-  await finishFailedStep(db, ctx, row.stepId, row, message, OPEN_TASK_STATUSES);
+  await finishFailedStep(
+    db,
+    ctx,
+    row.stepId,
+    hint ? { id: row.id, errorHint: hint } : row,
+    message,
+    OPEN_TASK_STATUSES,
+  );
   return true;
 }
 
@@ -2599,6 +2610,7 @@ export async function handleResult(
             ctx,
             result.row,
             scrubWorkerErrorPaths(safeErrorMessage(error)),
+            error.hint,
           );
           return;
         }

@@ -30,6 +30,7 @@ import { containers } from './containers.js';
  * depends on database via the secrets services).
  */
 type TaskStepErrorHint =
+  | { type: 'knowledge_overlap' }
   | { type: 'cli_login_required'; providerId: string; providerName: string }
   | { type: 'local_model_destructive'; stepId: string; providerName: string }
   | {
