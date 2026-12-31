@@ -1,3 +1,4 @@
+import { bootFailureReason } from '../../../sandbox/boot-failure.js';
 import { serializeError } from '@haive/shared/logger';
 import { randomBytes } from 'node:crypto';
 import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
@@ -266,11 +267,16 @@ describe('the dependencies of a replaced app runner', () => {
     h.state.failInstall = true;
     h.state.installOut = 'npm ERR! failed install';
     h.state.stayDown = true;
-    h.state.log = 'Error: launch failed\nTOKEN=hidden';
+    h.state.log = 'Starting server\nError: launch failed\nTOKEN=hidden';
     const err = await settle(ensureAppServing(ctx).catch((e: unknown) => e));
     expect(err).toBeInstanceOf(AppDidNotAnswerError);
-    expect((err as Error).message).toContain('failed install');
-    expect((err as Error).message).toContain('launch failed');
+    const headline = 'The app did not answer after relaunch. npm ERR! failed install';
+    expect(bootFailureReason(err)).toBe(headline);
+    expect((err as Error).message).toContain(
+      headline +
+        '\nError: launch failed\nStarting server\nError: launch failed\n' +
+        CREDENTIAL_WITHHELD,
+    );
     expect((err as Error).message).not.toContain('hidden');
     expect(JSON.stringify([warn.mock.calls, serializeError(err)])).not.toMatch(
       /failed install|launch failed|hidden/,
@@ -285,7 +291,7 @@ describe('the dependencies of a replaced app runner', () => {
     const err = await settle(ensureAppServing(ctx).catch((e: unknown) => e));
     expect(err).toBeInstanceOf(AppDidNotAnswerError);
     expect((err as Error).message.includes(secret.slice(0, 16))).toBe(false);
-    expect((err as Error).message).toContain('stopped before it finished');
+    expect(bootFailureReason(err)).toContain('stopped before it finished');
   });
 
   it('defers a refusal only until the runner is acquired', async () => {

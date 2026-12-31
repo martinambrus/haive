@@ -399,10 +399,10 @@ export async function launchRecordedApp(
   const install = appOutputFailureReason(installFailure, handle.projectDir);
   const launch = appOutputFailureReason(logTail, handle.projectDir);
   // Panels take the first line. The step can also show the rest of the launch tail.
-  let reason = launch || install;
+  let reason = install || launch;
   if (install && launch) {
     const tail = scrubBootOutput(logTail, handle.projectDir).trim();
-    reason = launch + ' — Install: ' + install + (tail === launch ? '' : '\n' + tail);
+    reason = install + '\n' + launch + (tail === launch ? '' : '\n' + tail);
   }
   return { answered: false, reason };
 }
