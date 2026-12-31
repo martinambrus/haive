@@ -357,7 +357,10 @@ uses `ctx.host.assertStepOwnership(tx)` inside its write transaction. The statis
 collide under normalization — see `comment-debt` below. `recordReviewFindings` writes with
 `onConflictDoNothing` against the UNIQUE `review_findings_dedupe_idx`
 `(task_id, task_step_id, round, fingerprint)`, so a collision is swallowed with no error and no log. A
-collision here gets a letter suffix on the stored issue text until its fingerprint is distinct. Slices add one case that is not
+collision here gets a letter suffix on the stored issue text until its fingerprint is distinct. A
+later scan's match against that row compares the unsuffixed text: the row keeps it in `raw`, and a
+test where the second of two colliding defects is the only one found again expects still-present.
+Today's match compares the stored text, so that defect is reported as new. Slices add one case that is not
 a collision: each sees the whole target, so two of them can raise the same finding, both sides of
 one coherence pair falling in different slices being the obvious one. Findings that share a
 dimension, path, line, issue text AND second location (`extra.other`, or null) — not the
@@ -1108,7 +1111,7 @@ Host units land first. Units within each repository land in table order, with R9
 | R10 | module | Ignore schema, revision/audit records and replayable intents | Module schema, ignore store | — | 4–6; 350–550 | migration | xhigh | No |
 | R11 | module | Owner-scoped ignore list/lift routes and dashboard | `M/routes.ts`, `web/`, ignore service | R10 | 5–7; 400–650 | permissions | xhigh | No |
 | R12 | module | Exact/quorum ignore matching and material-change handling | `M/steps/scan-verify.ts`, ignore matcher | R10 | 4–6; 450–700 | recovery | xhigh | R30: 3–6 votes |
-| R13 | module | Carry-forward rechecks and durable clearing lineage | `M/steps/scan-verify.ts`, `scan-record.ts`, lineage helpers | R8, R9b, R10, R12; full scope also R9a | 5–7; 450–700 | recovery | xhigh | R30: 3–6 votes |
+| R13 | module | Carry-forward rechecks, durable clearing lineage and unsuffixed-text matching of suffixed rows | `M/steps/scan-verify.ts`, `scan-record.ts`, lineage helpers | R8, R9b, R10, R12; full scope also R9a | 5–7; 450–700 | recovery | xhigh | R30: 3–6 votes |
 | R14 | module | Theme/finding triage and authoritative-side/check inputs | `M/steps/scan-triage.ts`, form helpers | R7, R12 | 4–6; 400–650 | routine | high | No |
 | R14b | module | Triage-approved remediation allowance, durable coder/fix reservations and reconciliation | `M/steps/scan-triage.ts`, `budget/`, remediation dispatch adapters | R7b, R14; owner question 2 | 4–6; 300–500 | recovery | xhigh | R30: budget hold/retry, 2–3 calls |
 | R15 | module | Owned triage decisions, dispositions and ignore reconciliation | Triage step, decision store | R10, R14, R14b | 4–6; 350–550 | recovery | xhigh | No |
