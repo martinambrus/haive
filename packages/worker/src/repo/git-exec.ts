@@ -435,7 +435,7 @@ function asExecError(error: unknown, signal?: AbortSignal): unknown {
   const { code, noExit, stdout, stderr } = error.result;
   const failure = new Error(`Command failed: git\n${stderr}`);
   // A planning query killed by its deadline before printing anything carries only our own line.
-  const onlyTimeout = !hasText(stdout) && TIMED_OUT_ONLY.test(stderr);
+  const onlyTimeout = code === GIT_TIMED_OUT && !hasText(stdout) && TIMED_OUT_ONLY.test(stderr);
   return Object.assign(onlyTimeout ? failure : withToolOutput(failure), {
     code: noExit ?? code,
     stdout,

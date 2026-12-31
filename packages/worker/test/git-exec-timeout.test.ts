@@ -235,11 +235,11 @@ describe('a git that hangs', () => {
       env: await fakeGit('planned-bin', 'sleep 1'),
     }).catch((error: unknown) => error);
     expect(JSON.stringify(serializeError(planned))).toMatch(/git [a-z-]+ timed out after 0 s/);
-    // Only a planning query git-exec gave up on (a deadline) fails the plan; this one printed first.
+    // A planning query that ran out of time after printing: its output stays out of the log.
     const noisyPlan = await gitExec(['add', 'x'], {
       cwd: dir,
-      timeout: 50,
-      env: await fakeGit('noisy-plan-bin', 'printf private-plan >&2; sleep 1'),
+      timeout: 2000,
+      env: await fakeGit('noisy-plan-bin', 'printf private-plan >&2; sleep 10'),
     }).catch((error: unknown) => error);
     expect(noisyPlan).toMatchObject({ code: 124, stderr: expect.stringContaining('private-plan') });
     expect(JSON.stringify(serializeError(noisyPlan))).not.toContain('private-plan');
