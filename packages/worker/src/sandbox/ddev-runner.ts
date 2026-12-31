@@ -3554,7 +3554,9 @@ export async function probeDdevRecovery(
  *  failure — e.g. a task that just implemented `.ddev` (01c skipped early), where
  *  the browser-verify step boots the new config and a boot failure routes back
  *  to the dev. */
-type DdevStartResult = { handle: DdevRunnerHandle; replayExitCode?: number };
+/** A replay failure the project's dump may have caused: the command's exit, or an empty database after it. */
+type ReplayFailure = number | 'restore_unverified';
+type DdevStartResult = { handle: DdevRunnerHandle; replayFailure?: ReplayFailure };
 type DdevBootResult = DdevStartResult & { owed: string | null | undefined };
 const ddevBoots = new DdevBoots<DdevBootResult>();
 
@@ -3578,7 +3580,7 @@ export class DdevRestoreRefused extends Error {
       | 'snapshot_failed'
       | 'restore_failed',
     message: string,
-    readonly replayExitCode?: number,
+    readonly replayFailure?: ReplayFailure,
   ) {
     super(message);
   }
@@ -3908,7 +3910,7 @@ export async function ensureDdevStarted(
     // calls would then collide on the fixed container name (`docker run --name`
     // conflict) and fail the loser. The first call's in-flight promise serves both.
     let configured = false;
-    const { handle, owed, replayExitCode } = await ddevBoots.ensure(
+    const { handle, owed, replayFailure } = await ddevBoots.ensure(
       taskId,
       opts.signal,
       (signal) =>
@@ -3951,7 +3953,7 @@ export async function ensureDdevStarted(
       throw new DdevRestoreRefused(
         'restore_failed',
         await restoreStore(restoreRefusalText(taskId, owed)),
-        replayExitCode,
+        replayFailure,
       );
     // A successful coalesced caller still performs its own optional wiring.
     if (!configured) await opts.onReady?.(handle);
@@ -4216,9 +4218,12 @@ async function ensureDdevStartedInner(
           if (error instanceof DdevRestoreRefused) throw error;
           // Losing the host client can leave the restore running inside the runner.
           if (!(await lifecycleLockFree(existing))) throw unknownLifecycleLock();
-          // A joining Gate 2 needs the command exit only if this runner still owes the restore.
-          if (error instanceof DdevSnapshotRestoreError && typeof error.code === 'number')
-            result.replayExitCode = error.code;
+          // A joining Gate 2 needs a project-side failure only if this runner still owes the restore.
+          if (
+            error instanceof DdevSnapshotRestoreError &&
+            (typeof error.code === 'number' || error.code === 'restore_unverified')
+          )
+            result.replayFailure = error.code;
           log.warn(
             { cause: safeErrorDetails(error), taskId },
             'the DDEV database is still owed its restore',

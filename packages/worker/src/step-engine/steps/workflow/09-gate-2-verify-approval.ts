@@ -990,13 +990,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const useGenericReason =
         !collision && (acquiring === 'app' || err instanceof RunnerProbeError);
       // A lock or ownership refusal blocks acquisition. An owed restore does too,
-      // unless the replay command failed and the project's dump may need repair.
+      // unless the replay failed in a way the project's dump may have caused.
       const runnerRefused =
         err instanceof DdevRestoreRefused &&
         (err.reason === 'probe-unknown' ||
           err.reason === 'busy' ||
           err.reason === 'foreign-runner' ||
-          (err.reason === 'restore_failed' && err.replayExitCode === undefined));
+          (err.reason === 'restore_failed' && err.replayFailure === undefined));
       const acquisitionFailed =
         acquiring === 'state' ||
         collision ||
