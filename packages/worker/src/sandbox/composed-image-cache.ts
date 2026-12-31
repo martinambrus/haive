@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   parseImageReferences,
   composedRequestedInputsHash,
@@ -338,7 +339,7 @@ async function buildComposedImage(
     });
     if (result.exitCode !== 0) {
       const tail = (result.error ?? result.stderr ?? `exit ${result.exitCode}`).slice(-4000);
-      throw new Error(`composed image build failed: ${tail}`);
+      throw new ToolOutputError(`composed image build failed: ${tail}`);
     }
     log.info(
       { tag: composition.tag, durationMs: result.durationMs },

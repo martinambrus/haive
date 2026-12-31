@@ -31,7 +31,6 @@ import {
   fetchOrigin,
   finishBaseMove,
   LandingRecoveryError,
-  localGitReason,
 } from './base-sync.js';
 import { isCommitAncestor, isHostCheckout, revParse } from './git-merge.js';
 import { claimMergeDir, inMergeDirLock, releaseMergeDir } from './merge-dir-claim.js';
@@ -295,7 +294,7 @@ async function advanceFreeBranch(
     });
     if (move.code === 0) return null;
     ctx.logger.warn(
-      { repositoryId, code: move.code, reason: localGitReason(move.stderr) },
+      { repositoryId, code: move.code, reason: move.noExit ?? 'update_ref_failed' },
       'claim landing update-ref refused, retaining hold',
     );
     return 'Git refused the fast-forward.';

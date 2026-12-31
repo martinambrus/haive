@@ -3946,7 +3946,9 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
     return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
   // Resume only verifies and starts the outer runner and updates Haive's restore
   // record. The project's own DDEV start runs later, after resume succeeds.
-  return Object.assign(new DdevRunnerStartError(message, { cause }), { bootHint });
+  return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), {
+    bootHint,
+  });
 }
 
 async function verifyDdevRunner(
@@ -4581,7 +4583,7 @@ async function reconcileDdevAccess(
       const refusal = outdated
         ? 'Cannot recreate the DDEV runner with updated mounts: database snapshot failed. The runner and its database were kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since.'
         : 'Cannot change DDEV browser access: database snapshot failed.';
-      throw new Error(`${refusal} ${snapshot.output.slice(-1500)}`);
+      throw new ToolOutputError(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
     accessSnapshot = parseAccessSnapshotResult(key, snapshot.output);
   }
@@ -4662,7 +4664,7 @@ async function cleanupAccessSnapshot(
     onLine: opts.onProgress,
   });
   if (result.exitCode !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `Cannot remove superseded DDEV access snapshot ${name}: ${result.output.slice(-1500)}`,
     );
   }
@@ -5804,7 +5806,7 @@ async function runnerExecOnce(
 export async function startBrowserDesktop(handle: DdevRunnerHandle): Promise<void> {
   const res = await runnerExec(handle, 'start-browser-desktop.sh', { timeoutMs: 60_000 });
   if (res.exitCode !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `browser desktop failed to start: ${scrubBootOutput(res.output, handle.projectDir).slice(-1000)}`,
     );
   }

@@ -1,4 +1,4 @@
-import { ToolOutputError } from '../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import type { PriorRef } from './merge-prior.js';
 import { randomUUID } from 'node:crypto';
 import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
@@ -1058,11 +1058,13 @@ export async function landPlanMerge(
         `The result could not be fast-forwarded in because ${blockers}.`,
       );
     const detail = scrubSecret(res.stderr || res.stdout, null);
-    throw new PlanLandingError(
-      before,
-      gitGaveNoAnswer(res)
-        ? `Git was interrupted. Partial files may remain in the checkout. ${detail}`
-        : `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${detail}`,
+    throw withToolOutput(
+      new PlanLandingError(
+        before,
+        gitGaveNoAnswer(res)
+          ? `Git was interrupted. Partial files may remain in the checkout. ${detail}`
+          : `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${detail}`,
+      ),
     );
   }
   return before;

@@ -1,4 +1,4 @@
-import { toolFailureDetails } from '../../tool-output-error.js';
+import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
 import { randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
@@ -112,6 +112,7 @@ export class SandboxImageUnavailableError extends Error {
   ) {
     super(message);
     this.name = 'SandboxImageUnavailableError';
+    if (reason === 'failed') withToolOutput(this);
   }
 }
 

@@ -511,7 +511,7 @@ export async function comparePairs(
 // Diagnostic fields live only until the 08a log boundary.
 export type ReplayOutcome =
   | { kind: 'skipped'; reason: string }
-  | (ReplayResult & { errorClass?: string; receiverStderr?: string });
+  | (ReplayResult & { errorClass?: string; receiverExitCode?: number | null });
 
 export const DDEV_REPLAY_SKIP = {
   kind: 'skipped',
@@ -539,7 +539,7 @@ export async function withReplayDeadline(
     const failed = (reason: string) => ({
       ...inconclusive(reason),
       errorClass: error instanceof Error ? error.constructor.name : typeof error,
-      ...(error instanceof ReplayTransferError ? { receiverStderr: error.receiverStderr } : {}),
+      ...(error instanceof ReplayTransferError ? { receiverExitCode: error.exitCode } : {}),
     });
     if (deadline.signal.aborted) return failed('base replay deadline exceeded');
     if (error instanceof TaskCancelledError) throw error;

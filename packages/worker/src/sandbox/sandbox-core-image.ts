@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -97,7 +98,7 @@ async function ensureUnlocked(runner: DockerRunner): Promise<void> {
       { image: SANDBOX_CORE_IMAGE, dir, exitCode: result.exitCode },
       'sandbox base image build failed',
     );
-    throw new Error(
+    throw new ToolOutputError(
       `${SANDBOX_CORE_IMAGE_HEADLINE} — ${SANDBOX_CORE_IMAGE} is built locally from ${dir} ` +
         `and is published to no registry, so "docker image prune" or a fresh checkout removes ` +
         `it and Docker then tries to pull a repository that does not exist, and a release that ` +

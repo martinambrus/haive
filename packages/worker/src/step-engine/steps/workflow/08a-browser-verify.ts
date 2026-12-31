@@ -122,9 +122,15 @@ async function recordReplay(ctx: StepContext, claim: ReplayClaim | null, result:
     if (await recordReplayExit(ctx, result))
       ctx.logger.warn({ taskId: ctx.taskId, reason: result.reason }, '08a base replay skipped');
   } else if (result.kind === 'inconclusive') {
-    const { reason, errorClass = null, receiverStderr } = result;
+    const { reason, errorClass = null, receiverExitCode } = result;
     ctx.logger.warn(
-      { taskId: ctx.taskId, attempt: claim?.attempt, reason, errorClass, receiverStderr },
+      {
+        taskId: ctx.taskId,
+        attempt: claim?.attempt,
+        reason,
+        errorClass,
+        exitCode: receiverExitCode,
+      },
       '08a base replay inconclusive',
     );
     const outcome = { kind: 'inconclusive', reason } as const;

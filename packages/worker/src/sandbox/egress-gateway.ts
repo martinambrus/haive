@@ -1,4 +1,4 @@
-import { toolFailureDetails } from '../tool-output-error.js';
+import { ToolOutputError, toolFailureDetails } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -202,7 +202,7 @@ async function ensureUpstreamNetwork(): Promise<string> {
     });
     if (created.exitCode === 0) return name;
     if (!(await listed())) {
-      throw new Error(
+      throw new ToolOutputError(
         `could not create the egress upstream network ${name}: ${tail(created.stderr, 300)}`,
       );
     }
@@ -216,7 +216,7 @@ async function ensureUpstreamNetwork(): Promise<string> {
   ]);
   const [internal, role, owner] = inspect.stdout.trim().split('|');
   if (internal !== 'false' || role !== 'upstream' || !ownsLabelValue(owner)) {
-    throw new Error(
+    throw new ToolOutputError(
       `network ${name} exists but is not this install's egress upstream (internal=${internal}, role=${role}, install=${owner}); refusing to use or modify it`,
     );
   }
@@ -240,7 +240,7 @@ export async function waitForSquidReady(
       ignoreFailure: true,
     });
     if (inspect.exitCode === 0 && inspect.stdout.trim() === 'false') {
-      throw new Error(
+      throw new ToolOutputError(
         `squid container exited before becoming ready:\n${await logTail(containerName)}`,
       );
     }
@@ -250,7 +250,7 @@ export async function waitForSquidReady(
     );
     if (probe.exitCode === 0) return;
     if (Date.now() >= deadline) {
-      throw new Error(
+      throw new ToolOutputError(
         `squid not ready after ${timeoutMs}ms; last logs:\n${await logTail(containerName)}`,
       );
     }
@@ -303,7 +303,7 @@ function runDocker(args: string[], opts: DockerOpts = {}): Promise<DockerResult>
         return;
       }
       reject(
-        new Error(
+        new ToolOutputError(
           `docker ${args.join(' ')} failed: exit ${code}${stderr ? `, stderr: ${tail(stderr, 500)}` : ''}`,
         ),
       );

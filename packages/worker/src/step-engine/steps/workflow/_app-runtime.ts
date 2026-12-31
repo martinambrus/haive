@@ -35,7 +35,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { appOutputFailureReason, scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import { appOutputFailureReason } from '../../../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
@@ -389,7 +389,7 @@ export async function launchRecordedApp(
   // A replay reports only that its base did not answer; its output is never shown.
   if (probe?.fresh) return { answered: false };
   ctx.logger.warn(
-    { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
+    { taskId: ctx.taskId, reason: 'app_unresponsive' },
     'app did not respond after relaunch',
   );
   // A failed install is advisory if the app still starts. Only surface the

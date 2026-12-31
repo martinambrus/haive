@@ -1,7 +1,6 @@
 import { ToolOutputError } from '../tool-output-error.js';
 import { originTrackingArgs } from '../repo/git-fetch.js';
-import { redactGitText } from '@haive/shared/schemas';
-import { safeErrorDetails, safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { fullCommitSha } from '@haive/shared/forge';
 import { eq } from 'drizzle-orm';
 import { boundedLockWait, lockRepositoryTasksKey, schema } from '@haive/database';
@@ -42,14 +41,6 @@ import {
 import type { StepContext } from './step-definition.js';
 
 export const LANDING_FETCH_TIMEOUT_MS = 30_000;
-
-// Only local commands may use this. Later lines can include lists of user files.
-export function localGitReason(stderr: string) {
-  return (
-    scrubErrorPaths(redactGitText(stderr.trim().split(/[\r\n]/, 1)[0] ?? '')).slice(0, 200) ||
-    'Git gave no reason.'
-  );
-}
 
 export async function baseCheckoutHolders(conn: DbHandle, ctx: StepContext, repositoryId: string) {
   return (
@@ -374,6 +365,7 @@ export async function fastForwardBase(
       code: number;
       stderr: string;
       stdout: string;
+      noExit?: string;
       unmoved?: 'held' | 'projection' | 'changed';
       after?: string;
       recovery?: CheckoutStatus;
@@ -487,9 +479,8 @@ export async function fastForwardBase(
         throw new ToolOutputError(
           `git fast-forward failed after moving the checkout: ${res.stderr || res.stdout}`,
         );
-      // A ref fetch can return remote output through the same result.
       const diagnosis =
-        !res.unmoved && (tip || landing) ? { reason: localGitReason(res.stderr) } : {};
+        !res.unmoved && (tip || landing) ? { reason: res.noExit ?? 'fast_forward_failed' } : {};
       if (typeof res.recovery === 'object') {
         ctx.logger.warn(
           { base, code: res.code, taskId: ctx.taskId, ...diagnosis },

@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -250,8 +251,8 @@ export async function fetchModuleSource(
     const io = { timeout: 300_000, maxBuffer: 1024 * 1024 };
     const output = (result: GitRunResult) => {
       if (result.code !== 0)
-        throw new Error(
-          'Module git fetch failed: ' + sourceFetchError(new Error(result.stderr), token),
+        throw new ToolOutputError(
+          'Module git fetch failed: ' + sourceFetchError(result.stderr, token),
         );
       return result.stdout.trim();
     };
@@ -355,7 +356,8 @@ export async function fetchModuleSource(
     await pin(tree, hostDir, source.moduleId, image);
     return sha;
   } catch (error) {
-    throw new Error(sourceFetchError(error, token));
+    const Failure = error instanceof ToolOutputError ? ToolOutputError : Error;
+    throw new Failure(sourceFetchError(error, token));
   } finally {
     for (const socket of sockets) socket.destroy();
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));

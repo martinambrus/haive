@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { canonicalUuid, schema, type Database } from '@haive/database';
 import { MODULE_SOURCE_JOB_NAMES, secretsService } from '@haive/shared';
@@ -88,7 +89,8 @@ export async function runModuleSourceFetch(
             eq(schema.moduleSources.fetchStatus, 'fetching'),
           ),
         );
-    throw new Error(message);
+    const Failure = error instanceof ToolOutputError ? ToolOutputError : Error;
+    throw new Failure(message);
   }
 }
 

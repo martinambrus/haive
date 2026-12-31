@@ -379,6 +379,7 @@ export interface ExtractionResult {
    *  "unreadable" and "says nothing" are different facts about an input and the
    *  index reports them differently. */
   error: string | null;
+  exitCode?: number | null;
 }
 
 async function extractDocx(doc: FileHandle): Promise<ExtractionResult> {
@@ -493,7 +494,13 @@ export async function extractPlanInput(
       };
     }
     const message = err instanceof Error ? err.message : String(err);
-    return { markdown: '', hasContent: false, error: message.split('\n')[0]!.slice(0, 300) };
+    const exitCode = err instanceof Error && 'exitCode' in err ? err.exitCode : undefined;
+    return {
+      markdown: '',
+      hasContent: false,
+      error: message.split('\n')[0]!.slice(0, 300),
+      ...(typeof exitCode === 'number' || exitCode === null ? { exitCode } : {}),
+    };
   }
 }
 

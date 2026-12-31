@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -61,7 +62,9 @@ export async function recordLeftCommittedMerge(
       ]);
       if (contains.code === 1) return;
       if (contains.code === GIT_TIMED_OUT)
-        throw new Error(`Cannot check the cancelled task's landed merge: ${contains.stderr}`);
+        throw new ToolOutputError(
+          `Cannot check the cancelled task's landed merge: ${contains.stderr}`,
+        );
       if (contains.code !== 0) {
         // A deleted branch/repository or an invalid object cannot be repaired by re-driving
         // cancel. Leave it unreported rather than holding the claims and teardown forever.

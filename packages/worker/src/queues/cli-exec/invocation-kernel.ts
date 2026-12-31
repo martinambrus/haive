@@ -232,9 +232,9 @@ async function executeKernelBody(
           cleanBuf.markConsumed(steerId);
           sinks.steerConsumed?.(steerId);
         },
-        onSteerRejected: (steerId, detail) =>
+        onSteerRejected: (steerId) =>
           log.warn(
-            { invocationId, steerId, detail },
+            { invocationId, steerId, reason: 'steer_rejected' },
             'codex app-server refused a steer; it stays unapplied',
           ),
       })
@@ -499,7 +499,7 @@ async function executeKernelBody(
     ) {
       const notice = `\r\n\x1b[33m[codex app-server unavailable at ${failure.stage}: ${failure.detail ?? 'no detail'} — re-running on codex exec]\x1b[0m\r\n`;
       log.warn(
-        { invocationId, stage: failure.stage, detail: failure.detail },
+        { invocationId, stage: failure.stage, exitCode: result.exitCode },
         'codex app-server could not accept the turn; re-running the invocation on codex exec',
       );
       await sinks.chunk('stdout', notice);

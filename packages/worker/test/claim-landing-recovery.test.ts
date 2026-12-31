@@ -156,7 +156,7 @@ it.each(['fetch', 'exception', 'merge', 'update-ref', 'seed'])(
     if (failure === 'merge' || failure === 'update-ref')
       expect(f.warn).toHaveBeenCalledWith(
         expect.objectContaining({
-          reason: expect.stringMatching(failure === 'merge' ? /fast-forward/i : /lock ref/i),
+          reason: failure === 'merge' ? 'fast_forward_failed' : 'update_ref_failed',
         }),
         expect.any(String),
       );

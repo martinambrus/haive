@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { authSourceLabelRefusal, verifyCodexCopyDestinations } from './codex-copy-verification.js';
 import {
   drainCodexPublications,
@@ -1159,7 +1160,7 @@ async function ensureTaskAuthVolumesUnlocked(
           continue;
         }
         // `not_ready` is a half-built volume: unusable, so there is nothing to degrade to.
-        throw new Error(
+        throw new ToolOutputError(
           `Failed to remove stale task auth volume ${taskVol}: ${removed.stderr || 'unknown error'}`,
         );
       }
@@ -1225,7 +1226,7 @@ async function makeTaskCopy(
     ...(usesPrivateAuthCopy(ctx.providerName) ? { [AUTH_HOME_LABEL]: AUTH_HOME_PRIVATE_COPY } : {}),
   });
   if (!created.ok) {
-    throw new Error(
+    throw new ToolOutputError(
       `Failed to create task auth volume ${taskVol}: ${created.stderr || 'unknown error'}`,
     );
   }

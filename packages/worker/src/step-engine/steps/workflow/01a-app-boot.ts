@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -556,7 +557,10 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
           throw err;
         const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
         const message = appLaunchFailure(err, projectDir);
-        ctx.logger.warn({ err: message }, 'app-runner launch failed');
+        ctx.logger.warn(
+          { taskId: ctx.taskId, ...safeErrorDetails(err) },
+          'app-runner launch failed',
+        );
         return {
           booted: false,
           skipped: false,

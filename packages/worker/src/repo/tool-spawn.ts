@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
@@ -123,7 +124,12 @@ export function runTool(
         resolve({ stdout: stdoutBytes.toString('utf8'), stdoutBytes, stderr, exitCode: code });
         return;
       }
-      fail(new Error(`${cmd} failed (exit ${code ?? 'killed'}): ${stderr.trim()}`));
+      fail(
+        Object.assign(
+          new ToolOutputError(`${cmd} failed (exit ${code ?? 'killed'}): ${stderr.trim()}`),
+          { exitCode: code },
+        ),
+      );
     });
   });
 }

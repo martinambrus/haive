@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { promisify } from 'node:util';
@@ -22,8 +23,12 @@ const exec = promisify(execFile);
 export class ReplayUnavailable extends Error {}
 export class ReplayTransferError extends ReplayUnavailable {
   readonly receiverStderr: string;
-  constructor(stderr: string) {
+  constructor(
+    stderr: string,
+    readonly exitCode: number | null = null,
+  ) {
     super('base tree transfer failed');
+    withToolOutput(this);
     this.receiverStderr = scrubBootOutput(stderr).trim().slice(0, 512);
   }
 }
@@ -213,7 +218,7 @@ export function populateReplay(
       if (stderr.length < 8192) stderr += chunk.slice(0, 8192 - stderr.length);
     });
     const done = once(child, 'close').then(([code]) => {
-      if (code !== 0) throw new ReplayTransferError(stderr);
+      if (code !== 0) throw new ReplayTransferError(stderr, code);
     });
     const write = (data: Buffer) =>
       new Promise<void>((resolve, reject) =>

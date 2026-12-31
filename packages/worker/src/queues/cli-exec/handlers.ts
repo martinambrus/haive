@@ -804,8 +804,7 @@ async function runCliExecJob(
             {
               invocationId: row.id,
               providerId: payload.cliProviderId,
-              failure: codexAppServerFailure,
-              codexBinaryVersion,
+              stage: codexAppServerFailure.stage,
             },
             'codex app-server transport failed; the task continues on codex exec',
           );

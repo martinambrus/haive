@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
 export { replayName };
 import {
@@ -779,7 +780,9 @@ export async function launchAppInRunner(
 export async function startBrowserDesktop(handle: AppRunnerHandle): Promise<void> {
   const res = await appRunnerExec(handle, 'start-browser-desktop.sh', { timeoutMs: 60_000 });
   if (res.exitCode !== 0) {
-    throw new Error(`browser desktop failed to start: ${scrubAppOutput(res.output).slice(-1000)}`);
+    throw new ToolOutputError(
+      `browser desktop failed to start: ${scrubAppOutput(res.output).slice(-1000)}`,
+    );
   }
   // See the ddev-runner twin: the surcharge is charged while the desktop is up, not from create.
   await markBrowserDesktopUp(handle.container);

@@ -34,9 +34,14 @@ it.each([true, false])('fix4 keeps set-aside failure text safe (bound: %s)', asy
         text.includes(part),
       ),
     ).toBe(false);
-    expect(
-      JSON.parse(lines[0]!).failure === (bound ? 'Database operation failed' : err.message),
-    ).toBe(true);
+    expect(JSON.parse(lines[0]!).failure).toMatchObject(
+      bound
+        ? { type: 'DrizzleQueryError', query: 'select $1' }
+        : { type: 'Error', message: err.message },
+    );
+    expect((aggregate as Error).message).toContain(
+      bound ? 'Database operation failed' : err.message,
+    );
   } finally {
     spy.mockRestore();
   }

@@ -61,11 +61,12 @@ export type CodexAppServerProbeOutcome =
   | {
       kind: 'unsupported';
       stage: CodexAppServerStage;
+      exitCode?: number | null;
       detail: string;
       binaryVersion: string | null;
     }
   /** Nothing was learned about codex: record no verdict and let the next dispatch probe again. */
-  | { kind: 'inconclusive'; detail: string };
+  | { kind: 'inconclusive'; detail: string; exitCode?: number | null };
 
 export interface ProbeProcessResult {
   exitCode: number | null;
@@ -235,6 +236,7 @@ export async function runCodexAppServerProbe(
     if (processResult.error !== undefined || processResult.exitCode === DOCKER_RUN_FAILED_EXIT) {
       state.outcome = {
         kind: 'inconclusive',
+        exitCode: processResult.exitCode,
         detail:
           processResult.error ??
           (stderrTailDetail(processResult.stderr) || 'docker could not start the probe container'),
@@ -245,6 +247,7 @@ export async function runCodexAppServerProbe(
       state.outcome = {
         kind: 'unsupported',
         stage: 'spawn',
+        exitCode: processResult.exitCode,
         detail: spawnFailureDetail(processResult.stderr, processResult.exitCode),
         binaryVersion: null,
       };
@@ -338,7 +341,7 @@ async function probeAndRecord(
 
     if (outcome.kind === 'inconclusive') {
       log.warn(
-        { taskId, providerId: provider.id, detail: outcome.detail },
+        { taskId, providerId: provider.id, reason: outcome.kind, exitCode: outcome.exitCode },
         'codex app-server probe inconclusive; dispatching codex exec',
       );
       return null;
@@ -352,7 +355,13 @@ async function probeAndRecord(
     });
     await recordCodexAppServerVerdict(db, taskId, provider.id, verdict);
     log.info(
-      { taskId, providerId: provider.id, verdict },
+      {
+        taskId,
+        providerId: provider.id,
+        status: verdict.status,
+        stage: verdict.stage,
+        exitCode: outcome.kind === 'unsupported' ? outcome.exitCode : undefined,
+      },
       'codex app-server probe recorded a verdict',
     );
     return verdict;

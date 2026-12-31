@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { schema, type Database } from '@haive/database';
 import { eq } from 'drizzle-orm';
 import { redactGitUrl } from '@haive/shared/schemas';
@@ -41,6 +42,6 @@ export async function bundleGitAuth(
     if (boundQueryError(err)) throw err;
     // Ordinary failures keep the existing scrub and no raw cause: a cause could
     // put the credential back into diagnostics after its message was cleaned.
-    throw new Error(scrubSecret(safeErrorMessage(err), auth?.secret ?? null));
+    throw new ToolOutputError(scrubSecret(safeErrorMessage(err), auth?.secret ?? null));
   }
 }

@@ -43,7 +43,7 @@ export type CodexAppServerStage =
 
 export interface CodexAppServerFailure {
   stage: CodexAppServerStage;
-  /** Display copy for the verdict and the log. Never branched on. */
+  /** Display copy for the verdict. Never branched on. */
   detail: string | null;
 }
 

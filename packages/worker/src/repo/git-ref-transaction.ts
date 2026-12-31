@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { logger, safeErrorMessage } from '@haive/shared/logger';
@@ -67,13 +68,15 @@ async function refTransaction(
   const lines = createInterface({ input: child.stdout });
   const replies = lines[Symbol.asyncIterator]();
   const failure = () =>
-    new GitRefTransactionError(
-      spawnError
-        ? spawnError.message
-        : timedOut
-          ? 'Git ref transaction timed out'
-          : `Git ref transaction failed${detail.trim() ? `: ${detail.trim()}` : ''}`,
-      { cause: spawnError },
+    withToolOutput(
+      new GitRefTransactionError(
+        spawnError
+          ? spawnError.message
+          : timedOut
+            ? 'Git ref transaction timed out'
+            : `Git ref transaction failed${detail.trim() ? `: ${detail.trim()}` : ''}`,
+        { cause: spawnError },
+      ),
     );
   const command = async (input: string, reply: string) => {
     if (child.exitCode !== null || child.signalCode !== null || child.stdin.destroyed)
@@ -91,7 +94,7 @@ async function refTransaction(
         }),
       ]);
       if (line.done && input === 'start' && !spawnError)
-        throw new GitRefTransactionStartError(failure().message);
+        throw withToolOutput(new GitRefTransactionStartError(failure().message));
       if (line.done || line.value !== reply) throw failure();
     } catch (error) {
       if (error instanceof GitRefTransactionError) throw error;

@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { isUtf8 } from 'node:buffer';
 import { HAIVE_DATA_FILES } from '@haive/shared';
 import { PROJECT_STATE_DIR } from '@haive/shared/project-state';
@@ -23,7 +24,7 @@ export async function projectionEntries(repoPath: string): Promise<ProjectionEnt
     { encoding: 'latin1' },
   );
   if (index.code !== 0)
-    throw new Error(`git ls-files failed: ${index.stderr.trim().slice(0, 300)}`);
+    throw new ToolOutputError(`git ls-files failed: ${index.stderr.trim().slice(0, 300)}`);
   const tree = await gitRun(
     repoPath,
     ['ls-tree', '-r', '-l', '-z', 'HEAD', '--', ...projectionPaths],
@@ -118,7 +119,7 @@ export async function projectionModeChanges(
       ...projectionPaths,
     ]);
     if (res.code !== 0)
-      throw new Error(`git diff-index failed: ${res.stderr.trim().slice(0, 300)}`);
+      throw new ToolOutputError(`git diff-index failed: ${res.stderr.trim().slice(0, 300)}`);
     const fields = res.stdout.split('\0');
     for (let i = 0; i + 1 < fields.length; i += 2) {
       if (!wanted.has(fields[i + 1]!)) continue;

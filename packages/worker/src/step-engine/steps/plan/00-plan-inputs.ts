@@ -286,7 +286,7 @@ export async function preparePlanInput(
     // can open it is not blocked by our inability to read it.
     row.note = `could not be extracted: ${result.error}`;
     ctx.logger.warn(
-      { file: attachment.filename, kind, err: result.error },
+      { file: attachment.filename, kind, reason: 'extraction_failed', exitCode: result.exitCode },
       'plan input extraction failed',
     );
     return { status: 'prepared', row, extracted: false, unreadable: true };

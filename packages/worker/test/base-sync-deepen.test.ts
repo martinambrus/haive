@@ -122,7 +122,7 @@ it('keeps the fast-forward refusal and logs only structured details when deepeni
   });
   expect(merge).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({ reason: 'original refusal' }),
+    expect.objectContaining({ reason: 'fast_forward_failed' }),
     expect.any(String),
   );
   expect(warn).toHaveBeenCalledWith(

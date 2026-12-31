@@ -1958,7 +1958,7 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.replay).toHaveBeenCalledOnce();
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
   });
-  it('logs the reason, class and scrubbed receiver diagnostic only outside the task event', async () => {
+  it('logs the reason, class and receiver exit code outside the task event', async () => {
     const claim = { attempt: 'deadbeef' };
     const result = { kind: 'inconclusive', reason: 'base unavailable' };
     const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
@@ -1968,14 +1968,14 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.replay.mockResolvedValueOnce({
       ...result,
       errorClass: 'ReplayTransferError',
-      receiverStderr: 'ENOSPC',
+      receiverExitCode: 1,
     });
     await apply(eligible(), { ...failed, failures: [request] });
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
         reason: result.reason,
         errorClass: 'ReplayTransferError',
-        receiverStderr: 'ENOSPC',
+        exitCode: 1,
       }),
       expect.any(String),
     );

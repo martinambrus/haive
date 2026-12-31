@@ -1,4 +1,4 @@
-import { toolFailureDetails } from '../tool-output-error.js';
+import { ToolOutputError, toolFailureDetails } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import type { Database } from '@haive/database';
@@ -62,7 +62,7 @@ const defaultDeps: SandboxImageReaperDeps = {
       ['images', '--filter', `reference=${SANDBOX_REPO}:*`, '--format', '{{.Repository}}:{{.Tag}}'],
       15_000,
     );
-    if (!listed.ok) throw new Error(listed.stderr || 'docker images failed');
+    if (!listed.ok) throw new ToolOutputError(listed.stderr || 'docker images failed');
     return listed.stdout
       .split('\n')
       .map((l) => l.trim())
@@ -133,7 +133,7 @@ const defaultCoreDeps: SupersededCoreReaperDeps = {
       ],
       15_000,
     );
-    if (!listed.ok) throw new Error(listed.stderr || 'docker images failed');
+    if (!listed.ok) throw new ToolOutputError(listed.stderr || 'docker images failed');
     return listed.stdout
       .split('\n')
       .map((l) => l.trim())

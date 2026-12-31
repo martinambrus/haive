@@ -532,7 +532,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
       // evidence the database is empty and must not fail a project that is fine.
       const tables = await ddevCountTables(handle, dbType, { scope: 'primary' });
       if (tables === 0) {
-        throw new Error(
+        throw new ToolOutputError(
           'The database dump imported without error but the database is EMPTY (0 tables). ' +
             'The dump is most likely for a different engine than this project, or truncated. ' +
             `This project's DDEV database is ${dbType ?? 'mysql/mariadb (DDEV default)'} — ` +

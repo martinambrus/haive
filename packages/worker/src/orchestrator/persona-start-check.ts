@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { getCliProviderMetadata, logger, type CliProviderName } from '@haive/shared';
@@ -83,7 +84,9 @@ async function startingCommit(
   );
   if (head.code === 0) return { commit: head.stdout.trim(), recorded: false };
   if (head.code === 1) return null;
-  throw new Error(`could not read the checkout's HEAD: ${(head.stderr || head.stdout).trim()}`);
+  throw new ToolOutputError(
+    `could not read the checkout's HEAD: ${(head.stderr || head.stdout).trim()}`,
+  );
 }
 
 /**

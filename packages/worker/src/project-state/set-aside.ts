@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   withProjectionMove,
   holdProjectionMove,
@@ -190,7 +191,8 @@ async function dirtyProjections(repoPath: string): Promise<{ paths: string[]; un
     HAIVE_DATA_FILES.plan,
     HAIVE_DATA_FILES.planMarkdown,
   ]);
-  if (res.code !== 0) throw new Error(`git status failed: ${res.stderr.trim().slice(0, 300)}`);
+  if (res.code !== 0)
+    throw new ToolOutputError(`git status failed: ${res.stderr.trim().slice(0, 300)}`);
   const paths = new Set<string>();
   // status --ignored lists an ignored directory whole; ls-files names each file in it.
   const ignored = await gitRun(repoPath, [
@@ -206,7 +208,7 @@ async function dirtyProjections(repoPath: string): Promise<{ paths: string[]; un
     HAIVE_DATA_FILES.planMarkdown,
   ]);
   if (ignored.code !== 0) {
-    throw new Error(`git ls-files failed: ${ignored.stderr.trim().slice(0, 300)}`);
+    throw new ToolOutputError(`git ls-files failed: ${ignored.stderr.trim().slice(0, 300)}`);
   }
   for (const path of ignored.stdout.split('\0')) if (path.length > 0) paths.add(path);
   let unmerged = false;
@@ -1360,7 +1362,7 @@ export async function putBackAfterFailure(
     logger.error(
       {
         err: putErr,
-        failure: safeErrorMessage(err),
+        failure: serializeError(err),
         repositoryId,
         paths,
       },
@@ -1408,7 +1410,8 @@ export async function recoverAfterMoveFailure(
 /** A path's index entry as `mode sha`, or null when nothing is staged there. */
 async function indexEntry(repoPath: string, path: string): Promise<string | null> {
   const res = await gitRun(repoPath, ['ls-files', '-s', '-z', '--', literal(path)]);
-  if (res.code !== 0) throw new Error(`git ls-files failed: ${res.stderr.trim().slice(0, 300)}`);
+  if (res.code !== 0)
+    throw new ToolOutputError(`git ls-files failed: ${res.stderr.trim().slice(0, 300)}`);
   const m = /^(\d+) ([0-9a-f]+) 0\t/.exec(res.stdout);
   return m ? `${m[1]} ${m[2]}` : null;
 }
@@ -1490,13 +1493,14 @@ async function swapIndexEntry(
   const res = await applyIndexPatch(repoPath, patch, reverse);
   const now = await indexEntry(repoPath, path);
   if (res.code !== 0) {
-    if (now === from) throw new Error(`git apply failed: ${res.stderr.trim().slice(0, 300)}`);
+    if (now === from)
+      throw new ToolOutputError(`git apply failed: ${res.stderr.trim().slice(0, 300)}`);
     return false;
   }
   if (now === to) return true;
   const undo = await applyIndexPatch(repoPath, patch, !reverse);
   if (undo.code !== 0 && (await indexEntry(repoPath, path)) === now) {
-    throw new Error(
+    throw new ToolOutputError(
       `git apply could not undo a blended index entry: ${undo.stderr.trim().slice(0, 300)}`,
     );
   }
