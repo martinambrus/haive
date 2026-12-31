@@ -211,13 +211,13 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     };
     let unproven = false;
     const reached = async () => {
+      missingObject = undefined;
       unproven = false;
       if (!until) return true;
       if ('commit' in until) {
         if (
           (await run(['cat-file', '-e', '--end-of-options', `${until.commit}^{commit}`])).code !== 0
         ) {
-          missingObject = until.commit;
           return false;
         }
         for (const tip of tips) {

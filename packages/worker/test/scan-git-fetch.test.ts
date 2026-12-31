@@ -926,3 +926,73 @@ it.each(['ancestry', 'commit'] as const)(
     });
   },
 );
+
+// Runner-seam controls: independent of Git's missing-parent exit-code changes.
+it('R4 absent commit in complete history retains the named-ref refusal', async () => {
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
+    code: args.includes('cat-file') ? 1 : 0,
+    stdout: args.includes('--is-shallow-repository')
+      ? 'false'
+      : args.includes('--count')
+        ? '6'
+        : args[0] === 'rev-parse'
+          ? commits[5]!
+          : '',
+    stderr: '',
+  }));
+  await expect(
+    fetchScanRefs(
+      { run },
+      {
+        ...binding(),
+        refs: [branch()],
+        until: { commit: 'f'.repeat(40) },
+      },
+    ),
+  ).rejects.toThrow('base not reachable from named refs; bare SHA fetch is unsupported');
+});
+it.each(['bound', 'no progress'] as const)(
+  'R4 clears a recovered missing object before refusing at %s',
+  async (stop) => {
+    let fetches = 0;
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+      if (args.includes('fetch')) fetches++;
+      if (args.includes('--is-ancestor'))
+        return {
+          code: fetches === 1 ? 128 : 1,
+          stdout: '',
+          stderr: fetches === 1 ? `unavailable ${commits[4]}` : '',
+        };
+      return {
+        code: 0,
+        stdout: args.includes('--is-shallow-repository')
+          ? 'true'
+          : args.includes('--count')
+            ? String(stop === 'bound' ? fetches * 2 - 1 : 1)
+            : args.includes('--max-parents=0')
+              ? commits[3]!
+              : args[0] === 'cat-file' && args[1] === 'commit'
+                ? `parent ${commits[2]}\n\nroot`
+                : args[0] === 'rev-parse'
+                  ? commits[5]!
+                  : '',
+        stderr: '',
+      };
+    });
+    await expect(
+      fetchScanRefs(
+        { run },
+        {
+          ...binding(),
+          refs: [branch()],
+          maxDepth: 3,
+          deepenStep: 2,
+          until: { ancestry: [commits[4]!, commits[5]!] },
+        },
+      ),
+    ).rejects.toThrow(
+      `Scan ancestry refused at depth ${stop === 'bound' ? 3 : 1}: not proven across shallow history`,
+    );
+    expect(fetches).toBe(2);
+  },
+);
