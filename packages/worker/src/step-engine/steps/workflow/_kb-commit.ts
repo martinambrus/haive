@@ -287,12 +287,14 @@ export function measuredKnowledgePaths(
     return [];
   const end = byPath(kbAfter);
   const now = byPath(current);
+  const prior = byPath(kbBaseline);
   const overlaps = new Set(kbBaseline.overlaps);
   return proposalPaths(kbBaseline, kbAfter).filter((file) => {
     const entry = now.get(file);
     return (
       entry &&
       !entry.identity.startsWith('!') &&
+      !prior.has(file) &&
       !overlaps.has(file) &&
       entry.identity === end.get(file)?.identity
     );

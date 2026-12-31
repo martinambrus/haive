@@ -157,6 +157,7 @@ describe('11b knowledge changes', () => {
     await git(dir, ['add', '--', mine]);
     await write(dir, mine, 'personal worktree');
     const kbBaseline = await fingerprintKnowledge(dir, [KB]);
+    await write(dir, mine, 'personal worktree plus agent');
     await write(dir, proposal, 'agent');
     await write(dir, revised, 'agent');
     const kbAfter = await fingerprintKnowledge(dir, [KB]);

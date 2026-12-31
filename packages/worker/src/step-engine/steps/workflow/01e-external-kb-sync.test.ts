@@ -332,6 +332,7 @@ describe('a KB review that did not finish', () => {
         writeFile(path.join(worktreePath, KB_DIR, file), body);
       await write('mine.md', 'personal');
       const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+      await write('mine.md', 'personal plus agent');
       await write('*.md', 'agent');
       await write('edited.md', 'agent');
       const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
