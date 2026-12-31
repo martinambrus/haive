@@ -2498,6 +2498,10 @@ async function failStepTransition(
   return true;
 }
 
+// A skipped row is already durable. Failing the task here would cause the
+// advance guard to discard the delivery that should finish its cleanup.
+class KnowledgeCleanupRetry extends Error {}
+
 export async function handleResult(
   db: Database,
   ctx: ResolvedTaskContext,
@@ -2604,7 +2608,8 @@ export async function handleResult(
         try {
           if (!(await revertSkippedKnowledge(db, ctx, result.row))) return;
         } catch (error) {
-          if (!(error instanceof KnowledgeRevertError)) throw error;
+          if (!(error instanceof KnowledgeRevertError))
+            throw new KnowledgeCleanupRetry('Retry skipped knowledge cleanup.', { cause: error });
           await failStepTransition(
             db,
             ctx,
@@ -5862,6 +5867,7 @@ async function runTaskJob(job: Job<TaskWorkerPayload>): Promise<void> {
       throw new Error(`unknown task job ${job.name}`);
     }
   } catch (err) {
+    if (err instanceof KnowledgeCleanupRetry) throw err.cause;
     if (
       err instanceof RagCleanupDeferredError ||
       err instanceof RevivalBusy ||

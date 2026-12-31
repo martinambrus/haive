@@ -1436,7 +1436,7 @@ describe('a hand-off that a Retry overtakes after its epoch check', () => {
         status: 'skipped',
         row: { ...row, stepId, status: 'skipped', rerunGeneration: 2 },
       } as never);
-      if (mode === 'database') await expect(result).rejects.toBe(err);
+      if (mode === 'database') await expect(result).rejects.toMatchObject({ cause: err });
       else await result;
       expect(h.state.add).not.toHaveBeenCalled();
       if (mode === 'refused') {
@@ -1957,6 +1957,37 @@ describe('a park or a step start that a Retry or a Stop overtakes', () => {
     expect(h.state.add.mock.lastCall?.[1]).toMatchObject({ stepId: expect.any(String), epoch: 5 });
     expect(h.state.add.mock.lastCall?.[2]).toMatchObject({ delay });
   };
+
+  it('retries skipped knowledge cleanup through the processor without failing the task', async () => {
+    h.state.readsAnswer = true;
+    const stepId = '01e-external-kb-sync';
+    const def = stepRegistry.require('epoch-chain-first');
+    const resolve = vi.spyOn(runList, 'resolveTaskStep').mockReturnValue(def);
+    const requireStep = vi.spyOn(runList, 'requireTaskStep').mockReturnValue(def);
+    const err = Object.assign(new Error('unavailable'), { code: '57P01' });
+    const cleanup = vi
+      .spyOn(kbSkip, 'revertSkippedKnowledge')
+      .mockRejectedValueOnce(err)
+      .mockResolvedValueOnce(false);
+    h.state.existingRow = { ...unparked, stepId, status: 'skipped', round: 0, rerunGeneration: 2 };
+    const advance = job(stepId);
+    advance.opts = { attempts: 2 };
+    try {
+      await expect(processTaskJob(advance, 'tok')).rejects.toBe(err);
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(h.state.landedTaskPatches).not.toContainEqual(
+        expect.objectContaining({ status: 'failed' }),
+      );
+      expect(h.state.add).not.toHaveBeenCalled();
+      advance.attemptsMade = 1;
+      await processTaskJob(advance, 'tok');
+      expect(cleanup).toHaveBeenCalledTimes(2);
+    } finally {
+      cleanup.mockRestore();
+      requireStep.mockRestore();
+      resolve.mockRestore();
+    }
+  });
 
   describe('on a pause', () => {
     afterEach(() => {
