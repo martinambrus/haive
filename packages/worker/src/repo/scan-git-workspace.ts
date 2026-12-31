@@ -29,6 +29,8 @@ const CONFIG = '[core]\n\trepositoryformatversion = 0\n\tbare = true\n';
 /** A scan borrows objects, never source config, refs, shallow boundaries or worktree bytes.
  * Hold the existing scratch section through every child exit so cleanup cannot remove its cwd.
  * Source objects are read by name under the hardened host Git threat model.
+ * Sandbox-owned repo-less task scratch is refused: both task directory and store must
+ * belong to the worker uid and forbid group/other writes before every run.
  * The callback holds the non-reentrant per-task section: it must not call ensure, cleanup,
  * or the snapshot issuer for this same task (including another scan callback). */
 export async function withScanGitWorkspace<T>(
@@ -66,8 +68,19 @@ export async function withScanGitWorkspace<T>(
       const uid = process.getuid!();
       const gid = process.getgid!();
       const owner = { uid, gid };
-      // A sandbox owns the task directory. It must not be able to supply a Git config or
-      // modify one while Git runs. Refuse an existing store with foreign ownership/mode.
+      // Refuse sandbox-owned scratch before writing any Git metadata.
+      const checkStore = async (includeStore = true) => {
+        for (const name of includeStore ? [rel, `${rel}/scan.git`] : [rel]) {
+          const entry = await lstatNoFollow(storage, name, { strict: true });
+          if (
+            entry?.kind !== 'directory' ||
+            entry.stats.uid !== uid ||
+            (entry.stats.mode & 0o022) !== 0
+          )
+            throw new Error('Scan git refused non-private scratch directory or scan.git');
+        }
+      };
+      await checkStore(false);
       await ensureDirNoFollow(anchor, 'scan.git', { mode: 0o700, owner });
       store = await openDirNoFollow(anchor, 'scan.git');
       const info = await store.stat();
@@ -87,7 +100,6 @@ export async function withScanGitWorkspace<T>(
         fileMode: 0o600,
         owner,
       });
-      const storePath = path.join(storage, rel, 'scan.git');
       // Remove ambient Git routing and command config as well as disabling system/global config.
       const env = Object.fromEntries([
         ...Object.keys(process.env)
@@ -105,8 +117,9 @@ export async function withScanGitWorkspace<T>(
           if (!active) return Promise.reject(new Error('Scan git workspace is closed'));
           const run = (async () => {
             await checkSource();
+            await checkStore();
             return gitRun(
-              storePath,
+              gitAnchor,
               [
                 '--git-dir=.',
                 '--bare',

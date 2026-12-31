@@ -6,6 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  rename,
   readFile,
   rm,
   stat,
@@ -274,7 +275,7 @@ it.each(['alternates', 'http-alternates'])(
     });
   },
 );
-it('reads source objects by name behind a private 0750 parent as the worker user', async () => {
+it('pins the worker-owned store and by-name source alternate', async () => {
   await chmod(root, 0o750);
   await chmod(path.join(root, 'source'), 0o700);
   await mod.withScanGitWorkspace(opts(), async (handle) => {
@@ -320,5 +321,52 @@ it('ignores replacement refs and grafts in the scan store', async () => {
     await writeFile(path.join(store(), 'info/grafts'), `${oid} ${oid}\n`);
     expect((await handle.run(['cat-file', '-p', oid])).stdout.trim()).toBe(original);
     expect((await handle.run(['rev-list', '--parents', oid])).stdout.trim()).toBe(oid);
+  });
+});
+
+it.each(['scratch', 'store'])(
+  'refuses a %s directory made group/other writable before a run',
+  async (directory) => {
+    await mod.withScanGitWorkspace(opts(), async (handle) => {
+      await chmod(directory === 'scratch' ? path.dirname(store()) : store(), 0o777);
+      await expect(handle.run(['cat-file', '-t', oid])).rejects.toThrow('non-private');
+    });
+  },
+);
+it('refuses writable scratch before creating Git metadata', async () => {
+  await mkdir(path.dirname(store()), { recursive: true });
+  await chmod(path.dirname(store()), 0o777);
+  await expect(mod.withScanGitWorkspace(opts(), async () => {})).rejects.toThrow('non-private');
+  await expect(stat(store())).rejects.toMatchObject({ code: 'ENOENT' });
+});
+it('runs git through the held store after its name is replaced by another repository', async () => {
+  await mod.withScanGitWorkspace(opts(), async (handle) => {
+    expect((await handle.run(['update-ref', 'refs/heads/held', oid])).code).toBe(0);
+    await rename(store(), `${store()}.held`);
+    git(root, 'init', '--bare', store());
+    await chmod(store(), 0o700);
+    git(store(), 'config', 'scan.planted', 'true');
+    const result = await handle.run(['rev-parse', '--verify', 'refs/heads/held']);
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim()).toBe(oid);
+    expect((await handle.run(['config', '--get', 'scan.planted'])).code).toBe(1);
+  });
+});
+it('overrides ambient config and lazy-fetch switches in the spawned Git environment', async () => {
+  const bin = path.join(root, 'bin');
+  await mkdir(bin);
+  await writeFile(
+    path.join(bin, 'git'),
+    '#!/bin/sh\nprintf "%s\\n" "${GIT_CONFIG_NOSYSTEM-unset}" "${GIT_CONFIG_GLOBAL-unset}" "${GIT_NO_LAZY_FETCH-unset}"\n',
+    { mode: 0o755 },
+  );
+  vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '0');
+  vi.stubEnv('GIT_CONFIG_GLOBAL', path.join(root, 'hostile-config'));
+  vi.stubEnv('GIT_NO_LAZY_FETCH', '0');
+  await mod.withScanGitWorkspace(opts(), async (handle) => {
+    const result = await handle.run(['config', '--list']);
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim().split('\n')).toEqual(['1', '/dev/null', '1']);
   });
 });

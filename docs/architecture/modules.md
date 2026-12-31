@@ -1056,17 +1056,21 @@ imports. Before every Git run, fs-safe no-follow lookups by name refuse links in
 objects path; Git reads those objects by name, without copying. This uses the same threat
 model as other hardened host Git: the sandbox masks `.git`, and a folder import is the
 person's own clone. Validation does not close a concurrent host rename/link-swap window.
-Scratch IO also uses fs-safe because the surrounding task directory can be sandbox-written.
-Private ownership protects store contents; it does not prevent the parent owner from
-renaming/removing the store, which can fail a run. Same-uid hostile host processes remain
-outside this isolation boundary.
+Before every run, fs-safe no-follow checks require both `_scratch/<taskId>` and `scan.git`
+to be real directories owned by the worker uid and not writable by group or other. This
+refuses sandbox-owned repo-less task scratch outright. Scratch IO uses fs-safe, and Git
+enters `/proc/self/fd/<held store fd>`; the descriptor remains open until all started runs
+settle, so replacing the store name cannot redirect a command into the replacement.
+Same-uid hostile host processes remain outside this isolation boundary.
 
 Commands use `repo/git-exec.ts` as the worker user with hardened argv, system/global and
 ambient Git config disabled, `STORED_OBJECTS_GIT_ENV`, lazy fetch disabled, and
 `core.commitGraph=false` / `core.multiPackIndex=false`. Output is bounded and each run has a
 default five-minute abort. Started commands are awaited before releasing the section.
 This service supplies lifecycle and a Git handle only; fetch/deepen, ancestry selection and
-snapshot issuance are separate units. The shared held-Git helper is unchanged.
+snapshot issuance are separate units. A Git command that writes objects can refresh the mtime
+of an object the source already holds (Git's freshen behavior); content is never changed;
+R3 decides whether object-writing commands may run against a borrowed store.
 
 ### Core-row writes
 
