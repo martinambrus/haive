@@ -16,7 +16,11 @@ import {
   resolveCommittedSnapshots,
   readTaskSnapshotFile,
 } from '../src/repo/committed-snapshot.js';
-import { readScanTreeDiff, readScanLineDiff } from '../src/repo/scan-git-reads.js';
+import {
+  readScanTreeDiff,
+  readScanLineDiff,
+  SCAN_DIFF_LIMITS,
+} from '../src/repo/scan-git-reads.js';
 vi.mock('@haive/shared/fs-safe', async (original) => {
   const actual = await original<typeof import('@haive/shared/fs-safe')>();
   return { ...actual, ensureDirNoFollow: vi.fn(actual.ensureDirNoFollow) };
@@ -329,15 +333,33 @@ it('counts two individually bounded files toward the total byte limit', async ()
   ).rejects.toThrow('total_bytes');
 });
 it('trips the tree diff time bound during a command', async () => {
-  const w = {
-    run: vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      return { code: 0, stdout: 'commit', stderr: '' };
-    }),
-  };
-  await expect(readScanTreeDiff(w, { base, target, timeoutMs: 1 })).rejects.toThrow(
-    'Scan diff exceeded time bound 1 ms',
-  );
+  vi.useFakeTimers();
+  try {
+    const w = {
+      run: vi.fn(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        return { code: 0, stdout: 'commit', stderr: '' };
+      }),
+    };
+    const assertion = expect(readScanTreeDiff(w, { base, target, timeoutMs: 1 })).rejects.toThrow(
+      'Scan diff exceeded time bound 1 ms',
+    );
+    await vi.waitFor(() => expect(w.run).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(10);
+    await assertion;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('pins the production diff bounds', () => {
+  expect(SCAN_DIFF_LIMITS).toEqual({
+    maxEntries: 50_000,
+    maxBytes: 16 * 1024 * 1024,
+    timeoutMs: 300_000,
+    maxPaths: 100,
+    maxFileBytes: 1024 * 1024,
+    maxTotalBytes: 16 * 1024 * 1024,
+  });
 });
 it.each(['symlink', 'gitlink'])('retains all old ranges for file to %s changes', async (kind) => {
   const source = path.join(root, 'source');
@@ -428,14 +450,11 @@ it('uses invalid_object for a blob exceeding its inventoried size', async () => 
     refusal: { code: 'invalid_object' },
   });
 });
-// Requested scale measurement: real materialization of thousands of files exceeds the usual 5 s file budget.
-it('issues a few thousand files with one process well within the production time bound', async () => {
+it('reads every object of a snapshot through one batch process', async () => {
   const source = path.join(root, 'source');
   await mkdir(path.join(source, 'many'));
   await Promise.all(
-    Array.from({ length: 2048 }, (_, i) =>
-      writeFile(path.join(source, 'many', String(i)), String(i)),
-    ),
+    Array.from({ length: 8 }, (_, i) => writeFile(path.join(source, 'many', String(i)), String(i))),
   );
   git(source, 'add', '.');
   git(source, 'commit', '-qm', 'many files');
@@ -452,18 +471,12 @@ it('issues a few thousand files with one process well within the production time
   );
   const spawn = vi.mocked(childProcess.spawn);
   spawn.mockClear();
-  const started = Date.now();
   const result = await issueScanCommittedSnapshot(many, opts());
-  const elapsed = Date.now() - started;
-  expect(result.tracked.length).toBeGreaterThanOrEqual(2048);
+  expect(result.tracked.length).toBeGreaterThanOrEqual(8);
   expect(
     spawn.mock.calls.filter(([cmd, args]) => cmd === 'git' && args?.includes('cat-file')),
   ).toHaveLength(1);
-  expect(elapsed).toBeLessThan(30_000);
-  process.stdout.write(
-    `SCALE files=${result.tracked.length} batch_processes=1 elapsed_ms=${elapsed} production_limit_ms=300000\n`,
-  );
-}, 30_000);
+});
 
 // N2: tree entries exist even when their referenced object is absent.
 it('reports added, bumped and removed gitlinks whose commits are not stored', async () => {

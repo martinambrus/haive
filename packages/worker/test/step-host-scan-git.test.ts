@@ -302,22 +302,25 @@ it('enforces a real diff command deadline through the host wrapper', async () =>
     '../src/repo/scan-git-reads.js',
   );
   vi.mocked(diffReads.readScanTreeDiff).mockImplementation(actual.readScanTreeDiff);
-  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) =>
-    use({
-      run: async (_args, io) => {
-        expect(io!.timeout).toBeLessThanOrEqual(1);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        return { code: 124, stdout: '', stderr: '' };
-      },
-    }),
-  );
-  expect(
-    await setup().host.readScanTreeDiff({
+  const run = vi.fn(async (_args: string[], io?: { timeout?: number }) => {
+    expect(io!.timeout).toBeLessThanOrEqual(1);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    return { code: 124, stdout: '', stderr: '' };
+  });
+  vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) => use({ run }));
+  vi.useFakeTimers();
+  try {
+    const pending = setup().host.readScanTreeDiff({
       base: 'a'.repeat(40),
       target: 'b'.repeat(40),
       timeoutMs: 1,
-    }),
-  ).toEqual({ ok: false, reason: 'Scan diff exceeded time bound 1 ms' });
+    });
+    await vi.waitFor(() => expect(run).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await pending).toEqual({ ok: false, reason: 'Scan diff exceeded time bound 1 ms' });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('runs a real owner line diff and propagates cancellation to its Git command', async () => {
