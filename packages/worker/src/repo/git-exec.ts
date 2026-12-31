@@ -81,6 +81,9 @@ function withLine(stderr: string, line: string): string {
   return `${stderr}${stderr === '' || stderr.endsWith('\n') ? '' : '\n'}${line}\n`;
 }
 
+/** The whole stderr of a run that `timedOutLine` ended and that printed nothing else. */
+const TIMED_OUT_ONLY = /^git (?:[a-z][a-z0-9-]*)? timed out after \d+ s\n?$/;
+
 function hasText(value: unknown): boolean {
   return (typeof value === 'string' || Buffer.isBuffer(value)) && value.length > 0;
 }
@@ -430,7 +433,10 @@ function asExecError(error: unknown, signal?: AbortSignal): unknown {
     });
   }
   const { code, noExit, stdout, stderr } = error.result;
-  return Object.assign(withToolOutput(new Error(`Command failed: git\n${stderr}`)), {
+  const failure = new Error(`Command failed: git\n${stderr}`);
+  // A planning query killed by its deadline before printing anything carries only our own line.
+  const onlyTimeout = !hasText(stdout) && TIMED_OUT_ONLY.test(stderr);
+  return Object.assign(onlyTimeout ? failure : withToolOutput(failure), {
     code: noExit ?? code,
     stdout,
     stderr,

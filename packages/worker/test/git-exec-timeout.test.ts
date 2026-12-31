@@ -228,6 +228,21 @@ describe('a git that hangs', () => {
     }).catch((error: unknown) => error);
     expect(failed).toMatchObject({ code: 3, stderr: 'private-output' });
     expect(JSON.stringify(serializeError(failed))).not.toContain('private-output');
+    // `add` is planned: its first query hangs, and the planning failure must still name it.
+    const planned = await gitExec(['add', 'x'], {
+      cwd: dir,
+      timeout: 50,
+      env: await fakeGit('planned-bin', 'sleep 1'),
+    }).catch((error: unknown) => error);
+    expect(JSON.stringify(serializeError(planned))).toMatch(/git [a-z-]+ timed out after 0 s/);
+    // Only a planning query git-exec gave up on (a deadline) fails the plan; this one printed first.
+    const noisyPlan = await gitExec(['add', 'x'], {
+      cwd: dir,
+      timeout: 50,
+      env: await fakeGit('noisy-plan-bin', 'printf private-plan >&2; sleep 1'),
+    }).catch((error: unknown) => error);
+    expect(noisyPlan).toMatchObject({ code: 124, stderr: expect.stringContaining('private-plan') });
+    expect(JSON.stringify(serializeError(noisyPlan))).not.toContain('private-plan');
   });
 
   it('keeps the caller timeout instead of the default', async () => {
