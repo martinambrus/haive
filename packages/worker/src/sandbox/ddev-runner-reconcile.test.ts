@@ -1,8 +1,9 @@
 import { schema } from '@haive/database';
 import { ensureRuntimeForTask } from '../queues/runtime-ensure-queue.js';
 import { getDb } from '../db.js';
+import * as restores from '../repo/database-restore.js';
 import { createFakeDb } from '@haive/database/testing';
-import { serializeError } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
 import { ACCESS_FAILURE_REASON_MAX, bootFailureReason } from './boot-failure.js';
 import { randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -321,7 +322,7 @@ it('keeps the saving and recreating phases in the status while DDEV output arriv
       'Booting',
       (onLine, onPhase) => ensureDdevStarted(task, subpath, { onProgress: onLine, onPhase }),
     ),
-  ).rejects.toBe(reached);
+  ).rejects.toHaveProperty('cause', reached);
   expect(statuses).toContainEqual(
     expect.stringMatching(/^Saving the database.* \d+s — Creating database snapshot/),
   );
@@ -380,7 +381,7 @@ it.each(['completed', 'cancelled'])(
 
 it('still saves the database of a failed task before replacing its runner', async () => {
   h.task = { status: 'failed' };
-  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
   expect(h.spawn).toHaveBeenCalledTimes(1);
 });
 
@@ -561,7 +562,7 @@ it('makes an ensure that arrives meanwhile boot its own', async () => {
 
   release();
   await retired;
-  await expect(ensuring).rejects.toBe(reached);
+  await expect(ensuring).rejects.toHaveProperty('cause', reached);
 });
 
 /** Every table count answers `tables`, or no client answers one. */
@@ -710,7 +711,7 @@ it.each(['access', 'mounts'])(
         return { stdout: h.detachedVolume ? 'replacement-volume' : 'retained-volume', stderr: '' };
       return docker(bin, args);
     });
-    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
     expect(h.exec.mock.calls.find(([, args]) => args[0] === 'rm')?.[1]).toEqual([
       'rm',
       '-f',
@@ -727,7 +728,7 @@ it.each(['access', 'mounts'])(
     };
     expect(await ddevHoldsUnrestoredWork('runner-id', task)).toBe(false);
     expect(await ddevHoldsUnrestoredWork(handle, task)).toBe(false);
-    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
     expect(
       h.exec.mock.calls.filter(([, args]) => args[0] === 'rm').map(([, args]) => args),
     ).toEqual([
@@ -752,7 +753,7 @@ it('takes no snapshot of an empty database that was never restored, and replaces
     return docker(bin, args);
   });
 
-  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
 
   expect(saves()).toEqual([]);
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-f', '-v', 'runner-id']);
@@ -2203,7 +2204,7 @@ describe('access snapshot live pin', () => {
 
   it('pins after a busy lifecycle lock frees within the access snapshot wait', async () => {
     const events = simulate('busy');
-    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
     expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
   });
 
@@ -2222,7 +2223,7 @@ describe('access snapshot live pin', () => {
         h.mounts = 'outdated';
       }
       const events = simulate();
-      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
       expect(events).toEqual(['probe', 'write', 'confirm', 'snapshot', 'remove']);
       expect(ran('database:\n  type: mysql\n  version: "8.0"')).toBe(true);
     },
@@ -2242,7 +2243,7 @@ describe('access snapshot live pin', () => {
     'saves without an override on %s',
     async (fault) => {
       const events = simulate(fault);
-      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
       expect(events).toEqual(fault === 'postgres' ? ['snapshot'] : ['probe', 'snapshot']);
       if (fault === 'probe' || fault === 'ambiguous') {
         expect(warn).toHaveBeenCalledWith(
@@ -3186,6 +3187,7 @@ function exitedRunner(fault = '') {
     if (args[0] === 'ps' && fault === 'owner') return { stdout: 'exited|runner-id|progress-other' };
     if (args[0] === 'inspect' && args.length === 2) {
       expect(args[1]).toBe('runner-id');
+      if (fault === 'inspect') throw new Error('docker inspect failed');
       return {
         stdout: JSON.stringify([
           {
@@ -3279,7 +3281,28 @@ it('clears the interrupted attempt before starting the runner even if start fail
   expect(h.owed).toBe('saved');
 });
 
-it.each(['timeout', 'port', 'dockerd down'])(
+it.each(['oweDatabaseRestore', 'recordDatabaseProbeMiss'] as const)(
+  'reports a resume write failure in %s before starting the runner',
+  async (write) => {
+    exitedRunner();
+    h.started = true;
+    h.probeOnly = write === 'recordDatabaseProbeMiss';
+    const cause = Object.assign(new Error('failed query with private values'), {
+      params: ['private'],
+      code: '08006',
+    });
+    vi.spyOn(restores, write).mockRejectedValueOnce(cause);
+    const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect(error).toMatchObject({ message: expect.stringContaining('Database operation failed') });
+    expect((error as Error).cause).toBe(cause);
+    expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: '08006' });
+    expect(verbs()).not.toContain('start');
+    expect(h.started).toBe(true);
+  },
+);
+
+it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
   'reports a resume %s as a runner start failure',
   async (fault) => {
     vi.useFakeTimers();
@@ -3293,7 +3316,10 @@ it.each(['timeout', 'port', 'dockerd down'])(
     const error = await failure;
     expect(error).toBeInstanceOf(DdevRunnerStartError);
     expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
-    expect(verbs().filter((verb) => verb === 'start')).toHaveLength(1);
+    if (fault === 'changed')
+      expect((error as Error).message).toContain('Runner changed during restart');
+    expect(LOG_DETAILS_ONLY in (error as Error)).toBe(false);
+    expect(verbs().filter((verb) => verb === 'start')).toHaveLength(fault === 'inspect' ? 0 : 1);
     expect(verbs()).not.toContain('rm');
     expect(h.owed).toBe('saved');
   },
@@ -3301,6 +3327,8 @@ it.each(['timeout', 'port', 'dockerd down'])(
 
 it.each([
   [bindFailure, DdevRunnerStartError],
+  ['Bind for 127.0.0.1:56101 failed: port is already allocated', DdevRunnerStartError],
+  ['Bind for 127.0.0.1:8080 failed: port is already allocated', Error],
   ['Invalid project configuration in .ddev/config.yaml', Error],
   ['Project hook failed: address already in use', Error],
 ] as const)('classifies a DDEV start failure after resume (%s)', async (stderr, expected) => {
@@ -3402,7 +3430,7 @@ it('never gives cancellation ownership of the resumed runner', async () => {
 it('can discard a never-started container left by a port collision', async () => {
   h.presence = 'created';
   h.owed = 'saved';
-  await expect(ensureDdevStarted(task, subpath)).rejects.toBe(reached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', reached);
   expect(verbs()).toContain('rm');
 });
 

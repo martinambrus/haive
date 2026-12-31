@@ -17,6 +17,7 @@ import {
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
+import { withToolOutput } from '../tool-output-error.js';
 import {
   requireRunnerPresence,
   RunnerProbeError,
@@ -403,6 +404,37 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
 /** The runtime could not provide a runner, its Docker daemon or a required port. */
 export class DdevRunnerStartError extends Error {}
 
+function failRunnerStart(cause: unknown): never {
+  // A probe controls retries and a collision must still refuse ownership.
+  if (
+    cause instanceof RunnerProbeError ||
+    cause instanceof RunnerCollisionError ||
+    cause instanceof DdevBootAbortedError
+  )
+    throw cause;
+  // Keep the full exec diagnosis for the step while logs get only the class and code.
+  const error = withToolOutput(new DdevRunnerStartError(safeErrorMessage(cause), { cause }));
+  // Preserve the panel's choice of stderr over the command echoed in an exec error.
+  throw Object.assign(error, { bootSummary: bootFailureReason(cause, 800) });
+}
+
+function failRunnerCreation(cause: unknown, repoSubpath: string): never {
+  // Only Haive publishes ports or selects the image for the outer container.
+  // The repository can still invalidate a mount between inspection and creation.
+  // Ignore the command echo since every invocation names the repository there.
+  const { stderr, cmd } = (cause ?? {}) as { stderr?: string; cmd?: string };
+  const message = safeErrorMessage(cause);
+  const detail = stderr?.trim() || (cmd ? message.replace(cmd, '') : message);
+  if (
+    detail.includes(repoSubpath) ||
+    /invalid mount config|error mounting|volume[- ]subpath|not a directory|too many levels of symbolic links/i.test(
+      detail,
+    )
+  )
+    throw cause;
+  failRunnerStart(cause);
+}
+
 export async function startDdevRunner(params: {
   taskId: string;
   /** Repo subpath within the haive_repos volume, e.g. `<userId>/<repoId>`. */
@@ -411,7 +443,7 @@ export async function startDdevRunner(params: {
 }): Promise<DdevRunnerHandle> {
   params.bootScope?.throwIfAborted();
   const identity = await checkoutIdentity(params.repoSubpath);
-  const tag = await ensureDdevRunnerImage(params.bootScope?.signal);
+  const tag = await ensureDdevRunnerImage(params.bootScope?.signal).catch(failRunnerStart);
   params.bootScope?.throwIfAborted();
   const name = runnerName(params.taskId);
   const dumpMounts = await resolveDumpMounts(params.taskId);
@@ -574,6 +606,7 @@ export async function startDdevRunner(params: {
     await removeRuntimeRunner(name, id, 90_000).catch(() => {});
   }
   await removeStaleRunner();
+  // A file or link in the checkout can prevent the required read-only mounts.
   const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
   let chosenPorts: DdevPublishedPorts | null = null;
   let chosenMailpitPorts: DdevPublishedPorts | null = null;
@@ -605,13 +638,13 @@ export async function startDdevRunner(params: {
         } catch (err2) {
           const msg2 = err2 instanceof Error ? err2.message : String(err2);
           if ((directAccess || dbAccess) && isHostPortCollision(msg2)) continue; // bump ports, retry
-          throw err2;
+          failRunnerCreation(err2, params.repoSubpath);
         }
         continue;
       }
       // Host-port collision: the deterministic port is taken — bump and retry.
       if ((directAccess || dbAccess) && isHostPortCollision(msg)) continue;
-      throw err;
+      failRunnerCreation(err, params.repoSubpath);
     }
   }
   if (!createdId) {
@@ -3910,14 +3943,9 @@ function resumeFailure(cause: unknown, projectDir: string): Error {
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
   if (cause instanceof DdevRestoreRefused)
     return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
-  // Docker can put the bind failure below the first line shown to the owner.
-  const stderr = (cause as { stderr?: unknown } | null)?.stderr;
-  const portCollision =
-    (typeof stderr === 'string' && isHostPortCollision(stderr)) ||
-    (cause instanceof Error && isHostPortCollision(cause.message));
-  const Failure =
-    cause instanceof DdevRunnerStartError || portCollision ? DdevRunnerStartError : Error;
-  return Object.assign(new Failure(message, { cause }), { bootHint });
+  // Resume only verifies and starts the outer runner and updates Haive's restore
+  // record. The project's own DDEV start runs later, after resume succeeds.
+  return Object.assign(new DdevRunnerStartError(message, { cause }), { bootHint });
 }
 
 async function verifyDdevRunner(
@@ -4049,7 +4077,16 @@ async function ensureDdevStartedInner(
   const admit = () =>
     acquireRuntimeSlot(taskId, 'ddev', runtimeWaitProgress(opts.onProgress), opts.signal);
   const resume =
-    presence !== null && !presence.running && (await ddevHoldsUnrestoredWork(presence.id, taskId));
+    presence !== null &&
+    !presence.running &&
+    (await ddevHoldsUnrestoredWork(presence.id, taskId).catch((cause: unknown) => {
+      // The first inspection and restore lookup decide whether to resume at all.
+      // Keep their original diagnosis without claiming a restart was attempted.
+      if (cause instanceof RunnerProbeError || cause instanceof DdevRestoreRefused) throw cause;
+      throw Object.assign(new DdevRunnerStartError(safeErrorMessage(cause), { cause }), {
+        bootSummary: bootFailureReason(cause, 800, existing.projectDir),
+      });
+    }));
   if (resume) {
     beginRunnerReplacement(taskId);
     const releaseSlot = await admit();
@@ -4188,8 +4225,7 @@ async function ensureDdevStartedInner(
         ),
         existing.projectDir,
         warm.output,
-        'Runner & DB kept. Rebuild DDEV starts over.',
-        resume,
+        'warm',
       );
     }
     case 'cold-boot':
@@ -4241,7 +4277,7 @@ async function ensureDdevStartedInner(
       }
       if (start.exitCode !== 0) {
         const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-        throw ddevStartError(message, handle.projectDir, start.output);
+        throw ddevStartError(message, handle.projectDir, start.output, 'cold');
       }
       // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
       // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -4255,15 +4291,25 @@ async function ensureDdevStartedInner(
   }
 }
 
+function runnerPortClashed(output: string): boolean {
+  // Nested Docker assigns unlabelled ports from the Linux default of 32768.
+  // Lower loopback ports are usually fixed by the project.
+  const binds = /Bind for 127\.0\.0\.1:(\d+) failed: port is already allocated/gi;
+  for (const match of output.matchAll(binds)) {
+    if (Number(match[1]) >= 32768) return true;
+  }
+  return false;
+}
+
 /** Keep the full error for the fix loop. HTTP-only panels have 200 bytes, and the
  *  VNC close frame only 123 bytes, so put the file and cause first. */
 function ddevStartError(
   message: string,
   projectDir: string,
   output: string,
-  bootHint?: string,
-  resumed = false,
+  phase: 'warm' | 'cold',
 ): Error {
+  const bootHint = phase === 'warm' ? 'Runner & DB kept. Rebuild DDEV starts over.' : undefined;
   const lines = scrubBootOutput(output, projectDir)
     .split(/[\r\n]+/)
     .map((line) => line.trim())
@@ -4283,12 +4329,7 @@ function ddevStartError(
     const reason = parser >= 0 ? diagnosis.slice(parser) : diagnosis.replace(/^[.: ]+/, '');
     if (location && reason) cause = `${location}: ${reason}`;
   }
-  // A nested container can lose its loopback port after the outer runner starts.
-  // Project hooks can also report an address in use, so require Docker's bind diagnostic.
-  const Failure =
-    resumed && /Bind for 127\.0\.0\.1:\d+ failed: port is already allocated/i.test(output)
-      ? DdevRunnerStartError
-      : Error;
+  const Failure = runnerPortClashed(output) ? DdevRunnerStartError : Error;
   return Object.assign(new Failure(message), {
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,

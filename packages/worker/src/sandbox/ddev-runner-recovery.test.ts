@@ -56,7 +56,7 @@ vi.mock('node:child_process', async (importOriginal) => {
 // Fixture subpaths name no tree on disk; the mounts have their own tests.
 vi.mock('./runner-mounts.js', async (original) => ({
   ...(await original<typeof import('./runner-mounts.js')>()),
-  buildRunnerRepoMounts: async () => [],
+  buildRunnerRepoMounts: vi.fn(async () => []),
 }));
 vi.mock('@haive/shared/fs-safe', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared/fs-safe')>()),
@@ -94,10 +94,15 @@ vi.mock('./runtime-caps.js', () => ({
 vi.mock('./_browser-access.js', () => ({ resolveTaskDirectAccess: async () => false }));
 vi.mock('./docker-runner.js', () => ({ buildMountArgs: () => [] }));
 
-import { configService, RUNNER_SUBPATH_LABEL } from '@haive/shared';
+import { LOG_DETAILS_ONLY, serializeError } from '@haive/shared/logger';
+import { configService, logger, RUNNER_SUBPATH_LABEL } from '@haive/shared';
 import { DdevRunnerStartError, ensureDdevStarted, runnerHandleForTask } from './ddev-runner.js';
 import { RunnerProbeError } from './runner-probe.js';
-import { RUNNER_MOUNTS_LABEL, RUNNER_MOUNTS_VERSION } from './runner-mounts.js';
+import {
+  buildRunnerRepoMounts,
+  RUNNER_MOUNTS_LABEL,
+  RUNNER_MOUNTS_VERSION,
+} from './runner-mounts.js';
 import { bootFailureReason } from '../queues/runtime-ensure-queue.js';
 import { taskRunnerBusy } from './runner-activity.js';
 
@@ -174,6 +179,24 @@ beforeEach(() => {
     }
     return reply(stdout);
   });
+});
+
+it('reports a failed inspection of the exited runner before resume admission', async () => {
+  presence = 'exited';
+  h.continuing = true;
+  h.owed = 'saved';
+  const docker = h.exec.getMockImplementation()!;
+  const cause = new Error('docker inspect failed');
+  h.exec.mockImplementation(async (bin: string, args: string[]) => {
+    if (args[0] === 'inspect' && args.at(-2)?.includes('.State.Status')) throw cause;
+    return docker(bin, args);
+  });
+  const result = ensureDdevStarted(task, subpath);
+  await expect(result).rejects.toBeInstanceOf(DdevRunnerStartError);
+  await expect(result).rejects.toMatchObject({ cause, message: cause.message });
+  await expect(result).rejects.toSatisfy((error: Error) => !(LOG_DETAILS_ONLY in error));
+  expect(h.acquire).not.toHaveBeenCalled();
+  expect(mutations()).toEqual([]);
 });
 
 describe('DDEV recovery keeps runners when a probe gave no answer', () => {
@@ -253,6 +276,31 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
     },
   );
 
+  it.each([
+    ['Bind for 127.0.0.1:32768 failed: port is already allocated', DdevRunnerStartError],
+    ['Bind for 127.0.0.1:65535 failed: port is already allocated', DdevRunnerStartError],
+    ['Bind for 127.0.0.1:32767 failed: port is already allocated', Error],
+    ['Bind for 127.0.0.1:8080 failed: port is already allocated', Error],
+    ['Bind for 0.0.0.0:32768 failed: port is already allocated', Error],
+    ['Invalid project configuration in .ddev/config.yaml', Error],
+    ['Project hook failed: address already in use', Error],
+  ] as const)(
+    'classifies a later warm start on a running runner (%s)',
+    async (stderr, expected) => {
+      status = 'stopped';
+      failAt = 'warm start';
+      failure = Object.assign(new Error('ddev start failed'), { code: 1, stderr });
+      const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
+      expect(error.constructor).toBe(expected);
+      expect(LOG_DETAILS_ONLY in error).toBe(false);
+      expect(error).toMatchObject({
+        message: expect.stringContaining(stderr),
+        bootSummary: `${stderr}. Runner & DB kept. Rebuild DDEV starts over.`,
+      });
+      expect(mutations()).toEqual([]);
+    },
+  );
+
   it('says a warm start that lost the lock to an earlier DDEV operation is worth retrying', async () => {
     status = 'stopped';
     failAt = 'warm start';
@@ -277,7 +325,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
     failAt = 'describe';
     failure = Object.assign(new Error('describe failed'), { code: 1 });
     dockerd = 'down';
-    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(coldReached);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', coldReached);
     expect(mutations().map(([, args]) => args[0])).toContain('rm');
   });
 
@@ -318,7 +366,7 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
       if (state === 'stopped runner') presence = 'exited';
       if (state === 'different workspace') label = 'user/another-repo';
 
-      await expect(ensureDdevStarted(task, subpath)).rejects.toBe(coldReached);
+      await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', coldReached);
       expect(mutations().some(([, args]) => args[0] === 'rm')).toBe(state !== 'absent');
       expect(mutations().map(([, args]) => args[0])).toContain('run');
       expect(h.release).toHaveBeenCalledTimes(1);
@@ -363,7 +411,7 @@ it.each(['stop', 'rm'])(
 
 it('drops anonymous volumes when repairing an idle DDEV runner mount', async () => {
   h.stale = true;
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', coldReached);
   expect(h.exec.mock.calls.map(([, args]) => args)).toContainEqual(['rm', '-v', 'runner-id']);
   expect(h.down).toHaveBeenCalledExactlyOnceWith(handle.container);
 });
@@ -375,14 +423,122 @@ it.each(['workspace', 'dockerd'])('recovers %s during a running task step', asyn
     status = 'stopped';
     dockerd = 'down';
   }
-  await expect(ensureDdevStarted(task, subpath)).rejects.toThrow(coldReached);
+  await expect(ensureDdevStarted(task, subpath)).rejects.toHaveProperty('cause', coldReached);
+});
+
+describe('cold DDEV runner acquisition', () => {
+  beforeEach(() => {
+    presence = '';
+  });
+
+  it.each(['image build', 'daemon', 'pull after name conflict', 'port with access off'])(
+    'reports a failure of the outer runner (%s) with its cause',
+    async (stage) => {
+      const stderr =
+        stage === 'port with access off'
+          ? 'Bind for 127.0.0.1:56102 failed: port is already allocated'
+          : 'Docker progress\nDocker failed during ' + stage;
+      const cause = Object.assign(new Error('Command failed: docker ' + stage + '\n' + stderr), {
+        code: 125,
+        cmd: 'docker ' + stage,
+        stderr,
+      });
+      const docker = h.exec.getMockImplementation()!;
+      let runs = 0;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (stage === 'image build') {
+          if (args[0] === 'image') throw new Error('image missing');
+          if (args[0] === 'build') throw cause;
+        }
+        if (args[0] === 'run') {
+          runs++;
+          if (stage === 'pull after name conflict' && runs === 1)
+            throw new Error('Container name already in use');
+          throw cause;
+        }
+        return docker(bin, args);
+      });
+      const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
+      expect(error).toBeInstanceOf(DdevRunnerStartError);
+      expect((error as Error).cause).toBe(cause);
+      expect.soft((error as Error).message).toBe(cause.message);
+      expect(bootFailureReason(error)).toBe(stderr.split('\n')[0]);
+      expect(serializeError(error)).toEqual({ type: 'DdevRunnerStartError', code: 125 });
+      expect(runs).toBe(stage === 'image build' ? 0 : stage === 'pull after name conflict' ? 2 : 1);
+      expect(h.release).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('warns and completes boot without removing the runner when network connect fails', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const docker = h.exec.getMockImplementation()!;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        presence = 'running';
+        return reply('runner-id');
+      }
+      if (args[0] === 'ps' && !args.includes('name=^/' + handle.container + '$')) return reply();
+      if (args[0] === 'exec' && args.at(-1)?.endsWith('ddev utility configyaml --full-yaml'))
+        return reply('# Complete processed project configuration:\nomit_containers: [db]\n');
+      if (args[0] === 'network' && args[1] === 'connect')
+        throw Object.assign(new Error('private Docker output'), { code: 1 });
+      return docker(bin, args);
+    });
+    vi.stubEnv('SANDBOX_NETWORK', 'sandbox');
+    try {
+      await expect(ensureDdevStarted(task, subpath)).resolves.toMatchObject(handle);
+      expect(warn).toHaveBeenCalledWith(
+        {
+          cause: { name: 'Error', code: 1 },
+          kind: 'ddev',
+          id: 'runner-id',
+          sandboxNetwork: 'sandbox',
+        },
+        'runner network connect failed',
+      );
+      expect(mutations().map(([, args]) => args[0])).toEqual(['run']);
+      expect(h.release).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps a repository boundary refusal as a project failure', async () => {
+    const cause = new Error('.haive in user/repo is a file or a link');
+    vi.mocked(buildRunnerRepoMounts).mockRejectedValueOnce(cause);
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(cause);
+    expect(mutations()).toEqual([]);
+  });
+
+  it.each([false, true])('keeps a project mount failure plain (retry = %s)', async (retry) => {
+    const cause = Object.assign(new Error('docker run failed'), {
+      stderr: 'error mounting volume to rootfs at /repos/user/repo/.git: not a directory',
+    });
+    const docker = h.exec.getMockImplementation()!;
+    let runs = 0;
+    h.exec.mockImplementation(async (bin: string, args: string[]) => {
+      if (args[0] === 'run') {
+        runs++;
+        if (retry && runs === 1) throw new Error('Container name already in use');
+        throw cause;
+      }
+      return docker(bin, args);
+    });
+    await expect(ensureDdevStarted(task, subpath)).rejects.toBe(cause);
+    expect(runs).toBe(retry ? 2 : 1);
+  });
 });
 
 describe('boot panels', () => {
   const cause = 'line 5: mapping key "php_version" already defined at line 3';
   const config = '.ddev/config.yaml';
 
-  async function failedStart(output: string, cold = false, expected = output) {
+  async function failedStart(
+    output: string,
+    cold = false,
+    expected = output,
+    type: typeof DdevRunnerStartError = Error,
+  ) {
     status = 'stopped';
     if (cold) presence = '';
     const docker = h.exec.getMockImplementation()!;
@@ -399,11 +555,19 @@ describe('boot panels', () => {
       return docker(bin, args);
     });
     const error = await ensureDdevStarted(task, subpath).catch((err: unknown) => err);
-    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).constructor).toBe(type);
     expect((error as Error).message).toContain(expected);
     if (expected !== output) expect((error as Error).message).not.toContain(output);
     return bootFailureReason(error);
   }
+
+  it.each([
+    [32768, DdevRunnerStartError],
+    [8080, Error],
+  ] as const)('classifies a loopback port clash on cold boot (%i)', async (port, type) => {
+    const clash = `Bind for 127.0.0.1:${port} failed: port is already allocated`;
+    expect(await failedStart(clash, true, clash, type)).toBe(clash);
+  });
 
   it.each([false, true])(
     'keeps the duplicate key and file through VNC (cold = %s)',

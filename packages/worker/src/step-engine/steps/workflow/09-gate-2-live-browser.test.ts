@@ -103,7 +103,7 @@ import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
 import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
-import { RunnerProbeError } from '../../../sandbox/runner-probe.js';
+import { RunnerCollisionError, RunnerProbeError } from '../../../sandbox/runner-probe.js';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
 import { TaskCancelledError } from '../../step-definition.js';
@@ -132,7 +132,7 @@ const rejection = (run: () => Promise<unknown>) =>
     (e: unknown) => e,
   );
 
-async function expectAcquisitionFailure() {
+async function expectAcquisitionFailure(reason?: string) {
   const detected = await detect();
   expect(detected.liveBrowser).toMatchObject({ available: false, acquisitionFailed: true });
   const green = { ran: true, passed: true, output: '' };
@@ -149,6 +149,13 @@ async function expectAcquisitionFailure() {
     formValues: { decision: 'reject' },
   } as never);
   expect(output.runtimeErrors).toBe('');
+  if (reason)
+    expect(form.infoSections).toContainEqual(
+      expect.objectContaining({
+        title: 'Live browser unavailable',
+        body: expect.stringContaining(reason),
+      }),
+    );
 }
 
 // The gate renders ordinary bring-up failures in `liveBrowser.reason`. A Stop or
@@ -471,7 +478,6 @@ describe('gate-2 live browser bring-up', () => {
     'ddev runner nested dockerd did not start',
     'ddev runner failed to start (host-port allocation exhausted)',
     'Could not resume the exited DDEV runner. Nested Docker did not become ready.',
-    'Bind for 127.0.0.1:32768 failed: port is already allocated',
   ])(
     'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
     async (reason) => {
@@ -490,6 +496,21 @@ describe('gate-2 live browser bring-up', () => {
     },
   );
 
+  it('hands a project configuration failure during warm start to the implementer on Reject', async () => {
+    const reason = 'Invalid project configuration in .ddev/config.yaml';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      Object.assign(new Error('ddev start failed'), { bootSummary: reason }),
+    );
+    const detected = await detect();
+    expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(output.runtimeErrors).toContain(reason);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
+  });
+
   it('keeps a failed serving replay out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(
       new DdevRestoreRefused('restore_failed', 'The DDEV database could not be restored. Retry.'),
@@ -502,6 +523,12 @@ describe('gate-2 live browser bring-up', () => {
       new DdevRestoreRefused('foreign-runner', 'Cannot verify the exited runner and its workspace'),
     );
     await expectAcquisitionFailure();
+  });
+
+  it('keeps a runner ownership collision out of the Reject diagnosis', async () => {
+    const collision = new RunnerCollisionError('haive-ddev-task-1');
+    m.ensureDdevWithProgress.mockRejectedValueOnce(collision);
+    await expectAcquisitionFailure(collision.message);
   });
 
   it('keeps a failed DDEV runner probe out of the Reject diagnosis', async () => {
@@ -617,6 +644,12 @@ describe('gate-2 live browser on the app-runner', () => {
       await expectAcquisitionFailure();
     },
   );
+
+  it('names the colliding app runner without blaming the project on Reject', async () => {
+    const collision = new RunnerCollisionError('haive-app-task-1');
+    m.ensureAppRunnerStarted.mockRejectedValueOnce(collision);
+    await expectAcquisitionFailure(collision.message);
+  });
 
   it('defers an app-runner refusal before offering a decision', async () => {
     m.ensureAppRunnerStarted.mockRejectedValueOnce(new ConfigUnavailableError('get'));

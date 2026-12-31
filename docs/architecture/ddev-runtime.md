@@ -304,6 +304,12 @@ Recovery is the ordinary ENSURE job, with its existing admission and newest snap
 a fresh recovery job ID for each rebuild avoids joining an older ensure that already resolved
 its handle.
 
+On warm, resumed and cold starts, Gate 2 treats Docker's “port is already allocated”
+bind failure on 127.0.0.1 at port 32768 or higher as infrastructure. The Linux kernel
+default starts at 32768 and Haive's published ports start at 49152. Lower ports stay
+with the project. A project that publishes its own loopback port at 32768 or higher
+is also charged to infrastructure.
+
 **The ddev-control tools answer what happened.** The api waits up to 240 seconds for a restart,
 leaving time for the MCP fetch to receive an answer. A failed restart job answers HTTP 500
 with its reason even after BullMQ removes the job. Only a wait timeout prompts a state check.
