@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 import {
@@ -423,7 +424,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (mode === 'worktree') {
       const { branch, error } = await readCheckoutBranch(ctx.repoPath);
       if (!branch)
-        throw new Error(`could not read the parent checkout's branch: ${error ?? 'unborn HEAD'}`);
+        throw new ToolOutputError(
+          `could not read the parent checkout's branch: ${error ?? 'unborn HEAD'}`,
+        );
       parentBranch = branch;
       baseBranch = await recordedBranch(ctx.repoPath, baseBranch);
       if (output.worktreePath) {
@@ -1222,7 +1225,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       }
       const del = await gitRun(ctx.repoPath, ['branch', '-d', branch]);
       if (del.code !== 0)
-        ctx.logger.warn({ branch, stderr: del.stderr }, 'safe branch delete failed; left in place');
+        ctx.logger.warn({ branch, code: del.code }, 'safe branch delete failed; left in place');
       return del.code === 0;
     };
     let issueBranchesDeleted = 0;

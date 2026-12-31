@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
@@ -440,7 +441,7 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
     // Git would detach the worktree if we passed the full ref here.
     const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
     if (res.code !== 0) {
-      throw new BaseWorktreeAddFailed(state, res.stderr || res.stdout);
+      throw withToolOutput(new BaseWorktreeAddFailed(state, res.stderr || res.stdout));
     }
   }
   await ensureSandboxWritableTree(ctx.repoPath, relUnder(ctx.repoPath, worktreePath));
@@ -823,9 +824,11 @@ async function onBaseBranch(
   const ref = head.stdout.trim();
   if (head.code !== 1 && (head.code !== 0 || !ref)) {
     const reason = (head.stderr || head.stdout).trim().slice(0, 500) || `exit ${head.code}`;
-    throw new BaseCheckoutError(
-      beforeOpen,
-      `${checkoutName(ctx, mergeDir)} could not be verified because git symbolic-ref -q HEAD failed (${reason}). Retry this step.`,
+    throw withToolOutput(
+      new BaseCheckoutError(
+        beforeOpen,
+        `${checkoutName(ctx, mergeDir)} could not be verified because git symbolic-ref -q HEAD failed (${reason}). Retry this step.`,
+      ),
     );
   }
   if (head.code === 0 && ref === `refs/heads/${baseBranch}`) return true;
@@ -1019,7 +1022,7 @@ async function countAhead(cwd: string, range: string): Promise<number> {
   const res = await gitRun(cwd, ['rev-list', '--count', range]);
   const n = Number(res.stdout.trim());
   if (res.code !== 0 || res.stdout.trim() === '' || !Number.isSafeInteger(n) || n < 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git rev-list --count ${range} failed in ${cwd}: ${(res.stderr || res.stdout).trim()}`,
     );
   }

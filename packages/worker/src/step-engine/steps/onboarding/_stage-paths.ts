@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -478,7 +479,7 @@ export async function collectRepairRemovals(
     }
     if (tree.code !== 0) {
       if (options.strict) {
-        throw new Error(`git tracked paths read failed: ${tree.stderr || tree.stdout}`);
+        throw new ToolOutputError(`git tracked paths read failed: ${tree.stderr || tree.stdout}`);
       }
       continue;
     }
@@ -1165,7 +1166,7 @@ export async function savedSinceCheck(
       input: bytes,
     });
     if (converted.code !== 0) {
-      throw new Error(`could not hash ${rel}: ${converted.stderr.trim()}`);
+      throw new ToolOutputError(`could not hash ${rel}: ${converted.stderr.trim()}`);
     }
     if (converted.stdout.trim() !== oid) saved.push(rel);
   }
@@ -1225,7 +1226,7 @@ export async function commitRecorded(
     throw new Error(`cannot do a partial commit during a ${gitOperationWord(open)}`);
   const head = await gitRun(cwd, ['rev-parse', '-q', '--verify', 'HEAD^{commit}']);
   if (head.code !== 0 && head.code !== 1) {
-    throw new Error(
+    throw new ToolOutputError(
       `could not read HEAD before partial commit: ${(head.stderr || head.stdout).trim()} (git exited ${head.code})`,
     );
   }

@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   credentialFitsGitRemote,
   gitCredentialTarget,
@@ -300,7 +301,7 @@ export async function ensureOrigin(
     ]);
     // Exit 5 means the key did not exist. Every other failure leaves the relink incomplete.
     if (cleared.code !== 0 && cleared.code !== 5) {
-      throw new Error(
+      throw new ToolOutputError(
         `git config clear origin push URLs failed: ${cleared.stderr || cleared.stdout}`,
       );
     }
@@ -312,13 +313,13 @@ export async function ensureOrigin(
       url,
     ]);
     if (updated.code !== 0) {
-      throw new Error(
+      throw new ToolOutputError(
         `git config origin URL failed: ${hasAmbiguousGitUserinfo(url) ? 'address withheld' : updated.stderr || updated.stdout}`,
       );
     }
     return { added: false, updated: true };
   }
-  throw new Error(
+  throw new ToolOutputError(
     `git remote add origin failed: ${hasAmbiguousGitUserinfo(url) ? 'address withheld' : add.stderr || add.stdout}`,
   );
 }
@@ -527,7 +528,7 @@ export async function pushBranch(args: {
 
   const res = await originGitRun(cwd, pushArgs, { db, userId }, env);
   if (res.code !== 0) {
-    throw new Error(`git push failed: ${scrubSecret(res.stderr || res.stdout, secret)}`);
+    throw new ToolOutputError(`git push failed: ${scrubSecret(res.stderr || res.stdout, secret)}`);
   }
   // `-u` sets nothing for a commit that is not a branch name.
   if (setUpstream && sha) {

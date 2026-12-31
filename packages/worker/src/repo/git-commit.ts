@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { FS_RECOVERY_EXCLUDES } from './git-stage.js';
 import { gitRun } from './git-exec.js';
 import { gitOperationWord, openGitOperation } from './git-operation.js';
@@ -34,7 +35,7 @@ export async function wholeIndexRefusal(dir: string, anchor?: string): Promise<s
   // Asked with nothing open too: a squash merge or a stash pop leaves conflicts and no state entry.
   const listed = await gitRun(dir, ['diff', '--name-only', '--diff-filter=U', '-z']);
   if (listed.code !== 0) {
-    throw new Error(`git unmerged paths read failed: ${listed.stderr || listed.stdout}`);
+    throw new ToolOutputError(`git unmerged paths read failed: ${listed.stderr || listed.stdout}`);
   }
   const unmerged = listed.stdout.split('\0').filter(Boolean);
   return unmerged.length === 0 ? null : unmergedRefusal(unmerged);
@@ -43,7 +44,7 @@ export async function wholeIndexRefusal(dir: string, anchor?: string): Promise<s
 async function indexHolds(cwd: string, path: string): Promise<boolean> {
   const tracked = await gitRun(cwd, ['ls-files', '--cached', '-z', '--', path]);
   if (tracked.code !== 0) {
-    throw new Error(`git tracked paths read failed: ${tracked.stderr || tracked.stdout}`);
+    throw new ToolOutputError(`git tracked paths read failed: ${tracked.stderr || tracked.stdout}`);
   }
   return tracked.stdout.length > 0;
 }
@@ -58,7 +59,7 @@ async function hasStagedChange(cwd: string, path: string): Promise<boolean> {
     path,
   ]);
   if (staged.code !== 0 && staged.code !== 1) {
-    throw new Error(`git staged read failed: ${staged.stderr || staged.stdout}`);
+    throw new ToolOutputError(`git staged read failed: ${staged.stderr || staged.stdout}`);
   }
   return staged.code === 1;
 }
@@ -86,7 +87,7 @@ export async function gitStageScopedPaths(
     const refused = await scopedCommitRefusal(cwd);
     if (refused !== null) throw new Error(refused);
     const add = await gitRun(cwd, ['add', '--', ...stage, ...FS_RECOVERY_EXCLUDES]);
-    if (add.code !== 0) throw new Error(`git add failed: ${add.stderr || add.stdout}`);
+    if (add.code !== 0) throw new ToolOutputError(`git add failed: ${add.stderr || add.stdout}`);
   }
   // An empty folder is on disk but matches no commit pathspec.
   const kept: string[] = [];
@@ -117,7 +118,7 @@ export async function gitCommitStaged(
     ...scope,
   ]);
   if (staged.code !== 0 && staged.code !== 1) {
-    throw new Error(`git staged read failed: ${staged.stderr || staged.stdout}`);
+    throw new ToolOutputError(`git staged read failed: ${staged.stderr || staged.stdout}`);
   }
   const open = await openGitOperation(cwd);
   if (open !== null && (paths || open !== 'MERGE_HEAD'))
@@ -130,7 +131,7 @@ export async function gitCommitStaged(
     env,
   );
   if (commit.code !== 0) {
-    throw new Error(`git commit failed: ${commit.stderr || commit.stdout}`);
+    throw new ToolOutputError(`git commit failed: ${commit.stderr || commit.stdout}`);
   }
   return true;
 }

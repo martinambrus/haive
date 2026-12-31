@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
 import { appendStepWarning } from '../../step-ownership.js';
@@ -304,7 +305,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
         );
       }
       if (result.exitCode !== 0)
-        throw new Error(`migration failed (${command}): ${String(result.output)}`);
+        throw new ToolOutputError(`migration failed (${command}): ${String(result.output)}`);
       replayed = { exitCode: 0, output: String(result.output) };
     }
 
@@ -323,7 +324,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     if (res.exitCode !== 0) {
       // Block the pipeline — the recovery options (retry / retry-with-AI / skip)
       // are surfaced on the failed step.
-      throw new Error(`migration failed (${command}): ${res.output.slice(-1500)}`);
+      throw new ToolOutputError(`migration failed (${command}): ${res.output.slice(-1500)}`);
     }
 
     // Durability snapshot of the migrated DB so a cold boot (worker/host restart)

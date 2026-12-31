@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { assertPlanCheckoutOwner } from './checkout-access-scope.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -78,6 +79,13 @@ function timedOutLine(argv: readonly string[], timeout: number): string {
 
 function withLine(stderr: string, line: string): string {
   return `${stderr}${stderr === '' || stderr.endsWith('\n') ? '' : '\n'}${line}\n`;
+}
+
+/** The whole stderr of a run that `timedOutLine` ended and that printed nothing else. */
+const TIMED_OUT_ONLY = /^git (?:[a-z][a-z0-9-]*)? timed out after \d+ s\n?$/;
+
+function hasText(value: unknown): boolean {
+  return (typeof value === 'string' || Buffer.isBuffer(value)) && value.length > 0;
 }
 
 /** Node's timeout kill is a SIGTERM with no exit code; a maxBuffer kill carries a string code. */
@@ -394,6 +402,10 @@ export async function gitExec(
   } catch (err) {
     const e = err as Error & { killed?: boolean; signal?: string; code?: unknown };
     if (timeout > 0 && killedByTimeout(e)) e.message = timedOutLine(argv, timeout);
+    // Only output keeps the error out of logs: a timeout that printed nothing logs its own line.
+    const output = err as { stdout?: unknown; stderr?: unknown };
+    if (err instanceof Error && (hasText(output.stdout) || hasText(output.stderr)))
+      throw withToolOutput(err);
     throw err;
   }
   if (plan.after) {
@@ -421,7 +433,10 @@ function asExecError(error: unknown, signal?: AbortSignal): unknown {
     });
   }
   const { code, noExit, stdout, stderr } = error.result;
-  return Object.assign(new Error(`Command failed: git\n${stderr}`), {
+  const failure = new Error(`Command failed: git\n${stderr}`);
+  // A planning query killed by its deadline before printing anything carries only our own line.
+  const onlyTimeout = code === GIT_TIMED_OUT && !hasText(stdout) && TIMED_OUT_ONLY.test(stderr);
+  return Object.assign(onlyTimeout ? failure : withToolOutput(failure), {
     code: noExit ?? code,
     stdout,
     stderr,

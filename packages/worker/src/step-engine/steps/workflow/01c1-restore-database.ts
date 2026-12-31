@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import {
   discardOnly,
   isRenameBackup,
@@ -524,7 +525,7 @@ export const restoreDatabaseStep: StepDefinition<RestoreDetect, { imported: bool
           : ddevImportDb(handle, dumpRunnerPath!, { format, timeoutMs: 1_800_000, onLine }),
       );
       if (imp.exitCode !== 0) {
-        throw new Error(`ddev import-db failed: ${imp.output.slice(-1500)}`);
+        throw new ToolOutputError(`ddev import-db failed: ${imp.output.slice(-1500)}`);
       }
       // Exit 0 is not proof a database arrived — see ddevCountTables. Only a
       // CONFIDENT zero blocks; null means the probe could not be read, which is not

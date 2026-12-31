@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import path from 'node:path';
 import {
   readTextNoFollow,
@@ -373,7 +374,8 @@ export async function assertDependencyCommitSafe(
     '-z',
     '-uall',
   ]);
-  if (status.code !== 0) throw new Error(`Cannot check dependency changes: ${status.stderr}`);
+  if (status.code !== 0)
+    throw new ToolOutputError(`Cannot check dependency changes: ${status.stderr}`);
   // Compare the final tracked tree with the fork point, including previous issue commits.
   // Restoring an accidentally committed upstream file to its baseline is permitted.
   const changes = await gitRun(
@@ -382,7 +384,9 @@ export async function assertDependencyCommitSafe(
     STORED_OBJECTS_GIT_ENV,
   );
   if (changes.code !== 0)
-    throw new Error(`Cannot check dependency changes against the baseline: ${changes.stderr}`);
+    throw new ToolOutputError(
+      `Cannot check dependency changes against the baseline: ${changes.stderr}`,
+    );
   const denied = [
     ...parsePorcelainZ(status.stdout)
       .filter((entry) => entry.x === '?')

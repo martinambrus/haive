@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { code } from '../../markdown-literal.js';
 import { landPlanMergeWithRecovery } from '../../fast-forward.js';
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
@@ -245,7 +246,9 @@ async function loadConversation(
 async function currentBranch(repoPath: string): Promise<string> {
   const res = await gitRun(repoPath, ['branch', '--show-current']);
   if (res.code !== 0) {
-    throw new Error(`git branch failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`);
+    throw new ToolOutputError(
+      `git branch failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`,
+    );
   }
   return res.stdout.trim();
 }
@@ -255,7 +258,7 @@ async function mergeIsOpen(worktreePath: string): Promise<boolean> {
   // A branch or tag named MERGE_HEAD answers that spec with no merge open.
   if (res.code === 0) return mergeStateHeld(worktreePath);
   if (res.code === 1) return false;
-  throw new Error(
+  throw new ToolOutputError(
     `git rev-parse MERGE_HEAD failed in ${worktreePath}: ${(res.stderr || res.stdout).trim()}`,
   );
 }
@@ -1116,7 +1119,7 @@ export async function discardPlanMerge(db: Database, taskId: string): Promise<vo
       // A forced removal takes an open merge with it, so the worktree being gone is what counts.
       const listed = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
       if (listed.code !== 0) {
-        throw new Error(
+        throw new ToolOutputError(
           `the scratch worktree could not be confirmed gone: ${listed.stderr || listed.stdout}`,
         );
       }

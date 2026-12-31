@@ -9,6 +9,7 @@ vi.mock('../src/step-engine/step-output-contract.js', async (original) => {
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import {
+  CONFIG_KEYS,
   configService,
   extractFormDefaults,
   FIX_LOOP_ACTION_FIELD,
@@ -211,15 +212,22 @@ function refusedByRowGuard(cond: unknown, status: unknown): boolean {
   return values.includes('pending') && status !== 'pending';
 }
 
-/** The claim's task fence, evaluated against the mock task row: its epoch and a status outside the
- *  refused set. */
+// The identity clear adds owner, pointer and liveness checks to the claim fence.
+// An omitted predicate must allow the write so a weakened fence fails the stale-pass tests.
 function taskFenceHolds(cond: unknown, task: Record<string, unknown> | null): boolean {
   if (!task) return false;
   const values = conditionValues(cond);
-  const epoch = values.find((v) => typeof v === 'number');
-  const refused = values.filter((v) => typeof v === 'string' && v !== task.id);
+  const columns = conditionColumns(cond);
+  const numbers = conditionNumbers(cond);
+  const epoch = columns.includes('orchestration_epoch') ? numbers.shift() : undefined;
   return (
-    (epoch === undefined || epoch === task.orchestrationEpoch) && !refused.includes(task.status)
+    (!columns.includes('id') || values.includes(task.id)) &&
+    (epoch === undefined || epoch === task.orchestrationEpoch) &&
+    !values.includes(task.status) &&
+    (!columns.includes('user_id') || values.includes(task.userId)) &&
+    (!columns.includes('current_step_id') || values.includes(task.currentStepId)) &&
+    (!columns.includes('current_round') || numbers[0] === task.currentRound) &&
+    nullPredicatesHold(cond, task)
   );
 }
 
@@ -376,6 +384,7 @@ function makeMockDb(state: MockState): Database {
               )
                 return [];
               if (tableName === 'tasks' && state.taskRow) {
+                if ('modelIdentity' in v && !taskFenceHolds(cond, state.taskRow)) return [];
                 Object.assign(state.taskRow, v);
                 state.updates.push({ table: tableName, patch: v });
                 return [state.taskRow];
@@ -1024,6 +1033,77 @@ describe('advanceStep auto-continue', () => {
     expect(radio && 'default' in radio ? radio.default : undefined).toBe('skip');
     expect(checkbox && 'default' in checkbox ? checkbox.default : undefined).toBe(false);
   });
+
+  it.each([
+    ['workflow', 'new-provider', 2, 'skipped', null],
+    ['onboarding', null, 2, 'skipped', null],
+    ['workflow', null, undefined, 'skipped', 'previous-model'],
+    ['onboarding', null, 1, 'superseded', 'previous-model'],
+  ] as const)(
+    'handles a skipped %s canary with provider %s and epoch %s',
+    async (pipeline, cliProviderId, epoch, status, expectedModel) => {
+      const step = makeModelHealthStep(pipeline) as StepDefinition;
+      const state = freshState();
+      state.taskStepRow.stepId = step.metadata.id;
+      state.taskRow = {
+        id: 'task-1',
+        userId: 'user-1',
+        status: 'running',
+        currentStepId: step.metadata.id,
+        currentRound: 0,
+        orchestrationEpoch: 2,
+        modelIdentity: { served: 'previous-model' },
+      };
+      const enabled = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+      try {
+        const result = await advanceStep({
+          db: makeMockDb(state),
+          taskId: 'task-1',
+          userId: 'user-1',
+          repoPath: '/tmp',
+          workspacePath: '/tmp',
+          cliProviderId,
+          stepDef: step,
+          epoch,
+        });
+        expect(result.status).toBe(status);
+        expect(
+          enabled.mock.calls.some(([key]) => key === CONFIG_KEYS.MODEL_HEALTH_CHECK_ENABLED),
+        ).toBe(cliProviderId !== null);
+        expect(state.taskRow.modelIdentity).toEqual(expectedModel && { served: expectedModel });
+      } finally {
+        enabled.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    ['task', { id: 'another-task' }],
+    ['user', { userId: 'another-user' }],
+    ['step', { currentStepId: 'another-step' }],
+    ['round', { currentRound: 4 }],
+    ['dead task', { deadAt: new Date() }],
+    ['stopped task', { status: 'failed' }],
+  ] as const)(
+    'leaves the previous model alone on a skipped canary after a change of %s',
+    async (_, change) => {
+      const step = makeModelHealthStep('workflow') as StepDefinition;
+      const state = freshState();
+      state.taskStepRow.stepId = step.metadata.id;
+      state.taskRow = {
+        id: 'task-1',
+        userId: 'user-1',
+        status: 'running',
+        currentStepId: step.metadata.id,
+        currentRound: 0,
+        orchestrationEpoch: 2,
+        modelIdentity: { served: 'previous-model' },
+        ...change,
+      };
+      await run(state, step, undefined, { epoch: 2 });
+      expect(state.taskRow.modelIdentity).toEqual({ served: 'previous-model' });
+    },
+  );
 
   it.each([
     ['workflow', 1, 'Provider unavailable'],

@@ -835,6 +835,25 @@ async function failDispatch(
   };
 }
 
+async function clearPreviousCanaryIdentity(ctx: StepContext, stepId: string): Promise<void> {
+  // A failed CLI never reaches apply, and a bad reply fails validation before
+  // apply can record the new identity. Invalidate the previous answer on skip,
+  // dispatch and recovery, while this pass still owns the task.
+  if (ctx.epoch != null && MODEL_HEALTH_STEP_IDS.includes(stepId)) {
+    try {
+      await ctx.db
+        .update(schema.tasks)
+        .set({ modelIdentity: null, updatedAt: new Date() })
+        .where(and(continuationTaskTarget(ctx, stepId), isNotNull(schema.tasks.modelIdentity)));
+    } catch (err) {
+      ctx.logger.warn(
+        { ...safeErrorDetails(err), taskId: ctx.taskId },
+        'could not clear the previous canary identity',
+      );
+    }
+  }
+}
+
 async function resolveLlmPhase(
   db: Database,
   stepDef: StepDefinition,
@@ -856,27 +875,7 @@ async function resolveLlmPhase(
 
   const llmSpec = stepDef.llm!;
 
-  // A failed CLI never reaches apply, and a bad reply fails validation before
-  // apply can record the new identity. Invalidate the previous answer on both
-  // dispatch and recovery, while this pass still owns the task.
-  if (ctx.epoch != null && MODEL_HEALTH_STEP_IDS.includes(stepDef.metadata.id)) {
-    try {
-      await db
-        .update(schema.tasks)
-        .set({ modelIdentity: null, updatedAt: new Date() })
-        .where(
-          and(
-            continuationTaskTarget(ctx, stepDef.metadata.id),
-            isNotNull(schema.tasks.modelIdentity),
-          ),
-        );
-    } catch (err) {
-      ctx.logger.warn(
-        { ...safeErrorDetails(err), taskId: ctx.taskId },
-        'could not clear the previous canary identity',
-      );
-    }
-  }
+  await clearPreviousCanaryIdentity(ctx, stepDef.metadata.id);
 
   // Filter out CONSUMED invocations as well as superseded ones. A
   // consumed row is one whose output the runner has already incorporated
@@ -958,7 +957,7 @@ async function resolveLlmPhase(
           (await countTrailingOrphans(db, current.id)) < MAX_ORPHAN_REDISPATCH
         ) {
           ctx.logger.warn(
-            { stepId: stepDef.metadata.id, message },
+            { stepId: stepDef.metadata.id, invocationId: invocation.id },
             'cli invocation orphaned/killed; re-dispatching a fresh invocation',
           );
           await db
@@ -998,7 +997,7 @@ async function resolveLlmPhase(
             : (await countTrailingTruncations(db, current.id)) < 2;
         if (canRetry) {
           ctx.logger.warn(
-            { stepId: stepDef.metadata.id, message, loop: !!stepDef.loop },
+            { stepId: stepDef.metadata.id, invocationId: invocation.id, loop: !!stepDef.loop },
             'cli output truncated; retrying with a fresh (smaller) invocation',
           );
           await updateRow(db, current.id, {
@@ -1046,7 +1045,7 @@ async function resolveLlmPhase(
           )
         ) {
           ctx.logger.warn(
-            { stepId: stepDef.metadata.id, message },
+            { stepId: stepDef.metadata.id, invocationId: invocation.id },
             'model-capability failure; re-dispatching with the learned remedy',
           );
           await db
@@ -4348,6 +4347,8 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
       const should = await stepRunDecision(ctx, stepDef);
       if (!should) {
         await foldCliParkOnResume(db, row.id);
+        // A restart after the skip commits only replays the hand-off.
+        await clearPreviousCanaryIdentity(ctx, meta.id);
         const updated = await openPendingStep(db, taskId, params.epoch, row.id, {
           status: 'skipped',
           endedAt: new Date(),
@@ -5600,9 +5601,15 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
           ) {
             const attempt = await countLlmAttempts(db, current.id);
             if (attempt < retry.maxAttempts) {
-              const reason = applyErr instanceof Error ? applyErr.message : String(applyErr);
+              const reason = safeErrorMessage(applyErr);
               ctx.logger.warn(
-                { stepId: meta.id, attempt, maxAttempts: retry.maxAttempts, err: reason },
+                {
+                  ...safeErrorDetails(applyErr),
+                  stepId: meta.id,
+                  invocationId: llmInvocationId,
+                  attempt,
+                  maxAttempts: retry.maxAttempts,
+                },
                 'llm apply failed; retrying with a fresh invocation',
               );
               await updateRow(db, current.id, {

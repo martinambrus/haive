@@ -1,3 +1,4 @@
+import { withToolOutput } from '../../../tool-output-error.js';
 import { redactCommitDiffFile } from '@haive/shared/commit-diff-artifact';
 import path from 'node:path';
 import type {
@@ -303,8 +304,10 @@ export async function buildCommitDiffArtifact(
     await removeNoFollow(wa.anchor, `${wa.prefix}.haive/${COMMIT_DIFF_ARTIFACT_NAME}`).catch(
       () => undefined,
     );
-    throw new Error(
-      `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+    throw withToolOutput(
+      new Error(
+        `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+      ),
     );
   }
   const entries = parsePorcelainZ(statusRes.stdout);

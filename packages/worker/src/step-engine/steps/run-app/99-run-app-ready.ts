@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../../../tool-output-error.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
@@ -251,8 +252,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           '--untracked-files=all',
         ]);
         if (status.code !== 0) {
-          throw new Error(
-            `git status failed in ${workspacePath}: ${status.stderr.trim() || status.stdout.trim()}`,
+          throw withToolOutput(
+            new Error(
+              `git status failed in ${workspacePath}: ${status.stderr.trim() || status.stdout.trim()}`,
+            ),
           );
         }
         dirtyFiles = status.stdout.split('\n').filter((l) => l.trim().length > 0).length;
@@ -443,7 +446,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         '-uall',
       ]);
       if (status.code !== 0)
-        throw new Error(`git status failed: ${status.stderr || status.stdout}`);
+        throw new ToolOutputError(`git status failed: ${status.stderr || status.stdout}`);
       const orphans = await unregisteredGitlinks(
         workspace,
         status.stdout,

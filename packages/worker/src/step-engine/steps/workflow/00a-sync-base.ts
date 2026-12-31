@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -105,7 +106,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     if (!(await requireUsableGit(ctx.repoPath))) return empty;
 
     const { branch: currentBranch, error } = await readCheckoutBranch(ctx.repoPath);
-    if (error) throw new Error(`could not read the checkout's current branch: ${error}`);
+    if (error) throw new ToolOutputError(`could not read the checkout's current branch: ${error}`);
     if (currentBranch === null) return empty;
     // Detached HEAD ('HEAD') has no branch to freshen — skip the sync, let 01 cope.
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
