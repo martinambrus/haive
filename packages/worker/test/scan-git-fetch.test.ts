@@ -542,6 +542,8 @@ function misleadingMergeHistory() {
   expect(git(source, 'merge-base', 'left', 'right')).toBe(y);
   return y;
 }
+// Step 1 proves across shallow boundaries; the default step completes this short
+// history at once, so that case guards only the complete-history path.
 it.each([1, undefined])('proves the best merge base with deepen step %s', async (deepenStep) => {
   const y = misleadingMergeHistory();
   await use(async (w) => {
@@ -565,7 +567,46 @@ it('refuses an unproven shallow merge base at the depth bound', async () => {
         deepenStep: 1,
         maxDepth: 2,
       }),
-    ).rejects.toThrow('Scan history refused at depth 2');
+    ).rejects.toThrow(
+      'Scan history refused at depth 2: merge base not proven across shallow history',
+    );
+  });
+});
+// A natural root hides nothing: an unrelated history merged into one side after the
+// divergence must not block a complete base while another ref keeps the store shallow.
+it('accepts a complete base past an unrelated root while another ref keeps the store shallow', async () => {
+  const source = binding().repositoryRoot;
+  const tree = git(source, 'rev-parse', 'HEAD^{tree}');
+  const node = (label: string, ...parents: string[]) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      tree,
+      ...parents.flatMap((p) => ['-p', p]),
+      '-m',
+      label,
+    );
+  const base = commits[1]!;
+  const unrelated = node('unrelated root');
+  git(source, 'update-ref', 'refs/heads/left', node('left merge', node('left 1', base), unrelated));
+  git(source, 'update-ref', 'refs/heads/right', node('right 1', base));
+  let other = commits[2]!;
+  // Deeper than the two tips, so the deepen steps that complete them leave it shallow.
+  for (let i = 0; i < 10; i++) other = node(`other ${i}`, other);
+  git(source, 'update-ref', 'refs/heads/other', other);
+  await use(async (w) => {
+    await fetchScanRefs(w, { ...binding(), refs: [branch('other')] });
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      deepenStep: 1,
+    });
+    expect(result.base).toBe(base);
   });
 });
 it('accepts a simple diverged base at the first deepen step', async () => {
@@ -617,7 +658,8 @@ it('bounds shallow frontier ancestry commands before attempting proof', async ()
   expect(run.mock.calls.filter(([a]) => a.includes('--is-ancestor'))).toHaveLength(0);
 });
 it('fetches a tag named HEAD but refuses a branch named HEAD before git', async () => {
-  git(binding().repositoryRoot, 'tag', 'HEAD', commits[2]!);
+  // Newer git refuses `git tag HEAD`; a source can still hold the ref.
+  git(binding().repositoryRoot, 'update-ref', 'refs/tags/HEAD', commits[2]!);
   await use(async (w) => {
     const spy = vi.spyOn(w, 'run');
     const result = await fetchScanRefs(w, { ...binding(), refs: [{ kind: 'tag', name: 'HEAD' }] });

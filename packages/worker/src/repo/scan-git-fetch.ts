@@ -250,7 +250,9 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     }
     return result;
   };
+  let unproven = false;
   const reached = async () => {
+    unproven = false;
     if (!until) return true;
     if ('commit' in until) {
       if (
@@ -280,9 +282,9 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     if (shallow.stdout.trim() === 'true') {
       // Git treats shallow boundaries as roots. This bounded superset includes
       // natural roots too, avoiding any path-based read of scratch metadata.
-      // If every reachable root is <= candidate, every hidden parent is too;
-      // no hidden common ancestor can improve on candidate. Natural roots can
-      // only delay acceptance, never make an unproven candidate acceptable.
+      // If every reachable boundary is <= candidate, every hidden parent is too;
+      // no hidden common ancestor can improve on candidate. A natural root hides
+      // nothing, so one that is not <= candidate is skipped.
       const frontier = await walk([
         'rev-list',
         '--max-parents=0',
@@ -295,14 +297,24 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         throw new Error('Scan history could not inspect shallow frontier');
       // At most baseChecks ancestor commands per round (maxDepth rounds).
       // An oversized frontier remains unproven and follows the bounded deepen loop.
-      if (roots.length > baseChecks) return false;
+      if (roots.length > baseChecks) {
+        unproven = true;
+        return false;
+      }
       for (const root of roots) {
+        if (root === candidate) continue;
         if (
-          root !== candidate &&
           (await walk(['merge-base', '--is-ancestor', '--end-of-options', root, candidate]))
-            .code !== 0
+            .code === 0
         )
+          continue;
+        // The stored object keeps its parent lines whatever the shallow list says,
+        // so a root whose object names no parent is natural, not a boundary.
+        const raw = await run(['cat-file', 'commit', root]);
+        if (raw.code !== 0 || /^parent /m.test(raw.stdout.split('\n\n')[0] ?? '')) {
+          unproven = true;
           return false;
+        }
       }
     }
     base = candidate;
@@ -331,7 +343,9 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       throw new Error(
         `Scan history refused at depth ${depth}: ${
           until && 'mergeBase' in until
-            ? 'merge base not reachable from named refs'
+            ? unproven
+              ? 'merge base not proven across shallow history'
+              : 'merge base not reachable from named refs'
             : 'base not reachable from named refs; bare SHA fetch is unsupported'
         }`,
       );
