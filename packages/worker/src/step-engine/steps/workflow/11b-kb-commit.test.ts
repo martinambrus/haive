@@ -484,16 +484,17 @@ describe('11b knowledge changes', () => {
   });
 
   it.for(['exceeds the Git output buffer', 'fails'])(
-    'commits unchanged bytes even when reading the staged blob %s',
+    'warns and commits unchanged bytes when reading the staged patch %s',
     async (fault, { onTestFinished }) => {
       const { dir, ctx } = await setup();
       onTestFinished(() => rm(dir, { recursive: true, force: true }));
       const file = KB + '/résumé.md';
       await write(dir, file, 'reviewed');
       const detected = await kbCommitStep.detect!(ctx);
+      const warn = vi.spyOn(warnings, 'warnStep').mockResolvedValue(undefined);
       const run = gitExec.gitRun;
       vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args, env, io) => {
-        if (args[0] !== 'cat-file' || args[1] !== 'blob') return run(cwd, args, env, io);
+        if (args[0] !== 'diff' || !args.includes('--unified=0')) return run(cwd, args, env, io);
         if (fault === 'fails') return { code: 128, stdout: '', stderr: '' };
         return run(cwd, args, env, { ...io, maxBuffer: 4 });
       });
@@ -501,6 +502,9 @@ describe('11b knowledge changes', () => {
         stubCtx,
         applyArgs(detected, { commit: true, additionalPaths: [file] }),
       );
+      expect(warn).toHaveBeenCalledWith(stubCtx, [
+        expect.stringContaining(fault === 'fails' ? 'unreadable' : 'oversized'),
+      ]);
       expect(await git(dir, ['show', 'HEAD:' + file])).toBe('reviewed');
     },
   );
