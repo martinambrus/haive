@@ -3330,6 +3330,7 @@ it.each([
   ['Bind for 127.0.0.1:56101 failed: port is already allocated', DdevRunnerStartError],
   ['Bind for 127.0.0.1:8080 failed: port is already allocated', Error],
   ['Invalid project configuration in .ddev/config.yaml', Error],
+  ['Project hook failed: ' + randomBytes(16).toString('hex'), Error],
   ['Project hook failed: address already in use', Error],
 ] as const)('classifies a DDEV start failure after resume (%s)', async (stderr, expected) => {
   exitedRunner();
@@ -3343,6 +3344,7 @@ it.each([
   const error = await ensureDdevStarted(task, subpath).catch((cause: Error) => cause);
   expect(error.constructor).toBe(expected);
   expect(error).toMatchObject({ message: expect.stringContaining(stderr) });
+  expect(serializeError(error)).toEqual({ type: expected.name });
   expect(h.exec.mock.calls.filter(([, args]) => args.at(-1)?.endsWith('ddev start'))).toHaveLength(
     1,
   );

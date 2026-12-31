@@ -167,7 +167,7 @@ async function runBaseFetch(
       // Capture the class and code before scrubbing drops both. Claim landing
       // only needs those details, so the secret never leaves this scope.
       if (landing) return { code: 128, stdout: '', stderr: '', diagnostics: safeErrorDetails(err) };
-      throw new Error(scrubSecret(safeErrorMessage(err), secret));
+      throw new ToolOutputError(scrubSecret(safeErrorMessage(err), secret));
     }
     throw err;
   }

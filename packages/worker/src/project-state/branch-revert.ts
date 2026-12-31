@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -106,7 +107,7 @@ async function changesBetween(repoPath: string, mergeBase: string, tip: string):
     LITERAL,
     LISTING,
   );
-  if (diff.code !== 0) throw new Error(`git diff-tree failed: ${detail(diff)}`);
+  if (diff.code !== 0) throw new ToolOutputError(`git diff-tree failed: ${detail(diff)}`);
   return parseRaw(diff.stdout).filter((c) => isHaiveProjection(c.path));
 }
 
@@ -122,7 +123,7 @@ async function readEdits(
   if (tip === null || base === null) return null;
   const found = await gitRun(repoPath, ['merge-base', base, tip], STORED_OBJECTS_GIT_ENV);
   if (found.code === 1) return null;
-  if (found.code !== 0) throw new Error(`git merge-base failed: ${detail(found)}`);
+  if (found.code !== 0) throw new ToolOutputError(`git merge-base failed: ${detail(found)}`);
   const mergeBase = found.stdout.trim();
   const changes = await changesBetween(repoPath, mergeBase, tip);
   return changes.length === 0 ? null : { mergeBase, tip, changes };
@@ -153,7 +154,7 @@ async function refuseLinkedDataDir(
     }
   }
   const listed = await gitRun(repoPath, ['ls-tree', '-z', tip, '--', HAIVE_DATA_DIR], LITERAL);
-  if (listed.code !== 0) throw new Error(`git ls-tree failed: ${detail(listed)}`);
+  if (listed.code !== 0) throw new ToolOutputError(`git ls-tree failed: ${detail(listed)}`);
   const mode = listed.stdout.split(' ', 1)[0] ?? '';
   if (mode !== '' && mode !== '040000') {
     throw new Error(
@@ -176,13 +177,13 @@ async function buildTree(repoPath: string, edits: Edits): Promise<string> {
   const env = { GIT_INDEX_FILE: path.join(os.tmpdir(), name) };
   try {
     const read = await gitRun(repoPath, ['read-tree', edits.tip], env);
-    if (read.code !== 0) throw new Error(`git read-tree failed: ${detail(read)}`);
+    if (read.code !== 0) throw new ToolOutputError(`git read-tree failed: ${detail(read)}`);
     const update = await gitRun(repoPath, ['update-index', '--add', '-z', '--index-info'], env, {
       input: indexRecords(edits.changes),
     });
-    if (update.code !== 0) throw new Error(`git update-index failed: ${detail(update)}`);
+    if (update.code !== 0) throw new ToolOutputError(`git update-index failed: ${detail(update)}`);
     const tree = await gitRun(repoPath, ['write-tree'], env);
-    if (tree.code !== 0) throw new Error(`git write-tree failed: ${detail(tree)}`);
+    if (tree.code !== 0) throw new ToolOutputError(`git write-tree failed: ${detail(tree)}`);
     return tree.stdout.trim();
   } finally {
     await removeNoFollow(os.tmpdir(), name).catch(() => false);
@@ -207,7 +208,7 @@ async function stillOnTip(
     LITERAL,
     LISTING,
   );
-  if (res.code !== 0) throw new Error(`git diff-index failed: ${detail(res)}`);
+  if (res.code !== 0) throw new ToolOutputError(`git diff-index failed: ${detail(res)}`);
   const moved = new Set(parseRaw(res.stdout).map((c) => c.path));
   return changes.filter((c) => !moved.has(c.path));
 }
@@ -219,7 +220,7 @@ async function syncable(worktree: string, branch: string): Promise<boolean> {
   const head = await gitRun(worktree, ['symbolic-ref', '-q', 'HEAD']);
   // With -q only a detached HEAD exits 1; any other failure is git unable to read the worktree.
   if (head.code !== 0 && head.code !== 1)
-    throw new Error(`git symbolic-ref failed: ${detail(head)}`);
+    throw new ToolOutputError(`git symbolic-ref failed: ${detail(head)}`);
   return head.code === 0 && head.stdout.trim() === `refs/heads/${branch}`;
 }
 
@@ -250,7 +251,7 @@ async function planSync(
     LITERAL,
     LISTING,
   );
-  if (status.code !== 0) throw new Error(`git status failed: ${detail(status)}`);
+  if (status.code !== 0) throw new ToolOutputError(`git status failed: ${detail(status)}`);
   // Past the move the index differs from HEAD by design, so only an entry's worktree column marks an edit.
   const dirty = status.stdout
     .split('\0')
@@ -285,7 +286,7 @@ async function syncWorktree(plan: WorktreeSync, commit: string, preRevert: strin
       { input: Buffer.from(group.map((c) => c.path).join('\0'), 'latin1') },
     );
     if (res.code !== 0) {
-      throw new Error(`the worktree could not be brought to the new tip: ${detail(res)}`);
+      throw new ToolOutputError(`the worktree could not be brought to the new tip: ${detail(res)}`);
     }
   }
   if (plan.clean.length > 0) await handBackAfterMove(plan.dir, preRevert, true);
@@ -299,7 +300,7 @@ async function syncWorktree(plan: WorktreeSync, commit: string, preRevert: strin
       },
     );
     if (realigned.code !== 0) {
-      throw new Error(
+      throw new ToolOutputError(
         `the worktree's index could not be moved to the new tip: ${detail(realigned)}`,
       );
     }
@@ -423,13 +424,15 @@ async function moveBranch(ctx: RevertCtx, branch: string, revert: ProjectionReve
     revert.preRevertSha,
   ]);
   if (gitGaveNoAnswer(moved)) {
-    throw new Error(
+    throw new ToolOutputError(
       `could not tell whether ${branch} moved while its Haive files were being put back: ${detail(moved)}`,
     );
   }
   if (moved.code !== 0) {
     await dropRecord(ctx, revert.commit);
-    throw new Error(`${branch} moved while its Haive files were being put back: ${detail(moved)}`);
+    throw new ToolOutputError(
+      `${branch} moved while its Haive files were being put back: ${detail(moved)}`,
+    );
   }
 }
 
@@ -442,7 +445,8 @@ async function isAncestor(repoPath: string, commit: string, tip: string): Promis
     ['merge-base', '--is-ancestor', commit, tip],
     STORED_OBJECTS_GIT_ENV,
   );
-  if (res.code !== 0 && res.code !== 1) throw new Error(`git merge-base failed: ${detail(res)}`);
+  if (res.code !== 0 && res.code !== 1)
+    throw new ToolOutputError(`git merge-base failed: ${detail(res)}`);
   return res.code === 0;
 }
 
@@ -540,7 +544,7 @@ export async function revertHaiveProjectionsOnBranch(args: {
     ['commit-tree', tree, '-p', edits.tip, '-m', messageFor(edits.mergeBase, names)],
     Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY,
   );
-  if (made.code !== 0) throw new Error(`git commit-tree failed: ${detail(made)}`);
+  if (made.code !== 0) throw new ToolOutputError(`git commit-tree failed: ${detail(made)}`);
   const commit = made.stdout.trim();
   const result = { paths: names, commit, preRevertSha: edits.tip, mergeBase: edits.mergeBase };
   await record(ctx, branch, result);

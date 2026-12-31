@@ -968,9 +968,10 @@ function warnResyncOnce(
   );
 }
 // A thrown phase's message and stack can vary per attempt (pids, paths, durations), so a standing
-// fault keys on its phase and error class and code; the warn still logs the full reasons.
+// fault keys on its phase and error class and code. Nested errors need explicit serialization
+// because the logger only recognizes err at the top level.
 function standingReason(entry: Record<string, unknown>): unknown {
-  const error = entry.error as { type?: unknown; code?: unknown } | undefined;
+  const error = entry.err as { type?: unknown; code?: unknown } | undefined;
   if (!error) return entry;
   return { phase: entry.phase, type: error.type, code: error.code };
 }
@@ -1008,7 +1009,7 @@ export async function resyncHaiveProjections(
     return incomplete({
       phase: 'admission',
       reason: 'git_unreadable',
-      error: serializeError(err),
+      err: serializeError(err),
     });
   }
   let synced = true;
@@ -1034,7 +1035,7 @@ export async function resyncHaiveProjections(
     }
   } catch (err) {
     synced = false;
-    reasons.push({ phase: 'state', reason: safeErrorMessage(err), error: serializeError(err) });
+    reasons.push({ phase: 'state', err: serializeError(err) });
     await raiseMarkAfterFailure(db, schema.projectStateOutbox, repositoryId, markProjectStateDirty);
   }
   try {
@@ -1045,7 +1046,7 @@ export async function resyncHaiveProjections(
     }
   } catch (err) {
     synced = false;
-    reasons.push({ phase: 'plan', reason: safeErrorMessage(err), error: serializeError(err) });
+    reasons.push({ phase: 'plan', err: serializeError(err) });
     await raiseMarkAfterFailure(db, schema.planMirrorState, repositoryId, markPlanMirrorDirty);
   }
   if (synced) {
@@ -1056,8 +1057,7 @@ export async function resyncHaiveProjections(
       synced = false;
       reasons.push({
         phase: 'metadata',
-        reason: safeErrorMessage(err),
-        error: serializeError(err),
+        err: serializeError(err),
       });
     }
   }

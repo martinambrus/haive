@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   reviewWatermarkOrder,
   ReviewWatermarkGitError,
@@ -72,7 +73,7 @@ async function readStages(worktreePath: string, path: string): Promise<Map<Stage
   );
   const stages = new Map<Stage, Buffer>();
   if (listing.code !== 0)
-    throw new Error(
+    throw new ToolOutputError(
       `git ls-files -u failed in ${worktreePath}: ${(listing.stderr || listing.stdout).trim()}`,
     );
   for (const entry of listing.stdout.split('\0')) {
@@ -302,7 +303,7 @@ async function readStageNumbers(worktreePath: string, path: string): Promise<Set
     BYTES,
   );
   if (listing.code !== 0)
-    throw new Error(
+    throw new ToolOutputError(
       `git ls-files -u failed in ${worktreePath}: ${(listing.stderr || listing.stdout).trim()}`,
     );
   const stages = new Set<number>();
@@ -340,7 +341,7 @@ async function indexedInState(worktreePath: string): Promise<string[]> {
 async function mergeStateRecord(worktreePath: string): Promise<void> {
   const baseSha = await gitRun(worktreePath, ['merge-base', 'HEAD', 'MERGE_HEAD']);
   if (baseSha.code !== 0 && baseSha.code !== 1) {
-    throw new Error(
+    throw new ToolOutputError(
       `the merge base could not be found: ${(baseSha.stderr || baseSha.stdout).trim()}`,
     );
   }

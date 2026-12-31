@@ -1,3 +1,7 @@
+import { randomBytes } from 'node:crypto';
+import { safeErrorMessage, serializeError } from '@haive/shared/logger';
+import { ToolOutputError } from '../src/tool-output-error.js';
+import { fetchOrigin } from '../src/step-engine/base-sync.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as credentials from '../src/repo/credentials.js';
 import * as git from '../src/repo/git-push.js';
@@ -187,4 +191,13 @@ it('scrubs an echoed credential from the direct branch failure', async () => {
     reason: 'fast-forward failed: private stderr ***',
   });
   expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
+});
+
+it('keeps the tool output mark when scrubbing a fetch failure', async () => {
+  const { ctx, fetch } = await shallowSync(true);
+  const marker = randomBytes(16).toString('hex');
+  fetch.mockRejectedValueOnce(new ToolOutputError(`${marker} ${secret}`));
+  const error = await fetchOrigin(ctx, 'main', 'repo').catch((err: unknown) => err);
+  expect(safeErrorMessage(error)).toBe(`${marker} ***`);
+  expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
 });

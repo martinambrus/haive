@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
 import { smokeResult, type RunnerExecResult } from './runtime-smoke.js';
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
@@ -891,7 +892,7 @@ async function repairAptVersionPins(
 function ddevVersionConstraintError(output: string): Error {
   const detail =
     /(your DDEV version[^\n]*constraint[^\n]*)/i.exec(output)?.[1] ?? output.slice(-300);
-  return new Error(
+  return new ToolOutputError(
     `ddev start blocked by an incompatible ddev_version_constraint in .ddev/config.yaml. ` +
       `Relax it to a range (e.g. ">= v1.25.2 < v1.26.0") rather than an exact patch pin. ${detail}`,
   );
@@ -4330,7 +4331,7 @@ function ddevStartError(
     if (location && reason) cause = `${location}: ${reason}`;
   }
   const Failure = runnerPortClashed(output) ? DdevRunnerStartError : Error;
-  return Object.assign(new Failure(message), {
+  return Object.assign(withToolOutput(new Failure(message)), {
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,
   });
