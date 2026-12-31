@@ -233,7 +233,7 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
           ? 'Select any other files you want to commit. Unchecked files stay in the working copy.'
           : '',
         detected.knowledgeDiffArtifactPath
-          ? 'Review the changes below. If you edit a file you ticked, the form will reopen. Edits to files included automatically will stay uncommitted.'
+          ? 'Review the changes below. The form will reopen if an included file changes or another knowledge file becomes dirty.'
           : '',
         codeBlock(detected.statusSummary),
       ]
@@ -307,22 +307,24 @@ export const kbCommitStep: StepDefinition<KbCommitDetect, KbCommitApply> = {
     const shown = new Map(snapshot?.dirty.map((entry) => [entry.path, entry.identity]));
     const automatic = new Set(args.detected.automatic);
     const selected = new Set(args.autoSubmitted ? [] : values.additionalPaths);
+    const pending = new Set([...automatic, ...selected]);
+    const added: string[] = [];
     const paths: string[] = [];
     const left: string[] = [];
     for (const { path, identity } of current.dirty) {
-      if (shown.get(path) === identity && (automatic.has(path) || selected.has(path))) {
+      if (shown.get(path) === identity && pending.delete(path)) {
         paths.push(path);
-        selected.delete(path);
       } else {
+        if (!shown.has(path)) added.push(path);
         left.push(path);
       }
     }
-    // A selected path can disappear from status altogether. Check the unanswered
-    // selections too, before any file in this submission reaches the index.
-    if (selected.size) {
-      const changed = [...selected].filter((path) => shown.has(path));
+    // A reviewed path can disappear from status altogether. Check the whole
+    // decision before any file in this submission reaches the index.
+    if (!args.autoSubmitted && (pending.size || added.length)) {
+      const changed = [...pending].filter((path) => shown.has(path)).concat(added);
       throw new ReopenStepFormError(
-        'Nothing was committed. Review the changed selection again' +
+        'Nothing was committed. Review the changed knowledge files again' +
           (changed.length ? ' (' + listPaths(changed) + ')' : '') +
           '.',
         { notice: true, reuseFormValues: true },

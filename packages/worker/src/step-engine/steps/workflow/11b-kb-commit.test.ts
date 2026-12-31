@@ -266,17 +266,19 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
   });
 
-  it('leaves automatic files changed after detect and newly arrived files uncommitted', async ({
+  it('reopens a human submit for changed automatic files and new paths', async ({
     onTestFinished,
   }) => {
     const { dir, apply } = await review(onTestFinished);
     await write(dir, proposal, 'later');
     await write(dir, lesson, 'my note');
     await write(dir, KB + '/late.md', 'late');
-    const out = await apply();
-    expect(out.committed).toBe(false);
-    expect(out.summary).toContain('late.md');
-    expect(out.summary).toContain(lesson);
+    const before = await git(dir, ['ls-files', '-s']);
+    const decision = apply();
+    await expect(decision).rejects.toThrow('late.md');
+    await expect(decision).rejects.toThrow(lesson);
+    await expect(decision).rejects.toThrow(proposal);
+    expect(await git(dir, ['ls-files', '-s'])).toBe(before);
   });
 
   it.for([
