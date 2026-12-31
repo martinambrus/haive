@@ -3315,10 +3315,14 @@ it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
     await vi.runAllTimersAsync();
     const error = await failure;
     expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect(error).toMatchObject({
+      bootDetails: { reason: 'ddev_resume_failed', container: expect.any(String) },
+    });
     expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
     if (fault === 'changed')
       expect((error as Error).message).toContain('Runner changed during restart');
-    expect(LOG_DETAILS_ONLY in (error as Error)).toBe(false);
+    // The message carries Docker output for the person; logs keep only its type and code.
+    expect(LOG_DETAILS_ONLY in (error as Error)).toBe(true);
     expect(verbs().filter((verb) => verb === 'start')).toHaveLength(fault === 'inspect' ? 0 : 1);
     expect(verbs()).not.toContain('rm');
     expect(h.owed).toBe('saved');
@@ -3330,6 +3334,7 @@ it.each([
   ['Bind for 127.0.0.1:56101 failed: port is already allocated', DdevRunnerStartError],
   ['Bind for 127.0.0.1:8080 failed: port is already allocated', Error],
   ['Invalid project configuration in .ddev/config.yaml', Error],
+  ['Project hook failed: ' + randomBytes(16).toString('hex'), Error],
   ['Project hook failed: address already in use', Error],
 ] as const)('classifies a DDEV start failure after resume (%s)', async (stderr, expected) => {
   exitedRunner();
@@ -3343,6 +3348,10 @@ it.each([
   const error = await ensureDdevStarted(task, subpath).catch((cause: Error) => cause);
   expect(error.constructor).toBe(expected);
   expect(error).toMatchObject({ message: expect.stringContaining(stderr) });
+  expect(error).toMatchObject({
+    bootDetails: { reason: 'ddev_start_failed', container: expect.any(String), exitCode: 1 },
+  });
+  expect(serializeError(error)).toEqual({ type: expected.name });
   expect(h.exec.mock.calls.filter(([, args]) => args.at(-1)?.endsWith('ddev start'))).toHaveLength(
     1,
   );

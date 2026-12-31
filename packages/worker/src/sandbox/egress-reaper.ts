@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { INSTALL_LABEL, logger, ownsLabelValue } from '@haive/shared';
 import { spawnAndCollect } from './docker-runner.js';
 import { EGRESS_LABEL } from './egress-gateway.js';
@@ -25,7 +26,9 @@ export interface EgressReaperDeps {
 async function docker(args: string[]): Promise<string> {
   const r = await spawnAndCollect('docker', args, { timeoutMs: DOCKER_TIMEOUT_MS });
   if (r.exitCode !== 0) {
-    throw new Error(`docker ${args[0]} failed: exit ${r.exitCode}, ${r.stderr.slice(-300)}`);
+    throw new ToolOutputError(
+      `docker ${args[0]} failed: exit ${r.exitCode}, ${r.stderr.slice(-300)}`,
+    );
   }
   return r.stdout;
 }

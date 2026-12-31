@@ -1,3 +1,4 @@
+import { withToolOutput } from '../../../tool-output-error.js';
 import { createCredentialLineRedactor, redactCredentialText } from '@haive/shared/credential-scan';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,7 +36,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { appOutputFailureReason, scrubAppOutput } from '../../../sandbox/boot-failure.js';
+import { appOutputFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
@@ -275,12 +276,16 @@ async function ensureAppServingInner(
 
 // The runner can still host the agent's desktop when its app is broken.
 export class AppDidNotAnswerError extends Error {
+  readonly bootDetails;
+
   constructor(
     readonly handle: AppRunnerHandle,
     reason?: string,
   ) {
     super('The app did not answer after relaunch.' + (reason ? ' ' + reason : ''));
     this.name = 'AppDidNotAnswerError';
+    this.bootDetails = { reason: 'app_unresponsive', container: handle.container };
+    if (reason) withToolOutput(this);
   }
 }
 
@@ -291,7 +296,7 @@ export async function ensureAppRunnerServing(
   app: RecordedApp,
 ): Promise<void> {
   const { answered, reason } = await runRelaunch(ctx, handle, app, { anyStatus: true }).catch(
-    (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir),
+    (err: unknown) => rethrowRelaunchFailure(err, handle.projectDir, handle.container),
   );
   throwIfStopped(ctx);
   if (!answered) throw new AppDidNotAnswerError(handle, reason);
@@ -389,12 +394,19 @@ export async function launchRecordedApp(
   // A replay reports only that its base did not answer; its output is never shown.
   if (probe?.fresh) return { answered: false };
   ctx.logger.warn(
-    { taskId: ctx.taskId, logTail: scrubAppOutput(logTail) },
+    { taskId: ctx.taskId, container: handle.container, reason: 'app_unresponsive' },
     'app did not respond after relaunch',
   );
   // A failed install is advisory if the app still starts. Only surface the
   // output once silence is confirmed, scrubbing before taking a panel line.
-  const reason = appOutputFailureReason(installFailure.trim() || logTail, handle.projectDir);
+  const install = appOutputFailureReason(installFailure, handle.projectDir);
+  const launch = appOutputFailureReason(logTail, handle.projectDir);
+  // Panels take the first line. The step can also show the rest of the launch tail.
+  let reason = install || launch;
+  if (install && launch) {
+    const tail = scrubBootOutput(logTail, handle.projectDir).trim();
+    reason = install + '\n' + launch + (tail === launch ? '' : '\n' + tail);
+  }
   return { answered: false, reason };
 }
 

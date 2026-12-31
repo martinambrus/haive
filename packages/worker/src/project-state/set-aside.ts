@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   withProjectionMove,
   holdProjectionMove,
@@ -190,7 +191,8 @@ async function dirtyProjections(repoPath: string): Promise<{ paths: string[]; un
     HAIVE_DATA_FILES.plan,
     HAIVE_DATA_FILES.planMarkdown,
   ]);
-  if (res.code !== 0) throw new Error(`git status failed: ${res.stderr.trim().slice(0, 300)}`);
+  if (res.code !== 0)
+    throw new ToolOutputError(`git status failed: ${res.stderr.trim().slice(0, 300)}`);
   const paths = new Set<string>();
   // status --ignored lists an ignored directory whole; ls-files names each file in it.
   const ignored = await gitRun(repoPath, [
@@ -206,7 +208,7 @@ async function dirtyProjections(repoPath: string): Promise<{ paths: string[]; un
     HAIVE_DATA_FILES.planMarkdown,
   ]);
   if (ignored.code !== 0) {
-    throw new Error(`git ls-files failed: ${ignored.stderr.trim().slice(0, 300)}`);
+    throw new ToolOutputError(`git ls-files failed: ${ignored.stderr.trim().slice(0, 300)}`);
   }
   for (const path of ignored.stdout.split('\0')) if (path.length > 0) paths.add(path);
   let unmerged = false;
@@ -968,9 +970,10 @@ function warnResyncOnce(
   );
 }
 // A thrown phase's message and stack can vary per attempt (pids, paths, durations), so a standing
-// fault keys on its phase and error class and code; the warn still logs the full reasons.
+// fault keys on its phase and error class and code. Nested errors need explicit serialization
+// because the logger only recognizes err at the top level.
 function standingReason(entry: Record<string, unknown>): unknown {
-  const error = entry.error as { type?: unknown; code?: unknown } | undefined;
+  const error = entry.err as { type?: unknown; code?: unknown } | undefined;
   if (!error) return entry;
   return { phase: entry.phase, type: error.type, code: error.code };
 }
@@ -1008,7 +1011,7 @@ export async function resyncHaiveProjections(
     return incomplete({
       phase: 'admission',
       reason: 'git_unreadable',
-      error: serializeError(err),
+      err: serializeError(err),
     });
   }
   let synced = true;
@@ -1034,7 +1037,7 @@ export async function resyncHaiveProjections(
     }
   } catch (err) {
     synced = false;
-    reasons.push({ phase: 'state', reason: safeErrorMessage(err), error: serializeError(err) });
+    reasons.push({ phase: 'state', err: serializeError(err) });
     await raiseMarkAfterFailure(db, schema.projectStateOutbox, repositoryId, markProjectStateDirty);
   }
   try {
@@ -1045,7 +1048,7 @@ export async function resyncHaiveProjections(
     }
   } catch (err) {
     synced = false;
-    reasons.push({ phase: 'plan', reason: safeErrorMessage(err), error: serializeError(err) });
+    reasons.push({ phase: 'plan', err: serializeError(err) });
     await raiseMarkAfterFailure(db, schema.planMirrorState, repositoryId, markPlanMirrorDirty);
   }
   if (synced) {
@@ -1056,8 +1059,7 @@ export async function resyncHaiveProjections(
       synced = false;
       reasons.push({
         phase: 'metadata',
-        reason: safeErrorMessage(err),
-        error: serializeError(err),
+        err: serializeError(err),
       });
     }
   }
@@ -1360,7 +1362,7 @@ export async function putBackAfterFailure(
     logger.error(
       {
         err: putErr,
-        failure: safeErrorMessage(err),
+        failure: serializeError(err),
         repositoryId,
         paths,
       },
@@ -1390,7 +1392,7 @@ export async function recoverAfterMoveFailure(
   if (head.code !== 0 || head.stdout.trim() !== before) {
     if (head.code !== 0) {
       logger.warn(
-        { repositoryId, head: (head.stderr || head.stdout).trim().split('\n')[0] },
+        { repositoryId, code: head.code, reason: head.noExit ?? 'head_read_failed' },
         'HEAD not readable after a failed move; re-syncing instead of putting files back',
       );
     }
@@ -1408,7 +1410,8 @@ export async function recoverAfterMoveFailure(
 /** A path's index entry as `mode sha`, or null when nothing is staged there. */
 async function indexEntry(repoPath: string, path: string): Promise<string | null> {
   const res = await gitRun(repoPath, ['ls-files', '-s', '-z', '--', literal(path)]);
-  if (res.code !== 0) throw new Error(`git ls-files failed: ${res.stderr.trim().slice(0, 300)}`);
+  if (res.code !== 0)
+    throw new ToolOutputError(`git ls-files failed: ${res.stderr.trim().slice(0, 300)}`);
   const m = /^(\d+) ([0-9a-f]+) 0\t/.exec(res.stdout);
   return m ? `${m[1]} ${m[2]}` : null;
 }
@@ -1439,7 +1442,7 @@ async function indexToHeadPatch(repoPath: string, path: string): Promise<Buffer>
   );
   if (res.code !== 0) {
     const why = res.stderr.trim().slice(0, 300);
-    throw new Error(
+    throw new (res.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? Error : ToolOutputError)(
       res.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
         ? `the staged copy of ${path} is too large to set aside`
         : `git diff failed: ${why}`,
@@ -1490,13 +1493,14 @@ async function swapIndexEntry(
   const res = await applyIndexPatch(repoPath, patch, reverse);
   const now = await indexEntry(repoPath, path);
   if (res.code !== 0) {
-    if (now === from) throw new Error(`git apply failed: ${res.stderr.trim().slice(0, 300)}`);
+    if (now === from)
+      throw new ToolOutputError(`git apply failed: ${res.stderr.trim().slice(0, 300)}`);
     return false;
   }
   if (now === to) return true;
   const undo = await applyIndexPatch(repoPath, patch, !reverse);
   if (undo.code !== 0 && (await indexEntry(repoPath, path)) === now) {
-    throw new Error(
+    throw new ToolOutputError(
       `git apply could not undo a blended index entry: ${undo.stderr.trim().slice(0, 300)}`,
     );
   }

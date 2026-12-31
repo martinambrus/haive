@@ -5,6 +5,7 @@ import postgres from 'postgres';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   LOG_DETAILS_ONLY,
+  SERIALIZE_CAUSE,
   logger,
   serializeError,
   safeErrorDetails,
@@ -264,4 +265,19 @@ it('does not associate an unrelated aggregate code with a bound query lacking a 
   expect(JSON.parse(lines[0]!).err).toEqual({ type: 'AggregateError', query });
   expect(transported.message).toBe('Database operation failed');
   assertSafe([lines, transported.message, transported.stack]);
+});
+
+it('keeps only structural cause details for a custom wrapper around marked output', () => {
+  const lines = capture();
+  const cause = Object.assign(new TypeError(secret), { [LOG_DETAILS_ONLY]: true, code: 23 });
+  const err = Object.assign(new Error(secret, { cause }), {
+    [SERIALIZE_CAUSE]: () => ({ message: secret }),
+  });
+  logger.warn({ err }, 'boot failed');
+  assertSafe(lines);
+  expect(JSON.parse(lines[0]!).err).toEqual({
+    type: 'Error',
+    code: 23,
+    cause: { name: 'TypeError', code: 23 },
+  });
 });

@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { taskRunnerId } from './runner-probe.js';
 import { spawn } from 'node:child_process';
@@ -67,7 +68,7 @@ async function exportDdevDatabaseOnce(
         if (code === 0 && !timedOut) resolve();
         else
           reject(
-            new Error(
+            new ToolOutputError(
               `DDEV database export ${timedOut ? 'timed out' : `failed (${code})`}: ${stderr}`,
             ),
           );

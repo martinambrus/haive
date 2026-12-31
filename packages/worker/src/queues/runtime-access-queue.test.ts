@@ -5,6 +5,7 @@ import {
   appRunnerName,
   ddevRunnerName,
 } from '@haive/shared';
+import { bootFailureDetails } from '../sandbox/boot-failure.js';
 import { appRunnerExec } from '../sandbox/app-runner.js';
 import { DdevRestoreRefused, runnerExec } from '../sandbox/ddev-runner.js';
 import {
@@ -946,7 +947,9 @@ describe('a replacement that did not run', () => {
       stderr: 'open /repos/' + SUBPATH + '/app.js:7 from /host/private',
     });
 
-    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('open app.js:7 from [path]');
+    const err = await runRunnerAccessJob(TASK).catch((e: unknown) => e);
+    expect(err).toMatchObject({ message: 'open app.js:7 from [path]' });
+    expect(bootFailureDetails(err)).toEqual({ container: APP, reason: 'spawn_failed' });
     expect(h.state.owed.has(TASK)).toBe(true);
   });
 
@@ -954,7 +957,9 @@ describe('a replacement that did not run', () => {
     appRunner();
     h.state.unanswered = true;
 
-    await expect(runRunnerAccessJob(TASK)).rejects.toThrow('did not answer');
+    const err = await runRunnerAccessJob(TASK).catch((e: unknown) => e);
+    expect(err).toMatchObject({ message: expect.stringContaining('did not answer') });
+    expect(bootFailureDetails(err)).toEqual({ container: APP, reason: 'app_unresponsive' });
     expect(h.state.owed.has(TASK)).toBe(true);
 
     h.state.unanswered = false;

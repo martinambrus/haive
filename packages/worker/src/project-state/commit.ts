@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { HAIVE_DATA_FILES, logger } from '@haive/shared';
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import type { HaiveDataRefusal } from '@haive/shared/haive-data';
@@ -64,7 +65,7 @@ export async function commitHaiveProjections(args: {
     unreadable,
   );
   if (head.code !== 0 && head.code !== 1)
-    unreadable(new Error(`git HEAD read failed: ${head.stderr || head.stdout}`));
+    unreadable(new ToolOutputError(`git HEAD read failed: ${head.stderr || head.stdout}`));
   const parent = head.code === 0 ? head.stdout.trim() : null;
   if (args.expectedHead !== undefined && parent !== args.expectedHead)
     unreadable(new Error('project state push HEAD changed before its commit'));
@@ -100,7 +101,9 @@ export async function commitHaiveProjections(args: {
       `:(literal)${PROJECT_STATE_DIR}/`,
     ]).catch(unreadable);
     if (additions.code !== 0)
-      unreadable(new Error(`git index read failed: ${additions.stderr || additions.stdout}`));
+      unreadable(
+        new ToolOutputError(`git index read failed: ${additions.stderr || additions.stdout}`),
+      );
     for (const name of additions.stdout.split('\0').filter(Boolean)) {
       const rel = name.slice(PROJECT_STATE_DIR.length + 1);
       if (current.has(rel)) continue;
@@ -129,7 +132,9 @@ export async function commitHaiveProjections(args: {
         unreadable,
       );
       if (tree.code !== 0)
-        unreadable(new Error(`git plan entry read failed: ${tree.stderr || tree.stdout}`));
+        unreadable(
+          new ToolOutputError(`git plan entry read failed: ${tree.stderr || tree.stdout}`),
+        );
       if (tree.stdout) plan.remove.push(rel);
       else {
         // A prior Save may have committed this deletion without syncing the real index. The
@@ -142,7 +147,9 @@ export async function commitHaiveProjections(args: {
           `:(literal)${rel}`,
         ]).catch(unreadable);
         if (indexed.code !== 0)
-          unreadable(new Error(`git plan index read failed: ${indexed.stderr || indexed.stdout}`));
+          unreadable(
+            new ToolOutputError(`git plan index read failed: ${indexed.stderr || indexed.stdout}`),
+          );
         if (indexed.stdout.split('\0').includes(rel)) plan.remove.push(rel);
       }
     }

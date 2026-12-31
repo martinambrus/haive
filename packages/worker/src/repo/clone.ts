@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { onChildText } from '../child-output.js';
 import { withPlanCheckoutAccess } from './checkout-access-scope.js';
 import { suspendCheckoutSessions } from './interactive-checkout.js';
@@ -112,7 +113,7 @@ export async function gitClone(
     const msg = hasAmbiguousGitUserinfo(url)
       ? 'Git could not use the withheld remote address.'
       : scrubSecret(result.stderr, auth?.secret ?? null).trim();
-    throw new Error(`git clone failed (exit ${result.code}): ${msg}`);
+    throw new ToolOutputError(`git clone failed (exit ${result.code}): ${msg}`);
   }
 }
 
@@ -453,7 +454,7 @@ export function copyTree(src: string, dest: string): Promise<void> {
         resolve();
         return;
       }
-      reject(new Error(`cp -a failed (exit ${code}): ${stderr.trim()}`));
+      reject(new ToolOutputError(`cp -a failed (exit ${code}): ${stderr.trim()}`));
     });
   });
 }
@@ -687,14 +688,14 @@ export async function extractArchive(
           try {
             // exit 1 = warnings only (a non-ASCII filename header mismatch); files are still
             // extracted.
-            const { exitCode, stderr } = await runTool(
+            const { exitCode } = await runTool(
               'unzip',
               ['-q', '-o', childFd(FIRST_SLOT + 1), '-d', childFd(FIRST_SLOT)],
               { fds: [inner, readable.fh], okExits: [0, 1] },
             );
             if (exitCode !== 0) {
               logger.warn(
-                { cmd: 'unzip', exit: exitCode, stderr: stderr.trim() },
+                { cmd: 'unzip', exit: exitCode, reason: 'archive_warning' },
                 'extract completed with warnings',
               );
             }
@@ -916,7 +917,9 @@ export async function handleExtract(
 async function gitRun(cwd: string, args: string[], env?: Record<string, string>): Promise<void> {
   const result = await boundedGitRun(cwd, args, env);
   if (result.code !== 0) {
-    throw new Error(`git ${args[0]} failed (exit ${result.code}): ${result.stderr.trim()}`);
+    throw new ToolOutputError(
+      `git ${args[0]} failed (exit ${result.code}): ${result.stderr.trim()}`,
+    );
   }
 }
 

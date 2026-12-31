@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { buildCredentialHelper, originGitRun, scrubSecret } from './git-push.js';
 import { bundleGitAuth } from './bundle-git.js';
 import { redactGitUrl } from '@haive/shared/schemas';
@@ -62,7 +63,9 @@ export function bundleArchiveRel(
 export async function gitRevParseHead(cwd: string): Promise<string> {
   const res = await gitRun(cwd, ['rev-parse', 'HEAD']);
   if (res.code !== 0) {
-    throw new Error(`git rev-parse failed (exit ${res.noExit ?? res.code}): ${res.stderr.trim()}`);
+    throw new ToolOutputError(
+      `git rev-parse failed (exit ${res.noExit ?? res.code}): ${res.stderr.trim()}`,
+    );
   }
   return res.stdout.trim();
 }
@@ -84,7 +87,7 @@ async function gitFetchAndCheckout(
   );
   if (res.code !== 0) {
     const msg = scrubSecret(res.stderr, auth.secret).trim();
-    throw new Error(`git pull failed (exit ${res.noExit ?? res.code}): ${msg}`);
+    throw new ToolOutputError(`git pull failed (exit ${res.noExit ?? res.code}): ${msg}`);
   }
 }
 
@@ -387,7 +390,7 @@ export async function handleIngestGit(
     const msg = boundQueryError(err) ? safeMessage : scrubSecret(safeMessage, secret);
     await setBundleFailed(db, bundle.id, msg);
     // Bound errors keep their structure for the queue's safe SQLSTATE/class logging.
-    if (msg !== safeMessage) throw new Error(msg);
+    if (msg !== safeMessage) throw new ToolOutputError(msg);
     throw err;
   }
 }

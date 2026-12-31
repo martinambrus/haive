@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { fixtureBase, networkGitArgs } from '../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -11,11 +12,12 @@ import {
 } from '@haive/shared/project-state';
 import type { ProjectStateRecord } from '@haive/shared/project-state';
 import { killGit, type KilledGit } from '../../test/support/kill-git.js';
-import { conflictedPaths, ensurePlanMergeWorktree, mergeOriginInto } from './merge.js';
+import * as gitPush from '../repo/git-push.js';
+import { headCommit, conflictedPaths, ensurePlanMergeWorktree, mergeOriginInto } from './merge.js';
 import { resolveHaiveProjectionConflicts } from './projection-merge.js';
 
 import { failGit } from '../../test/support/fake-git.js';
-import { logger } from '@haive/shared/logger';
+import { logger, safeErrorMessage, serializeError } from '@haive/shared/logger';
 
 const exec = promisify(execFile);
 const IDENT = {
@@ -214,7 +216,8 @@ it('a failed blob warns and keeps the plan unmerged', async () => {
   expect(warning).toHaveBeenCalledWith(
     expect.objectContaining({
       path: PLAN_JSON,
-      detail: expect.stringContaining('simulated failure'),
+      code: 128,
+      reason: 'blob_read_failed',
     }),
     expect.stringMatching(/blob.*could not be read/),
   );
@@ -288,7 +291,8 @@ it.each([
       expect.objectContaining({
         path: file,
         operation,
-        detail: expect.stringContaining('simulated failure'),
+        code: 128,
+        reason: 'write_failed',
       }),
       expect.stringMatching(/projection.*failed/),
     );
@@ -316,8 +320,17 @@ it('a failed markdown render write warns without claiming plan.json gave nothing
     expect.objectContaining({
       path: md,
       operation: 'hash-object',
-      detail: expect.stringContaining('simulated failure'),
+      code: 128,
+      reason: 'write_failed',
     }),
     expect.stringMatching(/projection.*failed/),
   );
+});
+
+it('keeps the failed HEAD read for the step and out of logs', async () => {
+  const marker = randomBytes(16).toString('hex');
+  vi.spyOn(gitPush, 'gitRun').mockResolvedValueOnce({ code: 128, stderr: marker, stdout: '' });
+  const error = await headCommit('/fixture').catch((err: unknown) => err);
+  expect(safeErrorMessage(error)).toBe(`git rev-parse HEAD failed in /fixture: ${marker}`);
+  expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
 });

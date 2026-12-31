@@ -709,7 +709,7 @@ describe('browser base reproduction', () => {
       ).kind,
     ).toBe('inconclusive');
   });
-  it('keeps only the error class and a bounded, redacted receiver diagnostic', async () => {
+  it('keeps only the error class, receiver reason and exit code', async () => {
     const { randomBytes } = await import('node:crypto');
     const { ReplayTransferError } = await import('../../../sandbox/browser-base-runner.js');
     const secret = randomBytes(24).toString('hex');
@@ -720,12 +720,13 @@ describe('browser base reproduction', () => {
     expect(failure).toMatchObject({ kind: 'inconclusive', errorClass: 'TypeError' });
     expect(JSON.stringify(failure)).not.toContain(secret);
     const transfer = await withReplayDeadline(signal, async () => {
-      throw new ReplayTransferError('ENOSPC\nPASSWORD=' + secret + '\n' + 'x'.repeat(2048));
+      throw new ReplayTransferError('EEXIST: ' + secret, 1);
     });
     expect(transfer).toMatchObject({
       kind: 'inconclusive',
       errorClass: 'ReplayTransferError',
-      receiverStderr: expect.stringContaining('ENOSPC'),
+      receiverExitCode: 1,
+      receiverReason: 'already_exists',
     });
     expect(JSON.stringify(transfer)).not.toContain(secret);
     expect(JSON.stringify(transfer).length).toBeLessThan(800);

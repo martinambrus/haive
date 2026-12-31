@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
@@ -58,7 +59,12 @@ import {
 } from './merge-dir-claim.js';
 
 /** Expected local git failures end this attempt immediately; a person can repair and retry. */
-class UndoGitError extends Error {}
+class UndoGitError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    withToolOutput(this);
+  }
+}
 const gitFailureReason = (summary: string, error: unknown, secret?: string | null) => {
   // Sanitize the original structure before converting it to persisted display copy.
   // Known secrets first, then paths (error-diagnostics.md): a path scrub can split a secret.

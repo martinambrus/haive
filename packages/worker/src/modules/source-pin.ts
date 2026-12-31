@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
@@ -127,7 +128,7 @@ export function modulePinError(error: unknown, hostDir: string): Error {
     failure.signal ||
     failure.code ||
     safeErrorMessage(error);
-  return new Error(
+  return new ToolOutputError(
     'Module pin failed: ' + scrubErrorPaths(String(detail).split(hostDir).join('[path]')),
   );
 }

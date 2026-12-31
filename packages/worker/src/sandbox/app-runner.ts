@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
 export { replayName };
 import {
@@ -457,12 +458,21 @@ export async function ensureAppRunnerStarted(
     if (listeners.size === 0) log.info({ taskId }, line);
     for (const listen of listeners) listen(line);
   };
-  const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(appRunnerName(taskId), () => {
+  const container = appRunnerName(taskId);
+  const boot: Promise<AppRunnerHandle> = withAppRunnerTurn(container, () => {
     // The wait for a turn takes no signal; a caller stopped meanwhile must not replace or boot.
     if (signal?.aborted) throw new RuntimeSlotAbortedError(taskId);
     return withSubpathInteractiveCheckout(repoSubpath, () =>
       ensureAppRunnerStartedInner(taskId, repoSubpath, imageTag, appPort, { ...opts, onProgress }),
-    );
+    ).catch((err: unknown) => {
+      // Replacement can fail before the new container starts. Keep log context
+      // out of the enumerable fields shared by all callers waiting for this boot.
+      if (err instanceof Error && Object.isExtensible(err) && !('bootDetails' in err))
+        Object.defineProperty(err, 'bootDetails', {
+          value: { reason: 'app_start_failed', container },
+        });
+      throw err;
+    });
   }).finally(() => {
     if (inFlightAppRunnerBoots.get(taskId)?.boot === boot) inFlightAppRunnerBoots.delete(taskId);
   });
@@ -779,7 +789,9 @@ export async function launchAppInRunner(
 export async function startBrowserDesktop(handle: AppRunnerHandle): Promise<void> {
   const res = await appRunnerExec(handle, 'start-browser-desktop.sh', { timeoutMs: 60_000 });
   if (res.exitCode !== 0) {
-    throw new Error(`browser desktop failed to start: ${scrubAppOutput(res.output).slice(-1000)}`);
+    throw new ToolOutputError(
+      `browser desktop failed to start: ${scrubAppOutput(res.output).slice(-1000)}`,
+    );
   }
   // See the ddev-runner twin: the surcharge is charged while the desktop is up, not from create.
   await markBrowserDesktopUp(handle.container);

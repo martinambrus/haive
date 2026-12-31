@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,7 +32,7 @@ export async function nestedRepositoryHead(
     if (res.code === 1) return { commit: null };
     const sha = res.stdout.trim();
     if (res.code !== 0 || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha)) {
-      throw new Error(
+      throw new ToolOutputError(
         `Nested repository HEAD could not be read at ${rel}: ${res.stderr || res.stdout}`,
       );
     }

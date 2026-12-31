@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
 import { smokeResult, type RunnerExecResult } from './runtime-smoke.js';
 import { cleanupAbsentRunner, removeRuntimeRunner } from './runtime-runner-removal.js';
@@ -17,7 +18,6 @@ import {
 } from './checkout-identity.js';
 import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js';
 import { bootFailureReason, scrubBootOutput } from './boot-failure.js';
-import { withToolOutput } from '../tool-output-error.js';
 import {
   requireRunnerPresence,
   RunnerProbeError,
@@ -891,7 +891,7 @@ async function repairAptVersionPins(
 function ddevVersionConstraintError(output: string): Error {
   const detail =
     /(your DDEV version[^\n]*constraint[^\n]*)/i.exec(output)?.[1] ?? output.slice(-300);
-  return new Error(
+  return new ToolOutputError(
     `ddev start blocked by an incompatible ddev_version_constraint in .ddev/config.yaml. ` +
       `Relax it to a range (e.g. ">= v1.25.2 < v1.26.0") rather than an exact patch pin. ${detail}`,
   );
@@ -3937,15 +3937,19 @@ async function waitForNestedDocker(
   return false;
 }
 
-function resumeFailure(cause: unknown, projectDir: string): Error {
+function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHandle): Error {
+  const bootDetails = { reason: 'ddev_resume_failed', container };
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
   if (cause instanceof DdevRestoreRefused)
-    return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
+    return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint, bootDetails });
   // Resume only verifies and starts the outer runner and updates Haive's restore
   // record. The project's own DDEV start runs later, after resume succeeds.
-  return Object.assign(new DdevRunnerStartError(message, { cause }), { bootHint });
+  return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), {
+    bootHint,
+    bootDetails,
+  });
 }
 
 async function verifyDdevRunner(
@@ -4020,7 +4024,7 @@ async function resumeDdevRunner(
   } catch (cause) {
     scope.throwIfAborted();
     if (cause instanceof RunnerProbeError) throw cause;
-    throw resumeFailure(cause, handle.projectDir);
+    throw resumeFailure(cause, handle);
   }
 }
 
@@ -4117,10 +4121,7 @@ async function ensureDdevStartedInner(
   await removeOverridesInTurn(anchor, rel ? rel + '/' : '');
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
-    throw resumeFailure(
-      new DdevRunnerStartError('The restarted runner is unavailable'),
-      existing.projectDir,
-    );
+    throw resumeFailure(new DdevRunnerStartError('The restarted runner is unavailable'), existing);
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
@@ -4223,8 +4224,8 @@ async function ensureDdevStartedInner(
           `ddev start failed (runner ${existing.container} and its database kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since)`,
           warm.output,
         ),
-        existing.projectDir,
-        warm.output,
+        existing,
+        warm,
         'warm',
       );
     }
@@ -4277,7 +4278,7 @@ async function ensureDdevStartedInner(
       }
       if (start.exitCode !== 0) {
         const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-        throw ddevStartError(message, handle.projectDir, start.output, 'cold');
+        throw ddevStartError(message, handle, start, 'cold');
       }
       // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
       // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -4305,8 +4306,8 @@ function runnerPortClashed(output: string): boolean {
  *  VNC close frame only 123 bytes, so put the file and cause first. */
 function ddevStartError(
   message: string,
-  projectDir: string,
-  output: string,
+  { projectDir, container }: DdevRunnerHandle,
+  { output, exitCode }: DdevCommandResult,
   phase: 'warm' | 'cold',
 ): Error {
   const bootHint = phase === 'warm' ? 'Runner & DB kept. Rebuild DDEV starts over.' : undefined;
@@ -4330,7 +4331,8 @@ function ddevStartError(
     if (location && reason) cause = `${location}: ${reason}`;
   }
   const Failure = runnerPortClashed(output) ? DdevRunnerStartError : Error;
-  return Object.assign(new Failure(message), {
+  return Object.assign(withToolOutput(new Failure(message)), {
+    bootDetails: { reason: 'ddev_start_failed', container, exitCode },
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,
   });
@@ -4580,7 +4582,7 @@ async function reconcileDdevAccess(
       const refusal = outdated
         ? 'Cannot recreate the DDEV runner with updated mounts: database snapshot failed. The runner and its database were kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since.'
         : 'Cannot change DDEV browser access: database snapshot failed.';
-      throw new Error(`${refusal} ${snapshot.output.slice(-1500)}`);
+      throw new ToolOutputError(`${refusal} ${snapshot.output.slice(-1500)}`);
     }
     accessSnapshot = parseAccessSnapshotResult(key, snapshot.output);
   }
@@ -4661,7 +4663,7 @@ async function cleanupAccessSnapshot(
     onLine: opts.onProgress,
   });
   if (result.exitCode !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `Cannot remove superseded DDEV access snapshot ${name}: ${result.output.slice(-1500)}`,
     );
   }
@@ -5803,7 +5805,7 @@ async function runnerExecOnce(
 export async function startBrowserDesktop(handle: DdevRunnerHandle): Promise<void> {
   const res = await runnerExec(handle, 'start-browser-desktop.sh', { timeoutMs: 60_000 });
   if (res.exitCode !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `browser desktop failed to start: ${scrubBootOutput(res.output, handle.projectDir).slice(-1000)}`,
     );
   }

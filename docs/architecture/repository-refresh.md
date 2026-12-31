@@ -30,7 +30,7 @@ probe is not proof alone, since a broken branch ref exits 1 too: `provesUnbornHe
 missing or invalid metadata before it can justify a rebuild. A corrupt config, unreadable metadata,
 external git dir or a command that gave no answer is unknown. That path ends in `error`, moves
 nothing and does not import mirrors from an unchecked tree. When git returned an error status, the
-message says repair is needed before Retry can help; git stderr goes to the diagnostic log. The
+message says repair is needed before Retry can help and the diagnostic log records the exit code. The
 structural proofs and exit-code distinctions were checked with git 2.43.0 and 2.54.0.
 
 Before moving an unusable checkout, a folder source must itself pass the same usable-checkout proof,

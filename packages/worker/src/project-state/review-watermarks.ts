@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import {
   REVIEW_WATERMARK_KEYS,
   reviewWatermarks,
@@ -6,7 +7,12 @@ import {
 import { gitRun } from '../repo/git-exec.js';
 import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
 
-export class ReviewWatermarkGitError extends Error {}
+export class ReviewWatermarkGitError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    withToolOutput(this);
+  }
+}
 export class ReviewWatermarkUnavailableError extends Error {}
 
 /** Only exit 1 means not an ancestor. Broken/unreadable Git must hold the import. */

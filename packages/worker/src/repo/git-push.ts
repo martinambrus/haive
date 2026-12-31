@@ -74,7 +74,7 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
       const output = redactGitText(res.stderr || res.stdout)
         .trim()
         .slice(0, 500);
-      throw new Error(`git remote get-url origin failed in ${cwd}: ${output}`);
+      throw new ToolOutputError(`git remote get-url origin failed in ${cwd}: ${output}`);
     }
     const urls = res.stdout.trim().split('\n');
     for (const url of urls) {

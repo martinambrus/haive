@@ -13,7 +13,6 @@ import {
   readThreadStart,
   readTurnId,
   spawnFailureDetail,
-  stderrTailDetail,
   type CodexAppServerStage,
 } from '../cli-executor/codex-app-server.js';
 import type { BaseCliAdapter } from './base-adapter.js';
@@ -60,18 +59,23 @@ export type CodexAppServerProbeOutcome =
   | { kind: 'supported'; binaryVersion: string | null }
   | {
       kind: 'unsupported';
+      reason?: 'timed_out';
       stage: CodexAppServerStage;
+      exitCode?: number | null;
       detail: string;
       binaryVersion: string | null;
     }
   /** Nothing was learned about codex: record no verdict and let the next dispatch probe again. */
-  | { kind: 'inconclusive'; detail: string };
+  | {
+      kind: 'inconclusive';
+      reason: 'turn_ended' | 'spawn_failed' | 'docker_failed';
+      exitCode?: number | null;
+    };
 
 export interface ProbeProcessResult {
   exitCode: number | null;
   stderr: string;
   error?: string;
-  timedOut: boolean;
 }
 
 /** Starts the app-server. Must hand over stdin once it is open, feed every stdout chunk, and
@@ -156,7 +160,7 @@ export async function runCodexAppServerProbe(
     if (turnCompleted) {
       return finish({
         kind: 'inconclusive',
-        detail: 'the probe turn ended before its steer was answered',
+        reason: 'turn_ended',
       });
     }
     fail('steer', steer.ok ? 'answered for a different turn' : steer.detail);
@@ -214,7 +218,13 @@ export async function runCodexAppServerProbe(
   };
 
   const deadline = setTimeout(() => {
-    fail(state.stage, `no answer within ${Math.round(timeoutMs / 1000)} s`);
+    finish({
+      kind: 'unsupported',
+      reason: 'timed_out',
+      stage: state.stage,
+      detail: `no answer within ${Math.round(timeoutMs / 1000)} s`,
+      binaryVersion,
+    });
     abort.abort();
   }, timeoutMs);
 
@@ -235,9 +245,8 @@ export async function runCodexAppServerProbe(
     if (processResult.error !== undefined || processResult.exitCode === DOCKER_RUN_FAILED_EXIT) {
       state.outcome = {
         kind: 'inconclusive',
-        detail:
-          processResult.error ??
-          (stderrTailDetail(processResult.stderr) || 'docker could not start the probe container'),
+        exitCode: processResult.exitCode,
+        reason: processResult.error !== undefined ? 'spawn_failed' : 'docker_failed',
       };
     } else if (state.stage === 'spawn' || state.stage === 'initialize') {
       // The binary exited without answering `initialize`. A codex that has no app-server
@@ -245,6 +254,7 @@ export async function runCodexAppServerProbe(
       state.outcome = {
         kind: 'unsupported',
         stage: 'spawn',
+        exitCode: processResult.exitCode,
         detail: spawnFailureDetail(processResult.stderr, processResult.exitCode),
         binaryVersion: null,
       };
@@ -338,7 +348,7 @@ async function probeAndRecord(
 
     if (outcome.kind === 'inconclusive') {
       log.warn(
-        { taskId, providerId: provider.id, detail: outcome.detail },
+        { taskId, providerId: provider.id, reason: outcome.reason, exitCode: outcome.exitCode },
         'codex app-server probe inconclusive; dispatching codex exec',
       );
       return null;
@@ -352,7 +362,14 @@ async function probeAndRecord(
     });
     await recordCodexAppServerVerdict(db, taskId, provider.id, verdict);
     log.info(
-      { taskId, providerId: provider.id, verdict },
+      {
+        taskId,
+        providerId: provider.id,
+        status: verdict.status,
+        stage: verdict.stage,
+        reason: outcome.kind === 'unsupported' ? outcome.reason : undefined,
+        exitCode: outcome.kind === 'unsupported' ? outcome.exitCode : undefined,
+      },
       'codex app-server probe recorded a verdict',
     );
     return verdict;

@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { ToolOutputError } from '../tool-output-error.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database, MergeResolveState } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -210,6 +212,30 @@ it('evicts the oldest warning at the 4096-entry bound', async () => {
   expect(warn).toHaveBeenCalledTimes(4098);
 });
 
+it('keeps tool output out of nested re-sync warnings', async () => {
+  const marker = randomBytes(16).toString('hex');
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+  restoreFaults.beforeResync = () => {
+    throw new ToolOutputError(marker);
+  };
+  try {
+    expect(await resyncHaiveProjections(marksDb(), 'tool-output', '/repo')).toBe(false);
+    expect(warn).toHaveBeenCalledWith(
+      {
+        repositoryId: 'tool-output',
+        reasons: ['state', 'plan'].map((phase) => ({
+          phase,
+          err: { type: 'ToolOutputError', code: 'tool_failed' },
+        })),
+      },
+      expect.any(String),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(marker);
+  } finally {
+    delete restoreFaults.beforeResync;
+  }
+});
+
 it('retains sanitized database diagnostics in an incomplete attempt', async () => {
   const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
   restoreFaults.beforeResync = (phase) => {
@@ -228,8 +254,7 @@ it('retains sanitized database diagnostics in an incomplete attempt', async () =
         reasons: [
           {
             phase: 'state',
-            reason: 'Database operation failed',
-            error: { type: 'Error', code: '23505', query: 'UPDATE x SET v = $1' },
+            err: { type: 'Error', code: '23505', query: 'UPDATE x SET v = $1' },
           },
         ],
       },

@@ -1,3 +1,4 @@
+import { serializeError } from '@haive/shared/logger';
 import { vi, expect, it } from 'vitest';
 import { writeFile, readFile, rename, unlink, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -18,6 +19,8 @@ import {
 } from '../src/project-state/set-aside.js';
 const calls = vi.hoisted(() => ({
   count: 0,
+  failDiff: false,
+  overflow: false,
   afterRewrite: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock('../src/repo/git-exec.js', async (original) => {
@@ -26,6 +29,13 @@ vi.mock('../src/repo/git-exec.js', async (original) => {
     ...real,
     gitRun: (...args: Parameters<typeof real.gitRun>) => {
       calls.count++;
+      if (calls.failDiff && args[1].includes('--cached') && args[1].includes('-R'))
+        return Promise.resolve({
+          code: calls.overflow ? real.GIT_NO_EXIT : 128,
+          noExit: calls.overflow ? 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' : undefined,
+          stdout: '',
+          stderr: ' private diff output ',
+        });
       return real.gitRun(...args);
     },
   };
@@ -150,3 +160,31 @@ it('reads an entire committed state tree with one listing and one blob batch', a
   expect(await readStateTree(dir, 'HEAD')).toEqual(renderProjectState(data));
   expect(calls.count).toBe(2);
 });
+
+it.each([false, true])(
+  'logs only Haive’s own staged diff diagnosis (overflow %s)',
+  async (overflow) => {
+    const { dir, data } = await fixture.copy();
+    await writeFile(join(dir, plan), 'pending');
+    await git(dir, ['add', plan]);
+    calls.failDiff = true;
+    calls.overflow = overflow;
+    try {
+      const err = await setAsideHaiveProjections(fixtureDb(data), 'repo', dir).catch(
+        (e: unknown) => e,
+      );
+      if (overflow) {
+        expect(serializeError(err)).toMatchObject({
+          type: 'Error',
+          message: `the staged copy of ${plan} is too large to set aside`,
+        });
+        return;
+      }
+      expect(err).toMatchObject({ message: 'git diff failed: private diff output' });
+      expect(serializeError(err)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+    } finally {
+      calls.failDiff = false;
+      calls.overflow = false;
+    }
+  },
+);

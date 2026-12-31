@@ -1,3 +1,4 @@
+import { toolFailureDetails } from '../tool-output-error.js';
 import { OWNED_KILL_GRACE_MS, runOwnedContainer } from './owned-container.js';
 import type { ExecutionControl, OwnedCleanupEvidence } from '../cli-executor/execution-control.js';
 import { spawn } from 'node:child_process';
@@ -246,6 +247,8 @@ export interface DockerInspectResult {
 }
 
 export interface DockerRemoveResult {
+  exitCode?: number | null;
+  timedOut?: boolean;
   ok: boolean;
   stderr: string;
   error?: string;
@@ -623,6 +626,8 @@ export const defaultDockerRunner: DockerRunner = {
     });
     return {
       ok: result.exitCode === 0,
+      exitCode: result.exitCode,
+      timedOut: result.timedOut,
       stderr: result.stderr,
       error: result.error,
     };
@@ -855,13 +860,11 @@ export const defaultDockerRunner: DockerRunner = {
       { timeoutMs: 15_000 },
     );
     if (result.exitCode !== 0 || result.timedOut || result.error) {
-      // The thrown text stays fixed for callers; the operator running the rollback sweep needs
-      // docker's own reason, which only the log carries.
+      // A failed listing must stop the rollback sweep even when Docker returned no names.
       logger.warn(
         {
-          exitCode: result.exitCode,
+          ...toolFailureDetails(result),
           timedOut: result.timedOut,
-          stderr: result.stderr.slice(-500),
         },
         'auth volume listing failed',
       );

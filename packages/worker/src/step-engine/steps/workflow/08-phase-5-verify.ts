@@ -53,6 +53,7 @@ import {
 } from '../../../sandbox/runtime-smoke.js';
 import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { SANDBOX_WORKDIR } from '../../../sandbox/sandbox-runner.js';
+import { bootFailureDetails } from '../../../sandbox/boot-failure.js';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { AppDidNotAnswerError, ensureAppServing, type ServingRuntime } from './_app-runtime.js';
 import {
@@ -776,7 +777,7 @@ export async function runRuntimeSmoke(
     }
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
       ctx.logger.warn(
-        { errorClass: safeErrorDetails(err).name },
+        { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
         'runtime smoke failed during app relaunch',
       );
       return {
@@ -791,7 +792,7 @@ export async function runRuntimeSmoke(
     // The smoke attempted bring-up, but no HTTP exchange established app health.
     // A confirmed host or absent runtime still skips the check below.
     ctx.logger.warn(
-      { errorClass: safeErrorDetails(err).name },
+      { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
       'Runtime smoke could not acquire the runner.',
     );
     return unverifiedSmoke();
@@ -980,10 +981,13 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       } catch (err) {
         rethrowRuntimeInterruption(err);
         if (ddevMode) throw ddevBootError(err);
-        // The class only: exec, relaunch and no-answer errors carry commands or app output
+        // Keep only structural diagnostics because boot errors can carry commands or app output
         // in their messages. The smoke records the failure itself.
         ctx.logger.warn(
-          { errorClass: err instanceof Error ? err.constructor.name : typeof err },
+          {
+            errorClass: err instanceof Error ? err.constructor.name : typeof err,
+            ...bootFailureDetails(err),
+          },
           'App runner failed to start before verification. The runtime smoke will retry.',
         );
       }

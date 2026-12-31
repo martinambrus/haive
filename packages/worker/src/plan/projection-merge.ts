@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import {
   reviewWatermarkOrder,
   ReviewWatermarkGitError,
@@ -72,7 +73,7 @@ async function readStages(worktreePath: string, path: string): Promise<Map<Stage
   );
   const stages = new Map<Stage, Buffer>();
   if (listing.code !== 0)
-    throw new Error(
+    throw new ToolOutputError(
       `git ls-files -u failed in ${worktreePath}: ${(listing.stderr || listing.stdout).trim()}`,
     );
   for (const entry of listing.stdout.split('\0')) {
@@ -81,7 +82,7 @@ async function readStages(worktreePath: string, path: string): Promise<Map<Stage
     const blob = await gitRun(worktreePath, ['cat-file', 'blob', m[1]!], undefined, BYTES);
     if (blob.code !== 0) {
       logger.warn(
-        { worktreePath, path, detail: (blob.stderr || blob.stdout).trim() },
+        { worktreePath, path, code: blob.code, reason: blob.noExit ?? 'blob_read_failed' },
         'projection merge blob could not be read; leaving the path unmerged',
       );
       return new Map();
@@ -146,7 +147,7 @@ function writeFailed(
 ): boolean {
   if (res.code === 0) return false;
   logger.warn(
-    { worktreePath, path, operation, detail: (res.stderr || res.stdout).trim() },
+    { worktreePath, path, operation, code: res.code, reason: res.noExit ?? 'write_failed' },
     'projection merge operation failed',
   );
   return true;
@@ -302,7 +303,7 @@ async function readStageNumbers(worktreePath: string, path: string): Promise<Set
     BYTES,
   );
   if (listing.code !== 0)
-    throw new Error(
+    throw new ToolOutputError(
       `git ls-files -u failed in ${worktreePath}: ${(listing.stderr || listing.stdout).trim()}`,
     );
   const stages = new Set<number>();
@@ -340,7 +341,7 @@ async function indexedInState(worktreePath: string): Promise<string[]> {
 async function mergeStateRecord(worktreePath: string): Promise<void> {
   const baseSha = await gitRun(worktreePath, ['merge-base', 'HEAD', 'MERGE_HEAD']);
   if (baseSha.code !== 0 && baseSha.code !== 1) {
-    throw new Error(
+    throw new ToolOutputError(
       `the merge base could not be found: ${(baseSha.stderr || baseSha.stdout).trim()}`,
     );
   }

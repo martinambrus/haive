@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,7 +60,8 @@ describe('release rollback mirror against a failing docker', () => {
       typeof import('../src/sandbox/docker-runner.js')
     >('../src/sandbox/docker-runner.js');
     bin = await mkdtemp(join(tmpdir(), 'haive-docker-stub-'));
-    await writeFile(join(bin, 'docker'), '#!/bin/sh\necho "daemon unreachable" >&2\nexit 1\n');
+    const marker = randomBytes(16).toString('hex');
+    await writeFile(join(bin, 'docker'), `#!/bin/sh\necho "${marker}" >&2\nexit 1\n`);
     await chmod(join(bin, 'docker'), 0o755);
     vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
@@ -67,11 +69,11 @@ describe('release rollback mirror against a failing docker', () => {
     await expect(
       mirrorCodexTaskCredentials(() => real.volumeList!(cliAuthTaskVolumePrefix())),
     ).rejects.toThrow('auth volume listing failed');
-    // The operator sees docker's reason in the log; the thrown text stays fixed.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(marker);
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
         exitCode: 1,
-        stderr: expect.stringContaining('daemon unreachable'),
+        reason: 'nonzero_exit',
       }),
       'auth volume listing failed',
     );

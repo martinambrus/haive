@@ -1,3 +1,7 @@
+import { randomBytes } from 'node:crypto';
+import { safeErrorMessage, serializeError } from '@haive/shared/logger';
+import { ToolOutputError } from '../src/tool-output-error.js';
+import { fastForwardRefusal, fetchOrigin } from '../src/step-engine/base-sync.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as credentials from '../src/repo/credentials.js';
 import * as git from '../src/repo/git-push.js';
@@ -28,7 +32,23 @@ afterEach(() => vi.restoreAllMocks());
 const secret = 'fixture-password';
 const ok = { code: 0, stdout: '', stderr: '' };
 const before = 'a'.repeat(40);
-const refused = { code: 128, stdout: '', stderr: 'original refusal', after: before };
+const refused = {
+  code: 128,
+  stdout: '',
+  stderr: 'fatal: Not possible to fast-forward, aborting.',
+  after: before,
+};
+
+it.each([
+  ["fatal: cannot lock ref 'refs/heads/main': is at abc but expected def", 'ref_moved', /moved/i],
+  ["fatal: Unable to create '/private/.git/index.lock': File exists.", 'index_lock', /index/i],
+  ['fatal: unknown refusal', 'other', /Check for local changes/],
+] as const)('explains a %s refusal without quoting Git', (stderr, reason, message) => {
+  const refusal = fastForwardRefusal({ code: 128, stdout: '', stderr });
+  expect(refusal.reason).toBe(reason);
+  expect(refusal.message).toMatch(message);
+  expect(refusal.message).not.toContain(stderr);
+});
 
 async function shallowSync(bound: boolean) {
   const warn = vi.fn();
@@ -114,11 +134,11 @@ it('keeps the fast-forward refusal and logs only structured details when deepeni
   });
   expect(await apply()).toMatchObject({
     synced: false,
-    reason: 'fast-forward failed: original refusal',
+    reason: 'fast-forward failed: ' + refused.stderr,
   });
   expect(merge).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({ reason: 'original refusal' }),
+    expect.objectContaining({ reason: 'not_fast_forward' }),
     expect.any(String),
   );
   expect(warn).toHaveBeenCalledWith(
@@ -148,7 +168,7 @@ it('retains the original refusal when a resumed deepen cannot load its credentia
   decrypt.mockRejectedValueOnce(Object.assign(new Error(secret), { code: 'UNAVAILABLE' }));
   expect(await apply('main', { ...ctx })).toMatchObject({
     synced: false,
-    reason: 'fast-forward failed: original refusal',
+    reason: 'fast-forward failed: ' + refused.stderr,
   });
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(warn).toHaveBeenCalledWith(
@@ -170,10 +190,14 @@ it('names the cause when a resumed branch fetch cannot load its credential', asy
 
 it('logs which base failed to fast-forward and why it stayed, without git output', async () => {
   const { fetch, warn, apply } = await shallowSync(true);
-  fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
+  fetch.mockResolvedValueOnce({
+    ...ok,
+    code: 128,
+    stderr: 'Your local changes to the following files would be overwritten by merge: ' + secret,
+  });
   await apply('other');
   expect(warn).toHaveBeenCalledWith(
-    expect.objectContaining({ base: 'other', unmoved: 'git' }),
+    expect.objectContaining({ base: 'other', unmoved: 'git', reason: 'local_changes' }),
     expect.stringMatching(/fast-forward failed/),
   );
 });
@@ -186,5 +210,18 @@ it('scrubs an echoed credential from the direct branch failure', async () => {
     synced: false,
     reason: 'fast-forward failed: private stderr ***',
   });
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ reason: 'other' }),
+    expect.stringMatching(/fast-forward failed/),
+  );
   expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
+});
+
+it('keeps the tool output mark when scrubbing a fetch failure', async () => {
+  const { ctx, fetch } = await shallowSync(true);
+  const marker = randomBytes(16).toString('hex');
+  fetch.mockRejectedValueOnce(new ToolOutputError(`${marker} ${secret}`));
+  const error = await fetchOrigin(ctx, 'main', 'repo').catch((err: unknown) => err);
+  expect(safeErrorMessage(error)).toBe(`${marker} ***`);
+  expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
 });

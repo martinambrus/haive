@@ -1099,6 +1099,22 @@ describe('a codex run that fell back to codex exec', () => {
     agentMiningId: undefined,
   };
 
+  it('logs the version and stage without the server detail', async () => {
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+    try {
+      const { db } = fakeDb({ stepOwned: true, lockedRun: { supersededAt: null } });
+      stubs.executeByKind.mockResolvedValue(fellBack);
+      await handleCliExecJob(db, job);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ codexBinaryVersion: '1.2.3', stage: 'stream' }),
+        expect.stringContaining('transport failed'),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain(failure.detail);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('adds the fallback note to the step warning in one write', async () => {
     const { db, writes } = fakeDb({ stepOwned: true, lockedRun: { supersededAt: null } });
     stubs.executeByKind.mockResolvedValue(fellBack);

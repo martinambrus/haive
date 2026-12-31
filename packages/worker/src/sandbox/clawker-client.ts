@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { spawn, execFile, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFileNoFollow } from '@haive/shared/fs-safe';
@@ -31,6 +32,7 @@ export class ClawkerExecError extends Error {
     const preview = stderr.trim() || stdout.trim() || `<no output; exit ${exitCode ?? 'null'}>`;
     super(`clawker ${args.slice(0, 2).join(' ')} failed: ${preview}`);
     this.name = 'ClawkerExecError';
+    withToolOutput(this);
     if (cause !== undefined) {
       (this as { cause?: unknown }).cause = cause;
     }

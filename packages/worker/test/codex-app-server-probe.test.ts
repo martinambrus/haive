@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   runCodexAppServerProbe,
   type ProbeProcessResult,
@@ -19,7 +19,7 @@ function fakeAppServer(respond: (msg: Message, emit: Emit, exit: Exit) => void) 
       const exit: Exit = (result) => {
         if (done) return;
         done = true;
-        setImmediate(() => resolve({ exitCode: 0, stderr: '', timedOut: false, ...result }));
+        setImmediate(() => resolve({ exitCode: 0, stderr: '', ...result }));
       };
       const emit: Emit = (message) => {
         setImmediate(() => {
@@ -129,7 +129,19 @@ describe('runCodexAppServerProbe', () => {
       exit({ exitCode: 125, stderr: 'docker: Error response from daemon: No such image\n' }),
     );
     const outcome = await runCodexAppServerProbe(codex.spawn, { model: null, effort: null });
-    expect(outcome.kind).toBe('inconclusive');
+    expect(outcome).toMatchObject({ kind: 'inconclusive', reason: 'docker_failed' });
+  });
+
+  it('classifies a failed spawn without a verdict', async () => {
+    const outcome = await runCodexAppServerProbe(
+      async () => ({
+        exitCode: null,
+        error: 'private error',
+        stderr: 'private output',
+      }),
+      { model: null, effort: null },
+    );
+    expect(outcome).toMatchObject({ kind: 'inconclusive', reason: 'spawn_failed' });
   });
 
   it('is unsupported at steer when the method is missing', async () => {
@@ -183,7 +195,7 @@ describe('runCodexAppServerProbe', () => {
       }),
     );
     const outcome = await runCodexAppServerProbe(codex.spawn, { model: null, effort: null });
-    expect(outcome.kind).toBe('inconclusive');
+    expect(outcome).toMatchObject({ kind: 'inconclusive', reason: 'turn_ended' });
   });
 
   it('is supported when the turn completes on its own after an accepted steer', async () => {
@@ -204,13 +216,21 @@ describe('runCodexAppServerProbe', () => {
   });
 
   it('is unsupported at the stage that never answered, within its budget', async () => {
-    const codex = fakeAppServer(healthyCodex({ 'thread/start': () => true }));
-    const outcome = await runCodexAppServerProbe(codex.spawn, {
-      model: null,
-      effort: null,
-      timeoutMs: 50,
-    });
-    expect(outcome).toMatchObject({ kind: 'unsupported', stage: 'thread_start' });
+    vi.useFakeTimers();
+    try {
+      const codex = fakeAppServer(healthyCodex({ 'thread/start': () => true }));
+      const outcome = runCodexAppServerProbe(codex.spawn, { model: null, effort: null });
+      await vi.advanceTimersByTimeAsync(30_000);
+      // The scripted pipe delivers the exit on the next turn after stdin closes.
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(outcome).resolves.toMatchObject({
+        kind: 'unsupported',
+        stage: 'thread_start',
+        reason: 'timed_out',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is unsupported when the server asks the probe a question', async () => {

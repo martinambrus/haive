@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { isBranchName } from '@haive/shared/git-args';
 import { scrubErrorPaths } from '@haive/shared/logger';
 import { redactGitText } from '@haive/shared/schemas';
@@ -30,7 +31,8 @@ export async function recordedBranch(
       '--quiet',
       `refs/heads/${branch}`,
     ]);
-    if (result.code !== 0 && result.code !== 1) throw new Error(readFailure('show-ref', result));
+    if (result.code !== 0 && result.code !== 1)
+      throw new ToolOutputError(readFailure('show-ref', result));
     return result.code === 0;
   };
   return !(await exists(name)) && (await exists(short)) ? short : name;

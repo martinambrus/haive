@@ -2348,11 +2348,11 @@ function assertEscalationEnvironment(
   if (!recordsFailures(stepDef) || runNeverAnswered(inv)) return;
   const fault = dagEnvironmentHaltReason({ errorMessage: inv.errorMessage });
   if (fault || isProviderOutage(inv.errorMessage)) {
-    throw new Error(`DAG required agent failed: ${fault ?? inv.errorMessage}`);
+    throw new ToolOutputError(`DAG required agent failed: ${fault ?? inv.errorMessage}`);
   }
   if (classifyDagIssueFailure(inv) === 'transient') {
     const detail = inv.errorMessage ? `: ${safeErrorMessage(inv.errorMessage)}` : '';
-    throw new Error(
+    throw new ToolOutputError(
       `DAG required agent interrupted (exit ${inv.exitCode ?? 'unknown'})${detail}; Retry to recover`,
     );
   }

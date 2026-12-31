@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -18,6 +19,7 @@ import {
 } from '../../../sandbox/app-runner.js';
 import {
   appLaunchFailure,
+  bootCommandDetails,
   scrubAppOutput,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -554,9 +556,12 @@ export const appBootStep: StepDefinition<AppBootDetect, AppBootApply> = {
         if (err instanceof RuntimeSlotAbortedError) throw new TaskCancelledError();
         if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
           throw err;
-        const { projectDir } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
+        const { projectDir, container } = appRunnerHandleForTask(ctx.taskId, detected.repoSubpath);
         const message = appLaunchFailure(err, projectDir);
-        ctx.logger.warn({ err: message }, 'app-runner launch failed');
+        ctx.logger.warn(
+          { taskId: ctx.taskId, container, ...safeErrorDetails(err), ...bootCommandDetails(err) },
+          'app-runner launch failed',
+        );
         return {
           booted: false,
           skipped: false,

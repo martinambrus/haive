@@ -43,7 +43,7 @@ export type CodexAppServerStage =
 
 export interface CodexAppServerFailure {
   stage: CodexAppServerStage;
-  /** Display copy for the verdict and the log. Never branched on. */
+  /** Display copy for the verdict. Never branched on. */
   detail: string | null;
 }
 
@@ -290,6 +290,11 @@ export function readTurnId(result: unknown): string | null {
   return typeof result.turn.id === 'string' && result.turn.id ? result.turn.id : null;
 }
 
+// Every app-server error shares one RPC code and its wording is not a contract
+// (docs/architecture/steering.md), so a refusal is logged with one fixed reason.
+// Its detail is server text and stays out of logs.
+const STEER_REJECTED = 'rejected';
+
 export interface CodexAppServerSessionOptions {
   onTurnSent?(): void;
   onTurnAccepted?(): void;
@@ -305,7 +310,7 @@ export interface CodexAppServerSessionOptions {
   onSteerConsumed?: (steerId: string) => void;
   /** The server refused a steer. Logged and left unconsumed; never a transport verdict, because a
    *  steer that races the turn's completion is refused with the same -32600 as a missing method. */
-  onSteerRejected?: (steerId: string, detail: string) => void;
+  onSteerRejected?: (steerId: string, reason: typeof STEER_REJECTED) => void;
   onMcpStartupFailed?(server: string): void;
   /** The tool-usage tally exec-core owns for this invocation, fed every completed item of our
    *  turn. Defaults to a private one with no workdir for callers that never persist it. */
@@ -415,7 +420,7 @@ export function createCodexAppServerSession(
         const idx = sent.indexOf(entry);
         if (idx === -1) return;
         sent.splice(idx, 1);
-        opts.onSteerRejected?.(entry.steerId, outcome.detail);
+        opts.onSteerRejected?.(entry.steerId, STEER_REJECTED);
       },
     );
   };

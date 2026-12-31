@@ -1,3 +1,4 @@
+import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import type { PriorRef } from './merge-prior.js';
 import { randomUUID } from 'node:crypto';
 import { headBoundaryWants, originTrackingArgs } from '../repo/git-fetch.js';
@@ -379,7 +380,9 @@ export async function divergence(
   access?: OriginAccess & { maxDeepenCommits?: number },
 ): Promise<{ ahead: number; behind: number; unrelated: boolean }> {
   const failed = (cmd: string, res: { stdout: string; stderr: string }): Error =>
-    new Error(`git ${cmd} failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`);
+    new ToolOutputError(
+      `git ${cmd} failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`,
+    );
   const count = async (range: string): Promise<number> => {
     const res = await gitRun(repoPath, ['rev-list', '--count', range]);
     const n = Number.parseInt(res.stdout.trim(), 10);
@@ -445,7 +448,7 @@ export async function conflictedPaths(worktreePath: string): Promise<ConflictedP
     { encoding: 'latin1' },
   );
   if (res.code !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `git diff --diff-filter=U failed in ${worktreePath}: ${(res.stderr || res.stdout).trim()}`,
     );
   }
@@ -520,11 +523,12 @@ export async function mergeOriginInto(
   }
   // A refusal opens no merge, so reading it off the conflict list would report it as clean.
   if (opened.kind === 'refused') {
-    throw new Error(`git merge could not start: ${opened.detail}`);
+    throw new ToolOutputError(`git merge could not start: ${opened.detail}`);
   }
   const { resolved: autoResolved, warnings } = await resolveHaiveProjectionConflicts(worktreePath);
   if (warnings.length > 0)
-    logger.warn({ worktreePath, warnings }, 'plan merge fell back on a file');
+    // A fallback's reason can carry git output: log the count, the merge result keeps the text.
+    logger.warn({ worktreePath, count: warnings.length }, 'plan merge fell back on a file');
   const left = await conflictedPaths(worktreePath);
   return {
     clean: conflictCount(left) === 0,
@@ -545,7 +549,7 @@ async function commitOf(worktreePath: string, spec: string): Promise<string | nu
   const res = await gitRun(worktreePath, ['rev-parse', '-q', '--verify', `${spec}^{commit}`]);
   if (res.code === 0) return res.stdout.trim();
   if (res.code === 1) return null;
-  throw new Error(`git rev-parse failed: ${(res.stderr || res.stdout).trim()}`);
+  throw new ToolOutputError(`git rev-parse failed: ${(res.stderr || res.stdout).trim()}`);
 }
 
 /** The merge commit HEAD is, while it has not landed on the branch; null when HEAD is no such merge.
@@ -570,7 +574,7 @@ export async function unlandedResolvedMerge(args: {
   ]);
   if (landed.code === 0) return null;
   if (landed.code === 1) return { sha, head, ...(base ? { base } : {}) };
-  throw new Error(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
+  throw new ToolOutputError(`git merge-base failed: ${(landed.stderr || landed.stdout).trim()}`);
 }
 
 export async function requireCompleteHistory(dir: string, branch: string): Promise<void> {
@@ -967,7 +971,7 @@ export async function commitMerge(
 ): Promise<string> {
   const open = await gitRun(worktreePath, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
   if (open.code !== 0 && open.code !== 1) {
-    throw new Error(
+    throw new ToolOutputError(
       `git rev-parse MERGE_HEAD failed in ${worktreePath}: ${(open.stderr || open.stdout).trim()}`,
     );
   }
@@ -975,7 +979,9 @@ export async function commitMerge(
   if (open.code === 0 && (await mergeStateHeld(worktreePath))) {
     const commit = await gitRun(worktreePath, ['commit', '--no-edit', '-m', message], gitEnv);
     if (commit.code !== 0) {
-      throw new Error(`git commit (plan merge) failed: ${commit.stderr || commit.stdout}`);
+      throw new ToolOutputError(
+        `git commit (plan merge) failed: ${commit.stderr || commit.stdout}`,
+      );
     }
   }
   return headCommit(worktreePath);
@@ -985,7 +991,7 @@ export async function commitMerge(
 export async function headCommit(repoPath: string): Promise<string> {
   const res = await gitRun(repoPath, ['rev-parse', 'HEAD']);
   if (res.code !== 0 || !res.stdout.trim()) {
-    throw new Error(
+    throw new ToolOutputError(
       `git rev-parse HEAD failed in ${repoPath}: ${res.code === 0 ? 'empty answer' : (res.stderr || res.stdout).trim()}`,
     );
   }
@@ -1053,11 +1059,13 @@ export async function landPlanMerge(
         `The result could not be fast-forwarded in because ${blockers}.`,
       );
     const detail = scrubSecret(res.stderr || res.stdout, null);
-    throw new PlanLandingError(
-      before,
-      gitGaveNoAnswer(res)
-        ? `Git was interrupted. Partial files may remain in the checkout. ${detail}`
-        : `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${detail}`,
+    throw withToolOutput(
+      new PlanLandingError(
+        before,
+        gitGaveNoAnswer(res)
+          ? `Git was interrupted. Partial files may remain in the checkout. ${detail}`
+          : `the checkout moved while the merge was open, so the result could not be fast-forwarded in: ${detail}`,
+      ),
     );
   }
   return before;

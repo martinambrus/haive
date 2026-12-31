@@ -11,6 +11,7 @@ import {
   ACCESS_FAILURE_REASON_MAX,
   BOOT_FAILURE_REASON_MAX,
   bootFailureReason,
+  bootFailureDetails,
   isNotABootFailure,
   serializeBootError,
 } from '../sandbox/boot-failure.js';
@@ -113,12 +114,18 @@ function navigateDesktopToApp(runtime: ServingRuntime, taskId: string): Promise<
 /** Start the headed desktop the VNC bridge attaches to and point it at the app. The access URLs
  *  do not depend on it, so a failed start is logged and answered as false, never thrown. */
 async function bringUpDesktop(runtime: ServingRuntime, taskId: string): Promise<boolean> {
+  if (runtime.mode !== 'ddev' && runtime.mode !== 'app-runner') return false;
   try {
     if (runtime.mode === 'ddev') await startDdevBrowserDesktop(runtime.handle);
-    else if (runtime.mode === 'app-runner') await startAppBrowserDesktop(runtime.handle);
+    else await startAppBrowserDesktop(runtime.handle);
   } catch (err) {
     log.warn(
-      { taskId, cause: safeErrorDetails(err) },
+      {
+        taskId,
+        container: runtime.handle.container,
+        reason: 'desktop_start_failed',
+        cause: safeErrorDetails(err),
+      },
       'runtime-ensure browser desktop failed to start',
     );
     return false;
@@ -163,7 +170,10 @@ async function resolveServingRuntime(
 function answerFailedBoot(taskId: string, err: unknown, maxBytes: number): RuntimeEnsureResult {
   if (isNotABootFailure(err)) throw err;
   const bootFailure = { message: bootFailureReason(err, maxBytes) };
-  bootLog.warn({ taskId, err }, 'runtime-ensure: the app failed to boot');
+  bootLog.warn(
+    { taskId, ...bootFailureDetails(err), err },
+    'runtime-ensure: the app failed to boot',
+  );
   return { ok: false, url: null, mode: 'none', bootFailure };
 }
 

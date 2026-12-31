@@ -96,6 +96,7 @@ import {
 } from '../../../sandbox/ddev-runner.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
+  bootFailureDetails,
   bootFailureReason,
   scrubBootOutput,
 } from '../../../sandbox/boot-failure.js';
@@ -122,9 +123,16 @@ async function recordReplay(ctx: StepContext, claim: ReplayClaim | null, result:
     if (await recordReplayExit(ctx, result))
       ctx.logger.warn({ taskId: ctx.taskId, reason: result.reason }, '08a base replay skipped');
   } else if (result.kind === 'inconclusive') {
-    const { reason, errorClass = null, receiverStderr } = result;
+    const { reason, errorClass = null, receiverExitCode } = result;
     ctx.logger.warn(
-      { taskId: ctx.taskId, attempt: claim?.attempt, reason, errorClass, receiverStderr },
+      {
+        taskId: ctx.taskId,
+        attempt: claim?.attempt,
+        reason,
+        errorClass,
+        exitCode: receiverExitCode,
+        receiverReason: result.receiverReason,
+      },
       '08a base replay inconclusive',
     );
     const outcome = { kind: 'inconclusive', reason } as const;
@@ -650,7 +658,10 @@ async function bringUpLiveBrowser(
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
       throw err;
-    ctx.logger.warn({ errorClass: safeErrorDetails(err).name }, '08a live browser bring-up failed');
+    ctx.logger.warn(
+      { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) },
+      '08a live browser bring-up failed',
+    );
     return {
       available: false,
       appUrl: detected.appUrl,
@@ -1233,7 +1244,7 @@ async function checkAppHealth(ctx: StepContext, detected: BrowserVerifyDetect): 
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
     if (err instanceof RuntimeAdmissionDeferredError) throw err;
-    const details = { errorClass: safeErrorDetails(err).name };
+    const details = { errorClass: safeErrorDetails(err).name, ...bootFailureDetails(err) };
     if (err instanceof AppDidNotAnswerError || err instanceof AppRelaunchError) {
       ctx.logger.warn(details, 'app health check failed during relaunch');
       failures.push({ description: 'The application was unreachable.', evidence: err.message });

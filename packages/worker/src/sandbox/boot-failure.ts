@@ -1,9 +1,11 @@
+import { constants } from 'node:os';
 import { ConfigUnavailableError, stripAnsi } from '@haive/shared';
 import { CheckoutUnavailableError } from '@haive/shared/checkout-access';
 import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import {
   boundQueryError,
+  safeErrorDetails,
   safeErrorMessage,
   redactToolOutput,
   scrubErrorPaths,
@@ -20,34 +22,68 @@ export function scrubBootOutput(text: string, projectDir?: string): string {
   return scrubErrorPaths(redactToolOutput(text), undefined, projectDir);
 }
 
-// A completed job has no failed-job log, so this line is the only record of the error.
-// Keep pino's whole serialization (stack frames, stdout, cause, custom fields) with its
-// paths, which logs may hold (error-diagnostics.md). Top-level strings are checked for
-// credentials, colour codes first, and an exec's argument list (`cmd`, `spawnargs`) is
-// withheld, since it can carry them. Nested objects are logged as the shared logger
-// logs them.
-export function serializeBootError(err: unknown) {
-  const base = serializeError(err);
-  if (boundQueryError(err) || !base || typeof base !== 'object') return base;
-  const { cmd } = (err ?? {}) as Record<string, unknown>;
-  return redactBootFields(base, cmd);
+export function isBootCommandError(err: unknown): boolean {
+  return (
+    !!err &&
+    typeof err === 'object' &&
+    ('cmd' in err || 'spawnargs' in err || 'stdout' in err || 'stderr' in err)
+  );
 }
 
-export function redactBootFields(base: object, cmd: unknown) {
-  const redact = (text: string) =>
-    redactCredentialText(
-      stripAnsi(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text),
-    );
+export function bootCommandDetails(err: unknown) {
+  if (!isBootCommandError(err) || boundQueryError(err)) return {};
+  const { killed, signal, code } = err as Record<string, unknown>;
+  if (typeof code === 'number') return { reason: 'nonzero_exit', exitCode: code };
+  if (code === 'ETIMEDOUT') return { reason: 'timed_out' };
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return { reason: 'output_limit' };
+  // Node also kills a child on buffer overflow, but that error carries a string code.
+  if (killed === true && signal === 'SIGTERM' && code == null)
+    return { reason: 'timed_out', signal };
+  if (typeof signal === 'string' && Object.hasOwn(constants.signals, signal))
+    return { reason: 'signal', signal };
+  return { reason: 'spawn_failed' };
+}
+
+// A completed job has no failed-job log. Preserve command termination details
+// here because the message and stack can both echo the command and its output.
+export function serializeBootError(err: unknown) {
+  if (boundQueryError(err)) return serializeError(err);
+  if (isBootCommandError(err)) {
+    const { name, code } = safeErrorDetails(err);
+    return { type: name, code, ...bootCommandDetails(err) };
+  }
+  const base = serializeError(err);
+  return base && typeof base === 'object' ? redactBootFields(base) : base;
+}
+
+export function redactBootFields(base: object) {
   return Object.fromEntries(
     Object.entries(base).map(([key, value]) => [
       key,
-      (key === 'cmd' && typeof value === 'string') || (key === 'spawnargs' && Array.isArray(value))
-        ? '[command]'
-        : typeof value === 'string'
-          ? redact(value)
-          : value,
+      typeof value === 'string' ? redactCredentialText(stripAnsi(value)) : value,
     ]),
   );
+}
+
+export function bootFailureDetails(err: unknown) {
+  const { bootDetails } = (err ?? {}) as {
+    bootDetails?: { reason?: string; container?: string; exitCode?: number };
+  };
+  if (bootDetails?.reason === 'app_start_failed' || bootDetails?.reason === 'app_relaunch_failed') {
+    const command =
+      bootDetails.reason === 'app_relaunch_failed' && err instanceof Error ? err.cause : err;
+    return {
+      container: bootDetails.container,
+      reason: bootDetails.reason,
+      ...bootCommandDetails(command),
+    };
+  }
+  if (bootDetails?.reason === 'app_unresponsive')
+    return { container: bootDetails.container, reason: bootDetails.reason };
+  if (bootDetails?.reason !== 'ddev_start_failed' && bootDetails?.reason !== 'ddev_resume_failed')
+    return {};
+  const { reason, container, exitCode } = bootDetails;
+  return { reason, container, exitCode };
 }
 
 const SILENT_COMMAND = 'A command failed or timed out without saying why.';

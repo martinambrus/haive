@@ -665,6 +665,14 @@ describe('08a app-health probe after a tester pass', () => {
     expect(out.passed).toBe(false);
     expect(out.fixScope).toBe('implementation');
     expect(out.failures[0]?.evidence).toContain('did not answer');
+    expect(warn).toHaveBeenCalledWith(
+      {
+        errorClass: 'AppDidNotAnswerError',
+        container: silentHandle.container,
+        reason: 'app_unresponsive',
+      },
+      'app health check failed during relaunch',
+    );
   });
 
   it('does not let a tester pass override a failed relaunch', async () => {
@@ -1958,7 +1966,7 @@ describe('08a automatic repair for a measured environment failure', () => {
     expect(m.replay).toHaveBeenCalledOnce();
     expect(m.finish).toHaveBeenCalledExactlyOnceWith(ctx, claim, { kind: 'healthy' });
   });
-  it('logs the reason, class and scrubbed receiver diagnostic only outside the task event', async () => {
+  it('logs the reason, class and receiver exit code outside the task event', async () => {
     const claim = { attempt: 'deadbeef' };
     const result = { kind: 'inconclusive', reason: 'base unavailable' };
     const warn = (ctx as { logger: { warn: ReturnType<typeof vi.fn> } }).logger.warn;
@@ -1968,14 +1976,16 @@ describe('08a automatic repair for a measured environment failure', () => {
     m.replay.mockResolvedValueOnce({
       ...result,
       errorClass: 'ReplayTransferError',
-      receiverStderr: 'ENOSPC',
+      receiverExitCode: 1,
+      receiverReason: 'already_exists',
     });
     await apply(eligible(), { ...failed, failures: [request] });
     expect(warn).toHaveBeenCalledWith(
       expect.objectContaining({
         reason: result.reason,
         errorClass: 'ReplayTransferError',
-        receiverStderr: 'ENOSPC',
+        exitCode: 1,
+        receiverReason: 'already_exists',
       }),
       expect.any(String),
     );

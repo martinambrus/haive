@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { landPlanMergeWithRecovery } from '../step-engine/fast-forward.js';
 import {
   planCheckoutAccess,
@@ -222,7 +223,9 @@ async function requireGitCheckout(repoPath: string, refusal: string): Promise<vo
 async function currentBranch(repoPath: string): Promise<string | null> {
   const res = await gitRun(repoPath, ['branch', '--show-current']);
   if (res.code !== 0) {
-    throw new Error(`git branch failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`);
+    throw new ToolOutputError(
+      `git branch failed in ${repoPath}: ${res.stderr.trim() || res.stdout.trim()}`,
+    );
   }
   return res.stdout.trim() || null;
 }
@@ -816,7 +819,7 @@ async function pullInMove(payload: PlanMirrorJobPayload): Promise<PlanMirrorJobR
         '--untracked-files=no',
       ]);
       if (dirty.code !== 0) {
-        throw new Error(
+        throw new ToolOutputError(
           `git status failed in ${repoPath}: ${dirty.stderr.trim() || dirty.stdout.trim()}`,
         );
       }

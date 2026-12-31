@@ -1,3 +1,10 @@
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  spawn: vi.fn(),
+}));
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -96,18 +103,24 @@ describe('reapOrphanedSandboxImages', () => {
 
 describe('reapSupersededSandboxCores', () => {
   it('removes what docker lets go, keeps a base still built on, and never throws', async () => {
+    const marker = randomBytes(16).toString('hex');
     const removed: string[] = [];
     const deps = {
       listSupersededCoreIds: async () => ['sha256:old', 'sha256:parent'],
       remove: async (id: string) => {
         removed.push(id);
         return id === 'sha256:parent'
-          ? { ok: false, stderr: 'image has dependent child images' }
+          ? { ok: false, exitCode: 1, stderr: marker }
           : { ok: true, stderr: '' };
       },
     };
     await expect(reapSupersededSandboxCores(deps)).resolves.toBe(1);
     expect(removed).toEqual(['sha256:old', 'sha256:parent']);
+    expect(log.debug).toHaveBeenCalledWith(
+      { id: 'sha256:parent', reason: 'nonzero_exit', exitCode: 1 },
+      'superseded sandbox base image kept',
+    );
+    expect(JSON.stringify(log.debug.mock.calls)).not.toContain(marker);
 
     const failing = {
       ...deps,
@@ -115,4 +128,32 @@ describe('reapSupersededSandboxCores', () => {
     };
     await expect(reapSupersededSandboxCores(failing)).resolves.toBe(0);
   });
+});
+
+it('logs a SIGKILL sent at the removal deadline as a timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(spawn).mockImplementation((_command, args) => {
+      const stdout = new EventEmitter();
+      const child = Object.assign(new EventEmitter(), {
+        stdout,
+        kill: (signal: string) => child.emit('close', null, signal),
+      });
+      if (Array.isArray(args) && args[0] === 'images')
+        Promise.resolve().then(() => {
+          stdout.emit('data', Buffer.from('sha256:timeout'));
+          child.emit('close', 0);
+        });
+      return child as never;
+    });
+    const sweep = reapSupersededSandboxCores();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(sweep).resolves.toBe(0);
+    expect(log.debug).toHaveBeenCalledWith(
+      { id: 'sha256:timeout', exitCode: null, reason: 'timed_out' },
+      expect.any(String),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

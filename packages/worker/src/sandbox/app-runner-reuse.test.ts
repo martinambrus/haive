@@ -8,6 +8,7 @@ vi.mock('./checkout-identity.js', async (original) => {
   };
 });
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { bootFailureDetails, serializeBootError } from './boot-failure.js';
 import { RUNNER_SUBPATH_LABEL, appRunnerName } from '@haive/shared';
 
 // A stateful fake docker: a runner is running while it is in `containers`, an `rm` is logged only
@@ -19,6 +20,7 @@ const h = vi.hoisted(() => {
     unreadableLabel: null as string | null,
     probeFailure: null as Error | null,
     launchFailure: null as Error | null,
+    stopFailure: null as Error | null,
     failExistenceOnly: false,
     probeReads: 0,
     staleIdentity: false,
@@ -61,6 +63,7 @@ const h = vi.hoisted(() => {
       );
     }
     if (verb === 'exec') return out('HAIVE_UP\n');
+    if (verb === 'stop' && state.stopFailure) throw state.stopFailure;
     if (verb === 'stop') return out('');
     if (verb === 'rm') {
       for (const id of rest.filter((arg) => !arg.startsWith('-'))) {
@@ -147,6 +150,7 @@ beforeEach(() => {
   h.state.unreadableLabel = null;
   h.state.probeFailure = null;
   h.state.launchFailure = null;
+  h.state.stopFailure = null;
   h.state.failExistenceOnly = false;
   h.state.probeReads = 0;
   h.state.access = false;
@@ -162,6 +166,43 @@ it('clears the stale browser surcharge before starting a replacement app runner'
   ).rejects.toThrow('cold boot reached');
   expect(h.state.calls).toEqual([`rm ${NAME}`, `run ${NAME}`]);
   expect(h.down).toHaveBeenCalledExactlyOnceWith(NAME);
+});
+
+it('identifies a failed stop before the replacement can start', async () => {
+  h.state.containers.set(NAME, CURRENT);
+  h.state.staleIdentity = true;
+  h.state.stopFailure = Object.assign(new Error('private command'), {
+    cmd: 'private command',
+    code: 23,
+  });
+  const err = await ensure().catch((e: unknown) => e);
+  expect(err).toBe(h.state.stopFailure);
+  expect(bootFailureDetails(err)).toEqual({
+    container: NAME,
+    reason: 'nonzero_exit',
+    exitCode: 23,
+  });
+});
+
+it('identifies a timed out cold boot without exposing the command or its output', async () => {
+  h.state.launchFailure = Object.assign(new Error('private command'), {
+    cmd: 'private command',
+    stderr: 'private stderr',
+    killed: true,
+    signal: 'SIGTERM',
+    code: null,
+  });
+  const err = await ensure().catch((e: unknown) => e);
+  expect(bootFailureDetails(err)).toEqual({
+    container: NAME,
+    reason: 'timed_out',
+    signal: 'SIGTERM',
+  });
+  expect(serializeBootError(err)).toEqual({
+    type: 'Error',
+    reason: 'timed_out',
+    signal: 'SIGTERM',
+  });
 });
 
 it('explains a cold app-runner failure with a project-relative file and no host path', async () => {

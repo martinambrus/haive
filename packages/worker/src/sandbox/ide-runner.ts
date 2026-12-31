@@ -1,3 +1,4 @@
+import { ToolOutputError } from '../tool-output-error.js';
 import { connectNewRunner } from './runner-network.js';
 import {
   CHECKOUT_IDENTITY_LABEL,
@@ -218,7 +219,9 @@ async function ensureIdeVolume(name: string, task?: { db: Database; id: string }
   }
   const created = await defaultDockerRunner.volumeCreate(name);
   if (!created.ok) {
-    throw new Error(`Failed to create IDE volume ${name}: ${created.stderr || 'unknown error'}`);
+    throw new ToolOutputError(
+      `Failed to create IDE volume ${name}: ${created.stderr || 'unknown error'}`,
+    );
   }
   return name;
 }
@@ -266,7 +269,7 @@ export async function ensureIdeVolumes(
     timeoutMs: HELPER_TIMEOUT_MS,
   });
   if (result.exitCode !== 0) {
-    throw new Error(
+    throw new ToolOutputError(
       `IDE volume prep failed for task ${taskId} (exit ${result.exitCode ?? 'unknown'}): ${result.stderr.slice(-500)}`,
     );
   }
