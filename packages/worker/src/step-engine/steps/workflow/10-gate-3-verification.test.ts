@@ -142,6 +142,34 @@ describe('gate 3 and the squash merge with the verification trailer', () => {
     }
   });
 
+  it.each(['reset', 'amend', 'advance'])(
+    'checks ancestry after a lost commit response and a subsequent %s',
+    async (move) => {
+      const t = await setup(false);
+      const commit = commits.gitCommitStaged;
+      const spy = vi.spyOn(commits, 'gitCommitStaged').mockImplementationOnce(async (...args) => {
+        expect(await commit(...args)).toBe(true);
+        throw new Error('lost commit response');
+      });
+      try {
+        await expect(t.apply()).rejects.toThrow('lost commit response');
+        const sha = (await git(t.dir, 'rev-parse', 'HEAD')).trim();
+        if (move === 'reset') await git(t.dir, 'reset', 'HEAD~1');
+        else if (move === 'amend') await git(t.dir, 'commit', '--amend', '-m', 'amended');
+        else await git(t.dir, 'commit', '--allow-empty', '-m', 'later');
+        if (move === 'advance') {
+          expect(await t.apply()).toMatchObject({ committed: true, commitSha: sha });
+        } else {
+          await expect(t.apply()).rejects.toThrow(/Could not confirm.*amend/i);
+          expect(t.stored().verificationStamp).toBeNull();
+        }
+        expect(spy).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
   it('never adopts a foreign commit or retries an unconfirmed intent', async () => {
     const t = await setup(true);
     const spy = vi

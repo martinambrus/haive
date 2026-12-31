@@ -357,9 +357,14 @@ async function resumeCommit(
     'HEAD',
   ]);
   const sha = landed.stdout.trim();
-  if (landed.code !== 0 || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha))
+  // A reset or amend leaves the original action in the reflog even after HEAD loses the commit.
+  if (
+    landed.code !== 0 ||
+    !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha) ||
+    (await readLanded(workspace, ['merge-base', '--is-ancestor', sha, 'HEAD'])).code !== 0
+  )
     throw new Error(
-      'Could not confirm the previous commit. Inspect the worktree and Git history before retrying Gate 3.',
+      'Could not confirm the previous commit in the current HEAD history. An amended commit also cannot be confirmed. Inspect the worktree and Git history before retrying Gate 3.',
     );
   return finishCommit(ctx, workspace, intent, receipt, sha);
 }
