@@ -285,6 +285,30 @@ describe('revertKnowledgeBase', () => {
     await refuse();
   });
 
+  it.each([false, true])(
+    'cleans only the force-added ignored file (already reset: %s)',
+    async (alreadyReset) => {
+      await makeRepo(false, false);
+      await writeFile(path.join(repo, '.git/info/exclude'), '*.md\n');
+      const mine = path.join(repo, KB_DIR, 'draft1.md');
+      const proposal = path.join(repo, KB_DIR, 'draft[1].md');
+      const spec = ':(top,literal)' + KB_DIR + '/draft[1].md';
+      await writeFile(mine, 'personal');
+      const baseline = await snapshot();
+      await writeFile(proposal, 'declined');
+      await git(repo, ['add', '-f', '--', spec]);
+      const after = await snapshot();
+      if (alreadyReset) await git(repo, ['reset', '--quiet', 'HEAD', '--', spec]);
+
+      expect(await revertKnowledgeBase(repo, KB_PATHSPECS, baseline, after)).toEqual([
+        KB_DIR + '/draft[1].md',
+      ]);
+      expect(await exists(proposal)).toBe(false);
+      expect(await readFile(mine, 'utf8')).toBe('personal');
+      expect(await snapshot()).toEqual(baseline);
+    },
+  );
+
   it('keeps the original commit failure when an intent-to-add file vanished', async () => {
     await makeRepo(true);
     const other = path.join(repo, KB_DIR, 'other.md');

@@ -516,7 +516,8 @@ export async function revertKnowledgeBase(
     ['reset', '--quiet', before.head],
     added.filter((entry) => entry.indexed),
   );
-  await run(['clean', '-fq'], added);
+  // Reset can leave force-added files ignored. Keep clean scoped to their literal paths.
+  await run(['clean', '-fqx'], added);
   if (paths.length) {
     const checked = await checkedSnapshot();
     const remaining = byPath(checked);
