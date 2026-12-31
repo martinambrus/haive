@@ -36,6 +36,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { failGit } from '../../test/support/fake-git.js';
+import { expectPrivateWorktreeError } from '../../test/support/worktree-error.js';
 import { FlattenedRepositoryError } from './steps/workflow/_gitlink-registration.js';
 import { schema } from '@haive/database';
 import { logger } from '@haive/shared';
@@ -1096,7 +1097,7 @@ function makeDagMergeWaitDb(opts: {
   stepRowStatus?: string;
   /** The issue as a coder left it, for section C, or still unmerged (`mergeStatus: null`). */
   issue?: Partial<{
-    worktreePath: string;
+    worktreePath: string | null;
     outcome: string;
     cliInvocationId: string | null;
     infraRetries: number;
@@ -2591,6 +2592,17 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       expect((err as Error).message).not.toContain('gitlink check failed');
       expect((err as Error).message).toContain('`.git` sits inside these tracked directories');
       expect(await snapshot(integrationDir, issueDir)).toEqual(before);
+    });
+
+    it('keeps the issue worktree add diagnosis out of logs', async () => {
+      const { integrationDir } = await setupLevel([]);
+      const h = dagDb(integrationDir, { worktreePath: null });
+      const shim = await failGit(['worktree', 'add'], { stderr: 'private git diagnostic' });
+      try {
+        expectPrivateWorktreeError(await thrown(pass(h, integrationDir)));
+      } finally {
+        await shim.restore();
+      }
     });
 
     it('refuses before staging anything and leaves the worktree, branch and temp dir as found', async () => {

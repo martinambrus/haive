@@ -10,6 +10,8 @@ import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared/logger';
 import { claimFake, mergeDirClaimOverrides } from '../../test/merge-dir-claim-fake.js';
 import { failGit } from '../../test/support/fake-git.js';
+import * as storedError from '../repo/stored-error.js';
+import { expectPrivateWorktreeError } from '../../test/support/worktree-error.js';
 import { gitTemplate } from '../../test/support/git-template.js';
 import { resolveMergePhase } from './merge-resolver.js';
 import type { StepContext, StepDefinition } from './step-definition.js';
@@ -371,6 +373,19 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     expect(claimFake.claims.get(state.mergeDir)?.stepId).toBe(f.stepId);
   });
 
+  async function runWithPrivateFailure(f: Fixture, detail: string) {
+    // Capture the setup exception before the halt converts it to display text.
+    const scrub = vi.spyOn(storedError, 'scrubWorkerErrorPaths');
+    try {
+      const result = await f.run();
+      const error = scrub.mock.calls.find(([err]) => err instanceof Error)?.[0];
+      expectPrivateWorktreeError(error, detail);
+      return result;
+    } finally {
+      scrub.mockRestore();
+    }
+  }
+
   it.each(['list', 'prune'])(
     'halts a failed worktree %s before creation, releases in the section and retries',
     async (operation) => {
@@ -378,7 +393,11 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
       const { mergeDir } = f.stored();
       const shim = await failGit(['worktree', operation], { stderr: 'private git diagnostic' });
       try {
-        expect(await f.run()).toMatchObject({
+        const result =
+          operation === 'list'
+            ? await runWithPrivateFailure(f, 'private git diagnostic')
+            : await f.run();
+        expect(result).toMatchObject({
           resolved: false,
           result: {
             status: 'failed',
@@ -460,7 +479,7 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
           .where(eq(schema.taskSteps.id, f.stepId));
       }
       h.failAdd = when === 'partial' ? 'partial' : 'absent';
-      expect(await f.run()).toMatchObject({
+      expect(await runWithPrivateFailure(f, 'injected add failure')).toMatchObject({
         resolved: false,
         result: {
           status: 'failed',

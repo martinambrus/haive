@@ -9,6 +9,7 @@ import { configService } from '@haive/shared';
 import { worktreeSetupStep } from './01-worktree-setup.js';
 import type { StepApplyArgs, StepContext } from '../../step-definition.js';
 import { failGit } from '../../../../test/support/fake-git.js';
+import { expectPrivateWorktreeError } from '../../../../test/support/worktree-error.js';
 import { killGit, type KilledGit } from '../../../../test/support/kill-git.js';
 
 const exec = promisify(execFile);
@@ -349,6 +350,13 @@ it('exit 128 without a recorded base warns on the form and refuses apply', async
     worktreeSetupStep.apply(mkApplyCtx(root), applyArgs(d as unknown as Record<string, unknown>)),
   ).rejects.toThrow(/recorded no base branch/);
   await expectNothingCreated(root);
+});
+
+it('keeps the feature worktree add diagnosis out of logs', async () => {
+  const root = await mkRepo(true);
+  shim = await failGit(['worktree', 'add'], { stderr: 'private git diagnostic' });
+  const result = worktreeSetupStep.apply(mkApplyCtx(root), applyArgs({ currentBranch: 'main' }));
+  expectPrivateWorktreeError(await result.catch((err: unknown) => err));
 });
 
 it('feature setup refuses a linked parent before Git writes through it', async () => {

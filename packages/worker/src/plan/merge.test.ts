@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { failGit, type FakeGit } from '../../test/support/fake-git.js';
+import { expectPrivateWorktreeError } from '../../test/support/worktree-error.js';
 import { planMirrorPayloadSchema } from '@haive/shared/schemas';
 import { renderPlanMarkdownFromMirror, serializePlanMirror } from '@haive/shared/plan';
 import { mergePlanMirror } from '@haive/shared/plan-mirror-merge';
@@ -391,6 +392,13 @@ async function openMerge(): Promise<{ local: string; wt: string }> {
 }
 
 describe('ensurePlanMergeWorktree on a failed worktree prune or list', () => {
+  it('keeps the plan worktree add diagnosis out of logs', async () => {
+    const { local } = await unrelatedPair();
+    shim = await failGit(['worktree', 'add'], { stderr: 'private git diagnostic' });
+    const error = await ensurePlanMergeWorktree(local).catch((err: unknown) => err);
+    expectPrivateWorktreeError(error);
+  });
+
   it('stops on a failed worktree prune before reusing a stale registration', async () => {
     const { local } = await unrelatedPair();
     const wt = await ensurePlanMergeWorktree(local);
@@ -403,8 +411,10 @@ describe('ensurePlanMergeWorktree on a failed worktree prune or list', () => {
     const { local } = await unrelatedPair();
     const wt = await ensurePlanMergeWorktree(local);
     await write(wt, 'marker.txt', 'uncommitted\n');
-    shim = await failGit(['worktree', 'list']);
-    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(/^git worktree list failed in /);
+    shim = await failGit(['worktree', 'list'], { stderr: 'private git diagnostic' });
+    const check = ensurePlanMergeWorktree(local);
+    await expect(check).rejects.toThrow(/^git worktree list failed in /);
+    expectPrivateWorktreeError(await check.catch((err: unknown) => err));
     await shim.restore();
     shim = null;
     expect(await readFile(path.join(wt, 'marker.txt'), 'utf8')).toBe('uncommitted\n');

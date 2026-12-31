@@ -8,7 +8,7 @@ import path from 'node:path';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormField, FormSchema } from '@haive/shared';
-import { scrubErrorPaths } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, scrubErrorPaths } from '@haive/shared/logger';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
@@ -486,8 +486,11 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
       }
       const result = await gitRun(ctx.repoPath, addArgs);
       if (result.code !== 0) {
-        throw new ToolOutputError(
-          `git worktree add failed (exit ${result.code}): ${result.stderr || result.stdout}`,
+        throw Object.assign(
+          new Error(
+            `git worktree add failed (exit ${result.code}): ${result.stderr || result.stdout}`,
+          ),
+          { code: result.code, [LOG_DETAILS_ONLY]: true },
         );
       }
       ctx.logger.info({ taskId: ctx.taskId, worktreePath: relative }, 'worktree branch resolved');
