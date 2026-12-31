@@ -384,7 +384,8 @@ describe('revertKnowledgeBase', () => {
     }
   });
 
-  it.each(['edited', 'recreated'])('reopens for a file %s during the scan', async (change) => {
+  const scanEdits = ['edited', 'recreated', 'staged externally'];
+  it.each(scanEdits)('reopens for a file %s during the scan', async (change) => {
     await makeRepo(true);
     if (change === 'recreated') {
       // A tracked path can be ignored once its deletion is staged.
@@ -397,6 +398,7 @@ describe('revertKnowledgeBase', () => {
       .mockImplementationOnce(async (...args) => {
         const result = await scan(...args);
         await writeFile(tracked(), 'written during the scan');
+        if (change === 'staged externally') await git(repo, ['add', '--', tracked()]);
         return result;
       });
     const head = async () => (await exec('git', ['-C', repo, 'rev-parse', 'HEAD'])).stdout;
@@ -406,7 +408,7 @@ describe('revertKnowledgeBase', () => {
       await expect(
         commitKnowledgeTrees({
           workspace: repo,
-          paths: [KB_DIR + '/tracked.md'],
+          paths: [KB_DIR + '/tracked.md', KB_DIR + '/added.md'],
           message: 'sync',
           db: { query: { users: empty, tasks: empty } } as never,
           taskId: 't',

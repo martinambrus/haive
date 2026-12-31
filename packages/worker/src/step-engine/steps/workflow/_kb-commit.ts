@@ -258,7 +258,13 @@ export async function commitKnowledgeTrees(
     // A staged deletion can reappear as an untracked file, even one ignored by Git.
     const recreated = await gitRun(workspace, ['ls-files', '--others', '-z', '--', ...scope]);
     if (recreated.code !== 0) throw new Error(`git ls-files failed (exit ${recreated.code})`);
-    if (drift.code === 1 || recreated.stdout)
+    // A terminal add can make the worktree look clean against a different index.
+    const current = await knowledgeIndex(workspace, roots);
+    const indexChanges: string[] = [];
+    for (const path of new Set([...staged.keys(), ...current.keys()])) {
+      if (staged.get(path) !== current.get(path)) indexChanges.push(path);
+    }
+    if (drift.code === 1 || recreated.stdout || indexChanges.length)
       throw new KnowledgeCommitRefusedError(
         'A knowledge-base file changed while it was being committed. Review it and submit again.',
         { notice: true, reuseFormValues: true },
