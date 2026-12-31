@@ -201,8 +201,8 @@ completed agents and invalidate downstream scan results before folding the chang
 and two further alternatives. The Claude-family stream also maps `stop_reason: "refusal"` on its
 last reply or result to `content_filter`. An unmatched refusal remains an ordinary failed agent —
 never a false pass, but reported as "did not complete" rather than REFUSED. Measuring each enabled
-CLI's refusal signal, keyed on a structural field where the CLI has one rather than on prose, is
-part of building this step.
+CLI's refusal signal remains a coverage requirement. Claude uses its structural
+`stop_reason: "refusal"`; Codex retains its wording match.
 
 **Reuse the multi-model fan-out here; do not rebuild it.** This step fans out across **dimensions**
 (N different prompts, one model each). `purring-marinating-peacock.md` fans out across **models** (one
@@ -353,14 +353,15 @@ uses `ctx.host.assertStepOwnership(tx)` inside its write transaction. The statis
 `deep-scan:` rows out (owner decision 2026-12-26; docs/architecture/statistics.md).
 
 **It assigns distinct fingerprints within a batch**, because templated findings can
-collide under normalization — see its section below. `recordReviewFindings` writes with
+collide under normalization — see `comment-debt` below. `recordReviewFindings` writes with
 `onConflictDoNothing` against the UNIQUE `review_findings_dedupe_idx`
 `(task_id, task_step_id, round, fingerprint)`, so a collision is swallowed with no error and no log. A
 collision here gets a letter suffix on the stored issue text until its fingerprint is distinct. Slices add one case that is not
 a collision: each sees the whole target, so two of them can raise the same finding, both sides of
 one coherence pair falling in different slices being the obvious one. Findings that share a
-fingerprint, a path, lines AND the issue text itself — not its normalized form, which drops
-digits and so can join two defects on one line — are that same finding and are recorded once,
+dimension, path, line, issue text AND second location (`extra.other`, or null) — not the
+normalized issue text, which drops digits and so can join two defects on one line — are that same
+finding and are recorded once,
 before suffixing, keeping the first one's fix; distinct findings with one fingerprint receive
 distinct letter suffixes.
 
@@ -769,9 +770,12 @@ bit its tree entry records (files are `0555` or `0444`), since a change of mode 
 line notes list.
 
 The issuer materializes modes `100644` and `100755`; symlinks and submodules are omitted and
-listed as `{path, kind}` in `omissions`, without symlink targets. The coverage
-record and the prompt of every agent whose scope holds one name them as not scanned.
-A refusal names the path or limit. Also refused: a tree past 256 MiB, 50,000 entries or 300 s (refused, never partially
+listed as `{path, kind}` in `omissions`, without symlink targets. The coverage record names
+them as not scanned. Remediation work must add those notices to every agent prompt whose scope
+holds an omission. Any other non-directory mode refuses the whole tree as `unsupported_entry`.
+Invalid-name and unsupported-mode refusals name the path where available; byte, entry, depth, time, object and
+inventory limits name the limit, with a path where available. `.git/objects`, `.git/objects/pack`
+and alternates refusals are generic. Also refused: a tree past 256 MiB, 50,000 entries or 300 s (refused, never partially
 scanned); a `.git` that is a gitfile, such as a linked-worktree folder import (read from code, not
 run); and a repository with no commit. An uploaded archive's behaviour is not verified. Haive's own
 tree (6,211 files, 69 MiB, no symlinks or submodules) fits.
@@ -792,7 +796,8 @@ number the bytes the snapshot holds. They are read through `parseChangedLineRang
 the `+`-side numbering a task's own review scope uses, and reach agents through
 `changedFilesBlock` (both in `@haive/shared/step/review`). `SCOPE_BOUNDARY`
 (`@haive/shared/step/prompts`) then applies as written: the lines the target wrote, the function or
-block each sits in, and blast radius. The two worker-only dispositions (`SCOPE_FENCE_INSIGHTS`, `SCOPE_FENCE_IN_SCOPE_FLAG`) are not
+block each sits in, and blast radius. The four worker-only dispositions (`SCOPE_FENCE_INSIGHTS`, `SCOPE_FENCE_IN_SCOPE_FLAG`,
+`SCOPE_FENCE_REPORT_ONLY`, `SCOPE_FENCE_DOC_REPORT_ONLY`) are not
 reused, because their closing lines are about sending a change back to be reimplemented, which a
 scan never does. The scan writes its own and keeps core's split — the security dimension reports
 everything and marks `in_scope`, the others put out-of-scope observations under `## INSIGHTS` —
@@ -1041,8 +1046,9 @@ after verification*, never on empty output, and still stop at the budget.
    classifier and tool-dialogue settlement cover T683 items 1 and 2; the deadline is 300 s; each issue makes a new copy retained until task
    scratch cleanup (item 6). Rows carrying a snapshot ref need a
    snapshot-capable worker until they are settled, so roll back only after that.
-2. **T959:** symlinks and submodules are omitted and listed, and a
-   refusal names the path or limit (xhigh review).
+2. **T959:** symlinks and submodules are omitted and listed; invalid-name and unsupported-mode
+   refusals name the path where available, limits name the limit, and object-directory and alternates refusals
+   are generic (xhigh review).
 3. **T960:** `AgentMiningResult.providerFatalClass` carries the structured refusal class (the
    provider is readable through `invocationId`).
 4. **T961:** `ctx.host.assertStepOwnership(tx)` fences a superseded pass in the transaction that
@@ -1075,6 +1081,74 @@ snapshot/coverage tests independently. Git/object/fetch and filesystem work has 
 depth and wall-time bounds, including alternates and symlink cycles. Cleanup waits for scan
 invocations and recaps to settle; a retained failed task is resumable. Reports are paginated or
 streamed with complete counts: a per-file cap alone does not bound a whole repository's output.
+
+## Remediation build units
+
+**H** = `packages/worker/src/`; **S** = `packages/shared/src/`; **M** = `external-modules/deep-analysis/src/`. Proposed filenames are indicative. Sizes include tests and documentation.
+
+Host units land first. Units within each repository land in table order, with R9a and R9c deferred under the HEAD-only option. Earlier live-check references share R30’s batch; call counts are not additive.
+
+| ID | Repo | Delivers | Main files | Depends on | Files; changed lines | Risk | Review | Real CLI check |
+|---|---|---|---|---|---|---|---|---|
+| R1 | host | Public per-issue outcome classifiers and markers | `S/step/`, `H/step-engine/dag-outcomes.ts` | — | 4–6; 300–350 | routine | high | No |
+| R2 | host | Task-bound scratch git lifecycle and cleanup | `H/repo/scan-git-workspace.ts`, scratch helpers | — | 4–6; 350–550 | permissions | xhigh | No |
+| R3 | host | Validated refs, credentialed bounded fetch/deepen | `H/repo/scan-git-fetch.ts`, transport helpers | R2 | 4–6; 350–600 | permissions | xhigh | No |
+| R4 | host | Bound source-tip and ancestry reads | `H/repo/scan-git-ancestry.ts`, host services, `S/step/` | R3 | 4–6; 300–500 | concurrency | xhigh | No |
+| R5 | host | Scratch-backed snapshot issuance and bounded tree/diff reads | `H/repo/committed-snapshot.ts`, scan-git helpers, `S/step/` | R3–R4 | 4–7; 350–600 | permissions | xhigh | No |
+| R6 | host | Owned pre-dispatch DAG refusal, durable reason and replay | `S/step/index.ts`, DAG executor, runner | R1 | 5–7; 400–650 | recovery | xhigh | R30: refusal; 0 coders |
+| R7 | module | Owner-selected acceptance-check contract and legacy handling | `M/reply.ts`, `findings.ts`, prompt contract | Owner question 1 | 4–6; 350–500 | routine | high | R30: 1 analysis |
+| R7a | module | Durable logical-seat ledger, reservation identities and owned atomic claims | Module schema/migrations, `M/budget/ledger.ts` | — | 4–6; 300–500 | migration | xhigh | No |
+| R7b | module | Scope ledger initialization, analysis/voter/grouping/synthesis/retry claims and crash reconciliation; actual-run counts | `M/steps/scan-scope.ts`, scan dispatch adapters, `budget/` | R7a | 5–7; 450–700 | recovery | xhigh | R30: retry/recovery, 2–3 calls |
+| R7c | module | Scoped omission notices in analysis, verification, grouping, coder and fix prompts | `M/prompts/`, `verify/lenses.ts`, `group/contract.ts`, omission helpers | — | 4–6; 300–500 | routine | high | R30: omission fixture, 1 analysis |
+| R8 | module | HEAD pinning and immutable target state; other target choices gated by R9c | `M/steps/scan-scope.ts`, target helpers | R3–R5, R7b | 4–6; 400–650 | recovery | xhigh | No |
+| R9a | module | Base snapshots and complete new/removed-line notes | `M/targets/`, snapshot/range adapters | R8 | 4–6; 350–550 | routine | xhigh | R30: 1 diff analysis |
+| R9b | module | Path-scope form/state, subtree finding selection and full-tree reference searches | `M/steps/scan-scope.ts`, target helpers, analysis/verification adapters | R8 | 4–6; 300–500 | routine | xhigh | R30: 1 subtree analysis |
+| R9c | module | Diff target forms/resolution, 100-file slices, scope dispositions and dimension rules | `M/targets/`, prompts, analysis/verification adapters | R9a, R9b | 4–6; 400–650 | routine | xhigh | R30: 2 diff analyses |
+| R10 | module | Ignore schema, revision/audit records and replayable intents | Module schema, ignore store | — | 4–6; 350–550 | migration | xhigh | No |
+| R11 | module | Owner-scoped ignore list/lift routes and dashboard | `M/routes.ts`, `web/`, ignore service | R10 | 5–7; 400–650 | permissions | xhigh | No |
+| R12 | module | Exact/quorum ignore matching and material-change handling | `M/steps/scan-verify.ts`, ignore matcher | R10 | 4–6; 450–700 | recovery | xhigh | R30: 3–6 votes |
+| R13 | module | Carry-forward rechecks and durable clearing lineage | `M/steps/scan-verify.ts`, `scan-record.ts`, lineage helpers | R8, R9b, R10, R12; full scope also R9a | 5–7; 450–700 | recovery | xhigh | R30: 3–6 votes |
+| R14 | module | Theme/finding triage and authoritative-side/check inputs | `M/steps/scan-triage.ts`, form helpers | R7, R12 | 4–6; 400–650 | routine | high | No |
+| R14b | module | Triage-approved remediation allowance, durable coder/fix reservations and reconciliation | `M/steps/scan-triage.ts`, `budget/`, remediation dispatch adapters | R7b, R14; owner question 2 | 4–6; 300–500 | recovery | xhigh | R30: budget hold/retry, 2–3 calls |
+| R15 | module | Owned triage decisions, dispositions and ignore reconciliation | Triage step, decision store | R10, R14, R14b | 4–6; 350–550 | recovery | xhigh | No |
+| R16 | module | Landing validation, changed-since-scan disclosure and pre-answer merge | Landing helpers, triage step | **R4, R5, R15** | 4–6; 350–600 | concurrency | xhigh | No |
+| R17 | module | Indivisible theme splitting and stable overlap levels | `M/remediation/planner.ts` | R14 | 3–5; 400–650 | routine | high | No |
+| R18 | module | Atomic DAG rows, stable finding associations and replay | `M/steps/scan-plan-remediation.ts`, plan store | R16–R17 | 4–6; 450–700 | recovery | xhigh | No |
+| R19 | module | Fix-oriented coder, insight contract and comment-only assertion | `M/steps/scan-remediate.ts`, checks | R1, **R5**, R18 | 4–6; 350–550 | data loss | xhigh | R30: 2–3 coders |
+| R20 | module | Dispatch-time landing/name/ancestry refusal integration | `M/remediation/landing.ts`, remediation step | R4, R6, R19 | 4–6; 400–650 | concurrency | xhigh | R30: moved base; 0 coders |
+| R21 | module | Diagnosis-driven `scan-fix` consumer | `M/steps/scan-fix.ts`, prompt helpers | R19 | 4–6; 400–650 | data loss | xhigh | R30: 2–4 fixes |
+| R22 | module | Static seed, predicates, guarded tail and cleanup paths | `M/manifest.ts`, predicates, step exports | R7c, R18–R21 | 5–7; 400–650 | recovery | xhigh | R30: tail/cleanup |
+| R23 | module | Finding outcomes through plan/issue/split lineage | `M/report.ts`, outcome projection | R1, R18 | 4–6; 350–600 | routine | xhigh | No |
+| R24 | module | Tail output/disposition reconciliation, including missing telemetry | `M/report/tail-findings.ts`, report step | R22–R23 | 4–6; 400–650 | recovery | xhigh | No |
+| R25 | module | Complete insight/ignore projections and reason counts | `M/report/insights.ts`, report step | R11–R13, R24 | 4–6; 300–500 | routine | high | No |
+| R26 | module | Durable paginated report and owner-scoped reads | Report step/store, routes | R23–R25 | 5–7; 400–650 | permissions | xhigh | No |
+| R27 | module | Paginated reason groups, attempted/unconfirmed states and coverage | `M/web/report-tab.tsx`, `web/api.ts` | R26 | 3–5; 400–650 | routine | high | No |
+| R27a | module | Findings dashboard with nav/pages, owner-scoped paginated inventory, dimension/reason filters and every Found-not-fixed entry | `M/manifest.ts`, `routes.ts`, `web/pages/`, `web/api.ts` | R11, R25–R27 | 5–7; 450–700 | permissions | xhigh | No |
+| R28 | module | No-model host integration: empty, partial, refused and failed paths | Host-flow tests, fixtures | R7a–R7c, R14b, R22–R27, R27a | 3–5; 450–700 | recovery | xhigh | No |
+| R29 | module | No-model recovery, fix-loop, stale-owner and cleanup controls | Integration tests, fixtures | R28 | 3–5; 400–650 | concurrency | xhigh | No |
+| R30 | module | Live scenarios, evidence capture and acceptance record | Fixtures, scripts, runbook | R29; owner go | 3–5; 300–500 | recovery | xhigh | **Yes: about 60–100 total calls** |
+
+The HEAD-only milestone defers R9a and R9c: two units, 750–1,200 lines. R8 exposes HEAD only;
+R9b supplies subtree scope without a base snapshot, and R13 rechecks the HEAD tree after ignore
+matching. R5 remains for R16's changed-since-scan tree diff and R19's coder snapshot. Branch,
+commit and range targets, base-tree reads, removed-line notes and diff slices stay unreachable
+until R9a and R9c land; their live diff checks run only in the full-scope R30 batch.
+
+### Estimate
+
+| Measure | Full scope | HEAD-only milestone |
+|---|---|---|
+| Units | **37: 6 host, 31 module** | **35: 6 host, 29 module** |
+| Changed lines | **13,800–22,150** | **13,050–20,950** |
+| Working time | **20½–41 days** | **19½–39 days** |
+| Calendar planning range | **5–9 weeks** | **4–8 weeks** |
+| Deferred work | None from table | R9a + R9c: **750–1,200 lines** |
+
+Estimate basis: 2026-12-31, approximately **½–1 working day per unit**, including a Codex build
+and one or two review rounds, plus **2–4 working days** for live checks and resulting review.
+Units within each repository land in order; the HEAD-only milestone skips the two deferred units.
+The ledger and triage-approved remediation budget are included; their relation to core's token/USD
+limits remains an owner question. Registry/channel release work is excluded.
 
 ## Critical files (reference, not modification)
 
@@ -1171,9 +1245,10 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
   naming the other.
 - A coherence finding across two files stays in ONE DAG issue owning both, a theme over the file
   limit never divides it, and another theme's finding in either file runs on another level.
-- Two comment findings in ONE file, with the templated issue text, produce TWO rows — the regression
-  test for the fingerprint collision. Mutation-check it by dropping the quoted comment text from
-  `issue` and confirming the second row disappears.
+- Two comment findings in ONE file on the SAME line, with identical `extra.other` and templated
+  issue texts quoting comments that differ only in digits, produce TWO rows with distinct fingerprints,
+  suffixing the collision with letters. Mutation-check by dropping the quoted text from both issues: their full identities
+  then coincide and the second row disappears; removing suffixing must fail the distinct-fingerprint check.
 - A comment the repo's own rules DEMAND is not raised: a constant marked volatile, a shortcut's
   ceiling, licence provenance. Run it against this repository's `07a-code-simplify.ts` provenance
   comment, which must survive.
@@ -1183,8 +1258,11 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
   name-matched framework hook, a service declared in config, and a method override. Run the last
   against this repository's own `cli-adapters/`, where every `override` in `zai.ts` is reached only
   through the `BaseCliAdapter` that `registry.ts` hands out and all of them must survive.
-- Two dead-code findings in ONE file produce TWO rows — the same fingerprint regression as
-  `comment-debt`, mutation-checked by dropping the symbol name from `issue`.
+- Two dead-code findings in ONE file on the SAME line, with identical `extra.other` and issue texts
+  naming symbols that differ only in digits, produce TWO rows with distinct fingerprints, suffixing
+  the collision with letters.
+  Dropping both symbol names makes their full identities coincide and removes the second row;
+  removing suffixing must fail the distinct-fingerprint check.
 - With scope set to a subtree, a symbol referenced only from OUTSIDE that subtree is not raised, and a
   dead-code finding carries the blast radius of its removal.
 - The per-file cap: the coverage record names the file and the count it truncated.
@@ -1257,9 +1335,12 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
 - A file with more than 20 changed ranges is listed with all of them, or past the prompt budget
   with none, and never scoped to the first 20 alone.
 - A change of mode alone (`100644` to `100755`) arrives in the snapshot with the new mode.
-- Two slices raising one finding (one fingerprint, one path, the same lines, the same issue text)
-  record one row; one fingerprint over different lines, or over issue texts that differ only in
-  their digits, still fails the step.
+- Two slices raising one finding (the same dimension, path, line, issue text and `extra.other`)
+  record one row. Findings sharing a normalized fingerprint but differing in line, exact issue text
+  (including digits) or `extra.other` record separate rows with distinct fingerprints, suffixing
+  collisions with letters.
+  Mutation-check exact deduplication by removing it and expecting the duplicate-row assertion to fail;
+  removing suffixing must fail the distinct-fingerprint assertion for each collision fixture.
 - A `scan-record` re-run after a crash that followed its commit takes the task's own rows as this
   scan's, and labels none of its findings still present.
 - A later scan's finding whose issue differs from an earlier row's only in its digits is new, not
