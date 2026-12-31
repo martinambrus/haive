@@ -5,13 +5,26 @@ import { randomUUID } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { logger } from '@haive/shared';
+import { logger, PLAN_MIRROR_JOB_NAMES } from '@haive/shared';
 import { planScratchRefusal } from '@haive/shared/plan-merge-admission';
 import { discardPlanMerge } from '../src/step-engine/steps/plan/01-plan-merge.js';
 import { gitTemplate } from './support/git-template.js';
-import { discardUnownedPlanMerge } from '../src/queues/plan-mirror-queue.js';
+import { discardUnownedPlanMerge, startPlanMirrorWorker } from '../src/queues/plan-mirror-queue.js';
 
-const h = vi.hoisted(() => ({ db: null as unknown }));
+const h = vi.hoisted(() => ({
+  db: null as unknown,
+  processor: undefined as unknown as (job: unknown) => Promise<unknown>,
+}));
+vi.mock('bullmq', async (original) => ({
+  ...(await original<typeof import('bullmq')>()),
+  Worker: class {
+    constructor(_name: string, processor: typeof h.processor) {
+      h.processor = processor;
+    }
+    on() {}
+  },
+}));
+vi.mock('../src/redis.js', () => ({ getBullRedis: () => ({}) }));
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 
 const git = (cwd: string, ...args: string[]) =>
@@ -164,24 +177,31 @@ it('logs discard refusals and the removed commit and gives a next step for a loc
   });
   const db = fake.db as unknown as Database;
   h.db = db;
+  startPlanMirrorWorker();
   const discard = async (changed = false) => {
     const state = await planScratchRefusal(db, repositoryId, root);
     if (state?.reason !== 'plan_merge_unowned') throw new Error('Expected an unowned answer');
-    return discardUnownedPlanMerge({
-      repositoryId,
-      userId,
-      scratchId: changed ? '0'.repeat(64) : state.scratchId,
+    return h.processor({
+      name: PLAN_MIRROR_JOB_NAMES.DISCARD_UNOWNED_MERGE,
+      data: { repositoryId, userId, scratchId: changed ? '0'.repeat(64) : state.scratchId },
     });
   };
   const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
   const info = vi.spyOn(logger, 'info').mockImplementation(() => undefined);
   try {
+    fake.patch(schema.repositories, repositoryId, { refreshPending: true });
+    await expect(discard()).rejects.toMatchObject({ code: 'checkout_unavailable' });
+    fake.patch(schema.repositories, repositoryId, { refreshPending: false });
     await discard(true);
     git(scratch, 'switch', '-c', 'keep');
-    await expect.soft(discard()).rejects.toThrow(/detach/i);
+    await expect
+      .soft(discard())
+      .resolves.toEqual({ discardBlocked: expect.stringMatching(/detach/i) });
     git(scratch, 'switch', '--detach');
     git(root, 'worktree', 'lock', '--reason', 'private lock text', scratch);
-    await expect.soft(discard()).rejects.toThrow(/unlock/i);
+    await expect
+      .soft(discard())
+      .resolves.toEqual({ discardBlocked: expect.stringMatching(/unlock/i) });
     for (const reason of ['answer_changed', 'not_detached', 'remove_failed']) {
       expect
         .soft(warn)

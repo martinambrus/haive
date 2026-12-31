@@ -151,12 +151,18 @@ export async function discardUnownedPlanMerge(args: {
         waitMs,
       );
     });
-    return (
-      (await Promise.race([
-        job.waitUntilFinished(getPlanMirrorQueueEvents(), waitMs + 1000),
-        timeout,
-      ])) === true
-    );
+    const result: unknown = await Promise.race([
+      job.waitUntilFinished(getPlanMirrorQueueEvents(), waitMs + 1000),
+      timeout,
+    ]);
+    if (
+      result &&
+      typeof result === 'object' &&
+      'discardBlocked' in result &&
+      typeof result.discardBlocked === 'string'
+    )
+      throw new HttpError(409, result.discardBlocked, 'plan_merge_discard_blocked');
+    return result === true;
   } finally {
     clearTimeout(timer);
   }

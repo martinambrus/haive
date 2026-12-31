@@ -23,7 +23,7 @@ import {
 } from '@haive/shared';
 import { lockPlanMerge } from '@haive/shared/plan';
 import { lockPlanScratch, planScratchRefusal } from '@haive/shared/plan-merge-admission';
-import { safeErrorDetails, safeErrorForTransport } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorForTransport, scrubErrorPaths } from '@haive/shared/logger';
 import type {
   HaiveDataFailure,
   HaiveDataRefusal,
@@ -523,6 +523,11 @@ async function withPlanMutation<T>(
   );
 }
 
+// Only these Git refusals need intervention before another Discard.
+// A live merge can also throw PlanMirrorRefusal and may finish on its own.
+class PlanDiscardBlocked extends PlanMirrorRefusal {}
+type DiscardBlockedResult = { discardBlocked: string };
+
 // The API sees local folders through a read-only mount. Only the worker
 // can discard a scratch there, and the answer may have changed since GET.
 export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Promise<boolean> {
@@ -548,7 +553,7 @@ export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Pr
       const scratch = planMergeWorktreePath(root);
       if (!(await detachedWorktrees(root)).includes(scratch)) {
         refuse('not_detached');
-        throw new PlanMirrorRefusal(
+        throw new PlanDiscardBlocked(
           'The saved merge is not a registered detached worktree. Ask the folder owner to check its registration and any checked-out branch, then reload the plan.',
         );
       }
@@ -558,7 +563,7 @@ export async function discardUnownedPlanMerge(payload: PlanMirrorJobPayload): Pr
       const removed = await gitRun(root, ['worktree', 'remove', '--force', scratch]);
       if (removed.code !== 0) {
         refuse('remove_failed', removed.code);
-        throw new PlanMirrorRefusal(
+        throw new PlanDiscardBlocked(
           'Git could not remove the saved merge. Ask the folder owner to check for active Git processes and unlock the worktree if safe, then reload the plan.',
         );
       }
@@ -974,6 +979,7 @@ export function startPlanMirrorWorker(): Worker<
   | ProjectStateResolveResult
   | HaiveDataSaveResult
   | CheckoutWatchResult
+  | DiscardBlockedResult
   | { branch: string | null }
   | boolean
   | number
@@ -984,6 +990,7 @@ export function startPlanMirrorWorker(): Worker<
     | ProjectStateResolveResult
     | HaiveDataSaveResult
     | CheckoutWatchResult
+    | DiscardBlockedResult
     | { branch: string | null }
     | boolean
     | number
@@ -1013,6 +1020,9 @@ export function startPlanMirrorWorker(): Worker<
             });
           case PLAN_MIRROR_JOB_NAMES.DISCARD_UNOWNED_MERGE:
             return discardUnownedPlanMerge(data).catch((err) => {
+              // BullMQ flattens thrown errors to text. Preserve the refusal as a result.
+              if (err instanceof PlanDiscardBlocked)
+                return { discardBlocked: scrubErrorPaths(err) };
               throw safeErrorForTransport(err, job);
             });
           case PLAN_MIRROR_JOB_NAMES.PULL:

@@ -230,6 +230,7 @@ describe('plan merge admission after a failed conversation', () => {
 
   it.each([
     ['worker', 409, 'plan_merge_discard_failed', /checkout is busy/],
+    ['blocked', 409, 'plan_merge_discard_blocked', /unlock the worktree/],
     ['enqueue', 503, 'queue_outcome_unknown', /may still complete/i],
     ['wait', 503, 'plan_merge_discard_timeout', /timed out/i],
     ['offline', 503, 'queue_unavailable', /unavailable/i],
@@ -262,6 +263,7 @@ describe('plan merge admission after a failed conversation', () => {
           return {
             waitUntilFinished: () => {
               if (stage === 'wait') return stalled();
+              if (stage === 'blocked') return { discardBlocked: 'Please unlock the worktree.' };
               throw new Error('The checkout is busy at /private/repo');
             },
           };

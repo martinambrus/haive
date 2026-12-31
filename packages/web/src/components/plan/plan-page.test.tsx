@@ -318,6 +318,28 @@ describe('plan page failed merge recovery', () => {
     expect(buttons(view.tree(), /^discard$/i)).toHaveLength(0);
   });
 
+  it('keeps Discard available after a transient worker refusal', async () => {
+    net.merge.mockResolvedValue({
+      merge: null,
+      failedMerge: null,
+      scratch: { reason: 'plan_merge_unowned', scratchId: 'busy' },
+    });
+    net.discardScratch.mockRejectedValueOnce(
+      Object.assign(new Error('Try again in a moment.'), { code: 'plan_merge_discard_failed' }),
+    );
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    fire.click(buttons(view.tree(), /^discard$/i)[0]!);
+    await flush(view);
+    expect(textOf(view.tree())).toContain('Try again in a moment.');
+    const retry = buttons(view.tree(), /^discard$/i);
+    expect(retry).toHaveLength(1);
+    fire.click(retry[0]!);
+    await flush(view);
+    expect(net.discardScratch).toHaveBeenCalledTimes(2);
+    expect(textOf(view.tree())).not.toContain('Try again in a moment.');
+  });
+
   it('shows a removal refusal without offering the same Discard again', async () => {
     net.merge.mockResolvedValue({
       merge: null,
@@ -325,7 +347,7 @@ describe('plan page failed merge recovery', () => {
       scratch: { reason: 'plan_merge_unowned', scratchId: 'locked' },
     });
     net.discardScratch.mockRejectedValueOnce(
-      Object.assign(new Error('Check the worktree lock.'), { code: 'plan_merge_discard_failed' }),
+      Object.assign(new Error('Check the worktree lock.'), { code: 'plan_merge_discard_blocked' }),
     );
     const view = createRenderer(() => <PlanPage />);
     await flush(view);

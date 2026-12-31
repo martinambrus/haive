@@ -311,7 +311,7 @@ export function PlanMergePanel({
     } catch (e) {
       if (!displayedTaskIdRef.current) {
         const message = (e as ApiError).message ?? 'Could not discard the saved merge.';
-        if ((e as ApiError).code === 'plan_merge_discard_failed')
+        if ((e as ApiError).code === 'plan_merge_discard_blocked')
           setDiscardFailure({ scratchId, message });
         else setError(message);
       }
