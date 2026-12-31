@@ -20,6 +20,7 @@ import { withSubpathInteractiveCheckout } from '../repo/interactive-checkout.js'
 import { bootCommandDetails, bootFailureReason, scrubBootOutput } from './boot-failure.js';
 import {
   requireRunnerPresence,
+  RunnerProbeDiagnosis,
   RunnerProbeError,
   findTaskRunner,
   runnerIdForAccessUrls,
@@ -3471,7 +3472,7 @@ async function runnerDockerdUp(name: string, id: string): Promise<boolean> {
     );
     if (stdout.trim() === 'up') return true;
     if (stdout.trim() === 'down') return false;
-    throw new Error('Invalid nested dockerd probe reply');
+    throw new RunnerProbeDiagnosis('Invalid nested dockerd probe reply');
   } catch (cause) {
     throw new RunnerProbeError(name, cause);
   }
@@ -3492,7 +3493,10 @@ export async function probeDdevRecovery(
   // requires new mounts, but defer removal to startDdevRunner after admission.
   const subpath = await runnerSubpathVerdict(presence.id, repoSubpath);
   if (subpath === 'absent') {
-    throw new RunnerProbeError(existing.container, new Error('Cannot read runner workspace label'));
+    throw new RunnerProbeError(
+      existing.container,
+      new RunnerProbeDiagnosis('Cannot read runner workspace label'),
+    );
   }
   if (subpath === 'other' || !presence.running) return 'cold-boot';
 
@@ -3802,7 +3806,8 @@ export async function rebuildDdevRunner(
             timeout: 15_000,
           });
           [info] = JSON.parse(stdout);
-          if (!info?.Id || !info.Config?.Labels) throw new Error('Invalid runner inspection');
+          if (!info?.Id || !info.Config?.Labels)
+            throw new RunnerProbeDiagnosis('Invalid runner inspection');
         } catch (cause) {
           throw new RunnerProbeError(handle.container, cause);
         }
@@ -4125,7 +4130,10 @@ async function ensureDdevStartedInner(
       presence.running ? 'stop' : 'stopped',
     );
     if (await findTaskRunner(existing.container, taskId))
-      throw new RunnerProbeError(existing.container, new Error('Old DDEV runner remains'));
+      throw new RunnerProbeError(
+        existing.container,
+        new RunnerProbeDiagnosis('Old DDEV runner remains'),
+      );
   }
   // The boot turn excludes a concurrent rename or backup. Clear leftovers before
   // describe or a cold start can use the old project name or database version.
@@ -4543,7 +4551,10 @@ async function reconcileDdevAccess(
   scope.throwIfAborted();
   const mounts = await readRunnerMountsVersion(id);
   if (mounts === null) {
-    throw new RunnerProbeError(handle.container, new Error('runner mounts label unreadable'));
+    throw new RunnerProbeError(
+      handle.container,
+      new RunnerProbeDiagnosis('runner mounts label unreadable'),
+    );
   }
   scope.throwIfAborted();
   const accessChanged = directAccess !== (ports !== null);
@@ -5384,7 +5395,10 @@ export function restoreExistingDdevDatabase(
     const handle = { ...runner, pinnedId: id };
     const workspace = await runnerSubpathVerdict(id, repoSubpath);
     if (workspace === 'absent')
-      throw new RunnerProbeError(handle.container, new Error('Cannot read runner workspace label'));
+      throw new RunnerProbeError(
+        handle.container,
+        new RunnerProbeDiagnosis('Cannot read runner workspace label'),
+      );
     if (workspace === 'other') return 'workspace-mismatch';
     if (!(await runnerCheckoutMatches(id, repoSubpath, { onUnknown: 'retry' })))
       throw new Error('DDEV runner checkout is out of date');

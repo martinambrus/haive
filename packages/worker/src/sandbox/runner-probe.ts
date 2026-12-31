@@ -1,4 +1,4 @@
-import { withToolOutput } from '../tool-output-error.js';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -8,6 +8,13 @@ export type RunnerPresence =
   | { state: 'present'; running: boolean }
   | { state: 'absent' }
   | { state: 'unknown'; error: RunnerProbeError };
+
+// The key must also be available when a test mocks the logger at module load.
+const SERIALIZE_CAUSE = Symbol.for('haive.serialize-cause');
+
+// Only diagnoses written by Haive are safe to quote. Even a JSON parse error
+// without command fields can include bytes from Docker's reply.
+export class RunnerProbeDiagnosis extends Error {}
 
 export class RunnerProbeError extends Error {
   readonly retryable = true;
@@ -20,8 +27,13 @@ export class RunnerProbeError extends Error {
       },
     );
     this.name = 'RunnerProbeError';
+  }
+
+  [SERIALIZE_CAUSE]() {
     // Docker diagnostics in the cause would otherwise be appended to the retry message by pino.
-    withToolOutput(this);
+    if (this.cause instanceof RunnerProbeDiagnosis)
+      return { name: this.cause.constructor.name, message: this.cause.message };
+    return safeErrorDetails(this.cause);
   }
 }
 
@@ -65,7 +77,7 @@ function runnerState(name: string, value: string): RunnerPresence {
         state: 'unknown',
         error: new RunnerProbeError(
           name,
-          new Error('Docker ps returned an invalid runner state listing'),
+          new RunnerProbeDiagnosis('Docker ps returned an invalid runner state listing'),
         ),
       };
   }
@@ -122,7 +134,7 @@ export async function findTaskRunner(
   const [state = '', id, owner, ...extra] = value.split('|');
   const presence = runnerState(name, state);
   if (presence.state !== 'present' || !id || extra.length || value.includes('\n'))
-    throw new RunnerProbeError(name, new Error('Invalid runner identity listing'));
+    throw new RunnerProbeError(name, new RunnerProbeDiagnosis('Invalid runner identity listing'));
   if (!owner || owner !== (repository ? taskId.slice(5) : taskId))
     throw new RunnerCollisionError(name);
   return { id, running: presence.running };

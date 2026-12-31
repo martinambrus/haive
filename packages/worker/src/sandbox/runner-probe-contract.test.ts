@@ -1,3 +1,4 @@
+import { serializeError } from '@haive/shared/logger';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ exec: vi.fn() }));
@@ -62,6 +63,15 @@ describe('runner presence contract', () => {
     expect(presence).toMatchObject({ state: 'unknown', error: { retryable: true } });
     if (presence.state === 'unknown') expect(presence.error.cause).toBe(cause);
     await expect(requireRunnerPresence(NAME)).rejects.toBeInstanceOf(RunnerProbeError);
+  });
+
+  it('keeps the static diagnosis for an invalid runner listing', async () => {
+    h.exec.mockResolvedValue({ stdout: 'invalid' });
+    const error = await requireRunnerPresence(NAME).catch((err: unknown) => err);
+    expect(serializeError(error)).toMatchObject({
+      message: expect.stringContaining(NAME),
+      cause: { message: 'Docker ps returned an invalid runner state listing' },
+    });
   });
 
   it.each([

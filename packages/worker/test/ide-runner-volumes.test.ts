@@ -3,7 +3,7 @@ import { serializeError } from '@haive/shared/logger';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { ideUserDataVolumeName, volumeName } from '@haive/shared';
+import { ideRunnerName, ideUserDataVolumeName, volumeName } from '@haive/shared';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
 
@@ -214,7 +214,11 @@ it('protects the Docker listing cause when the caller logs the retryable probe',
   );
   expect(error).toBeInstanceOf(RunnerProbeError);
   expect(JSON.stringify([h.warn.mock.calls, serializeError(error)])).not.toContain(output);
-  expect(serializeError(error)).toEqual({ type: 'RunnerProbeError', code: 1 });
+  expect(serializeError(error)).toMatchObject({
+    type: 'RunnerProbeError',
+    message: expect.stringContaining(ideRunnerName(task)),
+    cause: { name: 'Error', code: 1 },
+  });
 });
 
 it('preserves both volumes on a failed task editor listing during PR wait', async () => {

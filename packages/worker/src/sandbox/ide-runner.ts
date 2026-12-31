@@ -7,7 +7,12 @@ import {
   runnerCheckoutMatches,
 } from './checkout-identity.js';
 import { withInteractiveCheckout } from '../repo/interactive-checkout.js';
-import { discoverTaskRunner, findTaskRunner, RunnerProbeError } from './runner-probe.js';
+import {
+  discoverTaskRunner,
+  findTaskRunner,
+  RunnerProbeDiagnosis,
+  RunnerProbeError,
+} from './runner-probe.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
@@ -704,7 +709,7 @@ export async function stopIdeRunner(taskId: string, strict = false): Promise<boo
       { timeout: 15_000 },
     );
     if (!(await ownsNamedIdeRunner(name, stdout.trim()))) {
-      if (strict) throw new RunnerProbeError(name, new Error('Foreign editor'));
+      if (strict) throw new RunnerProbeDiagnosis('Foreign editor');
       return false;
     }
   } catch (cause) {
@@ -717,7 +722,7 @@ export async function stopIdeRunner(taskId: string, strict = false): Promise<boo
       await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 });
     await exec('docker', ['rm', '-v', runner.id], { timeout: 30_000 });
     if (await findTaskRunner(name, taskId))
-      throw new RunnerProbeError(name, new Error('Editor remains'));
+      throw new RunnerProbeError(name, new RunnerProbeDiagnosis('Editor remains'));
     return true;
   }
   await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 }).catch(() => {});
