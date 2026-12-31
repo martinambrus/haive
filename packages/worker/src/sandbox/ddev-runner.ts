@@ -4196,8 +4196,7 @@ async function ensureDdevStartedInner(
         ),
         existing.projectDir,
         warm.output,
-        'Runner & DB kept. Rebuild DDEV starts over.',
-        resume,
+        'warm',
       );
     }
     case 'cold-boot':
@@ -4249,7 +4248,7 @@ async function ensureDdevStartedInner(
       }
       if (start.exitCode !== 0) {
         const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-        throw ddevStartError(message, handle.projectDir, start.output);
+        throw ddevStartError(message, handle.projectDir, start.output, 'cold');
       }
       // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
       // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -4269,9 +4268,9 @@ function ddevStartError(
   message: string,
   projectDir: string,
   output: string,
-  bootHint?: string,
-  resumed = false,
+  phase: 'warm' | 'cold',
 ): Error {
+  const bootHint = phase === 'warm' ? 'Runner & DB kept. Rebuild DDEV starts over.' : undefined;
   const lines = scrubBootOutput(output, projectDir)
     .split(/[\r\n]+/)
     .map((line) => line.trim())
@@ -4291,13 +4290,14 @@ function ddevStartError(
     const reason = parser >= 0 ? diagnosis.slice(parser) : diagnosis.replace(/^[.: ]+/, '');
     if (location && reason) cause = `${location}: ${reason}`;
   }
-  // A nested container can lose its loopback port after the outer runner starts.
+  // A nested container can lose its loopback port on any warm start, even
+  // when an earlier ensure already restarted the outer runner.
   // Project hooks can also report an address in use, so require Docker's bind diagnostic.
   const Failure =
-    resumed && /Bind for 127\.0\.0\.1:\d+ failed: port is already allocated/i.test(output)
+    phase === 'warm' && /Bind for 127\.0\.0\.1:\d+ failed: port is already allocated/i.test(output)
       ? DdevRunnerStartError
       : Error;
-  return Object.assign(new Failure(message), {
+  return Object.assign(withToolOutput(new Failure(message)), {
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,
   });

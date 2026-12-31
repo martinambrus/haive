@@ -270,6 +270,26 @@ describe('DDEV recovery keeps runners when a probe gave no answer', () => {
     },
   );
 
+  it.each([
+    ['Bind for 127.0.0.1:32768 failed: port is already allocated', DdevRunnerStartError],
+    ['Invalid project configuration in .ddev/config.yaml', Error],
+    ['Project hook failed: address already in use', Error],
+  ] as const)(
+    'classifies a later warm start on a running runner (%s)',
+    async (stderr, expected) => {
+      status = 'stopped';
+      failAt = 'warm start';
+      failure = Object.assign(new Error('ddev start failed'), { code: 1, stderr });
+      const error = await ensureDdevStarted(task, subpath).catch((err: Error) => err);
+      expect(error.constructor).toBe(expected);
+      expect(error).toMatchObject({
+        message: expect.stringContaining(stderr),
+        bootSummary: `${stderr}. Runner & DB kept. Rebuild DDEV starts over.`,
+      });
+      expect(mutations()).toEqual([]);
+    },
+  );
+
   it('says a warm start that lost the lock to an earlier DDEV operation is worth retrying', async () => {
     status = 'stopped';
     failAt = 'warm start';

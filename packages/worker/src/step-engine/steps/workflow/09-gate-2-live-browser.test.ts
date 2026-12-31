@@ -476,6 +476,7 @@ describe('gate-2 live browser bring-up', () => {
     'Could not resume the exited DDEV runner. Runner changed during restart.',
     'Could not resume the exited DDEV runner. Database operation failed.',
     'Bind for 127.0.0.1:32768 failed: port is already allocated',
+    'Bind for 127.0.0.1:32768 failed: port is already allocated. Runner & DB kept. Rebuild DDEV starts over.',
   ])(
     'holds Gate 2 at Reject without assigning a DDEV infrastructure failure to the app (%s)',
     async (reason) => {
@@ -493,6 +494,21 @@ describe('gate-2 live browser bring-up', () => {
       await expectAcquisitionFailure();
     },
   );
+
+  it('hands a project configuration failure during warm start to the implementer on Reject', async () => {
+    const reason = 'Invalid project configuration in .ddev/config.yaml';
+    m.ensureDdevWithProgress.mockRejectedValueOnce(
+      Object.assign(new Error('ddev start failed'), { bootSummary: reason }),
+    );
+    const detected = await detect();
+    expect(detected.liveBrowser?.acquisitionFailed).toBeUndefined();
+    const output = await gate2VerifyApprovalStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'reject' },
+    } as never);
+    expect(output.runtimeErrors).toContain(reason);
+    expect(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(reason);
+  });
 
   it('keeps a failed serving replay out of the Reject diagnosis', async () => {
     m.ensureDdevWithProgress.mockRejectedValueOnce(
