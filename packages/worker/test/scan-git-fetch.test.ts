@@ -263,7 +263,7 @@ it('authenticates HTTP via the existing helper with no token in argv, results or
         );
         expect(await server.authCount()).toBeGreaterThan(0);
         await expect(fetchScanRefs(w, { ...options, refs: [branch('absent')] })).rejects.toThrow(
-          'absent',
+          'Scan fetch refused missing ref absent',
         );
         const failure = await fetchScanRefs(w, {
           ...options,
