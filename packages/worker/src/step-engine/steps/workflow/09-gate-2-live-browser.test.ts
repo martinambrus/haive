@@ -99,6 +99,7 @@ vi.mock('./_fix-test-store.js', async (importOriginal) => ({
 }));
 
 import { ConfigUnavailableError, configService } from '@haive/shared';
+import { withDdevBootCancellation } from '../../../sandbox/ddev-boot-cancellation.js';
 import { ddevGuardFailure } from '../../../sandbox/ddev-build-guard.js';
 import { DDEV_CONFIG_YAML_PREFIX } from '../../../sandbox/ddev-config-yaml-guard.js';
 import { findDdevHealthcheckBreakage } from '../../../sandbox/ddev-healthcheck-guard.js';
@@ -485,6 +486,23 @@ describe('gate-2 live browser bring-up', () => {
       await expectAcquisitionFailure();
     },
   );
+
+  it('keeps a failed DDEV boot out of the Reject diagnosis when removal also fails', async () => {
+    const failure = new DdevRunnerStartError('ddev runner nested dockerd did not start');
+    m.ensureDdevWithProgress.mockImplementationOnce(() =>
+      withDdevBootCancellation(
+        stop.signal,
+        async () => {
+          throw new Error('removal failed');
+        },
+        async (scope) => {
+          scope.created('new-runner');
+          throw failure;
+        },
+      ),
+    );
+    await expectAcquisitionFailure(failure.message);
+  });
 
   it.each(['probe-unknown', 'busy'] as const)(
     'keeps a DDEV lifecycle lock refusal (%s) out of the Reject diagnosis',

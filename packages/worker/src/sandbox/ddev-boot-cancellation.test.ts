@@ -1,3 +1,5 @@
+import { logger } from '@haive/shared';
+import { RunnerProbeError } from './runner-probe.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   DdevBootAbortedError,
@@ -227,6 +229,31 @@ describe('DDEV cold-boot cancellation', () => {
     ).resolves.toBe('ready');
     stop.abort();
     expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('preserves the original probe failure and logs only classified removal details', async () => {
+    const failure = new RunnerProbeError('runner', new Error('probe failed'));
+    const remove = vi
+      .fn()
+      .mockRejectedValue(
+        Object.assign(new Error('private Docker output'), { code: 125, stderr: 'private stderr' }),
+      );
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await expect(
+        withDdevBootCancellation(undefined, remove, async (scope) => {
+          scope.created('new-runner');
+          throw failure;
+        }),
+      ).rejects.toBe(failure);
+      expect(remove).toHaveBeenCalledExactlyOnceWith('new-runner');
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        { containerId: 'new-runner', cause: { name: 'Error', code: 125 } },
+        'could not remove incomplete DDEV runner',
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('does not rerun a boot when cleanup failed', async () => {
