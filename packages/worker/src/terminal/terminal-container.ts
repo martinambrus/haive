@@ -876,13 +876,12 @@ async function seedClaudeInteractiveState(
  * home it writes into depends on the CLI. In a shell of a private-copy CLI it is the private copy,
  * discarded with the container. Codex, Grok and amp shells start with empty tmpfs homes and no
  * stored login. Codex login and logout revoke the stored grant. A wholesale overwrite is only safe
- * for a file Haive owns outright. Codex config can also hold marketplace sources, installed plugins
- * and user settings added in this terminal, so keep them. For gemini it holds
- * `selectedAuthType`, which the CLI in the shell needs.
+ * for a file Haive owns outright; gemini's settings file holds `selectedAuthType`, which the CLI in
+ * the shell needs.
  *
  * `McpConfigFile.delivery` decides which path applies. Every `cli-merge` provider registers through
  * its own `mcp add`, except codex, whose `config.toml` is edited as text: even `codex mcp add` can
- * renew a due OAuth token beside an admitted run (T994.19). The claude binary is the exception: the
+ * renew a due OAuth token (T994.19). The claude binary is the exception: the
  * sandbox hands it a file through `--mcp-config`, which nothing passes to a CLI a person types, so
  * here it is merged into its user-scope config.
  */

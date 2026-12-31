@@ -167,7 +167,8 @@ stored login, and the shell cannot run codex, grok or amp as the logged-in user:
 there ends with the container. A shell opened before this, still holding the volume, is recreated on
 the next open (grok and amp agents still mount the task volume writable).
 A Codex task shell takes no invocation claim (T994.6). Haive does not publish token rotations
-when the shell closes. The shared login is renewed only on the providers page. For task agents,
+when the shell closes. Nothing typed in a terminal changes the shared login; a new login is made
+only on the providers page. For task agents,
 Haive checks the login before admission. It publishes rotations from the agent's writable credential
 directory after the run.
 
@@ -1305,9 +1306,10 @@ volume there, the backup carries the entries into it.
 
 Codex task and repository shells merge the rendered TOML into `$CODEX_HOME/config.toml`
 (default `~/.codex/config.toml`) as the shell user, by sibling temp and rename (T994.19).
-Registration never launches Codex, so it cannot spend a refresh token alongside an admitted task.
+Registration never launches Codex, since even a configuration command can renew OAuth.
 It replaces incoming server names and clears `haive-*` and `ddev-control` even with no incoming
-servers (T994.20). Other servers, plugins and settings stay. The permanent home uses no marker.
+servers (T994.20). Other servers, plugins and settings stay. The home is the shell's empty tmpfs
+(decision 174), so no stored config is touched.
 Grok shells run `grok mcp remove` for the known `haive-*` names and `ddev-control` before
 `grok mcp add`. Grok's refresh behaviour is unmeasured. Gemini merges the servers into
 its settings file, antigravity gets its own `mcp_config.json`, and amp takes none. A write that fails
