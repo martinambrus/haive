@@ -540,6 +540,27 @@ it.each([false, true])(
   },
 );
 
+it.each(['switched back', 'advanced'])(
+  'explains uncertain legacy history when the checkout %s without a reset',
+  async (move) => {
+    const { local, remote, ctx, wt } = await parkedAnswer();
+    if (move === 'advanced') {
+      await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);
+      await planMergeStep.detect!(ctx);
+      await git(local, ['commit', '--allow-empty', '-m', 'checkout advanced']);
+    } else {
+      await git(local, ['switch', '-c', 'side']);
+      await git(local, ['switch', 'main']);
+    }
+    await git(wt, ['update-ref', '-d', 'refs/worktree/haive-plan-base']);
+    const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+    const answer = (await git(wt, ['rev-parse', 'HEAD'])).trim();
+    await expect(planConfirmationTip(local, head, answer, {})).rejects.toThrow(
+      /could not verify.*starting point.*nothing was pushed.*revise.*discard/i,
+    );
+  },
+);
+
 it('confirms legacy stacked answers on an unmoved checkout', async () => {
   const { local, remote, ctx, wt } = await parkedAnswer();
   await git(remote, ['commit', '--allow-empty', '-m', 'origin advanced']);

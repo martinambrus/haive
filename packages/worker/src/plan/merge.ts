@@ -798,7 +798,7 @@ async function confirmationProjectionTree(
 export class PlanCheckoutMovedBackError extends Error {
   constructor() {
     super(
-      'The checkout moved back. Nothing was pushed. Revise with “Change something” to merge on the current checkout, or choose “Discard” here or Cancel on the task page.',
+      'The checkout moved back or Haive could not verify the starting point of the saved merge. Nothing was pushed. Revise with “Change something” to merge on the current checkout, or choose “Discard” here or Cancel on the task page.',
     );
   }
 }
