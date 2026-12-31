@@ -555,7 +555,6 @@ export interface KbParseDiagnostic {
   parseError: string;
   bodyLength: number;
   errorPosition: number;
-  snippet: string;
   /** True when entries were salvaged via jsonrepair after strict JSON.parse failed.
    *  Diagnostic is still attached so callers can log how often the safety net trips. */
   repaired?: boolean;
@@ -597,7 +596,6 @@ export function parseKbEntriesWithDiagnostic(raw: unknown): {
       parseError: message,
       bodyLength: body.length,
       errorPosition: pos,
-      snippet: body.slice(Math.max(0, pos - 60), pos + 60),
       ...(repaired ? { repaired: true, recoveredCount: repaired.recoveredCount } : {}),
     };
   };

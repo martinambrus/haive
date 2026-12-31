@@ -816,7 +816,6 @@ export interface AgentParseDiagnostic {
   parseError: string;
   bodyLength: number;
   errorPosition: number;
-  snippet: string;
   /** True when the result was salvaged via jsonrepair after strict JSON.parse failed. */
   repaired?: boolean;
 }
@@ -928,7 +927,6 @@ export function parseLlmAgentOutputWithDiagnostic(raw: string): {
         parseError: message,
         bodyLength: candidate.length,
         errorPosition: pos,
-        snippet: candidate.slice(Math.max(0, pos - 60), pos + 60),
       };
     }
   }

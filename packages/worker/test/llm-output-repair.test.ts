@@ -62,6 +62,7 @@ describe('parseKbEntriesWithDiagnostic — jsonrepair salvage', () => {
     expect(entries.length).toBeGreaterThanOrEqual(8);
     expect(diagnostic?.repaired).toBe(true);
     expect(diagnostic?.parseError).toMatch(/Expected double-quoted property name/);
+    expect(diagnostic).not.toHaveProperty('snippet');
     expect(diagnostic?.recoveredCount).toBeGreaterThan(0);
   });
 
@@ -80,6 +81,7 @@ describe('parseLlmAgentOutputWithDiagnostic — jsonrepair salvage', () => {
     expect(Object.keys(result?.predefined ?? {})).toHaveLength(10);
     expect(result?.custom?.length).toBeGreaterThanOrEqual(2);
     expect(diagnostic?.repaired).toBe(true);
+    expect(diagnostic).not.toHaveProperty('snippet');
     // Strict error captured from whichever fence layout we tried last —
     // both flavors are valid signals that the model emitted invalid JSON.
     expect(diagnostic?.parseError).toMatch(
