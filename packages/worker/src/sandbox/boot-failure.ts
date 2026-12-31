@@ -4,6 +4,7 @@ import { TaskCancelledError } from '../step-engine/step-definition.js';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import {
   boundQueryError,
+  safeErrorDetails,
   safeErrorMessage,
   redactToolOutput,
   scrubErrorPaths,
@@ -20,34 +21,44 @@ export function scrubBootOutput(text: string, projectDir?: string): string {
   return scrubErrorPaths(redactToolOutput(text), undefined, projectDir);
 }
 
-// A completed job has no failed-job log, so this line is the only record of the error.
-// Keep pino's whole serialization (stack frames, stdout, cause, custom fields) with its
-// paths, which logs may hold (error-diagnostics.md). Top-level strings are checked for
-// credentials, colour codes first, and an exec's argument list (`cmd`, `spawnargs`) is
-// withheld, since it can carry them. Nested objects are logged as the shared logger
-// logs them.
-export function serializeBootError(err: unknown) {
-  const base = serializeError(err);
-  if (boundQueryError(err) || !base || typeof base !== 'object') return base;
-  const { cmd } = (err ?? {}) as Record<string, unknown>;
-  return redactBootFields(base, cmd);
+export function isBootCommandError(err: unknown): boolean {
+  return (
+    !!err &&
+    typeof err === 'object' &&
+    ('cmd' in err || 'spawnargs' in err || 'stdout' in err || 'stderr' in err)
+  );
 }
 
-export function redactBootFields(base: object, cmd: unknown) {
-  const redact = (text: string) =>
-    redactCredentialText(
-      stripAnsi(typeof cmd === 'string' && cmd ? text.replaceAll(cmd, '[command]') : text),
-    );
+// A completed job has no failed-job log. The caller records the operation and
+// runner separately because marked errors retain only structural diagnostics.
+// An exec can also echo its output in the message and stack.
+export function serializeBootError(err: unknown) {
+  if (boundQueryError(err)) return serializeError(err);
+  if (isBootCommandError(err)) {
+    const { name, code } = safeErrorDetails(err);
+    return { type: name, code };
+  }
+  const base = serializeError(err);
+  return base && typeof base === 'object' ? redactBootFields(base) : base;
+}
+
+export function redactBootFields(base: object) {
   return Object.fromEntries(
     Object.entries(base).map(([key, value]) => [
       key,
-      (key === 'cmd' && typeof value === 'string') || (key === 'spawnargs' && Array.isArray(value))
-        ? '[command]'
-        : typeof value === 'string'
-          ? redact(value)
-          : value,
+      typeof value === 'string' ? redactCredentialText(stripAnsi(value)) : value,
     ]),
   );
+}
+
+export function bootFailureDetails(err: unknown) {
+  const { bootDetails } = (err ?? {}) as {
+    bootDetails?: { reason?: string; container?: string; exitCode?: number };
+  };
+  if (bootDetails?.reason !== 'ddev_start_failed' && bootDetails?.reason !== 'ddev_resume_failed')
+    return {};
+  const { reason, container, exitCode } = bootDetails;
+  return { reason, container, exitCode };
 }
 
 const SILENT_COMMAND = 'A command failed or timed out without saying why.';

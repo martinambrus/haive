@@ -1,3 +1,4 @@
+import { withToolOutput } from '../tool-output-error.js';
 import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes } from 'node:crypto';
@@ -121,7 +122,11 @@ const URL_DB = { kind: 'database', label: 'Database', url: 'mysql://db:db@127.0.
 const URL_APP = { kind: 'localhost', label: 'Localhost', url: 'http://localhost:1111' };
 
 const ddev = () =>
-  h.ensure.mockResolvedValue({ mode: 'ddev', url: 'http://p.ddev.site', handle: {} });
+  h.ensure.mockResolvedValue({
+    mode: 'ddev',
+    url: 'http://p.ddev.site',
+    handle: { container: 'runner-1' },
+  });
 const appRunner = () =>
   h.ensure.mockResolvedValue({
     mode: 'app-runner',
@@ -197,7 +202,12 @@ describe('a browser desktop that does not come up', () => {
     });
     expect(h.ddevExec).not.toHaveBeenCalled();
     expect(h.warn).toHaveBeenCalledWith(
-      { taskId: 'task', cause: { name: 'Error' } },
+      {
+        taskId: 'task',
+        container: 'runner-1',
+        reason: 'desktop_start_failed',
+        cause: { name: 'Error' },
+      },
       'runtime-ensure browser desktop failed to start',
     );
   });
@@ -263,6 +273,21 @@ describe('an app that fails to boot', () => {
       expect(await ensureRuntimeForTask('task')).toEqual(failure('open src/main.js:7 from [path]'));
     });
 
+    it('retains the class and code of a marked relaunch cause without its text', async () => {
+      const cause = withToolOutput(Object.assign(new TypeError('private output'), { code: 23 }));
+      h.launch.mockRejectedValueOnce(cause);
+      expect(await ensureRuntimeForTask('task')).toEqual(failure('private output'));
+      const { err } = h.bootWarn.mock.calls[0]![0];
+      for (const serialize of [serializeBootError, serializeError]) {
+        const logged = serialize(err);
+        expect(logged).toMatchObject({
+          type: 'AppRelaunchError',
+          cause: { name: 'TypeError', code: 23 },
+        });
+        expect(JSON.stringify(logged)).not.toContain('private output');
+      }
+    });
+
     it('logs termination details and sanitized aggregate members for a relaunch', async () => {
       const secret = randomBytes(24).toString('hex');
       const cmd = 'launch ' + secret;
@@ -288,6 +313,7 @@ describe('an app that fails to boot', () => {
       for (const serialize of [serializeBootError, serializeError]) {
         const logged = serialize(err);
         expect(JSON.stringify(logged).includes(secret)).toBe(false);
+        expect(JSON.stringify(logged)).not.toContain('stderr');
         expect(logged).toMatchObject({
           cause: {
             killed: false,
@@ -296,8 +322,7 @@ describe('an app that fails to boot', () => {
               {
                 killed: true,
                 signal: 'SIGTERM',
-                message: 'Command failed: [command]',
-                stderr: CREDENTIAL_WITHHELD,
+                name: 'Error',
               },
               CREDENTIAL_WITHHELD,
               '[circular]',
@@ -324,9 +349,11 @@ describe('an app that fails to boot', () => {
       for (const serialize of [serializeBootError, serializeError]) {
         const logged = JSON.stringify(serialize(err));
         expect(logged.includes(secret)).toBe(false);
-        expect(logged).toContain('runtime-ensure-access.test.ts');
-        expect(logged).toContain('stderr');
-        expect(logged).toContain('spawn failed');
+        expect(logged).not.toMatch(/stderr|missing dependency|spawn failed/);
+        expect(JSON.parse(logged)).toMatchObject({
+          type: 'AppRelaunchError',
+          cause: { name: 'Error' },
+        });
       }
     });
 
@@ -391,6 +418,19 @@ describe('an app that fails to boot', () => {
     );
   });
 
+  it('logs the DDEV operation and runner independently of the boot message', async () => {
+    const err = withToolOutput(
+      Object.assign(new Error('private output'), {
+        bootDetails: { reason: 'ddev_start_failed', container: 'runner-1', exitCode: 23 },
+      }),
+    );
+    expect(await reason(err)).toBe('private output');
+    expect(h.bootWarn).toHaveBeenCalledWith(
+      { taskId: 'task', container: 'runner-1', reason: 'ddev_start_failed', exitCode: 23, err },
+      expect.any(String),
+    );
+  });
+
   it('is a finished result with the reason, and is logged', async () => {
     const err = new Error('the dev server exited with code 1\nsecond line');
     h.ensure.mockRejectedValue(err);
@@ -404,20 +444,16 @@ describe('an app that fails to boot', () => {
     );
   });
 
-  it('logs the whole error, paths included, without raw command arguments or credentials', () => {
+  it('keeps the exit code without the command or its output', () => {
     const cmd = 'docker run -e A=b image';
     const err = Object.assign(new Error('Command failed: ' + cmd), {
       cmd,
+      code: 23,
       stdout: 'migrated /var/www/html/app',
       stderr: 'first\nlater /host/private\npostgres://admin:secret@db/app',
     });
     const logged = serializeBootError(err) as Record<string, unknown>;
-    expect(logged.stack).toContain('Error: Command failed: [command]\n');
-    // The frame still names the file that threw.
-    expect(logged.stack).toContain('runtime-ensure-access.test.ts');
-    expect(logged.stderr).toBe('first\nlater /host/private\ncontent withheld by secret policy.');
-    expect(logged.stdout).toBe('migrated /var/www/html/app');
-    expect(logged.cmd).toBe('[command]');
+    expect(logged).toEqual({ type: 'Error', code: 23 });
     expect(JSON.stringify(logged)).not.toContain(cmd);
   });
 
@@ -428,7 +464,7 @@ describe('an app that fails to boot', () => {
       stderr: `\u001b[31m${secret}\u001b[0m`,
     });
     const logged = serializeBootError(err) as Record<string, unknown>;
-    expect(logged.spawnargs).toBe('[command]');
+    expect(logged).toEqual({ type: 'Error' });
     expect(JSON.stringify(logged)).not.toContain(secret);
   });
 

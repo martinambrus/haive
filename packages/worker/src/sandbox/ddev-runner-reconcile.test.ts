@@ -3315,6 +3315,9 @@ it.each(['timeout', 'port', 'dockerd down', 'inspect', 'start', 'changed'])(
     await vi.runAllTimersAsync();
     const error = await failure;
     expect(error).toBeInstanceOf(DdevRunnerStartError);
+    expect(error).toMatchObject({
+      bootDetails: { reason: 'ddev_resume_failed', container: expect.any(String) },
+    });
     expect(error).toMatchObject({ message: expect.stringMatching(/runner was kept.*Retry/) });
     if (fault === 'changed')
       expect((error as Error).message).toContain('Runner changed during restart');
@@ -3344,6 +3347,9 @@ it.each([
   const error = await ensureDdevStarted(task, subpath).catch((cause: Error) => cause);
   expect(error.constructor).toBe(expected);
   expect(error).toMatchObject({ message: expect.stringContaining(stderr) });
+  expect(error).toMatchObject({
+    bootDetails: { reason: 'ddev_start_failed', container: expect.any(String), exitCode: 1 },
+  });
   expect(serializeError(error)).toEqual({ type: expected.name });
   expect(h.exec.mock.calls.filter(([, args]) => args.at(-1)?.endsWith('ddev start'))).toHaveLength(
     1,

@@ -3938,16 +3938,18 @@ async function waitForNestedDocker(
   return false;
 }
 
-function resumeFailure(cause: unknown, projectDir: string): Error {
+function resumeFailure(cause: unknown, { projectDir, container }: DdevRunnerHandle): Error {
+  const bootDetails = { reason: 'ddev_resume_failed', container };
   const reason = bootFailureReason(cause, 800, projectDir);
   const bootHint = 'Retry first. Rebuild DDEV discards later changes.';
   const message = `Could not resume the exited DDEV runner. ${reason}. The runner was kept. ${bootHint}`;
   if (cause instanceof DdevRestoreRefused)
-    return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint });
+    return Object.assign(new DdevRestoreRefused(cause.reason, message), { bootHint, bootDetails });
   // Resume only verifies and starts the outer runner and updates Haive's restore
   // record. The project's own DDEV start runs later, after resume succeeds.
   return Object.assign(withToolOutput(new DdevRunnerStartError(message, { cause })), {
     bootHint,
+    bootDetails,
   });
 }
 
@@ -4023,7 +4025,7 @@ async function resumeDdevRunner(
   } catch (cause) {
     scope.throwIfAborted();
     if (cause instanceof RunnerProbeError) throw cause;
-    throw resumeFailure(cause, handle.projectDir);
+    throw resumeFailure(cause, handle);
   }
 }
 
@@ -4120,10 +4122,7 @@ async function ensureDdevStartedInner(
   await removeOverridesInTurn(anchor, rel ? rel + '/' : '');
   const recovery = await probeDdevRecovery(existing, repoSubpath);
   if (resume && recovery === 'cold-boot')
-    throw resumeFailure(
-      new DdevRunnerStartError('The restarted runner is unavailable'),
-      existing.projectDir,
-    );
+    throw resumeFailure(new DdevRunnerStartError('The restarted runner is unavailable'), existing);
   scope.throwIfAborted();
 
   // Recovery can boot or restore a runner without another guarded removal.
@@ -4226,8 +4225,8 @@ async function ensureDdevStartedInner(
           `ddev start failed (runner ${existing.container} and its database kept; use Rebuild DDEV in the task action menu to rebuild from the last database snapshot, if one exists, losing every change made since)`,
           warm.output,
         ),
-        existing.projectDir,
-        warm.output,
+        existing,
+        warm,
         'warm',
       );
     }
@@ -4280,7 +4279,7 @@ async function ensureDdevStartedInner(
       }
       if (start.exitCode !== 0) {
         const message = await ddevFailureMessage(handle, 'ddev start failed', start.output);
-        throw ddevStartError(message, handle.projectDir, start.output, 'cold');
+        throw ddevStartError(message, handle, start, 'cold');
       }
       // The prior runner (and its nested DB) is gone — destroyed by the worker-boot
       // reaper, a daemon/host restart, or task time elapsed — so the freshly-started
@@ -4308,8 +4307,8 @@ function runnerPortClashed(output: string): boolean {
  *  VNC close frame only 123 bytes, so put the file and cause first. */
 function ddevStartError(
   message: string,
-  projectDir: string,
-  output: string,
+  { projectDir, container }: DdevRunnerHandle,
+  { output, exitCode }: DdevCommandResult,
   phase: 'warm' | 'cold',
 ): Error {
   const bootHint = phase === 'warm' ? 'Runner & DB kept. Rebuild DDEV starts over.' : undefined;
@@ -4334,6 +4333,7 @@ function ddevStartError(
   }
   const Failure = runnerPortClashed(output) ? DdevRunnerStartError : Error;
   return Object.assign(withToolOutput(new Failure(message)), {
+    bootDetails: { reason: 'ddev_start_failed', container, exitCode },
     bootSummary: bootHint ? `${cause}. ${bootHint}` : cause,
     bootHint,
   });

@@ -84,6 +84,11 @@ export function serializeError(err: unknown): unknown {
   const { name, code } = safeErrorDetails(err);
   const sanitized = {
     type: name,
+    // A custom cause serializer can include display text. A marked chain permits
+    // only the cause's structural fields, even when the wrapper normally opts in.
+    ...(!queryError && err instanceof Error && err.cause && causeSerializer(err)
+      ? { cause: safeErrorDetails(err.cause) }
+      : {}),
     ...(code === undefined ? {} : { code }),
     ...(typeof queryError?.query === 'string' ? { query: queryError.query } : {}),
   };
