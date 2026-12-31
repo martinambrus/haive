@@ -115,11 +115,17 @@ export async function enqueuePlanMirrorRefresh(
   );
 }
 
-export async function discardUnownedPlanMerge(args: {
-  repositoryId: string;
-  userId: string;
-  scratchId: string;
-}): Promise<boolean> {
+/** How long a Discard request waits for the worker before it answers 503. */
+export const PLAN_DISCARD_WAIT_MS = 120_000;
+
+export async function discardUnownedPlanMerge(
+  args: {
+    repositoryId: string;
+    userId: string;
+    scratchId: string;
+  },
+  waitMs = PLAN_DISCARD_WAIT_MS,
+): Promise<boolean> {
   const job = await boundedAdd(() =>
     getPlanMirrorQueue().add(PLAN_MIRROR_JOB_NAMES.DISCARD_UNOWNED_MERGE, args, {
       removeOnComplete: 100,
@@ -135,7 +141,6 @@ export async function discardUnownedPlanMerge(args: {
   });
   // BullMQ rejects both timeouts and worker refusals with a plain Error.
   // Own the deadline and leave its timer as a backstop to remove listeners.
-  const waitMs = 120_000;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<never>((_, reject) => {
