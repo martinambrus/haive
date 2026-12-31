@@ -1,3 +1,4 @@
+import { safeErrorMessage } from '@haive/shared/logger';
 import { ToolOutputError } from '../../../tool-output-error.js';
 import { originTrackingArgs } from '../../../repo/git-fetch.js';
 import { eq } from 'drizzle-orm';
@@ -88,7 +89,8 @@ async function fetchOrigin(
       Object.assign(env, helper.env);
       argv.push(...helper.argv);
     } catch (err) {
-      return { ok: false, error: `credential load failed: ${(err as Error).message}` };
+      // The helper reads the database: a bound query error must not reach the form text.
+      return { ok: false, error: `credential load failed: ${safeErrorMessage(err)}` };
     }
   }
   argv.push('fetch', ...originTrackingArgs(base));

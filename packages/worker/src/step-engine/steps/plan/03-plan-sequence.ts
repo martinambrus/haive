@@ -635,7 +635,10 @@ async function stampMiningError(ctx: StepContext, agentId: string, message: stri
         isNull(schema.taskStepAgentMinings.consumedAt),
       ),
     )
-    .catch(() => undefined);
+    .catch((err: unknown) => {
+      // A lost stamp leaves the rejected reply `done`; say so once.
+      ctx.logger.warn({ err, agentId }, 'stamping the plan mining failure failed');
+    });
 }
 
 /** Keep only the ops this step asked for.
