@@ -2,7 +2,7 @@ import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { revertSkippedKnowledge } from '../../../queues/kb-skip.js';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -234,6 +234,55 @@ describe('revertKnowledgeBase', () => {
     expect(await exists(added())).toBe(false);
     expect((await exec('git', ['-C', repo, 'status', '--porcelain'])).stdout).toBe('');
     await revertKnowledgeBase(repo, KB_PATHSPECS, before, await snapshot());
+  });
+
+  it('resumes a decline interrupted after reset and before clean', async () => {
+    await makeRepo(false);
+    await git(repo, ['add', '--', added()]);
+    const after = await snapshot();
+    const interrupted = new Error('ownership check interrupted');
+    const assertOwner = vi
+      .fn<() => Promise<void>>()
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(interrupted);
+    await expect(
+      revertKnowledgeBase(repo, KB_PATHSPECS, before, after, undefined, assertOwner),
+    ).rejects.toBe(interrupted);
+    expect((await exec('git', ['-C', repo, 'status', '--porcelain', '-uall'])).stdout).toBe(
+      '?? ' + KB_DIR + '/added.md\n',
+    );
+
+    const retryOwner = vi.fn<() => Promise<void>>().mockResolvedValue();
+    expect(
+      await revertKnowledgeBase(repo, KB_PATHSPECS, before, after, undefined, retryOwner),
+    ).toEqual([KB_DIR + '/added.md']);
+    expect(retryOwner).toHaveBeenCalledTimes(1);
+    expect(await exists(added())).toBe(false);
+    expect(await snapshot()).toEqual(before);
+  });
+
+  it('refuses changes to content, mode, kind or index after reset', async () => {
+    await makeRepo(false);
+    await git(repo, ['add', '--', added()]);
+    const after = await snapshot();
+    await git(repo, ['reset', '--quiet', 'HEAD', '--', added()]);
+    const refuse = () =>
+      expect(revertKnowledgeBase(repo, KB_PATHSPECS, before, after)).rejects.toThrow(
+        /Personal edits overlap.*added\.md/,
+      );
+
+    await writeFile(added(), 'personal');
+    await refuse();
+    expect(await readFile(added(), 'utf8')).toBe('personal');
+    await git(repo, ['add', '--', added()]);
+    await writeFile(added(), 'declined new file\n');
+    await refuse();
+    await git(repo, ['reset', '--quiet', 'HEAD', '--', added()]);
+    await chmod(added(), 0o755);
+    await refuse();
+    await rm(added());
+    await symlink('README.md', added());
+    await refuse();
   });
 
   it('keeps the original commit failure when an intent-to-add file vanished', async () => {

@@ -413,6 +413,14 @@ export function knowledgeRevertSummary(paths: string[]) {
 
 const fileList = (paths: readonly string[]) => paths.map((file) => JSON.stringify(file)).join(', ');
 
+// A delivery can lose ownership between reset and clean. Only the Git status
+// may change then. The last line still identifies the file's kind, mode and contents.
+function isResetAddition(end: KnowledgePath | undefined, now: KnowledgePath | undefined) {
+  if (!end?.indexed || end.tracked || !now || now.indexed) return false;
+  const worktree = end.identity.slice(end.identity.lastIndexOf('\n') + 1);
+  return now.identity === '?\n' + worktree || now.identity === '!\n' + worktree;
+}
+
 /** Step 11 writes learnings separately. Only 01e reviews both trees. A changed
  * personal path blocks the whole decline before any checkout or cleanup. */
 export async function revertKnowledgeBase(
@@ -469,12 +477,18 @@ export async function revertKnowledgeBase(
   const saved = new Set(before.overlaps);
   const overlap = new Set<string>();
   for (const file of paths) {
-    if (saved.has(file) || prior.has(file) || now.get(file)?.identity !== end.get(file)?.identity)
+    const expected = end.get(file);
+    const actual = now.get(file);
+    if (
+      saved.has(file) ||
+      prior.has(file) ||
+      (actual?.identity !== expected?.identity && !isResetAddition(expected, actual))
+    )
       overlap.add(file);
   }
   if (overlap.size)
     throw refuse('Personal edits overlap the proposal in ' + fileList([...overlap]));
-  const proposal = paths.map((file) => end.get(file)!);
+  const proposal = paths.map((file) => now.get(file)!);
   const run = async (args: string[], entries: KnowledgePath[]) => {
     if (!entries.length) return;
     await assertOwner?.();
