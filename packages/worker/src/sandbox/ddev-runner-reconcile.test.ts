@@ -107,7 +107,7 @@ vi.mock('./checkout-identity.js', async (original) => {
   const actual = await original<typeof import('./checkout-identity.js')>();
   return {
     ...actual,
-    checkoutIdentity: async () => '1:2',
+    checkoutIdentity: vi.fn(async () => '1:2'),
     runnerCheckoutMatches: vi.fn(async () => h.checkout),
   };
 });
@@ -183,7 +183,7 @@ import {
   SHARED_VOLUME,
   volumeName,
 } from '@haive/shared';
-import { runnerCheckoutMatches } from './checkout-identity.js';
+import { checkoutIdentity, runnerCheckoutMatches } from './checkout-identity.js';
 import { RunnerProbeError } from './runner-probe.js';
 import { DdevBootAbortedError, DdevBoots } from './ddev-boot-cancellation.js';
 import {
@@ -3648,6 +3648,25 @@ it.each(['owner', 'start', 'timeout', 'changed'])(
     expect(verbs()).not.toContain('run');
     expect(h.owed).toBe('saved');
     expect(h.spawn).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['new', 'existing'])(
+  'attributes runner checkout identity failure to Haive (%s)',
+  async (kind) => {
+    const cause = Object.assign(new Error('Checkout identity unavailable'), { code: 'EIO' });
+    if (kind === 'new') {
+      h.presence = '';
+      vi.mocked(checkoutIdentity).mockRejectedValueOnce(cause);
+    } else vi.mocked(runnerCheckoutMatches).mockRejectedValueOnce(cause);
+
+    await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+      constructor: DdevRunnerStartError,
+      cause,
+      message: cause.message,
+    });
+    expect(verbs()).not.toContain('rm');
+    expect(verbs()).not.toContain('run');
   },
 );
 

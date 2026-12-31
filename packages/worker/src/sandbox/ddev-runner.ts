@@ -453,7 +453,7 @@ export async function startDdevRunner(params: {
   bootScope?: DdevBootScope;
 }): Promise<DdevRunnerHandle> {
   params.bootScope?.throwIfAborted();
-  const identity = await checkoutIdentity(params.repoSubpath);
+  const identity = await checkoutIdentity(params.repoSubpath).catch(failRunnerStart);
   const tag = await ensureDdevRunnerImage(params.bootScope?.signal).catch(failRunnerStart);
   params.bootScope?.throwIfAborted();
   const name = runnerName(params.taskId);
@@ -4140,7 +4140,9 @@ async function ensureDdevStartedInner(
     }
   } else if (
     presence &&
-    !(await runnerCheckoutMatches(presence.id, repoSubpath, { onUnknown: 'retry' }))
+    !(await runnerCheckoutMatches(presence.id, repoSubpath, { onUnknown: 'retry' }).catch(
+      failRunnerStart,
+    ))
   ) {
     beginRunnerReplacement(taskId);
     const { id } = presence;
