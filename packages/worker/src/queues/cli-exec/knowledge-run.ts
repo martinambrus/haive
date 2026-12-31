@@ -50,7 +50,27 @@ export async function measureKnowledgeRun<T>(
     }
   };
   const start = await read();
-  const kbBaseline = start ? knowledgeRunBaseline(detected, start) : undefined;
+  const kbBaseline = start
+    ? knowledgeRunBaseline(detected, start)
+    : detected.kbBaseline?.openRun
+      ? detected.kbBaseline
+      : undefined;
+  // The closing write can lose ownership to Stop or Retry. Save the baseline
+  // before the sandbox can edit anything, and never run after losing this write.
+  const [opened] = await db
+    .update(step)
+    .set({
+      detectOutput: {
+        ...detected,
+        kbBaseline: kbBaseline ? { ...kbBaseline, openRun: true } : undefined,
+        kbAfter: kbBaseline ? undefined : null,
+        kbSnapshotError,
+      },
+      updatedAt: new Date(),
+    })
+    .where(owned)
+    .returning({ id: step.id });
+  if (!opened) throw new Error('The knowledge sync was superseded before execution.');
   try {
     return await execute();
   } finally {

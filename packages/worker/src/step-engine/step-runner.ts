@@ -4548,8 +4548,10 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
             'worktreePath' in detected &&
             detected.worktreePath === retry.worktreePath &&
             retry.kbBaseline &&
-            (detected as { kbBaseline?: { head: string } }).kbBaseline?.head ===
-              retry.kbBaseline.head
+            // A failed probe cannot establish that the interrupted run belongs to an old HEAD.
+            ((retry.kbBaseline.openRun && !('kbBaseline' in detected)) ||
+              (detected as { kbBaseline?: { head: string } }).kbBaseline?.head ===
+                retry.kbBaseline.head)
           ) {
             const { kbBaseline, kbAfter, kbSnapshotError } = retry;
             detected = { ...detected, kbBaseline, kbAfter, kbSnapshotError };

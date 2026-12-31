@@ -43,7 +43,7 @@ export function knowledgeRetry(row: {
   if (row.status === 'skipped' || (row.status === 'done' && !revising)) return null;
   const prior = row.detectOutput as {
     worktreePath?: string;
-    kbBaseline?: { head: string };
+    kbBaseline?: { head: string; openRun?: boolean };
     kbAfter?: unknown;
     kbSnapshotError?: string;
   } | null;

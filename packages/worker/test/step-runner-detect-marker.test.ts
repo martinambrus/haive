@@ -271,6 +271,20 @@ it('refreshes detection on a KB retry without treating the previous proposal as 
   });
 });
 
+it('keeps an open run when retry detection cannot read HEAD', async () => {
+  const { stepDef } = markerStep({ providerSensitive: false });
+  const stepId = '01e-external-kb-sync';
+  stepDef.metadata.id = stepId;
+  const kbBaseline = { head: 'a'.repeat(40), dirty: [], openRun: true };
+  const state = freshState({
+    stepId,
+    detectOutput: { kbRetry: true, worktreePath: '/tmp', kbBaseline },
+  });
+  stepDef.detect = async () => ({ worktreePath: '/tmp', kbSnapshotError: 'unavailable' });
+  await run(state, stepDef);
+  expect(state.taskStepRow.detectOutput).toMatchObject({ kbBaseline });
+});
+
 it('drops both knowledge snapshots on a new HEAD', async () => {
   const { stepDef } = markerStep({ providerSensitive: false });
   const stepId = '11-phase-8-learning';

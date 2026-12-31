@@ -131,6 +131,26 @@ describe('revertKnowledgeBase', () => {
     expect(await exists(added())).toBe(false);
   });
 
+  it('names every interrupted edit on direct decline and after a rerun', async () => {
+    await makeRepo(true);
+    await writeFile(path.join(repo, '.git/info/exclude'), '*.swp\n');
+    await writeFile(path.join(repo, KB_DIR, 'notes.swp'), 'unverified');
+    const kbBaseline = { ...before, openRun: true };
+    const pickup = await snapshot();
+    const next = knowledgeRunBaseline({ kbBaseline }, pickup);
+    for (const [baseline, end] of [
+      [kbBaseline, undefined],
+      [next, pickup],
+    ] as const) {
+      const refusal = revertKnowledgeBase(repo, KB_PATHSPECS, baseline, end);
+      await expect(refusal).rejects.toThrow(/added\.md.*by hand.*Apply/);
+      await expect(refusal).rejects.toThrow(/notes\.swp/);
+      await expect(refusal).rejects.toThrow(/tracked\.md/);
+    }
+    expect(await exists(added())).toBe(true);
+    expect(await readFile(tracked(), 'utf8')).toBe('declined edit\n');
+  });
+
   it('refuses a legacy decline without a baseline before changing anything', async () => {
     await makeRepo(true);
     await expect(revertKnowledgeBase(repo, KB_PATHSPECS, undefined)).rejects.toThrow(/baseline/i);
@@ -277,6 +297,13 @@ describe('revertKnowledgeBase', () => {
     expect(await skip(2)).toBe(true);
     expect(await readFile(tracked(), 'utf8')).toBe('proposal');
     expect(await exists(added())).toBe(true);
+    const detected = step.detectOutput as object;
+    fake.patch(schema.taskSteps, row.id as string, {
+      detectOutput: { ...detected, kbBaseline: { ...baseline, openRun: true } },
+    });
+    await expect(skip(2)).rejects.toThrow(/lesson\.md.*by hand/);
+    expect(await exists(added())).toBe(true);
+    fake.patch(schema.taskSteps, row.id as string, { detectOutput: detected });
     fake.patch(schema.taskSteps, row.id as string, {
       detectOutput: { ...(step.detectOutput as object), kbAfter: await snapshot() },
     });

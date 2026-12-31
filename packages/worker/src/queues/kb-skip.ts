@@ -51,7 +51,8 @@ export async function revertSkippedKnowledge(
         .for('share');
       if (!task) throw new SkipOvertaken();
       const d = held.detected as (ExternalKbSyncDetect & { kbSkipReverted?: boolean }) | null;
-      if (!d || d.kbSkipReverted || d.kbAfter === undefined) return null;
+      if (!d || d.kbSkipReverted || (d.kbAfter === undefined && !d.kbBaseline?.openRun))
+        return null;
       if (reverted) {
         await tx
           .update(schema.taskSteps)

@@ -384,6 +384,57 @@ function knowledgeStep(extra: Record<string, unknown> = {}) {
 }
 
 describe('knowledge ownership', () => {
+  it('saves the open baseline before execution and carries an interrupted proposal through pickup', async () => {
+    const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+    const before = { head: 'a'.repeat(40), dirty: [] };
+    const after = {
+      ...before,
+      dirty: [{ path: KB_DIR + '/agent.md', identity: 'new', tracked: false, indexed: false }],
+    };
+    const knowledge = {
+      ...knowledgeStep({ kbBaseline: before }),
+      supersededAt: null as Date | null,
+    };
+    const { db } = fakeDb({ knowledge });
+    const read = vi
+      .spyOn(kb, 'fingerprintKnowledge')
+      .mockResolvedValueOnce(before)
+      .mockResolvedValue(after);
+    try {
+      await measureKnowledgeRun(db, knowledgeJob, async () => {
+        expect(knowledge.detectOutput).toMatchObject({ kbBaseline: { ...before, openRun: true } });
+        knowledge.supersededAt = new Date();
+      });
+      expect(knowledge.detectOutput).toMatchObject({ kbBaseline: { ...before, openRun: true } });
+      knowledge.supersededAt = null;
+      await measureKnowledgeRun(db, knowledgeJob, async () => ok);
+      expect(knowledge.detectOutput).toEqual({
+        worktreePath: '/fixture',
+        kbBaseline: { ...before, overlaps: [KB_DIR + '/agent.md'] },
+        kbAfter: after,
+      });
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it('does not execute when the opening write loses ownership', async () => {
+    const kb = await import('../src/step-engine/steps/workflow/_kb-commit.js');
+    const knowledge = { ...knowledgeStep(), endedAt: null as Date | null };
+    const { db } = fakeDb({ knowledge });
+    const run = vi.fn();
+    const read = vi.spyOn(kb, 'fingerprintKnowledge').mockImplementation(async () => {
+      knowledge.endedAt = new Date();
+      return { head: 'a'.repeat(40), dirty: [] };
+    });
+    try {
+      await expect(measureKnowledgeRun(db, knowledgeJob, run)).rejects.toThrow(/superseded/);
+      expect(run).not.toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('refuses a stale generation before reading files', async () => {
     const { db } = fakeDb({ knowledge: { ...knowledgeStep(), rerunGeneration: 3 } });
     const run = vi.fn();

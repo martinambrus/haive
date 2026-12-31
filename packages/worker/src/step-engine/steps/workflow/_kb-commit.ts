@@ -191,6 +191,8 @@ export interface KnowledgeBaseline {
   head: string;
   dirty: KnowledgePath[];
   overlaps?: string[];
+  /** A superseded or interrupted executor never got to close this measurement. */
+  openRun?: boolean;
 }
 
 export interface KnowledgeReview {
@@ -211,9 +213,12 @@ function byPath(snapshot: KnowledgeBaseline) {
 function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
   const prior = byPath(before);
   const end = byPath(after);
+  const uncertain = new Set(before.overlaps);
   return [...new Set([...prior.keys(), ...end.keys()])].filter((file) => {
     const a = prior.get(file);
     const b = end.get(file);
+    // An interrupted run has no trusted boundary, even for an ignored file.
+    if (before.openRun || uncertain.has(file)) return a?.identity !== b?.identity;
     // Keep ignored files in the fingerprint so a force-add cannot hide an earlier personal file.
     if ((!a || a.identity.startsWith('!')) && (!b || b.identity.startsWith('!'))) return false;
     return a?.identity !== b?.identity;
@@ -227,7 +232,13 @@ export function knowledgeRunBaseline(
   start: KnowledgeBaseline,
 ): KnowledgeBaseline {
   const { kbBaseline: before, kbAfter: after } = review;
-  if (!before || !after || start.head !== before.head) return start;
+  if (!before || start.head !== before.head) return start;
+  if (before.openRun) {
+    // No end measurement separates the interrupted agent's writes from later edits.
+    const overlaps = proposalPaths(before, start);
+    return { head: before.head, dirty: before.dirty, ...(overlaps.length ? { overlaps } : {}) };
+  }
+  if (!after) return start;
   const prior = byPath(before);
   const end = byPath(after);
   const now = byPath(start);
@@ -404,12 +415,6 @@ export async function revertKnowledgeBase(
         choice +
         '.',
     );
-  if (snapshotError) throw refuse(snapshotError);
-  if (!before || !after)
-    throw refuse('No complete knowledge-base baseline and end snapshot were saved.');
-  const paths = proposalPaths(before, after);
-  const prior = byPath(before);
-  const end = byPath(after);
   const checkedSnapshot = async () => {
     try {
       return await fingerprintKnowledge(worktree, pathspecs);
@@ -417,6 +422,21 @@ export async function revertKnowledgeBase(
       throw refuse(snapshotFailure(error, pathspecs));
     }
   };
+  if (before?.openRun) {
+    const current = await checkedSnapshot();
+    const interrupted = proposalPaths(before, current);
+    if (interrupted.length)
+      throw refuse(
+        'The interrupted knowledge run left unverified edits in ' + fileList(interrupted),
+      );
+    return [];
+  }
+  if (snapshotError) throw refuse(snapshotError);
+  if (!before || !after)
+    throw refuse('No complete knowledge-base baseline and end snapshot were saved.');
+  const paths = proposalPaths(before, after);
+  const prior = byPath(before);
+  const end = byPath(after);
   const current = await checkedSnapshot();
   if (before.head !== after.head || before.head !== current.head)
     throw refuse('Knowledge-base HEAD changed since sync. ' + fileList(paths));
