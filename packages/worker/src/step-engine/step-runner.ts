@@ -1895,6 +1895,11 @@ async function resolveAiFixPhase(
         .set({ supersededAt: new Date() })
         .where(eq(schema.cliInvocations.id, invRow.id));
       if (err instanceof StepSupersededError || err instanceof TaskCancelledError) throw err;
+      // An unexpected git, filesystem or database error lands here too, so the cause is logged.
+      log.warn(
+        { ...safeErrorDetails(err), stepId: current.id, taskId: params.taskId },
+        'repair workspace preparation failed',
+      );
       // The step's refusal (a merge it cannot safely repair, a scratch it no longer owns) is
       // shown under the failure the person asked to repair, not in place of it.
       return failDispatch(
