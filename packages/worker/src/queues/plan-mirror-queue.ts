@@ -59,7 +59,11 @@ import { getBullRedis } from '../redis.js';
 import { resolveGitEnv } from '../secrets/user-git-identity.js';
 import { detectOrigin, gitRun, pushBranch } from '../repo/git-push.js';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
-import { detachedWorktrees, requireUsableGit } from '../repo/git-workspace.js';
+import {
+  detachedWorktrees,
+  requireUsableGit,
+  UnusableWorktreeError,
+} from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import { handBackAfterMove } from '../step-engine/git-merge.js';
 import {
@@ -325,12 +329,13 @@ async function integrateOriginInMove(args: {
     // worktree kept.
     const reports: (() => Promise<void>)[] = [];
     // A failure after the report was written (an index git would not give up) still commits it.
-    let createdAt: string | null = null;
+    let createdAt: string | null | undefined;
     const failedAfterReport = await withSettledTransaction(db, async (tx) => {
       let phase: 'relocating' | 'reported' = 'relocating';
       await lockPlanMerge(tx, args.repositoryId);
       await refuseOpenPlanMerge(tx, args.repositoryId);
-      createdAt = await preparePlanMergeWorktree(args.repoPath);
+      createdAt = await prepareOptionalScratch(args.repoPath);
+      if (createdAt === undefined) return null;
       const worktree = planMergeWorktreePath(args.repoPath);
       try {
         await moveAsideRecordedLeftovers(
@@ -395,19 +400,29 @@ async function refuseOpenPlanMerge(
     });
 }
 
+// Save and Pull merge elsewhere. An unusable registration belongs to the
+// conversation, but a failed listing or a failed move still stops the operation.
+async function prepareOptionalScratch(repoPath: string): Promise<string | null | undefined> {
+  try {
+    return await preparePlanMergeWorktree(repoPath);
+  } catch (error) {
+    if (error instanceof UnusableWorktreeError) return undefined;
+    throw error;
+  }
+}
+
 async function mergeInScratch(
   tx: Parameters<typeof restoreProjectionsInTx>[0],
   args: Parameters<typeof integrateOrigin>[0],
   gap: Awaited<ReturnType<typeof divergence>>,
   previousCommit: string | null,
   fence: CheckoutFence,
-  createdAt: string | null,
+  createdAt: string | null | undefined,
 ): Promise<IntegrateOutcome & { retry?: true; movedFrom?: string }> {
   // What an abandoned conversation's fixers left was moved aside and reported before this.
-  const created = (await preparePlanMergeWorktree(args.repoPath)) ?? createdAt;
-  const scratch = planMergeWorktreePath(args.repoPath);
+  const prepared =
+    createdAt === undefined ? undefined : await prepareOptionalScratch(args.repoPath);
   const head = await headCommit(args.repoPath);
-  const saved = await headCommit(scratch);
 
   // A failed conversation is no longer live, but its detached commit or staged answer
   // still needs confirmation. Leave both the answer and its reference intact for Retry.
@@ -416,8 +431,13 @@ async function mergeInScratch(
   // worktree left by a stop is reaped.
   // Only a new or idle scratch at the checkout tip is disposable. Release it before
   // taking the creation lock so worktree removal cannot delay task starts.
-  if (saved === head && (await idleScratch(args.repoPath, scratch, created === saved)))
-    await removePlanMergeWorktree(args.repoPath);
+  if (prepared !== undefined) {
+    const scratch = planMergeWorktreePath(args.repoPath);
+    const saved = await headCommit(scratch);
+    const created = prepared ?? createdAt;
+    if (saved === head && (await idleScratch(args.repoPath, scratch, created === saved)))
+      await removePlanMergeWorktree(args.repoPath);
+  }
   const merged = await withTemporaryPlanWorktree(args.repoPath, head, merge);
   if (typeof merged !== 'string') return { landed: false, previousCommit, conflict: merged };
   const sha = merged;

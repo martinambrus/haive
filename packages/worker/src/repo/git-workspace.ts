@@ -108,6 +108,9 @@ function worktreeListError(repoPath: string, list: GitRunResult): Error {
   );
 }
 
+/** A listing succeeded, but this specific registration cannot be reused. */
+export class UnusableWorktreeError extends Error {}
+
 /** True for a reusable linked checkout. A locked or incomplete registration
  *  and a failed listing must throw, since false authorizes moving the path aside. */
 export async function isWorktreeRegistered(
@@ -125,7 +128,7 @@ export async function isWorktreeRegistered(
   // initializing lock through prune, and unlocking alone creates no index.
   const relative = relUnder(repoPath, worktreePath);
   const refuse = (problem: string) =>
-    new Error(
+    new UnusableWorktreeError(
       `The worktree at ${code(relative)} ${problem}. Check git worktree list, preserve any local work and repair the registration or checkout before you retry.`,
     );
   const locked = record
