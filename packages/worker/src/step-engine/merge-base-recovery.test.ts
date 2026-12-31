@@ -478,26 +478,47 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     },
   );
 
-  it.each(['initializing', 'unlocked', 'partial', 'locked before checkout'])(
+  it.each(['initializing', 'unlocked'])(
     'recreates an interrupted base checkout (%s) before merging',
     async (kind) => {
       const f = await setup({ cross: true, squash: false, push: false });
       const { mergeDir } = f.stored();
-      if (kind === 'locked before checkout') {
+      await git(f.dir, 'worktree', 'add', '--no-checkout', mergeDir, 'main');
+      if (kind !== 'unlocked')
+        await git(f.dir, 'worktree', 'lock', '--reason', 'initializing', mergeDir);
+      expect((await f.run()).resolved).toBe(true);
+      expect(await git(f.dir, 'show', 'main:feature')).toBe('feature');
+      expect(await git(f.dir, 'worktree', 'list', '--porcelain')).not.toContain(mergeDir);
+    },
+  );
+
+  // Once git began copying files, comparing them with HEAD would go through attributes and
+  // case folding, so even an interrupted copy that matches HEAD byte for byte is left to a person.
+  it.each(['partial', 'locked after checkout'])(
+    'leaves an interrupted base checkout that holds files to a person (%s)',
+    async (kind) => {
+      const f = await setup({ cross: true, squash: false, push: false });
+      const { mergeDir } = f.stored();
+      if (kind === 'locked after checkout') {
         await git(f.dir, 'worktree', 'add', '--lock', '--reason', 'initializing', mergeDir, 'main');
       } else {
         await git(f.dir, 'worktree', 'add', '--no-checkout', mergeDir, 'main');
-        if (kind !== 'unlocked')
-          await git(f.dir, 'worktree', 'lock', '--reason', 'initializing', mergeDir);
+        await git(f.dir, 'worktree', 'lock', '--reason', 'initializing', mergeDir);
       }
       if (kind === 'partial') {
         await writeFile(path.join(mergeDir, 'base'), 'base\n');
         const admin = await git(mergeDir, 'rev-parse', '--absolute-git-dir');
         await writeFile(path.join(admin, 'index.lock'), '');
       }
-      expect((await f.run()).resolved).toBe(true);
-      expect(await git(f.dir, 'show', 'main:feature')).toBe('feature');
-      expect(await git(f.dir, 'worktree', 'list', '--porcelain')).not.toContain(mergeDir);
+      expect(await f.run()).toMatchObject({
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(/git worktree (unlock|remove).*main--base/is),
+        },
+      });
+      expect(await git(f.dir, 'rev-parse', 'main')).toBe(f.data.before);
+      expect(await git(f.dir, 'worktree', 'list', '--porcelain')).toContain(mergeDir);
+      expect(await readFile(path.join(mergeDir, 'base'), 'utf8')).toBe('base\n');
     },
   );
 

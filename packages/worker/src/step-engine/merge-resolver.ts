@@ -16,7 +16,6 @@ import {
 } from './merge-landing.js';
 import { recordLandedMerge } from './landed-merge.js';
 import { withProjectionMove } from '../project-state/projection-move.js';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -143,7 +142,7 @@ import { resolvePreferredCli, TRUNCATION_RETRY_NOTICE } from './step-runner.js';
 import { augmentPromptWithTerseness } from './terseness-context.js';
 import { overrideOr } from './dispatch-timeout.js';
 import { workspaceAnchor, worktreeDirName, worktreeDirPaths } from '../repo/worktree-paths.js';
-import { lstatNoFollow, readTextNoFollow, relUnder, removeNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, readdirNoFollow, readTextNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
 import type { MergeResolveSpec, StepContext, StepDefinition } from './step-definition.js';
@@ -437,67 +436,13 @@ async function baseWorktreeId(repo: string, dir: string): Promise<string | undef
   return `${dev}:${ino}:${ctimeNs}`;
 }
 
-// A stopped checkout may already have copied some files. Compare them against
-// HEAD in a private index, so a failed check never repairs or refreshes the real one.
-async function onlyCheckoutFiles(dir: string): Promise<boolean> {
-  // GIT_ATTR_SOURCE does not reach info/attributes or core.attributesFile, and a clean
-  // filter they select can drop local lines before status compares, so any configured
-  // filter driver leaves the checkout to a person.
-  const filters = await gitRun(dir, ['config', '--get-regexp', '^filter\\..*\\.(clean|process)$']);
-  if (filters.code !== 1) return false;
-  const name = `base-check-index-${randomUUID()}`;
-  const empty = await gitRun(dir, ['hash-object', '-t', 'tree', '/dev/null']);
-  if (empty.code !== 0 || !empty.stdout.trim()) return false;
-  const env = {
-    GIT_INDEX_FILE: path.join(os.tmpdir(), name),
-    GIT_ATTR_SOURCE: empty.stdout.trim(),
-  };
-  const args = [
-    '-c',
-    'core.sparseCheckout=false',
-    '-c',
-    'core.splitIndex=false',
-    '-c',
-    'core.ignoreStat=false',
-    // Case folding hides an untracked FILE beside a tracked file, even on a case-sensitive
-    // filesystem; a monitor or an untracked cache can report a stale view of the tree.
-    '-c',
-    'core.ignorecase=false',
-    '-c',
-    'core.fsmonitor=false',
-    '-c',
-    'core.untrackedCache=false',
-  ];
-  try {
-    if ((await gitRun(dir, [...args, 'read-tree', 'HEAD'], env)).code !== 0) return false;
-    // Git's status can hide files in a submodule. Even ignored files elsewhere must survive.
-    const files = await gitRun(dir, [...args, 'ls-files', '--stage', '-z'], env);
-    if (files.code !== 0 || files.stdout.split('\0').some((file) => file.startsWith('160000 ')))
-      return false;
-    const status = await gitRun(
-      dir,
-      [
-        ...args,
-        '-c',
-        'core.autocrlf=false',
-        '-c',
-        'core.fileMode=true',
-        'status',
-        '--porcelain=v1',
-        '-z',
-        '--untracked-files=all',
-        '--ignored',
-      ],
-      env,
-    );
-    return (
-      status.code === 0 &&
-      !status.stderr &&
-      status.stdout.split('\0').every((line) => !line || line.startsWith(' D '))
-    );
-  } finally {
-    await removeNoFollow(os.tmpdir(), name);
-  }
+// Only a checkout that holds nothing but its `.git` file is recovered. Comparing copied
+// files against HEAD goes through attributes (info/attributes, core.attributesFile:
+// clean filters, ident, eol) and case folding, each able to read local work as clean, so
+// a stop after git began copying files leaves the checkout to a person.
+async function holdsOnlyGitfile(repoPath: string, dir: string): Promise<boolean> {
+  const entries = await readdirNoFollow(repoPath, relUnder(repoPath, dir), { maxEntries: 2 });
+  return entries?.length === 1 && entries[0]!.name === '.git' && entries[0]!.isFile();
 }
 
 // The shared name alone proves no ownership. Only this step row's first setup under the
@@ -563,7 +508,8 @@ async function interruptedBase(
     const log = await gitRun(dir, ['reflog', 'show', '-2', '--format=%H', 'HEAD']);
     if (log.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(log.stdout.trim())) return false;
   }
-  if (!(await onlyCheckoutFiles(dir)) || (await baseWorktreeId(repoPath, dir)) !== id) return false;
+  if (!(await holdsOnlyGitfile(repoPath, dir)) || (await baseWorktreeId(repoPath, dir)) !== id)
+    return false;
   // A second --force would override a new lock too. Recheck it after the file scan.
   const lock = await readTextNoFollow(repoPath, `${admin}/locked`, { strict: true, maxBytes: 64 });
   return reason === 'initializing' ? lock?.trimEnd() === 'initializing' : lock === null;
