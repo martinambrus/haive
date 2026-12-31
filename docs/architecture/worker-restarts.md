@@ -634,7 +634,12 @@ failed) waits for the holder in this process instead: running beside it is what 
 and failing the attempt could lose it, since its three attempts (backed off 5 s, then 10 s) run out
 long before a holder's apply does. The hold is
 taken outside the job's own catch, since that
-catch fails the task, and it is per process, like the queue's single worker. A deferred advance can
+catch can fail the task, and it is per process, like the queue's single worker. START and advance
+jobs retry connection losses, serialization failures, deadlocks and database shutdowns with the
+backoff above. Before retrying an unstamped job that read the task, the worker saves its pickup
+epoch on the job. A refused save, a permanent error or an exhausted retry budget fails the job
+immediately. Without a carried or observed epoch the catch cannot fail the task.
+A deferred advance can
 then run after the pass it waited behind failed the step, so an advance on a `failed` task is
 dropped (`failedTaskRefusesAdvance`): a Retry, a Resume and the allowance auto-resume each set the
 task `running` first. An answer submitted to a form still parked is the one exception, since
@@ -1008,7 +1013,7 @@ for the job's own catch too, which fails the task only at the epoch the job hold
 read, or the one a reset the job made itself moved it to, and only from an open status, so a Stop that
 failed the task (which moves no epoch) keeps its error and `completed_at`. Such a reset (a fix-loop re-entry, a
 revise, boot recovery's) compare-and-swaps that epoch in the write that bumps it, kept last as the
-api Retry keeps its own, and a lost swap rolls the whole reset back and hands nothing off. The hand-off after it points the task at the target only while the task is still at that epoch, and the job for the target is enqueued after the commit; a process that dies between the two leaves the pointer moved with no job, which the stalled re-drive finds and runs with the recorded diagnosis (`custom-fix-recovery-db.test.ts` pins it for loop_back; an enqueue that throws inside a live job fails the task through the job's catch instead), and a
+api Retry keeps its own, and a lost swap rolls the whole reset back and hands nothing off. The hand-off after it points the task at the target only while the task is still at that epoch, and the job for the target is enqueued after the commit; a process that dies between the two leaves the pointer moved with no job, which the stalled re-drive finds and runs with the recorded diagnosis (`custom-fix-recovery-db.test.ts` pins it for loop_back; a transient enqueue failure can also leave recovery to the sweep once the original job's epoch or pointer is stale), and a
 fix round's request and `started` event are written in the same transaction, since a round a Retry overtook
 would otherwise count toward the cap. A new round usually has no row to reset, so no swap is taken; when a stale
 row exists at the next round, loop_back and gate Continue both reset it (from the first row of the target-to-end range that exists there, since a validation-only round has no target row; see [Fix loop](fix-loop.md)) inside that transaction and take the swap
@@ -1205,7 +1210,7 @@ poller stamps that returned epoch directly: reading it back after commit could a
 concurrent Retry's epoch or lose the stamp on a read failure. A failed transaction retains
 the old epoch and watch, and its caller queues nothing.
 
-A first form submit carries no epoch on purpose, so it cannot be fenced. `isStaleSubmit` drops one that
+A first form submit carries no epoch on purpose. An infrastructure retry after pickup carries the epoch the job read and cannot reopen a failed task. `isStaleSubmit` drops one that
 lands on a form parked after the job was queued, such as a form a `ReopenStepFormError` reopened,
 which would otherwise answer the new form with what was typed into the old one.
 
