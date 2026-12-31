@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { appRunnerName, ddevRunnerName, ideRunnerName, logger } from '@haive/shared';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { markBrowserDesktopDown } from './runtime-admission.js';
 import { findTaskRunner } from './runner-probe.js';
 
@@ -39,9 +40,13 @@ export async function connectNewRunner(
   try {
     await exec('docker', ['network', 'connect', sandboxNetwork, id], { timeout: 15_000 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!/already exists in network/.test(msg)) {
-      logger.warn({ err: msg, kind, id, sandboxNetwork }, 'runner network connect failed');
-    }
+    if (/already exists in network/.test(safeErrorMessage(err))) return;
+    // The DDEV boot still owns this new runner and can remove it before the
+    // project starts. Without this network the browser bridge cannot reach it.
+    if (kind === 'ddev') throw err;
+    logger.warn(
+      { cause: safeErrorDetails(err), kind, id, sandboxNetwork },
+      'runner network connect failed',
+    );
   }
 }

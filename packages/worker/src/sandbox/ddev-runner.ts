@@ -403,6 +403,35 @@ export async function resolveDumpSubpath(taskId: string): Promise<string | null>
 /** The runtime could not provide a runner, its Docker daemon or a required port. */
 export class DdevRunnerStartError extends Error {}
 
+function failRunnerStart(cause: unknown): never {
+  // A probe controls retries and a collision must still refuse ownership.
+  if (
+    cause instanceof RunnerProbeError ||
+    cause instanceof RunnerCollisionError ||
+    cause instanceof DdevBootAbortedError
+  )
+    throw cause;
+  // Preserve the panel's choice of stderr over the command echoed in an exec error.
+  throw new DdevRunnerStartError(bootFailureReason(cause, 800), { cause });
+}
+
+function failRunnerCreation(cause: unknown, repoSubpath: string): never {
+  // Only Haive publishes ports or selects the image for the outer container.
+  // The repository can still invalidate a mount between inspection and creation.
+  // Ignore the command echo since every invocation names the repository there.
+  const { stderr, cmd } = (cause ?? {}) as { stderr?: string; cmd?: string };
+  const message = safeErrorMessage(cause);
+  const detail = stderr?.trim() || (cmd ? message.replace(cmd, '') : message);
+  if (
+    detail.includes(repoSubpath) ||
+    /invalid mount config|error mounting|volume[- ]subpath|not a directory|too many levels of symbolic links/i.test(
+      detail,
+    )
+  )
+    throw cause;
+  failRunnerStart(cause);
+}
+
 export async function startDdevRunner(params: {
   taskId: string;
   /** Repo subpath within the haive_repos volume, e.g. `<userId>/<repoId>`. */
@@ -411,7 +440,7 @@ export async function startDdevRunner(params: {
 }): Promise<DdevRunnerHandle> {
   params.bootScope?.throwIfAborted();
   const identity = await checkoutIdentity(params.repoSubpath);
-  const tag = await ensureDdevRunnerImage(params.bootScope?.signal);
+  const tag = await ensureDdevRunnerImage(params.bootScope?.signal).catch(failRunnerStart);
   params.bootScope?.throwIfAborted();
   const name = runnerName(params.taskId);
   const dumpMounts = await resolveDumpMounts(params.taskId);
@@ -574,6 +603,7 @@ export async function startDdevRunner(params: {
     await removeRuntimeRunner(name, id, 90_000).catch(() => {});
   }
   await removeStaleRunner();
+  // A file or link in the checkout can prevent the required read-only mounts.
   const repoMounts = await buildRunnerRepoMounts(name, params.repoSubpath);
   let chosenPorts: DdevPublishedPorts | null = null;
   let chosenMailpitPorts: DdevPublishedPorts | null = null;
@@ -605,13 +635,13 @@ export async function startDdevRunner(params: {
         } catch (err2) {
           const msg2 = err2 instanceof Error ? err2.message : String(err2);
           if ((directAccess || dbAccess) && isHostPortCollision(msg2)) continue; // bump ports, retry
-          throw err2;
+          failRunnerCreation(err2, params.repoSubpath);
         }
         continue;
       }
       // Host-port collision: the deterministic port is taken — bump and retry.
       if ((directAccess || dbAccess) && isHostPortCollision(msg)) continue;
-      throw err;
+      failRunnerCreation(err, params.repoSubpath);
     }
   }
   if (!createdId) {
@@ -623,7 +653,7 @@ export async function startDdevRunner(params: {
   // join), so the api's VNC bridge and sandboxed CLIs reach the runner by DNS
   // name. The default bridge stays primary — the runner needs internet for
   // nested-daemon image pulls and the sandbox network is internal-only.
-  await connectNewRunner('ddev', params.taskId, createdId);
+  await connectNewRunner('ddev', params.taskId, createdId).catch(failRunnerStart);
 
   const runnerId = createdId;
   if (!(await waitForNestedDocker(name, runnerId, params.bootScope))) {
