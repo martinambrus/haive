@@ -108,14 +108,45 @@ function worktreeListError(repoPath: string, list: GitRunResult): Error {
   );
 }
 
-/** Whether `worktreePath` is one of the worktrees git lists for `repoPath`. A list git could not give is no answer and throws: read as "not registered" it could send setup to move a registered worktree aside. */
+/** True for a reusable linked checkout. A locked or incomplete registration
+ *  and a failed listing must throw, since false authorizes moving the path aside. */
 export async function isWorktreeRegistered(
   repoPath: string,
   worktreePath: string,
 ): Promise<boolean> {
-  const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain']);
+  const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
   if (list.code !== 0) throw worktreeListError(repoPath, list);
-  return list.stdout.split('\n').some((l) => l === `worktree ${worktreePath}`);
+  const record = list.stdout
+    .split('\0\0')
+    .find((row) => row.startsWith(`worktree ${worktreePath}\0`));
+  if (!record) return false;
+
+  // Git registers the checkout before populating it. A kill can leave the
+  // initializing lock through prune, and unlocking alone creates no index.
+  const relative = relUnder(repoPath, worktreePath);
+  const refuse = (problem: string) =>
+    new Error(
+      `The worktree at ${code(relative)} ${problem}. Check git worktree list, preserve any local work and repair the registration or checkout before you retry.`,
+    );
+  const locked = record
+    .split('\0')
+    .some((field) => field === 'locked' || field.startsWith('locked '));
+  const entry = await lstatNoFollow(repoPath, relative, { strict: true });
+  if (!entry)
+    throw refuse(locked ? 'does not exist but its registration is locked' : 'does not exist');
+  if (locked) throw refuse('is locked');
+  // Git would otherwise discover the parent checkout and its index.
+  if (
+    entry.kind !== 'directory' ||
+    (await lstatNoFollow(repoPath, `${relative}/.git`, { strict: true }))?.kind !== 'file'
+  )
+    throw refuse('is incomplete');
+  const admin = await gitRun(worktreePath, ['rev-parse', '--absolute-git-dir']);
+  if (admin.code !== 0 || !admin.stdout.trim()) throw refuse('is unreadable');
+  const index = relUnder(repoPath, path.join(admin.stdout.trim(), 'index'));
+  if ((await lstatNoFollow(repoPath, index, { strict: true }))?.kind !== 'file')
+    throw refuse('is incomplete (missing Git index)');
+  return true;
 }
 
 export function blockedWorktreePath(reason: string): Error {

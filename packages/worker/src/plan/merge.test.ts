@@ -392,6 +392,22 @@ async function openMerge(): Promise<{ local: string; wt: string }> {
 }
 
 describe('ensurePlanMergeWorktree on a failed worktree prune or list', () => {
+  it.each([true, false])('refuses an unfinished scratch checkout (locked=%s)', async (locked) => {
+    const { local } = await unrelatedPair();
+    const wt = planMergeWorktreePath(local);
+    await git(local, [
+      'worktree',
+      'add',
+      '--detach',
+      ...(locked ? ['--lock', '--reason', 'initializing'] : ['--no-checkout']),
+      wt,
+      'HEAD',
+    ]);
+    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(
+      /plan-merge.*(locked|incomplete).*retry/is,
+    );
+  });
+
   it('keeps the plan worktree add diagnosis out of logs', async () => {
     const { local } = await unrelatedPair();
     shim = await failGit(['worktree', 'add'], { stderr: 'private git diagnostic' });

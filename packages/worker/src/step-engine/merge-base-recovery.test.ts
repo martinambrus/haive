@@ -478,6 +478,31 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
     },
   );
 
+  it('refuses an initializing base worktree before merging into a partial checkout', async () => {
+    const f = await setup({ cross: true, squash: true, push: true });
+    const { mergeDir } = f.stored();
+    await git(
+      f.dir,
+      'worktree',
+      'add',
+      '--lock',
+      '--reason',
+      'initializing',
+      '--no-checkout',
+      mergeDir,
+      'main',
+    );
+    await writeFile(path.join(mergeDir, 'notes'), 'keep');
+    expect(await f.run()).toMatchObject({
+      result: { status: 'failed', error: expect.stringMatching(/main--base.*locked.*retry/is) },
+    });
+    expect(await git(f.dir, 'rev-parse', 'main')).toBe(f.data.before);
+    expect(await readFile(path.join(mergeDir, 'notes'), 'utf8')).toBe('keep');
+    expect(f.stored().preMergeBaseSha).toBeUndefined();
+    expect(claimFake.claims.get(mergeDir)?.stepId).toBe(f.stepId);
+    expect(h.pushes).toEqual([]);
+  });
+
   it('releases the claim for a missing base directory whose locked registration survives prune', async () => {
     const f = await setup({ cross: true, squash: false, push: false });
     const { mergeDir } = f.stored();
