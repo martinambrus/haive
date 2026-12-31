@@ -51,6 +51,9 @@ async function readRefs(
       if (!match) throw new ScanGitRefusalError('Scan source listing refused malformed entry');
       const kind = match[2] === 'heads' ? ('branch' as const) : ('tag' as const);
       const name = match[3]!;
+      // ls-remote selectors are patterns matched at slash boundaries, so a selector for one
+      // branch also returns e.g. refs/heads/refs/heads/<name>: keep only the exact branch.
+      if (ref && (kind !== 'branch' || name !== ref.name)) continue;
       try {
         checkedRef({ kind, name });
       } catch (error) {
@@ -58,8 +61,6 @@ async function readRefs(
         skipped++;
         continue;
       }
-      if (ref && (kind !== 'branch' || name !== ref.name))
-        throw new ScanGitRefusalError('Scan source returned an unexpected ref');
       refs.push({ kind, name, oid: match[1]! });
     }
     return { refs, skipped };

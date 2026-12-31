@@ -209,6 +209,13 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       }
       return result;
     };
+    // `^{commit}` peels an annotated tag, so a present object is also required to be a commit.
+    const requireCommit = async (oid: string) => {
+      const type = await run(['cat-file', '-t', '--end-of-options', oid]);
+      if (type.code !== 0) throw new ScanGitRefusalError(`Scan history could not read ${oid}`);
+      if (type.stdout.trim() !== 'commit')
+        throw new ScanGitRefusalError(`Scan history refused non-commit object ${oid}`);
+    };
     let unproven = false;
     const reached = async () => {
       missingObject = undefined;
@@ -220,6 +227,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         ) {
           return false;
         }
+        await requireCommit(until.commit);
         for (const tip of tips) {
           if (
             (await walk(['merge-base', '--is-ancestor', '--end-of-options', until.commit, tip.sha]))
@@ -234,6 +242,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         for (const oid of until.ancestry) {
           if ((await run(['cat-file', '-e', `${oid}^{commit}`])).code !== 0) return false;
         }
+        for (const oid of until.ancestry) await requireCommit(oid);
         const result = await walk([
           'merge-base',
           '--is-ancestor',

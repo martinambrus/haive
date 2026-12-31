@@ -288,11 +288,13 @@ it('names only the missing object on a failed history walk', async () => {
   const run = vi.fn(async (args: readonly string[]) =>
     args.includes('--is-shallow-repository')
       ? { code: 0, stdout: 'false', stderr: '' }
-      : args.includes('fetch') || args.includes('cat-file') || args.includes('for-each-ref')
-        ? { code: 0, stdout: '', stderr: '' }
-        : args.includes('rev-parse')
-          ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
-          : { code: 128, stdout: '', stderr: `error: Could not read ${missing}` },
+      : args[0] === 'cat-file' && args[1] === '-t'
+        ? { code: 0, stdout: 'commit\n', stderr: '' }
+        : args.includes('fetch') || args.includes('cat-file') || args.includes('for-each-ref')
+          ? { code: 0, stdout: '', stderr: '' }
+          : args.includes('rev-parse')
+            ? { code: 0, stdout: commits[5]! + '\n', stderr: '' }
+            : { code: 128, stdout: '', stderr: `error: Could not read ${missing}` },
   );
   await expect(
     fetchScanRefs({ run }, { ...binding(), refs: [branch()], until: { commit: commits[0]! } }),
@@ -713,6 +715,36 @@ it('R4 resolves moving source tips, refuses missing names and bounds listings', 
     );
   });
 });
+it('R4 resolves a branch exactly when another ref name ends in it', async () => {
+  const { resolveSourceTip } = await import('../src/repo/scan-git-ancestry.js');
+  // ls-remote selectors are patterns matched at slash boundaries, so refs/heads/main also
+  // selects refs/heads/refs/heads/main.
+  git(binding().repositoryRoot, 'update-ref', 'refs/heads/refs/heads/main', commits[1]!);
+  await use(async (w) => {
+    expect((await resolveSourceTip(w, binding(), 'main')).oid).toBe(commits[5]);
+  });
+});
+it('R4 refuses an annotated tag object where a commit is required', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const tag = git(binding().repositoryRoot, 'rev-parse', 'release');
+  expect(tag).not.toBe(commits[2]);
+  await use(async (w) => {
+    const options = { ...binding(), refs: [branch()] };
+    await expect(isAncestor(w, options, tag, commits[5]!)).rejects.toThrow(
+      `non-commit object ${tag}`,
+    );
+    await expect(isAncestor(w, options, commits[0]!, tag)).rejects.toThrow(
+      `non-commit object ${tag}`,
+    );
+    await expect(
+      fetchScanRefs(w, {
+        ...binding(),
+        refs: [branch(), { kind: 'tag', name: 'release' }],
+        until: { commit: tag },
+      }),
+    ).rejects.toThrow(`non-commit object ${tag}`);
+  });
+});
 it('R4 ancestry deepens a false shallow answer into yes and refuses at the bound', async () => {
   const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
   await use(async (w) => {
@@ -865,9 +897,11 @@ it('R4 accepts negative ancestry in a non-shallow store', async () => {
     code: args.includes('--is-ancestor') ? 1 : 0,
     stdout: args.includes('--is-shallow-repository')
       ? 'false'
-      : args[0] === 'rev-parse'
-        ? commits[5]!
-        : '',
+      : args[0] === 'cat-file' && args[1] === '-t'
+        ? 'commit'
+        : args[0] === 'rev-parse'
+          ? commits[5]!
+          : '',
     stderr: '',
   }));
   expect(
@@ -887,7 +921,12 @@ it('R4 refuses ancestry beyond its bounded frontier', async () => {
     if (args.includes('--count')) return { code: 0, stdout: '1', stderr: '' };
     return {
       code: args.includes('--is-ancestor') ? 1 : 0,
-      stdout: args[0] === 'rev-parse' ? commits[5]! : '',
+      stdout:
+        args[0] === 'cat-file' && args[1] === '-t'
+          ? 'commit'
+          : args[0] === 'rev-parse'
+            ? commits[5]!
+            : '',
       stderr: '',
     };
   });
@@ -936,9 +975,11 @@ it('R4 absent commit in complete history retains the named-ref refusal', async (
       ? 'false'
       : args.includes('--count')
         ? '6'
-        : args[0] === 'rev-parse'
-          ? commits[5]!
-          : '',
+        : args[0] === 'cat-file' && args[1] === '-t'
+          ? 'commit'
+          : args[0] === 'rev-parse'
+            ? commits[5]!
+            : '',
     stderr: '',
   }));
   await expect(
@@ -974,9 +1015,11 @@ it.each(['bound', 'no progress'] as const)(
               ? commits[3]!
               : args[0] === 'cat-file' && args[1] === 'commit'
                 ? `parent ${commits[2]}\n\nroot`
-                : args[0] === 'rev-parse'
-                  ? commits[5]!
-                  : '',
+                : args[0] === 'cat-file' && args[1] === '-t'
+                  ? 'commit'
+                  : args[0] === 'rev-parse'
+                    ? commits[5]!
+                    : '',
         stderr: '',
       };
     });
@@ -1020,9 +1063,11 @@ it.each(['deepen', 'bound'] as const)(
             ? String(fetches * 2 - 1)
             : args[0] === 'merge-base'
               ? commits[1]!
-              : args[0] === 'rev-parse'
-                ? commits[5]!
-                : '',
+              : args[0] === 'cat-file' && args[1] === '-t'
+                ? 'commit'
+                : args[0] === 'rev-parse'
+                  ? commits[5]!
+                  : '',
         stderr: '',
       };
     });
@@ -1059,9 +1104,11 @@ it('R4 reports initial and deepened depths from fetchScanRefs', async () => {
         ? 'true'
         : args.includes('--count')
           ? String(fetches * 2 - 1)
-          : args[0] === 'rev-parse'
-            ? commits[5]!
-            : '',
+          : args[0] === 'cat-file' && args[1] === '-t'
+            ? 'commit'
+            : args[0] === 'rev-parse'
+              ? commits[5]!
+              : '',
       stderr: '',
     };
   });
@@ -1088,7 +1135,12 @@ it.each(['fetch', 'merge-base'])(
   async (command) => {
     const run = vi.fn<ScanGitWorkspace['run']>(async (args) => ({
       code: args.includes(command) ? 124 : 0,
-      stdout: args[0] === 'rev-parse' ? commits[5]! : '',
+      stdout:
+        args[0] === 'cat-file' && args[1] === '-t'
+          ? 'commit'
+          : args[0] === 'rev-parse'
+            ? commits[5]!
+            : '',
       stderr: '',
     }));
     await expect(
