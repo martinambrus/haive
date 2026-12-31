@@ -2065,7 +2065,7 @@ status: DONE #1940 (merged 2026-12-31T21:05:03Z, 0406b0454; TASKS_02, T1031u: a 
 
 ### T1032 · FNF[host-form-contract] · host form schema, renderer and server validation disagree in three places (+2)
 
-status: open · filed 2026-12-31 by TASKS_01 from the T957 R14 review (triage form); each item checked in the code by TASKS_01. The R14 module form works around all three.
+status: IN PROGRESS (TASKS_02@ACTIVIT21, T1032a, claimed 2026-12-31, items 1-3) · filed 2026-12-31 by TASKS_01 from the T957 R14 review (triage form); each item checked in the code by TASKS_01. The R14 module form works around all three.
 
 1. PRE-EXISTING, latent (no host form gates an accordion today). Server validation recurses into an accordion's leaves without testing the accordion's own `visibleWhen` (`packages/shared/src/step-engine/schemas.ts` ~:55-61); the browser validator does test it (`packages/web/src/components/form-validation.ts` ~:22). A required leaf with no `visibleWhen` of its own inside a hidden accordion passes the browser and then fails the step on the server. Fix: skip a hidden accordion's leaves in `processField` as the browser does, with a test on both validators.
 2. PRE-EXISTING, minor. A `note` field's `label` is never rendered, only its `body` (`packages/web/src/components/form-renderer.tsx` ~:567-579), so a step that puts a heading in the label shows a bare paragraph. Fix: render the label as the note's heading, or drop `label` from the note schema and move existing labels into bodies.
