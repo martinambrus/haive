@@ -11,6 +11,7 @@ import type { FormField, FormSchema } from '@haive/shared';
 import { LOG_DETAILS_ONLY, safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { appendStepWarning } from '../../step-ownership.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
@@ -488,9 +489,21 @@ export const worktreeSetupStep: StepDefinition<WorktreeDetect, WorktreeApply> = 
           'Moved an unregistered worktree path aside',
         );
         const caution = entry.kind === 'directory' ? await retireSavedGitfile(ctx, saved) : '';
-        await warnStep(ctx, [
-          `${code(saved)} holds what was at ${code(relative)} before setup.${caution} You can remove it once you have checked it for work you want to keep.`,
-        ]);
+        // Retry clears the warning. Commit the Activity entry under the same
+        // ownership check before a failed worktree add can send setup back here.
+        await ctx.db.transaction(async (tx) => {
+          await appendStepWarning(
+            tx,
+            ctx.taskStepId,
+            `${code(saved)} holds what was at ${code(relative)} before setup.${caution} You can remove it once you have checked it for work you want to keep.`,
+          );
+          await tx.insert(schema.taskEvents).values({
+            taskId: ctx.taskId,
+            taskStepId: ctx.taskStepId,
+            eventType: 'worktree.set_aside',
+            payload: { worktreePath: relative, saved },
+          });
+        });
       }
       // Git detaches HEAD if given the full ref of the branch to check out.
       // Only the starting revision for a new branch takes a full ref.

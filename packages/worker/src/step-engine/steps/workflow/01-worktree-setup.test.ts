@@ -14,7 +14,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, it, expect, vi } from 'vitest';
+import { eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { HIDDEN_ACTIVITY_EVENT_TYPES } from '@haive/shared/constants';
+import { StepSupersededError } from '../../step-ownership.js';
 import * as fsSafe from '@haive/shared/fs-safe';
 import { isBranchName } from '@haive/shared/git-args';
 import { createFakeDb } from '@haive/database/testing';
@@ -285,7 +288,11 @@ it.each([false, true])(
 
 function setupFeature(root: string) {
   const ctx = mkCtx(root);
-  const fake = createFakeDb({ taskSteps: schema.taskSteps, tasks: schema.tasks });
+  const fake = createFakeDb({
+    taskSteps: schema.taskSteps,
+    tasks: schema.tasks,
+    taskEvents: schema.taskEvents,
+  });
   ctx.taskId = '00000000-0000-4000-8000-000000000002';
   ctx.taskStepId = '00000000-0000-4000-8000-000000000001';
   fake.insert(schema.taskSteps, { id: ctx.taskStepId, status: 'running' });
@@ -294,7 +301,7 @@ function setupFeature(root: string) {
     taskEvents: { findFirst: async () => null },
     taskSteps: fake.db.query.taskSteps,
   });
-  Object.assign(ctx.db, { update: fake.db.update });
+  Object.assign(ctx.db, { update: fake.db.update, transaction: fake.db.transaction });
   const warn = vi.fn();
   ctx.logger = { ...logger, warn } as never;
   const parent = path.join(root, '.haive/worktrees');
@@ -371,6 +378,49 @@ it.each(['directory', 'link'])('leaves a saved .git %s alone', async (kind) => {
     const saved = await savedPath();
     expect(await readdir(saved)).toEqual(['.git']);
     if (kind === 'link') expect(await readlink(path.join(saved, '.git'))).toBe('f.txt');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('keeps the saved path in Activity when add fails and Retry clears the warning', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, savedPath, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await expect(apply('missing-base')).rejects.toThrow(/git worktree add failed/);
+    const saved = path.relative(root, await savedPath());
+    await ctx.db
+      .update(schema.taskSteps)
+      .set({ warningMessage: null })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await apply();
+    const events = fake.rows(schema.taskEvents);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      taskId: ctx.taskId,
+      taskStepId: ctx.taskStepId,
+      eventType: 'worktree.set_aside',
+      payload: { saved, worktreePath: '.haive/worktrees/feat' },
+    });
+    expect(HIDDEN_ACTIVITY_EVENT_TYPES).not.toContain(events[0]!.eventType);
+    expect(JSON.stringify(events)).not.toContain(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('does not publish the saved path for a superseded step', async () => {
+  const root = await setupRepo();
+  try {
+    const { ctx, dir, apply, fake } = setupFeature(root);
+    await mkdir(dir, { recursive: true });
+    await ctx.db
+      .update(schema.taskSteps)
+      .set({ status: 'pending' })
+      .where(eq(schema.taskSteps.id, ctx.taskStepId));
+    await expect(apply()).rejects.toBeInstanceOf(StepSupersededError);
+    expect(fake.rows(schema.taskEvents)).toHaveLength(0);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
