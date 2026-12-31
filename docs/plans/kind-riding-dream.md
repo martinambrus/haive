@@ -201,7 +201,8 @@ completed agents and invalidate downstream scan results before folding the chang
 and two further alternatives. The Claude-family stream also maps `stop_reason: "refusal"` on its
 last reply or result to `content_filter`. An unmatched refusal remains an ordinary failed agent —
 never a false pass, but reported as "did not complete" rather than REFUSED. Measuring each enabled
-CLI's refusal signal remains a coverage requirement. Claude uses its structural
+CLI's refusal signal, keyed on a structural field where the CLI has one rather than on prose,
+remains a coverage requirement. Claude uses its structural
 `stop_reason: "refusal"`; Codex retains its wording match.
 
 **Reuse the multi-model fan-out here; do not rebuild it.** This step fans out across **dimensions**
@@ -798,8 +799,8 @@ the `+`-side numbering a task's own review scope uses, and reach agents through
 (`@haive/shared/step/prompts`) then applies as written: the lines the target wrote, the function or
 block each sits in, and blast radius. The four worker-only dispositions (`SCOPE_FENCE_INSIGHTS`, `SCOPE_FENCE_IN_SCOPE_FLAG`,
 `SCOPE_FENCE_REPORT_ONLY`, `SCOPE_FENCE_DOC_REPORT_ONLY`) are not
-reused, because their closing lines are about sending a change back to be reimplemented, which a
-scan never does. The scan writes its own and keeps core's split — the security dimension reports
+reused, because each routes findings against a change to a reimplementation or fix pass, which a
+scan does not have. The scan writes its own and keeps core's split — the security dimension reports
 everything and marks `in_scope`, the others put out-of-scope observations under `## INSIGHTS` —
 and `scan-record` keeps that output apart rather than dropping it. A path scope narrows a diff
 target to the changed files under its subtree. A target with nothing to scan — a branch with no
@@ -1086,7 +1087,7 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
 
 **H** = `packages/worker/src/`; **S** = `packages/shared/src/`; **M** = `external-modules/deep-analysis/src/`. Proposed filenames are indicative. Sizes include tests and documentation.
 
-Host units land first. Units within each repository land in table order, with R9a and R9c deferred under the HEAD-only option. Earlier live-check references share R30’s batch; call counts are not additive.
+Host units land first. Units within each repository land in table order, with R9a and R9c deferred under the HEAD-only option. Earlier live-check references share R30’s batch; call counts are not additive. A unit that names a consumer landing later ships the helper and its tests: R19 and R21 wire R7c's omission notices and R14b's reservations into the coder and fix dispatches, and R27a mounts R11's ignore views under its nav and pages.
 
 | ID | Repo | Delivers | Main files | Depends on | Files; changed lines | Risk | Review | Real CLI check |
 |---|---|---|---|---|---|---|---|---|
@@ -1111,10 +1112,10 @@ Host units land first. Units within each repository land in table order, with R9
 | R14 | module | Theme/finding triage and authoritative-side/check inputs | `M/steps/scan-triage.ts`, form helpers | R7, R12 | 4–6; 400–650 | routine | high | No |
 | R14b | module | Triage-approved remediation allowance, durable coder/fix reservations and reconciliation | `M/steps/scan-triage.ts`, `budget/`, remediation dispatch adapters | R7b, R14; owner question 2 | 4–6; 300–500 | recovery | xhigh | R30: budget hold/retry, 2–3 calls |
 | R15 | module | Owned triage decisions, dispositions and ignore reconciliation | Triage step, decision store | R10, R14, R14b | 4–6; 350–550 | recovery | xhigh | No |
-| R16 | module | Landing validation, changed-since-scan disclosure and pre-answer merge | Landing helpers, triage step | **R4, R5, R15** | 4–6; 350–600 | concurrency | xhigh | No |
+| R16 | module | Landing validation, changed-since-scan disclosure and pre-answer merge | Landing helpers, triage step | R4, R5, R15 | 4–6; 350–600 | concurrency | xhigh | No |
 | R17 | module | Indivisible theme splitting and stable overlap levels | `M/remediation/planner.ts` | R14 | 3–5; 400–650 | routine | high | No |
 | R18 | module | Atomic DAG rows, stable finding associations and replay | `M/steps/scan-plan-remediation.ts`, plan store | R16–R17 | 4–6; 450–700 | recovery | xhigh | No |
-| R19 | module | Fix-oriented coder, insight contract and comment-only assertion | `M/steps/scan-remediate.ts`, checks | R1, **R5**, R18 | 4–6; 350–550 | data loss | xhigh | R30: 2–3 coders |
+| R19 | module | Fix-oriented coder, insight contract and comment-only assertion | `M/steps/scan-remediate.ts`, checks | R1, R5, R18 | 4–6; 350–550 | data loss | xhigh | R30: 2–3 coders |
 | R20 | module | Dispatch-time landing/name/ancestry refusal integration | `M/remediation/landing.ts`, remediation step | R4, R6, R19 | 4–6; 400–650 | concurrency | xhigh | R30: moved base; 0 coders |
 | R21 | module | Diagnosis-driven `scan-fix` consumer | `M/steps/scan-fix.ts`, prompt helpers | R19 | 4–6; 400–650 | data loss | xhigh | R30: 2–4 fixes |
 | R22 | module | Static seed, predicates, guarded tail and cleanup paths | `M/manifest.ts`, predicates, step exports | R7c, R18–R21 | 5–7; 400–650 | recovery | xhigh | R30: tail/cleanup |
@@ -1130,7 +1131,8 @@ Host units land first. Units within each repository land in table order, with R9
 
 The HEAD-only milestone defers R9a and R9c: two units, 750–1,200 lines. R8 exposes HEAD only;
 R9b supplies subtree scope without a base snapshot, and R13 rechecks the HEAD tree after ignore
-matching. R5 remains for R16's changed-since-scan tree diff and R19's coder snapshot. Branch,
+matching. R5 remains for R16's changed-since-scan tree diff and the bounded diff read behind
+R19's comment-only assertion. Branch,
 commit and range targets, base-tree reads, removed-line notes and diff slices stay unreachable
 until R9a and R9c land; their live diff checks run only in the full-scope R30 batch.
 
