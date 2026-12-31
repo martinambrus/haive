@@ -230,7 +230,7 @@ async function retireSavedGitfile(ctx: StepContext, tx: DbTx, saved: string): Pr
     await appendStepWarning(
       tx,
       ctx.taskStepId,
-      `Haive could not set ${code(gitfile)} aside. Git commands in that folder may act on the task branch.`,
+      `Haive could not set ${code(gitfile)} aside. Git commands in that folder may act on the task branch. Haive’s secret-mask reader may also use that branch’s index and leave sensitive files in the saved folder unmasked.`,
     );
   }
 }

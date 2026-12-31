@@ -356,7 +356,7 @@ it('warns and finishes setup when the saved gitfile destination is taken', async
     expect(await readFile(path.join(saved, '.git.set-aside'), 'utf8')).toBe('keep');
     const row = await fake.db.query.taskSteps.findFirst();
     expect(applyWarningPatch(null, row?.warningMessage)).toMatch(
-      /git commands.*may act on the task branch/i,
+      /git commands.*may act on the task branch.*secret.mask/i,
     );
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -366,13 +366,15 @@ it('warns and finishes setup when the saved gitfile destination is taken', async
 it.each(['directory', 'link'])('leaves a saved .git %s alone', async (kind) => {
   const root = await setupRepo();
   try {
-    const { dir, apply, savedPath } = setupFeature(root);
+    const { dir, apply, savedPath, fake } = setupFeature(root);
     await mkdir(dir, { recursive: true });
     const dotGit = path.join(dir, '.git');
     if (kind === 'directory') await mkdir(dotGit);
     else await symlink('f.txt', dotGit);
     await apply();
     const saved = await savedPath();
+    const row = await fake.db.query.taskSteps.findFirst();
+    expect(applyWarningPatch(null, row?.warningMessage)).not.toMatch(/git commands|secret.mask/i);
     expect(await readdir(saved)).toEqual(['.git']);
     if (kind === 'link') expect(await readlink(path.join(saved, '.git'))).toBe('f.txt');
   } finally {
@@ -472,9 +474,16 @@ it('leaves the source in place if committing the intent fails', async () => {
     const { dir, apply, fake, parent } = setupFeature(root);
     await mkdir(dir, { recursive: true });
     fake.hooks.beforeCommit = () => {
+      const [intent] = fake.rows(schema.taskEvents);
+      expect(intent?.eventType).toBe('worktree.set_aside');
+      const saved = (intent?.payload as { saved: string }).saved;
+      expect(applyWarningPatch(null, fake.rows(schema.taskSteps)[0]?.warningMessage)).toContain(
+        saved,
+      );
       throw new Error('commit failed');
     };
     await expect(apply()).rejects.toThrow('commit failed');
+    expect(fake.rows(schema.taskSteps)[0]?.warningMessage).toBeFalsy();
     expect(fake.rows(schema.taskEvents)).toHaveLength(0);
     expect(await readdir(parent)).toEqual(['feat']);
   } finally {
