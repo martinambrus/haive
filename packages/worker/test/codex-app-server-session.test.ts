@@ -349,8 +349,8 @@ describe('createCodexAppServerSession steering', () => {
     const onSteerRejected = vi.fn();
     const { session } = acceptedSession({ onSteerConsumed, onSteerRejected });
     session.steer({ id: 'steer-1', text: 'late' });
-    session.onChunk(replyError(4, 'no active turn to steer'));
-    expect(onSteerRejected).toHaveBeenCalledWith('steer-1', 'no active turn to steer');
+    session.onChunk(replyError(4, 'no active turn to steer: private text'));
+    expect(onSteerRejected).toHaveBeenCalledWith('steer-1', 'no_active_turn');
     session.onChunk(
       note('item/completed', {
         turnId: 'turn-1',

@@ -1969,6 +1969,7 @@ describe('08a automatic repair for a measured environment failure', () => {
       ...result,
       errorClass: 'ReplayTransferError',
       receiverExitCode: 1,
+      receiverReason: 'already_exists',
     });
     await apply(eligible(), { ...failed, failures: [request] });
     expect(warn).toHaveBeenCalledWith(
@@ -1976,6 +1977,7 @@ describe('08a automatic repair for a measured environment failure', () => {
         reason: result.reason,
         errorClass: 'ReplayTransferError',
         exitCode: 1,
+        receiverReason: 'already_exists',
       }),
       expect.any(String),
     );

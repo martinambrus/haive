@@ -13,7 +13,6 @@ import {
   readThreadStart,
   readTurnId,
   spawnFailureDetail,
-  stderrTailDetail,
   type CodexAppServerStage,
 } from '../cli-executor/codex-app-server.js';
 import type { BaseCliAdapter } from './base-adapter.js';
@@ -66,7 +65,11 @@ export type CodexAppServerProbeOutcome =
       binaryVersion: string | null;
     }
   /** Nothing was learned about codex: record no verdict and let the next dispatch probe again. */
-  | { kind: 'inconclusive'; detail: string; exitCode?: number | null };
+  | {
+      kind: 'inconclusive';
+      reason: 'turn_ended' | 'timed_out' | 'spawn_failed' | 'docker_failed';
+      exitCode?: number | null;
+    };
 
 export interface ProbeProcessResult {
   exitCode: number | null;
@@ -157,7 +160,7 @@ export async function runCodexAppServerProbe(
     if (turnCompleted) {
       return finish({
         kind: 'inconclusive',
-        detail: 'the probe turn ended before its steer was answered',
+        reason: 'turn_ended',
       });
     }
     fail('steer', steer.ok ? 'answered for a different turn' : steer.detail);
@@ -233,13 +236,19 @@ export async function runCodexAppServerProbe(
   }
 
   if (!state.outcome) {
-    if (processResult.error !== undefined || processResult.exitCode === DOCKER_RUN_FAILED_EXIT) {
+    if (
+      processResult.timedOut ||
+      processResult.error !== undefined ||
+      processResult.exitCode === DOCKER_RUN_FAILED_EXIT
+    ) {
       state.outcome = {
         kind: 'inconclusive',
         exitCode: processResult.exitCode,
-        detail:
-          processResult.error ??
-          (stderrTailDetail(processResult.stderr) || 'docker could not start the probe container'),
+        reason: processResult.timedOut
+          ? 'timed_out'
+          : processResult.error !== undefined
+            ? 'spawn_failed'
+            : 'docker_failed',
       };
     } else if (state.stage === 'spawn' || state.stage === 'initialize') {
       // The binary exited without answering `initialize`. A codex that has no app-server
@@ -341,7 +350,7 @@ async function probeAndRecord(
 
     if (outcome.kind === 'inconclusive') {
       log.warn(
-        { taskId, providerId: provider.id, reason: outcome.kind, exitCode: outcome.exitCode },
+        { taskId, providerId: provider.id, reason: outcome.reason, exitCode: outcome.exitCode },
         'codex app-server probe inconclusive; dispatching codex exec',
       );
       return null;

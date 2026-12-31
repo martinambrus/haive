@@ -232,9 +232,9 @@ async function executeKernelBody(
           cleanBuf.markConsumed(steerId);
           sinks.steerConsumed?.(steerId);
         },
-        onSteerRejected: (steerId) =>
+        onSteerRejected: (steerId, reason) =>
           log.warn(
-            { invocationId, steerId, reason: 'steer_rejected' },
+            { invocationId, steerId, reason },
             'codex app-server refused a steer; it stays unapplied',
           ),
       })

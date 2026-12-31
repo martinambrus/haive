@@ -129,7 +129,23 @@ describe('runCodexAppServerProbe', () => {
       exit({ exitCode: 125, stderr: 'docker: Error response from daemon: No such image\n' }),
     );
     const outcome = await runCodexAppServerProbe(codex.spawn, { model: null, effort: null });
-    expect(outcome.kind).toBe('inconclusive');
+    expect(outcome).toMatchObject({ kind: 'inconclusive', reason: 'docker_failed' });
+  });
+
+  it.each([
+    { timedOut: true, reason: 'timed_out' },
+    { timedOut: false, reason: 'spawn_failed' },
+  ])('classifies a $reason probe without a verdict', async ({ timedOut, reason }) => {
+    const outcome = await runCodexAppServerProbe(
+      async () => ({
+        timedOut,
+        exitCode: null,
+        error: 'private error',
+        stderr: 'private output',
+      }),
+      { model: null, effort: null },
+    );
+    expect(outcome).toMatchObject({ kind: 'inconclusive', reason });
   });
 
   it('is unsupported at steer when the method is missing', async () => {
@@ -183,7 +199,7 @@ describe('runCodexAppServerProbe', () => {
       }),
     );
     const outcome = await runCodexAppServerProbe(codex.spawn, { model: null, effort: null });
-    expect(outcome.kind).toBe('inconclusive');
+    expect(outcome).toMatchObject({ kind: 'inconclusive', reason: 'turn_ended' });
   });
 
   it('is supported when the turn completes on its own after an accepted steer', async () => {

@@ -1,3 +1,4 @@
+import { serializeError } from '@haive/shared/logger';
 import { randomBytes } from 'node:crypto';
 import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -44,7 +45,8 @@ const h = vi.hoisted(() => {
           signal: 'SIGTERM',
           stdout: state.installOut,
         });
-      if (state.failInstall) throw Object.assign(new Error('exit 1'), { code: 1 });
+      if (state.failInstall)
+        throw Object.assign(new Error('exit 1'), { code: 1, stdout: state.installOut });
       return out('added 1 package');
     }
     if (command.includes('/tmp/haive-app.log')) {
@@ -257,6 +259,21 @@ describe('the dependencies of a replaced app runner', () => {
     expect(warn).toHaveBeenCalledWith(
       { taskId: 'task-1', installCommand: 'npm ci', exitCode: 1 },
       'dependency install failed',
+    );
+  });
+
+  it('shows both scrubbed diagnoses when install and launch fail without logging either', async () => {
+    h.state.failInstall = true;
+    h.state.installOut = 'npm ERR! failed install';
+    h.state.stayDown = true;
+    h.state.log = 'Error: launch failed\nTOKEN=hidden';
+    const err = await settle(ensureAppServing(ctx).catch((e: unknown) => e));
+    expect(err).toBeInstanceOf(AppDidNotAnswerError);
+    expect((err as Error).message).toContain('failed install');
+    expect((err as Error).message).toContain('launch failed');
+    expect((err as Error).message).not.toContain('hidden');
+    expect(JSON.stringify([warn.mock.calls, serializeError(err)])).not.toMatch(
+      /failed install|launch failed|hidden/,
     );
   });
 

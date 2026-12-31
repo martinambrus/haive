@@ -130,6 +130,7 @@ async function recordReplay(ctx: StepContext, claim: ReplayClaim | null, result:
         reason,
         errorClass,
         exitCode: receiverExitCode,
+        receiverReason: result.receiverReason,
       },
       '08a base replay inconclusive',
     );

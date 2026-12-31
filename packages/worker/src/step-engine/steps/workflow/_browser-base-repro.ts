@@ -508,10 +508,23 @@ export async function comparePairs(
   });
 }
 
+function receiverFailure(stderr: string) {
+  if (/\bEEXIST\b/.test(stderr)) return 'already_exists';
+  if (/\b(?:EACCES|EPERM|EROFS)\b/.test(stderr)) return 'permission_denied';
+  if (/\b(?:ENOSPC|EDQUOT)\b/.test(stderr)) return 'storage_full';
+  if (/\bENOENT\b/.test(stderr)) return 'missing_path';
+  if (/Replay receiver failed/.test(stderr)) return 'tree_rejected';
+  return 'other';
+}
+
 // Diagnostic fields live only until the 08a log boundary.
 export type ReplayOutcome =
   | { kind: 'skipped'; reason: string }
-  | (ReplayResult & { errorClass?: string; receiverExitCode?: number | null });
+  | (ReplayResult & {
+      errorClass?: string;
+      receiverExitCode?: number | null;
+      receiverReason?: ReturnType<typeof receiverFailure>;
+    });
 
 export const DDEV_REPLAY_SKIP = {
   kind: 'skipped',
@@ -536,10 +549,15 @@ export async function withReplayDeadline(
     if (error instanceof StepSupersededError) throw error;
     if (signal.aborted)
       throw signal.reason instanceof StepSupersededError ? signal.reason : new TaskCancelledError();
-    const failed = (reason: string) => ({
+    const failed = (reason: string): ReplayOutcome => ({
       ...inconclusive(reason),
       errorClass: error instanceof Error ? error.constructor.name : typeof error,
-      ...(error instanceof ReplayTransferError ? { receiverExitCode: error.exitCode } : {}),
+      ...(error instanceof ReplayTransferError
+        ? {
+            receiverExitCode: error.exitCode,
+            receiverReason: receiverFailure(error.receiverStderr),
+          }
+        : {}),
     });
     if (deadline.signal.aborted) return failed('base replay deadline exceeded');
     if (error instanceof TaskCancelledError) throw error;

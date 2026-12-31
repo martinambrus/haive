@@ -1,3 +1,4 @@
+import { withToolOutput } from '../../../tool-output-error.js';
 import { createCredentialLineRedactor, redactCredentialText } from '@haive/shared/credential-scan';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,7 +36,7 @@ import {
   withAppRunnerTurn,
   type AppRunnerHandle,
 } from '../../../sandbox/app-runner.js';
-import { appOutputFailureReason } from '../../../sandbox/boot-failure.js';
+import { appOutputFailureReason, scrubBootOutput } from '../../../sandbox/boot-failure.js';
 import { rethrowRelaunchFailure } from '../../../sandbox/app-relaunch-error.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import { DdevBootAbortedError } from '../../../sandbox/ddev-boot-cancellation.js';
@@ -281,6 +282,7 @@ export class AppDidNotAnswerError extends Error {
   ) {
     super('The app did not answer after relaunch.' + (reason ? ' ' + reason : ''));
     this.name = 'AppDidNotAnswerError';
+    if (reason) withToolOutput(this);
   }
 }
 
@@ -394,7 +396,14 @@ export async function launchRecordedApp(
   );
   // A failed install is advisory if the app still starts. Only surface the
   // output once silence is confirmed, scrubbing before taking a panel line.
-  const reason = appOutputFailureReason(installFailure.trim() || logTail, handle.projectDir);
+  const install = appOutputFailureReason(installFailure, handle.projectDir);
+  const launch = appOutputFailureReason(logTail, handle.projectDir);
+  // Panels take the first line. The step can also show the rest of the launch tail.
+  let reason = launch || install;
+  if (install && launch) {
+    const tail = scrubBootOutput(logTail, handle.projectDir).trim();
+    reason = launch + ' — Install: ' + install + (tail === launch ? '' : '\n' + tail);
+  }
   return { answered: false, reason };
 }
 
