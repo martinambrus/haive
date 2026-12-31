@@ -184,6 +184,9 @@ async function unownedAnswer(root: string, state: string): Promise<PlanScratchRe
         digest.update('missing\0');
         continue;
       }
+      // Git lists an untracked nested repository, or a submodule, as one directory entry, and
+      // an edit below it changes nothing here. Its content cannot be bound, so no Discard.
+      if (entry.kind === 'directory') return { reason: 'plan_merge_unverified' };
       const { ino, ctimeNs, size } = entry.stats;
       digest.update(`${ino}:${ctimeNs}:${size}\0`);
     }

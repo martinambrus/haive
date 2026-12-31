@@ -257,6 +257,31 @@ it('reads the scratch token when git config shows the stash in status', async ()
   expect((await planScratchRefusal(db, repositoryId, root))?.reason).toBe('plan_merge_unowned');
 });
 
+it('offers no Discard while the scratch holds an untracked nested repository', async () => {
+  const { dir: root } = await checkout.copy();
+  const scratch = join(root, '.haive/worktrees/plan-merge');
+  git(root, 'worktree', 'add', '--detach', scratch);
+  await writeFile(join(scratch, 'my answer'), 'saved');
+  git(scratch, 'add', 'my answer');
+  git(scratch, 'commit', '-m', 'answer');
+  const nested = join(scratch, 'nested');
+  git(scratch, 'init', '-q', 'nested');
+  await writeFile(join(nested, 'notes'), 'first');
+  await writeFile(join(root, '.git/worktrees/plan-merge/haive-plan-task'), randomUUID());
+  const repositoryId = randomUUID();
+  const fake = createFakeDb({ repositories: schema.repositories, tasks: schema.tasks });
+  fake.insert(schema.repositories, {
+    id: repositoryId,
+    userId: randomUUID(),
+    status: 'ready',
+    storagePath: root,
+  });
+  const db = fake.db as unknown as Database;
+  h.db = db;
+  // Status lists `nested/` alone, so an edit inside it could not change the token.
+  expect((await planScratchRefusal(db, repositoryId, root))?.reason).toBe('plan_merge_unverified');
+});
+
 it.each(['an unstaged edit', 'a second edit', 'a new untracked file'])(
   'refuses a stale Discard after %s in the scratch',
   async (change) => {
