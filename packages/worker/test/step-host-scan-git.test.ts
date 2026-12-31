@@ -3,6 +3,8 @@ import { expect, it, vi, beforeEach } from 'vitest';
 import { logger } from '@haive/shared';
 import { TaskCancelledError, type StepContext } from '@haive/shared/step';
 import { createStepHostServices } from '../src/step-engine/step-host-services.js';
+import { ScanGitTimeoutError } from '../src/repo/scan-git-fetch.js';
+import { storedFetchSource } from '../src/repo/git-fetch.js';
 import * as reads from '../src/repo/scan-git-ancestry.js';
 import { withScanGitWorkspace, ScanGitRefusalError } from '../src/repo/scan-git-workspace.js';
 
@@ -11,7 +13,7 @@ vi.mock('../src/repo/scan-git-workspace.js', async (original) => {
   return { ...actual, withScanGitWorkspace: vi.fn(async (_options, use) => use({ run: vi.fn() })) };
 });
 vi.mock('../src/repo/scan-git-ancestry.js', () => ({
-  listSourceRefs: vi.fn(async () => []),
+  listSourceRefs: vi.fn(async () => ({ refs: [], skipped: 0 })),
   resolveSourceTip: vi.fn(async (_w, _source, name) => ({
     kind: 'branch',
     name,
@@ -33,8 +35,8 @@ function setup() {
   const repo = {
     userId,
     source: 'clone',
-    storagePath: '/stored/repo',
-    localPath: null,
+    storagePath: '/stored/repo' as string | null,
+    localPath: null as string | null,
     remoteUrl: 'https://example.test/repo',
     credentialsSecretId: randomUUID(),
   };
@@ -62,7 +64,7 @@ it('binds all reads to the captured task and stored source, including credential
   const f = setup();
   f.ctx.taskId = randomUUID();
   f.ctx.repoPath = '/another/forged/path';
-  expect(await f.host.listSourceRefs()).toEqual({ ok: true, value: [] });
+  expect(await f.host.listSourceRefs()).toEqual({ ok: true, value: { refs: [], skipped: 0 } });
   expect(await f.host.resolveSourceTip('main')).toMatchObject({
     ok: true,
     value: { name: 'main' },
@@ -103,23 +105,94 @@ it('returns a typed safe refusal and preserves task cancellation', async () => {
   f.controller.abort();
   await expect(f.host.listSourceRefs()).rejects.toBeInstanceOf(TaskCancelledError);
 });
-it('bounds waiting for scratch without abandoning the underlying section', async () => {
+it('starts the aggregate clock only after scratch acquisition', async () => {
   vi.useFakeTimers();
-  let release!: () => void;
+  let enter!: () => Promise<unknown>;
   vi.mocked(withScanGitWorkspace).mockImplementationOnce(
-    async () =>
-      new Promise<never>((_, reject) => {
-        release = () => reject(new Error('released'));
+    async (_options, use) =>
+      new Promise((resolve) => {
+        enter = async () => resolve(await use({ run: vi.fn() }));
       }),
   );
   try {
-    const f = setup();
-    const pending = f.host.listSourceRefs();
+    const pending = setup().host.listSourceRefs();
     await vi.waitFor(() => expect(withScanGitWorkspace).toHaveBeenCalled());
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(await pending).toEqual({ ok: false, reason: 'Scan git read timed out' });
-    release();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(vi.getTimerCount()).toBe(0);
+    await enter();
+    expect(await pending).toMatchObject({ ok: true });
   } finally {
     vi.useRealTimers();
   }
+});
+it('gives ancestry 21 command budgets and reports timeout depth', async () => {
+  vi.useFakeTimers();
+  vi.mocked(reads.isAncestor).mockImplementationOnce(async (_w, options) => {
+    options.onDepth?.(151);
+    return new Promise(() => {});
+  });
+  try {
+    const pending = setup().host.isAncestor('a'.repeat(40), 'b'.repeat(40), [
+      { kind: 'branch', name: 'main' },
+    ]);
+    await vi.waitFor(() => expect(reads.isAncestor).toHaveBeenCalled());
+    const settled = vi.fn();
+    void pending.then(settled);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(await pending).toEqual({
+      ok: false,
+      reason: 'Scan ancestry read timed out at depth 151',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['read-only import', 'writable import', 'storage fallback'])(
+  'binds %s source for all host reads',
+  async (kind) => {
+    const f = setup();
+    if (kind !== 'storage fallback') {
+      f.repo.source = 'local_path';
+      f.repo.localPath = '/imported/repo';
+      f.repo.storagePath = kind === 'read-only import' ? null : '/stored/repo';
+    } else {
+      f.repo.storagePath = null;
+      f.repo.remoteUrl = '';
+    }
+    await f.host.listSourceRefs();
+    await f.host.resolveSourceTip('main');
+    await f.host.isAncestor('a'.repeat(40), 'b'.repeat(40), [{ kind: 'branch', name: 'main' }]);
+    expect(storedFetchSource(f.repo)).toEqual(
+      kind === 'storage fallback' ? null : { kind: 'folder', address: f.repo.localPath },
+    );
+    const expected =
+      f.repo.storagePath ??
+      f.repo.localPath ??
+      `${process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos'}/${f.ctx.userId}/${f.task.repositoryId}`;
+    for (const [options] of vi.mocked(withScanGitWorkspace).mock.calls)
+      expect(options.repositoryRoot).toBe(expected);
+    for (const mock of [reads.listSourceRefs, reads.resolveSourceTip, reads.isAncestor]) {
+      expect(vi.mocked(mock).mock.calls[0]![1]).toMatchObject({
+        source: f.repo.source,
+        localPath: f.repo.localPath,
+        repositoryRoot: expected,
+        remoteUrl: f.repo.remoteUrl,
+      });
+    }
+  },
+);
+
+it('includes depth when an individual ancestry command times out', async () => {
+  vi.mocked(reads.isAncestor).mockImplementationOnce(async (_w, options) => {
+    options.onDepth?.(51);
+    throw new ScanGitTimeoutError('Scan fetch timed out');
+  });
+  expect(
+    await setup().host.isAncestor('a'.repeat(40), 'b'.repeat(40), [
+      { kind: 'branch', name: 'main' },
+    ]),
+  ).toEqual({ ok: false, reason: 'Scan ancestry read timed out at depth 51' });
 });
