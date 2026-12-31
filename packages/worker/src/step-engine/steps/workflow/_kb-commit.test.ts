@@ -1,3 +1,4 @@
+import { safeErrorMessage, serializeError } from '@haive/shared/logger';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { revertSkippedKnowledge } from '../../../queues/kb-skip.js';
@@ -484,6 +485,28 @@ describe('revertKnowledgeBase', () => {
     await commitSelected('sync  \n\n\n# keep \t\n\n\n  body  \n\n');
     expect(await show('log', '-1', '--format=format:%B')).toBe('sync\n\n# keep\n\n  body\n');
   });
+
+  it.for(['write-tree', 'commit-tree', 'update-ref'])(
+    'keeps the %s diagnosis for the reviewer and out of logs',
+    async (command, { onTestFinished }) => {
+      await makeRepo(true);
+      const run = gitExec.gitRun;
+      const spy = vi
+        .spyOn(gitExec, 'gitRun')
+        .mockImplementation(async (...args) =>
+          args[1].includes(command)
+            ? { code: 128, stdout: '', stderr: 'opaque diagnostic' }
+            : run(...args),
+        );
+      onTestFinished(() => {
+        spy.mockRestore();
+      });
+      const error = await commitSelected().catch((err: unknown) => err);
+      expect.soft(safeErrorMessage(error)).toContain('opaque diagnostic');
+      expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+      expect(await show('diff', '--cached', '--name-only')).toBe('');
+    },
+  );
 
   it('scans the captured credential even when the real index is swapped and restored', async ({
     onTestFinished,

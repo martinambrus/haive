@@ -27,7 +27,8 @@ import {
 import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
-import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
+import { ToolOutputError } from '../../../tool-output-error.js';
+import { gitGaveNoAnswer, gitRun, type GitRunResult } from '../../../repo/git-exec.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import {
   cleanCommitMessage,
@@ -258,6 +259,12 @@ async function knowledgeRef(workspace: string) {
   return ref.stdout.trim();
 }
 
+function commitFailure(command: string, result: GitRunResult) {
+  return new ToolOutputError(
+    `git ${command} failed: ${result.stderr || result.stdout || `exit ${result.code}`}`,
+  );
+}
+
 // Start from the captured parent so no unrelated entry in the real index can
 // enter either the scan or the commit. The empty tree also pins an unborn base.
 async function knowledgeTree(
@@ -271,7 +278,7 @@ async function knowledgeTree(
     const result = await gitRun(workspace, ['-c', 'core.splitIndex=false', ...args], env, {
       input,
     });
-    if (result.code !== 0) throw new Error(`git ${args[0]} failed (exit ${result.code})`);
+    if (result.code !== 0) throw commitFailure(args[0]!, result);
     return result.stdout.trim();
   };
   await run(['read-tree', parent || '--empty']);
@@ -435,7 +442,7 @@ export async function commitKnowledgeTrees(
       ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', cleaned],
       identity,
     );
-    if (made.code !== 0) throw new Error(`git commit failed (exit ${made.code})`);
+    if (made.code !== 0) throw commitFailure('commit', made);
     const commitSha = made.stdout.trim();
     if ((await knowledgeRef(workspace)) !== ref)
       throw new KnowledgeCommitRefusedError(
@@ -460,7 +467,7 @@ export async function commitKnowledgeTrees(
             'HEAD moved. Review the knowledge changes and submit again.',
           );
       }
-      throw new Error(`git update-ref failed for knowledge-base HEAD (exit ${moved.code})`);
+      throw commitFailure('update-ref', moved);
     }
     // The real index supplied these exact entries, including deletions. Resetting
     // them now could undo a later terminal add, even on one of the selected paths.
