@@ -384,13 +384,15 @@ it('identifies binary output through numstat structure', async () => {
       stderr: '',
       stdout: args.includes('hash-object')
         ? 'a'.repeat(40) + '\n'
-        : args.includes('-t')
-          ? args.at(-1)!.includes(':')
-            ? 'blob\n'
-            : 'commit\n'
-          : args.includes('--numstat')
-            ? '-\t-\ttext\0'
-            : 'localized binary output\n',
+        : args.includes('ls-tree')
+          ? `100644 blob ${'c'.repeat(40)}\ttext\0`
+          : args.includes('-t')
+            ? args.at(-1) === 'c'.repeat(40)
+              ? 'blob\n'
+              : 'commit\n'
+            : args.includes('--numstat')
+              ? '-\t-\ttext\0'
+              : 'localized binary output\n',
     })),
   };
   expect(await readScanLineDiff(w, { base, target, paths: ['text'] })).toMatchObject([
@@ -457,3 +459,60 @@ it('issues a few thousand files with one process well within the production time
     `SCALE files=${result.tracked.length} batch_processes=1 elapsed_ms=${elapsed} production_limit_ms=300000\n`,
   );
 }, 30_000);
+
+// N2: tree entries exist even when their referenced object is absent.
+it('reports added, bumped and removed gitlinks whose commits are not stored', async () => {
+  const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
+  const commit = (oid?: string) => {
+    const tree = execFileSync('git', ['mktree', '--missing'], {
+      cwd: scan,
+      input: oid ? `160000 commit ${oid}\tmodule\n` : '',
+      encoding: 'utf8',
+    }).trim();
+    return execFileSync(
+      'git',
+      ['-c', 'user.name=Fixture', '-c', 'user.email=f@example.test', 'commit-tree', tree],
+      {
+        cwd: scan,
+        input: 'fixture\n',
+        encoding: 'utf8',
+      },
+    ).trim();
+  };
+  const first = commit('1'.repeat(40)),
+    second = commit('2'.repeat(40)),
+    absent = commit();
+  for (const [from, to] of [
+    [absent, first],
+    [first, second],
+    [second, absent],
+  ]) {
+    const [result] = await use((w) =>
+      readScanLineDiff(w, { base: from!, target: to!, paths: ['module'] }),
+    );
+    expect(result).toMatchObject({ status: 'ready', binary: false });
+    if (result?.status === 'ready') expect(result.diff).toContain('Subproject commit');
+  }
+});
+it('refuses missing blob objects on both sides rather than reporting absence', async () => {
+  const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
+  const commits = ['3', '4'].map((digit) => {
+    const tree = execFileSync('git', ['mktree', '--missing'], {
+      cwd: scan,
+      input: `100644 blob ${digit.repeat(40)}\tmissing\n`,
+      encoding: 'utf8',
+    }).trim();
+    return execFileSync(
+      'git',
+      ['-c', 'user.name=Fixture', '-c', 'user.email=f@example.test', 'commit-tree', tree],
+      {
+        cwd: scan,
+        input: 'fixture\n',
+        encoding: 'utf8',
+      },
+    ).trim();
+  });
+  await expect(
+    use((w) => readScanLineDiff(w, { base: commits[0]!, target: commits[1]!, paths: ['missing'] })),
+  ).rejects.toThrow('Scan diff refused missing or invalid objects');
+});

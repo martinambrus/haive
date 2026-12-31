@@ -1110,7 +1110,8 @@ checkout's attributes and config are never read. Ready files include the raw pat
 binary disclosure, all new-side `hunks` and old-side `removed` ranges, including
 zero-count anchors. Both sides use shared `parseDiffHunks`, without its presentation
 layer's 20-range cap. A directory on either side returns `{path, status: 'not-a-file'}`;
-a path absent from both commits returns `{path, status: 'absent-in-both'}`. Other paths
+a path with no tree entry in either commit returns `{path, status: 'absent-in-both'}`;
+gitlinks return their patches even without stored submodule commits, while missing blobs refuse. Other paths
 still return their results. File overflow returns `{path, status: 'too-large',
 bound: 'file_bytes', limit}` with no partial patch. Aggregate byte, path and time
 bounds refuse the call with a named reason. Oversized file reads count toward the

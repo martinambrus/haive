@@ -32,12 +32,7 @@ function reader(workspace: ScanGitWorkspace, input: ScanDiffInput) {
     if (Date.now() >= deadline)
       throw new ScanGitRefusalError(`Scan diff exceeded time bound ${timeoutMs} ms`);
   };
-  const run = async (
-    args: string[],
-    maxBytes: number,
-    attributeSource?: string,
-    allowMissing = false,
-  ) => {
+  const run = async (args: string[], maxBytes: number, attributeSource?: string) => {
     check();
     const result = await workspace.run(args, {
       maxBuffer: maxBytes,
@@ -50,7 +45,6 @@ function reader(workspace: ScanGitWorkspace, input: ScanDiffInput) {
     if (result.code === 124 || result.noExit === 'ABORT_ERR')
       throw new ScanGitRefusalError(`Scan diff exceeded time bound ${timeoutMs} ms`);
     if (result.noExit === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return null;
-    if (allowMissing && result.code === 128) return '';
     if (result.code !== 0)
       throw new ScanGitRefusalError('Scan diff refused missing or invalid objects');
     return result.stdout;
@@ -134,8 +128,26 @@ export async function readScanLineDiff(
   for (const path of input.paths) {
     const kinds: string[] = [];
     for (const oid of [input.base, input.target]) {
-      const kind = await r.run(['cat-file', '-t', `${oid}:${path}`], 128, undefined, true);
-      kinds.push(kind?.trim() ?? '');
+      // Tree entries prove presence without requiring a gitlink's foreign commit object.
+      const entry = await r.run(
+        ['ls-tree', '-z', oid, '--', `:(literal)${path}`],
+        Buffer.byteLength(path) + 256,
+      );
+      if (entry === '') {
+        kinds.push('');
+        continue;
+      }
+      const match =
+        /^(100644|100755|120000|040000|160000) (blob|tree|commit) ([0-9a-f]{40}|[0-9a-f]{64})\t([^\0]+)\0$/.exec(
+          entry ?? '',
+        );
+      if (!match || match[4] !== path)
+        throw new ScanGitRefusalError('Scan diff refused missing or invalid objects');
+      const kind = match[2]!;
+      // Even unchanged blobs must exist: an empty patch cannot prove their availability.
+      if (kind === 'blob' && (await r.run(['cat-file', '-t', match[3]!], 128))?.trim() !== 'blob')
+        throw new ScanGitRefusalError('Scan diff refused missing or invalid objects');
+      kinds.push(kind);
     }
     if (kinds.includes('tree')) {
       output.push({ path, status: 'not-a-file' });
