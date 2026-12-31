@@ -12,7 +12,7 @@ import {
   KB_PATHSPECS,
   commitKnowledgeTrees,
   fingerprintKnowledge,
-  type KnowledgeBaseline,
+  type KnowledgeReview,
   gitRun,
   revertKnowledgeBase,
 } from './_kb-commit.js';
@@ -52,7 +52,7 @@ interface KbChange {
   summary: string;
 }
 
-export interface ExternalKbSyncDetect {
+export interface ExternalKbSyncDetect extends KnowledgeReview {
   repositoryId: string | null;
   worktreePath: string;
   branchPoint: string | null;
@@ -65,7 +65,6 @@ export interface ExternalKbSyncDetect {
   pathsOmitted: number;
   reason: string | null;
   hasKbDir: boolean;
-  kbBaseline?: KnowledgeBaseline;
   /** Read by the web gate to render the editable diff viewer, the same key the learning
    *  and commit gates set. PREDICTED here rather than returned from `prepareForm`: the
    *  runner persists `detectOutput` after detect and writes only `formSchema` at the
@@ -340,7 +339,7 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       ...(review.changes.length
         ? [review.changes.map((c) => `- \`${c.file}\` — ${c.op}: ${c.summary}`).join('\n')]
         : []),
-      'Unticking reverts changes since the sync began, including inline edits. Files edited before the sync are preserved. If those files changed again, resolve them by hand before declining.',
+      'Unticking removes only the proposal. Edits made before the sync or during review are preserved. If they overlap the proposal, review those files by hand.',
       ...(review.complete && !review.changes.length
         ? [
             'These edits may come from an earlier run. If you untick, the watermark stays where it is because the nothing to change verdict was judged with these edits present.',
@@ -475,7 +474,13 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       const keep = typeof kept === 'boolean' ? kept : approved;
       // Only an explicit decline authorises discarding files.
       if (keep === false) {
-        await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS, d.kbBaseline);
+        await revertKnowledgeBase(
+          d.worktreePath,
+          KB_PATHSPECS,
+          d.kbBaseline,
+          d.kbAfter,
+          d.kbSnapshotError,
+        );
         return {
           ...base,
           decision: 'declined',
@@ -530,7 +535,13 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
           'Knowledge-base or learning edits appeared that no form showed. Retry this step to show them for approval; tracking is held.',
         );
       }
-      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS, d.kbBaseline);
+      await revertKnowledgeBase(
+        d.worktreePath,
+        KB_PATHSPECS,
+        d.kbBaseline,
+        d.kbAfter,
+        d.kbSnapshotError,
+      );
       return {
         ...base,
         decision: 'not_reviewed',
@@ -538,7 +549,13 @@ export const externalKbSyncStep: StepDefinition<ExternalKbSyncDetect, ExternalKb
       };
     }
     if (approved === false) {
-      await revertKnowledgeBase(d.worktreePath, KB_PATHSPECS, d.kbBaseline);
+      await revertKnowledgeBase(
+        d.worktreePath,
+        KB_PATHSPECS,
+        d.kbBaseline,
+        d.kbAfter,
+        d.kbSnapshotError,
+      );
       if (review.changes.length === 0) {
         warnHold('leftover_edits_declined');
         return {

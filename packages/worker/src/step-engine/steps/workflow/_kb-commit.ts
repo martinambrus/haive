@@ -146,6 +146,57 @@ interface KnowledgePath {
 export interface KnowledgeBaseline {
   head: string;
   dirty: KnowledgePath[];
+  overlaps?: string[];
+}
+
+export interface KnowledgeReview {
+  kbBaseline?: KnowledgeBaseline;
+  /** Null means the run ended but could not be measured. Absent means no completed run. */
+  kbAfter?: KnowledgeBaseline | null;
+  kbSnapshotError?: string;
+}
+
+export class KnowledgeRevertError extends Error {}
+
+function byPath(snapshot: KnowledgeBaseline) {
+  return new Map(snapshot.dirty.map((entry) => [entry.path, entry]));
+}
+
+function proposalPaths(before: KnowledgeBaseline, after: KnowledgeBaseline) {
+  const prior = byPath(before);
+  const end = byPath(after);
+  return [...new Set([...prior.keys(), ...end.keys()])].filter((file) => {
+    const a = prior.get(file);
+    const b = end.get(file);
+    // Keep ignored files in the fingerprint so a force-add cannot hide an earlier personal file.
+    if ((!a || a.identity.startsWith('!')) && (!b || b.identity.startsWith('!'))) return false;
+    return a?.identity !== b?.identity;
+  });
+}
+
+/** A reroll owns its earlier proposal too. Refresh every other path at pickup,
+ * so edits between attempts can never become part of the next proposal. */
+export function knowledgeRunBaseline(
+  review: KnowledgeReview,
+  start: KnowledgeBaseline,
+): KnowledgeBaseline {
+  const { kbBaseline: before, kbAfter: after } = review;
+  if (!before || !after || start.head !== before.head) return start;
+  const prior = byPath(before);
+  const end = byPath(after);
+  const now = byPath(start);
+  const overlaps = new Set(before.overlaps);
+  for (const file of proposalPaths(before, after)) {
+    if (now.get(file)?.identity !== end.get(file)?.identity || prior.has(file)) overlaps.add(file);
+    const original = prior.get(file);
+    if (original) now.set(file, original);
+    else now.delete(file);
+  }
+  return {
+    head: start.head,
+    dirty: [...now.values()],
+    ...(overlaps.size ? { overlaps: [...overlaps] } : {}),
+  };
 }
 
 async function worktreeIdentity(worktree: string, file: string): Promise<string> {
@@ -243,44 +294,51 @@ export async function fingerprintKnowledge(
   return { head, dirty: [...paths.values()] };
 }
 
+const fileList = (paths: readonly string[]) => paths.map((file) => JSON.stringify(file)).join(', ');
+
 /** Step 11 writes learnings separately. Only 01e reviews both trees. A changed
  * personal path blocks the whole decline before any checkout or cleanup. */
 export async function revertKnowledgeBase(
   worktree: string,
   pathspecs: readonly string[],
   before: KnowledgeBaseline | undefined,
-): Promise<void> {
-  if (!before)
-    throw new Error(
-      'No pre-sync knowledge-base baseline was saved. Review and revert the proposal by hand before retrying.',
-    );
-  const prior = new Map(before.dirty.map((entry) => [entry.path, entry.identity]));
-  const changes = async () => {
-    const current = await fingerprintKnowledge(worktree, pathspecs);
-    if (current.head !== before.head)
-      throw new Error('Knowledge-base HEAD changed since sync. Review the edits by hand.');
-    const now = new Map(current.dirty.map((entry) => [entry.path, entry.identity]));
-    const overlap = [...prior.keys()].filter((file) => prior.get(file) !== now.get(file));
-    if (overlap.length)
-      throw new Error(
-        `These files already had edits before sync and changed again. No files reverted. Resolve the proposal by hand: ${overlap.map((file) => JSON.stringify(file)).join(', ')}`,
-      );
-    return current.dirty.filter((entry) => !prior.has(entry.path));
-  };
-  const proposal = await changes();
+  after?: KnowledgeBaseline | null,
+  snapshotError?: string,
+  assertOwner?: () => Promise<void>,
+): Promise<string[]> {
+  const refuse = (message: string) => new KnowledgeRevertError(message);
+  if (snapshotError) throw refuse(snapshotError);
+  if (!before || !after)
+    throw refuse('No complete knowledge-base baseline and end snapshot were saved.');
+  const paths = proposalPaths(before, after);
+  const prior = byPath(before);
+  const end = byPath(after);
+  const current = await fingerprintKnowledge(worktree, pathspecs);
+  if (before.head !== after.head || before.head !== current.head)
+    throw refuse('Knowledge-base HEAD changed since sync. ' + fileList(paths));
+  const now = byPath(current);
+  const overlap = new Set(before.overlaps);
+  for (const file of paths) {
+    if (prior.has(file) || now.get(file)?.identity !== end.get(file)?.identity) overlap.add(file);
+  }
+  if (overlap.size)
+    throw refuse('Personal edits overlap the proposal in ' + fileList([...overlap]));
+  const proposal = paths.map((file) => end.get(file)!);
   const run = async (args: string[], entries: KnowledgePath[]) => {
     if (!entries.length) return;
+    await assertOwner?.();
     const result = await gitRun(worktree, [
       ...args,
       '--',
       ...entries.map((entry) => `:(top,literal)${entry.path}`),
     ]);
     if (gitGaveNoAnswer(result))
-      throw new Error(
-        'The declined knowledge-base edits could not be reverted: git gave no answer',
+      throw refuse(
+        'The declined knowledge-base edits could not be reverted because git gave no answer. ' +
+          fileList(paths),
       );
     if (result.code !== 0)
-      throw new Error('Knowledge-base edits may remain after revert. Retry this step.');
+      throw refuse('Knowledge-base edits may remain after revert. ' + fileList(paths));
   };
   await run(
     ['checkout', before.head],
@@ -293,9 +351,14 @@ export async function revertKnowledgeBase(
     ['reset', '--quiet', before.head],
     added.filter((entry) => entry.indexed),
   );
-  await run(['clean', '-fqx'], added);
-  if ((await changes()).length)
-    throw new Error(
-      'Uncommitted knowledge-base or learning edits remain after revert. Retry this step.',
-    );
+  await run(['clean', '-fq'], added);
+  if (paths.length) {
+    const checked = await fingerprintKnowledge(worktree, pathspecs);
+    const remaining = byPath(checked);
+    if (checked.head !== before.head || paths.some((file) => remaining.has(file)))
+      throw refuse(
+        'Uncommitted knowledge-base or learning edits remain after revert. ' + fileList(paths),
+      );
+  }
+  return paths.sort();
 }

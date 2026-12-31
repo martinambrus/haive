@@ -1,0 +1,54 @@
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import { schema, type Database } from '@haive/database';
+import type { CliExecJobPayload } from '@haive/shared';
+import { KB_DIR } from '@haive/shared/knowledge-paths';
+import {
+  fingerprintKnowledge,
+  knowledgeRunBaseline,
+  KB_PATHSPECS,
+  type KnowledgeReview,
+} from '../../step-engine/steps/workflow/_kb-commit.js';
+
+/** The step can sit queued for a long time. Take both measurements on the
+ * executor and save them before any completion can resume the step. */
+export async function measureKnowledgeRun<T>(
+  db: Database,
+  payload: CliExecJobPayload,
+  execute: () => Promise<T>,
+): Promise<T> {
+  const { taskStepId, taskId, knowledgeGeneration, invocationId } = payload;
+  if (!taskStepId || knowledgeGeneration === undefined) return execute();
+  const step = schema.taskSteps;
+  const invocation = schema.cliInvocations;
+  const owned = and(
+    eq(step.id, taskStepId),
+    eq(step.taskId, taskId),
+    eq(step.rerunGeneration, knowledgeGeneration),
+    inArray(step.status, ['running', 'waiting_cli']),
+    sql`exists (select 1 from ${invocation} where ${invocation.id} = ${invocationId} and ${invocation.taskStepId} = ${step.id} and ${invocation.endedAt} is null and ${invocation.supersededAt} is null)`,
+  );
+  const [row] = await db
+    .select({ stepId: step.stepId, detectOutput: step.detectOutput })
+    .from(step)
+    .where(owned)
+    .limit(1);
+  if (!row) throw new Error('The knowledge sync was superseded before execution.');
+  const detected = row.detectOutput as KnowledgeReview & {
+    worktreePath: string;
+    kbSyncSkipped?: string;
+  };
+  if (detected.kbSyncSkipped) return execute();
+  const roots = row.stepId === '01e-external-kb-sync' ? KB_PATHSPECS : [KB_DIR];
+  const read = () => fingerprintKnowledge(detected.worktreePath, roots);
+  const kbBaseline = knowledgeRunBaseline(detected, await read());
+  try {
+    return await execute();
+  } finally {
+    // Even an unsuccessful CLI can leave a proposal for a later Skip.
+    const kbAfter = await read();
+    await db
+      .update(step)
+      .set({ detectOutput: { ...detected, kbBaseline, kbAfter }, updatedAt: new Date() })
+      .where(owned);
+  }
+}

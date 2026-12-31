@@ -56,7 +56,7 @@ import {
   KnowledgeStatusError,
 } from './_knowledge-diff.js';
 import { readDiffContent } from './_commit-diff.js';
-import { fingerprintKnowledge, type KnowledgeBaseline, revertKnowledgeBase } from './_kb-commit.js';
+import { fingerprintKnowledge, type KnowledgeReview, revertKnowledgeBase } from './_kb-commit.js';
 import type { CommitDiffFile } from '@haive/shared/commit-diff-artifact';
 import {
   loadOutstandingLearningInstruction,
@@ -74,7 +74,7 @@ import {
   type LearningOutcome,
 } from './_learning-outcome.js';
 
-interface LearningDetect {
+interface LearningDetect extends KnowledgeReview {
   taskTitle: string;
   taskDescription: string;
   feature: string | null;
@@ -137,7 +137,6 @@ interface LearningDetect {
   /** Why the agent is not asked to sync the knowledge base: the sandbox mounts `knowledge_base/`
    *  writable only where it is a directory. Absent on a payload persisted before this existed. */
   kbSyncSkipped?: string | null;
-  kbBaseline?: KnowledgeBaseline;
 }
 
 interface LearningEntry {
@@ -1786,7 +1785,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               {
                 type: 'checkbox' as const,
                 id: 'keepKbSync',
-                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to revert changes since sync began, including inline edits. Files edited before sync are preserved and may need manual review`,
+                label: `Keep the knowledge-base sync edits (${kbSync.changes.length} file${kbSync.changes.length === 1 ? '' : 's'}); untick to remove only the proposal. Earlier edits and inline edits are preserved. Overlapping files need manual review`,
                 default: true,
               },
             ]
@@ -1956,7 +1955,13 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       if (!args.detected.kbSyncSkipped && values.keepKbSync === false) {
         if (args.detected.worktreePath !== worktreePath)
           throw new Error('The knowledge-base worktree changed. Review the proposal by hand.');
-        await revertKnowledgeBase(worktreePath, [KB_DIR], args.detected.kbBaseline);
+        await revertKnowledgeBase(
+          worktreePath,
+          [KB_DIR],
+          args.detected.kbBaseline,
+          args.detected.kbAfter,
+          args.detected.kbSnapshotError,
+        );
         kbReverted = true;
         ctx.logger.info(
           { reportedFiles: kbSync?.changes.length ?? 0 },

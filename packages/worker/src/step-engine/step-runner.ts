@@ -1620,6 +1620,9 @@ async function resolveLlmPhase(
     cliProviderId: plan.providerId,
     effortLevel: plan.skippedSavedPreference ? undefined : (preferredEffort ?? undefined),
     kind: payloadKind,
+    ...(current.stepId === '01e-external-kb-sync' || current.stepId === '11-phase-8-learning'
+      ? { knowledgeGeneration: current.rerunGeneration }
+      : {}),
     toolProfile: llmSpec.toolProfile,
     ...(custom ? { customTools: custom.names } : {}),
     worktreeRel,

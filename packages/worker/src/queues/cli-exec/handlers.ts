@@ -125,6 +125,7 @@ import { STATIC_PARALLEL_AGENTS, currentAgentCap, publishAgentCap } from './agen
 import { codexLoginWait, CodexLoginBusyError } from '../../sandbox/codex-credentials.js';
 import { enforceRuntimeHolderReserve, markWaiting } from './agent-reserve.js';
 import { type CodexLoginWait, codexLoginWaitedMs, deferJob, retryJobWrite } from './defer-job.js';
+import { measureKnowledgeRun } from './knowledge-run.js';
 import { executeByKind, interpretCliFailure } from './exec-core.js';
 import { CLI_RUNNER_WAIT_HEADLINE } from './failure-class.js';
 import {
@@ -782,7 +783,9 @@ async function runCliExecJob(
     const secrets: Record<string, string> = { ...gitEnv, ...providerSecrets };
     inputsLoaded = true;
     startedAt = Date.now();
-    const result = await executeByKind(db, payload, deps, secrets);
+    const result = await measureKnowledgeRun(db, payload, () =>
+      executeByKind(db, payload, deps, secrets),
+    );
     const durationMs = Date.now() - startedAt;
 
     const providerName = await resolveProviderNameForPayload(db, payload);
