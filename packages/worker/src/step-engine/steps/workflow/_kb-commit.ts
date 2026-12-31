@@ -253,12 +253,16 @@ export async function commitKnowledgeTrees(
     // `git commit --only` takes the worktree bytes, and the scan read the index: a file
     // written while the scan ran would be committed unscanned.
     const drift = await gitRun(workspace, ['diff', '--quiet', '--', ...scope]);
-    if (drift.code === 1)
+    if (drift.code !== 0 && drift.code !== 1)
+      throw new Error(`git diff failed (exit ${drift.code})`);
+    // A staged deletion can reappear as an untracked file, even one ignored by Git.
+    const recreated = await gitRun(workspace, ['ls-files', '--others', '-z', '--', ...scope]);
+    if (recreated.code !== 0) throw new Error(`git ls-files failed (exit ${recreated.code})`);
+    if (drift.code === 1 || recreated.stdout)
       throw new KnowledgeCommitRefusedError(
         'A knowledge-base file changed while it was being committed. Review it and submit again.',
         { notice: true, reuseFormValues: true },
       );
-    if (drift.code !== 0) throw new Error(`git diff failed (exit ${drift.code})`);
     if (!(await gitCommitStaged(workspace, message, commitEnv, scope))) return empty;
   } catch (error) {
     await restoreKnowledgeIndex(

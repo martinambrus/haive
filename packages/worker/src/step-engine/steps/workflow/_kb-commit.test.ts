@@ -384,9 +384,13 @@ describe('revertKnowledgeBase', () => {
     }
   });
 
-  it('reopens instead of committing a file written while the scan ran', async () => {
+  it.each(['edited', 'recreated'])('reopens for a file %s during the scan', async (change) => {
     await makeRepo(true);
-    await writeFile(tracked(), 'reviewed');
+    if (change === 'recreated') {
+      // A tracked path can be ignored once its deletion is staged.
+      await writeFile(path.join(repo, '.gitignore'), 'tracked.md\n');
+      await rm(tracked());
+    }
     const scan = stagedCredentials.scanStagedCredentials;
     const spy = vi
       .spyOn(stagedCredentials, 'scanStagedCredentials')
