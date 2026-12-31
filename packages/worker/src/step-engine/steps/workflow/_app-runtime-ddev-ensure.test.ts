@@ -55,7 +55,7 @@ vi.mock('../../../sandbox/ddev-build-guard.js', passThrough('checkDdevBuildInput
 vi.mock('../../../sandbox/ddev-nginx-include-guard.js', passThrough('checkDdevNginxIncludes'));
 vi.mock('../../../sandbox/ddev-entrypoint-guard.js', passThrough('checkDdevWebEntrypoints'));
 
-import { DdevRestoreRefused, DdevRunnerStartError } from '../../../sandbox/ddev-runner.js';
+import { DdevRestoreRefused } from '../../../sandbox/ddev-runner.js';
 import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
@@ -96,7 +96,7 @@ describe('ensureDdevWithProgress', () => {
     ensureDdevStarted.mockReset();
   });
 
-  it('attributes the DDEV debug mode read to Haive', async () => {
+  it('skips Xdebug wiring, not the bring-up, when the debug mode read fails', async () => {
     const cause = Object.assign(new Error('private query'), { params: ['private'] });
     const findFirst = vi.fn().mockRejectedValueOnce(cause);
     const db = { query: { tasks: { findFirst } } } as unknown as Database;
@@ -104,9 +104,14 @@ describe('ensureDdevWithProgress', () => {
       await opts.onReady(HANDLE);
       return HANDLE;
     });
-    const result = ensureDdevWithProgress({ taskId: 'task-1', db }, SUBPATH);
-    await expect(result).rejects.toBeInstanceOf(DdevRunnerStartError);
-    await expect(result).rejects.toMatchObject({ message: 'Database operation failed', cause });
+    warn.mockClear();
+    wireXdebug.mockClear();
+    await expect(ensureDdevWithProgress({ taskId: 'task-1', db }, SUBPATH)).resolves.toBe(HANDLE);
+    expect(wireXdebug).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'task-1', err: cause }),
+      expect.stringContaining('debug mode unreadable'),
+    );
   });
 
   it('logs only termination details for Xdebug and database wiring failures', async () => {

@@ -19,7 +19,6 @@ import { getTaskEnvTemplate } from '../env-replicate/_shared.js';
 import { ddevUrlFromConfigText, parseDdevConfig } from '../_ddev-config.js';
 import {
   DdevRestoreRefused,
-  failRunnerStart,
   ensureDdevStarted,
   ensureDdevXdebug,
   ensureDdevDbForward,
@@ -616,7 +615,11 @@ async function maybeWireDdevXdebug(
       where: eq(schema.tasks.id, ctx.taskId),
       columns: { debugMode: true },
     })
-    .catch(failRunnerStart);
+    .catch((err: unknown) => {
+      // Debug wiring is optional: an unreadable flag skips it, never the bring-up.
+      rtLog.warn({ taskId: ctx.taskId, err }, 'xdebug wiring skipped: debug mode unreadable');
+      return null;
+    });
   if (!task?.debugMode) return;
   try {
     await ensureDdevXdebug(handle, {
