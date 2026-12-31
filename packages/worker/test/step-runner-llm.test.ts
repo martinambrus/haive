@@ -3347,10 +3347,53 @@ describe('advanceStep LLM phase', () => {
         /^old failure\n\nRetry with AI could not start a repair/,
       );
       expect(state.taskStepRow.errorMessage).toMatch(why);
-      if (reason === 'unsafe local model')
+      if (reason === 'unsafe local model') {
         expect(state.taskStepRow.errorHint).toMatchObject({ type: 'local_model_destructive' });
+        expect(state.taskStepRow.errorMessage).toMatch(
+          /provider.*Override and run.*ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true/,
+        );
+      }
       expect(state.taskStepRow.aiFixContext).toBeNull();
       expect(enqueueCliInvocation).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['build', 'enqueue'])(
+    'keeps the step error once when repair %s throws',
+    async (stage) => {
+      const failure =
+        stage === 'build'
+          ? new PromptTooLargeError('claude-code', 123456)
+          : new Error('queue unavailable');
+      const build = vi.spyOn(cliAdapterRegistry.get('claude-code'), 'buildCliInvocation');
+      onTestFinished(() => {
+        build.mockRestore();
+      });
+      const refusal =
+        'Retry with AI could not start a repair (' + failure.message.replace(/\.$/, '') + ').';
+      const expected = 'old failure\n\n' + refusal;
+      for (const priorError of ['old failure', expected]) {
+        const { state, advance, enqueueCliInvocation } = retryFixture();
+        state.taskStepRow.aiFixContext = { priorError, priorOutput: '' };
+        if (stage === 'build')
+          build.mockImplementationOnce(() => {
+            throw failure;
+          });
+        else enqueueCliInvocation.mockRejectedValueOnce(failure);
+        expect(await advance()).toMatchObject({
+          status: 'failed',
+          error: expected,
+          row: { errorMessage: expected, aiFixContext: null },
+        });
+        expect(state.cliInvocationRow).toBeNull();
+        if (stage === 'enqueue') {
+          expect(enqueueCliInvocation).toHaveBeenCalledOnce();
+          expect(state.updates).toContainEqual({
+            table: 'cli_invocations',
+            supersededAt: expect.any(Date),
+          });
+        } else expect(enqueueCliInvocation).not.toHaveBeenCalled();
+      }
     },
   );
 

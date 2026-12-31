@@ -585,13 +585,14 @@ async function enforceLocalModelGuard(
     );
     return null;
   }
+  const guidance =
+    'Pick a commercial provider or cloud/remote Ollama for this step, use "Override and run" ' +
+    'to proceed on this model anyway, or set ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true to override globally.';
   const msg =
     repairError !== undefined
-      ? repairStartFailure(repairError, 'this step is blocked for local Ollama models')
+      ? repairStartFailure(repairError, 'this step is blocked for local Ollama models', guidance)
       : `Step "${stepDef.metadata.id}" rewrites long-lived project files and is blocked for ` +
-        `local Ollama models (low reliability for this work). Pick a commercial provider — or ` +
-        `cloud/remote Ollama — for this step, use "Override and run" to proceed on this model ` +
-        `anyway, or set ALLOW_LOCAL_MODEL_DESTRUCTIVE_STEPS=true to override globally.`;
+        `local Ollama models (low reliability for this work). ${guidance}`;
   const failed = await updateRow(db, current.id, {
     status: 'failed',
     errorMessage: msg,
@@ -1643,10 +1644,11 @@ async function resolveLlmPhase(
   return { resolved: false, result: { status: 'waiting_cli', row: updated } };
 }
 
-function repairStartFailure(error: string, reason: string): string {
+function repairStartFailure(error: string, reason: string, guidance?: string): string {
   return repairRefused(
     error,
-    `Retry with AI could not start a repair (${reason.replace(/\.$/, '')}).`,
+    `Retry with AI could not start a repair (${reason.replace(/\.$/, '')}).` +
+      (guidance ? ` ${guidance}` : ''),
   );
 }
 
@@ -1832,6 +1834,28 @@ async function resolveAiFixPhase(
     params.ignoreSavedStepClis ?? false,
     current.round,
   );
+  // The dispatcher can throw while building the command, and the queue can refuse
+  // the reservation. Neither failure replaces the diagnosis that led to this retry.
+  const dispatchFailed = (err: unknown) => {
+    if (
+      err instanceof StepSupersededError ||
+      err instanceof TaskCancelledError ||
+      err instanceof IntegrationBlockedError ||
+      err instanceof UnresolvedStepError ||
+      err instanceof CliAuthRetryableError ||
+      err instanceof CliLoginRequiredError
+    )
+      throw err;
+    log.warn(
+      { ...safeErrorDetails(err), stepId: current.id, taskId: params.taskId },
+      'repair dispatch failed',
+    );
+    return failDispatch(
+      db,
+      current,
+      repairStartFailure(fixCtx.priorError, scrubWorkerErrorPaths(safeErrorMessage(err))),
+    );
+  };
   const plan = await resolveTaskDispatch(db, params.taskId, {
     providers: roundProvider ? [roundProvider] : params.providers,
     preferredProviderId,
@@ -1854,7 +1878,8 @@ async function resolveAiFixPhase(
       cwd: workspace ?? params.workspacePath,
       effortLevel: preferredEffort ?? undefined,
     },
-  });
+  }).catch(dispatchFailed);
+  if ('resolved' in plan) return plan;
   if (plan.mode === 'skip' || !plan.invocation) {
     return failDispatch(
       db,
@@ -1969,7 +1994,7 @@ async function resolveAiFixPhase(
       'test capture unavailable; dispatch continues',
     );
   }
-  await enqueueReservedInvocation(db, params.deps, {
+  const failure = await enqueueReservedInvocation(db, params.deps, {
     invocationId: invRow.id,
     taskId: params.taskId,
     taskStepId: current.id,
@@ -1984,7 +2009,8 @@ async function resolveAiFixPhase(
     worktreeRel,
     spec: plan.invocation.spec,
     timeoutMs: fixBudget.timeoutMs,
-  });
+  }).catch(dispatchFailed);
+  if (failure) return failure;
   await noteSavedCliSkip(db, current.id, plan);
   const updated = await updateRow(db, current.id, {
     status: 'waiting_cli',
