@@ -170,6 +170,21 @@ describe('gate 3 and the squash merge with the verification trailer', () => {
     },
   );
 
+  it('logs only safe diagnostics when saving the commit result fails', async () => {
+    const t = await setup(false);
+    const warn = vi.spyOn(t.ctx.logger, 'warn');
+    t.fake.hooks.beforeUpdate = (table) => {
+      if (table === schema.taskSteps && t.stored().verificationStamp)
+        throw Object.assign(new TypeError('private detail'), { code: '40001' });
+    };
+    expect((await t.apply()).committed).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      { taskStepId: ROW, cause: { name: 'TypeError', code: '40001' } },
+      'Could not save the commit receipt',
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private detail');
+  });
+
   it('never adopts a foreign commit or retries an unconfirmed intent', async () => {
     const t = await setup(true);
     const spy = vi

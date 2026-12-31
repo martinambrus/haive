@@ -46,6 +46,7 @@ import {
   persistVerificationStamp,
 } from './_commit-verification.js';
 import { appendVerificationTrailer } from '../../verification-trailer.js';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { readGateSignalMode, type FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -379,7 +380,10 @@ async function saveCommitResult(
     await finishApplyEffect(ctx, receipt, { output: result, notes });
   } catch (err) {
     if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
-    ctx.logger.warn({ taskStepId: ctx.taskStepId }, 'Could not save the commit receipt');
+    ctx.logger.warn(
+      { taskStepId: ctx.taskStepId, cause: safeErrorDetails(err) },
+      'Could not save the commit receipt',
+    );
   }
   return result;
 }
