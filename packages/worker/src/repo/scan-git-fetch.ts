@@ -32,7 +32,8 @@ export interface ScanFetchOptions {
   repositoryRoot: string;
   owner: GitRemoteOwner;
   refs: readonly ScanFetchRef[];
-  /** SHA requests must be reachable through a named ref. No bare-SHA fetches. */
+  /** A commit is satisfied by reachability from any fetched tip, including its own ref.
+   * Range callers pass only `to` or use mergeBase. No bare-SHA fetches. */
   until?: { commit: string } | { mergeBase: readonly [number, number] };
   signal?: AbortSignal;
   maxDepth?: number;
