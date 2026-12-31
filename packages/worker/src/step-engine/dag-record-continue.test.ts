@@ -7,7 +7,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
 import { advanceStep } from './step-runner.js';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -944,6 +944,28 @@ it('the default hook still fails on an empty branch and never checkpoints it', a
   expect(h.step.errorMessage).toContain('no branch changes');
   expect(h.checkpoints).toEqual([]);
   expect(openMerge).not.toHaveBeenCalled();
+});
+
+it('keeps an unregistered non-empty issue directory and explains how to Retry', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'dag-issue-'));
+  try {
+    const dir = path.join(root, '.haive/worktrees/feature--A');
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, 'notes'), 'keep');
+    const h = fixture([issue('A', { outcome: 'pending', worktreePath: null, branchName: null })]);
+    h.ctx.repoPath = root;
+    await expect(h.run()).rejects.toThrow(
+      /\.haive\/worktrees\/feature--A.*check.*remove.*move.*Retry/is,
+    );
+    expect(await readFile(path.join(dir, 'notes'), 'utf8')).toBe('keep');
+    expect(
+      vi
+        .mocked(gitRun)
+        .mock.calls.some(([, args]) => args.includes('worktree') && args.includes('remove')),
+    ).toBe(false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('real git leaves a no-change branch unmerged while a sibling commit lands once', async () => {

@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { eq } from 'drizzle-orm';
@@ -474,6 +474,38 @@ describe('T785 replay after a clean merge landed before its state was saved', ()
       expect(h.pushes).toEqual([]);
     },
   );
+
+  it('keeps an unregistered non-empty base directory and explains how to Retry', async () => {
+    const f = await setup({ cross: true, squash: false, push: false });
+    const { mergeDir } = f.stored();
+    await mkdir(mergeDir, { recursive: true });
+    const marker = path.join(mergeDir, 'notes');
+    await writeFile(marker, 'keep');
+    const advice = /\.haive\/worktrees\/main--base.*check.*remove.*move.*Retry/is;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (attempt) await retry(f);
+      expect(await f.run()).toMatchObject({
+        resolved: false,
+        result: {
+          status: 'failed',
+          row: { errorMessage: expect.stringMatching(advice) },
+          error: expect.stringMatching(advice),
+        },
+      });
+      expect(await readFile(marker, 'utf8')).toBe('keep');
+      expect(claimFake.claims.get(mergeDir)?.stepId).toBe(f.stepId);
+    }
+    await rename(mergeDir, mergeDir + '.saved');
+    await retry(f);
+    expect((await f.run()).resolved).toBe(true);
+    expect(await readFile(mergeDir + '.saved/notes', 'utf8')).toBe('keep');
+  });
+
+  it('allows Git to use an empty unregistered base directory', async () => {
+    const f = await setup({ cross: true, squash: false, push: false });
+    await mkdir(f.stored().mergeDir, { recursive: true });
+    expect((await f.run()).resolved).toBe(true);
+  });
 
   async function expectLeftAlone(f: Fixture, before: { head: string; reflog: string }) {
     expect((await f.run()).resolved).toBe(true);

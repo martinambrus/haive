@@ -265,6 +265,16 @@ describe('ensurePlanMergeWorktree', () => {
     await expect(ensurePlanMergeWorktree(local)).resolves.toBe(first);
   });
 
+  it('keeps an unregistered non-empty plan directory and explains how to Retry', async () => {
+    const { local } = await unrelatedPair();
+    const wt = planMergeWorktreePath(local);
+    await write(wt, 'notes', 'keep');
+    await expect(ensurePlanMergeWorktree(local)).rejects.toThrow(
+      /\.haive\/worktrees\/plan-merge.*check.*remove.*move.*Retry/is,
+    );
+    expect(await readFile(path.join(wt, 'notes'), 'utf8')).toBe('keep');
+  });
+
   it('moves a clean stale scratch checkout to HEAD and preserves local work', async () => {
     const { local } = await unrelatedPair();
     const wt = await ensurePlanMergeWorktree(local);

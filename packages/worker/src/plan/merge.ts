@@ -17,6 +17,7 @@ import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { WORKTREE_SUBDIR } from '../repo/worktree-paths.js';
 import {
+  assertWorktreePathAvailable,
   detachedWorktrees,
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
@@ -71,7 +72,7 @@ export function planMergeWorktreePath(repoPath: string): string {
  * moves forward; it is never reset, rebased or force-updated.
  *
  * Mirrors `ensureBaseWorktree` in merge-resolver.ts — prune, ask git whether the path
- * is registered, remove a stale directory, then add.
+ * is registered, then add only in a missing or empty directory.
  */
 /** The task states a conversation is live in, the one list `findOpenPlanMerge` (api) reads too. */
 export { PLAN_MERGE_LIVE_STATUSES } from '@haive/shared';
@@ -93,15 +94,16 @@ export async function preparePlanMergeWorktree(
   const head = await headCommit(repoPath);
   const created = !(await isWorktreeRegistered(repoPath, worktreePath));
   if (created) {
-    // Anchored on the repository root, with the worktree walked below it. A LINK planted at that
-    // path still answers non-null and is still removed — a name taken is not free space, the same
-    // reading `_kb-legacy` settled on — but it is no longer followed to decide that.
-    if ((await lstatNoFollow(repoPath, `${WORKTREE_SUBDIR}/${PLAN_MERGE_DIR}`)) !== null) {
-      await gitRun(repoPath, ['worktree', 'remove', '--force', worktreePath]);
-    }
+    await assertWorktreePathAvailable(repoPath, worktreePath);
     const add = await gitRun(repoPath, ['worktree', 'add', '--detach', worktreePath, head]);
     if (add.code !== 0) {
-      throw new Error(`git worktree add (plan merge) failed: ${add.stderr || add.stdout}`);
+      throw Object.assign(
+        new Error(`git worktree add (plan merge) failed: ${add.stderr || add.stdout}`),
+        {
+          code: add.code,
+          [LOG_DETAILS_ONLY]: true,
+        },
+      );
     }
     await recordScratchBase(worktreePath, head);
   } else {

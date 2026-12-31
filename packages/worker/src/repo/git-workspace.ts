@@ -1,7 +1,15 @@
 import { ToolOutputError } from '../tool-output-error.js';
 import path from 'node:path';
 import { LOG_DETAILS_ONLY } from '@haive/shared/logger';
-import { isPathContainmentError, lstatNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  errno,
+  isPathContainmentError,
+  lstatNoFollow,
+  readdirNoFollow,
+  readFileNoFollow,
+  relUnder,
+} from '@haive/shared/fs-safe';
+import { code } from '../step-engine/markdown-literal.js';
 import { workspaceAnchor } from './worktree-paths.js';
 import { gitExec, gitRun, type GitRunResult } from './git-exec.js';
 
@@ -98,6 +106,23 @@ export async function isWorktreeRegistered(
   const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain']);
   if (list.code !== 0) throw worktreeListError(repoPath, list);
   return list.stdout.split('\n').some((l) => l === `worktree ${worktreePath}`);
+}
+
+/** An unregistered directory may hold someone's work. Git accepts an empty one,
+ * so stop at the first entry without reading or logging any names. */
+export async function assertWorktreePathAvailable(
+  repoPath: string,
+  worktreePath: string,
+): Promise<void> {
+  const relative = relUnder(repoPath, worktreePath);
+  try {
+    await readdirNoFollow(repoPath, relative, { strict: true, maxEntries: 0 });
+  } catch (error) {
+    if (errno(error) !== 'EDIRENTRYLIMIT') throw error;
+    throw new Error(
+      `The directory ${code(relative)} is not empty and Git does not list it as a worktree. Check it for work you want to keep, then remove it or move it away and choose Retry.`,
+    );
+  }
 }
 
 async function listedWorktrees(repoPath: string, branchRef?: string) {

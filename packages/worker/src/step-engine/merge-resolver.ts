@@ -55,7 +55,11 @@ import {
 import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
 import { recordedBranch } from '../repo/checkout-head.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
-import { isWorktreeRegistered, pruneWorktreesBeforeAdd } from '../repo/git-workspace.js';
+import {
+  assertWorktreePathAvailable,
+  isWorktreeRegistered,
+  pruneWorktreesBeforeAdd,
+} from '../repo/git-workspace.js';
 import { checkoutHoldingTasks } from '../repo/refresh.js';
 import {
   abortFailureNote,
@@ -446,6 +450,7 @@ async function ensureBaseWorktree(ctx: StepContext, state: MergeResolveState): P
     await pruneWorktreesBeforeAdd(ctx.repoPath);
     const created = !(await isWorktreeRegistered(ctx.repoPath, worktreePath));
     if (created) {
+      await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
       // Git would detach the worktree if we passed the full ref here.
       const res = await gitRun(ctx.repoPath, ['worktree', 'add', worktreePath, base]);
       if (res.code !== 0) {
