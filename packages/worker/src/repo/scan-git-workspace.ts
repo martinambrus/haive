@@ -4,6 +4,8 @@ import {
   ensureDirNoFollow,
   lstatNoFollow,
   openDirNoFollow,
+  readdirNoFollow,
+  readTextNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { taskScratchSubpath, withTaskScratchWorkspace } from './scratch-workspace.js';
@@ -24,7 +26,64 @@ export interface ScanGitWorkspace {
   ): Promise<GitRunResult>;
 }
 
-const CONFIG = '[core]\n\trepositoryformatversion = 0\n\tbare = true\n';
+export const SCAN_OBJECT_ENTRY_LIMIT = 100_000;
+
+/** Inspect names only, through held directories; never consult the source config. */
+export async function scanObjectFormat(
+  repositoryRoot: string,
+  maxEntries = SCAN_OBJECT_ENTRY_LIMIT,
+) {
+  const objects = await openDirNoFollow(repositoryRoot, '.git/objects');
+  try {
+    const anchor = `/proc/self/fd/${objects.fd}`;
+    let remaining = maxEntries;
+    const list = async (rel: string) => {
+      const entries =
+        (await readdirNoFollow(anchor, rel, {
+          strict: true,
+          maxEntries: remaining,
+        })) ?? [];
+      remaining -= entries.length;
+      return entries;
+    };
+    let width: number | undefined;
+    const observe = (length: number) => {
+      if (width !== undefined && width !== length)
+        throw new Error('Scan git refused mixed object-name widths');
+      width = length;
+    };
+    for (const entry of await list('')) {
+      if (entry.name === 'pack') {
+        for (const pack of await list('pack')) {
+          const match = /^pack-([0-9a-f]{40}|[0-9a-f]{64})\.(?:pack|idx)$/.exec(pack.name);
+          if (pack.isFile() && match) observe(match[1]!.length);
+        }
+      } else if (entry.isDirectory() && /^[0-9a-f]{2}$/.test(entry.name)) {
+        for (const loose of await list(entry.name)) {
+          if (loose.isFile() && /^(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(loose.name))
+            observe(2 + loose.name.length);
+        }
+      }
+    }
+    // With no named objects there are no borrowed bytes to misinterpret. Later opens
+    // detect newly added objects and refuse an incompatible existing scratch config.
+    return width === 64 ? 'sha256' : 'sha1';
+  } finally {
+    await objects.close();
+  }
+}
+
+/** Git unquotes alternates lines beginning with a double quote. */
+export function quoteAlternatePath(value: string): string {
+  if (!/["\\\x00-\x1f\x7f]/.test(value)) return value;
+  let quoted = '"';
+  for (const byte of Buffer.from(value)) {
+    if (byte === 0x22 || byte === 0x5c) quoted += `\\${String.fromCharCode(byte)}`;
+    else if (byte < 0x20 || byte >= 0x7f) quoted += `\\${byte.toString(8).padStart(3, '0')}`;
+    else quoted += String.fromCharCode(byte);
+  }
+  return `${quoted}"`;
+}
 
 /** A scan borrows objects, never source config, refs, shallow boundaries or worktree bytes.
  * Hold the existing scratch section through every child exit so cleanup cannot remove its cwd.
@@ -60,6 +119,7 @@ export async function withScanGitWorkspace<T>(
     };
     try {
       await checkSource();
+      const format = await scanObjectFormat(repositoryRoot);
       const storage = process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos';
       const rel = taskScratchSubpath(userId, taskId);
       // An explicit mode, so the private check below never depends on the process umask.
@@ -90,17 +150,33 @@ export async function withScanGitWorkspace<T>(
       const gitAnchor = `/proc/self/fd/${store.fd}`;
       for (const dir of ['objects/info', 'objects/pack', 'refs/heads', 'refs/tags'])
         await ensureDirNoFollow(gitAnchor, dir, { mode: 0o700, owner });
-      await writeFileNoFollow(gitAnchor, 'config', CONFIG, { fileMode: 0o600, owner });
+      const config =
+        format === 'sha256'
+          ? '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectFormat = sha256\n'
+          : '[core]\n\trepositoryformatversion = 0\n\tbare = true\n';
+      const existing = await readTextNoFollow(gitAnchor, 'config', {
+        strict: true,
+        maxBytes: 4096,
+      });
+      // Refuse rather than reinterpret retained refs or locally written scratch objects.
+      if (existing !== null && existing !== config)
+        throw new Error('Scan git refused scratch config/object format mismatch');
+      await writeFileNoFollow(gitAnchor, 'config', config, { fileMode: 0o600, owner });
       if (!(await lstatNoFollow(gitAnchor, 'HEAD', { strict: true })))
         await writeFileNoFollow(gitAnchor, 'HEAD', 'ref: refs/heads/scan\n', {
           mode: 'create-exclusive',
           fileMode: 0o600,
           owner,
         });
-      await writeFileNoFollow(gitAnchor, 'objects/info/alternates', `${sourceObjects}\n`, {
-        fileMode: 0o600,
-        owner,
-      });
+      await writeFileNoFollow(
+        gitAnchor,
+        'objects/info/alternates',
+        `${quoteAlternatePath(sourceObjects)}\n`,
+        {
+          fileMode: 0o600,
+          owner,
+        },
+      );
       // Remove ambient Git routing and command config as well as disabling system/global config.
       const env = Object.fromEntries([
         ...Object.keys(process.env)

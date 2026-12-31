@@ -1072,6 +1072,9 @@ snapshot issuance are separate units. A Git command that writes objects can refr
 of an object the source already holds (Git's freshen behavior); content is never changed.
 The owner accepted this (2026-12-31), so object-writing commands may run against a borrowed store.
 
+Object format is detected from loose-object and pack/index name widths through a bounded fs-safe scan without reading source config; mixed widths and a mismatched existing scratch config are refused, while an empty store defaults safely to SHA-1 because it has no borrowed objects to misinterpret.
+Alternates paths containing quotes, backslashes or control characters are written in Git's C-quoted form so folder-import names cannot split or redirect an alternates line.
+
 ### Core-row writes
 
 `ctx.db` is trusted-module authority over the core database, not a database permission

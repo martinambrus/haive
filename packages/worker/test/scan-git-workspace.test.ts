@@ -20,6 +20,8 @@ import { afterAll, beforeAll, beforeEach, afterEach, expect, it, vi } from 'vite
 vi.mock('../src/sandbox/sandbox-kill.js', () => ({ listCliSandboxesForTask: async () => [] }));
 const taskId = '11111111-1111-4111-8111-111111111111';
 let template: string;
+let sha256Template: string;
+let sha256Oid: string;
 let root: string;
 let oid: string;
 let mod: typeof import('../src/repo/scan-git-workspace.js');
@@ -47,9 +49,25 @@ beforeAll(async () => {
     'fixture',
   );
   oid = git(template, 'rev-parse', 'HEAD');
+  sha256Template = await mkdtemp(path.join(tmpdir(), 'scan-sha256-template-'));
+  git(sha256Template, 'init', '--object-format=sha256');
+  git(sha256Template, 'config', 'maintenance.auto', 'false');
+  git(
+    sha256Template,
+    '-c',
+    'user.name=Test',
+    '-c',
+    'user.email=test@example.test',
+    'commit',
+    '--allow-empty',
+    '-m',
+    'sha256',
+  );
+  sha256Oid = git(sha256Template, 'rev-parse', 'HEAD');
 });
 afterAll(async () => {
   await rm(template, { recursive: true, force: true });
+  await rm(sha256Template, { recursive: true, force: true });
 });
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'scan-lifecycle-'));
@@ -389,4 +407,89 @@ it('overrides ambient config and lazy-fetch switches in the spawned Git environm
     expect(result.code).toBe(0);
     expect(result.stdout.trim().split('\n')).toEqual(['1', '/dev/null', '1']);
   });
+});
+
+it.each([false, true])(
+  'reads SHA-256 source objects (packed: %s) without source config',
+  async (packed) => {
+    const source = path.join(root, 'sha256');
+    await cp(sha256Template, source, { recursive: true });
+    const commit = sha256Oid;
+    if (packed) git(source, 'gc');
+    await rm(path.join(source, '.git/config'));
+    for (let reopen = 0; reopen < 2; reopen++) {
+      await mod.withScanGitWorkspace({ ...opts(), repositoryRoot: source }, async (handle) => {
+        const result = await handle.run(['cat-file', '-t', commit]);
+        expect(result.code).toBe(0);
+        expect(result.stdout.trim()).toBe('commit');
+      });
+    }
+  },
+);
+it('refuses mixed object-name widths', async () => {
+  const objects = path.join(root, 'source/.git/objects');
+  await mkdir(path.join(objects, 'aa'), { recursive: true });
+  await writeFile(path.join(objects, 'aa', 'b'.repeat(62)), 'mixed');
+  await expect(mod.withScanGitWorkspace(opts(), async () => {})).rejects.toThrow('mixed');
+});
+it('reads borrowed objects under a newline directory', async () => {
+  const source = path.join(root, 'source\nimport');
+  await rename(path.join(root, 'source'), source);
+  await mod.withScanGitWorkspace({ ...opts(), repositoryRoot: source }, async (handle) => {
+    const result = await handle.run(['cat-file', '-t', oid]);
+    expect(result.code).toBe(0);
+    expect(result.stdout.trim()).toBe('commit');
+  });
+});
+
+it('refuses reopening scratch with a different source object format', async () => {
+  await mod.withScanGitWorkspace(opts(), async () => {});
+  const before = await inventory(store());
+  await expect(
+    mod.withScanGitWorkspace({ ...opts(), repositoryRoot: sha256Template }, async () => {}),
+  ).rejects.toThrow('format mismatch');
+  expect(await inventory(store())).toEqual(before);
+});
+it('defaults an empty store to SHA-1 and refuses newly added SHA-256 objects on reopen', async () => {
+  const source = path.join(root, 'empty');
+  await mkdir(path.join(source, '.git/objects'), { recursive: true });
+  expect(await mod.scanObjectFormat(source)).toBe('sha1');
+  await mod.withScanGitWorkspace({ ...opts(), repositoryRoot: source }, async (handle) => {
+    expect((await handle.run(['rev-parse', '--show-object-format'])).stdout.trim()).toBe('sha1');
+  });
+  await cp(path.join(sha256Template, '.git/objects'), path.join(source, '.git/objects'), {
+    recursive: true,
+  });
+  await expect(
+    mod.withScanGitWorkspace({ ...opts(), repositoryRoot: source }, async () => {}),
+  ).rejects.toThrow('format mismatch');
+});
+it.each(['pack', 'idx'])('refuses mixed loose and %s widths', async (ext) => {
+  await writeFile(
+    path.join(root, 'source/.git/objects/pack', `pack-${'c'.repeat(64)}.${ext}`),
+    'mixed',
+  );
+  await expect(mod.withScanGitWorkspace(opts(), async () => {})).rejects.toThrow('mixed');
+});
+it('bounds entries read across all object directories', async () => {
+  expect(mod.SCAN_OBJECT_ENTRY_LIMIT).toBe(100_000);
+  const source = path.join(root, 'bounded');
+  const objects = path.join(source, '.git/objects');
+  await mkdir(path.join(objects, 'aa'), { recursive: true });
+  await mkdir(path.join(objects, 'bb'));
+  await writeFile(path.join(objects, 'aa', '1'.repeat(38)), 'object');
+  await writeFile(path.join(objects, 'bb', '2'.repeat(38)), 'object');
+  expect(await mod.scanObjectFormat(source, 4)).toBe('sha1');
+  await expect(mod.scanObjectFormat(source, 3)).rejects.toMatchObject({ code: 'EDIRENTRYLIMIT' });
+});
+it.each([
+  ['/plain/é', '/plain/é'],
+  ['/has"quote', '"/has\\"quote"'],
+  ['/has\\slash', '"/has\\\\slash"'],
+  ['"leading', '"\\"leading"'],
+  ['/has\nline', '"/has\\012line"'],
+  ['/has\t\r\x01\x7f', '"/has\\011\\015\\001\\177"'],
+  ['/é\n', '"/\\303\\251\\012"'],
+])('C-quotes alternates path %j', (input, expected) => {
+  expect(mod.quoteAlternatePath(input)).toBe(expected);
 });
