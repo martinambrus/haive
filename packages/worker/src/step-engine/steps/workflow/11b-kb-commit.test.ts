@@ -18,6 +18,10 @@ import {
 } from '../../step-definition.js';
 import { holdReopenedForm } from '../../step-runner.js';
 import { fingerprintKnowledge, KB_PATHSPECS } from './_kb-commit.js';
+import {
+  conversions,
+  writeConvertedKnowledge,
+} from '../../../../test/support/kb-git-conversion.js';
 import * as gitCommit from '../../../repo/git-commit.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import * as gitExec from '../../../repo/git-exec.js';
@@ -337,6 +341,51 @@ describe('11b knowledge changes', () => {
     return { next, form, row };
   }
 
+  it.for(conversions)(
+    'commits unchanged 11b knowledge under %s',
+    async (conversion, { onTestFinished }) => {
+      const { dir, ctx } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      const checkCommit = await writeConvertedKnowledge(dir, revised, conversion);
+      const detected = await kbCommitStep.detect!(ctx);
+      await expect(
+        kbCommitStep.apply(
+          stubCtx,
+          applyArgs(detected, { commit: true, additionalPaths: [revised] }),
+        ),
+      ).resolves.toMatchObject({ committed: true });
+      await checkCommit();
+    },
+  );
+
+  it('refuses a rewrite staged and then restored before the worktree check', async ({
+    onTestFinished,
+  }) => {
+    const { dir, ctx } = await setup();
+    onTestFinished(() => rm(dir, { recursive: true, force: true }));
+    await write(dir, revised, 'reviewed');
+    const detected = await kbCommitStep.detect!(ctx);
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    const stage = gitCommit.gitStageScopedPaths;
+    vi.spyOn(gitCommit, 'gitStageScopedPaths').mockImplementationOnce(async (...args) => {
+      await write(dir, revised, 'unreviewed');
+      const scope = await stage(...args);
+      await write(dir, revised, 'reviewed');
+      return scope;
+    });
+    await expect(
+      kbCommitStep.apply(
+        stubCtx,
+        applyArgs(detected, { commit: true, additionalPaths: [revised] }),
+      ),
+    ).rejects.toMatchObject({
+      name: 'ReopenStepFormError',
+      message: expect.stringContaining(revised),
+    });
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+  });
+
   it('reopens 11b for an edit and a recreated deletion just before git add', async ({
     onTestFinished,
   }) => {
@@ -391,24 +440,27 @@ describe('11b knowledge changes', () => {
     expect(await git(dir, ['show', 'HEAD:' + old])).toBe('# Old lesson');
   });
 
-  it('commits unchanged bytes even when the staged blob exceeds the Git output buffer', async ({
-    onTestFinished,
-  }) => {
-    const { dir, ctx } = await setup();
-    onTestFinished(() => rm(dir, { recursive: true, force: true }));
-    const file = KB + '/résumé.md';
-    await write(dir, file, 'reviewed');
-    const detected = await kbCommitStep.detect!(ctx);
-    const run = gitExec.gitRun;
-    vi.spyOn(gitExec, 'gitRun').mockImplementation((cwd, args, env, io) =>
-      run(cwd, args, env, args[0] === 'cat-file' ? { ...io, maxBuffer: 4 } : io),
-    );
-    await kbCommitStep.apply(
-      stubCtx,
-      applyArgs(detected, { commit: true, additionalPaths: [file] }),
-    );
-    expect(await git(dir, ['show', 'HEAD:' + file])).toBe('reviewed');
-  });
+  it.for(['exceeds the Git output buffer', 'fails'])(
+    'commits unchanged bytes even when reading the staged blob %s',
+    async (fault, { onTestFinished }) => {
+      const { dir, ctx } = await setup();
+      onTestFinished(() => rm(dir, { recursive: true, force: true }));
+      const file = KB + '/résumé.md';
+      await write(dir, file, 'reviewed');
+      const detected = await kbCommitStep.detect!(ctx);
+      const run = gitExec.gitRun;
+      vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args, env, io) => {
+        if (args[0] !== 'cat-file' || args[1] !== 'blob') return run(cwd, args, env, io);
+        if (fault === 'fails') return { code: 128, stdout: '', stderr: '' };
+        return run(cwd, args, env, { ...io, maxBuffer: 4 });
+      });
+      await kbCommitStep.apply(
+        stubCtx,
+        applyArgs(detected, { commit: true, additionalPaths: [file] }),
+      );
+      expect(await git(dir, ['show', 'HEAD:' + file])).toBe('reviewed');
+    },
+  );
 
   it('keeps unchanged ticks at 11b across a restart after a write during the scan', async ({
     onTestFinished,

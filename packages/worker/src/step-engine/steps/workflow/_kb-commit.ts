@@ -22,7 +22,6 @@ import { gitWorkspaceStatus } from '../../../repo/git-workspace.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { gitGaveNoAnswer, gitRun } from '../../../repo/git-exec.js';
-import { STORED_OBJECTS_GIT_ENV } from '../../../repo/stored-objects.js';
 import { FS_RECOVERY_EXCLUDES } from '../../../repo/git-stage.js';
 import { gitCommitStaged, gitStageScopedPaths } from '../../../repo/git-commit.js';
 
@@ -200,17 +199,9 @@ async function matchesStagedKnowledge(
     return true;
   }
   if (!record) return false;
-  const [mode, oid] = record.split(' ', 2);
-  const [kind, digest] = version.split(':');
-  // Git records only the owner execute bit for a regular file.
-  const expectedMode = kind === 'link' ? '120000' : Number(kind) & 0o100 ? '100755' : '100644';
-  if (mode !== expectedMode || !oid) return false;
-  // Read the captured blob by id, since the path can change again after the add.
-  const stdoutHash = createHash('sha256');
-  const blob = await gitRun(workspace, ['cat-file', 'blob', oid], STORED_OBJECTS_GIT_ENV, {
-    stdoutHash,
-  });
-  return blob.code === 0 && stdoutHash.digest('hex') === digest;
+  // Git can normalize line endings or keep the index mode during add. Compare the
+  // raw worktree versions here and let the post-scan diff check against the index.
+  return (await worktreeIdentity(workspace, expected.path)) === version;
 }
 
 /**

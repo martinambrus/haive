@@ -8,6 +8,10 @@ import { KB_DIR, LEARNINGS_DIR } from '@haive/shared/knowledge-paths';
 import * as warnings from '../../../project-state/branch-revert.js';
 
 import * as kb from './_kb-commit.js';
+import {
+  conversions,
+  writeConvertedKnowledge,
+} from '../../../../test/support/kb-git-conversion.js';
 import * as gitCommit from '../../../repo/git-commit.js';
 import * as stagedCredentials from './_staged-credentials.js';
 import { gitRun } from '../../../repo/git-exec.js';
@@ -468,6 +472,29 @@ describe('a KB review that did not finish', () => {
     expect(fresh.form!(ctx(db), next, CHANGES)).not.toBeNull();
     return { fresh, next };
   }
+
+  it.each(conversions)('commits unchanged 01e knowledge under %s', async (conversion) => {
+    vi.restoreAllMocks();
+    const worktreePath = await repository();
+    await mkdir(path.join(worktreePath, KB_DIR), { recursive: true });
+    const kbBaseline = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const checkCommit = await writeConvertedKnowledge(
+      worktreePath,
+      KB_DIR + '/billing.md',
+      conversion,
+    );
+    const kbAfter = await kb.fingerprintKnowledge(worktreePath, kb.KB_PATHSPECS);
+    const { db, stamps } = fakeDb();
+    await expect(
+      apply(
+        detect({ worktreePath, kbBaseline, kbAfter }),
+        { llmOutput: CHANGES, formValues: { applyKbSync: true } },
+        db,
+      ),
+    ).resolves.toMatchObject({ committed: true });
+    expect(stamps).toHaveLength(1);
+    await checkCommit();
+  });
 
   it('reopens 01e for a proposal rewritten just before git add', async () => {
     const { run, file, db, stamps, detected } = await approvalFixture('reviewed');
