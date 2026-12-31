@@ -281,6 +281,7 @@ import {
 import { resetStepAndDownstream } from './_step-reset.js';
 import {
   foldAbandonedPark,
+  foldCliParkOnResume,
   foldOrphanedCliParkOnBoot,
   foldOtherTaskParks,
   markCliParkBegin,
@@ -316,9 +317,20 @@ interface HeldTask {
   claimedStepId?: string;
   /** The queue gives this job no further attempt after this one. */
   lastAttempt: boolean;
+  /** Only the runner can identify a step it left open for redelivery. */
+  retryStepRowId?: string;
   /** The original enqueue time distinguishes a later Stop from an answer sent after failure. */
   retryTimestamp?: number;
   expectedEpoch?: number;
+}
+
+function stepRetryOptions(held: HeldTask) {
+  return {
+    canRetry: !held.lastAttempt,
+    onRetryStep(rowId: string) {
+      held.retryStepRowId = rowId;
+    },
+  };
 }
 
 async function resolveTaskContext(
@@ -3849,7 +3861,7 @@ async function handleStartTask(
     });
     const providers = await loadProviders(db, ctx.userId);
     const result = await advanceStep({
-      canRetry: !held.lastAttempt,
+      ...stepRetryOptions(held),
       db,
       taskId: ctx.taskId,
       userId: ctx.userId,
@@ -4759,7 +4771,7 @@ async function handleAdvanceStep(
       moduleDeactivation ?? (await moduleDeactivationMessage(db, payload.stepId, { lock: true }));
     const providers = await loadProviders(db, ctx.userId);
     const result = await advanceStep({
-      canRetry: !held.lastAttempt,
+      ...stepRetryOptions(held),
       db,
       taskId: ctx.taskId,
       userId: ctx.userId,
@@ -5865,6 +5877,50 @@ async function fenceTaskRetry(
   }
 }
 
+/** A refused retry save ends the pass the runner left open. Lock the step
+ *  before the task, as Retry does, so a lost epoch or a Stop preserves both. */
+async function failUnfencedPass(
+  db: Database,
+  taskId: string,
+  epoch: number,
+  rowId: string,
+  message: string,
+): Promise<void> {
+  const failed = await db.transaction(async (tx) => {
+    const open = and(
+      eq(schema.taskSteps.id, rowId),
+      eq(schema.taskSteps.taskId, taskId),
+      inArray(schema.taskSteps.status, ['pending', 'running', 'waiting_cli', 'waiting_form']),
+    );
+    const [row] = await tx
+      .select({ id: schema.taskSteps.id })
+      .from(schema.taskSteps)
+      .where(open)
+      .for('no key update');
+    if (!(await writeTaskFailed(tx, taskId, message, epoch, OPEN_TASK_STATUSES))) return false;
+    if (row) {
+      await foldCliParkOnResume(tx, rowId);
+      const now = new Date();
+      await tx
+        .update(schema.taskSteps)
+        .set({
+          status: 'failed',
+          statusMessage: null,
+          errorMessage: scrubWorkerErrorPaths(message),
+          endedAt: now,
+          updatedAt: now,
+          integrationWait: null,
+          aiFixContext: null,
+          ...CLEAR_STEP_USAGE_STAMP,
+        })
+        .where(open)
+        .returning({ id: schema.taskSteps.id });
+    }
+    return true;
+  });
+  if (failed) await settleFailedTask(db, taskId);
+}
+
 async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): Promise<void> {
   const db = getDb();
   const payload = job.data as TaskJobPayload;
@@ -5983,7 +6039,10 @@ async function runTaskJob(job: Job<TaskWorkerPayload>, claimedStepId?: string): 
           if (dead) return;
         }
         const statuses = unclaimed ? STARTABLE_TASK_STATUSES : OPEN_TASK_STATUSES;
-        await markTaskFailed(db, taskId, message, epoch, statuses).catch((cleanupErr) => {
+        const failure = held.retryStepRowId
+          ? failUnfencedPass(db, taskId, epoch, held.retryStepRowId, message)
+          : markTaskFailed(db, taskId, message, epoch, statuses);
+        await failure.catch((cleanupErr) => {
           logger.warn({ err: cleanupErr, taskId }, 'markTaskFailed during catch failed');
         });
       }

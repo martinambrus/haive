@@ -955,6 +955,41 @@ describe('infrastructure failures in a task job', () => {
     expect(h.state.taskWrites).toEqual([]);
   });
 
+  it.each(['START', 'submit', 'overtaken'])(
+    'closes only the owned step when the retry fence fails after %s',
+    async (kind) => {
+      const start = kind === 'START';
+      const step = realPass(start ? 'epoch-chain-first' : stepId);
+      if (start) h.state.taskStatus = 'queued';
+      else Object.assign(h.state.existingRow!, { status: 'waiting_form', formValues: {} });
+      const attempt = start ? job({}, TASK_JOB_NAMES.START) : job({ stepId, formValues: {} });
+      const error = new DrizzleQueryError('select $1', ['private'], fault('40P01'));
+      vi.spyOn(step, 'detect').mockRejectedValueOnce(error);
+      vi.mocked(attempt.updateData).mockImplementationOnce(async () => {
+        if (kind === 'overtaken') {
+          h.state.taskEpoch++;
+          h.state.existingRow!.status = 'running';
+        }
+        throw new Error('write refused');
+      });
+      await expect(deliver(attempt)).rejects.toBeInstanceOf(UnrecoverableError);
+      expect(attempt.updateData).toHaveBeenCalledOnce();
+      if (kind === 'overtaken') {
+        expect(h.state.existingRow!.status).toBe('running');
+        expect(h.state.taskStatus).toBe('running');
+        expect(cleanup).not.toHaveBeenCalled();
+        return;
+      }
+      expect(h.state.existingRow).toMatchObject({
+        status: 'failed',
+        errorMessage: 'Database operation failed',
+        endedAt: expect.any(Date),
+      });
+      expect(h.state.taskStatus).toBe('failed');
+      expect(cleanup).toHaveBeenCalledOnce();
+    },
+  );
+
   it('refuses an unsafe redelivery if the queue cannot save the epoch', async () => {
     const advance = job({ stepId });
     vi.mocked(advance.updateData).mockRejectedValueOnce(new Error('write refused'));

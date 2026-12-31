@@ -410,6 +410,8 @@ export interface WorkerDeps {
 export interface AdvanceStepParams {
   /** Only a task job with another delivery left can leave the pass unfinished. */
   canRetry?: boolean;
+  /** The queue needs the exact open row if it cannot save the retry epoch. */
+  onRetryStep?: (rowId: string) => void;
   /** Internal release continuation adapter; ordinary merge steps omit these fields. */
   claimIntegrationSync?: { pinnedCommit: string; branch: string };
   claimContinuationFence?: (
@@ -4349,12 +4351,13 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
   type RetryPhase = 'admission' | 'detect' | 'form' | 'continuation' | 'generator' | 'handoff';
   const continuation = () => (current.status === 'waiting_cli' ? 'continuation' : null);
   let retryPhase: RetryPhase | null = row.status === 'pending' ? 'admission' : continuation();
-  const retryPass = (error: unknown) =>
+  const retryPass = (error: unknown): RetryPhase | null =>
     params.canRetry &&
     !signal.aborted &&
-    retryPhase !== null &&
     !(current.status === 'waiting_form' && current.waitingStartedAt != null) &&
-    retryableTaskError(error);
+    retryableTaskError(error)
+      ? retryPhase
+      : null;
 
   const generator = async (detected: unknown, values: FormValues | null) => {
     const previous = retryPhase;
@@ -5982,7 +5985,11 @@ async function advanceStepWithinNonce(params: AdvanceStepParams): Promise<Advanc
     const cancelled = err instanceof TaskCancelledError;
     // Leave the owned row at its last durable checkpoint, just as a crash
     // would. The queue fences redelivery before another pass can take it.
-    if (!cancelled && retryPass(err)) throw err;
+    const retry = !cancelled && retryPass(err);
+    if (retry) {
+      if (retry !== 'handoff') params.onRetryStep?.(row.id);
+      throw err;
+    }
     // A done fix-loop row stores the diagnosis for reclassification on recovery. Preserve
     // it through routing and that write; scrub only failure display copy below.
     const errorMessage = cancelled ? 'task cancelled by user' : safeErrorMessage(err);
