@@ -30,7 +30,8 @@ const h = vi.hoisted(() => ({
   owe: vi.fn(),
   snapshots: null as { name: string }[] | null,
 }));
-vi.mock('../repo/database-restore.js', () => ({
+vi.mock('../repo/database-restore.js', async (original) => ({
+  RestoreChanged: (await original<typeof import('../repo/database-restore.js')>()).RestoreChanged,
   durabilityKey: async (_db: unknown, id: string) => id,
   startDatabaseRestore: async () => {},
   recordDatabaseProbeMiss: async () => {},
