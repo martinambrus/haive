@@ -88,3 +88,27 @@ it('requires a database version only while both select conditions match', () => 
   expect(validateRequired(schema, { ...blank, databaseKind: 'sqlite' })).toBeNull();
   expect(validateRequired(schema, { ...blank, databaseVersion: '8.0' })).toBeNull();
 });
+
+it('requires a leaf only when its accordion is visible', () => {
+  const schema: FormSchema = {
+    title: 'Delivery',
+    fields: [
+      { type: 'checkbox', id: 'ship', label: 'Ship' },
+      {
+        type: 'accordion',
+        id: 'address',
+        label: 'Address',
+        visibleWhen: { field: 'ship', equals: true },
+        items: [
+          {
+            title: 'Destination',
+            fields: [{ type: 'text', id: 'city', label: 'City', required: true }],
+          },
+        ],
+      },
+    ],
+  };
+  expect(validateRequired(schema, { ship: false })).toBeNull();
+  expect(validateRequired(schema, { ship: true })).toBe('City is required');
+  expect(validateRequired(schema, { ship: true, city: 'Oslo' })).toBeNull();
+});

@@ -51,11 +51,13 @@ function processField(
   data: Record<string, unknown>,
   issues: string[],
   conditional: TextField[],
+  parentVisible = true,
 ): void {
+  const visible = parentVisible && isFieldVisible(field, input);
   if (field.type === 'accordion') {
     for (const item of field.items) {
       for (const leaf of item.fields) {
-        processField(leaf, input, data, issues, conditional);
+        processField(leaf, input, data, issues, conditional, visible);
       }
     }
     return;
@@ -68,7 +70,6 @@ function processField(
   // them to null, so every answer gained a key per note (and per reopen notice): a step that
   // accepts an exact key set (translator tr-review) refused every submission.
   if (field.type === 'note' || field.type === 'global-kb-status') return;
-  const visible = isFieldVisible(field, input);
   if (visible && field.type === 'text' && field.requiredWhen) conditional.push(field);
   const raw = input[field.id];
   const coerced = coerceField(field, raw, issues, visible);
