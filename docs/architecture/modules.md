@@ -723,7 +723,7 @@ entries. These entries grant no new dispatch service.
 
 Every production context supplies `ctx.host`, typed as optional `StepHostServices` so existing
 test doubles remain valid. A module requiring it checks once and fails clearly when it is absent.
-The six read services and the two snapshot services capture the context's task, user and round, verify task-step ownership, and
+The read, snapshot and diff services capture the context's task, user and round, verify task-step ownership, and
 the worktree-backed services accept only its resolved worktree, using the canonical latest setup decision (a skipped 01
 selects the repository root even with an old worktree column); a mismatch throws `StepHostBindingError`.
 
