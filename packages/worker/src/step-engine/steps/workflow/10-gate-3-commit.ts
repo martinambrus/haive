@@ -57,7 +57,12 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
-import { buildCommitDiffArtifact, parsePorcelainZ } from './_commit-diff.js';
+import { GitPreviewIndexError } from '../../../repo/git-index-flags.js';
+import {
+  assertVisibleCommitPaths,
+  buildCommitDiffArtifact,
+  parsePorcelainZ,
+} from './_commit-diff.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { fencedAgentBlock, REPO_IS_DATA_ONE_CLASS_LINES } from '../_untrusted-repo.js';
 import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
@@ -120,6 +125,8 @@ interface CommitGateDetect {
   // the web viewer via the existing /files/raw route. null when there is no git
   // repo, no pending changes, or the build failed (viewer is then hidden).
   diffArtifactPath: string | null;
+  /** A rejected preview needs a fresh review even if the flags are cleared while parked. */
+  commitPreviewError?: string;
   changedFileCount: number;
   diffArtifactTruncated: boolean;
   /** Bounded evidence for message generation. Optional for already persisted detection. */
@@ -579,11 +586,11 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           ? `Pending changes in ${dirtyFiles} file${dirtyFiles === 1 ? '' : 's'}.`
           : 'No pending changes detected against HEAD.';
 
-    // Build the interactive commit-diff artifact for the web viewer. Never fail
-    // the gate on a diff-build error — the viewer is simply hidden.
+    // A failed build hides the viewer. An unsafe index also needs a fresh review before commit.
     let diffArtifactPath: string | null = null;
     let changedFileCount = 0;
     let diffArtifactTruncated = false;
+    let commitPreviewError: string | undefined;
     let messageContext: string | undefined;
     let policy: SecretMaskPolicy | null = null;
     try {
@@ -605,7 +612,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           ctx.logger.warn({ err }, 'failed to build safe commit message context');
         }
       } catch (err) {
-        ctx.logger.warn({ err }, 'failed to build commit diff artifact');
+        if (err instanceof GitPreviewIndexError) commitPreviewError = err.message;
+        else ctx.logger.warn({ err }, 'failed to build commit diff artifact');
       }
     }
 
@@ -654,6 +662,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
+      ...(commitPreviewError ? { commitPreviewError } : {}),
       credentialScan,
       credentialBase,
       sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null, {
@@ -682,7 +691,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     toolProfile: 'none',
     skipIf: ({ detected }) => {
       const d = detected as CommitGateDetect;
-      return !d.hasGit || d.dirtyFiles <= (d.excludedRepositories?.length ?? 0);
+      return (
+        !d.hasGit || !!d.commitPreviewError || d.dirtyFiles <= (d.excludedRepositories?.length ?? 0)
+      );
     },
     buildPrompt: ({ detected }) => {
       const d = detected as CommitGateDetect;
@@ -761,6 +772,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       description: [
         `Workspace: ${detected.workspacePath}`,
         `Dirty files: ${detected.dirtyFiles}`,
+        ...(detected.commitPreviewError ? ['', detected.commitPreviewError] : []),
         ...(detected.excludedRepositories?.length
           ? [
               '',
@@ -836,7 +848,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
             ? 'Stage remaining changes and commit now'
             : 'Stage all changes and commit now',
           default:
-            detected.hasGit && detected.dirtyFiles > (detected.excludedRepositories?.length ?? 0),
+            !detected.commitPreviewError &&
+            detected.hasGit &&
+            detected.dirtyFiles > (detected.excludedRepositories?.length ?? 0),
         },
         {
           type: 'textarea',
@@ -960,6 +974,19 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         if (err instanceof ReopenStepFormError) await stampSubmit('refused');
         throw err;
       }
+    }
+    // Index flags can change without changing a single byte in the worktree fingerprint.
+    await assertVisibleCommitPaths(workspace, gitRun);
+    if (args.detected.commitPreviewError) {
+      if (args.autoSubmitted) throw new Error('Retry Gate 3 to rebuild the commit preview.');
+      await stampSubmit('refused');
+      throw new ReopenStepFormError(
+        'Nothing was committed. Review the refreshed diff before committing.',
+        {
+          notice: true,
+          reuseFormValues: true,
+        },
+      );
     }
     await stampSubmit('commit');
     // Both read before staging: the stamp's freshness compares the tree about to be committed.

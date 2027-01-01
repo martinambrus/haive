@@ -9,6 +9,7 @@ import {
   gitRun,
   type GitRunResult,
 } from '../../../repo/git-exec.js';
+import { indexFlags } from '../../../repo/git-index-flags.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import type { StepContext } from '../../step-definition.js';
 import { code } from '../../markdown-literal.js';
@@ -119,10 +120,10 @@ async function copyIndexFlags(
   const skipped: string[] = [];
   for (const record of tagged.stdout.split('\0')) {
     if (!record) continue;
-    const tag = record.charAt(0);
+    const flags = indexFlags(record.charAt(0));
     const name = record.slice(2);
-    if (tag !== tag.toUpperCase()) assumed.push(name);
-    if (tag.toUpperCase() === 'S') skipped.push(name);
+    if (flags.assumed) assumed.push(name);
+    if (flags.skipped) skipped.push(name);
   }
   for (const [flag, names] of [
     ['--assume-unchanged', assumed],

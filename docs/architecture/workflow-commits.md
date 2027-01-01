@@ -328,11 +328,15 @@ is staged by `git add -A`, so it counts. Each path on disk also records whether 
 HEAD while an ignore rule covers it (`git diff --cached --diff-filter=D` with the same pathspec, then
 `git check-ignore`): `git rm --cached` of a tracked file that an
 ignore rule covers leaves its bytes unchanged, yet `git add -A` keeps the removal and the commit deletes
-it. Every other index state is overwritten by the add, so staging or committing in the terminal between
-park and submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
+it. A changed path marked assume-unchanged or skip-worktree can also keep its staged bytes.
+Gate 3 shares Run app's flag check before building the diff and checks the staged paths again
+before the real add, even on an unattended or older form. The refusal names the paths and gives
+the two `git update-index` commands to clear the flags. Unrelated flagged entries are left alone.
+Clearing the flags after a refused preview requires a fresh review. Ordinary staging or committing
+in the terminal between park and submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
 it also lists the park, tmp and alias artifacts, so the re-check is a separate read.
 
-No check, committing as before: a park from before the field (no `tree`), a task with no worktree
+No fingerprint check, committing as before: a park from before the field (no `tree`), a task with no worktree
 (root mode: no `tree` is recorded, as `taskChangeFingerprint` reads none), a form-time read that
 failed (`fingerprint: null`), an unattended submit, an unchecked `commit`, a page flip and a pick
 of insights (the last three return before staging). Unattended means the runner filled the form

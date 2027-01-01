@@ -1401,7 +1401,7 @@ describe('gate-3 staged credential attention', () => {
     expect(result.credentialScan?.incomplete).toContain('binary');
   });
 
-  it('scans the actual staged bytes and preserves flags in the preview', async () => {
+  it('scans hidden staged credentials but refuses to commit them without a preview', async () => {
     const repo = await seedRepo();
     const staged = randomBytes(24).toString('hex');
     await writeFile(path.join(repo, 'a.txt'), `password = "${staged}"\n`);
@@ -1414,15 +1414,17 @@ describe('gate-3 staged credential attention', () => {
       { file: 'a.txt', line: 1, kind: 'credential assignment' },
     ]);
     expect(JSON.stringify(gate3CommitStep.form!(ctx, detected))).not.toContain(staged);
-    const result = await gate3CommitStep.apply(ctx, {
-      detected,
-      formValues: { commit: true, commitMessage: 'test: honor index flags' },
-      iteration: 0,
-      previousIterations: [],
-    });
-    expect(result.committed).toBe(true);
-    expect(result.credentialScan?.candidates).toBe(1);
-    expect(await git(repo, ['show', 'HEAD:a.txt'])).toContain(staged);
+    const head = await git(repo, ['rev-parse', 'HEAD']);
+    await expect(
+      gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'test: honor index flags' },
+        iteration: 0,
+        previousIterations: [],
+      }),
+    ).rejects.toThrow(/assume-unchanged/);
+    expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(repo, ['show', ':a.txt'])).toContain(staged);
   });
 });
 

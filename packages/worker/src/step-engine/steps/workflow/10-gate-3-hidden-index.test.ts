@@ -1,0 +1,106 @@
+import '../../../../test/support/single-gate-submit.js';
+import { afterEach, expect, it, vi } from 'vitest';
+import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
+import { gitTemplate } from '../../../../test/support/git-template.js';
+import { gateContext, git } from '../../../../test/support/nested-repo.js';
+import * as gitExec from '../../../repo/git-exec.js';
+import { GitPreviewHiddenEntriesError } from '../../../repo/git-preview.js';
+import { ReopenStepFormError } from '../../step-definition.js';
+import { gate3CommitStep } from './10-gate-3-commit.js';
+import { buildCommitDiffArtifact } from './_commit-diff.js';
+
+const template = gitTemplate(async (repo) => {
+  await git(repo, ['init', '-q', '-b', 'main']);
+  await git(repo, ['config', 'maintenance.auto', 'false']);
+  await writeFileNoFollow(repo, '.git/info/exclude', '.haive/\n');
+  await writeFileNoFollow(repo, 'a.txt', 'original\n');
+  await git(repo, ['add', '-A']);
+  await git(repo, ['commit', '-qm', 'seed']);
+  await writeFileNoFollow(repo, 'a.txt', 'staged\n');
+  await git(repo, ['add', 'a.txt']);
+  await writeFileNoFollow(repo, 'a.txt', 'reviewed\n');
+  await writeFileNoFollow(repo, 'other', 'unstaged\n');
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+async function park() {
+  const { dir } = await template.copy();
+  const ctx = gateContext(dir, 'main');
+  const detected = await gate3CommitStep.detect!(ctx);
+  const submit = (autoSubmitted = false) =>
+    gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'test: commit changes' },
+      autoSubmitted,
+    } as never);
+  return { dir, ctx, detected, submit };
+}
+
+for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+  it(`refuses a Gate 3 preview with ${flag} and names the repair`, async () => {
+    const { dir } = await template.copy();
+    const ctx = gateContext(dir);
+    await writeFileNoFollow(dir, '.haive/gate3-diff.json', '{}', { createParents: true });
+    await git(dir, ['update-index', flag, '--', 'a.txt']);
+    await expect(buildCommitDiffArtifact(dir, gitExec.gitRun)).rejects.toBeInstanceOf(
+      GitPreviewHiddenEntriesError,
+    );
+    expect(await readFileNoFollow(dir, '.haive/gate3-diff.json')).toBeNull();
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.diffArtifactPath).toBeNull();
+    expect(detected.commitMessageContext).toBeUndefined();
+    const form = gate3CommitStep.form!(ctx, detected)!;
+    expect(gate3CommitStep.llm!.skipIf!({ detected, formValues: {} })).toBe(true);
+    expect(form.fields.find((field) => field.id === 'commit')).toMatchObject({ default: false });
+    expect(form.description).toContain('a.txt');
+    expect(form.description).toContain('git update-index --no-' + flag.slice(2));
+    await git(dir, ['update-index', '--no-' + flag.slice(2), '--', 'a.txt']);
+    await expect(
+      gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'retry' },
+      } as never),
+    ).rejects.toBeInstanceOf(ReopenStepFormError);
+    expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
+  });
+
+  it(`refuses ${flag} set after review before staging anything`, async () => {
+    const { dir, detected, submit } = await park();
+    expect(detected.tree?.fingerprint).toBeTruthy();
+    await git(dir, ['update-index', flag, '--', 'a.txt']);
+    const index = await git(dir, ['ls-files', '-vs']);
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    await expect(submit(flag === '--skip-worktree')).rejects.toThrow(/a\.txt/);
+    expect(await git(dir, ['ls-files', '-vs'])).toBe(index);
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+  });
+}
+
+it('allows an unrelated hidden entry outside the change', async () => {
+  const { dir } = await template.copy();
+  await git(dir, ['restore', '--staged', 'a.txt']);
+  await git(dir, ['update-index', '--skip-worktree', 'a.txt']);
+  const ctx = gateContext(dir);
+  const detected = await gate3CommitStep.detect!(ctx);
+  expect(detected.diffArtifactPath).toBeTruthy();
+  await expect(
+    gate3CommitStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, commitMessage: 'add other' },
+    } as never),
+  ).resolves.toMatchObject({ committed: true });
+  expect(await git(dir, ['show', 'HEAD:a.txt'])).toBe('original\n');
+});
+
+it('refuses a failed flag read before staging', async () => {
+  const { dir, submit } = await park();
+  const run = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
+    args[1].includes('ls-files') && args[1].includes('-v') && !args[2]
+      ? { code: 128, stdout: '', stderr: 'private detail' }
+      : run(...args),
+  );
+  await expect(submit()).rejects.toThrow(/index flags/i);
+  expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
+});

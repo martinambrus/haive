@@ -14,6 +14,7 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import { GitPreviewIndexError, visiblePreviewPaths } from '../../../repo/git-index-flags.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 
@@ -279,6 +280,39 @@ export async function buildFileEntry(
   return redactCommitDiffFile(file);
 }
 
+export async function assertVisibleCommitPaths(
+  workspace: string,
+  run: GitRun,
+  entries?: PorcelainEntry[],
+): Promise<void> {
+  const paths = new Set<string>();
+  if (entries) {
+    for (const entry of entries) {
+      paths.add(entry.path);
+      if (entry.oldPath) paths.add(entry.oldPath);
+    }
+  } else {
+    // At submit, even a staged gitlink suppressed by status belongs to the whole-index commit.
+    const staged = await run(workspace, [
+      'diff',
+      '--cached',
+      '--name-only',
+      '--no-renames',
+      '--ignore-submodules=none',
+      '-z',
+    ]);
+    if (staged.code !== 0)
+      throw new GitPreviewIndexError('Could not read staged paths for the commit preview.');
+    for (const file of staged.stdout.split('\0')) if (file) paths.add(file);
+  }
+  if (!paths.size) return;
+  // Filter the listing locally so a large change cannot exceed the argument limit.
+  const tagged = await run(workspace, ['ls-files', '-v', '-z']);
+  if (tagged.code !== 0)
+    throw new GitPreviewIndexError('Could not read index flags for the commit preview.');
+  visiblePreviewPaths(tagged.stdout, paths);
+}
+
 /** Builds the gate-3 commit-diff artifact for the worktree and writes it to
  *  `<workspacePath>/.haive/gate3-diff.json`. The changed-file set comes from
  *  `git status --porcelain -z --untracked-files=all` (the exact set `git add -A` will commit,
@@ -299,18 +333,24 @@ export async function buildCommitDiffArtifact(
     // which is not a readable file and would leave its entire diff empty.
     '--untracked-files=all',
   ]);
-  if (statusRes.code !== 0) {
-    // Preserve the status error even if clearing the stale artifact fails.
+  let entries: PorcelainEntry[];
+  try {
+    if (statusRes.code !== 0) {
+      throw withToolOutput(
+        new Error(
+          `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+        ),
+      );
+    }
+    entries = parsePorcelainZ(statusRes.stdout);
+    await assertVisibleCommitPaths(workspacePath, gitRun, entries);
+  } catch (error) {
+    // Preserve the preview error even if clearing the stale artifact fails.
     await removeNoFollow(wa.anchor, `${wa.prefix}.haive/${COMMIT_DIFF_ARTIFACT_NAME}`).catch(
       () => undefined,
     );
-    throw withToolOutput(
-      new Error(
-        `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
-      ),
-    );
+    throw error;
   }
-  const entries = parsePorcelainZ(statusRes.stdout);
 
   const headShaRes = await gitRun(workspacePath, ['rev-parse', 'HEAD']);
   const headSha = headShaRes.code === 0 ? headShaRes.stdout.trim() : null;
