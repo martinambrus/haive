@@ -1,3 +1,4 @@
+import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { toolFailureDetails } from '../tool-output-error.js';
 import { KnowledgeRevertError } from '../step-engine/steps/workflow/_kb-commit.js';
 import { revertSkippedKnowledge } from './kb-skip.js';
@@ -2087,6 +2088,8 @@ export async function personaProviderNameFor(
     composedLspProviderIds: composedProviderIds,
   });
   if (preferred.kind !== 'use') return null;
+  const selected = providers.find((p) => p.id === preferred.providerId);
+  if (selected && !cliAdapterRegistry.has(selected.name)) return null;
   const allowed = composedLspAllowedSet(providers, composedProviderIds);
   const needsVision = ctx.customSteps?.[stepId]?.capabilities.includes('vision') === true;
   const first = dispatchCandidates(

@@ -436,10 +436,22 @@ export async function resolveTaskDispatch(
       }
     }
     if (!cliAdapterRegistry.has(provider.name)) {
-      if (provider.id === req.preferredProviderId)
+      if (provider.id === req.preferredProviderId) {
+        const { composedProviderIds } = req.savedPreference
+          ? await lspDispatchState(db, taskId, [], false)
+          : { composedProviderIds: null };
+        const preferred = resolvePreferredProvider({
+          ...req,
+          composedLspProviderIds: composedProviderIds,
+        });
+        if (preferred.kind === 'use' && preferred.skipped) {
+          availableProviders.push(provider);
+          continue;
+        }
         return skipPlan(
           `the selected cli provider "${providerLabel(provider)}" has no execution adapter; choose another CLI`,
         );
+      }
       continue;
     }
     availableProviders.push(provider);

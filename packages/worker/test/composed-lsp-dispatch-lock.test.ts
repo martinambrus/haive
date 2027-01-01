@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { configService } from '@haive/shared';
+import { configService, CONFIG_KEYS } from '@haive/shared';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 
 const snapshotMock = vi.hoisted(() => ({ value: null as unknown }));
@@ -620,4 +620,33 @@ describe('resolvePreferredProvider', () => {
     });
     expect(r).toEqual({ kind: 'use', providerId: B.id, skipped: null });
   });
+});
+
+it('skips an allowed saved native pick outside the composed lock before refusing its missing adapter', async () => {
+  const native = provider('native', 'muse-code', 0);
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'true' : '[]',
+  );
+  vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const { db } = fakeDb(2, refs);
+  Object.assign(db.query, {
+    cliProviders: {
+      findFirst: async () => ({ ...native, userId: '00000000-0000-4000-8000-000000000001' }),
+    },
+  });
+  const taskRead = db.query.tasks.findFirst;
+  db.query.tasks.findFirst = (async (opts: any) => ({
+    ...(await taskRead(opts)),
+    userId: '00000000-0000-4000-8000-000000000001',
+  })) as typeof taskRead;
+  const plan = await resolveTaskDispatch(db, 't', {
+    providers: [native, A],
+    preferredProviderId: native.id,
+    savedPreference: { taskProviderId: A.id },
+    input: prompt,
+    invokeOpts: {},
+    toolProfile: 'none',
+  });
+  expect(plan.mode).toBe('cli');
+  expect(plan.providerId).toBe(A.id);
 });
