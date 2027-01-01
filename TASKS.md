@@ -2168,7 +2168,7 @@ Leftovers (T1043 reviews, verified):
 
 ### T1044 · fix · T957 (32)(a): clear a finding whose file was removed (deep-analysis module)
 
-status: done · MERGED 2027-01-01T10:47:53Z as module PR #49, installed 2027-01-01T11:09Z by TASKS_01 (combined install: host pull, deep-analysis ff `3c28a12`, translator ff `8bdbcbb`, `pnpm docker libs`, restart api, worker, web; worker ready, 0 error lines, 3001/health and 3000/login 200, md5 host = container) (`3c28a12`; Codex build and four fix rounds, four Sonnet reviews; install: fast-forward and build the module, restart the worker; no migration) · leftover (4) claimed by TASKS_02@ACTIVIT21 2027-01-01 (T1044b) · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
+status: done · MERGED 2027-01-01T10:47:53Z as module PR #49, installed 2027-01-01T11:09Z by TASKS_01 (combined install: host pull, deep-analysis ff `3c28a12`, translator ff `8bdbcbb`, `pnpm docker libs`, restart api, worker, web; worker ready, 0 error lines, 3001/health and 3000/login 200, md5 host = container) (`3c28a12`; Codex build and four fix rounds, four Sonnet reviews; install: fast-forward and build the module, restart the worker; no migration) · leftover (4) in review as module PR #50 (T1044b, TASKS_02@ACTIVIT21) · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
 
 A finding whose file was deleted or renamed has no clearance path: `not-tracked` gives no location (module `src/verify/recheck.ts` ~:105-109), so the finding is carried into every later scan and triage never offers it. Decision: clear it with verdict `cleared`, reason `file removed` (git's tree is positive evidence).
 
@@ -2180,6 +2180,8 @@ Leftovers (T1044 reviews, verified):
 - (2) `repositories.checkout_branch` is last observed by the worker; between a branch switch and the next observation a scan pinned before the switch can clear against the old branch; with `PROJECT_STATE_SYNC_ENABLED=false` the column stops updating (`packages/worker/src/project-state/watch.ts` ~:168-169). Low.
 - (3) Each scanned-file read re-parses the whole snapshot inventory (`packages/worker/src/repo/committed-snapshot.ts` ~:983-991). PRE-EXISTING, minor.
 - (4) Panel `false_positive` clearances are not branch-gated (`src/verify/recheck.ts` ~:179): decided follow-up under decision 195.
+
+Leftovers (T1044b reviews, verified): (5) claims retired by a non-covering panel dismissal before T1044b stay retired (`src/history.ts` ~:124), PRE-EXISTING, consequential, no data repair planned; (6) a carried re-raise from a squash-merged or abandoned branch takes that commit as baseline, so a later removal proof never applies and the claim stays carried (`src/verify/snapshot-evidence.ts` ~:147-156), fails safe, low; (7) a saved removal clearance is not re-checked at record time, unlike a panel one (`src/steps/scan-record.ts` ~:82-83), minor; (8) verify output saved before the upgrade has no `coversCheckout`, so an in-flight task carries its panel dismissals, conservative, minor.
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
