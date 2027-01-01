@@ -52,6 +52,19 @@ import { IN_STACK_OLLAMA_URL, DEFAULT_EXTERNAL_OLLAMA_URL } from '@haive/shared/
 import { collapseToLine } from '@haive/shared/collapse-line';
 import { houseRuleShortIds, renderHouseRuleEntry } from '@haive/shared/house-rule-render';
 
+// Admins can manage other people's entries. Only the task owner receives its status,
+// and cancelling a completed or already cancelled task would do nothing.
+function canCancelEnrichment(entry: GlobalKbEntry): boolean {
+  return (
+    entry.canManage &&
+    entry.source === 'user' &&
+    !!entry.sourceTaskId &&
+    entry.sourceTaskStatus != null &&
+    entry.sourceTaskStatus !== 'completed' &&
+    entry.sourceTaskStatus !== 'cancelled'
+  );
+}
+
 function parseList(s: string): string[] {
   return s
     .split(',')
@@ -1149,8 +1162,8 @@ export default function GlobalKbPage() {
     // a cancel — that task exists solely to produce this row, so deleting the row
     // orphans it. A PROMOTED draft (source='promoted') is one incidental artifact of a
     // full onboarding/workflow task; deleting it must NEVER cancel that task. Manual
-    // entries carry no sourceTaskId, so the second clause also excludes them.
-    const cancelsTask = e.source === 'user' && !!e.sourceTaskId;
+    // entries carry no sourceTaskId, so they are excluded too.
+    const cancelsTask = canCancelEnrichment(e);
     const msg = cancelsTask
       ? `Delete "${e.title}" permanently and cancel its enrichment task? This cannot be undone.`
       : `Delete "${e.title}" permanently? This cannot be undone.`;
@@ -1186,7 +1199,7 @@ export default function GlobalKbPage() {
   // kb_author task; the worker then deletes this still-enriching row, and the list
   // poll drops it on the next refresh.
   async function cancelEnrich(e: GlobalKbEntry) {
-    if (!e.canManage || !e.sourceTaskId) return;
+    if (!canCancelEnrichment(e)) return;
     if (!window.confirm(`Cancel enriching "${e.title}"? The draft entry is discarded.`)) return;
     setBusy(true);
     try {
@@ -2185,7 +2198,7 @@ export default function GlobalKbPage() {
                       </Badge>
                     )}
                     <div className="ml-auto flex items-center gap-2">
-                      {inProgress && e.canManage && e.sourceTaskId && (
+                      {inProgress && canCancelEnrichment(e) && (
                         <Button
                           size="sm"
                           variant="secondary"
@@ -2277,6 +2290,9 @@ export default function GlobalKbPage() {
                     <p className="min-w-0 text-xs break-words text-neutral-400 [overflow-wrap:anywhere]">
                       {facetsSummary(e.facets)}
                     </p>
+                    {e.source === 'user' && e.sourceTaskId && e.userId && (
+                      <span className="break-all text-xs text-neutral-400">Owner: {e.userId}</span>
+                    )}
                     {e.sourceTaskId && (
                       <a
                         href={`/tasks/${e.sourceTaskId}`}

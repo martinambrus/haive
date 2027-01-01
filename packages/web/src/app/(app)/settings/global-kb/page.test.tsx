@@ -885,9 +885,39 @@ describe('entry management controls', () => {
     expect(deleteButtons(ui)).toHaveLength(2);
   });
 
+  it.each(['skeleton', 'enriching'])(
+    'shows the owner instead of Cancel to an admin for another user’s %s entry',
+    async (status) => {
+      const row = entry({ status, sourceTaskId: 'other-task', sourceTaskStatus: null });
+      const ui = await mount({}, [], [row]);
+      expect(
+        ui.all().some((e) => e.props.title === 'Cancel the enrichment task and discard this entry'),
+      ).toBe(false);
+      expect(ui.text()).toContain(row.userId);
+    },
+  );
+
+  it.each([null, undefined, 'completed', 'cancelled'])(
+    'does not promise or request cancellation on Delete with source task status %s',
+    async (sourceTaskStatus) => {
+      const row = entry({ sourceTaskId: 'enrich-task', sourceTaskStatus, status: 'failed' });
+      const ui = await mount({}, [], [row]);
+      await ui.press('Delete');
+      expect(api.delete).toHaveBeenCalledWith(`/global-kb/entries/${row.id}`);
+      expect(window.confirm).toHaveBeenCalledWith(
+        `Delete "${row.title}" permanently? This cannot be undone.`,
+      );
+      expect(api.post).not.toHaveBeenCalled();
+    },
+  );
+
   it('never cancels enrichment after a delete is refused', async () => {
     api.delete.mockRejectedValue({ message: 'Admin required' });
-    const row = entry({ sourceTaskId: 'enrich-task', status: 'failed' });
+    const row = entry({
+      sourceTaskId: 'enrich-task',
+      sourceTaskStatus: 'failed',
+      status: 'failed',
+    });
     const ui = await mount({}, [], [row]);
     await ui.press('Delete');
     expect(api.delete).toHaveBeenCalledWith(`/global-kb/entries/${row.id}`);
@@ -904,14 +934,22 @@ describe('entry management controls', () => {
       events.push('cancel');
       return {};
     });
-    const ui = await mount({}, [], [entry({ sourceTaskId: 'enrich-task', status: 'failed' })]);
+    const ui = await mount(
+      {},
+      [],
+      [entry({ sourceTaskId: 'enrich-task', sourceTaskStatus: 'failed', status: 'failed' })],
+    );
     await ui.press('Delete');
     expect(events).toEqual(['delete', 'cancel']);
     expect(api.post).toHaveBeenCalledWith('/tasks/enrich-task/action', { action: 'cancel' });
   });
 
   it('never cancels the workflow that promoted a deleted draft', async () => {
-    const ui = await mount({}, [], [entry({ source: 'promoted', sourceTaskId: 'workflow-task' })]);
+    const ui = await mount(
+      {},
+      [],
+      [entry({ source: 'promoted', sourceTaskId: 'workflow-task', sourceTaskStatus: 'running' })],
+    );
     await ui.press('Delete');
     expect(api.delete).toHaveBeenCalledOnce();
     expect(api.post).not.toHaveBeenCalled();
@@ -945,7 +983,11 @@ describe('entry management controls', () => {
 
   it('does not cancel a task after an unconfirmed deletion', async () => {
     vi.mocked(window.confirm).mockReturnValueOnce(false);
-    const ui = await mount({}, [], [entry({ sourceTaskId: 'enrich-task', status: 'failed' })]);
+    const ui = await mount(
+      {},
+      [],
+      [entry({ sourceTaskId: 'enrich-task', sourceTaskStatus: 'failed', status: 'failed' })],
+    );
     await ui.press('Delete');
     expect(api.delete).not.toHaveBeenCalled();
     expect(api.post).not.toHaveBeenCalled();
@@ -957,7 +999,14 @@ describe('entry management controls', () => {
       const ui = await mount(
         {},
         [],
-        [entry({ status: 'enriching', sourceTaskId: 'enrich-task', canManage })],
+        [
+          entry({
+            status: 'enriching',
+            sourceTaskId: 'enrich-task',
+            sourceTaskStatus: 'running',
+            canManage,
+          }),
+        ],
       );
       const cancel = ui
         .all()
