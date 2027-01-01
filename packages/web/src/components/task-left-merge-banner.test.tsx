@@ -134,7 +134,15 @@ it('bounds failed event reads without needing a successful response', async () =
   await render();
   await advance(30_000);
   expect(h.readEvents).toHaveBeenCalledTimes(3);
-  expect(container.textContent).toMatch(/reload later/i);
+  expect(container.textContent).toMatch(/cleanup status could not be read.*reload later/i);
+  expect(container.textContent).not.toMatch(/cleanup is still running/i);
+});
+
+it('keeps a successful empty read when later polls fail', async () => {
+  h.readEvents.mockResolvedValueOnce({ events: [] }).mockRejectedValue(new Error('Unavailable'));
+  await render();
+  await advance(7500);
+  expect(container.textContent).toMatch(/cleanup is still running.*reload later/i);
 });
 
 it.each(['Abort merge', 'Undo merge'])(

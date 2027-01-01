@@ -446,7 +446,7 @@ export function latestCancelFinish(events: readonly LeftMergeEventRow[]) {
 
 export function cancelCleanupBanner(
   events: readonly LeftMergeEventRow[],
-  opts: { taskStatus: string; pollExpired: boolean },
+  opts: { taskStatus: string; pollExpired: boolean; hasReadEvents: boolean },
 ): { text: string } | null {
   if (opts.taskStatus !== 'cancelled') return null;
   const finish = latestCancelFinish(events);
@@ -459,6 +459,9 @@ export function cancelCleanupBanner(
     };
   }
   if (!opts.pollExpired) return null;
+  if (!opts.hasReadEvents) {
+    return { text: 'Cancellation cleanup status could not be read. Reload later for an update.' };
+  }
   return {
     text: finish
       ? 'Merge recovery is still pending. Reload later for an update.'

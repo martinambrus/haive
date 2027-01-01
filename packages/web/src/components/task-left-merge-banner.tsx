@@ -45,7 +45,8 @@ function CancelledTaskMerges({
   pollLimitMs = CANCEL_POLL_LIMIT_MS,
   readTimeoutMs = EVENT_READ_TIMEOUT_MS,
 }: TaskLeftMergeBannerProps) {
-  const [events, setEvents] = useState<TaskEvent[]>([]);
+  const [lastRead, setLastRead] = useState<TaskEvent[] | null>(null);
+  const events = lastRead ?? [];
   const [pollExpired, setPollExpired] = useState(false);
   const [requestNumber, setRequestNumber] = useState(0);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -76,7 +77,11 @@ function CancelledTaskMerges({
     undoInFlight ||
     committed?.resyncOwed,
   );
-  const cleanup = cancelCleanupBanner(events, { taskStatus, pollExpired: polling && pollExpired });
+  const cleanup = cancelCleanupBanner(events, {
+    taskStatus,
+    pollExpired: polling && pollExpired,
+    hasReadEvents: lastRead !== null,
+  });
 
   // Retry can start another wait even while the same re-sync is still owed.
   function restartPolling() {
@@ -104,7 +109,7 @@ function CancelledTaskMerges({
           `/tasks/${taskId}/events?type=merge.left_committed,merge.left_committed_settled,merge.left_committed_resynced,merge.left_open,merge.left_open_settled,${CANCEL_FINISHED}`,
           controller.signal,
         );
-        if (!controller.signal.aborted) setEvents(data.events);
+        if (!controller.signal.aborted) setLastRead(data.events);
       } catch {
         // The next poll tries again within the same deadline.
       } finally {
