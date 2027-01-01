@@ -188,12 +188,12 @@ function makeRunner(
 }
 
 describe('handleSignOutJob', () => {
-  it('returns ok=false silently when provider not found', async () => {
+  it('reports a missing provider without touching credentials', async () => {
     const calls: DbCalls = { updateSet: null };
     const db = makeDb(null, calls);
     const runner = makeRunner();
     const result = await handleSignOutJob(db, { providerId: 'missing', userId: 'user-1' }, runner);
-    expect(result).toEqual({ ok: false, removed: [], failed: [] });
+    expect(result).toEqual({ ok: false, reason: 'provider_not_found', removed: [], failed: [] });
     expect(runner.removed).toEqual([]);
     expect(calls.updateSet).toBeNull();
   });
@@ -204,7 +204,21 @@ describe('handleSignOutJob', () => {
     const db = makeDb(row, calls);
     const runner = makeRunner({ existing: ['haive_cli_auth_user1_gemini_1'] });
     const result = await handleSignOutJob(db, { providerId: row.id, userId: 'attacker-B' }, runner);
-    expect(result.ok).toBe(false);
+    expect(result).toEqual({ ok: false, reason: 'provider_not_found', removed: [], failed: [] });
+    expect(runner.removed).toEqual([]);
+  });
+
+  it('reports the same reason when the provider disappears while acquiring the lock', async () => {
+    const row = makeProviderRow();
+    const db = makeDb(null, { updateSet: null });
+    db.query.cliProviders.findFirst = vi
+      .fn()
+      .mockResolvedValueOnce(row)
+      .mockResolvedValue(undefined);
+    const runner = makeRunner();
+    const result = await handleSignOutJob(db, { providerId: row.id, userId: row.userId }, runner);
+    expect(result).toEqual({ ok: false, reason: 'provider_not_found', removed: [], failed: [] });
+    expect(lock.release).toHaveBeenCalledOnce();
     expect(runner.removed).toEqual([]);
   });
 

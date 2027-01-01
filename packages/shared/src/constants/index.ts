@@ -618,6 +618,8 @@ export interface CliSignOutJobPayload {
 
 export interface CliSignOutJobResult {
   ok: boolean;
+  /** Missing and foreign providers have the same outcome. Older jobs omit the reason. */
+  reason?: 'provider_not_found';
   /** A later completed login superseded this request; nothing was removed. */
   superseded?: boolean;
   /** The job deleted at least one saved token row. Absent on results stored by an older worker. */
