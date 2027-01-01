@@ -92,3 +92,28 @@ it('keeps native execution, MCP, probe and login unsupported while retaining leg
   ).toBeNull();
   expect(buildMcpConfigForCli('muse-code', [], '/home/claude', {}, true)).toBeNull();
 });
+
+it('refuses an allowed explicit Muse Code choice before preparing another CLI', async () => {
+  const fake = createFakeDb({ tasks: schema.tasks, cliProviders: schema.cliProviders });
+  const taskId = '00000000-0000-4000-8000-0000000000c1';
+  const id = '00000000-0000-4000-8000-0000000000d1';
+  fake.insert(schema.tasks, { id: taskId, userId: owner });
+  fake.insert(schema.cliProviders, { id, userId: owner, name: 'muse-code' });
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify([owner]),
+  );
+  snapshots.mockClear();
+  await expect(
+    resolveTaskDispatch(fake.db as unknown as Database, taskId, {
+      providers: [
+        { id, name: 'muse-code', enabled: true },
+        { id: 'legacy', name: 'muse', enabled: true },
+      ] as CliProviderRecord[],
+      preferredProviderId: id,
+    } as DispatchRequest),
+  ).resolves.toMatchObject({
+    mode: 'skip',
+    reason: expect.stringContaining('no execution adapter'),
+  });
+  expect(snapshots).not.toHaveBeenCalled();
+});

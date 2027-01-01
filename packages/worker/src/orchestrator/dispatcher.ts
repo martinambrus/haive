@@ -435,6 +435,13 @@ export async function resolveTaskDispatch(
         continue;
       }
     }
+    if (!cliAdapterRegistry.has(provider.name)) {
+      if (provider.id === req.preferredProviderId)
+        return skipPlan(
+          `the selected cli provider "${providerLabel(provider)}" has no execution adapter; choose another CLI`,
+        );
+      continue;
+    }
     availableProviders.push(provider);
   }
   req = { ...req, providers: availableProviders };
@@ -927,6 +934,11 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
       `the selected cli provider "${providerLabel(preferred.provider)}" is disabled; enable it again or choose another CLI for this step`,
     );
   if (preferred.kind === 'locked') return skipPlan(composedLspLockReason(preferred.label));
+  const selected = req.providers.find((p) => p.id === preferred.providerId);
+  if (selected && !(req.registry ?? cliAdapterRegistry).has(selected.name))
+    return skipPlan(
+      `the selected cli provider "${providerLabel(selected)}" has no execution adapter; choose another CLI`,
+    );
   const { providerId: preferredId, skipped } = preferred;
   const composedSet = composedLspAllowedSet(req.providers, req.composedLspProviderIds);
   const allowed = req.providers.filter((p) => !composedSet || composedSet.has(p.id));
