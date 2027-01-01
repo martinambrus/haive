@@ -54,7 +54,7 @@ export function UsagePendingChip({
 
 /** The chip for a meter that has no number to show AND a reason worth stating.
  *
- *  Four situations reach here, all of which used to render nothing at all: a metered CLI that
+ *  The chip explains a disabled provider as well as a metered CLI that
  *  never produced a reading, a fetch that failed, a vendor that answered with no window, and a
  *  CLI that publishes no usage endpoint at all. Which fault applies is decided in
  *  lib/usage-chip-state, not here.
