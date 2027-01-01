@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { calculateReport, canonicalReport } from '@haive/module-benchmarks/report';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
@@ -495,11 +496,10 @@ describe('model axis controls', () => {
     ids.next = 0;
     const f = reportFixture();
     const report = calculateReport(f.spec, f.snapshot);
-    expect([sha256(canonicalReport(report)), sha256(renderBenchmarkReport(report, false))]).toEqual(
-      [
-        '9057547d70b03756a993a0a91558b06d73a337cbc6e96a9b275fdd31886d9df2',
-        '01aef440228241a98001fe2b137437ccc73525a452621a67508b3c9665c1dc4f',
-      ],
-    );
+    const expected = JSON.parse(
+      readFileSync(new URL('./fixtures/benchmark-report-effort.json', import.meta.url), 'utf8'),
+    ) as { json: string; text: string };
+    expect(canonicalReport(report)).toBe(expected.json);
+    expect(renderBenchmarkReport(report, false)).toBe(expected.text);
   });
 });
