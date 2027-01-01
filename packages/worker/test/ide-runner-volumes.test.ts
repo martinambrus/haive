@@ -1,5 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -95,6 +103,8 @@ it('T994.93 sends the editor settings to the volume helper on stdin', async () =
     }
     expect(seed(call.stdinPrompt!)).toBe(0);
     expect(readFileSync(file, 'utf8')).toBe(settings);
+    expect(statSync(file).mode & 0o777).toBe(0o644);
+    expect(readdirSync(dir)).toEqual(['settings.json']);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -2167,7 +2167,7 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
-  // Spawn rejected NUL in the original command. A shell reading a file can silently drop it.
+  // A NUL cannot travel in argv, and a shell reading a file can silently drop it.
   if (script.includes('\0')) throw new TypeError('MCP arguments cannot contain NUL');
 
   // Check the entire script outside the auth volume before any repair or CLI call.

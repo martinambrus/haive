@@ -277,6 +277,8 @@ export async function ensureIdeVolumes(
     'cat > "$tmp"',
     'size=$(wc -c < "$tmp")',
     `[ "$size" -eq ${Buffer.byteLength(settingsJson)} ]`,
+    // mktemp creates the file 0600; keep the 0644 a plain redirect gave settings.json.
+    'chmod 644 "$tmp"',
     `chown -R ${IDE_UID} /ext /udata`,
     'mv -fT -- "$tmp" /udata/User/settings.json',
   ].join('\n');
