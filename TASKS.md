@@ -2138,11 +2138,13 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 
 ### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T1041 reviews, leftovers (a), (d), (e) · decided: owner decisions 189 and 190 (2027-01-01) · kind: fix · priority: P2
+status: in review, PR #1960 · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T1041 reviews, leftovers (a), (d), (e) · decided: owner decisions 189 and 190 (2027-01-01) · kind: fix · priority: P2
 
 - (189, T1041 (d)) Gate 2 keeps its default at Approve when 08b's tester report is incomplete: `testsOk` reads only `testsPassed` and `notRun` (`workflow/09-gate-2-verify-approval.ts` ~:1152). Decision: default Reject when 08b is incomplete, as gate 2 already does for 08c2.
 - (189, T1041 (e)) An unreadable 05 review records a stub with no findings, and gate 1 then defaults to Approve (`workflow/05-phase-0b5-spec-quality.ts` ~:851, `workflow/06-gate-1-spec-approval.ts` ~:434). Decision: default Reject when the last 05 review was a stub.
 - (190, T1041 (a)) A reviewer reply that is only a cut-off approval (`{"verdict":"APPROVE","findings":[`, no earlier report) is repaired into a clean approval through the loose fallback. Decision: the parser flags a repaired cut-off tail, and 08c, 08d and 05 treat that approval as incomplete, never as a clean approve. #1956 merged 09:10Z, so this starts now.
+
+Leftovers (T1042 reviews, verified): (1) a cut 08a pass that also says `visual_verdict: "UNSTYLED"` is treated as no failure, so it gets no fix round and gate 2 does not show the verdict, though it still defaults to Reject (`08a-browser-verify.ts` ~:1412-1413; fix: exclude `UNSTYLED` from `cutPassWithoutFailures`), low; (2) a complete 08a pass followed by an ambiguous unfinished restatement still starts an implementation fix round (`readsAsReport` returns null, `selected` is null), PRE-EXISTING, low; (3) the gate 2 detail when a partial reviewer and other causes coexist is fixed. Other parser shapes are on T1041 (l), (m).
 
 ### T1043 · fix · T957 (37a): reap report entry rows nothing reads any more (deep-analysis module)
 
@@ -2160,7 +2162,7 @@ Leftovers (T1043 reviews, verified):
 
 ### T1044 · fix · T957 (32)(a): clear a finding whose file was removed (deep-analysis module)
 
-status: in review, module PR #49 · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
+status: done · MERGED 2027-01-01T10:47:53Z as module PR #49 (`3c28a12`; Codex build and four fix rounds, four Sonnet reviews; install: fast-forward and build the module, restart the worker; no migration) · leftover (4) claimed by TASKS_02@ACTIVIT21 2027-01-01 (T1044b) · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
 
 A finding whose file was deleted or renamed has no clearance path: `not-tracked` gives no location (module `src/verify/recheck.ts` ~:105-109), so the finding is carried into every later scan and triage never offers it. Decision: clear it with verdict `cleared`, reason `file removed` (git's tree is positive evidence).
 
