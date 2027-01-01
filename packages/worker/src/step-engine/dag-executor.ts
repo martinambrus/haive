@@ -171,7 +171,15 @@ import {
   worktreeDirPaths,
   WORKTREE_SUBDIR,
 } from '../repo/worktree-paths.js';
-import { copyFileNoFollow, lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
+import {
+  copyFileNoFollow,
+  ensureDirNoFollow,
+  lstatNoFollow,
+  relUnder,
+  removeEmptyDirectoryIfNoFollow,
+} from '@haive/shared/fs-safe';
+import { withDagWorktree } from '../repo/dag-worktree-section.js';
+import { submoduleHistoryAtRisk } from '../repo/submodule-history.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { carryUntrackedForTask } from '../repo/carry-untracked.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -311,11 +319,27 @@ async function checkIssueBranch(repo: string, dir: string, branch: string): Prom
   );
 }
 
-async function createIssueWorktree(
+async function prepareIssueWorktree(
+  pass: OwnedPass,
+  issue: DagIssueRow,
   ctx: StepContext,
   integration: IntegrationWorktree,
-  worktreePath: string,
-  branchName: string,
+): Promise<void> {
+  const paths = issuePaths(ctx, integration, issue.issueKey);
+  await withDagWorktree(paths.worktreePath, async () => {
+    ctx.throwIfCancelled?.();
+    await createIssueWorktree(pass, issue, ctx, integration, paths);
+    // Cancel waits for this section and can recover the intent even if it won this fence.
+    await ownedIssueWrite(pass.db, pass.current.id, issue.id, { ...paths, updatedAt: new Date() });
+  });
+}
+
+async function createIssueWorktree(
+  pass: OwnedPass,
+  issue: DagIssueRow,
+  ctx: StepContext,
+  integration: IntegrationWorktree,
+  { worktreePath, branchName }: ReturnType<typeof issuePaths>,
 ): Promise<void> {
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
   await pruneWorktreesBeforeAdd(ctx.repoPath);
@@ -323,7 +347,8 @@ async function createIssueWorktree(
     await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
   } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
-    const relative = code(relUnder(ctx.repoPath, worktreePath));
+    const rel = relUnder(ctx.repoPath, worktreePath);
+    const relative = code(rel);
     const ref = branchRef(branchName);
     const exists = await gitRun(ctx.repoPath, ['show-ref', '--verify', '--quiet', ref]);
     if (exists.code !== 0 && exists.code !== 1)
@@ -337,8 +362,33 @@ async function createIssueWorktree(
       exists.code === 0
         ? ['worktree', 'add', worktreePath, branchName]
         : ['worktree', 'add', '-b', branchName, worktreePath, branchRef(integration.branch)];
+    // Git populates an empty directory in place. Bind the intent to that directory before
+    // Git runs so recovery can recognize it even if the worker dies before publishing paths.
+    const { existing, dir, payload } = await ownedDagWrite(pass.db, pass.current.id, async (tx) => {
+      const existing = await lstatNoFollow(ctx.repoPath, rel, { strict: true });
+      if (!existing) await ensureDirNoFollow(ctx.repoPath, rel);
+      const dir = await lstatNoFollow(ctx.repoPath, rel, { strict: true, bigint: true });
+      if (dir?.kind !== 'directory') throw new Error('DAG worktree directory unavailable');
+      const payload = {
+        issueId: issue.id,
+        issueKey: issue.issueKey,
+        branch: branchName,
+        worktreePath,
+        createBranch: exists.code === 1,
+        dev: String(dir.stats.dev),
+        ino: String(dir.stats.ino),
+        birthtimeNs: String(dir.stats.birthtimeNs),
+      };
+      await tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'dag_issue.worktree_create',
+        payload,
+      });
+      return { existing, dir, payload };
+    });
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
+      if (!existing) await removeEmptyDirectoryIfNoFollow(ctx.repoPath, rel, dir.stats);
       throw withToolOutput(
         Object.assign(
           new Error(
@@ -350,6 +400,13 @@ async function createIssueWorktree(
         ),
       );
     }
+    // An interrupted removal may leave no gitfile or directory to corroborate intent.
+    // Record a successful add before any further setup can fail.
+    await pass.db.insert(schema.taskEvents).values({
+      taskId: ctx.taskId,
+      eventType: 'dag_issue.worktree_created',
+      payload,
+    });
   }
   // Always check reused worktrees too: retry/recovery can encounter one created
   // by an older worker and left root-owned.
@@ -1357,6 +1414,15 @@ async function runLevelMerge(
 async function cleanupLevelWorktrees(ctx: StepContext, issues: DagIssueRow[]): Promise<void> {
   for (const issue of issues) {
     if (!issue.worktreePath) continue;
+    // A checkpoint preserves the parent commit only. Leave uncertain checkouts
+    // for task-end cleanup to recheck and report, including on checkpoint replay.
+    if (await submoduleHistoryAtRisk(ctx.repoPath, issue.worktreePath)) {
+      logger.warn(
+        { taskId: ctx.taskId, issueKey: issue.issueKey, worktreePath: issue.worktreePath },
+        'DAG level cleanup kept the issue worktree because removal could lose submodule commits',
+      );
+      continue;
+    }
     await gitRun(ctx.repoPath, ['worktree', 'remove', '--force', issue.worktreePath]);
   }
 }
@@ -3755,17 +3821,7 @@ export async function resolveDagPhase(
       await ctx.emitProgress(`Creating ${issues.length} worktree(s) for level ${curLevel.level}…`);
       for (const issue of issues) {
         if (issue.worktreePath || issueBlocked(issue)) continue;
-        const p = issuePaths(ctx, integration, issue.issueKey);
-        await createIssueWorktree(ctx, integration, p.worktreePath, p.branchName);
-        await db
-          .update(schema.taskDagIssues)
-          .set({
-            worktreePath: p.worktreePath,
-            sandboxWorktreePath: p.sandboxWorktreePath,
-            branchName: p.branchName,
-            updatedAt: new Date(),
-          })
-          .where(eq(schema.taskDagIssues.id, issue.id));
+        await prepareIssueWorktree({ db, current }, issue, ctx, integration);
       }
       await ownedDagWrite(db, current.id, (tx) =>
         tx
@@ -3821,7 +3877,7 @@ export async function resolveDagPhase(
         if (issue.worktreePath === own.worktreePath) {
           if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath)))
             await checkIssueBranch(ctx.repoPath, own.worktreePath, own.branchName);
-          else await createIssueWorktree(ctx, integration, own.worktreePath, own.branchName);
+          else await prepareIssueWorktree({ db, current }, issue, ctx, integration);
         }
         const issueSpec = await issueSpecText(specView, issue);
         // This path bypasses resolveLlmPhase's augmentation chain entirely, so the attachments

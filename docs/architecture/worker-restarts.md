@@ -464,6 +464,34 @@ A Stop's settlement is re-driven the same way (`redriveStoppedTasks`). The Stop 
 
 The CANCEL teardown releases the task's `merge_dir_claims` rows once `cleanupTaskContainers` has returned and a docker listing (`listCliSandboxesForTask`, null on any failure) shows no cli sandbox of the task left (`releaseTaskMergeClaims`), each one under its dir's advisory lock, so a section the old pass is inside finishes first and a later section of it reads the task as cancelled and refuses. When that listing is not clean the teardown keeps the claims, skips the release, the report of merges left open (`recordLeftOpenMerges`, which otherwise precedes the release, and with it the report of a merge left committed, `recordLeftCommittedMerge`), the plan-merge discard and the scratch cleanup (they would remove a dir a fixer may still write), still runs the model unloads and the KB reconcile, then throws: the job fails, no `task.cancel_finished` is written, and the re-drive above repeats the whole idempotent teardown, at most three times, after which the teardown is given up as above and the dir is freed. A cancel that died before then keeps its merge dir held until the re-drive above finishes it; a crashed worker's claim stays held and the boot re-drive of the owning step resumes it ([merge conflicts](merge-conflicts.md)). A projection re-sync that does not finish during the teardown or the abandon pass is logged and left to the durable metadata sweep; it does not stop the release, the finish event, the plan-merge discard or the task-end re-sync.
 
+After terminal reap and a clean sandbox listing, Cancel removes the task's worktrees
+before reporting surviving merges. A staged no-change cleanup still defers its integration
+directory until the backup check.
+
+Before `git worktree add`, the DAG executor commits `dag_issue.worktree_create` under the
+step fence with the issue key, branch, path, whether Git must create the branch, and the
+empty directory's device, inode and birth time. It records `dag_issue.worktree_created`
+after a successful add. Creation and task-end cleanup take turns per path in the single
+worker. If Cancel wins the publication fence, cleanup can still find the checkout by intent.
+
+`releaseDagWorktrees` matches this task's issue rows and events by branch across restarts
+and replacement plans. It keeps and reports legacy rows without intent, adopted worktrees,
+changed or locked checkouts and paths another task still holds. Completed tasks and cancelled
+tasks with `task.cancel_finished` release their paths. A matching directory and branch
+registration corroborate an interrupted add. Only a successful creation record permits
+finishing removal without a gitfile or deleting a branch after the directory is gone.
+Cancel discards edits in owned issue trees, prunes stale registrations even after an
+interrupted removal and uses `git branch -d` only for branches this task created.
+While the issue checkout still has its gitfile, level cleanup, Cancel and completion keep it
+if they cannot confirm that its initialized submodules' commits will survive removal.
+If removal stopped after the gitfile was deleted, Cancel finishes it as before without
+protecting submodule data. That case remains a follow-up task.
+A recorded removal protects replacements on redelivery. Each `dag_issue.worktree_cleanup`
+event records directory and branch results separately. Removal failures report the path,
+error class and available code. A failed removal leaves the branch alone and does not prevent
+`task.cancel_finished`. Completion retries clean issue directories left behind by a failed
+level removal and leaves branch decisions to workflow cleanup. Stop keeps everything for Retry.
+
 A repository delete records its two cleanup jobs (per-project RAG databases, then runners, env images, `haive_repos` files and the repository's finished upload archive, `_uploads/<user>/<repoId>.<ext>`, whose failed removal only warns) as `repo_cleanups` rows inside the delete's own transaction, with no foreign key to the repository that is going. The api queues the jobs after commit, passing each row's id as `cleanupId`, and a queue that refuses them no longer fails the request; the handlers delete their row when they succeed. The same sweep (`redriveRepoCleanups`) queues again any row stamped `last_enqueued_at` ten minutes ago, or never stamped ten minutes after it was written (so it does not race the api's own enqueue), claiming the row on its stamp, counting the attempt only once a queue has taken the job (a refused enqueue puts the stamp back and spends nothing), and carrying it in the job id (`repo-cleanup-<id>-<attempt>`, hyphens, since BullMQ only tolerates a colon in a custom id as a compatibility carve-out for three-part repeat ids), and drops with a warning a row whose job a queue has taken five times (`REPO_CLEANUP_MAX_ATTEMPTS`) so a cleanup that never succeeds is not looped on.
 
 A custom bundle left at `syncing` five minutes after its last update, with no waiting, active, delayed, prioritized or waiting-children job naming it, is marked `failed` with a reason by the same sweep (`reconcileStrandedSyncingBundles`), never re-driven: failed is what re-enables Resync and Replace ZIP. A Replace ZIP the user chose to keep the previous bundle for (`keep_until_success`) is instead restored from its durable record when the previous extracted tree can be verified (the stage and the previous directory's identity are recorded before either swap rename): the previous tree, item rows and archive metadata come back `active` with a warning, and the job's own re-delivery does the same. A record that does not parse, or whose path has a link or a non-directory in any component, fails the bundle; a fault reading or restoring one bundle is logged and leaves that bundle for a later tick, and the sweep goes on to the next. Recovery holds no transaction across the filesystem: a short transaction claims the row (status `syncing`, that age) and restamps `updated_at`, the tree is restored with no connection held, and a second short transaction settles only if status, `updated_at` and archive path still match the claim. A faulted attempt therefore waits another five minutes. The restamp is what keeps a second sweep off the row, so a restore longer than five minutes could be claimed twice; one worker per install makes that moot. A Replace complete that resumes the same upload while a claimed restore runs is admitted, and the settle then refuses, but the restore's renames can overlap the resumed ingest. The git-bundle sync tick writes only `last_sync_commit` and leaves `updated_at` alone, so it never trips a Git Resync's admission check. The routes need it less often than before: a zip complete keys the bundle and its job (`ingest-zip-<uploadId>`) on the upload, so a repeated or resumed complete finds both instead of making a second bundle, and a job that cannot be queued marks its bundle failed at once (`addBundleJobOrMarkFailed`).
@@ -755,10 +783,10 @@ that a reviewer's run was read, is owned the same way (`ownedIssueWrite`): a Ret
 failed issues, and a pass reading that level from before would otherwise fail, accept, split or charge
 one of them again. An advisor's decision and its effect are one such write, and so is a run marked read
 with the resolution it decides, or a `fix_required` one with the fix coder it sends: a run read without
-either reaches the next pass as a stalled review instead of the reply it carries. Left
-unfenced: an issue's worktree paths and its coder claim (deterministic, or guarded on `pending`), the
-step's learned timeout (evidence meant to outlive a Retry), and writes to a pass's own runs. A level's
-worktrees are removed only after its checkpoint (a claim batch's after it settles, where `dag-reset.ts`
+either reaches the next pass as a stalled review instead of the reply it carries. After setup,
+`ownedIssueWrite` publishes the worktree paths. The coder claim (guarded on `pending`), the
+step's learned timeout (evidence meant to outlive a Retry) and writes to a pass's own runs
+remain unfenced. The executor removes level worktrees only after checkpointing (a claim batch's after it settles, where `dag-reset.ts`
 already drops the path of a settled issue it reopens), so a refused pass removes nothing; the pass that
 finds every level checkpointed removes what a pass that died in between left.
 The `waiting_cli` hand-off runs outside any pass, so it parks in
@@ -1075,7 +1103,8 @@ statement scans them, each hold one row and want the other's (40P01). `lockStepR
 every other writer but not with the KEY SHARE a pass's run insert holds on the row (a FOR UPDATE would). The takers are
 `resetRowsForRerun` (the whole task), `retryTaskAtStep`, a Stop (`supersedeLiveRuns`), `settleActiveSteps`,
 `reofferParkedSteps` (its parked rows), the loop Resume, `retry_ai`, Skip and a CLI switch when a row is left
-active (`lockRowsForMove`: the sweep, the batch, then the DAG reset, before the clicked row is written), the cancel core below, and on the worker `resetStepAndDownstream` (its reset rows) and `foldOtherTaskParks` (its
+active (`lockRowsForMove`: the sweep, the batch, then the DAG reset, before the clicked row is written), the cancel core below, and on the worker
+`markTaskCancelled` (the whole task), `resetStepAndDownstream` (its reset rows) and `foldOtherTaskParks` (its
 parked rows, in a transaction opened only when a plain read finds one). The CANCEL job's step sweep takes its
 open rows through `lockStepRows` in a short transaction of its own, then runs the same UPDATE; no task row is
 held there, since `markTaskCancelled` committed before it. The batch goes behind the transaction's sweeps of
@@ -1208,16 +1237,19 @@ nor `cancelled` (a `failed` one stays cancellable), judged under those locks and
 route read earlier. A cancel that did not apply answers what it found (the plan merge DELETE answers
 `cancelled: false`), writes no event, queues no CANCEL job and clears no pause. The CANCEL job applies the
 same rule on its side (`markTaskCancelled`, `worker/src/queues/task-queue.ts`): one
-transaction takes the task row FOR NO KEY UPDATE and decides. A `completed` task, or one that no longer
+transaction locks the task's step rows in id order, takes the task row FOR NO KEY UPDATE
+and decides. A `completed` task, or one that no longer
 exists, is left as it is: no status write, no event, no step sweep and no teardown, since the `cancelled`
 teardown removes the worktree and deletes the env template that a completed task keeps, and the completion
 ran its own. A `cancelled` task (the api commits the cancel before it queues the job) keeps its status,
 `completed_at` and epoch, but the job still writes its own `task.cancelled` event, ends the step rows opened
 after the api's batch and runs the teardown. Any other status, a `failed` task included, is cancelled by the
-job: status, `completed_at`, epoch + 1, a cleared `paused_at` and the event, in the same transaction. An already-cancelled row also loses any legacy pause inside this transaction, without restamping its completion, epoch or cooldown. The transaction writes no step
-row, so it takes no `lockStepRows` batch and never waits for a step row while it holds the task row (the cycle
-with a pass's claim: a step row, then the task row FOR SHARE); the step sweep after it takes its open rows
-through `lockStepRows` in a short transaction of its own and holds no task row.
+job: status, `completed_at`, epoch + 1, a cleared `paused_at` and the event, in the same transaction. An already-cancelled row also loses any legacy pause inside this transaction, without restamping its completion, epoch or cooldown. The same transaction ends only this task's pending and running DAG issues,
+including on redelivery. The coder outcome is `failed_unrecoverable` with resolution and
+review status `skipped`, which the DAG counts as deliberate abandonment. Taking the step
+batch first serializes this write with Retry, which can hold DAG rows before taking the task
+row. The separate step sweep still locks its open rows through `lockStepRows` in a short
+transaction of its own and holds no task row.
 
 **A form's park marker is stamped once, in the UPDATE that parks it.** The standard runner,
 reopened-form path and merge resolver each write `waiting_started_at` with `waiting_form`.

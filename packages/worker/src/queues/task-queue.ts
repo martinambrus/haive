@@ -192,6 +192,7 @@ import {
 } from '../repo/scratch-workspace.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { WorktreeRestoreOwed, WorktreeRefusalWriteError } from '../repo/worktree-restore.js';
+import { releaseDagWorktrees } from '../repo/dag-worktree-cleanup.js';
 import { removeTaskWorktree } from '../repo/worktree-remove.js';
 import { findDeferredCleanupSharer } from '../repo/worktree-claims.js';
 import { splitRepoStoragePath } from '../repo/worktree-paths.js';
@@ -1006,9 +1007,12 @@ export type TaskCancelOutcome = 'cancelled' | 'already_cancelled' | 'completed' 
 /** Cancel the task, decided under the task row's lock. `completed` is terminal and the cancelled
  *  teardown would remove what a completed task keeps, so it is left as it is. An already-cancelled
  *  task keeps its stamps (no completed_at rewrite, no second epoch bump) but still gets the event
- *  the stalled re-drive paces its retries on. The transaction takes no step row. */
+ *  the stalled re-drive paces its retries on. */
 export async function markTaskCancelled(db: Database, taskId: string): Promise<TaskCancelOutcome> {
   const outcome = await db.transaction(async (tx) => {
+    // Retry can hold DAG rows while waiting for the task. Serialize with it and the
+    // executor on the ordered step batch before taking either the task or issue rows.
+    await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
     const [task] = await tx
       .select({ status: schema.tasks.status, pausedAt: schema.tasks.pausedAt })
       .from(schema.tasks)
@@ -1036,6 +1040,26 @@ export async function markTaskCancelled(db: Database, taskId: string): Promise<T
     if (task.status === 'cancelled' && task.pausedAt) {
       await tx.update(schema.tasks).set({ pausedAt: null }).where(eq(schema.tasks.id, taskId));
     }
+    // The coder outcome has no cancelled value. A skipped resolution records deliberate
+    // abandonment and keeps a Retry from treating this as a recoverable coder failure.
+    // The API can already have cancelled the task without settling its issues.
+    const endedAt = new Date();
+    await tx
+      .update(schema.taskDagIssues)
+      .set({
+        outcome: 'failed_unrecoverable',
+        resolution: 'skipped',
+        reviewStatus: 'skipped',
+        errorMessage: 'Task cancelled',
+        endedAt,
+        updatedAt: endedAt,
+      })
+      .where(
+        and(
+          eq(schema.taskDagIssues.taskId, taskId),
+          inArray(schema.taskDagIssues.outcome, ['pending', 'running']),
+        ),
+      );
     await appendEvent(tx, taskId, null, 'task.cancelled', { source: 'worker' });
     return task.status === 'cancelled' ? ('already_cancelled' as const) : ('cancelled' as const);
   });
@@ -1431,12 +1455,21 @@ export async function releaseTaskWorktree(
   db: Database,
   taskId: string,
   reason: 'completed' | 'failed' | 'cancelled',
+  staged = false,
 ): Promise<void> {
-  const removeWorktree =
-    reason === 'completed'
-      ? (await completionWorktreeCleanup(db, taskId)).removeWorktree
-      : reason === 'cancelled';
-  if (removeWorktree) {
+  if (reason === 'failed') return;
+  await releaseDagWorktrees(db, taskId, reason).catch((err: unknown) => {
+    logger.warn({ taskId, reason, ...safeErrorDetails(err) }, 'DAG worktree cleanup failed');
+  });
+  if (!staged) await releaseIntegrationWorktree(db, taskId, reason);
+}
+
+async function releaseIntegrationWorktree(
+  db: Database,
+  taskId: string,
+  reason: 'completed' | 'cancelled',
+) {
+  if (reason === 'cancelled' || (await completionWorktreeCleanup(db, taskId)).removeWorktree) {
     try {
       const wt = await removeTaskWorktree(db, taskId);
       if (wt.removed) {
@@ -1449,13 +1482,13 @@ export async function releaseTaskWorktree(
         });
       } else if (wt.error) {
         logger.warn(
-          { taskId, worktreePath: wt.worktreePath, err: wt.error },
+          { taskId, reason, worktreePath: wt.worktreePath, ...wt.details },
           'worktree removal failed',
         );
       }
     } catch (err) {
       if (err instanceof WorktreeRefusalWriteError) throw err;
-      logger.warn({ err, taskId, reason }, 'cleanup-task-worktree failed');
+      logger.warn({ taskId, reason, ...safeErrorDetails(err) }, 'cleanup-task-worktree failed');
     }
   }
 }
@@ -1513,7 +1546,7 @@ async function cleanupDiscardedRestore(db: Database, data: RestoreCleanup) {
     throw new Error('Cannot verify sandbox teardown for worktree cleanup.');
   await reapTaskTerminals(db, taskId);
   if (reason === 'cancelled') await releaseCancelledWorktree(db, taskId);
-  else await releaseTaskWorktree(db, taskId, reason);
+  else await releaseIntegrationWorktree(db, taskId, reason);
 }
 
 export const TASK_TERMINAL_REAP_ATTEMPTS = 3;
@@ -1546,7 +1579,7 @@ async function cleanupTaskContainers(
   db: Database,
   taskId: string,
   reason: 'completed' | 'failed' | 'cancelled',
-): Promise<boolean> {
+): Promise<void> {
   if (reason === 'cancelled') {
     try {
       const [replays, others] = await Promise.all([
@@ -1755,16 +1788,12 @@ async function cleanupTaskContainers(
         logger.error({ err: eventError, taskId }, 'retained worktree event not recorded');
       }
     }
-    return false;
+    return;
   }
 
   // After the reap, so no live shell can write into the tree between the clean check and removal.
-  // Before the left-open merge report, which would otherwise name a merge in a removed directory.
-  // Only a cancel with a staged no-change cleanup waits: releaseCancelledWorktree checks the
-  // staged backups after sandbox teardown, before releasing the branch.
-  if (reason === 'cancelled' && (await hasNoChangeCleanupJournal(db, taskId))) return false;
-  await releaseTaskWorktree(db, taskId, reason);
-  return true;
+  // Cancel also waits for the sandbox listing before releasing a running coder's directory.
+  if (reason === 'completed') await releaseTaskWorktree(db, taskId, reason);
 }
 
 async function releaseCancelledWorktree(db: Database, taskId: string) {
@@ -1772,7 +1801,7 @@ async function releaseCancelledWorktree(db: Database, taskId: string) {
   // prune its registration and could delete its branch before the staged check.
   const kept = await discardNoChangeCleanupDirectories(db, taskId);
   if (kept) logger.warn({ taskId }, kept.message);
-  else await releaseTaskWorktree(db, taskId, 'cancelled');
+  else await releaseIntegrationWorktree(db, taskId, 'cancelled');
 }
 
 async function cleanupTaskEnvImage(
@@ -5530,9 +5559,8 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   await supersedeTaskRuns(db, payload.taskId);
   let terminalCleanupFailed = false;
   let terminalCleanupFailure: unknown;
-  let worktreeReleased = false;
   try {
-    worktreeReleased = await cleanupTaskContainers(db, payload.taskId, 'cancelled');
+    await cleanupTaskContainers(db, payload.taskId, 'cancelled');
   } catch (err) {
     terminalCleanupFailed = true;
     terminalCleanupFailure = err;
@@ -5543,6 +5571,18 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
   const sandboxesGone = (await listCliSandboxesForTask(payload.taskId))?.length === 0;
   let discardFailed = false;
   let discardFailure: unknown;
+  let staged = false;
+  if (sandboxesGone && !terminalCleanupFailed) {
+    // Report only merges that survive removal. A staged integration tree must wait for the
+    // backup check below, but its sibling issue trees are independent of that journal.
+    try {
+      staged = await hasNoChangeCleanupJournal(db, payload.taskId);
+      await releaseTaskWorktree(db, payload.taskId, 'cancelled', staged);
+    } catch (err) {
+      terminalCleanupFailed = true;
+      terminalCleanupFailure = err;
+    }
+  }
   if (sandboxesGone && !terminalCleanupFailed) {
     await recordLeftOpenMerges(db, payload.taskId);
     await releaseTaskMergeClaims(db, payload.taskId);
@@ -5554,7 +5594,7 @@ async function handleCancelTask(db: Database, payload: TaskJobPayload): Promise<
       logger.warn({ err, taskId: payload.taskId }, 'cleanup-scratch-workspace failed');
     }
     try {
-      if (!worktreeReleased) await releaseCancelledWorktree(db, payload.taskId);
+      if (staged) await releaseCancelledWorktree(db, payload.taskId);
     } catch (err) {
       // A recorded restore refusal retains the staged backup until Discard.
       // Other failures (including writing that refusal) still need redelivery.

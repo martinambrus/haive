@@ -22,6 +22,7 @@ vi.mock('../src/repo/worktree-remove.js', () => ({
   }),
 }));
 
+import { removeTaskWorktree } from '../src/repo/worktree-remove.js';
 import { releaseTaskWorktree } from '../src/queues/task-queue.js';
 
 const exec = promisify(execFile);
@@ -62,6 +63,8 @@ afterEach(async () => {
 function dbFor(type: string, runListSnapshot: string[] | null, worktreePath = wt): Database {
   return {
     query: {
+      taskEvents: { findMany: async () => [] },
+      taskDagIssues: { findMany: async () => [] },
       tasks: {
         findFirst: async () => ({ type, runListSnapshot, worktreePath }),
       },
@@ -159,4 +162,22 @@ describe('releaseTaskWorktree on other endings', () => {
     expect(await release('run_app', null, 'failed')).toBe(false);
     expect(await release('review_only', CUSTOM, 'failed')).toBe(false);
   });
+});
+
+it('logs the integration path and error class and code without tool output', async () => {
+  vi.mocked(removeTaskWorktree).mockResolvedValueOnce({
+    removed: false,
+    method: null,
+    branch: 'feat',
+    branchDeleted: false,
+    worktreePath: wt,
+    error: 'private stderr',
+    details: { name: 'Error', code: 'EACCES' },
+  });
+  await release('workflow', null, 'cancelled');
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ taskId: 'task-1', worktreePath: wt, name: 'Error', code: 'EACCES' }),
+    'worktree removal failed',
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('private stderr');
 });

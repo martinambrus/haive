@@ -25,7 +25,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DelayedError } from 'bullmq';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -2024,6 +2024,10 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   async function dagWorld() {
     const h = await partialDag();
     stepRegistry.override(dagExecuteStep);
+    // Git is stubbed, but the executor binds each issue directory before git runs,
+    // through descriptor-based IO that needs a real repository directory.
+    const repo = mkdtempSync(join(tmpdir(), 'claim-park-dag-'));
+    Object.assign(ctx, { repoPath: repo });
     await db
       .update(schema.taskDagIssues)
       .set({ outcome: 'pending' })
@@ -2049,15 +2053,21 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
         providerId: provider,
         invocation: { kind: 'cli', spec: {} },
       } as never),
-      vi.spyOn(gitExec, 'gitRun').mockImplementation(async (_cwd, args) => ({
+      vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args) => ({
         code: args.includes('diff-tree') ? 1 : 0,
-        stdout: args.includes('rev-parse')
-          ? 'a'.repeat(40)
-          : args.includes('rev-list')
-            ? `${'b'.repeat(40)} ${'c'.repeat(40)} ${'a'.repeat(40)}\n`
-            : args.includes('show')
-              ? `${String(args.at(-1)).split('--').at(-1)}: done`
-              : '',
+        // Issue directories now exist on disk, so dispatch checks each one's branch
+        // instead of preparing it again.
+        stdout: args.includes('symbolic-ref')
+          ? cwd.startsWith(join(repo, '.haive', 'worktrees'))
+            ? `refs/heads/${basename(cwd)}\n`
+            : ''
+          : args.includes('rev-parse')
+            ? 'a'.repeat(40)
+            : args.includes('rev-list')
+              ? `${'b'.repeat(40)} ${'c'.repeat(40)} ${'a'.repeat(40)}\n`
+              : args.includes('show')
+                ? `${String(args.at(-1)).split('--').at(-1)}: done`
+                : '',
         stderr: '',
       })),
       vi.spyOn(leftOpenMerge, 'peekOpenMerge').mockResolvedValue(null),
@@ -2116,6 +2126,7 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     };
     const restore = () => {
       for (const spy of [...spies, opened]) spy.mockRestore();
+      rmSync(repo, { recursive: true, force: true });
     };
     return { h, opened, issues, drive, restore };
   }

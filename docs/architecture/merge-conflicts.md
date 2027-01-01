@@ -630,8 +630,12 @@ since that option covers uncommitted work only. There tags count as evidence too
 otherwise keep every task's worktree in that repository. The cost is that a tag created by hand
 inside the worktree's submodule and never pushed counts as retained. A worktree directory that is
 already gone holds nothing to check, and a read that fails keeps the worktree. The no-change
-cleanup keeps its stricter rule. DAG issue worktrees and the merge resolvers' temporary worktrees
-are removed without the check: agents cannot run git, and no step commits inside a submodule there.
+cleanup keeps its stricter rule. DAG issue worktrees with a gitfile get the same check at level
+and task-end cleanup, and an uncertain result keeps the checkout. If removal stopped after
+the gitfile was deleted, Cancel finishes it as before without protecting the submodule data.
+That case remains a follow-up task ([Worker restarts](worker-restarts.md)).
+The merge resolvers' temporary worktrees are removed without the check: agents cannot run git,
+and no step commits inside a submodule there.
 
 Inode-bound staging, durable
 removal authorization and owned recovery cuts are described in
