@@ -1771,11 +1771,12 @@ not reach bench preflight), and `benchmark-observation-leaves.test.ts` still pin
 port's seams (`prepare`, `runChild`, `priceLookup`, `finish`, the gateway and probe), the verifier execution and the
 answer/candidate/apply composition are a later PR; this one fixes the contracts they plug into.
 
-Credential registry. `bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--label <text>]`
-(`credential-registry.ts`) is the only writer of the registry the broker reads. The secret is read from stdin only
+Credential registry. `bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--source-volume <name>] [--label <text>]`
+(`credential-registry.ts`) is the only writer of the registry the broker reads. For an env-backed CLI (Claude, Ollama, Gemini) the secret is read from stdin only
 (`readStdinSecret`: a terminal is refused, 4096 bytes plus one newline, 30 s, strict UTF-8, one trailing newline dropped),
 never from argv or the environment; an unknown flag, `--secret` included, is a usage error (exit 2). Every refusal is a fixed
-code on one line and exit 3 (`ref_malformed`, `transport_unknown`, `cli_unsupported` for the file-backed CLIs,
+code on one line and exit 3 (`ref_malformed`, `transport_unknown`, `cli_unsupported` for a CLI with neither env nor file auth,
+`source_volume_required`, `source_volume_unexpected`, `source_volume_invalid`, `secret_unexpected`,
 `registry_dir_invalid`, `registry_dir_exposed`, `label_invalid`, `secret_blank`, `secret_malformed`, `secret_too_large`,
 `secret_placeholder` for the literal `ollama`, `registry_locked`, `registry_invalid`, `ref_exists`, `write_failed`,
 `stdin_is_tty`, `secret_timeout`, `stdin_failed`); no value travels in a code, a message or the success line
@@ -1789,6 +1790,14 @@ create-exclusive (`ref_exists`); an existing ref is refused with registry and se
 removes the secret it just created. Known limit: a SIGKILL between the secret write and the registry write leaves
 `registry.lock` behind (never cleared by age); remove it by hand. The broker's own `registry.json` rewrites (a lease marking
 state) are not coordinated with the register lock (T860, cross-process locking).
+File-backed CLIs (Codex, Antigravity; T836c) register with `--source-volume <name>` instead of a secret: the named Docker
+volume holds the CLI's login file (`auth.json`, `antigravity-oauth-token`) at its root, which the broker copies at acquire
+and carries a refreshed copy back into (generation bump). The entry records `source: {volume, generation: 0}` and
+`envNames: []`; no `secrets/` file is written and stdin is never read (a secret passed in code is `secret_unexpected`). The name
+must be a plain volume name (`source_volume_invalid`), and a volume in the live CLI auth family is refused `registry_invalid`
+through the broker's own predicate (`isLiveAuthVolume`). The writer opens no Docker: whether the volume exists and holds the
+file is first seen when the broker acquires the ref. `--source-volume` on an env-backed CLI is `source_volume_unexpected`; a
+file-backed CLI without it is `source_volume_required`.
 
 Recovery with a credential. `bench recover --experiment <uuid> --account-ref <ref> --registry-dir <abs dir> --helper-image
 <sha256 id>` takes the three flags together or none (`--judge-account-ref <ref>`, added in G3-3, needs the same two) (`--registry-dir` must be absolute: a usage error, exit 2, before any write). Production now builds a real `CredentialBroker` over the same docker port
