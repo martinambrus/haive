@@ -13,6 +13,27 @@ const base = {
 };
 
 describe('05a form auto-submit on a spec revise', () => {
+  it.each([
+    ['{"amendedSpec":"LONGER', []],
+    ['{"amendedSpec":"LONGER","scopeQuestions":["Proceed?",', ['Proceed?']],
+  ] as const)(
+    'keeps the input spec and any recovered question on a cut correction (%#)',
+    async (llmOutput, questions) => {
+      const out = await resolveSpecWarningsStep.apply(
+        { logger: { info: () => undefined, warn: () => undefined } } as never,
+        {
+          detected: { ...base, revising: false },
+          formValues: { action: 'agent' },
+          iteration: 0,
+          previousIterations: [],
+          llmOutput,
+        },
+      );
+      expect(out).toMatchObject({ spec: base.spec, incomplete: true });
+      expect(out.scopeQuestions ?? []).toEqual(questions);
+    },
+  );
+
   it('does not apply an earlier amendment when the final report only answers scope questions', async () => {
     const out = await resolveSpecWarningsStep.apply(
       { logger: { info: () => undefined, warn: () => undefined } } as never,

@@ -232,7 +232,11 @@ describe('final workflow reports', () => {
 
   it('05 and 05a keep the scope question before a cut correction', () => {
     const text = '{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial';
-    expect(parseCorrectorOutput(text)).toEqual({ amendedSpec: null, scopeQuestions: ['Which?'] });
+    expect(parseCorrectorOutput(text)).toEqual({
+      amendedSpec: null,
+      scopeQuestions: ['Which?'],
+      incomplete: true,
+    });
     expect(parseScopeQuestions(text)).toEqual(['Which?']);
   });
 

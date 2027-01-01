@@ -28,6 +28,31 @@ describe('spec correction scope boundary', () => {
     expect(parseScopeQuestions(draft + '{"accepted":["a"]}')).toEqual(['Draft?']);
   });
 
+  it.each([
+    '{"amendedSpec":"Original with a cut',
+    '{"amendedSpec":"Revised","scopeQuestions":[',
+    '{"amendedSpec":"Draft"}\n{"amendedSpec":"Revised',
+    draft + '{"amendedSpec":"Revised',
+  ])('keeps the previous spec and stops on a cut correction (%#)', async (llmOutput) => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+      llmOutput,
+    } as never);
+    expect(out).toMatchObject({ spec: 'Original', incomplete: true });
+    if (llmOutput.startsWith(draft)) expect(out.scopeQuestions).toEqual(['Draft?']);
+    expect(
+      await phase0b5SpecQualityStep.loop!.shouldContinue({
+        ctx,
+        applyOutput: out,
+        iteration: 1,
+        previousIterations: [],
+      } as never),
+    ).toBe(false);
+  });
+
   it('applies the final amendment when only the draft includes scopeQuestions', async () => {
     const out = await phase0b5SpecQualityStep.apply(ctx, {
       detected: { spec: 'Original' },

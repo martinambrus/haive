@@ -18,7 +18,7 @@ import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
 import { coerceReviewSeverity, isBlockingSeverity } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import { briefFromTaskMeta, hydrateTaskBrief } from './_spec-artifact.js';
-import { selectAgentReport, selectReviewReport } from './_agent-json.js';
+import { selectAgentReport, selectCheckReport, selectReviewReport } from './_agent-json.js';
 
 interface SpecQualityDetect {
   taskBrief?: string;
@@ -68,7 +68,8 @@ interface QualityFinding {
 type SpecVerdict = 'APPROVED' | 'NEEDS_REVISION' | 'BLOCKING_AMBIGUITY';
 
 export interface SpecQualityApply {
-  /** A recovered rejection still holds the gate if the review loop runs out of passes. */
+  /** A recovered rejection still holds the gate if the review loop runs out of passes.
+   *  An incomplete correction holds it even when no questions survived. */
   incomplete?: true;
   scopeQuestions?: string[];
   /** Reviewer verdict driving the loop + gate 1: APPROVED stops as done,
@@ -171,20 +172,24 @@ export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | n
 export function parseCorrectorOutput(raw: unknown): {
   amendedSpec: string | null;
   scopeQuestions: string[];
+  incomplete?: true;
 } | null {
-  // A cut correction must not clear questions that still need a user decision.
-  const report = selectAgentReport(raw, ['amendedSpec', 'scopeQuestions'], {
-    keepDraftOnCut: true,
-  });
+  const keys = ['amendedSpec', 'scopeQuestions'];
+  const selected = selectCheckReport(raw, keys);
+  // A cut correction can lose scope questions even after the whole amendment.
+  // An ambiguous draft can supply questions, but never a replacement spec.
+  const incomplete = !selected || selected.cut;
+  const report = selected?.candidate ?? selectAgentReport(raw, keys, { keepDraftOnCut: true });
   // A findings disposition alone carries no amendment or scope decision.
   if (!report) return null;
   const questions = 'scopeQuestions' in report ? report.scopeQuestions : [];
-  if (!Array.isArray(questions) || !questions.every((question) => typeof question === 'string')) {
-    return null;
-  }
+  if (!Array.isArray(questions)) return null;
+  const readable = questions.filter((question) => typeof question === 'string');
+  if (!incomplete && readable.length !== questions.length) return null;
   return {
-    amendedSpec: typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
-    scopeQuestions: questions
+    ...(incomplete ? { incomplete: true } : {}),
+    amendedSpec: !incomplete && typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+    scopeQuestions: readable
       .map((question) => question.trim())
       .filter(Boolean)
       .slice(0, 20),
@@ -731,12 +736,12 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
     passesPerRound: 2,
     resolveRole: roleForIteration,
     shouldContinue: ({ ctx, applyOutput, iteration, previousIterations }) => {
-      if (((applyOutput as SpecQualityApply).scopeQuestions?.length ?? 0) > 0) return false;
-      // After a correction (odd) always re-review (even) unless the runner's
+      const out = applyOutput as SpecQualityApply;
+      if (out.scopeQuestions?.length) return false;
+      // After a complete correction (odd) re-review (even) unless the runner's
       // budget stops us. After a review (even) keep going only while the reviewer
       // says NEEDS_REVISION; APPROVED is done, BLOCKING_AMBIGUITY needs a human.
-      if (roleForIteration(iteration) === ROLE_CORRECTOR) return true;
-      const out = applyOutput as SpecQualityApply;
+      if (roleForIteration(iteration) === ROLE_CORRECTOR) return !out.incomplete;
       if (out.verdict !== 'NEEDS_REVISION') return false;
       // Diminishing-returns gate: stop chasing reviewer wobble once the score has not
       // set a new best across the last STALL_REVIEWS review passes. The corrected spec
@@ -828,6 +833,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
         findings: lastReview?.findings ?? [],
         source: 'correct',
         spec: scopeQuestions.length ? workingSpec : decision.spec,
+        ...(!correction || correction.incomplete ? { incomplete: true } : {}),
         ...(scopeQuestions.length ? { scopeQuestions } : {}),
         ...(decision.rejected ? { amendmentDiscarded: decision.rejected } : {}),
       };
