@@ -167,6 +167,22 @@ describe('agent report selection', () => {
     },
   );
 
+  it('scans past unbalanced narration only for workflow reports', () => {
+    const final = '{"verdict":"REQUEST_CHANGES"}';
+    const text = [draft, 'Example: {"verdict":', final].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toEqual({ value: JSON.parse(final), repaired: false });
+  });
+
+  it('checks for a cut report even after an unrelated unbalanced object', () => {
+    const text = [draft, '{"notes":[', cut].join('\n');
+    expect(report(text)).toBeNull();
+  });
+
+  it('keeps a cut report pending across a complete nested finding', () => {
+    expect(report([draft, cut + '}'].join('\n'))).toBeNull();
+  });
+
   it('tries a cut report before falling back to an earlier config fence only on opt-in', () => {
     const text = ['```json', '{"config":true}', '```', '```json', cut].join('\n');
     expect(parseJsonLooseValidated(text, accept)).toBeNull();

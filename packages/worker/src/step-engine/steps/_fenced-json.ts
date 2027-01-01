@@ -80,11 +80,10 @@ export function extractFencedJson(text: string): string | null {
  * `{` followed by a quoted key. Returns the object slices in order.
  */
 export function extractFencedJsonObjects(text: string): string[] {
-  return scanJsonObjects(text).objects;
+  return Array.from(scanJsonObjects(text), ({ start, end }) => text.slice(start, end + 1));
 }
 
-function scanJsonObjects(text: string) {
-  const out: string[] = [];
+function* scanJsonObjects(text: string, agentReport = false) {
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
   while (cursor < text.length) {
@@ -92,11 +91,11 @@ function scanJsonObjects(text: string) {
     const m = candidateRe.exec(text);
     if (!m) break;
     const end = findBalancedEnd(text, m.index);
-    if (end < 0) return { objects: out, tail: text.slice(m.index) };
-    out.push(text.slice(m.index, end + 1));
-    cursor = end + 1;
+    if (end < 0 && !agentReport) break;
+    yield { start: m.index, end };
+    // An unfinished example in narration can precede the actual report.
+    cursor = end < 0 ? m.index + 1 : end + 1;
   }
-  return { objects: out, tail: null };
 }
 
 /**
@@ -217,18 +216,26 @@ export function parseJsonLooseValidated<T>(
   options?: { agentReport: boolean },
 ): T | null {
   let last: T | null = null;
-  const { objects, tail } = scanJsonObjects(text);
-  for (const slice of objects) {
-    const candidate = parseCandidate(slice);
+  const tails: number[] = [];
+  for (const { start, end } of scanJsonObjects(text, options?.agentReport)) {
+    if (end < 0) {
+      // Without a draft, only the original first tail gets a recovery attempt.
+      if (last !== null || tails.length === 0) tails.push(start);
+      continue;
+    }
+    const candidate = parseCandidate(text.slice(start, end + 1));
     if (candidate === null || candidate.value === null) continue;
     const accepted = accept(candidate.value, candidate.repaired);
-    if (accepted !== null) last = accepted;
+    if (accepted !== null) {
+      last = accepted;
+      tails.length = 0;
+    }
   }
   // A repair can drop blocking findings. If a cut report follows a draft,
   // neither is safe to use. Without a draft, keep recovering the cut report
   // before an earlier config fence can win the loose fallback.
-  if (options?.agentReport && tail) {
-    const recovered = repairCandidates([], tail);
+  for (const start of tails) {
+    const recovered = repairCandidates([], text.slice(start));
     if (recovered && recovered.value !== null) {
       const accepted = accept(recovered.value, true);
       if (accepted !== null) return last === null ? accepted : null;
