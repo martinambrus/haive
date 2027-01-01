@@ -2088,7 +2088,7 @@ PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/
 
 ### T1036 · fix · an unreadable 08c2 code-audit reply is recorded as a clean audit
 
-status: open · filed: 2027-01-01T04:41Z by TASKS_02@ACTIVIT21 · found: T957 R24 review 1 (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P2
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 04:42Z (building) · filed: 2027-01-01T04:41Z by TASKS_02@ACTIVIT21 · found: T957 R24 review 1 (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P2
 
 `packages/worker/src/step-engine/steps/workflow/08c2-code-audit.ts` ~:83: `parseCodeAuditFindings` turns an unparseable reply into `[]`, and `apply` returns `audited: true` (~:210). Gate 2 marks the audit incomplete only for an incompatible alternate producer (`09-gate-2-verify-approval.ts` ~:856), so with full coverage it shows no row (~:1528), and a reply nobody could read reads as "audited, nothing found". PRE-EXISTING, consequential: a failed audit passes as clean at gate 2, and the deep-analysis report (R24) would say `08c2-code-audit (ran)`. Fix direction: an unparseable reply is `audited: false` (or an explicit incomplete marker) that gate 2 shows as incomplete, with a control. Related minor (same review): accepting at the escalation gate marks every `open` row of the round `accepted_risk` (`_review-findings.ts` ~:251-275), including 07b rows its internal fixer repaired and a later pass of that round no longer raised.
 
