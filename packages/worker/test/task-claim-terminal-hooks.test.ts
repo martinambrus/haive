@@ -1,5 +1,6 @@
+import { createFakeDb } from '@haive/database/testing';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
 
 const h = vi.hoisted(() => ({ release: vi.fn() }));
 vi.mock('@haive/shared/task-claims', async (original) => ({
@@ -36,10 +37,14 @@ for (const status of ['completed', 'cancelled', 'failed'] as const) {
       committed = true;
       return [{ id: 'task' }];
     };
+    const selection = {
+      from: () => selection,
+      where: () => selection,
+      orderBy: () => selection,
+      for: async () => [{ status: 'running' }],
+    };
     const tx = {
-      select: () => ({
-        from: () => ({ where: () => ({ for: async () => [{ status: 'running' }] }) }),
-      }),
+      select: () => selection,
       update: () => ({ set: () => ({ where: async () => {} }) }),
       insert: () => ({ values: async () => {} }),
     };
@@ -69,3 +74,66 @@ for (const status of ['completed', 'cancelled', 'failed'] as const) {
     expect(observations).toEqual([{ pool: db, taskId: 'task', committed: true }]);
   });
 }
+
+it.each(['running', 'cancelled', 'completed'])(
+  'settles only open issues of a %s task under the cancel fence',
+  async (status) => {
+    const fake = createFakeDb(
+      {
+        tasks: schema.tasks,
+        taskSteps: schema.taskSteps,
+        taskEvents: schema.taskEvents,
+        taskDagIssues: schema.taskDagIssues,
+      },
+      { rowLocks: true },
+    );
+    const taskId = crypto.randomUUID();
+    fake.insert(schema.tasks, { id: taskId, status, orchestrationEpoch: 1 });
+    const step = fake.insert(schema.taskSteps, { taskId });
+    for (const outcome of [
+      'running',
+      'pending',
+      'completed',
+      'completed_with_debt',
+      'failed_unrecoverable',
+    ]) {
+      fake.insert(schema.taskDagIssues, { taskId, outcome });
+    }
+    fake.insert(schema.taskDagIssues, { taskId: crypto.randomUUID(), outcome: 'running' });
+    const before = fake.rows(schema.taskDagIssues);
+    fake.hooks.beforeUpdate = (table) => {
+      if (table !== schema.taskDagIssues) return;
+      expect(fake.rowLocked(schema.tasks, taskId)).toBe(true);
+      expect(fake.rowLocked(schema.taskSteps, String(step.id))).toBe(true);
+    };
+    if (status === 'running') {
+      fake.hooks.beforeInsert = (table) => {
+        if (table === schema.taskEvents) throw new Error('cancel event unavailable');
+      };
+      await expect(markTaskCancelled(fake.db as never, taskId)).rejects.toThrow(
+        'cancel event unavailable',
+      );
+      expect(fake.rows(schema.tasks)[0]?.status).toBe('running');
+      expect(fake.rows(schema.taskDagIssues)).toEqual(before);
+      fake.hooks.beforeInsert = null;
+    }
+    await markTaskCancelled(fake.db as never, taskId);
+    const rows = fake.rows(schema.taskDagIssues);
+    if (status === 'completed') {
+      expect(rows).toEqual(before);
+      return;
+    }
+    expect(rows.slice(2)).toEqual(before.slice(2));
+    for (const row of rows.slice(0, 2)) {
+      expect(row).toMatchObject({
+        outcome: 'failed_unrecoverable',
+        resolution: 'skipped',
+        reviewStatus: 'skipped',
+        errorMessage: 'Task cancelled',
+        endedAt: expect.any(Date),
+      });
+    }
+    await markTaskCancelled(fake.db as never, taskId);
+    expect(fake.rows(schema.taskDagIssues)).toEqual(rows);
+  },
+);

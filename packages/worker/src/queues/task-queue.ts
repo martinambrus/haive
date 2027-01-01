@@ -1007,9 +1007,12 @@ export type TaskCancelOutcome = 'cancelled' | 'already_cancelled' | 'completed' 
 /** Cancel the task, decided under the task row's lock. `completed` is terminal and the cancelled
  *  teardown would remove what a completed task keeps, so it is left as it is. An already-cancelled
  *  task keeps its stamps (no completed_at rewrite, no second epoch bump) but still gets the event
- *  the stalled re-drive paces its retries on. The transaction takes no step row. */
+ *  the stalled re-drive paces its retries on. */
 export async function markTaskCancelled(db: Database, taskId: string): Promise<TaskCancelOutcome> {
   const outcome = await db.transaction(async (tx) => {
+    // Retry can hold DAG rows while waiting for the task. Serialize with it and the
+    // executor on the ordered step batch before taking either the task or issue rows.
+    await lockStepRows(tx, eq(schema.taskSteps.taskId, taskId));
     const [task] = await tx
       .select({ status: schema.tasks.status, pausedAt: schema.tasks.pausedAt })
       .from(schema.tasks)
@@ -1037,6 +1040,26 @@ export async function markTaskCancelled(db: Database, taskId: string): Promise<T
     if (task.status === 'cancelled' && task.pausedAt) {
       await tx.update(schema.tasks).set({ pausedAt: null }).where(eq(schema.tasks.id, taskId));
     }
+    // The coder outcome has no cancelled value. A skipped resolution records deliberate
+    // abandonment and keeps a Retry from treating this as a recoverable coder failure.
+    // The API can already have cancelled the task without settling its issues.
+    const endedAt = new Date();
+    await tx
+      .update(schema.taskDagIssues)
+      .set({
+        outcome: 'failed_unrecoverable',
+        resolution: 'skipped',
+        reviewStatus: 'skipped',
+        errorMessage: 'Task cancelled',
+        endedAt,
+        updatedAt: endedAt,
+      })
+      .where(
+        and(
+          eq(schema.taskDagIssues.taskId, taskId),
+          inArray(schema.taskDagIssues.outcome, ['pending', 'running']),
+        ),
+      );
     await appendEvent(tx, taskId, null, 'task.cancelled', { source: 'worker' });
     return task.status === 'cancelled' ? ('already_cancelled' as const) : ('cancelled' as const);
   });

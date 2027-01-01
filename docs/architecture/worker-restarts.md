@@ -1219,16 +1219,19 @@ nor `cancelled` (a `failed` one stays cancellable), judged under those locks and
 route read earlier. A cancel that did not apply answers what it found (the plan merge DELETE answers
 `cancelled: false`), writes no event, queues no CANCEL job and clears no pause. The CANCEL job applies the
 same rule on its side (`markTaskCancelled`, `worker/src/queues/task-queue.ts`): one
-transaction takes the task row FOR NO KEY UPDATE and decides. A `completed` task, or one that no longer
+transaction locks the task's step rows in id order, takes the task row FOR NO KEY UPDATE
+and decides. A `completed` task, or one that no longer
 exists, is left as it is: no status write, no event, no step sweep and no teardown, since the `cancelled`
 teardown removes the worktree and deletes the env template that a completed task keeps, and the completion
 ran its own. A `cancelled` task (the api commits the cancel before it queues the job) keeps its status,
 `completed_at` and epoch, but the job still writes its own `task.cancelled` event, ends the step rows opened
 after the api's batch and runs the teardown. Any other status, a `failed` task included, is cancelled by the
-job: status, `completed_at`, epoch + 1, a cleared `paused_at` and the event, in the same transaction. An already-cancelled row also loses any legacy pause inside this transaction, without restamping its completion, epoch or cooldown. The transaction writes no step
-row, so it takes no `lockStepRows` batch and never waits for a step row while it holds the task row (the cycle
-with a pass's claim: a step row, then the task row FOR SHARE); the step sweep after it takes its open rows
-through `lockStepRows` in a short transaction of its own and holds no task row.
+job: status, `completed_at`, epoch + 1, a cleared `paused_at` and the event, in the same transaction. An already-cancelled row also loses any legacy pause inside this transaction, without restamping its completion, epoch or cooldown. The same transaction ends only this task's pending and running DAG issues,
+including on redelivery. The coder outcome is `failed_unrecoverable` with resolution and
+review status `skipped`, which the DAG counts as deliberate abandonment. Taking the step
+batch first serializes this write with Retry, which can hold DAG rows before taking the task
+row. The separate step sweep still locks its open rows through `lockStepRows` in a short
+transaction of its own and holds no task row.
 
 **A form's park marker is stamped once, in the UPDATE that parks it.** The standard runner,
 reopened-form path and merge resolver each write `waiting_started_at` with `waiting_form`.
