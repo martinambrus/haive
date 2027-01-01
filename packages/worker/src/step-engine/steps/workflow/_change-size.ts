@@ -434,12 +434,6 @@ export async function recordDeliveredSize(
     ctx.throwIfCancelled();
     const signal = AbortSignal.any([ctx.signal, deadline]);
     const boundedCtx = { ...ctx, signal };
-    // Include lazy parser initialization in the same deadline as all other measurement work.
-    const ready = await inTime(availableCounter(boundedCtx), deadline);
-    if (ready) {
-      value.counterVersion = ready.module.CHANGE_SIZE_VERSION;
-      Object.assign(value, ready.module.CHANGE_SIZE_DEPENDENCIES);
-    }
     const prefix = relUnder(ctx.repoPath, worktreePath);
     if (!prefix) throw new Error('Integration worktree is unavailable.');
     const dir = await openDirNoFollow(ctx.repoPath, prefix);
@@ -449,7 +443,7 @@ export async function recordDeliveredSize(
           await gitExec(args, {
             cwd: `/proc/self/fd/${dir.fd}`,
             env: STORED_OBJECTS_GIT_ENV,
-            signal,
+            signal: ctx.signal,
             timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
           })
         ).stdout.trim();
@@ -465,29 +459,47 @@ export async function recordDeliveredSize(
           preparedDeliveries.set(ctx, value);
           return value;
         }
-        if (delivery.outcome === 'declined' || delivery.outcome === 'nothing_to_commit')
-          value.outcome = 'accepted_clean_tree';
+        if (delivery.outcome === 'declined' || delivery.outcome === 'nothing_to_commit') {
+          const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+          const base = forkBaseOf(setup?.output);
+          const fork = base
+            ? await resolveForkPoint(`/proc/self/fd/${dir.fd}`, base, {
+                head: value.headCommit!,
+                signal: ctx.signal,
+                timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
+              })
+            : null;
+          if (fork && fork !== value.headCommit) value.outcome = 'accepted_clean_tree';
+          else if (fork === value.headCommit) {
+            value.measurement = unknownSize('no committed change');
+            value.unknownReason = value.measurement.reason!;
+            preparedDeliveries.set(ctx, value);
+            return value;
+          }
+        }
       }
-      const measurement = await inTime(
-        measureImplementationSize(boundedCtx, worktreePath, undefined, {
-          headCommit: value.headCommit!,
-        }),
-        deadline,
-      );
-      value.measurement = measurement;
-      if (measurement.baseCommit === value.headCommit) {
-        value.outcome = delivery.outcome;
-        value.measurement = unknownSize('no committed change');
-      }
-      if (
-        value.measurement.state === 'measured' &&
-        value.measurement.result?.files.length &&
-        value.measurement.result.files.every((file) => file.size === null)
-      )
-        value.measurement = unknownSize('No changed file could be measured.');
     } finally {
       await dir.close();
     }
+    // Include lazy parser initialization in the same deadline as all other measurement work.
+    const ready = await inTime(availableCounter(boundedCtx), deadline);
+    if (ready) {
+      value.counterVersion = ready.module.CHANGE_SIZE_VERSION;
+      Object.assign(value, ready.module.CHANGE_SIZE_DEPENDENCIES);
+    }
+    const measurement = await inTime(
+      measureImplementationSize(boundedCtx, worktreePath, undefined, {
+        headCommit: value.headCommit!,
+      }),
+      deadline,
+    );
+    value.measurement = measurement;
+    if (
+      value.measurement.state === 'measured' &&
+      value.measurement.result?.files.length &&
+      value.measurement.result.files.every((file) => file.size === null)
+    )
+      value.measurement = unknownSize('No changed file could be measured.');
     try {
       value.writers = await inTime(deliveredWriters(ctx), deadline);
     } catch (err) {
