@@ -396,10 +396,12 @@ async function checkIssueAdoption(
     );
     return;
   }
-  const reason = changes ? 'It has uncommitted changes.' : 'Cannot confirm that it is clean.';
+  const guidance = changes
+    ? 'It has uncommitted changes. Preserve any local work. Commit the changes or move the directory aside, then retry.'
+    : 'Cannot confirm that it is clean. Preserve any local work. Move the directory aside, then retry.';
   const errorMessage =
-    `Cannot write to the DAG worktree at ${code(rel)} for issue ${code(issue.issueKey)}. ${reason} ` +
-    'Preserve any local work. Commit the changes or move the directory aside, then retry.';
+    `Cannot write to the DAG worktree at ${code(rel)} for issue ${code(issue.issueKey)}. ` +
+    guidance;
   await ownedIssueWrite(pass.db, pass.current.id, issue.id, {
     outcome: 'failed_unrecoverable',
     errorMessage,

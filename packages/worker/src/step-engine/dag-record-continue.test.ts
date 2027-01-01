@@ -1615,7 +1615,8 @@ describe('DAG branches shadowed by tags', () => {
       await git('-C', dir, 'update-index', '--assume-unchanged', 'earlier');
       const h = fixture([freshIssue('A')]);
       h.ctx.repoPath = root;
-      await expect(h.run()).rejects.toThrow(/cannot confirm.*clean.*retry/i);
+      await expect(h.run()).rejects.toThrow(/cannot confirm.*clean.*move.*aside.*retry/i);
+      expect(h.rows[0]!.errorMessage).not.toMatch(/commit/i);
       expect(h.enqueued).toEqual([]);
     });
   });
