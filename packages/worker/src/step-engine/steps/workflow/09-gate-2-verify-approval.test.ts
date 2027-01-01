@@ -338,6 +338,19 @@ describe('gate-2 status summary', () => {
     expect(decisionDefault(d)).toBe('approve');
   });
 
+  it('keeps the coverage gap visible in the detail of an incomplete broad audit', () => {
+    const d = baseDetect({
+      codeAudit: {
+        incomplete: true,
+        findings: [],
+        coverage: { listed: 100, total: 150, truncated: true },
+      },
+    });
+    const audit = row(d, 'Code audit (broad)');
+    expect(audit?.statusLabel).toBe('INCOMPLETE');
+    expect(audit?.detail).toContain('only 100 of 150 changed files');
+  });
+
   it('still renders no audit row when the audit was complete and clean', () => {
     const d = baseDetect({
       codeAudit: { findings: [], coverage: { listed: 12, total: 12, truncated: false } },
@@ -2337,6 +2350,60 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
+  it.each([
+    { incomplete: true, truncated: false },
+    { incomplete: true, truncated: true },
+    { incomplete: false, truncated: false },
+  ])('audit readability at gate 2 with %j', async ({ incomplete, truncated }) => {
+    const coverage = { listed: 1, total: truncated ? 2 : 1, truncated };
+    const output = { audited: true, findings: [], coverage, ...(incomplete ? { incomplete } : {}) };
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+      if (selectorId(id) === STEP_ROLES.codeAudit) return { output, outputCompatible: true };
+      if (selectorId(id) === '08-phase-5-verify')
+        return { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } };
+      return null;
+    });
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
+    if (incomplete) {
+      expect(row?.statusLabel).toBe('INCOMPLETE');
+      expect(row?.status).toBe('warn');
+      expect(row?.detail).toContain('The audit reply could not be read. Retry the audit step.');
+      expect(row?.detail).not.toContain('contract');
+      expect(detected.codeAudit?.incomplete).toBe(true);
+    } else {
+      expect(row).toBeUndefined();
+    }
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({
+      default: incomplete ? 'reject' : 'approve',
+    });
+  });
+
+  it('counts the findings a partial audit reply recovered instead of calling it unreadable', async () => {
+    const output = {
+      audited: true,
+      incomplete: true,
+      findings: [{ severity: 'high', path: 'src/a.ts', issue: 'drops the row' }],
+      coverage: { listed: 1, total: 1, truncated: false },
+    };
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+      if (selectorId(id) === STEP_ROLES.codeAudit) return { output, outputCompatible: true };
+      if (selectorId(id) === '08-phase-5-verify')
+        return { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } };
+      return null;
+    });
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
+    expect(row?.statusLabel).toBe('INCOMPLETE');
+    expect(row?.detail).toBe(
+      '1 finding(s) recovered from a partial audit reply. Retry the audit step for a complete report.',
+    );
+    expect(row?.body).toContain('drops the row');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+  });
+
   it.each(['08c-code-review', '08c2-code-audit'])(
     'shows malformed replacement %s as incomplete without a default approval',
     async (role) => {
@@ -2368,6 +2435,10 @@ describe('gate-2 verification results read from 08', () => {
       expect(JSON.stringify(form.statusSummary)).toContain(
         role === '08c-code-review' ? 'a review did not complete' : 'INCOMPLETE',
       );
+      if (role === STEP_ROLES.codeAudit) {
+        const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
+        expect(row?.detail).toBe('The stored audit output did not match its contract.');
+      }
     },
   );
 

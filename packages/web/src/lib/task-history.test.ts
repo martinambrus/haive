@@ -341,6 +341,32 @@ describe('implementation overview', () => {
       }),
     ).toMatchObject({ tone: 'warning', message: 'Validation found issues.' });
   });
+  it('warns when the audit report was unreadable', () => {
+    expect(
+      entry({
+        stepId: '08c2-code-audit',
+        output: { audited: true, incomplete: true, findings: [] },
+      }),
+    ).toMatchObject({
+      tone: 'warning',
+      message: 'Audit incomplete. The report could not be read.',
+    });
+  });
+  it('counts the findings a partial audit report recovered', () => {
+    expect(
+      entry({
+        stepId: '08c2-code-audit',
+        output: {
+          audited: true,
+          incomplete: true,
+          findings: [{ severity: 'critical', path: 'src/a.ts', issue: 'drops the row' }],
+        },
+      }),
+    ).toMatchObject({
+      tone: 'warning',
+      message: 'Audit incomplete; 1 finding recovered from a partial report.',
+    });
+  });
   it('does not treat an empty audit as proof that a usable report was clean', () => {
     expect(
       entry({ stepId: '08c2-code-audit', output: { audited: true, findings: [] } }),

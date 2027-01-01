@@ -83,24 +83,47 @@ export function parseCodeAuditFindings(raw: unknown): AuditFinding[] {
   return parseCodeAuditReport(raw) ?? [];
 }
 
-/** The validated report, or null when no candidate is a findings report (unreadable). */
+/** The validated report, or null when the audit reply is unreadable. */
 export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
-  return parseAgentJson(raw, (candidate) => {
+  return parseCodeAuditResult(raw)?.findings ?? null;
+}
+
+// Fix-attempt scoring reads recovered findings. Gate 2 also needs to know whether
+// the parser had to repair a reply that may have lost later findings.
+function parseCodeAuditResult(
+  raw: unknown,
+): { findings: AuditFinding[]; incomplete: boolean } | null {
+  // Accept every candidate that names `findings`, a list or not, so a final report whose
+  // field is unusable supersedes an earlier clean draft instead of letting it stand in.
+  const selected = parseAgentJson(raw, (candidate, repaired) => {
     if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
     const findings = candidate.findings;
-    if (!Array.isArray(findings)) return null;
-    return findings
-      .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-      .map((f) => ({
-        // Advisory step: an unrecognised severity lands on medium, never on the
-        // blocking tier.
-        severity: coerceReviewSeverity(f.severity, 'medium'),
-        path: typeof f.path === 'string' ? f.path : undefined,
-        lines: typeof f.lines === 'string' ? f.lines : undefined,
-        issue: typeof f.issue === 'string' ? f.issue : undefined,
-        fix: typeof f.fix === 'string' ? f.fix : undefined,
-      }));
+    return { findings: Array.isArray(findings) ? findings : null, repaired };
   });
+  // Repair can close a cut list before its first entry. Check after selection so
+  // a balanced final report that needed repair still supersedes a clean draft.
+  // The scan can miss an unbalanced final report and select the draft instead.
+  if (!selected || !selected.findings) return null;
+  if (!selected.findings.length)
+    return selected.repaired ? null : { findings: [], incomplete: false };
+  const findings = selected.findings
+    .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+    .map((f) => ({
+      // Advisory step: an unrecognised severity lands on medium, never on the
+      // blocking tier.
+      severity: coerceReviewSeverity(f.severity, 'medium'),
+      path: typeof f.path === 'string' ? f.path : undefined,
+      lines: typeof f.lines === 'string' ? f.lines : undefined,
+      issue: typeof f.issue === 'string' ? f.issue : undefined,
+      fix: typeof f.fix === 'string' ? f.fix : undefined,
+    }));
+  // Keep mixed reports intact when at least one entry can be recorded as a finding.
+  const usableCount = findings.filter((f) => f.issue?.trim()).length;
+  if (!usableCount) return null;
+  return {
+    findings,
+    incomplete: selected.repaired || usableCount !== selected.findings.length,
+  };
 }
 
 export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
@@ -187,7 +210,8 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
   },
 
   async apply(ctx, args): Promise<CodeAuditApply> {
-    const findings = parseCodeAuditFindings(args.llmOutput ?? null);
+    const report = parseCodeAuditResult(args.llmOutput);
+    const findings = report?.findings ?? [];
     // Report-only step: nothing here blocks, so every finding records blocking:false.
     await recordReviewFindings(
       ctx,
@@ -208,6 +232,7 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
     );
     return {
       audited: true,
+      ...(!report || report.incomplete ? { incomplete: true } : {}),
       findings,
       coverage: fileCoverage(args.detected.implementationFiles),
     };

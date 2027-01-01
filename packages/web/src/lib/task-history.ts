@@ -151,6 +151,16 @@ function outcome(
   if (failedResult(step, output)) {
     return { message: 'Verification found failing checks.', tone: 'warning' };
   }
+  // A cut or partly unusable audit reply keeps the findings it recovered, so only an
+  // audit with none says the report could not be read.
+  if (output.audited === true && output.incomplete === true) {
+    return {
+      message: found.length
+        ? `Audit incomplete; ${found.length} ${found.length === 1 ? 'finding' : 'findings'} recovered from a partial report.`
+        : 'Audit incomplete. The report could not be read.',
+      tone: 'warning',
+    };
+  }
   if (
     output.reviewIncomplete === true ||
     output.qaIncomplete === true ||
@@ -245,7 +255,7 @@ function outcome(
       tone: narrowed ? 'warning' : 'success',
     };
   }
-  // The audit producer also records audited:true for unparseable reports.
+  // Older audit rows cannot distinguish an unreadable report from a readable empty one.
   if (output.audited === true)
     return { message: 'The audit recorded no findings.', tone: 'neutral' };
   if (output.reviewed === true) {

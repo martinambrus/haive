@@ -85,6 +85,8 @@ describe('host output contracts', () => {
     };
     expect(safeParseStepOutput(audit, value)).toEqual({ success: true, data: value });
     expect(safeParseStepOutput(audit, { ...value, audited: 'true' }).success).toBe(false);
+    expect(safeParseStepOutput(audit, { ...value, incomplete: true }).success).toBe(true);
+    expect(safeParseStepOutput(audit, { ...value, incomplete: 'true' }).success).toBe(false);
     expect(
       safeParseStepOutput(audit, {
         ...value,

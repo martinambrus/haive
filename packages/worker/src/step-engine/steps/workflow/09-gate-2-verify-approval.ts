@@ -25,7 +25,11 @@ import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outpu
 import { readRole } from '../../read-role.js';
 import { isCappedCoverage } from '@haive/shared/review';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
-import { STEP_ROLES, type CodeReviewOutput } from '@haive/shared/step-outputs';
+import {
+  STEP_ROLES,
+  type CodeAuditOutput,
+  type CodeReviewOutput,
+} from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
 import {
   fixTestEditsRow,
@@ -275,7 +279,12 @@ interface VerifyGateDetect {
     positives: string[];
   } | null;
   /** Phase 6b broad code audit (08c2) result — advisory; null when it didn't run. */
-  codeAudit: { findings: string[]; coverage: FileCoverage | null; incomplete?: boolean } | null;
+  codeAudit: {
+    findings: string[];
+    coverage: FileCoverage | null;
+    incomplete?: boolean;
+    outputCompatible?: boolean;
+  } | null;
   /** Phase 7 adversarial QA result (null when the step didn't run). */
   adversarial: {
     level: string;
@@ -837,27 +846,17 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const phase8c2 = await loadPreviousStepOutput(ctx.db, ctx.taskId, {
       role: STEP_ROLES.codeAudit,
     });
-    const pc2 = (
-      phase8c2?.outputCompatible === false ? { audited: true, findings: [] } : phase8c2?.output
-    ) as {
-      audited?: boolean;
-      findings?: {
-        severity?: string;
-        path?: string;
-        lines?: string;
-        issue?: string;
-        fix?: string;
-      }[];
-      coverage?: CoverageOutput;
-    } | null;
+    const pc2 = phase8c2?.output as Partial<CodeAuditOutput> | null;
     let codeAudit: VerifyGateDetect['codeAudit'] = null;
-    if (pc2?.audited) {
+    if (phase8c2?.outputCompatible === false) {
+      codeAudit = { outputCompatible: false, incomplete: true, findings: [], coverage: null };
+    } else if (pc2?.audited) {
       codeAudit = {
-        ...(phase8c2?.outputCompatible === false ? { incomplete: true } : {}),
+        ...(pc2.incomplete === true ? { incomplete: true } : {}),
         findings: storedRecords(pc2.findings).map((f) =>
           `[${f.severity ?? '?'}] ${f.path ?? ''}${f.lines ? `:${f.lines}` : ''} ${f.issue ?? ''}${f.fix ? ` → ${f.fix}` : ''}`.trim(),
         ),
-        coverage: readCoverage(pc2.coverage),
+        coverage: readCoverage(pc2.coverage ?? undefined),
       };
     }
 
@@ -1522,8 +1521,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       });
     }
 
-    // Rendered when the audit found something OR when it was handed only part of the
-    // change: "no findings" over an unseen remainder is exactly the claim to disclose.
+    // An empty findings list can hide an unreadable report or an unseen part of the change.
+    // Disclose either gap even when the auditor reported no findings.
     const caCoverage = cAudit ? coverageNote(cAudit.coverage) : '';
     if (cAudit && (cAudit.findings.length > 0 || caCoverage || cAudit.incomplete)) {
       const body = [
@@ -1532,14 +1531,21 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           : []),
         ...(caCoverage ? ['', '## Coverage', `- ${caCoverage}`] : []),
       ].join('\n');
+      // A cut or partly unusable reply keeps what it recovered; say so rather than claim
+      // nothing could be read while the body lists findings.
+      const incompleteDetail =
+        cAudit.outputCompatible === false
+          ? 'The stored audit output did not match its contract.'
+          : cAudit.findings.length > 0
+            ? `${cAudit.findings.length} finding(s) recovered from a partial audit reply. Retry the audit step for a complete report.`
+            : 'The audit reply could not be read. Retry the audit step.';
       rows.push({
         label: 'Code audit (broad)',
-        // Report-only step: it never gates, so a partial audit stays advisory rather than
-        // holding the gate. The disclosure is the point, not a status change.
-        status: 'info',
+        // An unreadable or partial reply holds the approval default. Partial coverage alone stays advisory.
+        status: cAudit.incomplete ? 'warn' : 'info',
         statusLabel: cAudit.incomplete ? 'INCOMPLETE' : caCoverage ? 'PARTIAL' : 'ADVISORY',
         detail: cAudit.incomplete
-          ? 'The audit output could not be read; this audit is incomplete.'
+          ? `${incompleteDetail}${caCoverage ? ` (${caCoverage})` : ''}`
           : caCoverage
             ? `${cAudit.findings.length} finding(s); ${caCoverage}`
             : `${cAudit.findings.length} finding(s)`,
