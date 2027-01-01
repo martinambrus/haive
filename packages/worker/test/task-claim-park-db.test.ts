@@ -2051,7 +2051,13 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       } as never),
       vi.spyOn(gitExec, 'gitRun').mockImplementation(async (_cwd, args) => ({
         code: args.includes('diff-tree') ? 1 : 0,
-        stdout: args.includes('show') ? `${String(args.at(-1)).split('--').at(-1)}: done` : '',
+        stdout: args.includes('rev-parse')
+          ? 'a'.repeat(40)
+          : args.includes('rev-list')
+            ? `${'b'.repeat(40)} ${'c'.repeat(40)} ${'a'.repeat(40)}\n`
+            : args.includes('show')
+              ? `${String(args.at(-1)).split('--').at(-1)}: done`
+              : '',
         stderr: '',
       })),
       vi.spyOn(leftOpenMerge, 'peekOpenMerge').mockResolvedValue(null),
@@ -2116,7 +2122,9 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   it('drives resolveDagPhase through the claim park, both releases and the resume to completion', async () => {
     const { h, opened, issues, drive, restore } = await dagWorld();
     try {
-      const blocked = await drive();
+      const pending = drive();
+      await expect(pending).resolves.toBeDefined();
+      const blocked = await pending;
       expect(blocked).toMatchObject({
         resolved: false,
         result: { status: 'claim_blocked', units: [{ key: 'A' }, { key: 'B' }] },
@@ -2176,7 +2184,9 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
     const { h, opened, issues, drive, restore } = await dagWorld();
     const byKey = async () => new Map((await issues()).map((i) => [i.issueKey, i]));
     try {
-      const blocked = await drive();
+      const pending = drive();
+      await expect(pending).resolves.toBeDefined();
+      const blocked = await pending;
       if (blocked.resolved) throw new Error('park');
       expect(blocked.result.status).toBe('claim_blocked');
       expect((await byKey()).get('FREE')).toMatchObject({ mergeStatus: 'clean' });
@@ -2260,7 +2270,9 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
   it('accepts Proceed anyway on a DAG waiter: released at once with no release rows', async () => {
     const { issues, drive, restore } = await dagWorld();
     try {
-      const blocked = await drive();
+      const pending = drive();
+      await expect(pending).resolves.toBeDefined();
+      const blocked = await pending;
       if (blocked.resolved) throw new Error('park');
       await handleResult(db, queueContext(), '06c-dag-execute', blocked.result);
       const helper = new URL('../../api/src/lib/task-claim-proceed.ts', import.meta.url).pathname;
