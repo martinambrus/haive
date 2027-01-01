@@ -9,6 +9,8 @@ function failedEntry(id: string, title: string, sourceTaskStatus: string) {
     id,
     namespace: 'default',
     userId: null,
+    // The server marks the viewer's own entries; only those offer task links and Retry.
+    isOwner: true,
     canManage: true,
     title,
     seedText: 'Seed notes the person wrote',
