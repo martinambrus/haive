@@ -500,6 +500,7 @@ export async function recordDeliveredSize(
       value.measurement.result.files.every((file) => file.size === null)
     )
       value.measurement = unknownSize('No changed file could be measured.');
+    if (deadline.aborted) value.measurement = unknownSize('Measurement exceeded its time limit.');
     try {
       value.writers = await inTime(deliveredWriters(ctx), deadline);
     } catch (err) {
@@ -515,7 +516,6 @@ export async function recordDeliveredSize(
     );
   }
   ctx.throwIfCancelled();
-  if (deadline.aborted) value.measurement = unknownSize('Measurement exceeded its time limit.');
   value.partial =
     value.measurement.state === 'unknown' || (value.measurement.result?.total.nullFiles ?? 0) > 0;
   value.approximate = value.measurement.result?.total.approximate ?? false;

@@ -394,8 +394,8 @@ describe('retained delivery controls', () => {
       terminal: false,
       accepted: false,
       writers: null,
-      unknownReason: 'Measurement exceeded its time limit.',
-      measurement: { state: 'unknown' },
+      unknownReason: null,
+      measurement: { state: 'measured', result: { total: { net: 3 } } },
     });
     await finalizeDelivery(
       ctx.db,
@@ -415,7 +415,7 @@ describe('retained delivery controls', () => {
       accepted: true,
       terminal: true,
       headCommit: output.commitSha,
-      measurement: { state: 'unknown' },
+      measurement: { state: 'measured', result: { total: { net: 3 } } },
       writers: null,
     });
     // vitest fails the run on an unhandled rejection.
