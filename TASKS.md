@@ -2086,6 +2086,12 @@ status: DONE, MERGED 2027-01-01T02:05:56Z as #1946 (`a4c519cfe`; install: web on
 
 PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/looks-like-markdown.ts` ~:16-24) decides the line-break policy of every `MarkdownView` body, and its inline-code and bold tests (``/`[^`\n]+`/`` and `/\*\*[^\n]+?\*\*/`) also match backslash-escaped delimiters. A body whose producer escaped repository text (the T957 triage form does, and any step that escapes before display) is then treated as Markdown: the soft-break plugin is skipped and a multi-line check or note reflows to one line. Fix direction: ignore a delimiter preceded by an odd run of backslashes, with a test for an escaped body that keeps its newlines and one for a real code span that still reflows. Callers: `markdown-view.tsx`~:147,`plan-detail-panel.tsx`~:665,`settings/global-kb/page.tsx` ~:2538.
 
+### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
+
+status: open · filed: 2027-01-01T06:41Z by TASKS_02@ACTIVIT21 · found: T957 R27 build and review (Codex reproduced it; Sonnet confirmed by reading) · kind: fix · priority: P3
+
+PRE-EXISTING, minor. `packages/web-kit/src/ui.tsx` ~:1 imports `next/link` with no extension, and tsc (Bundler resolution) keeps it as written in `dist/ui.js`, so a plain Node ESM import of `@haive/web-kit/ui` fails with `ERR_MODULE_NOT_FOUND`. Next's bundler resolves it, so the app is unaffected. A module's `scripts/check-package.mjs` imports every export under Node, though, so module web parts avoid the shared `Button` and style native buttons with `@haive/web-kit/cn` (the deep-analysis report tab and ignores page both do). Fix direction: import `next/link.js` (check that types still resolve under Bundler resolution and that web's build and tests pass), or move the `Link`-using primitive to its own subpath; then a module can use `Button`. Run `pnpm docker libs` after the change.
+
 ### T1038 · fix · FNF[T1036]: producer-step agent reports can still fall back to an earlier draft
 
 status: open · filed: 2027-01-01T06:05Z by TASKS_02@ACTIVIT21 · found: T1037 fix round 1 (Codex), listed by reading · kind: fix · priority: P3
