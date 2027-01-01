@@ -632,7 +632,47 @@ it('also detaches when publishing a successful reply rejects', async () => {
   await h.mgr.stop();
 });
 
-it('reports one shared build to each opted-in opener, including late joiners', async () => {
+it('refuses every pending open on stop and stops its notices before the build ends', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const h = harness(null);
+  await h.mgr.start();
+  const gate = Promise.withResolvers<never>();
+  vi.mocked(ensureShellContainer).mockImplementationOnce(({ onBuilding }) => {
+    onBuilding?.();
+    return gate.promise;
+  });
+  const first = h.sendRequest({ ...repoRequest, supportsBuildStatus: true });
+  const legacy = h.sendRequest({ ...repoRequest, correlationId: 'legacy' });
+  await vi.advanceTimersByTimeAsync(0);
+  await h.mgr.stop();
+  const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
+  const timersAtStop = vi.getTimerCount();
+  const atStop = redis.publish.mock.calls.map(([channel, raw]) => [channel, JSON.parse(raw)]);
+  gate.reject(new Error('build ended'));
+  await Promise.all([first, legacy]);
+  const refused = { ok: false, error: expect.stringMatching(/shutting down/) };
+  expect(atStop).toEqual([
+    [TERMINAL_REPLY_CHANNEL_PREFIX + 'repo-open', { status: 'building' }],
+    [TERMINAL_REPLY_CHANNEL_PREFIX + 'repo-open', refused],
+    [TERMINAL_REPLY_CHANNEL_PREFIX + 'legacy', refused],
+  ]);
+  expect(redis.publish).toHaveBeenCalledTimes(3);
+  expect(timersAtStop).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('repeats build notices only for opted-in openers until the shared build ends', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   const h = harness(null);
   await h.mgr.start();
   const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
@@ -658,21 +698,21 @@ it('reports one shared build to each opted-in opener, including late joiners', a
   await started.promise;
   const late = h.sendRequest({ ...repoRequest, correlationId: 'late', supportsBuildStatus: true });
   const legacy = h.sendRequest({ ...repoRequest, correlationId: 'legacy' });
-  await new Promise((resolve) => setImmediate(resolve));
+  await vi.advanceTimersByTimeAsync(10_000);
   const progress = [...redis.publish.mock.calls];
   gate.resolve();
   await Promise.all([first, late, legacy]);
   expect(ensureShellContainer).toHaveBeenCalledOnce();
-  expect(progress).toEqual(
-    ['repo-open', 'late'].map((id) => [
-      `${TERMINAL_REPLY_CHANNEL_PREFIX}${id}`,
-      JSON.stringify({ status: 'building' }),
-    ]),
-  );
+  const notices = ['repo-open', 'late'].map((id) => [
+    `${TERMINAL_REPLY_CHANNEL_PREFIX}${id}`,
+    JSON.stringify({ status: 'building' }),
+  ]);
+  expect(progress).toEqual([...notices, ...notices, ...notices]);
+  expect(vi.getTimerCount()).toBe(0);
   expect(
     h
       .published()
-      .slice(2)
+      .slice(progress.length)
       .map((raw) => JSON.parse(raw).ok),
   ).toEqual([true, true, true]);
   await h.mgr.stop();

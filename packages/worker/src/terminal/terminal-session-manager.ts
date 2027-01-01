@@ -63,6 +63,12 @@ const log = logger.child({ module: 'terminal-session-manager' });
 
 const TMUX_SESSION = 'haive-task';
 const STOP_WAIT_MS = 5_000;
+// Repeat well inside the API's 15 s reply window.
+const BUILD_NOTICE_INTERVAL_MS = 5_000;
+const SHUTDOWN_REPLY = JSON.stringify({
+  ok: false,
+  error: 'the worker is shutting down; open the terminal again once it is back',
+} satisfies TerminalOpenResult);
 
 /** A task shell's mounts match the agent sandbox: the boundary of the repository root, and the
  *  worktree the shell starts in writable, with its own boundary. */
@@ -159,6 +165,8 @@ export class TerminalSessionManager {
     string,
     { result: Promise<EnsureShellContainerResult>; building: Promise<void> }
   >();
+  /** An open belongs to its handler until stop takes over its final reply. */
+  private readonly pendingOpens = new Map<TerminalOpenRequest, NodeJS.Timeout | undefined>();
   private started = false;
   private unregisterCheckoutCloser?: () => void;
 
@@ -197,6 +205,16 @@ export class TerminalSessionManager {
     if (!this.started) return;
     this.started = false;
     this.unregisterCheckoutCloser?.();
+    // Send all refusals before any teardown can stall, under the same stop deadline.
+    const refusals = Array.from(this.pendingOpens, ([{ correlationId }, timer]) => {
+      clearInterval(timer);
+      return this.redis
+        .publish(TERMINAL_REPLY_CHANNEL_PREFIX + correlationId, SHUTDOWN_REPLY)
+        .catch((err) =>
+          log.warn({ ...safeErrorDetails(err), correlationId }, 'shell refusal failed'),
+        );
+    });
+    this.pendingOpens.clear();
     const stopping = (async () => {
       for (const session of this.sessions.values()) {
         await this.teardownSession(session, 'manager-stop').catch(() => undefined);
@@ -215,7 +233,7 @@ export class TerminalSessionManager {
         );
         resolve();
       }, STOP_WAIT_MS);
-      void stopping.then(() => {
+      void Promise.all([stopping, ...refusals]).then(() => {
         clearTimeout(timer);
         resolve();
       });
@@ -228,14 +246,11 @@ export class TerminalSessionManager {
       if (!req) return;
       if (req.op === 'open') {
         const replyChannel = `${TERMINAL_REPLY_CHANNEL_PREFIX}${req.correlationId}`;
-        const refused: TerminalOpenResult = {
-          ok: false,
-          error: 'the worker is shutting down; open the terminal again once it is back',
-        };
         if (!this.started) {
-          await this.redis.publish(replyChannel, JSON.stringify(refused));
+          await this.redis.publish(replyChannel, SHUTDOWN_REPLY);
           return;
         }
+        this.pendingOpens.set(req, undefined);
         const reply = await this.openSession(req).catch((err): TerminalOpenResult => ({
           ok: false,
           error: scrubErrorPaths(err),
@@ -245,7 +260,7 @@ export class TerminalSessionManager {
               ? { closeCode: TERMINAL_CLOSE_CODES.REPOSITORY_REBUILT }
               : {}),
         }));
-        if (this.started) {
+        if (this.pendingOpens.delete(req)) {
           // A timeout or API restart can leave no listener to learn the id and close this PTY.
           let delivered = false;
           try {
@@ -262,7 +277,6 @@ export class TerminalSessionManager {
         for (const session of this.sessions.values()) {
           await this.teardownSession(session, 'manager-stop').catch(() => undefined);
         }
-        await this.redis.publish(replyChannel, JSON.stringify(refused));
         return;
       }
       if (req.op === 'close-provider') {
@@ -552,18 +566,25 @@ export class TerminalSessionManager {
     if (req.supportsBuildStatus === true) {
       const { correlationId } = req;
       const progress: TerminalOpenProgress = { status: 'building' };
-      void pending.building
-        .then(() =>
-          this.redis.publish(
-            `${TERMINAL_REPLY_CHANNEL_PREFIX}${correlationId}`,
-            JSON.stringify(progress),
-          ),
-        )
-        .catch((err) =>
-          log.warn({ ...safeErrorDetails(err), correlationId }, 'shell build notice failed'),
-        );
+      const notify = () => {
+        void this.redis
+          .publish(TERMINAL_REPLY_CHANNEL_PREFIX + correlationId, JSON.stringify(progress))
+          .catch((err) =>
+            log.warn({ ...safeErrorDetails(err), correlationId }, 'shell build notice failed'),
+          );
+      };
+      void pending.building.then(() => {
+        if (!this.pendingOpens.has(req)) return;
+        notify();
+        this.pendingOpens.set(req, setInterval(notify, BUILD_NOTICE_INTERVAL_MS));
+      });
     }
-    const ensured = await pending.result;
+    let ensured: EnsureShellContainerResult;
+    try {
+      ensured = await pending.result;
+    } finally {
+      clearInterval(this.pendingOpens.get(req));
+    }
 
     // Give the idle reaper ownership before the checkout recheck or any attachment can fail.
     // Registry entry: worker writes container metadata only (HSETNX-style for

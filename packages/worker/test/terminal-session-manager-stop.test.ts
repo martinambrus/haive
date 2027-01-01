@@ -231,8 +231,10 @@ describe('terminal manager stop', () => {
       );
       await vi.advanceTimersByTimeAsync(0);
       await mgr.stop();
+      expect(publish).toHaveBeenCalledOnce();
       finishOpen();
-      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(publish).toHaveBeenCalledOnce();
 
       expect(late.destroyed).toBe(true);
       expect((mgr as unknown as { sessions: Map<string, unknown> }).sessions.size).toBe(0);

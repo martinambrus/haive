@@ -515,7 +515,7 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
   return new Promise<TerminalOpenResult>((resolve, reject) => {
     let settled = false;
     const startedAt = Date.now();
-    const deadline = startedAt + OPEN_REPLY_TIMEOUT_MS;
+    let deadline = startedAt + OPEN_REPLY_TIMEOUT_MS;
     const timeout = () => {
       cleanup();
       reject(new Error('worker did not reply within timeout'));
@@ -528,11 +528,13 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
       try {
         const parsed = JSON.parse(raw) as TerminalOpenResult | TerminalOpenProgress;
         if ('status' in parsed && parsed.status === 'building') {
-          if (settled || building || Date.now() >= deadline) return;
-          building = true;
+          const now = Date.now();
+          if (settled || now >= deadline) return;
+          deadline = Math.min(now + OPEN_REPLY_TIMEOUT_MS, startedAt + OPEN_BUILD_TIMEOUT_MS);
           clearTimeout(timer);
-          timer = setTimeout(timeout, startedAt + OPEN_BUILD_TIMEOUT_MS - Date.now());
-          args.onBuilding();
+          timer = setTimeout(timeout, deadline - now);
+          if (!building) args.onBuilding();
+          building = true;
           return;
         }
         if (!('ok' in parsed)) throw new Error('invalid shell open reply');
