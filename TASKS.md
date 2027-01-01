@@ -2175,7 +2175,7 @@ Every R30 live run after the first stopped on the kit, not on the module. Correc
 
 ### T1049 · fix · cancelling a DAG task leaves an issue worktree and branch, and the DAG issue row stays `running` (verify first)
 
-status: open · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 L4 (task 449339cb, cancelled 2027-01-01T12:31Z while one coder ran) · kind: fix · priority: P3
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T13:06Z · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 L4 (task 449339cb, cancelled 2027-01-01T12:31Z while one coder ran) · kind: fix · priority: P3
 
 After the application's cancel finished (`task.cancel_finished` recorded), the DAG issue's worktree and branch (`r30-l4-refusal--r0-...`) were still on disk in the upload, the issue row still read `running`, and the task kept its removed integration path. `task-queue.ts:1443-1458` removes worktrees best-effort before `:5580` records the cancel as finished. Consequence: leftover worktrees and branches in the repository, and a `running` issue on a cancelled task. Verify on a throwaway task first (cancel while a DAG coder runs), then reconcile task-owned DAG worktrees, branches and issue states on cancel, or report what was kept. The L4 leftover stays as evidence until this is looked at.
 
