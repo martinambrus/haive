@@ -19,10 +19,20 @@ it.each(['pair', 'source-changed', 'blank-token', 'empty-session', 'absent-home'
       const source = join(root, 'source');
       await mkdir(home);
       await mkdir(source);
+      // The helper runs as root in production; CI may have any unprivileged uid.
+      // Record the requested owner while leaving the fixture owned by the runner.
+      const bin = join(root, 'bin');
+      const chownLog = join(root, 'chown-args');
+      await mkdir(bin);
+      await writeFile(
+        join(bin, 'chown'),
+        '#!/bin/sh\nprintf "%s\\n" "$@" >> "$CARRY_CHOWN_LOG"\nexit 0\n',
+        { mode: 0o755 },
+      );
       const run = (script: string, src = home, dst = source) =>
         spawnSync('sh', ['-c', script.replaceAll('/src', src).replaceAll('/dst', dst)], {
           encoding: 'utf8',
-          env: { PATH: process.env.PATH },
+          env: { PATH: `${bin}:${process.env.PATH}`, CARRY_CHOWN_LOG: chownLog },
         });
       const name = mode === 'codex' ? 'auth.json' : mode === 'empty-session' ? session : token;
       const original = generated();
@@ -67,6 +77,15 @@ it.each(['pair', 'source-changed', 'blank-token', 'empty-session', 'absent-home'
         expect(run(scripts.checkCarry(session, true)).status).toBe(0);
         expect(run(scripts.carry(session, generated(), true, 'absent')).status).toBe(0);
         expect(await readFile(join(source, session), 'utf8')).toBe('');
+      }
+      if (carry.status === 0) {
+        const args = (await readFile(chownLog, 'utf8')).trim().split('\n');
+        expect(args.filter((_, i) => i % 2 === 0)).toEqual(
+          Array(mode === 'pair' ? 2 : 1).fill('1000:1000'),
+        );
+        expect(args.filter((_, i) => i % 2 === 1).every((arg) => arg.startsWith(source))).toBe(
+          true,
+        );
       }
     } finally {
       await rm(root, { recursive: true, force: true });
