@@ -246,21 +246,15 @@ export function museCodeUsageModels(raw: unknown): MuseCodeModelUsage[] | null {
 }
 
 export function museCodeTokenUsage(models: MuseCodeModelUsage[] | null): CliTokenUsage | null {
-  // The legacy total has no unknown representation. With nonzero or absent cache/reasoning
-  // we cannot derive it without inventing their inclusion convention. Preserve native fields.
-  if (
-    !models?.length ||
-    models.some(
-      (m) =>
-        m.inputTokens === null ||
-        m.outputTokens === null ||
-        m.cachedTokens !== 0 ||
-        m.reasoningTokens !== 0,
-    )
-  )
+  // Zero cache makes input unambiguous. Unknown output/reasoning inclusion stays unpriced;
+  // native counters remain in the collector and raw stream, not in persisted normalized usage.
+  if (!models?.length || models.some((m) => m.inputTokens === null || m.cachedTokens !== 0))
     return null;
   const inputTokens = models.reduce((sum, m) => sum + m.inputTokens!, 0);
-  const outputTokens = models.reduce((sum, m) => sum + m.outputTokens!, 0);
-  if (!Number.isSafeInteger(inputTokens + outputTokens)) return null;
-  return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, cacheReadTokens: 0 };
+  const outputTokens = models.some((m) => m.outputTokens === null || m.reasoningTokens !== 0)
+    ? null
+    : models.reduce((sum, m) => sum + m.outputTokens!, 0);
+  const totalTokens = inputTokens + (outputTokens ?? 0);
+  if (!Number.isSafeInteger(totalTokens)) return null;
+  return { inputTokens, outputTokens, totalTokens, cacheReadTokens: 0 };
 }

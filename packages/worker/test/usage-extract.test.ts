@@ -114,14 +114,40 @@ describe('Muse measured usage fields', () => {
     expect(museCodeUsageModels({ models: [{}] })?.[0]?.inputTokens).toBeNull();
     expect(museCodeTokenUsage(museCodeUsageModels({ models: [{}] }))).toBeNull();
   });
+  it.each([{ cached_tokens: 10, reasoning_tokens: 0 }])(
+    'does not invent inclusion semantics (%j)',
+    (fields) => {
+      const models = museCodeUsageModels({
+        models: [{ model: 'label', input_tokens: 20, output_tokens: 4, ...fields }],
+      });
+      expect(models?.[0]?.inputTokens).toBe(20);
+      expect(museCodeTokenUsage(models)).toBeNull();
+    },
+  );
+});
+
+describe('Muse partial normalized usage', () => {
   it.each([
-    { cached_tokens: 10, reasoning_tokens: 0 },
-    { cached_tokens: 0, reasoning_tokens: 2 },
-  ])('does not invent inclusion semantics (%j)', (fields) => {
-    const models = museCodeUsageModels({
-      models: [{ model: 'label', input_tokens: 20, output_tokens: 4, ...fields }],
-    });
-    expect(models?.[0]?.inputTokens).toBe(20);
-    expect(museCodeTokenUsage(models)).toBeNull();
+    { output_tokens: 4, reasoning_tokens: 2 },
+    { reasoning_tokens: 0 },
+    { output_tokens: 4 },
+  ])('keeps safe input with unknown output (%j)', (fields) => {
+    expect(
+      museCodeTokenUsage(
+        museCodeUsageModels({ models: [{ input_tokens: 20, cached_tokens: 0, ...fields }] }),
+      ),
+    ).toEqual({ inputTokens: 20, outputTokens: null, totalTokens: 20, cacheReadTokens: 0 });
+  });
+  it('keeps a mixed model snapshot output unknown', () => {
+    expect(
+      museCodeTokenUsage(
+        museCodeUsageModels({
+          models: [
+            { input_tokens: 20, output_tokens: 4, cached_tokens: 0, reasoning_tokens: 0 },
+            { input_tokens: 10, output_tokens: 3, cached_tokens: 0, reasoning_tokens: 2 },
+          ],
+        }),
+      ),
+    ).toEqual({ inputTokens: 30, outputTokens: null, totalTokens: 30, cacheReadTokens: 0 });
   });
 });

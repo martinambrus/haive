@@ -817,9 +817,10 @@ use a UTF-8 decoder; live usage polling leaves partial JSON lines intact.
 
 Usage snapshots replace earlier counters. Native model entries retain missing
 counters as null and measured echo zeroes as zero. Cache/reasoning inclusion is
-**unknown**: normalized totals are available only when both buckets are explicitly
-zero and input/output are known; otherwise native fields remain available from the
-collector and retained raw stream, while normalized usage is null. Per-request
+**unknown**: with zero cache and known input, normalized input is retained; output
+is null (unpriced) unless output is known and reasoning is explicitly zero. With
+nonzero or missing cache, or missing input, normalized usage is null. Native fields
+remain available from the collector and retained raw stream. Per-request
 usage, context size and served model remain unknown. Model labels in `run.usage`
 are retained as billed evidence, never served identity; requested comes from argv.
 The existing provider-independent invocation insertion stamps `haive_build`.
