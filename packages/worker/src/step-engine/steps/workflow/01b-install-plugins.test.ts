@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import { configService, CONFIG_KEYS } from '@haive/shared';
 import {
   cp,
@@ -21,6 +23,24 @@ await vi.hoisted(async () => {
   process.env.HOST_REPO_ROOT = tmpdir();
   process.env.REPO_STORAGE_ROOT = tmpdir();
 });
+const dockerBoundary = vi.hoisted(() => ({
+  calls: [] as { args: string[]; env: NodeJS.ProcessEnv }[],
+}));
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<object>()),
+  spawn: (_command: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      stdin: new PassThrough(),
+      kill: vi.fn(),
+      pid: undefined,
+    });
+    dockerBoundary.calls.push({ args, env: options.env ?? {} });
+    queueMicrotask(() => child.emit('close', 0));
+    return child;
+  },
+}));
 const appendStepWarning = vi.fn();
 const resolveInvocationWorkerTree = vi.fn();
 const resolveDdevWorkspace = vi.fn();
@@ -1097,6 +1117,39 @@ describe('contract-2 plugin evidence binding', () => {
     expect(out.composedLspProviderHash).toMatch(/^[a-f0-9]{64}$/);
     expect(out.composedLspFilesHash).toBeNull();
     expect(out.skipped).toBe(false);
+  });
+  it('keeps plugin provider headers off Docker argv and in the child env', async () => {
+    const { c, provider } = composedContext();
+    const value = randomBytes(16).toString('hex');
+    provider.envVars = { ANTHROPIC_CUSTOM_HEADERS: value };
+    await installPluginsStep.apply(c, {
+      detected: await installPluginsStep.detect!(c),
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(runInSandbox.mock.calls.length).toBeGreaterThan(0);
+    const { runInSandbox: realRun } = await vi.importActual<
+      typeof import('../../../sandbox/sandbox-runner.js')
+    >('../../../sandbox/sandbox-runner.js');
+    for (const [spec] of runInSandbox.mock.calls) {
+      dockerBoundary.calls.length = 0;
+      await realRun(
+        {
+          command: spec.command,
+          args: spec.args,
+          env: spec.env,
+          privateEnvNames: spec.privateEnvNames,
+        },
+        { image: 'local-fixture' },
+      );
+      const call = dockerBoundary.calls.find((c) => ['run', 'create'].includes(c.args[0]!));
+      expect(call).toBeDefined();
+      expect(call!.args.includes('ANTHROPIC_CUSTOM_HEADERS')).toBe(true);
+      expect(call!.args[call!.args.indexOf('ANTHROPIC_CUSTOM_HEADERS') - 1]).toBe('-e');
+      expect(call!.args.join('\0').includes(value)).toBe(false);
+      expect(call!.env.ANTHROPIC_CUSTOM_HEADERS === value).toBe(true);
+    }
   });
   it('refuses a provider changed while the plugin form was parked', async () => {
     const { c, provider } = composedContext();

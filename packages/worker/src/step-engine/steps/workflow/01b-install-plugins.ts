@@ -39,6 +39,7 @@ import { resolveSecretMasks } from '../../../queues/cli-exec/secret-mask.js';
 import { repoGitDataBoundary } from '../../../queues/cli-exec/gitfile-mask.js';
 import { haiveDataBoundary } from '../../../queues/cli-exec/haive-data-boundary.js';
 import { worktreesBoundary } from '../../../queues/cli-exec/worktrees-boundary.js';
+import { providerPrivateEnvNames } from '../../../cli-adapters/private-env.js';
 import { providerPlainEnv } from '../../../secrets/provider-secrets.js';
 
 function phpPluginWarning(provider: Pick<CliProviderRecord, 'name' | 'label'>): string {
@@ -395,6 +396,7 @@ export const installPluginsStep: StepDefinition<InstallPluginsDetect, InstallPlu
         // Claude root options must precede plugin subcommands.
         args: [...policy.args, ...cmd.args],
         env,
+        privateEnvNames: providerPrivateEnvNames(env, {}),
         timeoutMs: 180_000,
       };
       if (wrapperContent) runSpec.wrapperContent = wrapperContent;
