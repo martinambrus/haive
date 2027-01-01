@@ -313,6 +313,9 @@ interface VerifyGateDetect {
     mailpitUrl?: string | null;
     reason?: string;
     acquisitionFailed?: boolean;
+    /** A probe can lose its evidence while the desktop stays available for manual testing. */
+    probeStatus?: 'unsettled' | 'incomplete' | 'failed';
+    httpStatus?: number;
     /** The project's database could not be restored: a recommendation never approves past it. */
     restoreFailed?: boolean;
     consoleErrors?: string[];
@@ -548,35 +551,70 @@ function liteCheck(c?: StoredCheck): LiteCheck | null {
 
 function liveBrowserAfterNavigation(
   ctx: StepContext,
-  nav: RunnerExecResult,
+  nav: RunnerExecResult & { timedOut?: boolean; complete?: boolean },
   urls: { appUrl: string; mailpitUrl?: string | null },
 ): VerifyGateDetect['liveBrowser'] {
+  const desktop = { available: true, ...urls };
   const report = nav.exitCode === 0 ? extractReport(nav.output) : null;
-  // The probe catches a failed goto and exits zero. A page that did respond can still
-  // have console or network errors worth showing, and a same-document visit can pass without a status.
-  if (!report || typeof report.passed !== 'boolean' || (!report.passed && !report.httpStatus)) {
+  // DDEV reports a deadline explicitly. The app runner marks any cut output incomplete.
+  const incomplete = nav.timedOut || nav.complete === false;
+  if (incomplete || typeof report?.passed !== 'boolean') {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, exitCode: nav.exitCode, incomplete },
+      'gate-2 browser navigation probe unavailable',
+    );
+    return {
+      ...desktop,
+      probeStatus: incomplete ? 'incomplete' : 'failed',
+      reason: incomplete
+        ? 'The browser navigation probe did not finish. Verify the page manually.'
+        : 'The browser navigation probe returned no usable report. The page could not be verified.',
+    };
+  }
+  const toList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+  const consoleErrors = toList(report.consoleErrors);
+  const networkErrors = toList(report.networkErrors);
+  // A reused runner may still have the old probe. Its goto catch writes this marker,
+  // while a same-document visit can report page errors without an HTTP response.
+  const legacyFailure =
+    !report.navigation && !report.passed && !report.httpStatus
+      ? consoleErrors.find((line) => line.startsWith('Navigation failed: '))
+      : undefined;
+  if (
+    report.navigation === 'timeout' ||
+    legacyFailure?.startsWith('Navigation failed: Navigation timeout')
+  ) {
+    const status =
+      typeof report.httpStatus === 'number' && report.httpStatus > 0
+        ? report.httpStatus
+        : undefined;
+    return {
+      ...desktop,
+      probeStatus: 'unsettled',
+      httpStatus: status,
+      reason: status
+        ? `The page returned HTTP ${status} but did not settle before the timeout. Verify it manually.`
+        : 'The page did not settle before the timeout. Verify it manually.',
+    };
+  }
+  if (
+    report.navigation === 'failed' ||
+    legacyFailure ||
+    report.httpStatus === 0 ||
+    (!report.passed && !report.httpStatus && !consoleErrors.length && !networkErrors.length)
+  ) {
     ctx.logger.warn(
       { taskId: ctx.taskId, exitCode: nav.exitCode },
       'gate-2 browser navigation failed',
     );
     return {
-      available: false,
-      appUrl: null,
-      acquisitionFailed: true,
-      reason:
-        !report || typeof report.passed !== 'boolean'
-          ? 'The browser navigation probe returned no usable report. The page could not be verified.'
-          : 'Browser navigation failed before the requested page could be verified.',
+      ...desktop,
+      probeStatus: 'failed',
+      reason: 'Browser navigation failed before the requested page could be verified.',
     };
   }
-  const toList = (v: unknown): string[] =>
-    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-  return {
-    available: true,
-    ...urls,
-    consoleErrors: toList(report.consoleErrors),
-    networkErrors: toList(report.networkErrors),
-  };
+  return { ...desktop, consoleErrors, networkErrors };
 }
 
 function smokeUnavailable(smoke: VerifyGateDetect['runtimeSmoke']): boolean {
@@ -917,7 +955,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
     // The browser choice, target and saved address come from Haive before either runner starts.
-    let acquiring: 'state' | 'app' | 'ddev' | 'navigation' | null = 'state';
+    let acquiring: 'state' | 'app' | 'ddev' | null = 'state';
+    let navigationUrls: { appUrl: string; mailpitUrl?: string | null } | undefined;
     let directChosen = false;
     let directAccess = false;
     try {
@@ -961,15 +1000,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
           const mailpitUrl = (await ddevMailpitUrls(handle))?.http ?? null;
-          acquiring = 'navigation';
+          navigationUrls = { appUrl, mailpitUrl };
           const nav = await runnerExec(
             handle,
             `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
-            {
-              timeoutMs: 30_000,
-            },
+            { timeoutMs: 60_000 },
           );
-          liveBrowser = liveBrowserAfterNavigation(ctx, nav, { appUrl, mailpitUrl });
+          liveBrowser = liveBrowserAfterNavigation(ctx, nav, navigationUrls);
         } else {
           const { boot, imageTag } = target;
           acquiring = 'app';
@@ -989,13 +1026,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           await restoreAppRunnerBrowserWindow(ctx.taskId);
           const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
           const appUrl = liveAppUrl('app-runner', live, recorded, setupUrls) ?? live;
-          acquiring = 'navigation';
+          navigationUrls = { appUrl };
           const nav = await appRunnerExec(
             handle,
             `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
-            { timeoutMs: 30_000 },
+            { timeoutMs: 60_000 },
           );
-          liveBrowser = liveBrowserAfterNavigation(ctx, nav, { appUrl });
+          liveBrowser = liveBrowserAfterNavigation(ctx, nav, navigationUrls);
         }
       }
     } catch (err) {
@@ -1023,7 +1060,6 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           (err.reason === 'restore_failed' && err.replayFailure === undefined));
       const acquisitionFailed =
         acquiring === 'state' ||
-        acquiring === 'navigation' ||
         collision ||
         useGenericReason ||
         (acquiring === 'ddev' &&
@@ -1034,16 +1070,16 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         ((err instanceof DdevRestoreRefused && err.reason === 'restore_failed') ||
           err instanceof DdevSnapshotRestoreError);
       liveBrowser = {
-        available: false,
-        appUrl: null,
+        ...(navigationUrls && !collision
+          ? { available: true, ...navigationUrls, probeStatus: 'failed' as const }
+          : { available: false, appUrl: null }),
         ...(acquisitionFailed && { acquisitionFailed: true }),
         ...(restoreFailed && { restoreFailed: true }),
-        reason:
-          acquiring === 'navigation'
-            ? 'The browser navigation probe could not run. The page could not be verified.'
-            : useGenericReason
-              ? 'The runner was unavailable. Runtime health was not verified.'
-              : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+        reason: navigationUrls
+          ? 'The browser navigation probe could not run. The page could not be verified.'
+          : useGenericReason
+            ? 'The runner was unavailable. Runtime health was not verified.'
+            : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
       };
     }
 
@@ -1724,11 +1760,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       title: 'Gate 2: Verification approval',
       description:
         'Review the verification results below, then approve to continue to the commit gate or reject to iterate on the implementation.',
-      ...(detected.liveBrowser?.available === false && detected.liveBrowser.reason
+      ...(detected.liveBrowser?.reason
         ? {
             infoSections: [
               {
-                title: 'Live browser unavailable',
+                title: detected.liveBrowser.available
+                  ? 'Live browser navigation'
+                  : 'Live browser unavailable',
                 body: fenced(scrubBootOutput(detected.liveBrowser.reason)),
                 defaultOpen: true,
               },
@@ -1760,6 +1798,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             !cAudit?.incomplete &&
             adversarialOk &&
             !detected.liveBrowser?.acquisitionFailed &&
+            detected.liveBrowser?.probeStatus !== 'failed' &&
             !detected.liveBrowser?.restoreFailed &&
             runtimeSmokeOk &&
             houseRulesOk

@@ -10,8 +10,10 @@ export interface BrowserReport {
   bodyText?: string;
   /** Character limit used by the default probe, absent on older runners. */
   bodyTextLimit?: number;
-  /** Null also covers same-document navigation and a timeout waiting for network
-   *  idle after a response. Legacy reports may omit the field entirely. */
+  /** Only newer desktop probes distinguish goto from page errors. */
+  navigation?: 'settled' | 'timeout' | 'failed';
+  /** Null covers same-document navigation and, on older probes, a timeout
+   *  after a response. Legacy reports may omit the field entirely. */
   httpStatus?: number | null;
   consoleErrors: string[];
   consoleWarnings: string[];

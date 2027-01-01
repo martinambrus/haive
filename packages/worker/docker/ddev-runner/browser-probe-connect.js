@@ -83,6 +83,16 @@ async function run() {
       networkErrors.push(req.url() + ' ' + (req.failure()?.errorText || 'unknown'));
     });
 
+    // goto can time out waiting for network idle after the document arrived.
+    // Subrequests and iframe navigations must not replace the main document status.
+    let documentStatus = null;
+    page.on('response', (response) => {
+      const request = response.request();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        documentStatus = response.status();
+      }
+    });
+    let navigation = 'settled';
     let httpStatus = null;
     let directGet = false;
     try {
@@ -94,6 +104,8 @@ async function run() {
         !resp.request().redirectChain().length &&
         page.url() === new URL(url).href;
     } catch (err) {
+      navigation = err instanceof puppeteer.TimeoutError ? 'timeout' : 'failed';
+      if (navigation === 'timeout') httpStatus = documentStatus;
       consoleMessages.push({ level: 'error', text: 'Navigation failed: ' + err.message });
     }
 
@@ -123,7 +135,8 @@ async function run() {
         ...(comparison ? { comparison: 1, finalUrl: page.url() } : { bodyTextLimit }),
         pageTitle: title,
         bodyText: reportedBody,
-        httpStatus: httpStatus,
+        navigation,
+        httpStatus,
         consoleErrors: errors.slice(0, 50),
         consoleWarnings: warnings.slice(0, 50),
         networkErrors: networkErrors.slice(0, 50),

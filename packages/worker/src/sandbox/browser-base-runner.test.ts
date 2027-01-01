@@ -266,9 +266,10 @@ it('aborts a blocked boot and releases the reservation after teardown', async ()
   expect(release).toHaveBeenCalledOnce();
 });
 
-it.each([true, false])(
-  'runs the shipped probe without taking the human tab in comparison mode (%s)',
-  async (comparison) => {
+it.each(['comparison', 'live', 'timeout'])(
+  'runs the shipped probe in %s mode and only takes the human tab for live visits',
+  async (mode) => {
+    const comparison = mode === 'comparison';
     const url = 'http://localhost:3000/install';
     const close = vi.fn(),
       recordHumanTab = vi.fn(),
@@ -277,6 +278,8 @@ it.each([true, false])(
       deny = vi.fn(async () => {});
     const context = { id: 'isolated', close };
     const frame = {};
+    class TimeoutError extends Error {}
+    let response: ((reply: unknown) => void) | undefined;
     let intercept: ((request: unknown) => void) | undefined;
     const request = {
       url: () => url,
@@ -296,8 +299,18 @@ it.each([true, false])(
       setRequestInterception: vi.fn(),
       on: (event: string, handler: typeof intercept) => {
         if (event === 'request') intercept = handler;
+        if (event === 'response') response = handler;
       },
       goto: async () => {
+        if (mode === 'timeout') {
+          response?.({ request: () => request, status: () => 200 });
+          response?.({ request: () => ({ ...request, frame: () => ({}) }), status: () => 404 });
+          response?.({
+            request: () => ({ ...request, isNavigationRequest: () => false }),
+            status: () => 502,
+          });
+          throw new TimeoutError('Navigation timeout of 30000 ms exceeded');
+        }
         intercept?.({ ...request, method: () => 'POST' });
         intercept?.(request);
         intercept?.({ ...request, url: () => 'https://external.invalid' });
@@ -332,10 +345,21 @@ it.each([true, false])(
         },
         console: { log, error: vi.fn() },
         require: (name: string) =>
-          name === 'puppeteer-core' ? { connect: async () => browser } : { recordHumanTab },
+          name === 'puppeteer-core'
+            ? { TimeoutError, connect: async () => browser }
+            : { recordHumanTab },
       });
       return JSON.parse(log.mock.lastCall![0]);
     };
+    if (mode === 'timeout') {
+      expect(await run('/repos/task')).toMatchObject({
+        navigation: 'timeout',
+        httpStatus: 200,
+        passed: false,
+        directGet: false,
+      });
+      return;
+    }
     expect(await run('/repos/task')).toMatchObject({
       directGet: true,
       httpStatus: 503,

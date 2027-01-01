@@ -142,22 +142,28 @@ const rejection = (run: () => Promise<unknown>) =>
     (e: unknown) => e,
   );
 
-async function expectAcquisitionFailure(reason?: string) {
-  const detected = await detect();
-  expect(detected.liveBrowser).toMatchObject({ available: false, acquisitionFailed: true });
+type Detected = Awaited<ReturnType<typeof detect>>;
+
+function formWithPassingChecks(detected: Detected) {
   const green = { ran: true, passed: true, output: '' };
-  const form = gate2VerifyApprovalStep.form!(ctx, {
+  return gate2VerifyApprovalStep.form!(ctx, {
     ...detected,
     allPassed: true,
     verify: { test: green, lint: green, typecheck: green },
   })!;
+}
+
+const rejectGate = (detected: Detected) =>
+  gate2VerifyApprovalStep.apply(ctx, { detected, formValues: { decision: 'reject' } } as never);
+
+async function expectAcquisitionFailure(reason?: string) {
+  const detected = await detect();
+  expect(detected.liveBrowser).toMatchObject({ available: false, acquisitionFailed: true });
+  const form = formWithPassingChecks(detected);
   expect.soft(form.fields.find((field) => field.id === 'decision')).toMatchObject({
     default: 'reject',
   });
-  const output = await gate2VerifyApprovalStep.apply(ctx, {
-    detected,
-    formValues: { decision: 'reject' },
-  } as never);
+  const output = await rejectGate(detected);
   expect(output.runtimeErrors).toBe('');
   if (reason)
     expect(form.infoSections).toContainEqual(
@@ -170,9 +176,77 @@ async function expectAcquisitionFailure(reason?: string) {
 }
 
 function navigationControls(exec: typeof m.runnerExec) {
+  it('allows the probe to finish after the 30 second goto deadline', async () => {
+    await detect();
+    expect(exec.mock.lastCall?.[2]).toMatchObject({ timeoutMs: 60_000 });
+  });
+
+  it('keeps the document response when the page did not settle', async () => {
+    exec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({
+        navigation: 'timeout',
+        passed: false,
+        httpStatus: 200,
+        consoleErrors: ['Navigation failed: Navigation timeout of 30000 ms exceeded'],
+        networkErrors: [],
+      }),
+    });
+    const detected = await detect();
+    expect(detected.liveBrowser).toMatchObject({
+      available: true,
+      httpStatus: 200,
+      probeStatus: 'unsettled',
+    });
+    const form = formWithPassingChecks(detected);
+    expect(form.infoSections?.[0]?.body).toMatch(/HTTP 200.*did not settle/);
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: 'approve',
+    });
+    expect((await rejectGate(detected)).runtimeErrors).toBe('');
+  });
+
+  it('keeps the desktop when the exec is killed by its limit', async () => {
+    exec.mockResolvedValueOnce({
+      exitCode: 1,
+      output: 'private detail',
+      ...(exec === m.runnerExec ? { killed: true, timedOut: true } : { complete: false }),
+    });
+    const detected = await detect();
+    expect(detected.liveBrowser).toMatchObject({
+      available: true,
+      appUrl: expect.any(String),
+      probeStatus: 'incomplete',
+    });
+    const form = formWithPassingChecks(detected);
+    expect(form.infoSections?.[0]?.body).toContain('did not finish');
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: 'approve',
+    });
+    expect((await rejectGate(detected)).runtimeErrors).toBe('');
+    expect(JSON.stringify([detected.liveBrowser, warn.mock.calls])).not.toContain('private detail');
+  });
+
+  it.each([true, false])('keeps same-document evidence with passed=%s', async (passed) => {
+    const consoleErrors = passed ? [] : ['script error'];
+    exec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({ passed, httpStatus: null, consoleErrors, networkErrors: [] }),
+    });
+    const detected = await detect();
+    expect(detected.liveBrowser).toMatchObject({ available: true, consoleErrors });
+    const form = formWithPassingChecks(detected);
+    expect(form.infoSections).toBeUndefined();
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: 'approve',
+    });
+    if (!passed) expect((await rejectGate(detected)).runtimeErrors).toContain('script error');
+  });
+
   it.each([
     ['refused exec', 1, successfulNavigation.output],
     ['missing report', 0, ''],
+    ['thrown error', null, 'private detail'],
     [
       'failed page load',
       0,
@@ -183,20 +257,25 @@ function navigationControls(exec: typeof m.runnerExec) {
         networkErrors: ['private detail'],
       }),
     ],
-  ] as const)('rejects unusable navigation evidence from a %s', async (_case, exitCode, output) => {
-    exec.mockResolvedValueOnce({ exitCode, output });
-    const browser = await expectAcquisitionFailure('navigation');
-    expect(browser?.appUrl).toBeNull();
-    expect(browser?.consoleErrors).toBeUndefined();
-    expect(browser?.networkErrors).toBeUndefined();
-    expect(JSON.stringify([browser, warn.mock.calls])).not.toContain('private detail');
-  });
-
-  it('rejects unusable navigation evidence when the probe throws', async () => {
-    exec.mockRejectedValueOnce(new Error('private detail'));
-    const browser = await expectAcquisitionFailure('navigation');
-    expect(JSON.stringify([browser, warn.mock.calls])).not.toContain('private detail');
-  });
+  ] as const)(
+    'keeps the desktop but rejects unusable evidence from a %s',
+    async (_case, exitCode, output) => {
+      if (exitCode === null) exec.mockRejectedValueOnce(new Error(output));
+      else exec.mockResolvedValueOnce({ exitCode, output });
+      const detected = await detect();
+      const browser = detected.liveBrowser;
+      expect(browser).toMatchObject({ available: true, appUrl: expect.any(String) });
+      expect(browser?.consoleErrors).toBeUndefined();
+      expect(browser?.networkErrors).toBeUndefined();
+      const form = formWithPassingChecks(detected);
+      expect(form.infoSections?.[0]?.title).toBe('Live browser navigation');
+      expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+        default: 'reject',
+      });
+      expect((await rejectGate(detected)).runtimeErrors).toBe('');
+      expect(JSON.stringify([browser, warn.mock.calls])).not.toContain('private detail');
+    },
+  );
 
   it('keeps diagnostics when navigation succeeds but the page reports errors', async () => {
     const errors = { consoleErrors: ['script error'], networkErrors: ['missing resource'] };
