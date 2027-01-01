@@ -172,7 +172,7 @@ const h = vi.hoisted(() => {
       return state.registry.delete(key) ? 1 : 0;
     },
   };
-  return { state, docker, redis };
+  return { state, docker: vi.fn(docker), redis };
 });
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -272,6 +272,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  h.docker.mockClear();
   h.state.containers.clear();
   h.state.registry.clear();
   h.state.calls.length = 0;
@@ -737,19 +738,34 @@ describe('editor inspect failures', () => {
   });
 });
 
-it.each([true, false])('refuses an unremoved idle editor with stopFails=%s', async (stopFails) => {
+it('forces removal after a failed idle stop and confirms the editor is gone', async () => {
   seed(taskEditor, {});
-  h.state.stopFails = stopFails;
+  h.state.stopFails = true;
+  const name = ideRunnerName(TASK);
+  await expect(stopIdeRunner(TASK)).resolves.toBe(true);
+  expect(h.docker).toHaveBeenCalledWith(
+    'docker',
+    ['stop', '--time', '10', name],
+    expect.anything(),
+  );
+  expect(h.docker).toHaveBeenCalledWith('docker', ['rm', '-f', '-v', name], expect.anything());
+  expect(h.state.containers.has(name)).toBe(false);
+});
+
+it('refuses an idle editor that remains after forced removal fails', async () => {
+  seed(taskEditor, {});
   h.state.removal = 'failed';
   await expect(stopIdeRunner(TASK)).resolves.toBe(false);
-  expect(h.state.containers.get(ideRunnerName(TASK))?.running).toBe(stopFails);
+  expect(h.state.containers.get(ideRunnerName(TASK))?.running).toBe(false);
 });
 
 it.each(['stop', 'rm'])('reports a typed error when strict %s fails', async (verb) => {
   seed(taskEditor, {});
   h.state.stopFails = verb === 'stop';
-  h.state.removal = 'failed';
-  await expect(stopIdeRunner(TASK, true)).rejects.toBeInstanceOf(RunnerProbeError);
+  if (verb === 'rm') h.state.removal = 'failed';
+  const stopped = stopIdeRunner(TASK, true);
+  await expect(stopped).rejects.toBeInstanceOf(RunnerProbeError);
+  await expect(stopped).rejects.toThrow(`Could not remove editor ${ideRunnerName(TASK)}`);
   expect(h.state.containers.has(ideRunnerName(TASK))).toBe(true);
 });
 
@@ -763,7 +779,11 @@ it('accepts a concurrent removal and an already absent editor', async () => {
 it('keeps repository editor data until container removal succeeds', async () => {
   seed(repositoryEditor, {});
   h.state.removal = 'failed';
-  await expect(killRepoIdeRunner(REPO)).rejects.toBeInstanceOf(RunnerProbeError);
+  const removal = killRepoIdeRunner(REPO);
+  await expect(removal).rejects.toBeInstanceOf(RunnerProbeError);
+  await expect(removal).rejects.toThrow(
+    `Could not remove editor ${ideRunnerName(repositoryEditor.session)}`,
+  );
   expect(mutations()).toEqual([`stop ${ideRunnerName(repositoryEditor.session)}`]);
   h.state.removal = 'ok';
   await expect(killRepoIdeRunner(REPO)).resolves.toBe(true);

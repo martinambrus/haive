@@ -19,12 +19,16 @@ export class RunnerProbeDiagnosis extends Error {}
 export class RunnerProbeError extends Error {
   readonly retryable = true;
 
-  constructor(name: string, cause: unknown) {
+  constructor(
+    name: string,
+    cause: unknown,
+    readonly reason: 'probe' | 'editor_removal' = 'probe',
+  ) {
     super(
-      `Cannot determine whether runner ${name} exists or is running. Retry when Docker is available.`,
-      {
-        cause,
-      },
+      reason === 'editor_removal'
+        ? `Could not remove editor ${name}. Retry after checking the container.`
+        : `Cannot determine whether runner ${name} exists or is running. Retry when Docker is available.`,
+      { cause },
     );
     this.name = 'RunnerProbeError';
   }
