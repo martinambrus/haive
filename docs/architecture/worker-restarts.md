@@ -612,8 +612,8 @@ run; queued invocations on failed tasks remain refused, including summaries. See
 
 Unreadable queued budget admissions record `task.budget_unreadable` for Activity.
 The job's durable `budgetUnreadableEventId` is the event primary key, so poll and
-restart redelivery cannot duplicate that invocation's hold episode. Successful
-admission clears it; observation failures still defer. See the task-budget topic
+restart redelivery cannot duplicate that invocation's hold episode. A successful
+budget evaluation on an unpaused, unlatched task clears it; observation failures still defer. See the task-budget topic
 for payload and banner semantics.
 
 **START claims the task, or does nothing.** `claimTaskStart` moves only a `queued` task to
