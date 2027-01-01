@@ -136,8 +136,9 @@ which has no business carrying a statistics concern. Doing it in the browser was
 Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions but
 no reliable provider name or auth mode. The task card and Money label the null group
 **No provider (deleted or never dispatched)** with an unknown cost basis. Both billed and notional snapshots still
-count. For tokens, `/summary`, `/timeline` and `/steps` use the shared unknown-provider
-fallback (exclusive input), which can overcount cached input from a deleted inclusive reporter.
+count. For tokens, `/summary`, `/timeline` and `/steps` take the group's recorded `totalTokens`,
+because its input convention is lost with the provider, and leave the group out of both sides of
+the cache hit ratio.
 
 Every bar in that card — the window total included — shares one left edge and one
 `tokenSegments` definition. Each is normalised to its OWN total, so the card compares
