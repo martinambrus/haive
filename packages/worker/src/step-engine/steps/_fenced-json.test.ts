@@ -201,6 +201,13 @@ describe('agent report selection', () => {
     expect(report(broken)).toEqual(parseJsonLooseValidated(broken, accept));
   });
 
+  it('does not anchor a cut report on a later config fence during quote repair', () => {
+    const broken = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"the "{" char"}]';
+    const text = [draft, broken, '```json', '{"config":true}', '```'].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toBeNull();
+  });
+
   it('rejects a draft even when an unrepairable tail contains no complete report', () => {
     const broken = '{"path":"bad","snippet":"if (a) { send({"other": "x"})';
     expect(parseJsonLoose(broken)).toBeNull();
