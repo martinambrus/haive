@@ -44,7 +44,7 @@ import {
   unregisteredGitlinks,
   unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
-import { and, asc, desc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { schema, isUniqueViolation, type Database } from '@haive/database';
 import {
@@ -178,7 +178,7 @@ import {
   relUnder,
   removeEmptyDirectoryIfNoFollow,
 } from '@haive/shared/fs-safe';
-import { cleanupLevelWorktrees, taskCreatedDagWorktree } from '../repo/dag-worktree-cleanup.js';
+import { cleanupLevelWorktrees } from '../repo/dag-worktree-cleanup.js';
 import { withDagWorktree } from '../repo/dag-worktree-section.js';
 import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
@@ -329,12 +329,73 @@ async function checkIssueAdoption(
   const rel = relUnder(ctx.repoPath, worktreePath);
   const dir = await lstatNoFollow(ctx.repoPath, rel, { strict: true, bigint: true });
   if (dir?.kind !== 'directory') throw new Error('DAG worktree directory unavailable');
-  const checkout = { issueKey: issue.issueKey, branchName, worktreePath };
-  if (await taskCreatedDagWorktree(ctx.db, ctx.taskId, checkout, dir.stats)) return;
+  // The device number can change on remount. Cleanup keeps its stricter identity check
+  // and never uses an adoption record as permission to remove a checkout.
+  const checkout = {
+    issueId: issue.id,
+    issueKey: issue.issueKey,
+    branch: branchName,
+    worktreePath,
+    ino: String(dir.stats.ino),
+    birthtimeNs: String(dir.stats.birthtimeNs),
+  };
+  const history = await pass.db.query.taskEvents.findMany({
+    where: and(
+      eq(schema.taskEvents.taskId, ctx.taskId),
+      inArray(schema.taskEvents.eventType, [
+        'dag_issue.worktree_create',
+        'dag_issue.worktree_created',
+        'dag_issue.worktree_adopted',
+        'dag_issue.worktree_cleanup',
+      ]),
+    ),
+    columns: { eventType: true, payload: true },
+  });
+  const prior = history.filter(({ payload }) => payload?.branch === branchName);
+  const recorded = (type: string) =>
+    prior.some(
+      ({ eventType, payload }) =>
+        eventType === type &&
+        payload?.worktreePath === worktreePath &&
+        payload.issueKey === checkout.issueKey &&
+        payload.ino === checkout.ino &&
+        payload.birthtimeNs === checkout.birthtimeNs,
+    );
+  // After removal a redelivery has no authority over a replacement with the same name.
+  if (!prior.some(({ payload }) => payload?.removed === true)) {
+    if (
+      recorded('dag_issue.worktree_adopted') ||
+      (recorded('dag_issue.worktree_create') && recorded('dag_issue.worktree_created'))
+    )
+      return;
+
+    // Pre-journal coders can leave edits behind. Both resets supersede their runs
+    // but keep the step and title even when the issue loses its invocation pointer.
+    const coder = await pass.db.query.cliInvocations.findFirst({
+      where: and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        eq(schema.cliInvocations.taskStepId, pass.current.id),
+        eq(schema.cliInvocations.mode, 'dag_parallel'),
+        eq(schema.cliInvocations.agentTitle, issueAgentTitle(issue, 'Coder')),
+      ),
+      columns: { id: true },
+    });
+    if (coder) return;
+  }
 
   // After the coder writes, the whole-tree commit cannot distinguish local edits from its work.
   const changes = await readUncommittedChanges(worktreePath, 0);
-  if (changes?.count === 0) return;
+  if (changes?.count === 0) {
+    // Setup can leave untracked files even if the worker dies before publishing the path.
+    await ownedDagWrite(pass.db, pass.current.id, (tx) =>
+      tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'dag_issue.worktree_adopted',
+        payload: checkout,
+      }),
+    );
+    return;
+  }
   const reason = changes ? 'It has uncommitted changes.' : 'Cannot confirm that it is clean.';
   const errorMessage =
     `Cannot write to the DAG worktree at ${code(rel)} for issue ${code(issue.issueKey)}. ${reason} ` +
