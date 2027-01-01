@@ -1,7 +1,7 @@
 import { assertWorktreeRestored, keptForSharer } from './worktree-restore.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { logger } from '@haive/shared';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { lstatNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
@@ -127,16 +127,19 @@ export async function removeTaskWorktree(
   // Safe delete only: `-d` refuses a branch with unmerged commits, so a task
   // cancelled after 10-gate-3-commit keeps its work on the branch. Must follow the
   // worktree removal — git will not delete a branch that is still checked out.
-  let branchDeleted = false;
-  if (removal.removed && repoRoot && branch) {
-    try {
-      await gitExec(['-C', repoRoot, 'branch', '-d', branch]);
-      branchDeleted = true;
-    } catch (err) {
-      logger.info({ err, branch }, 'branch not deleted (unmerged or missing); left in place');
-    }
-  }
+  const branchDeleted =
+    removal.removed && repoRoot && branch ? await deleteMergedBranch(repoRoot, branch) : false;
   return { ...removal, branch, branchDeleted };
+}
+
+export async function deleteMergedBranch(repoRoot: string, branch: string): Promise<boolean> {
+  try {
+    await gitExec(['-C', repoRoot, 'branch', '-d', '--', branch]);
+    return true;
+  } catch (err) {
+    logger.info(safeErrorDetails(err), 'branch not deleted (unmerged or missing); left in place');
+    return false;
+  }
 }
 
 /** The IO half of {@link removeTaskWorktree}, split out so the branching is unit-testable against a

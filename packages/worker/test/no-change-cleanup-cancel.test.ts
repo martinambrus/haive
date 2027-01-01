@@ -245,6 +245,7 @@ beforeEach(() => {
   };
   const db = {
     query: {
+      taskDagIssues: { findMany: async () => [] },
       tasks: {
         findMany: async () => [],
         // Only the deferred cleanup's own lookup reads ended rows (and asks for the path):
@@ -348,6 +349,21 @@ it('removes an unstaged worktree before reporting merges left open in it', async
   );
   expect(h.calls.at(-1)).toBe('task.cancel_finished');
 });
+it('records a retained issue before finishing cancellation when ownership cannot be confirmed', async () => {
+  h.journal = [];
+  vi.spyOn(h.db.query.taskDagIssues, 'findMany').mockResolvedValue([
+    { id: 'issue', issueKey: 'A', worktreePath: '/untrusted', branchName: 'feature--A' },
+  ] as never);
+  await processTaskJob(job);
+  expect(h.events).toContainEqual(
+    expect.objectContaining({
+      eventType: 'dag_issue.worktree_cleanup',
+      payload: expect.objectContaining({ issueId: 'issue', removed: false, branchDeleted: false }),
+    }),
+  );
+  expect(h.calls.at(-1)).toBe('task.cancel_finished');
+});
+
 it('does not discard or release claims while sandbox absence is unknown', async () => {
   h.sandboxes = null;
   await expect(processTaskJob(job)).rejects.toThrow('docker could not list them');

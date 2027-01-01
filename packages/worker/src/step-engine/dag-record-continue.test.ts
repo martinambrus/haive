@@ -53,6 +53,10 @@ import {
 } from './dag-outcomes.js';
 
 // Claim Git/SQL and cancellation have dedicated controls; these contexts model DAG outcomes.
+vi.mock('@haive/shared/task-claims', async (original) => ({
+  ...(await original<object>()),
+  requestTaskClaimRelease: vi.fn(),
+}));
 vi.mock('./task-claims.js', () => ({ refreshClaimActualFiles: vi.fn() }));
 vi.mock('./claim-drop-evidence.js', () => ({ readSuppliedClaimDrops: vi.fn() }));
 
@@ -1069,6 +1073,154 @@ describe('DAG branches shadowed by tags', () => {
       expect(await git('show', 'HEAD:delivered')).toBe('new');
     },
   );
+
+  async function taskFor(rows: Row[], status: 'running' | 'completed', events: Row[] = []) {
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+      taskDagIssues: schema.taskDagIssues,
+      repositories: schema.repositories,
+    });
+    const repositoryId = crypto.randomUUID();
+    const taskId = crypto.randomUUID();
+    fake.insert(schema.repositories, { id: repositoryId, storagePath: root });
+    fake.insert(schema.tasks, {
+      id: taskId,
+      repositoryId,
+      status,
+      type: 'workflow',
+      orchestrationEpoch: 0,
+      worktreeBranch: 'feature',
+      worktreePath: integrationFixture.path,
+    });
+    for (const { id, issueKey, outcome, branchName, worktreePath, taskId: owner } of rows) {
+      const row = fake.insert(schema.taskDagIssues, {
+        taskId: owner === 'task' ? taskId : owner,
+        issueKey,
+        outcome,
+        branchName,
+        worktreePath,
+      });
+      for (const event of events.filter((e) => e.payload?.issueId === id)) {
+        fake.insert(schema.taskEvents, {
+          taskId,
+          eventType: event.eventType,
+          payload: { ...event.payload, issueId: row.id },
+        });
+      }
+    }
+    const db = fake.db as never;
+    const { markTaskCancelled, releaseTaskWorktree } = await import('../queues/task-queue.js');
+    if (status === 'running') expect(await markTaskCancelled(db, taskId)).toBe('cancelled');
+    await releaseTaskWorktree(db, taskId, status === 'running' ? 'cancelled' : 'completed');
+    return fake;
+  }
+
+  async function startCoders() {
+    await git('switch', '-c', 'main');
+    integrationFixture.path = path.join(root, '.haive/worktrees/feature');
+    await git('worktree', 'add', integrationFixture.path, 'feature');
+    const h = fixture(
+      ['A', 'B', 'C'].map((key) =>
+        issue(key, { outcome: 'pending', worktreePath: null, branchName: null }),
+      ),
+    );
+    h.ctx.repoPath = root;
+    await h.run();
+    expect(h.rows[0]!.outcome).toBe('running');
+    return h;
+  }
+
+  it('cancels a running DAG, preserving unmerged commits and unrelated worktrees', async () => {
+    const h = await startCoders();
+    const [locked, dirty, committed] = h.rows as [Row, Row, Row];
+    await git('worktree', 'lock', locked.worktreePath);
+    await writeFile(path.join(dirty.worktreePath, 'in-progress'), 'unfinished');
+    await git('-C', committed.worktreePath, 'commit', '--allow-empty', '-m', 'keep');
+    const tip = await git('rev-parse', committed.branchName);
+    const other = path.join(root, '.haive/worktrees/feature--other');
+    await git('worktree', 'add', '-b', 'feature--other', other);
+
+    const foreign = issue('other', { taskId: crypto.randomUUID(), worktreePath: other });
+    const fake = await taskFor([...h.rows, foreign], 'running', h.events);
+    const list = await git('worktree', 'list', '--porcelain');
+    expect(list).not.toContain('worktree ' + integrationFixture.path + '\n');
+    expect(fake.rows(schema.tasks)[0]?.worktreePath).toBe(integrationFixture.path);
+    expect(list).toContain(other);
+    expect(list).toContain(locked.worktreePath);
+    expect(await git('rev-parse', committed.branchName)).toBe(tip);
+    expect.soft(list).not.toContain(dirty.worktreePath);
+    expect.soft(list).not.toContain(committed.worktreePath);
+    expect.soft(await git('branch', '--list', dirty.branchName)).toBe('');
+    const results = fake
+      .rows(schema.taskEvents)
+      .filter((e) => e.eventType === 'dag_issue.worktree_cleanup')
+      .map((e) => e.payload);
+    expect(results).toHaveLength(3);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ branch: dirty.branchName, removed: true, branchDeleted: true }),
+        expect.objectContaining({
+          branch: committed.branchName,
+          removed: true,
+          branchDeleted: false,
+        }),
+        expect.objectContaining({
+          branch: locked.branchName,
+          removed: false,
+          branchDeleted: false,
+        }),
+      ]),
+    );
+    // Redelivery can retry the lock failure but must leave a replacement checkout intact.
+    await git('worktree', 'unlock', locked.worktreePath);
+    await git('worktree', 'add', '-b', dirty.branchName, dirty.worktreePath);
+    const { releaseTaskWorktree } = await import('../queues/task-queue.js');
+    await releaseTaskWorktree(
+      fake.db as never,
+      String(fake.rows(schema.tasks)[0]!.id),
+      'cancelled',
+    );
+    const replay = await git('worktree', 'list', '--porcelain');
+    expect(replay).toContain(dirty.worktreePath);
+    expect(replay).not.toContain(locked.worktreePath);
+  });
+
+  it('keeps an adopted branch, an adopted checkout and a shared issue tree on cancel', async () => {
+    await git('branch', 'feature--A', integrationTip);
+    const adopted = path.join(root, '.haive/worktrees/feature--B');
+    await git('worktree', 'add', '-b', 'feature--B', adopted, integrationTip);
+    const h = await startCoders();
+    const shared = { ...h.rows[2], id: 'other', taskId: crypto.randomUUID() };
+    await taskFor([...h.rows, shared], 'running', h.events);
+    const list = await git('worktree', 'list', '--porcelain');
+    expect(list).not.toContain(h.rows[0]!.worktreePath);
+    expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
+    expect(list).toContain(adopted);
+    expect(list).toContain(h.rows[2]!.worktreePath);
+  });
+
+  it('retries a missed level removal on completion and respects the integration keep choice', async () => {
+    const dir = path.join(root, '.haive/worktrees/feature--E');
+    await git('worktree', 'add', '-b', 'feature--E', dir);
+    const h = fixture([
+      issue('E', { worktreePath: dir, mergeStatus: 'clean', mergedAt: new Date() }),
+    ]);
+    h.ctx.repoPath = root;
+    h.levels[0].checkpointedAt = new Date();
+    const real = vi.mocked(gitRun).getMockImplementation()!;
+    vi.mocked(gitRun).mockImplementation(async (...args) =>
+      args[1].includes('remove') ? { ...success, code: 128 } : real(...args),
+    );
+    expect((await h.run()).resolved).toBe(true);
+    await useRealGit();
+    expect(await git('worktree', 'list', '--porcelain')).toContain(dir);
+    await taskFor(h.rows, 'completed');
+    expect(await git('worktree', 'list', '--porcelain')).not.toContain(dir);
+    expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
+    expect(await git('rev-parse', 'feature--E')).toBe(integrationTip);
+  });
 
   it('attaches the existing issue and forks a new one from the integration branch', async () => {
     const pending = { outcome: 'pending', worktreePath: null, branchName: null };

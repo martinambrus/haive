@@ -188,6 +188,7 @@ beforeEach(async () => {
   };
   const db = {
     query: {
+      taskDagIssues: { findMany: async () => [] },
       tasks: {
         findFirst: async () => ({
           status: h.completing ? 'completed' : 'cancelled',

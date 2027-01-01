@@ -316,11 +316,13 @@ async function createIssueWorktree(
   integration: IntegrationWorktree,
   worktreePath: string,
   branchName: string,
-): Promise<void> {
+): Promise<'worktree' | 'branch' | null> {
+  let reused: 'worktree' | 'branch' | null = null;
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
   await pruneWorktreesBeforeAdd(ctx.repoPath);
   if (await isWorktreeRegistered(ctx.repoPath, worktreePath)) {
     await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
+    reused = 'worktree';
   } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
     const relative = code(relUnder(ctx.repoPath, worktreePath));
@@ -333,6 +335,7 @@ async function createIssueWorktree(
       );
     // Git attaches a local branch by short name even when a tag shares it.
     // A full ref detaches HEAD, so use one only for the new branch's starting revision.
+    if (exists.code === 0) reused = 'branch';
     const addArgs =
       exists.code === 0
         ? ['worktree', 'add', worktreePath, branchName]
@@ -387,6 +390,7 @@ async function createIssueWorktree(
       'failed to copy the spec artifact into the issue worktree',
     );
   }
+  return reused;
 }
 
 /** Pre-formatted notes from completed lower-level issues that carried debt, so
@@ -3756,7 +3760,18 @@ export async function resolveDagPhase(
       for (const issue of issues) {
         if (issue.worktreePath || issueBlocked(issue)) continue;
         const p = issuePaths(ctx, integration, issue.issueKey);
-        await createIssueWorktree(ctx, integration, p.worktreePath, p.branchName);
+        ctx.throwIfCancelled?.();
+        const reused = await createIssueWorktree(ctx, integration, p.worktreePath, p.branchName);
+        // A first checkout can adopt a branch or an entire tree that predates this task.
+        // Record that exception before publishing the paths that would authorize deletion.
+        // A settled-batch retry can already own the branch while recreating just the tree.
+        if (reused && (reused === 'worktree' || issue.branchName !== p.branchName)) {
+          await db.insert(schema.taskEvents).values({
+            taskId: ctx.taskId,
+            eventType: 'dag_issue.worktree_reused',
+            payload: { issueId: issue.id, branch: p.branchName, reused },
+          });
+        }
         await db
           .update(schema.taskDagIssues)
           .set({

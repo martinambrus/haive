@@ -62,6 +62,7 @@ afterEach(async () => {
 function dbFor(type: string, runListSnapshot: string[] | null, worktreePath = wt): Database {
   return {
     query: {
+      taskDagIssues: { findMany: async () => [] },
       tasks: {
         findFirst: async () => ({ type, runListSnapshot, worktreePath }),
       },
