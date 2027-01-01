@@ -22,3 +22,18 @@ it('has deterministic identities that distinguish epoch, generation, round and d
   ])
     expect(await deliveryEventId({ ...value, ...patch })).not.toBe(id);
 });
+
+it('retains a gap-only manifest and tree identities without a numeric result', () => {
+  const value = unknownDelivery(attempt);
+  value.measurement = {
+    state: 'unknown',
+    reason: 'No changed file could be measured.',
+    baseCommit: 'a'.repeat(40),
+    baseTree: 'b'.repeat(40),
+    headTree: 'c'.repeat(40),
+    diffHash: 'd'.repeat(64),
+    files: [{ path: 'main.rs', size: null }],
+  };
+  expect(deliveredSizeSchema.parse(value).measurement).toEqual(value.measurement);
+  expect(deliveredSizeSchema.parse(value).measurement.result).toBeUndefined();
+});

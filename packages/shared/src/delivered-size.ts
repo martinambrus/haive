@@ -29,6 +29,8 @@ export const deliveryMeasurementSchema = z
     baseTree: oid.optional(),
     headTree: oid.optional(),
     diffHash: z.string().optional(),
+    // Gap-only deliveries retain their manifest without publishing a numeric total.
+    files: z.array(z.object({ path: z.string(), size: unit.nullable() })).optional(),
     result: z
       .object({
         version: z.number().int(),

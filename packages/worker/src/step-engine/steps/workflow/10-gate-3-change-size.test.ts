@@ -246,7 +246,15 @@ describe('delivery preparation', () => {
     expect(preparedDelivery(ctx)).toMatchObject({
       partial: true,
       unknownReason: 'No changed file could be measured.',
-      measurement: { state: 'unknown', reason: 'No changed file could be measured.' },
+      measurement: {
+        state: 'unknown',
+        reason: 'No changed file could be measured.',
+        baseCommit: (await git(['rev-parse', 'main'])).trim(),
+        baseTree: (await git(['rev-parse', 'main^{tree}'])).trim(),
+        headTree: (await git(['rev-parse', 'HEAD^{tree}'])).trim(),
+        diffHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+        files: [{ path: 'main.rs', size: null }],
+      },
     });
     expect(preparedDelivery(ctx)!.measurement.result?.total.net ?? null).toBeNull();
     expect(preparedDelivery(ctx)!.measurement.result?.total.churn ?? null).toBeNull();

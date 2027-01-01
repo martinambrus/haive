@@ -499,7 +499,13 @@ export async function recordDeliveredSize(
       value.measurement.result?.files.length &&
       value.measurement.result.files.every((file) => file.size === null)
     )
-      value.measurement = unknownSize('No changed file could be measured.');
+      value.measurement = {
+        ...measurement,
+        state: 'unknown',
+        reason: 'No changed file could be measured.',
+        files: measurement.result!.files,
+        result: undefined,
+      };
     if (deadline.aborted) value.measurement = unknownSize('Measurement exceeded its time limit.');
     try {
       value.writers = await inTime(deliveredWriters(ctx), deadline);
