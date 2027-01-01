@@ -195,6 +195,16 @@ describe('the CLI catalog routes require a session', () => {
     expect(reply.body.code).toBe('job_expired');
   });
 
+  it('exposes a fixed artifact version only for versioned artifacts', async () => {
+    const reply = await call('GET', '/catalog', true);
+    expect(reply.status).toBe(200);
+    for (const provider of reply.body.providers) {
+      expect(provider.artifactVersion).toBe(
+        provider.name === 'muse-code' ? '1.5.5-R11585.1' : null,
+      );
+    }
+  });
+
   it('lists the providers for a signed-in user', async () => {
     const reply = await call('GET', '/catalog', true);
 

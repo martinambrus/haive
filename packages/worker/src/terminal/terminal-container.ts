@@ -31,6 +31,7 @@ import {
 } from '../sandbox/gemini-settings.js';
 import { imageCarriesGitMcp } from '../sandbox/git-mcp-pin.js';
 import { resolveSandboxImageTag } from '../queues/cli-exec-queue.js';
+import { MuseCodeUnavailableError } from '../orchestrator/muse-code-availability.js';
 import {
   SANDBOX_USER,
   SANDBOX_USER_HOME,
@@ -49,6 +50,8 @@ import {
   CONTAINER_FAMILY,
   INSTALL_LABEL,
   RUNNER_SUBPATH_LABEL,
+  canUseMuseCode,
+  configService,
   installId,
   containerPrefix,
   getCliProviderMetadata,
@@ -262,6 +265,14 @@ export async function ensureShellContainer(
   if (!provider.enabled) {
     throw new TerminalProviderDisabledError();
   }
+  // A retained Muse Code row opens no shell while its gates are off: the shell would build the
+  // native image on first use and run the binary.
+  if (
+    provider.name === 'muse-code' &&
+    !(await canUseMuseCode(provider.userId, (key) => configService.getFresh(key)))
+  ) {
+    throw new MuseCodeUnavailableError('Muse Code is not available for this account');
+  }
   const storedMounts = resolveCliAuthMounts(
     {
       userId: provider.userId,
@@ -276,8 +287,12 @@ export async function ensureShellContainer(
   // Codex login and logout revoke the stored grant.
   // These shells get no stored login, even read-only or as a private copy.
   // Other api_key rows still withhold logins made for elsewhere.
+  // Muse Code shells wait for measured logout and rotation behaviour (docs/plans/muse-code-cli.md U4).
   const withoutStoredLogin =
-    provider.name === 'codex' || provider.name === 'grok' || provider.name === 'amp';
+    provider.name === 'codex' ||
+    provider.name === 'grok' ||
+    provider.name === 'amp' ||
+    provider.name === 'muse-code';
   // A shell that mounts the stored login reads its label before the destination check: a login
   // can replace a volume until a container holds it. The other shells skip both checks.
   const replaced = withoutStoredLogin ? undefined : await watchLogin(db, provider, storedMounts);

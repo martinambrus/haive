@@ -589,6 +589,7 @@ export interface CliProviderCatalogEntry extends CliProviderMetadata {
   createAvailable: boolean;
   versionPinnable: boolean;
   installSupported: boolean;
+  artifactVersion: string | null;
   versionCache: CliPackageVersionsEntry | null;
 }
 

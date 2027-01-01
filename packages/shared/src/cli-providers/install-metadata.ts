@@ -34,6 +34,15 @@ export type InstallSpec =
        *  rejects an unexpected flag outright. */
       env?: Record<string, string>;
     }
+  | {
+      kind: 'versioned-artifact';
+      url: string;
+      sha256: string;
+      size: number;
+      version: string;
+      installDir: string;
+      binary: string;
+    }
   | { kind: 'piggyback'; uses: CliProviderName }
   | { kind: 'unsupported'; reason: string };
 
@@ -51,12 +60,26 @@ export interface CliInstallMetadata {
   nodeOwnedDirs?: string[];
 }
 
+// U1's frozen download-manifest.json: muse-stable, x86_linux. Bump all artifact
+// fields together only after repeating the offline native-payload acceptance.
+const MUSE_CODE_VERSION = '1.5.5-R11585.1';
+const MUSE_CODE_ARTIFACT: InstallSpec = {
+  kind: 'versioned-artifact',
+  url: `https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=${MUSE_CODE_VERSION}&file=muse-x86-linux`,
+  sha256: 'cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af',
+  size: 562870904,
+  version: MUSE_CODE_VERSION,
+  installDir: '/opt/muse-code',
+  binary: 'muse',
+};
+
 export const CLI_INSTALL_METADATA: Record<CliProviderName, CliInstallMetadata> = {
   'muse-code': {
-    install: { kind: 'unsupported', reason: 'Native Muse Code installation is not enabled yet.' },
+    install: MUSE_CODE_ARTIFACT,
     versionSource: { kind: 'none' },
-    autoUpdateDisable: [],
+    autoUpdateDisable: [{ kind: 'env', vars: { MUSE_NO_AUTO_UPDATE: '1' } }],
     versionPinnable: false,
+    nodeOwnedDirs: ['/home/node/.config/muse'],
   },
   'claude-code': {
     install: { kind: 'npm', package: '@anthropic-ai/claude-code', binary: 'claude' },

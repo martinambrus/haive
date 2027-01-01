@@ -1244,6 +1244,12 @@ export function CliProviderForm({
             No first-party CLI is available for this provider. The sandbox will not install a
             binary; configure your own via Custom Dockerfile lines below.
           </p>
+        ) : metadata.artifactVersion ? (
+          <div className="mt-1 text-xs text-neutral-500">
+            <InlineMarkdown
+              body={`Haive installs the fixed build ${metadata.artifactVersion}, checked against its recorded checksum. It cannot be pinned to another version.`}
+            />
+          </div>
         ) : !metadata.versionPinnable ? (
           <p className="mt-1 text-xs text-neutral-500">
             This provider uses an installer script and cannot be pinned to a specific version. The

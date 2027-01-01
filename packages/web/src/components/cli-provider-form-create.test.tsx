@@ -102,3 +102,28 @@ it('refuses a second create when the row without its secrets could not be remove
   await submit();
   expect(creates).toBe(1);
 });
+
+it.each([
+  [
+    'muse-code',
+    '1.5.5-R11585.1',
+    'Haive installs the fixed build 1.5.5-R11585.1, checked against its recorded checksum. It cannot be pinned to another version.',
+  ],
+  [
+    'antigravity',
+    null,
+    'This provider uses an installer script and cannot be pinned to a specific version. The sandbox image installs whichever version the installer ships the first time the provider runs.',
+  ],
+])('describes the nonpinnable install for %s', async (name, artifactVersion, copy) => {
+  await act(async () => {
+    render(
+      <CliProviderForm
+        mode="create"
+        metadata={
+          { ...metadata, name, installSupported: true, artifactVersion } as CliProviderCatalogEntry
+        }
+      />,
+    );
+  });
+  expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain(copy);
+});

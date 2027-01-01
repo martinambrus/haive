@@ -4,6 +4,8 @@ import type { Database } from '@haive/database';
 import type { AuthMode, CliProviderName } from '@haive/shared';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveCliAuthMounts } from '../src/sandbox/cli-auth-volume.js';
+import { CONFIG_KEYS, configService } from '@haive/shared';
+import { resolveSandboxImageTag } from '../src/queues/cli-exec-queue.js';
 
 const authLock = vi.hoisted(() => ({ held: false }));
 vi.mock('@haive/database', async (original) => ({
@@ -479,4 +481,38 @@ it('does not hold the Codex scope lock through terminal creation', async () => {
   const { open } = harness('codex', 0, { onCreate: () => expect(authLock.held).toBe(false) });
   await open('repo');
   expect(authLock.held).toBe(false);
+});
+
+describe('Muse Code terminals', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    held.clear();
+    labels.clear();
+  });
+  const gate = (enabled: boolean) =>
+    vi
+      .spyOn(configService, 'getFresh')
+      .mockImplementation(async (key: string) =>
+        key === CONFIG_KEYS.MUSE_CODE_ENABLED ? String(enabled) : '[]',
+      );
+
+  it.each(SCOPES)(
+    'a %s shell with the gates off refuses before the image is resolved',
+    async (scope) => {
+      gate(false);
+      vi.mocked(resolveSandboxImageTag).mockClear();
+      const { open, created } = harness('muse-code');
+      await expect(open(scope)).rejects.toThrow('Muse Code is not available for this account');
+      expect(resolveSandboxImageTag).not.toHaveBeenCalled();
+      expect(created).toHaveLength(0);
+    },
+  );
+
+  it.each(SCOPES)('a %s shell with the gate on mounts no stored login', async (scope) => {
+    gate(true);
+    const { open, auth, created } = harness('muse-code');
+    for (const mount of auth) held.add(mount.source);
+    expect((await open(scope)).created).toBe(true);
+    expect(created[0]!.HostConfig.Binds).toEqual([]);
+  });
 });

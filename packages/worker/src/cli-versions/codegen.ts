@@ -66,6 +66,29 @@ export function buildProviderInstallLines(
     if (meta.versionPinnable && version) scriptArgs.push(version);
     const argSuffix = scriptArgs.length > 0 ? ` -- ${scriptArgs.join(' ')}` : '';
     lines.push(`RUN curl -fsSL ${install.url} | ${envPrefix}bash -s${argSuffix}`);
+  } else if (install.kind === 'versioned-artifact') {
+    const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+    const payload = `${install.installDir}/${install.binary}`;
+    lines.push(ENSURE_NODE_USER_LINE);
+    // Only Linux x64 has passed native-payload acceptance. Check before downloading;
+    // the manifest's other assets are not evidence that they work in our sandbox.
+    lines.push(
+      `RUN test "$(uname -s)/$(uname -m)" = 'Linux/x86_64' || ` +
+        `{ echo 'Native artifact requires Linux x86_64' >&2; exit 1; }`,
+    );
+    // Allow slow links 15 minutes for the large payload, inside the 20-minute provider and
+    // composed image build limits with room for the remaining steps.
+    lines.push(
+      `RUN mkdir -p ${quote(install.installDir)} && ` +
+        `curl -fsSL --max-time 900 ${quote(install.url)} -o ${quote(payload)} && ` +
+        `printf '%s\\n' ${quote(`${install.sha256}  ${payload}`)} | sha256sum -c - && ` +
+        `test "$(stat -c %s ${quote(payload)})" = ${quote(String(install.size))} && ` +
+        `chmod 0755 ${quote(payload)} && ` +
+        `reported="$(${quote(payload)} --version)" && ` +
+        `{ test "$(printf '%s\\n' "$reported" | sed -n 's/.*(\\([^()]*\\))$/\\1/p')" = ${quote(install.version)} || ` +
+        `{ printf 'expected Muse Code build %s, got: %s\\n' ${quote(install.version)} "$reported" >&2; exit 1; }; } && ` +
+        `ln -sf ${quote(payload)} ${quote(`/usr/local/bin/${install.binary}`)}`,
+    );
   } else if (install.kind === 'piggyback') {
     const target = CLI_INSTALL_METADATA[install.uses];
     if (target.install.kind === 'npm') {
