@@ -1,14 +1,21 @@
 import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
 import { refreshGrokCredentialsBeforeUse } from '../../usage-window/credential-refresh.js';
-import { CliAuthRetryableError } from '../../sandbox/cli-auth-errors.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
+import { GROK_CREDENTIAL_FILE } from '../../usage-window/credential-files.js';
+import { readVolumeFile } from '../../usage-window/token-source.js';
+import {
+  GROK_REFRESH_FENCE_FILE,
+  grokRefreshFingerprint,
+} from '../../usage-window/grok-refresh-fence.js';
+import { grokTokenNeedsRefresh, parseGrokAuthFile } from '../../cli-adapters/grok-oauth.js';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
 import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import {
+  resolveCliAuthUserVolumeName,
   getCliProviderMetadata,
   splitSecretLikeEnv,
   type CliProviderName,
@@ -313,50 +320,65 @@ export async function probeCliPath(
   secrets: Record<string, string> = {},
   { candidateOnly = false }: { candidateOnly?: boolean } = {},
 ): Promise<CliProbePathResult> {
-  if (provider.name !== 'grok' || provider.authMode !== 'subscription')
-    return probeCliPathUnlocked(db, adapter, provider, secrets, { candidateOnly });
-  // Keep the writable CLI probe and the poller's refresh in the same login turn.
-  // A busy/uncertain login is not evidence that the owner must sign in again.
-  let preparedImage: string | null;
-  try {
-    preparedImage = await ensureProviderSandboxImage(db, provider);
-  } catch (err) {
-    return { ok: false, error: safeErrorMessage(err) };
-  }
-  const release = await tryCliAuthLock(db, cliAuthScope(provider));
-  if (!release) return { ok: false, error: 'cli_auth_busy' };
-  try {
-    const current = await db.query.cliProviders.findFirst({
-      where: eq(schema.cliProviders.id, provider.id),
+  const run = () => probeCliPathUnlocked(db, adapter, provider, secrets, { candidateOnly });
+  if (provider.name !== 'grok' || provider.authMode !== 'subscription') return run();
+  const volume = resolveCliAuthUserVolumeName(
+    { ...provider, providerId: provider.id, providerName: provider.name },
+    GROK_CREDENTIAL_FILE.authPathIdx,
+  );
+  const read = async () => {
+    const raw = await readVolumeFile(volume, GROK_CREDENTIAL_FILE.relPath, defaultDockerRunner, {
+      provider: 'grok',
+      throwOnFailure: true,
     });
-    if (
-      !current ||
-      current.userId !== provider.userId ||
-      cliAuthScope(current) !== cliAuthScope(provider)
-    )
-      throw new CliAuthRetryableError('cli_auth_probe_unknown');
-    await refreshGrokCredentialsBeforeUse(
-      db,
-      current,
-      defaultDockerRunner,
-      release.assertHeld,
-      true,
-    );
-    await release.assertHeld();
-    return await probeCliPathUnlocked(
-      db,
-      adapter,
-      provider,
-      secrets,
-      { candidateOnly },
-      release.assertHeld,
-      preparedImage,
-    );
-  } catch (err) {
-    return { ok: false, error: safeErrorMessage(err) };
-  } finally {
-    await release();
+    return {
+      raw,
+      fingerprint: createHash('sha256')
+        .update(raw ?? '')
+        .digest('hex'),
+    };
+  };
+  // Reads are observational: a failed helper must not prevent the normal login probe.
+  const before = await read().catch(() => null);
+  const result = await run();
+  if (result.authStatus !== 'auth_expired') return result;
+  const after = await read().catch(() => null);
+  // The poller (or CLI) may have replaced the file while the probe read the old login.
+  // Retry once without holding a scope lock across either CLI command.
+  if (before && after && before.fingerprint !== after.fingerprint) return run();
+  const cred = after?.raw ? parseGrokAuthFile(after.raw) : null;
+  if (!cred || !grokTokenNeedsRefresh(cred.expiresAtMs)) return result;
+  const inconclusive = () => ({
+    ok: false,
+    error:
+      "Grok's sign-in is due for renewal and could not be renewed right now; try Test again in a few minutes.",
+  });
+  try {
+    const fence = await readVolumeFile(volume, GROK_REFRESH_FENCE_FILE, defaultDockerRunner, {
+      throwOnFailure: true,
+    });
+    // A known dead login still reports the CLI's signed-out verdict.
+    if (fence === grokRefreshFingerprint(cred.refreshToken)) return result;
+    const release = await tryCliAuthLock(db, cliAuthScope(provider));
+    if (!release) return inconclusive();
+    try {
+      const current = await db.query.cliProviders.findFirst({
+        where: eq(schema.cliProviders.id, provider.id),
+      });
+      if (
+        !current ||
+        current.userId !== provider.userId ||
+        cliAuthScope(current) !== cliAuthScope(provider)
+      )
+        return inconclusive();
+      await refreshGrokCredentialsBeforeUse(db, current, defaultDockerRunner, release.assertHeld);
+    } finally {
+      await release();
+    }
+  } catch {
+    return inconclusive();
   }
+  return run();
 }
 
 async function probeCliPathUnlocked(
@@ -365,8 +387,6 @@ async function probeCliPathUnlocked(
   provider: CliProviderRecord,
   secrets: Record<string, string>,
   { candidateOnly }: { candidateOnly: boolean },
-  assertHeld?: () => Promise<void>,
-  preparedImage?: string | null,
 ): Promise<CliProbePathResult> {
   if (candidateOnly) {
     if (provider.name !== 'claude-code') return { ok: false };
@@ -412,8 +432,7 @@ async function probeCliPathUnlocked(
   }
   let sandboxImage: string | null;
   try {
-    sandboxImage =
-      preparedImage === undefined ? await ensureProviderSandboxImage(db, provider) : preparedImage;
+    sandboxImage = await ensureProviderSandboxImage(db, provider);
   } catch (err) {
     return {
       ok: false,
@@ -456,11 +475,8 @@ async function probeCliPathUnlocked(
       // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
       let loginReplaced: string | null = null;
       const startRefusal =
-        assertHeld ||
-        replaced ||
-        (provider.name === 'codex' && provider.authMode === 'subscription')
+        replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
           ? async () => {
-              await assertHeld?.();
               return (loginReplaced = replaced ? await replaced(authMounts) : null);
             }
           : undefined;

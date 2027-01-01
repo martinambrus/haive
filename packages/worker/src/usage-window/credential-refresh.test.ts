@@ -514,8 +514,8 @@ describe('task credential copy refresh holds', () => {
   );
 });
 
-// T994.89: foreground admission cannot depend on the next five-minute sweep.
-describe('Grok foreground credential refresh', () => {
+// T994.89: failed Test probes can renew without waiting for the next sweep.
+describe('Grok failed-probe credential refresh', () => {
   async function fixture(expiryOffset = -60_000) {
     const f = refreshFixture();
     const tokens = () => randomBytes(24).toString('hex');
@@ -589,7 +589,7 @@ describe('Grok foreground credential refresh', () => {
     expect(f.request).toHaveBeenCalledOnce();
   });
 
-  it('never spends a token after losing the admission lock', async () => {
+  it('never spends a token after losing the renewal lock', async () => {
     const f = await fixture();
     authLock.release.assertHeld.mockRejectedValue(new Error('lock lost'));
     await expect(f.prepare()).rejects.toThrow('lock lost');

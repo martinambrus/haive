@@ -1200,21 +1200,15 @@ it('keeps an empty copy for a gateway key row, whatever its run wrote into it', 
   expect(f.removed).toEqual([]);
 });
 
-it('T994.89 renews an expired source before populating a new task copy', async () => {
-  const f = fixture();
-  await f.runner.volumeRemove(f.taskVol);
-  await f.adopt();
-  expect(f.fetchMock).toHaveBeenCalledOnce();
-  expect(f.credential(f.taskVol) === f.credential(f.userVol)).toBe(true);
-  expect(f.credential(f.userVol) === f.initial).toBe(false);
-});
-
-it('T994.89 holds new-copy admission when live work can still rotate the expired source', async () => {
-  const f = fixture();
-  await f.runner.volumeRemove(f.taskVol);
-  f.task.status = 'running';
-  listing.list.mockResolvedValue([f.taskVol]);
-  await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_busy' });
-  expect(f.fetchMock).not.toHaveBeenCalled();
-  expect(f.dirs.has(f.taskVol)).toBe(false);
-});
+it.each([true, false])(
+  'D2 admission copies as before with a live copy, expired=%s',
+  async (expired) => {
+    const f = fixture(expired);
+    await f.runner.volumeRemove(f.taskVol);
+    f.task.status = 'running';
+    listing.list.mockResolvedValue([f.taskVol]);
+    await f.adopt();
+    expect(f.fetchMock).not.toHaveBeenCalled();
+    expect(f.credential(f.taskVol) === f.initial).toBe(true);
+  },
+);

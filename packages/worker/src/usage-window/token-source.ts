@@ -115,8 +115,8 @@ export async function readVolumeFile(
  *  rename is the only state any reader observes.
  *
  *  Deliberately dumb about WHAT it writes — the caller owns the merge. Nothing here
- *  reconciles concurrent writers, so only the singleton usage poller may call it against a
- *  user auth volume. */
+ *  reconciles concurrent writers. Grok's single refresh writer, called by the usage poller
+ *  or a failed Test probe, holds the login scope lock and yields to live task copies. */
 export async function writeVolumeFile(
   vol: string,
   relPath: string,
