@@ -7,7 +7,15 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
-import { BROKER_SPECS, REF, registrySchema, type BrokerCli } from './credential-broker.js';
+import { installId } from '@haive/shared/naming';
+import { PLAIN_VOLUME_NAME } from './credential-broker-volume.js';
+import {
+  BROKER_SPECS,
+  REF,
+  registrySchema,
+  isLiveAuthVolume,
+  type BrokerCli,
+} from './credential-broker.js';
 import { EgressRefusal } from './egress-refusal.js';
 import { egressProfile } from './egress-profile.js';
 
@@ -15,6 +23,13 @@ export const REGISTER_REFUSAL_CODES = [
   'ref_malformed',
   'transport_unknown',
   'cli_unsupported',
+  'source_volume_required',
+  'source_volume_unexpected',
+  'source_volume_invalid',
+  'source_volume_live',
+  'source_volume_registered',
+  'install_id_invalid',
+  'secret_unexpected',
   'registry_dir_invalid',
   'registry_dir_exposed',
   'label_invalid',
@@ -65,7 +80,8 @@ export interface RegisterInput {
   ref: string;
   transport: string;
   label?: string;
-  secret: string;
+  secret?: string;
+  sourceVolume?: string;
 }
 export interface Registered {
   ref: string;
@@ -75,9 +91,8 @@ export interface Registered {
   label: string;
 }
 
-function validate(input: RegisterInput) {
-  const { ref, transport, secret } = input;
-  if (typeof ref !== 'string' || !REF.test(ref)) throw new RegisterRefusal('ref_malformed');
+/** Resolve and validate the auth source before the command decides whether to read stdin. */
+export function registrationSource(transport: string, sourceVolume?: string) {
   let profile: ReturnType<typeof egressProfile>;
   try {
     profile = egressProfile(transport);
@@ -87,18 +102,42 @@ function validate(input: RegisterInput) {
   }
   const cli = profile.adapter as BrokerCli;
   const spec = BROKER_SPECS[cli];
-  if (!spec.env) throw new RegisterRefusal('cli_unsupported');
+  if (!spec?.env && !spec?.file) throw new RegisterRefusal('cli_unsupported');
+  if (spec.env && sourceVolume !== undefined) throw new RegisterRefusal('source_volume_unexpected');
+  if (spec.file) {
+    if (sourceVolume === undefined) throw new RegisterRefusal('source_volume_required');
+    if (typeof sourceVolume !== 'string' || !PLAIN_VOLUME_NAME.test(sourceVolume))
+      throw new RegisterRefusal('source_volume_invalid');
+    let live: string;
+    try {
+      live = installId();
+    } catch {
+      throw new RegisterRefusal('install_id_invalid');
+    }
+    if (isLiveAuthVolume(sourceVolume, live)) throw new RegisterRefusal('source_volume_live');
+  }
+  return { cli, spec, ...(spec.file ? { source: { volume: sourceVolume!, generation: 0 } } : {}) };
+}
+
+function validate(input: RegisterInput) {
+  const { ref, transport, secret } = input;
+  if (typeof ref !== 'string' || !REF.test(ref)) throw new RegisterRefusal('ref_malformed');
+  const { cli, spec, source } = registrationSource(transport, input.sourceVolume);
   if (typeof input.registryDir !== 'string' || !path.isAbsolute(input.registryDir))
     throw new RegisterRefusal('registry_dir_invalid');
   const label = input.label ?? ref;
-  if (!LABEL.test(label) || (secret !== '' && label.includes(secret)))
+  if (!LABEL.test(label) || (typeof secret === 'string' && secret !== '' && label.includes(secret)))
     throw new RegisterRefusal('label_invalid');
+  if (spec.file) {
+    if (secret !== undefined) throw new RegisterRefusal('secret_unexpected');
+    return { cli, spec, label, envNames: [], source };
+  }
   if (typeof secret !== 'string' || secret.trim() === '') throw new RegisterRefusal('secret_blank');
   if (Buffer.byteLength(secret) > MAX_SECRET_BYTES) throw new RegisterRefusal('secret_too_large');
   if (/[\r\n\0]/.test(secret) || secret !== secret.trim())
     throw new RegisterRefusal('secret_malformed');
   if (cli === 'ollama' && secret === PLACEHOLDER) throw new RegisterRefusal('secret_placeholder');
-  return { cli, spec, label, envNames: [...spec.env] };
+  return { cli, spec, label, envNames: [...spec.env!], source };
 }
 
 const isExists = (e: unknown): boolean => (e as NodeJS.ErrnoException | null)?.code === 'EEXIST';
@@ -157,18 +196,24 @@ async function write(input: RegisterInput, v: ReturnType<typeof validate>): Prom
   try {
     const reg = await readRegistry(dir);
     if (Object.hasOwn(reg.entries, input.ref)) throw new RegisterRefusal('ref_exists');
-    if (!(await assertPrivateDir(dir, 'secrets', 'ok')))
-      await ensureDirNoFollow(dir, 'secrets', { mode: 0o700 });
-
-    const file = `secrets/${input.ref}.json`;
-    const name = v.spec.env![0]!;
-    try {
-      await writeFileNoFollow(dir, file, JSON.stringify({ [name]: input.secret }), {
-        mode: 'create-exclusive',
-        fileMode: 0o600,
-      });
-    } catch (e) {
-      throw isExists(e) ? new RegisterRefusal('ref_exists') : e;
+    if (
+      v.source &&
+      Object.values(reg.entries).some((entry) => entry.source?.volume === v.source!.volume)
+    )
+      throw new RegisterRefusal('source_volume_registered');
+    const file = v.spec.env ? `secrets/${input.ref}.json` : undefined;
+    if (file) {
+      if (!(await assertPrivateDir(dir, 'secrets', 'ok')))
+        await ensureDirNoFollow(dir, 'secrets', { mode: 0o700 });
+      const name = v.spec.env![0]!;
+      try {
+        await writeFileNoFollow(dir, file, JSON.stringify({ [name]: input.secret }), {
+          mode: 'create-exclusive',
+          fileMode: 0o600,
+        });
+      } catch (e) {
+        throw isExists(e) ? new RegisterRefusal('ref_exists') : e;
+      }
     }
     try {
       const next = registrySchema.parse({
@@ -181,13 +226,14 @@ async function write(input: RegisterInput, v: ReturnType<typeof validate>): Prom
             label: v.label,
             routingHash: routingHashFor(input.transport),
             envNames: v.envNames,
+            ...(v.source ? { source: v.source } : {}),
             state: 'ready',
           },
         },
       });
       await writeFileNoFollow(dir, 'registry.json', JSON.stringify(next), { fileMode: 0o600 });
     } catch {
-      await removeNoFollow(dir, file).catch(() => undefined);
+      if (file) await removeNoFollow(dir, file).catch(() => undefined);
       throw new RegisterRefusal('write_failed');
     }
   } finally {
@@ -195,7 +241,7 @@ async function write(input: RegisterInput, v: ReturnType<typeof validate>): Prom
   }
 }
 
-/** Owner-only writer of the registry the broker reads: validates everything, then writes the secret (0600) and the entry. */
+/** Owner-only writer of the registry the broker reads: validates everything, then writes the entry and, for env auth, the secret (0600). */
 export async function registerCredential(input: RegisterInput): Promise<Registered> {
   const v = validate(input);
   try {

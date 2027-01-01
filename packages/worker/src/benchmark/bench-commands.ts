@@ -111,7 +111,7 @@ export interface BenchDeps {
   loadReplay?: () => Promise<Partial<ReplayDeps>>;
   /** Recovers an experiment's observation resources for `bench recover`; absent, the command only recovers runs. */
   recoverResources?: (input: RecoveryRequest) => Promise<ResourceRecovery>;
-  /** The secret of `bench credential register`, read from stdin only; absent, the command refuses. */
+  /** Env-backed registration reads its secret from stdin only; absent, that branch refuses. */
   readSecret?: () => Promise<string>;
   /** Seams of `bench runtime-pins`; absent, the checkout root and the production docker port. */
   runtimePins?: { repoRoot?: string; docker?: () => Promise<DockerPort> };
@@ -303,8 +303,8 @@ const SPECS: Record<
   },
   credential: {
     usage:
-      'usage: bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--label <text>] (the secret is read from stdin)',
-    values: ['registry-dir', 'ref', 'transport', 'label'],
+      'usage: bench credential register --registry-dir <abs dir> --ref <id> --transport <name> [--source-volume <name>] [--label <text>] (env auth reads stdin; file auth requires --source-volume and ignores stdin)',
+    values: ['registry-dir', 'ref', 'transport', 'label', 'source-volume'],
     switches: [],
     required: ['registry-dir', 'ref', 'transport'],
   },
@@ -1520,16 +1520,21 @@ async function replay(ctx: Ctx): Promise<number> {
 }
 
 async function credential({ deps, values, out }: Ctx): Promise<number> {
-  if (!deps.readSecret) throw new BenchRefusal('runtime_not_wired');
-  const { RegisterRefusal, registerCredential } = await import('./credential-registry.js');
+  const { RegisterRefusal, registerCredential, registrationSource } =
+    await import('./credential-registry.js');
   try {
     const label = values.get('label');
+    const transport = values.get('transport')!;
+    const sourceVolume = values.get('source-volume');
+    const { spec } = registrationSource(transport, sourceVolume);
+    if (spec.env && !deps.readSecret) throw new BenchRefusal('runtime_not_wired');
     const done = await registerCredential({
       registryDir: values.get('registry-dir')!,
       ref: values.get('ref')!,
-      transport: values.get('transport')!,
+      transport,
+      ...(sourceVolume === undefined ? {} : { sourceVolume }),
       ...(label === undefined ? {} : { label }),
-      secret: await deps.readSecret(),
+      ...(spec.env ? { secret: await deps.readSecret!() } : {}),
     });
     out({ result: 'registered', ...done });
     return 0;
