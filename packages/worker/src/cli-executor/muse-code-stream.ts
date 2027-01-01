@@ -8,11 +8,15 @@ import {
 } from './usage-extract.js';
 import { unobservedToolUsage } from './tool-usage.js';
 
-const MAX_DIAGNOSTIC_COUNT = 1000;
+/** Production bound for the malformed-line and ignored-event counters. */
+export const MUSE_CODE_MAX_DIAGNOSTIC_COUNT = 1000;
 
 /** Native Muse exec envelopes only. MSP schema exports describe a different protocol.
  * Unknown types, including task lifecycle events, are never interpreted as tool calls. */
-export function createMuseCodeCollector(onText?: (text: string) => void) {
+export function createMuseCodeCollector(
+  onText?: (text: string) => void,
+  { maxDiagnosticCount = MUSE_CODE_MAX_DIAGNOSTIC_COUNT }: { maxDiagnosticCount?: number } = {},
+) {
   const decoder = new StringDecoder('utf8');
   let buffer = '';
   let eventCount = 0;
@@ -34,7 +38,7 @@ export function createMuseCodeCollector(onText?: (text: string) => void) {
       typeof e.record_type !== 'string' ||
       !record(e.payload)
     ) {
-      malformed = Math.min(MAX_DIAGNOSTIC_COUNT, malformed + 1);
+      malformed = Math.min(maxDiagnosticCount, malformed + 1);
       return;
     }
     if (typeof e.id === 'string') {
@@ -50,7 +54,7 @@ export function createMuseCodeCollector(onText?: (text: string) => void) {
     )
       commandId = p.command_id;
     if (commandId !== null && p.command_id !== commandId) {
-      ignored = Math.min(MAX_DIAGNOSTIC_COUNT, ignored + 1);
+      ignored = Math.min(maxDiagnosticCount, ignored + 1);
       return;
     }
     if (e.payload_type === 'run.lifecycle.started') return;
@@ -68,14 +72,14 @@ export function createMuseCodeCollector(onText?: (text: string) => void) {
     ) {
       terminal = true;
       failure = `${e.payload_type}${typeof p.reason === 'string' ? `: ${p.reason}` : ''}`;
-    } else ignored = Math.min(MAX_DIAGNOSTIC_COUNT, ignored + 1);
+    } else ignored = Math.min(maxDiagnosticCount, ignored + 1);
   }
   function line(raw: string): void {
     if (!raw.trim()) return;
     try {
       process(JSON.parse(raw));
     } catch {
-      malformed = Math.min(MAX_DIAGNOSTIC_COUNT, malformed + 1);
+      malformed = Math.min(maxDiagnosticCount, malformed + 1);
     }
   }
   function tail(): void {

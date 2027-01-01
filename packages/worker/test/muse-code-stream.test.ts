@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createMuseCodeCollector,
   extractMuseCodeOutput,
+  MUSE_CODE_MAX_DIAGNOSTIC_COUNT,
 } from '../src/cli-executor/muse-code-stream.js';
 
 const fixture = (name = 'plain') =>
@@ -54,10 +55,10 @@ describe('measured Muse exec JSONL', () => {
     expect(c.getNoResultReason()).toContain('without a terminal');
   });
   it('ignores future types and non-event text, bounds diagnostics, deduplicates ids', () => {
-    const c = createMuseCodeCollector();
+    const c = createMuseCodeCollector(undefined, { maxDiagnosticCount: 4 });
     const source = events();
     c.onChunk(
-      'diagnostic\n'.repeat(1100) +
+      'diagnostic\n'.repeat(6) +
         encode([
           ...source,
           ...source,
@@ -71,7 +72,8 @@ describe('measured Muse exec JSONL', () => {
     );
     expect(c.getEventCount()).toBe(source.length + 1);
     expect(c.getIgnoredEventCount()).toBeGreaterThan(0);
-    expect(c.getMalformedLineCount()).toBe(1000);
+    expect(c.getMalformedLineCount()).toBe(4);
+    expect(MUSE_CODE_MAX_DIAGNOSTIC_COUNT).toBe(1000);
     expect(c.getResult()).toBe('echo: T1055 local echo only');
     expect(c.getToolUsage().coverage).toBe('none');
   });
