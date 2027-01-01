@@ -2192,7 +2192,7 @@ Filed from the T1049 reviews (LOW, err toward keeping; a later bundle): (a) a br
 
 ### T1051 · fix · DAG level cleanup force-removes an adopted issue checkout without an ownership check
 
-status: open · filed: 2027-01-01T13:58Z by TASKS_02@ACTIVIT21 · found: T1049 review 2 (verified in code) · kind: fix · priority: P3
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T14:53Z (stacked on #1972, which adds the creation journal) · filed: 2027-01-01T13:58Z by TASKS_02@ACTIVIT21 · found: T1049 review 2 (verified in code) · kind: fix · priority: P3
 
 `cleanupLevelWorktrees` (`packages/worker/src/step-engine/dag-executor.ts` ~:1413-1418, called at ~:3708, ~:3785, ~:4554) runs `git worktree remove --force` on every recorded issue checkout when a level finishes, ignoring a nonzero exit. It does not consult the creation journal T1049 added (`dag_issue.worktree_create` / `worktree_created`), so a checkout the task adopted (`~:345-346`: the tree or branch already existed) loses its uncommitted and untracked files; commits stay on the branch. A task in flight at deploy loses an adopted tree the same way before T1049's protection applies. Normal runs are unaffected (the task created its own trees). PRE-EXISTING. Fix direction: apply the T1049 ownership rule to level cleanup (remove only trees this task created; keep and report adopted ones), check the exit code, and add real-git controls for an adopted tree with uncommitted edits.
 
