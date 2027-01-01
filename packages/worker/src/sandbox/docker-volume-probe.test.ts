@@ -80,6 +80,14 @@ it.each([undefined, 'editor'] as const)(
   },
 );
 
+it('reports a volume removal timeout', async () => {
+  vi.useFakeTimers();
+  respond(null, '', undefined, true);
+  const result = defaultDockerRunner.volumeRemove('copy');
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(await result).toMatchObject({ ok: false, timedOut: true });
+});
+
 it('strict volume probe throws on a timeout', async () => {
   vi.useFakeTimers();
   respond(null, '', undefined, true);

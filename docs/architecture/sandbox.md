@@ -868,7 +868,10 @@ containers and user-data volumes use the full repository id, separate from task 
 extensions and global settings are still shared per user. The existing IDE refcount and 30-minute
 idle reaper keep a connected editor alive and preserve unsaved buffers across reopening. Repository
 deletion waits out a boot in progress, stops its editor, and removes its user-data volume and Redis
-session through the worker's repository resource cleanup job. Repository editors keep the same
+session through the worker's repository resource cleanup job. If removing the repository volume
+fails, the job logs its name and a classified reason, clears the session and finishes unrelated
+cleanup. It leaves the cleanup row for the [bounded repository cleanup sweep](worker-restarts.md)
+without refunding the attempt. Repository editors keep the same
 read-only git-data boundary as task editors (`repoGitDataBoundary`), since code-server extensions
 and workspace tasks execute repository code; the repository Terminal remains the surface for git
 commits and pushes.

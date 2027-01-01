@@ -77,7 +77,7 @@ afterAll(() => {
 
 beforeEach(() => {
   h.removed.length = 0;
-  h.killRepoIde.mockReset().mockResolvedValue(undefined);
+  h.killRepoIde.mockReset().mockResolvedValue(true);
   h.killTaskIde.mockReset().mockResolvedValue(0);
   h.killDdev.mockClear();
   h.killApp.mockClear();
@@ -174,6 +174,30 @@ describe('repository resource cleanup', () => {
       const fake = withRows();
       await cleanup({ taskIds: [], envTemplateIds: [], cleanupId: ROW });
       expect(fake.rows(schema.repoCleanups).map((r) => r.id)).toEqual([OTHER]);
+    });
+
+    it('keeps the row for a bounded volume retry while completing other cleanup', async () => {
+      const fake = withRows();
+      const claim = new Date('2026-11-13T08:00:00.000Z');
+      await fake.db
+        .update(schema.repoCleanups)
+        .set({ attempts: 3, lastEnqueuedAt: claim })
+        .where(eq(schema.repoCleanups.id, ROW));
+      const payload = { cleanupId: ROW, claimStamp: claim.toISOString() };
+      h.killRepoIde.mockResolvedValueOnce(false);
+
+      await cleanup(payload);
+
+      expect(h.killTaskIde).toHaveBeenCalledOnce();
+      expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
+      expect(fake.rows(schema.repoCleanups)[0]).toMatchObject({
+        id: ROW,
+        attempts: 3,
+        lastEnqueuedAt: claim,
+      });
+      await cleanup(payload);
+      expect(h.killRepoIde).toHaveBeenCalledTimes(2);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
     });
 
     it.each(['repository', 'task'])(

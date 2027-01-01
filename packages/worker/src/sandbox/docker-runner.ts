@@ -262,6 +262,15 @@ export interface DockerVolumeOpResult {
   error?: string;
 }
 
+// Docker has no distinct exit code for a busy volume. Only the explanation depends
+// on its wording. Callers decide whether to retry from the operation result.
+export function volumeRemovalReason(
+  result: DockerVolumeOpResult,
+): 'in use' | 'timed out' | 'failed' {
+  if (result.timedOut) return 'timed out';
+  return /\bin use\b/i.test(result.stderr) ? 'in use' : 'failed';
+}
+
 export interface DockerContainerCleanupResult {
   exitCode?: number | null;
   ok: boolean;
@@ -879,7 +888,7 @@ export const defaultDockerRunner: DockerRunner = {
       timeoutMs: 30_000,
     });
     return {
-      ok: result.exitCode === 0,
+      ok: result.exitCode === 0 && !result.timedOut,
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       stderr: result.stderr,

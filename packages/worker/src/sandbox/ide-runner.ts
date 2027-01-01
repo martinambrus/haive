@@ -45,7 +45,12 @@ import {
   taskScratchSubpath,
 } from '../repo/scratch-workspace.js';
 import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
-import { buildMountArgs, defaultDockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import {
+  buildMountArgs,
+  defaultDockerRunner,
+  volumeRemovalReason,
+  type DockerVolumeMount,
+} from './docker-runner.js';
 import {
   IDE_MOUNTS_LABEL,
   containerRepoBoundary,
@@ -57,7 +62,7 @@ import { getRedis } from '../redis.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import { ideSessionHeld } from './ide-session.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { isReadOnlyLocalRepo } from '@haive/shared/schemas';
 import { confirmedBatchRemovalIds } from './runtime-runner-removal.js';
 import { listOwnedTaskRunnerIds, ownsRuntimeRunner } from './runtime-runner-ownership.js';
@@ -766,12 +771,32 @@ export async function listIdeRunnerSessions(): Promise<string[]> {
 }
 
 /** Repository deletion also discards its editor state. Wait out a boot already in progress
- *  so it cannot create a container after cleanup has finished. */
-export async function killRepoIdeRunner(repositoryId: string): Promise<void> {
+ *  so it cannot create a container after cleanup has finished. A false result leaves
+ *  the volume for the repository cleanup sweep. */
+export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> {
   const sessionId = repoIdeSessionId(repositoryId);
   await inFlightIdeBoots.get(sessionId)?.catch(() => undefined);
   await stopIdeRunner(sessionId);
-  await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(sessionId));
+  const volume = ideUserDataVolumeName(sessionId);
+  try {
+    const removed = await defaultDockerRunner.volumeRemove(volume);
+    if (removed.ok) return true;
+    log.warn(
+      {
+        repositoryId,
+        volume,
+        exitCode: removed.exitCode ?? null,
+        reason: volumeRemovalReason(removed),
+      },
+      'failed to remove repository editor volume',
+    );
+  } catch (err) {
+    log.warn(
+      { repositoryId, volume, reason: 'failed', ...safeErrorDetails(err) },
+      'failed to remove repository editor volume',
+    );
+  }
+  return false;
 }
 
 /** Remove owned editor containers. PR wait keeps all user data for reopening.
