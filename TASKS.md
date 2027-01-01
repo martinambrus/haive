@@ -2184,7 +2184,7 @@ Every R30 live run after the first stopped on the kit, not on the module. Correc
 
 ### T1049 · fix · cancelling a DAG task leaves an issue worktree and branch, and the DAG issue row stays `running` (verify first)
 
-status: in review #1972 (TASKS_02@ACTIVIT21, opened 2027-01-01T13:57Z; item 3, clearing the integration path, INVALID: the kept path is audit history) · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 L4 (task 449339cb, cancelled 2027-01-01T12:31Z while one coder ran) · kind: fix · priority: P3
+status: DONE 2027-01-01T15:50:42Z, merged #1972 (`aa204dfa9`, TASKS_02@ACTIVIT21; item 3, clearing the integration path, INVALID: the kept path is audit history; a Codex build, four Codex fix rounds (the last two for a Greptile P1 on submodule history, narrowed to intact checkouts) plus a session CI test fix, five Sonnet reviews; install: restart the worker) · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 L4 (task 449339cb, cancelled 2027-01-01T12:31Z while one coder ran) · kind: fix · priority: P3
 
 After the application's cancel finished (`task.cancel_finished` recorded), the DAG issue's worktree and branch (`r30-l4-refusal--r0-...`) were still on disk in the upload, the issue row still read `running`, and the task kept its removed integration path. `task-queue.ts:1443-1458` removes worktrees best-effort before `:5580` records the cancel as finished. Consequence: leftover worktrees and branches in the repository, and a `running` issue on a cancelled task. Verify on a throwaway task first (cancel while a DAG coder runs), then reconcile task-owned DAG worktrees, branches and issue states on cancel, or report what was kept. The L4 leftover stays as evidence until this is looked at.
 
@@ -2196,6 +2196,12 @@ status: claimed by TASKS_01 2027-01-01T15:36Z (Codex build running, module branc
 
 Owner decision 208 keeps T957 open until one targeted live batch, at most 30 real calls in total, gives the three units never seen live a realistic chance: R9a (a note on a removed line of a pinned diff), R12 (an ignored finding matched again by a later scan) and R14b (the remediation allowance hold and its 2-3-call recovery). Neither batch triggered them: no removed-line trigger in L3/L5; the L2 subtree scan did not re-find the ignored finding; L4's triage offered one eligible finding in one theme. This task adds a new kit scenario (RUNBOOK section, fixture support, tests, watcher caps), combining units on as few tasks as the module allows; no module `src/` change. Then the live run (T957), within the 30-call cap; a unit whose trigger stays model-dependent (themes, re-find) is recorded UNVERIFIED with no extra spend.
 
+### T1053 · fix · accepting a DAG issue commits an adopted checkout's own local edits
+
+status: open · filed: 2027-01-01T15:53Z by TASKS_02@ACTIVIT21 · found: T1051 build (Codex) and review (verified in code) · kind: fix · priority: P3
+
+An accepted issue stages with `git add -A` (`packages/worker/src/step-engine/dag-executor.ts` ~:705, `stageAllArgs()`) and commits the result, which then merges before level cleanup. In a checkout the task adopted (the tree already existed, `dag_issue.worktree_created` absent; T1049/T1051 keep such trees at cleanup), any uncommitted or untracked edits that were there before the coder ran are committed into the issue's commit and land on the integration branch. PRE-EXISTING. Fix direction: refuse to adopt a dirty checkout (keep it, report it, create a fresh path), or stage only the changes the coder made (a baseline taken at adoption). Real-git control: an adopted checkout with a pre-existing untracked file, then accept the issue and assert the file is not in the commit.
+
 ### T1052 · fix · DAG and task worktree removal after the gitfile is gone does not protect submodule history
 
 status: open · filed: 2027-01-01T15:13Z by TASKS_02@ACTIVIT21 · found: T1049 review 4 (verified with real git in `round2-prune.log`) · kind: fix · priority: P3
@@ -2204,11 +2210,11 @@ T1049 (#1972) checks `submoduleHistoryAtRisk` before removing an intact DAG issu
 
 ### T1051 · fix · DAG level cleanup force-removes an adopted issue checkout without an ownership check
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T14:53Z (stacked on #1972, which adds the creation journal) · filed: 2027-01-01T13:58Z by TASKS_02@ACTIVIT21 · found: T1049 review 2 (verified in code) · kind: fix · priority: P3
+status: in review #1975 (TASKS_02@ACTIVIT21, opened 2027-01-01T15:52Z) · filed: 2027-01-01T13:58Z by TASKS_02@ACTIVIT21 · found: T1049 review 2 (verified in code) · kind: fix · priority: P3
 
 `cleanupLevelWorktrees` (`packages/worker/src/step-engine/dag-executor.ts` ~:1413-1418, called at ~:3708, ~:3785, ~:4554) runs `git worktree remove --force` on every recorded issue checkout when a level finishes, ignoring a nonzero exit. It does not consult the creation journal T1049 added (`dag_issue.worktree_create` / `worktree_created`), so a checkout the task adopted (`~:345-346`: the tree or branch already existed) loses its uncommitted and untracked files; commits stay on the branch. A task in flight at deploy loses an adopted tree the same way before T1049's protection applies. Normal runs are unaffected (the task created its own trees). PRE-EXISTING. Fix direction: apply the T1049 ownership rule to level cleanup (remove only trees this task created; keep and report adopted ones), check the exit code, and add real-git controls for an adopted tree with uncommitted edits.
 
-Found while building T1051 (Codex, verified in code, PRE-EXISTING, consequential): an accepted issue stages with `git add -A` (`packages/worker/src/step-engine/dag-executor.ts` ~:705, `stageAllArgs()`), so in an adopted checkout any local edits the task did not make are committed into the issue's commit before cleanup. Fix direction: stage only the agent's recorded changes in an adopted checkout, or refuse to adopt a dirty one.
+Leftovers from the T1051 review (minor, [parked: diminishing returns] until a live record shows one): (a) a task in flight at deploy with closed levels gets a `removed: false` / `unconfirmed_owner` record and warning for every already-removed tree on the final replay (`repo/dag-worktree-cleanup.ts` ~:95 before the existence check ~:107); fix: at level, return silently when the directory is absent. (b) Other kept causes (`shared`, `checkout_changed`, `submodule_history`) are recorded twice before task end; the dedup (~:253-264) covers only `unconfirmed_owner`. (c) Level removal is `git worktree remove --force` by path, not bound to the checked directory identity like task end's `removeWorktreeDir` (~:141 vs ~:150); per the reviewer (unverified) a partial git failure also drops the registration. The `git add -A` finding is T1053.
 
 ### T1050 · fix · 186 invocation rows that never started stay open on finished tasks (verify first, low)
 
