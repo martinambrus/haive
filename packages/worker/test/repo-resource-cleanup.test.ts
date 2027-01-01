@@ -183,12 +183,17 @@ describe('repository resource cleanup', () => {
         .update(schema.repoCleanups)
         .set({ attempts: 3, lastEnqueuedAt: claim })
         .where(eq(schema.repoCleanups.id, ROW));
-      const payload = { cleanupId: ROW, claimStamp: claim.toISOString() };
+      const payload = {
+        cleanupId: ROW,
+        claimStamp: claim.toISOString(),
+        envImageTags: { [TEMPLATE]: 'haive-env:abc' },
+      };
       h.killRepoIde.mockResolvedValueOnce(false);
 
       await cleanup(payload);
 
       expect(h.killTaskIde).toHaveBeenCalledOnce();
+      expect(h.removed).toEqual(['haive-env:abc']);
       expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
       expect(fake.rows(schema.repoCleanups)[0]).toMatchObject({
         id: ROW,
