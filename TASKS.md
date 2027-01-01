@@ -2206,9 +2206,11 @@ OWNER 2027-01-01 (decision 214): the owner deleted the 4 old claude-binary Muse 
 
 ### T1054 · fix · accepting a DAG issue commits an adopted checkout's own local edits
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T16:08Z · filed: 2027-01-01T15:53Z by TASKS_02@ACTIVIT21 · found: T1051 build (Codex) and review (verified in code) · kind: fix · priority: P3
+status: in review #1977 (TASKS_02@ACTIVIT21, claimed 2027-01-01T16:08Z, opened 2027-01-01T16:47Z) · filed: 2027-01-01T15:53Z by TASKS_02@ACTIVIT21 · found: T1051 build (Codex) and review (verified in code) · kind: fix · priority: P3
 
 An accepted issue stages with `git add -A` (`packages/worker/src/step-engine/dag-executor.ts` ~:705, `stageAllArgs()`) and commits the result, which then merges before level cleanup. In a checkout the task adopted (the tree already existed, `dag_issue.worktree_created` absent; T1049/T1051 keep such trees at cleanup), any uncommitted or untracked edits that were there before the coder ran are committed into the issue's commit and land on the integration branch. PRE-EXISTING. Fix direction: refuse to adopt a dirty checkout (keep it, report it, create a fresh path), or stage only the changes the coder made (a baseline taken at adoption). Real-git control: an adopted checkout with a pre-existing untracked file, then accept the issue and assert the file is not in the commit.
+
+Leftovers from the T1054 build and reviews (filed, not fixed): (a) edits made by someone other than the coder after adoption still enter the whole-tree commit (`commitIssueWork`, `git add -A`), PRE-EXISTING, follows from the no-baseline decision; (b) a Coder invocation reserved before its enqueue succeeds counts as earlier coder work (`dag-executor.ts` ~:4045, ~:4109), minor; (c) a checkout replaced at the same path after a coder ran is accepted through that evidence; (d) files `carry-untracked.ts` copies into an issue checkout (secret-mask globs) that the repository does not ignore can be committed into the issue, which runs no credential check, PRE-EXISTING, not verified against gate 3. [parked: diminishing returns] until a user report or a related change.
 
 ### T1052 · fix · DAG and task worktree removal after the gitfile is gone does not protect submodule history
 
