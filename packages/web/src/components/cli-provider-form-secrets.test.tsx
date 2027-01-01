@@ -598,3 +598,30 @@ it('posts a token typed after a login was read', async () => {
     ['/cli-providers/provider/secrets', { secretName: 'CLAUDE_CODE_OAUTH_TOKEN', value }],
   ]);
 });
+
+it.each(['Save', 'Rebuild image'])(
+  'refuses quoted whitespace before any %s request',
+  async (action) => {
+    await mountRead();
+    type('FOO="  "');
+    h.get.mockClear();
+    await press(action);
+    expect(h.get).not.toHaveBeenCalled();
+    expect(h.patch).not.toHaveBeenCalled();
+    expect(h.delete).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+    expect(text()).toContain('Secret needs a non-blank value');
+  },
+);
+
+it('sends an ordinary save with a generated secret', async () => {
+  await mountRead();
+  const value = secretValue();
+  type(`STORED_NAME=\nFOO=${value}`);
+  await press('Save');
+  expect(h.patch).toHaveBeenCalledTimes(1);
+  expect(h.post).toHaveBeenCalledWith('/cli-providers/provider/secrets', {
+    secretName: 'FOO',
+    value,
+  });
+});

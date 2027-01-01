@@ -12,6 +12,7 @@ import {
   type RefreshCliVersionsJobResult,
 } from '@haive/shared/constants';
 import {
+  setCliProviderSecretRequestSchema,
   loginDestinations,
   providerKeyDestinations,
   sendsSecretElsewhere,
@@ -239,6 +240,15 @@ function formSecrets(
     if (boxWins || !Object.hasOwn(merged, name)) merged[name] = value;
   }
   return merged;
+}
+
+/** Empty values represent stored names; every typed value uses the API's schema. */
+function validateFormSecrets(envVarsText: string, secretsText: string): void {
+  for (const [secretName, value] of Object.entries(formSecrets(envVarsText, secretsText, false))) {
+    if (value.length === 0) continue;
+    const parsed = setCliProviderSecretRequestSchema.safeParse({ secretName, value });
+    if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
+  }
 }
 
 /** Where the env field sends the provider's stored key. */
@@ -815,6 +825,7 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return 'cancelled';
     setSavedUnread(false);
     const snapshot = state;
+    validateFormSecrets(snapshot.envVarsText, snapshot.secretsText);
     // The logins the snapshot knows of: those a read had shown when it was taken.
     const snapshotLogin = lastRead.current.loginNonce;
     if (savedState.enabled && !snapshot.enabled) {
@@ -975,6 +986,12 @@ export function CliProviderForm({
 
   async function handleRebuildImage() {
     if (mode !== 'edit' || !provider?.id || persistenceInFlight.current || readingSecrets) return;
+    try {
+      validateFormSecrets(state.envVarsText, state.secretsText);
+    } catch (err) {
+      captureError(err, 'Failed to start build');
+      return;
+    }
     persistenceInFlight.current = true;
     setBuildRequesting(true);
     clearError();
@@ -1019,6 +1036,7 @@ export function CliProviderForm({
     setSubmitting(true);
     try {
       if (mode === 'create') {
+        validateFormSecrets(state.envVarsText, state.secretsText);
         const networkPolicy: CliNetworkPolicy = {
           mode: state.networkMode,
           domains:
