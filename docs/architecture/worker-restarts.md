@@ -473,9 +473,14 @@ step fence with the issue key, branch, path, whether Git must create the branch,
 empty directory's device, inode and birth time. It records `dag_issue.worktree_created`
 after a successful add. Creation, level cleanup and task-end cleanup take turns per path in
 the single worker. If Cancel wins the publication fence, cleanup can still find the checkout by intent.
-Before dispatch, a new or reopened issue can adopt an existing checkout only if Git confirms
-it is clean, since acceptance stages the whole tree. Retry and restart keep prior coder edits
-when both creation events match this task, issue key, branch, path and directory identity.
+Re-dispatch checks the branch of a published checkout and keeps the coder's edits.
+When preparing an existing checkout, the executor accepts both creation events together
+or a `dag_issue.worktree_adopted` event matching the task, issue key, branch, path, inode
+and birth time. The device number can change on remount. A prior `dag_parallel` Coder
+invocation for this issue on the same task and step also counts, even after Retry supersedes it.
+Without that evidence Git must confirm a clean checkout, since acceptance stages the whole tree.
+The executor records a clean adoption under the step fence before setup can copy files into
+the checkout. Adoption grants no removal authority.
 
 `releaseDagWorktrees` matches this task's issue rows and events by branch across restarts
 and replacement plans. It keeps and reports legacy rows without intent, adopted worktrees,
@@ -795,7 +800,8 @@ step's learned timeout (evidence meant to outlive a Retry) and writes to a pass'
 remain unfenced. The executor removes level worktrees only after checkpointing (a claim batch's after it settles, where `dag-reset.ts`
 already drops the path of a settled issue it reopens), so a refused pass removes nothing; the pass that
 finds every level checkpointed removes what a pass that died in between left. Level cleanup removes
-only checkouts this task created; one it keeps is adopted again if a Retry reopens its issue.
+only checkouts this task created. Retry can adopt a kept checkout when it reopens the issue,
+unless the checkout is dirty and this task has no record of it.
 The `waiting_cli` hand-off runs outside any pass, so it parks in
 one transaction: the row (`lockOwnedStep`), then the task under the job's epoch, then the row's write,
 and a reopen lands either before the park, which then writes nothing, or after it.
