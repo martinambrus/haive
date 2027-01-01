@@ -435,6 +435,62 @@ describe('model axis controls', () => {
     run.result!.exclusions.push('environment_unverifiable');
     expect(calculateReport(f.spec, f.snapshot).comparisons[0]!.reasons).toContain('model_mismatch');
   });
+  it.each(['left', 'right', 'pilot'] as const)(
+    'refuses mixed served-model spellings in the %s cell',
+    (side) => {
+      const f = modelFixture();
+      const exp = side === 'left' ? f.a.exp : side === 'right' ? f.b.exp : f.pilot.exp;
+      const run = f.snapshot.runs.find((r) => r.experimentId === exp.id)!;
+      run.result!.servedModel = run.result!.servedModel!.toUpperCase();
+      const report = calculateReport(f.spec, f.snapshot);
+      expect(report.comparisons[0]!.reasons).toContain(
+        side === 'pilot' ? 'pilot_incompatible' : 'model_mismatch',
+      );
+      expect(report.cells.find((c) => c.experimentId === exp.id)!.intervalReasons).toContain(
+        'model_mismatch',
+      );
+    },
+  );
+  it.each(['left', 'right', 'pilot'] as const)(
+    'refuses an unknown CLI version in the %s cell',
+    (side) => {
+      const f = modelFixture();
+      const exp = side === 'left' ? f.a.exp : side === 'right' ? f.b.exp : f.pilot.exp;
+      replaceReportPlan(f, exp.id, (p) => {
+        p.cells[0].snapshot.cliVersion = null;
+      });
+      const report = calculateReport(f.spec, f.snapshot);
+      expect(report.comparisons[0]!.reasons).toContain(
+        side === 'pilot' ? 'pilot_incompatible' : 'cli_mismatch',
+      );
+      expect(report.cells.find((c) => c.experimentId === exp.id)!.intervalReasons).toContain(
+        'cli_mismatch',
+      );
+    },
+  );
+  it('names contestant hash differences against the pilot on cells and pairs', () => {
+    const f = modelFixture();
+    replaceReportPlan(f, f.pilot.exp.id, (p) => {
+      p.cohort.producer.adapterHash = sha256('pilot-adapter');
+      p.cohort.transport.acceptanceHash = sha256('pilot-acceptance');
+    });
+    const report = calculateReport(f.spec, f.snapshot);
+    const paths = ['cohort.producer.adapterHash', 'cohort.transport.acceptanceHash'];
+    for (const id of f.spec.arms)
+      expect(report.cells.find((c) => c.experimentId === id)).toMatchObject({
+        interval: null,
+        intervalReasons: ['contestant_hash_unverified'],
+        contestantHashDifferences: paths,
+      });
+    expect(report.comparisons[0]).toMatchObject({
+      comparable: false,
+      reasons: ['pilot_incompatible'],
+      contestantHashDifferences: paths,
+      difference: null,
+      interval: null,
+    });
+    expect(renderBenchmarkReport(report, false)).toContain('unverified hashes=' + paths.join(', '));
+  });
   it('pins existing effort JSON and text bytes', () => {
     ids.next = 0;
     const f = reportFixture();

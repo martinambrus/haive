@@ -80,6 +80,9 @@ export function renderBenchmarkReport(report: BenchmarkReport, json: boolean): s
       `Pack ${c.pack.packId}; input ${c.pack.inputHash}; key ${c.pack.keyHash}; cohort ${c.cohortHash}`,
       `Recorded effort ${JSON.stringify(c.actualEffort)}; coverage ${c.actualEffortCoverage.known}/${c.actualEffortCoverage.observations}; served-model coverage ${c.servedModelCoverage.known}/${c.servedModelCoverage.observations}`,
       `Score ${fmt(c.mean)}; eligible ${c.n}/${c.planned}; interval ${c.interval ? `[${fmt(c.interval.lower)}, ${fmt(c.interval.upper)}]` : `unavailable: ${c.intervalReasons.join(', ')}`}`,
+      ...(c.contestantHashDifferences?.length
+        ? [`Pilot unverified hashes=${c.contestantHashDifferences.join(', ')}`]
+        : []),
       `Excluded ${JSON.stringify(c.excluded)}; outcomes ${JSON.stringify(c.outcomes)}`,
       ...(c.planDrift.length
         ? [

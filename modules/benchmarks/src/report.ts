@@ -496,6 +496,7 @@ export function calculateReport(
           planned: slots.length,
           mean: mean(scores),
           interval: null as ReportInterval | null,
+          ...(spec.axis === 'model' ? { contestantHashDifferences: [] as string[] } : {}),
           intervalReasons: [] as (ComparisonReason | 'insufficient_variance_evidence')[],
           excluded,
           planDrift,
@@ -643,7 +644,7 @@ export function calculateReport(
         (a.model !== b.model ||
           json(a.servedModels) !== json(b.servedModels) ||
           a.servedModels.length !== 1)) ||
-      (spec.axis === 'model' && (a.servedModels.length === 0 || b.servedModels.length === 0)) ||
+      (spec.axis === 'model' && (a.servedModels.length !== 1 || b.servedModels.length !== 1)) ||
       a.servedModelCoverage.known <
         (spec.axis === 'model' ? a.servedModelCoverage.observations : a.n) ||
       b.servedModelCoverage.known <
@@ -651,12 +652,11 @@ export function calculateReport(
     )
       out.add('model_mismatch');
     if (
-      spec.axis === 'effort' &&
-      (a.cli === null ||
-        a.cli !== b.cli ||
-        a.cliVersion === null ||
-        b.cliVersion === null ||
-        a.cliVersion !== b.cliVersion)
+      a.cli === null ||
+      b.cli === null ||
+      a.cliVersion === null ||
+      b.cliVersion === null ||
+      (spec.axis === 'effort' && (a.cli !== b.cli || a.cliVersion !== b.cliVersion))
     )
       out.add('cli_mismatch');
     const keys = (c: typeof a) => [...new Set(c.contributors.map((g) => g.keyHash))].sort();
@@ -674,7 +674,14 @@ export function calculateReport(
   for (const c of cells) {
     if (!available) c.intervalReasons.push('insufficient_variance_evidence');
     if (c.n === 0 || c.n !== c.planned) c.intervalReasons.push('incomplete_arm');
-    if (pilotCell) c.intervalReasons.push(...cellReasons(c, pilotCell));
+    if (pilotCell) {
+      c.intervalReasons.push(...cellReasons(c, pilotCell));
+      if (spec.axis === 'model')
+        c.contestantHashDifferences = contestantHashDifferences(
+          expFor(c.experimentId),
+          expFor(pilotCell.experimentId),
+        );
+    }
     c.intervalReasons = [...new Set(c.intervalReasons)].sort();
     if (!c.intervalReasons.length) c.interval = interval(c.mean!, sd! / Math.sqrt(c.n));
   }
@@ -720,10 +727,13 @@ export function calculateReport(
             comparable,
             ...(spec.axis === 'model'
               ? {
-                  contestantHashDifferences: contestantHashDifferences(
-                    expFor(a.experimentId),
-                    expFor(b.experimentId),
-                  ),
+                  contestantHashDifferences: [
+                    ...new Set([
+                      ...contestantHashDifferences(expFor(a.experimentId), expFor(b.experimentId)),
+                      ...(a.contestantHashDifferences ?? []),
+                      ...(b.contestantHashDifferences ?? []),
+                    ]),
+                  ].sort(),
                 }
               : {}),
             reasons: [...new Set(reasons)].sort(),
