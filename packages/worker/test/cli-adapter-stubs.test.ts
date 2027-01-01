@@ -63,7 +63,7 @@ describe('LSP capability matrix', () => {
       CLI_PROVIDER_LIST.filter((provider) => !provider.supportsLsp).map(
         (provider) => provider.name,
       ),
-    ).toEqual(['muse-code', 'codex', 'gemini', 'amp', 'antigravity']);
+    ).toEqual(['codex', 'gemini', 'amp', 'antigravity', 'muse-code']);
   });
 });
 
