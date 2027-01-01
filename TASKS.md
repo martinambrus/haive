@@ -2196,9 +2196,11 @@ status: open · filed: 2027-01-01T13:58Z by TASKS_02@ACTIVIT21 · found: T1049 r
 
 ### T1050 · fix · 186 invocation rows that never started stay open on finished tasks (verify first, low)
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T13:53Z (writer diagnosis and fix first; the data-repair migration waits for the owner) · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 admission check · kind: fix (data hygiene) · priority: P4
+status: in review #1973 (TASKS_02@ACTIVIT21, opened 2027-01-01T14:13Z). TASKS_01 query: all 186 rows have `superseded_at` set, so no data migration and no owner question; reframed as a reader audit (63 reader groups; two API readers fixed) plus one writer (a rejected DAG enqueue now releases its reservation). The 2 translator rows come from that module's own dispatch · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 admission check · kind: fix (data hygiene) · priority: P4
 
 `cli_invocations` holds 186 rows with both `started_at` and `ended_at` null on terminal tasks (171 completed, 15 cancelled), created 2026-06-24 to 2026-12-19: mostly `09_5-skill-generation` and `03-phase-0a-discovery` (August), 26 `08c-code-review`, and 2 `module.translator.tr-glossary` on a task completed 2026-12-19. The cli-exec queue holds none of them. Find which writer still leaves them (the recent translator rows first), close them when a task ends, and repair the old rows with a numbered data migration (AGENTS.md: message columns are display copy; gate on structural columns).
+
+Leftovers from the T1050 review (PRE-EXISTING, minor, [parked: diminishing returns] until a live row shows one): (1) a failed reservation release after a failed enqueue (`worker/src/step-engine/enqueue-reserved-invocation.ts` ~:22), or a database error between insert and enqueue (`dag-executor.ts` ~:1110, ~:1732, ~:3932), leaves an unstarted, unsuperseded row on a failed task until Retry or Stop; the dead-task boot sweep covers only non-terminal tasks. (2) Mining orphan reconciliation checks only `endedAt` (`step-runner.ts` ~:6958); current supersede writers also set it. (3) Stale BullMQ jobs count as agent demand and preemption pressure by task id until pickup (`queues/cli-exec/agent-reserve.ts` ~:169-174, `sandbox/agent-preemption.ts` ~:199-208); worst case a needless yield. (4) The steer composer's "Too late" pattern (`web/src/components/terminal/CliStreamViewer.tsx` ~:271) does not match the new refusal text, so the raw server text shows.
 
 ### T1046 · feature · Benchmark transport for Grok (model comparison arm)
 
