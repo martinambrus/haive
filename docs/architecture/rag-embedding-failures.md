@@ -167,9 +167,10 @@ still land, so a compare-and-delete with the owner token is queued after it on t
 Deleting a repository reclaims its internal store under the same lock (`cleanupRagForRepository`): while
 a sync holds it, or Redis cannot say, the cleanup defers by throwing `RagCleanupDeferredError` before it
 touches anything, the cleanup row stays, and the stalled-cleanup sweep retries it every 10 minutes.
-Only claims made in the row's first two hours qualify for a refund. Later deferrals count toward
-the sweep's five-attempt cap. The sweep counts the attempt before the job can run, and a deferral
-is unrecoverable for BullMQ, so each claim can be refunded at most once. Statements
+A deferral refunds the current claim regardless of the row's age because a live sync can keep
+renewing its lock. The sweep counts the attempt before the job can run. A deferral is
+unrecoverable for BullMQ and the refund consumes the claim stamp, so even a redelivery
+cannot refund the same claim twice. Statements
 inside a transaction of the fenced store are fenced too; a lock lost before the `DROP DATABASE` keeps the database. The per-repository lock does not
 cover two repositories sharing one external store, so the claim of legacy rows with no repository
 (`repository_id IS NULL`) runs per file in one transaction under `pg_advisory_xact_lock` on the path.
