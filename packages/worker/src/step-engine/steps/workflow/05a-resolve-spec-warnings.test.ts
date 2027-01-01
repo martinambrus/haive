@@ -13,6 +13,38 @@ const base = {
 };
 
 describe('05a form auto-submit on a spec revise', () => {
+  it('does not apply an earlier amendment when the final report only answers scope questions', async () => {
+    const out = await resolveSpecWarningsStep.apply(
+      { logger: { info: () => undefined, warn: () => undefined } } as never,
+      {
+        detected: { ...base, revising: false },
+        formValues: { action: 'agent' },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput:
+          '{"amendedSpec":"Earlier change","scopeQuestions":["Proceed?"]}\n{"scopeQuestions":[]}',
+      },
+    );
+    expect(out.spec).toBe(base.spec);
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
+  it('applies the final amendment without carrying a draft question into the gate', async () => {
+    const out = await resolveSpecWarningsStep.apply(
+      { logger: { info: () => undefined, warn: () => undefined } } as never,
+      {
+        detected: { ...base, revising: false },
+        formValues: { action: 'agent' },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput:
+          '{"amendedSpec":"DRAFT","scopeQuestions":["Proceed?"]}\n{"amendedSpec":"FINAL","accepted":["a"],"rejected":[]}',
+      },
+    );
+    expect(out.spec).toBe('FINAL');
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
   it('preserves explicit scope questions for the user gate', async () => {
     const out = await resolveSpecWarningsStep.apply(
       { logger: { info: () => undefined, warn: () => undefined } } as never,

@@ -5,6 +5,7 @@ import { preReportGate } from '../_pre-report-gate.js';
 import {
   phase0b5SpecQualityStep,
   resolveReviewResult,
+  parseScopeQuestions,
   parseSpecQualityOutput,
   type SpecQualityApply,
 } from './05-phase-0b5-spec-quality.js';
@@ -13,6 +14,49 @@ import type { StepContext, StepApplyArgs, StepLoopPassRecord } from '../../step-
 const ctx = { logger: { info: () => {} } } as unknown as StepContext;
 
 describe('spec correction scope boundary', () => {
+  const draft = '{"amendedSpec":"Draft change","scopeQuestions":["Draft?"]}\n';
+
+  it('discards draft questions after an invalid final report', () => {
+    expect(parseScopeQuestions(draft + '{"scopeQuestions":[42]}')).toEqual([]);
+  });
+
+  it('uses the final questions after a draft', () => {
+    expect(parseScopeQuestions(draft + '{"scopeQuestions":[" Final? "]}')).toEqual(['Final?']);
+  });
+
+  it('keeps the questions when a supplementary block follows', () => {
+    expect(parseScopeQuestions(draft + '{"accepted":["a"]}')).toEqual(['Draft?']);
+  });
+
+  it('applies the final amendment when only the draft includes scopeQuestions', async () => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+      llmOutput:
+        '{"amendedSpec":"DRAFT","scopeQuestions":[]}\n{"amendedSpec":"FINAL","accepted":["a"],"rejected":[]}',
+    } as never);
+    expect(out).toMatchObject({ spec: 'FINAL', verdict: 'NEEDS_REVISION' });
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
+  it.each([
+    ['{"amendedSpec":"Final change","scopeQuestions":[]}', 'Final change'],
+    ['{"scopeQuestions":[]}', 'Original'],
+    ['{"amendedSpec":"Unsafe change","scopeQuestions":[42]}', 'Original'],
+  ])('takes the amendment and questions from one report (%#)', async (final, spec) => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+      llmOutput: draft + final,
+    } as never);
+    expect(out).toMatchObject({ spec, verdict: 'NEEDS_REVISION' });
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
   it('preserves the original draft and stops automatic correction for a conflicting decision', async () => {
     const questions = ['May Navigation be removed despite the preserve-permissions constraint?'];
     const out = await phase0b5SpecQualityStep.apply(ctx, {
@@ -114,6 +158,41 @@ describe('resolveReviewResult (regression guard)', () => {
 });
 
 describe('parseSpecQualityOutput', () => {
+  const draft = '```json\n{"verdict":"APPROVED","score":10,"findings":[]}\n```';
+
+  it.each(['```json\n{"require":{"example":"1"}}\n```', draft])(
+    'uses the final review after quoted JSON or an approved draft (%#)',
+    (first) => {
+      const final = '```json\n{"verdict":"NEEDS_REVISION","score":4,"findings":[]}\n```';
+      expect(parseSpecQualityOutput(`${first}\n${final}`)).toMatchObject({
+        verdict: 'NEEDS_REVISION',
+        score: 4,
+      });
+    },
+  );
+
+  it.each(['{"verdict":"NEEDS_REVISION","score":4}', '{"score":"bad","findings":[]}'])(
+    'treats an invalid final review as unreadable despite an approved draft (%#)',
+    async (final) => {
+      const llmOutput = `${draft}\n${final}`;
+      expect(parseSpecQualityOutput(llmOutput)).toBeNull();
+      const out = await phase0b5SpecQualityStep.apply(ctx, {
+        detected: { spec: 'Original' },
+        iteration: 0,
+        previousIterations: [],
+        formValues: {},
+        llmOutput,
+      } as never);
+      expect(out).toMatchObject({
+        source: 'stub',
+        verdict: 'NEEDS_REVISION',
+        score: 5,
+        findings: [],
+        spec: 'Original',
+      });
+    },
+  );
+
   it('parses a valid JSON review', () => {
     const raw =
       '```json\n{"verdict":"NEEDS_REVISION","score":6,"findings":[{"dimension":"x","severity":"error","comment":"c"}]}\n```';

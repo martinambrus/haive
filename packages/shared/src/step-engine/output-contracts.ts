@@ -621,6 +621,7 @@ const testManagementOutputSchema = z
     testsUpdated: z.array(z.string()),
     testsDeleted: z.array(z.string()),
     testsPassed: z.boolean().nullable(),
+    incomplete: z.boolean().optional(),
     primary: z
       .enum([
         'playwright',

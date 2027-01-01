@@ -36,6 +36,22 @@ for (const [name, producer, input] of cases) {
   });
 }
 
+it('allows older test results and requires a boolean report marker when present', () => {
+  const contract = STEP_ROLE_REGISTRY['haive.test-management'].contract;
+  const output = {
+    resultStatus: 'not-run',
+    action: 'manage',
+    testsCreated: [],
+    testsUpdated: [],
+    testsDeleted: [],
+    testsPassed: null,
+    primary: 'vitest',
+  };
+  expect(safeParseStepOutput(contract, output).success).toBe(true);
+  expect(safeParseStepOutput(contract, { ...output, incomplete: true }).success).toBe(true);
+  expect(safeParseStepOutput(contract, { ...output, incomplete: 'true' }).success).toBe(false);
+});
+
 it('keeps unexecuted, partial, failed, manual and declined evidence distinct', () => {
   const verify = STEP_ROLE_REGISTRY['haive.verify'].contract;
   const idle = { ran: false, passed: false, command: null, output: '' };

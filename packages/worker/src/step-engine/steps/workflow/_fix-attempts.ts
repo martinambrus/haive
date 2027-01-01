@@ -210,7 +210,9 @@ export function completedTargets(
     } else if (s.stepId === '09-gate-2-verify-approval') {
       if (o.decision === 'approve' || o.decision === 'reject') add('check', s.stepId);
     } else if (s.stepId === '08b-test-management') {
-      if (typeof o.testsPassed === 'boolean') add('check', s.stepId);
+      // A pass after an unreadable tester report is incomplete and proves no absence.
+      if (o.testsPassed === false || (o.testsPassed === true && o.incomplete !== true))
+        add('check', s.stepId);
     } else if (s.stepId === '07b-phase-4-validate') {
       if (['VALID', 'ISSUES_FOUND'].includes(String(o.verdict)) && o.source !== 'stub') {
         add('check', s.stepId);

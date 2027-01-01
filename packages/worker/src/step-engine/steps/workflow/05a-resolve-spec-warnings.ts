@@ -5,11 +5,7 @@ import { readTextNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import type { FormSchema, InfoSection } from '@haive/shared';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import {
-  chooseAmendedSpec,
-  parseCorrectorOutput,
-  parseScopeQuestions,
-} from './05-phase-0b5-spec-quality.js';
+import { chooseAmendedSpec, parseCorrectorOutput } from './05-phase-0b5-spec-quality.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_AUTHORING_LINES, fencedAgentBlock } from '../_untrusted-repo.js';
 import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
@@ -314,7 +310,7 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
           { action, amended: decision.spec !== detected.spec },
           'resolve-spec-warnings: agent fix applied',
         );
-        const scopeQuestions = parseScopeQuestions(args.llmOutput);
+        const scopeQuestions = fixed?.scopeQuestions ?? [];
         return {
           spec: scopeQuestions.length ? detected.spec : decision.spec,
           action,

@@ -92,7 +92,11 @@ function smokeResult(o: Stored): VerificationResult {
 
 function testManagementResult(o: Stored): VerificationResult {
   if (!o.action || o.action === 'skip') return 'not_run';
-  return o.testsPassed === true ? 'passed' : o.testsPassed === false ? 'failed' : 'not_run';
+  if (o.testsPassed === false) return 'failed';
+  // A pass over a report the tester wrote unreadably does not cover the tests that
+  // report may have added or changed, so it proves only part of the change.
+  if (o.incomplete === true) return 'not_run';
+  return o.testsPassed === true ? 'passed' : 'not_run';
 }
 
 function validationResult(o: Stored): VerificationResult {

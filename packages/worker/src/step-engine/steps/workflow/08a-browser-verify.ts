@@ -41,7 +41,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
-import { hasAnyKey, parseAgentJson, selectAgentReport } from './_agent-json.js';
+import { selectAgentReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
@@ -337,18 +337,13 @@ export function parseFixerOutput(raw: unknown): {
   screenshots: ReportedScreenshot[];
   notes: string;
 } {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, FIXER_KEYS)) return null;
-      const parsed = fixerOutputSchema.safeParse(candidate);
-      if (!parsed.success) return null;
-      return {
-        fixesMade: parsed.data.fixes_made,
-        screenshots: toReportedScreenshots(parsed.data.screenshots),
-        notes: parsed.data.notes,
-      };
-    }) ?? { fixesMade: [], screenshots: [], notes: '' }
-  );
+  const parsed = fixerOutputSchema.safeParse(selectAgentReport(raw, FIXER_KEYS));
+  if (!parsed.success) return { fixesMade: [], screenshots: [], notes: '' };
+  return {
+    fixesMade: parsed.data.fixes_made,
+    screenshots: toReportedScreenshots(parsed.data.screenshots),
+    notes: parsed.data.notes,
+  };
 }
 
 /** Snake-case agent JSON to the camelCase shape the manifest builder joins on. */

@@ -191,6 +191,28 @@ describe('parseBrowserTestOutput', () => {
 });
 
 describe('parseFixerOutput', () => {
+  const draft = '{"fixes_made":["guard"]}\n';
+
+  it('discards draft fixes after an invalid final report', () => {
+    expect(parseFixerOutput(draft + '{"fixes_made":[42]}')).toEqual({
+      fixesMade: [],
+      screenshots: [],
+      notes: '',
+    });
+  });
+
+  it('uses a valid notes-only final report after a draft', () => {
+    expect(parseFixerOutput(draft + '{"notes":"verified"}')).toEqual({
+      fixesMade: [],
+      screenshots: [],
+      notes: 'verified',
+    });
+  });
+
+  it('keeps the fixes when a supplementary block follows', () => {
+    expect(parseFixerOutput(draft + '{"screenshots":[]}').fixesMade).toEqual(['guard']);
+  });
+
   it('parses a fenced fixer report', () => {
     const p = parseFixerOutput('```json\n{"fixes_made":["added aria-label"],"notes":"ok"}\n```');
     expect(p.fixesMade).toEqual(['added aria-label']);

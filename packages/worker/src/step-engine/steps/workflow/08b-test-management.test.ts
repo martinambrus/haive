@@ -41,6 +41,31 @@ import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 
 describe('parseTesterOutput', () => {
+  const draft = '{"tests_created":["a.test.ts"]}\n';
+
+  it('discards draft changes after an invalid final report', () => {
+    expect(parseTesterOutput(draft + '{"tests_deleted":[42]}')).toEqual({
+      incomplete: true,
+      testsCreated: [],
+      testsUpdated: [],
+      testsDeleted: [],
+      notes: '',
+    });
+  });
+
+  it('uses a valid final report after a draft', () => {
+    expect(parseTesterOutput(draft + '{"tests_updated":["b.test.ts"]}')).toEqual({
+      testsCreated: [],
+      testsUpdated: ['b.test.ts'],
+      testsDeleted: [],
+      notes: '',
+    });
+  });
+
+  it('keeps the changes when a supplementary block follows', () => {
+    expect(parseTesterOutput(draft + '{"notes":"extra"}').testsCreated).toEqual(['a.test.ts']);
+  });
+
   it('parses a fenced tester report', () => {
     const raw =
       'searched tests\n```json\n{"tests_created":["tests/a.spec.ts"],"tests_updated":["tests/b.spec.ts"],"tests_deleted":[],"notes":"done"}\n```';
@@ -61,14 +86,15 @@ describe('parseTesterOutput', () => {
     expect(p.notes).toBe('bypass');
   });
 
-  it('falls back to no-changes on garbled output', () => {
+  it('marks garbled output as incomplete', () => {
     expect(parseTesterOutput('not json')).toEqual({
+      incomplete: true,
       testsCreated: [],
       testsUpdated: [],
       testsDeleted: [],
       notes: '',
     });
-    expect(parseTesterOutput(null).testsCreated).toEqual([]);
+    expect(parseTesterOutput(null)).toMatchObject({ incomplete: true, testsCreated: [] });
   });
 });
 
@@ -910,6 +936,52 @@ describe('the ddev command a reported test path ends up in', () => {
         notes: '',
       },
     } as never);
+  it('marks an unreadable final report without running the draft tests', async () => {
+    const out = await testManagementStep.apply(ctx, {
+      detected: detected(),
+      formValues: { action: 'manage', runTests: true },
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: '{"tests_created":["tests/DraftTest.php"]}\n{"tests_updated":[42]}',
+    } as never);
+    expect(out).toMatchObject({
+      incomplete: true,
+      testsCreated: [],
+      testRun: null,
+      testsPassed: null,
+    });
+    expect(m.ddevExec).not.toHaveBeenCalled();
+  });
+
+  it('keeps a readable empty test report distinct from an unreadable one', async () => {
+    expect(await apply([])).not.toHaveProperty('incomplete');
+  });
+
+  it('keeps prior test targets and the warning when a fixer report is unreadable', async () => {
+    m.ddevExec
+      .mockResolvedValueOnce({ exitCode: 1, output: 'failed' })
+      .mockResolvedValueOnce({ exitCode: 1, output: 'still failing' });
+    const prior = await apply(['tests/OkTest.php']);
+    const fix = (previous: unknown[], llmOutput: unknown) =>
+      testManagementStep.apply(ctx, {
+        detected: detected(),
+        formValues: { action: 'manage', runTests: true },
+        iteration: previous.length,
+        previousIterations: previous.map((applyOutput) => ({ applyOutput })),
+        llmOutput,
+      } as never);
+    const out = await fix([prior], 'unreadable');
+    expect(out).toMatchObject({
+      testsCreated: ['tests/OkTest.php'],
+      testsPassed: false,
+      incomplete: true,
+    });
+    expect(await fix([prior, out], { tests_updated: [] })).toMatchObject({
+      testsPassed: true,
+      incomplete: true,
+    });
+  });
+
   const playwright = (root: string, addon = false) => ({
     primary: 'playwright',
     frameworks: ['playwright'],

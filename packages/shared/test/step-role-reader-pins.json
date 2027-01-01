@@ -3404,7 +3404,7 @@
     "symbol": "outcome",
     "context": "EqualsEqualsEqualsToken",
     "value": "08b-test-management",
-    "count": 1,
+    "count": 2,
     "reason": "Retained physical step identity in task-history.ts:outcome for execution configuration, UI presentation or historical provenance; not a migrated result-data consumer."
   },
   {

@@ -11,7 +11,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_ACTING_LINES, fencedAgentBlock } from '../_untrusted-repo.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { selectAgentReport } from './_agent-json.js';
 import {
   changedFilesBlock,
   collectImplementationFiles,
@@ -115,6 +115,8 @@ interface TestRunResult {
 
 interface TestManagementApply {
   action: string;
+  /** A tester report could not be read. The accumulated paths may omit edits. */
+  incomplete?: true;
   testsCreated: string[];
   testsUpdated: string[];
   testsDeleted: string[];
@@ -139,26 +141,22 @@ const testerOutputSchema = z.object({
  *  so without this gate any JSON it printed validates as "no tests written". */
 const TESTER_KEYS = ['tests_created', 'tests_updated', 'tests_deleted'] as const;
 
-/** Parse the tester agent's JSON; falls back to "no changes" on a parse miss. */
-export function parseTesterOutput(raw: unknown): {
-  testsCreated: string[];
-  testsUpdated: string[];
-  testsDeleted: string[];
-  notes: string;
-} {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, TESTER_KEYS)) return null;
-      const parsed = testerOutputSchema.safeParse(candidate);
-      if (!parsed.success) return null;
-      return {
-        testsCreated: parsed.data.tests_created,
-        testsUpdated: parsed.data.tests_updated,
-        testsDeleted: parsed.data.tests_deleted,
-        notes: parsed.data.notes,
-      };
-    }) ?? { testsCreated: [], testsUpdated: [], testsDeleted: [], notes: '' }
-  );
+/** An unreadable report supplies no paths and cannot establish that nothing changed. */
+export function parseTesterOutput(
+  raw: unknown,
+): Pick<
+  TestManagementApply,
+  'testsCreated' | 'testsUpdated' | 'testsDeleted' | 'notes' | 'incomplete'
+> {
+  const parsed = testerOutputSchema.safeParse(selectAgentReport(raw, TESTER_KEYS));
+  if (!parsed.success)
+    return { testsCreated: [], testsUpdated: [], testsDeleted: [], notes: '', incomplete: true };
+  return {
+    testsCreated: parsed.data.tests_created,
+    testsUpdated: parsed.data.tests_updated,
+    testsDeleted: parsed.data.tests_deleted,
+    notes: parsed.data.notes,
+  };
 }
 
 const CONTROL_CHAR_RE = /\p{Cc}/u;
@@ -979,21 +977,21 @@ function accumulateChanges(previous: StepLoopPassRecord[]): {
   created: Set<string>;
   updated: Set<string>;
   deleted: Set<string>;
-  fixPasses: number;
+  incomplete: boolean;
 } {
   const created = new Set<string>();
   const updated = new Set<string>();
   const deleted = new Set<string>();
-  let fixPasses = 0;
+  let incomplete = false;
   for (const p of previous) {
     const out = p.applyOutput as TestManagementApply | undefined;
     if (!out) continue;
     out.testsCreated.forEach((f) => created.add(f));
     out.testsUpdated.forEach((f) => updated.add(f));
     out.testsDeleted.forEach((f) => deleted.add(f));
-    fixPasses = out.fixPasses;
+    incomplete ||= out.incomplete === true;
   }
-  return { created, updated, deleted, fixPasses };
+  return { created, updated, deleted, incomplete };
 }
 
 const SEARCH_LADDER = [
@@ -1547,6 +1545,7 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
       testRun,
       testsPassed,
       fixPasses,
+      ...(pass.incomplete || acc.incomplete ? { incomplete: true } : {}),
       ...(degradedNote ? { degradedNote } : {}),
     };
   },

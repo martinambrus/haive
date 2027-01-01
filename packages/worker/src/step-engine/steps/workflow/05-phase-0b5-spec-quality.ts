@@ -3,7 +3,6 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { STEP_CLI_ROLES, type FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition, StepLoopPassRecord } from '../../step-definition.js';
-import { parseJsonLoose } from '../_fenced-json.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import {
@@ -19,7 +18,7 @@ import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
 import { coerceReviewSeverity, isBlockingSeverity } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import { briefFromTaskMeta, hydrateTaskBrief } from './_spec-artifact.js';
-import { parseAgentJson } from './_agent-json.js';
+import { parseReviewJson, selectAgentReport } from './_agent-json.js';
 
 interface SpecQualityDetect {
   taskBrief?: string;
@@ -130,71 +129,43 @@ export interface SpecQualityParseResult {
  *  findings. amendedSpec is accepted (and ignored by review apply) for
  *  backward compatibility. */
 export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | null {
-  if (!raw) return null;
-  let text: string;
-  if (typeof raw === 'string') {
-    text = raw;
-  } else if (typeof raw === 'object') {
-    const asObj = raw as Record<string, unknown>;
-    if (typeof asObj.score === 'number' && Array.isArray(asObj.findings)) {
-      return normaliseResult(
-        asObj.score,
-        asObj.findings,
-        typeof asObj.amendedSpec === 'string' ? asObj.amendedSpec : null,
-        asObj.verdict,
-      );
-    }
-    return null;
-  } else {
-    return null;
-  }
-  const parsed = parseJsonLoose(text);
-  if (
-    typeof parsed === 'object' &&
-    parsed !== null &&
-    typeof (parsed as Record<string, unknown>).score === 'number' &&
-    Array.isArray((parsed as Record<string, unknown>).findings)
-  ) {
-    const obj = parsed as Record<string, unknown>;
+  return parseReviewJson(raw, (candidate) => {
+    const report = candidate as Record<string, unknown>;
+    if (typeof report.score !== 'number' || !Array.isArray(report.findings)) return null;
     return normaliseResult(
-      obj.score as number,
-      obj.findings as unknown[],
-      typeof obj.amendedSpec === 'string' ? (obj.amendedSpec as string) : null,
-      obj.verdict,
+      report.score,
+      report.findings,
+      typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+      report.verdict,
     );
-  }
-  return null;
+  });
 }
 
-/** Parse a CORRECT pass output: a fenced/object JSON whose `amendedSpec` holds
- *  the full revised spec body. Returns null when no JSON is parseable. */
-export function parseCorrectorOutput(raw: unknown): { amendedSpec: string | null } | null {
-  if (!raw) return null;
-  if (typeof raw === 'object') {
-    const o = raw as Record<string, unknown>;
-    return { amendedSpec: typeof o.amendedSpec === 'string' ? o.amendedSpec : null };
+/** A correction and its scope decisions must come from the same report. Older
+ *  correctors emitted only an amendment. A final amendment can still omit
+ *  scopeQuestions even when a draft included them. */
+export function parseCorrectorOutput(raw: unknown): {
+  amendedSpec: string | null;
+  scopeQuestions: string[];
+} | null {
+  const report = selectAgentReport(raw, ['amendedSpec', 'scopeQuestions']);
+  // A findings disposition alone carries no amendment or scope decision.
+  if (!report) return null;
+  const questions = 'scopeQuestions' in report ? report.scopeQuestions : [];
+  if (!Array.isArray(questions) || !questions.every((question) => typeof question === 'string')) {
+    return null;
   }
-  if (typeof raw !== 'string') return null;
-  const parsed = parseJsonLoose(raw);
-  if (parsed && typeof parsed === 'object') {
-    const obj = parsed as Record<string, unknown>;
-    return { amendedSpec: typeof obj.amendedSpec === 'string' ? obj.amendedSpec : null };
-  }
-  return null;
+  return {
+    amendedSpec: typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+    scopeQuestions: questions
+      .map((question) => question.trim())
+      .filter(Boolean)
+      .slice(0, 20),
+  };
 }
 
 export function parseScopeQuestions(raw: unknown): string[] {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      const questions = (candidate as { scopeQuestions?: unknown }).scopeQuestions;
-      return Array.isArray(questions) && questions.every((question) => typeof question === 'string')
-        ? questions
-            .map((question: string) => question.trim())
-            .filter(Boolean)
-            .slice(0, 20)
-        : null;
-    }) ?? []
-  );
+  return parseCorrectorOutput(raw)?.scopeQuestions ?? [];
 }
 
 /** Smallest fraction of the spec it was given that a corrector's `amendedSpec`
@@ -807,7 +778,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
     // until the next review re-scores it.
     if (roleForIteration(args.iteration) === ROLE_CORRECTOR) {
       const correction = parseCorrectorOutput(args.llmOutput ?? null);
-      const scopeQuestions = parseScopeQuestions(args.llmOutput);
+      const scopeQuestions = correction?.scopeQuestions ?? [];
       const lastReview = latestReview(args.previousIterations);
       const decision = chooseAmendedSpec(workingSpec, correction?.amendedSpec);
       if (decision.rejected) {

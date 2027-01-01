@@ -138,6 +138,14 @@ function outcome(
   if (step.stepId === '08d2-adversarial-qa-review' && output.decision === 'fix') {
     return { message: 'QA review requested fixes.', tone: 'error' };
   }
+  if (step.stepId === '08b-test-management' && output.incomplete === true) {
+    const message = 'The test report could not be read.';
+    if (fixEvent) return { message: `${message} Fix round requested.`, tone: 'error' };
+    return {
+      message: output.testsPassed === false ? `${message} Related tests failed.` : message,
+      tone: 'warning',
+    };
+  }
   const found = findings(output);
   const activity =
     output.audited === true || step.stepId.includes('audit')
@@ -194,6 +202,15 @@ function outcome(
     return { message: 'Validation found issues.', tone: 'warning' };
   if (step.degradedNote || text(output.degradedNote))
     return { message: 'This step finished with incomplete checks or results.', tone: 'warning' };
+  if (step.stepId === '07a-code-simplify' && output.incomplete === true) {
+    return {
+      message:
+        output.source === 'fixup'
+          ? "The fixup agent's report could not be read."
+          : "The simplifier's report could not be read.",
+      tone: 'warning',
+    };
+  }
   // Attempt notes describe retries, fallbacks and repository state; they do not
   // establish an outcome. The step panel keeps their full text.
   if (output.source === 'stub')
