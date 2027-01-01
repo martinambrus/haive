@@ -980,7 +980,8 @@ export function startUsagePollWorker(): Worker {
       });
       // Credential rotation rides this tick because the poll worker is the only singleton
       // that runs between tasks — a second refresher racing it would spend the same
-      // single-use refresh token twice. It is NOT part of the poll: it must still run when
+      // single-use refresh token twice (the provider Test's Grok renewal is the one other
+      // refresher, and it takes the same scope try-lock). It is NOT part of the poll: it must still run when
       // USAGE_WINDOW_ENABLED is off (a user who hides the meters still expects to stay
       // signed in), and it must not be skipped when the poll throws. Hence: ahead of the
       // poll, and separately caught.

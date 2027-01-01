@@ -24,6 +24,8 @@ import { GROK_CREDENTIAL_FILE } from './credential-files.js';
 import { readVolumeFile, writeVolumeFile } from './token-source.js';
 import { GROK_REFRESH_FENCE_FILE, grokRefreshFingerprint } from './grok-refresh-fence.js';
 
+import { CliAuthRetryableError } from '../sandbox/cli-auth-errors.js';
+
 const log = logger.child({ module: 'credential-refresh' });
 
 /** The one CLI Haive refreshes itself.
@@ -41,6 +43,11 @@ const GROK: CliProviderName = 'grok';
  *  doomed grant. Self-clearing: a re-login writes a different token, which no longer
  *  matches. In-process; a restart re-discovers it with one wasted call. */
 const deadRefreshToken = new Map<string, string>();
+
+/** Only an invalid_grant recorded by the writer proves this exact token is dead. */
+export function isKnownDeadGrokRefreshToken(volume: string, refreshToken: string): boolean {
+  return deadRefreshToken.get(volume) === refreshToken;
+}
 
 interface GrokProviderRow {
   id: string;
@@ -210,6 +217,51 @@ export async function refreshExpiringCliCredentials(
       await release?.();
     }
   }
+}
+
+/** A failed Grok Test may renew under the login scope lock using the poller's writer
+ * and durable fence. Never rotate beside live work; release before re-probing. */
+export async function refreshGrokCredentialsBeforeUse(
+  db: Database,
+  provider: GrokProviderRow,
+  runner: DockerRunner,
+  assertHeld: () => Promise<void>,
+): Promise<void> {
+  if (provider.name !== 'grok' || provider.authMode !== 'subscription') return;
+  const vol = resolveCliAuthUserVolumeName(
+    { ...provider, providerId: provider.id, providerName: provider.name },
+    GROK_CREDENTIAL_FILE.authPathIdx,
+  );
+  const read = () =>
+    readVolumeFile(vol, GROK_CREDENTIAL_FILE.relPath, runner, {
+      throwOnFailure: true,
+      provider: 'grok',
+    });
+  const raw = await read();
+  const cred = raw ? parseGrokAuthFile(raw) : null;
+  if (!cred) return;
+  const priorFence = await readVolumeFile(vol, GROK_REFRESH_FENCE_FILE, runner, {
+    throwOnFailure: true,
+  });
+  // A fence marks uncertainty, not rejection. Retry it through the same writer as
+  // the poller, including a failed fence clear after a same-token success.
+  const fenced = priorFence === grokRefreshFingerprint(cred.refreshToken);
+  if (!grokTokenNeedsRefresh(cred.expiresAtMs) && !fenced) return;
+  // Test and the poller list AFTER locking, never from a cached snapshot.
+  if (await taskVolumesHoldProvider(await listTaskAuthVolumes(), GROK, vol, db, runner))
+    throw new CliAuthRetryableError('cli_auth_busy');
+  await refreshGrokVolume(db, vol, [provider], runner, assertHeld);
+  const renewed = await read();
+  const parsed = renewed ? parseGrokAuthFile(renewed) : null;
+  const fence = await readVolumeFile(vol, GROK_REFRESH_FENCE_FILE, runner, {
+    throwOnFailure: true,
+  });
+  if (
+    !parsed ||
+    grokTokenNeedsRefresh(parsed.expiresAtMs) ||
+    (fence && fence !== 'none' && fence === grokRefreshFingerprint(parsed.refreshToken))
+  )
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
 }
 
 async function refreshGrokVolume(

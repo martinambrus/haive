@@ -1,19 +1,28 @@
 import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
-import { randomUUID } from 'node:crypto';
+import {
+  isKnownDeadGrokRefreshToken,
+  refreshGrokCredentialsBeforeUse,
+} from '../../usage-window/credential-refresh.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
+import { GROK_CREDENTIAL_FILE } from '../../usage-window/credential-files.js';
+import { readVolumeFile } from '../../usage-window/token-source.js';
+import { grokTokenNeedsRefresh, parseGrokAuthFile } from '../../cli-adapters/grok-oauth.js';
+import { CliAuthRetryableError } from '../../sandbox/cli-auth-errors.js';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
-import { schema, type Database } from '@haive/database';
+import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import {
+  resolveCliAuthUserVolumeName,
   getCliProviderMetadata,
   splitSecretLikeEnv,
   type CliProviderName,
   type CliProbePathResult,
 } from '@haive/shared';
 import { guardedProbeFetch } from '@haive/shared/egress';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { defaultDockerRunner, type DockerRunner } from '../../sandbox/docker-runner.js';
 import { resolveImageTag } from '../../sandbox/image-cache.js';
 import {
@@ -311,6 +320,110 @@ export async function probeCliPath(
   secrets: Record<string, string> = {},
   { candidateOnly = false }: { candidateOnly?: boolean } = {},
 ): Promise<CliProbePathResult> {
+  let refused = false;
+  const run = () =>
+    probeCliPathUnlocked(db, adapter, provider, secrets, {
+      candidateOnly,
+      onStoredLoginRefusal: () => {
+        refused = true;
+      },
+    });
+  if (provider.name !== 'grok' || provider.authMode !== 'subscription') return run();
+  const volume = resolveCliAuthUserVolumeName(
+    { ...provider, providerId: provider.id, providerName: provider.name },
+    GROK_CREDENTIAL_FILE.authPathIdx,
+  );
+  const read = async () => {
+    const raw = await readVolumeFile(volume, GROK_CREDENTIAL_FILE.relPath, defaultDockerRunner, {
+      provider: 'grok',
+      throwOnFailure: true,
+    });
+    return {
+      raw,
+      fingerprint: createHash('sha256')
+        .update(raw ?? '')
+        .digest('hex'),
+    };
+  };
+  // Reads are observational: a failed helper must not prevent the normal login probe.
+  const before = await read().catch(() => null);
+  const result = await run();
+  if (refused || result.authStatus !== 'auth_expired') return result;
+  const inconclusive = (reason: 'busy' | 'held' | 'failed', err: unknown = new Error(reason)) => {
+    log.warn(
+      { providerId: provider.id, reason, err: safeErrorDetails(err) },
+      'Grok Test renewal inconclusive',
+    );
+    return {
+      ok: false,
+      error:
+        "Grok's sign-in is due for renewal and could not be renewed right now; try Test again in a few minutes.",
+    };
+  };
+  let afterError: unknown = null;
+  const after = await read().catch((err: unknown) => {
+    afterError = err;
+    return null;
+  });
+  // Without the stored login the verdict cannot be checked: never store auth_expired on a failed read.
+  if (!after) return inconclusive('failed', afterError);
+  // The poller (or CLI) may have replaced the file while the probe read the old login.
+  // Retry once without holding a scope lock across either CLI command.
+  if (before && before.fingerprint !== after.fingerprint) return run();
+  const cred = after.raw ? parseGrokAuthFile(after.raw) : null;
+  if (!cred || !grokTokenNeedsRefresh(cred.expiresAtMs)) return result;
+  try {
+    const release = await tryCliAuthLock(db, cliAuthScope(provider));
+    if (!release) return inconclusive('busy');
+    try {
+      const current = await db.query.cliProviders.findFirst({
+        where: eq(schema.cliProviders.id, provider.id),
+      });
+      if (
+        !current ||
+        current.userId !== provider.userId ||
+        cliAuthScope(current) !== cliAuthScope(provider)
+      )
+        return inconclusive('failed');
+      const knownDead = async () => {
+        const raw = (await read()).raw;
+        const stored = raw ? parseGrokAuthFile(raw) : null;
+        return stored && isKnownDeadGrokRefreshToken(volume, stored.refreshToken);
+      };
+      if (await knownDead()) return result;
+      try {
+        await refreshGrokCredentialsBeforeUse(db, current, defaultDockerRunner, release.assertHeld);
+      } catch (err) {
+        // The writer records invalid_grant before returning. All other failures,
+        // including an uncertain grant left fenced, must leave the row alone.
+        if (await knownDead()) return result;
+        return inconclusive(
+          err instanceof CliAuthRetryableError && err.code === 'cli_auth_busy' ? 'held' : 'failed',
+          err,
+        );
+      }
+    } finally {
+      await release();
+    }
+  } catch (err) {
+    return inconclusive('failed', err);
+  }
+  return run();
+}
+
+async function probeCliPathUnlocked(
+  db: Database,
+  adapter: BaseCliAdapter,
+  provider: CliProviderRecord,
+  secrets: Record<string, string>,
+  {
+    candidateOnly,
+    onStoredLoginRefusal,
+  }: {
+    candidateOnly: boolean;
+    onStoredLoginRefusal?: () => void;
+  },
+): Promise<CliProbePathResult> {
   if (candidateOnly) {
     if (provider.name !== 'claude-code') return { ok: false };
     // Keep the configured command/wrapper and endpoint, but supply no competing legacy
@@ -339,6 +452,7 @@ export async function probeCliPath(
 
     const refusal = await storedLoginRefusal(db, provider);
     if (refusal) {
+      onStoredLoginRefusal?.();
       return {
         ok: false,
         error: refusal,
