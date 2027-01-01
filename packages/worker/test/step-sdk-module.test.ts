@@ -115,6 +115,8 @@ describe('compiled module step SDK consumer', () => {
       inventorySha256: '0'.repeat(64),
     };
     const host = {
+      readDagIssueMerges: vi.fn(async () => []),
+      readDagIssueMergeLineDiff: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
       loadFixLoopDiagnosis: vi.fn(async () => null),
       loadRoleOutput: vi.fn(async () => ({
         state: 'absent' as const,

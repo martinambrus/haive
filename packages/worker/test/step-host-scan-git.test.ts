@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { logger } from '@haive/shared';
 import { TaskCancelledError, type StepContext } from '@haive/shared/step';
@@ -462,3 +463,99 @@ it('runs a real owner line diff and propagates cancellation to its Git command',
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it.each(['inventory', 'diff', 'invalid-path', 'foreign-issue'])(
+  'R19b task-bound local resolved merge read: %s',
+  async (mode) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'dag-receipt-'));
+    const actualWorkspace = await vi.importActual<
+      typeof import('../src/repo/scan-git-workspace.js')
+    >('../src/repo/scan-git-workspace.js');
+    const actualReads = await vi.importActual<typeof import('../src/repo/scan-git-reads.js')>(
+      '../src/repo/scan-git-reads.js',
+    );
+    const git = (...args: string[]) =>
+      execFileSync('git', args, {
+        cwd: root,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }).trim();
+    vi.stubEnv('REPO_STORAGE_ROOT', root);
+    try {
+      git('init', '-qb', 'main');
+      git('config', 'user.name', 'Fixture');
+      git('config', 'user.email', 'fixture@example.test');
+      await writeFile(path.join(root, 'text'), 'base\n');
+      git('add', 'text');
+      git('commit', '-qm', 'base');
+      git('checkout', '-qb', 'issue');
+      await writeFile(path.join(root, 'text'), 'issue\n');
+      git('commit', '-qam', 'issue');
+      git('checkout', '-q', 'main');
+      await writeFile(path.join(root, 'text'), 'integration\n');
+      git('commit', '-qam', 'integration');
+      const base = git('rev-parse', 'HEAD');
+      expect(() => git('merge', '--no-ff', '--no-edit', 'issue')).toThrow();
+      await writeFile(path.join(root, 'text'), 'fixer resolution\n');
+      git('add', 'text');
+      git('commit', '-qm', 'resolved');
+      const mergeCommit = git('rev-parse', 'HEAD');
+      expect(git('rev-parse', 'HEAD^1')).toBe(base);
+      const f = setup();
+      f.repo.storagePath = root;
+      const taskId = f.ctx.taskId;
+      const planId = randomUUID();
+      const receipt = { issueKey: 'ISSUE', mergeStatus: 'resolved', mergeCommit };
+      const query = f.ctx.db.query as unknown as Record<string, unknown>;
+      query.taskDagPlans = {
+        findFirst: async (o: { where: never }) => {
+          expect(new PgDialect().sqlToQuery(o.where).params).toContain(taskId);
+          return { id: planId };
+        },
+      };
+      query.taskDagIssues = {
+        findMany: async (o: { where: never }) => {
+          expect(new PgDialect().sqlToQuery(o.where).params).toEqual(
+            expect.arrayContaining([taskId, planId]),
+          );
+          return [receipt];
+        },
+      };
+      vi.mocked(withScanGitWorkspace).mockImplementation(actualWorkspace.withScanGitWorkspace);
+      vi.mocked(diffReads.readScanLineDiff).mockImplementation(actualReads.readScanLineDiff);
+      f.ctx.taskId = randomUUID();
+      if (mode === 'inventory') {
+        expect(await f.host.readDagIssueMerges()).toEqual([receipt]);
+        f.task.userId = randomUUID();
+        await expect(f.host.readDagIssueMerges()).rejects.toThrow('ownership');
+        return;
+      }
+      if (mode === 'invalid-path') {
+        expect(
+          await f.host.readDagIssueMergeLineDiff({ issueKey: 'ISSUE', paths: ['../text'] }),
+        ).toMatchObject({ ok: false });
+        return;
+      }
+      if (mode === 'foreign-issue') {
+        expect(
+          await f.host.readDagIssueMergeLineDiff({ issueKey: 'FOREIGN', paths: ['text'] }),
+        ).toMatchObject({ ok: false });
+        return;
+      }
+      const diff = await f.host.readDagIssueMergeLineDiff({ issueKey: 'ISSUE', paths: ['text'] });
+      expect(diff).toMatchObject({
+        ok: true,
+        value: [{ status: 'ready', diff: expect.stringContaining('+fixer resolution') }],
+      });
+      expect(
+        await f.host.readDagIssueMergeLineDiff({ issueKey: 'ISSUE', paths: ['../text'] }),
+      ).toMatchObject({ ok: false });
+      expect(
+        await f.host.readDagIssueMergeLineDiff({ issueKey: 'FOREIGN', paths: ['text'] }),
+      ).toMatchObject({ ok: false });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);

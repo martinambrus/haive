@@ -1144,6 +1144,38 @@ total budget too. These services use R4's captured task/owner binding and cancel
 controls; identity failures throw, while safe Git/bound refusals return `ok: false`.
 Their aggregate clock starts after scratch acquisition.
 
+### DAG issue merge receipts
+
+`readDagIssueMerges()` returns `{issueKey, mergeStatus, mergeCommit}[]` from the
+latest-created DAG plan of the captured task (creation time, then id as a tie breaker).
+Both plan and issue queries constrain the captured task id. It accepts no task or plan
+identifier, requires the usual task-step/owner binding, and needs no surviving worktree.
+No plan returns an empty list. Historical and unlanded issues retain null receipts;
+null never proves a comment-only repair.
+
+`readDagIssueMergeLineDiff({issueKey, paths, ...bounds})` looks up that same task's
+receipt, requires `clean` or `resolved` and a two-parent merge commit M, then delegates
+the literal named paths to `readScanLineDiff` with base M^1 and target M. All existing
+path/file/aggregate/time bounds and per-path statuses remain in force. Missing receipts,
+missing objects, invalid commits and oversized commit metadata explicitly refuse;
+a refusal or a non-ready file never establishes a successful comment-only assertion.
+Commit metadata has a 1 MiB ceiling and the entire scan section a 300 s deadline.
+There is no network fetch: the scan store borrows the managed checkout's objects,
+including linked-worktree merges, through its validated alternate. Git's accepted
+borrowed-object mtime freshening still applies. Source refs and current worktree bytes
+are not used to reconstruct a receipt.
+
+The executor writes integration HEAD in the same owned transaction as each successful
+merge status. An unreadable HEAD fails the write. A replay after the merge commit and
+before hand-back records that existing HEAD, retaining its original first parent.
+A new merge records its new HEAD. Since `--no-ff` can report success for an
+already-incorporated ref, the write also requires that HEAD's second parent equal
+the issue branch tip; an unrelated integration tip refuses instead of recording
+another issue's delta. The shared issue failure reset clears the receipt
+along with merge status and timestamp. Applied migration 0271 must never be edited or
+removed; code rollback leaves the nullable column unused, with a later roll-forward
+migration available to drop it.
+
 ### Scan Git scratch lifecycle
 
 `repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.

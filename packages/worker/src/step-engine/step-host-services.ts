@@ -20,7 +20,7 @@ import { loadModuleRoleOutput } from './module-role-read.js';
 import path from 'node:path';
 import { parseCommittedSnapshotRef } from '@haive/shared';
 import type { FileHandle } from 'node:fs/promises';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { schema } from '@haive/database';
 import {
@@ -186,6 +186,25 @@ export function createStepHostServices(
     });
   }
 
+  async function dagIssueMerges() {
+    await verifyIdentity();
+    const plan = await ctx.db.query.taskDagPlans.findFirst({
+      where: eq(schema.taskDagPlans.taskId, ctx.taskId),
+      orderBy: [desc(schema.taskDagPlans.createdAt), desc(schema.taskDagPlans.id)],
+    });
+    checkHostCancellation(ctx);
+    if (!plan) return [];
+    const issues = await ctx.db.query.taskDagIssues.findMany({
+      where: and(
+        eq(schema.taskDagIssues.taskId, ctx.taskId),
+        eq(schema.taskDagIssues.dagPlanId, plan.id),
+      ),
+      columns: { issueKey: true, mergeStatus: true, mergeCommit: true },
+      orderBy: [schema.taskDagIssues.issueKey],
+    });
+    checkHostCancellation(ctx);
+    return issues;
+  }
   async function bind(requestedPath?: string): Promise<{ resolved: string; held?: FileHandle }> {
     const { task } = await verifyIdentity();
     const decision = await loadTaskWorktreeDecision(ctx.db, {
@@ -242,6 +261,49 @@ export function createStepHostServices(
     return result.stdout.trim();
   }
   return {
+    readDagIssueMerges() {
+      return hostCall(ctx, dagIssueMerges);
+    },
+    readDagIssueMergeLineDiff(input) {
+      const captured = {
+        ...input,
+        paths: Array.isArray(input.paths) ? [...input.paths] : input.paths,
+      };
+      return scanRead(async (w, source) => {
+        const receipt = (await dagIssueMerges()).find((r) => r.issueKey === captured.issueKey);
+        if (!receipt?.mergeCommit || !['clean', 'resolved'].includes(receipt.mergeStatus ?? ''))
+          throw new ScanGitRefusalError('DAG issue has no landed merge receipt');
+        const target = receipt.mergeCommit;
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(target))
+          throw new ScanGitRefusalError('DAG issue has an invalid merge receipt');
+        const workspace = {
+          run: (args: readonly string[], io?: Parameters<typeof w.run>[1]) =>
+            w.run(args, {
+              ...io,
+              signal: AbortSignal.any([source.signal!, ...(io?.signal ? [io.signal] : [])]),
+            }),
+        };
+        const raw = await workspace.run(['cat-file', 'commit', target], {
+          maxBuffer: 1024 * 1024,
+          timeout: SCAN_DIFF_LIMITS.timeoutMs,
+        });
+        if (raw.code !== 0)
+          throw new ScanGitRefusalError(
+            'DAG merge receipt object is unavailable or exceeds bounds',
+          );
+        const parents = raw.stdout
+          .split('\n\n', 1)[0]!
+          .split('\n')
+          .filter((l) => l.startsWith('parent '))
+          .map((l) => l.slice(7));
+        if (
+          parents.length !== 2 ||
+          !parents.every((p) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(p))
+        )
+          throw new ScanGitRefusalError('DAG merge receipt is not a two-parent merge');
+        return readScanLineDiff(workspace, { ...captured, base: parents[0]!, target });
+      }, 'diff');
+    },
     issueScanSnapshot(commitOid) {
       const oid = commitOid;
       return hostCall(ctx, async () => {
