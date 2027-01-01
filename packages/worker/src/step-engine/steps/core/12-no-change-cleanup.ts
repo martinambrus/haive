@@ -538,8 +538,9 @@ export const noChangeCleanupStep: StepDefinition<
           expectedDirectory: { dev: BigInt(journal.dev), ino: BigInt(journal.ino) },
         });
       }
-      // Git prune has no worktree/path argument. This repo-wide registration sweep
-      // matches 01-worktree-setup and removeWorktreeDir; it deletes no live tree.
+      // A sibling can lose its gitfile during the staged delete. Git prunes the
+      // whole repository, so protect newly prunable registrations before it runs.
+      await protectPrunableWorktrees(ctx.repoPath);
       await command(
         ctx.repoPath,
         ['worktree', 'prune', '--expire', 'now'],

@@ -494,8 +494,11 @@ and nonzero Git exits in `dag_issue.worktree_cleanup` with `reason: level` and n
 Cancel discards edits in owned issue trees, prunes stale registrations even after an
 interrupted removal and uses `git branch -d` only for branches this task created.
 Level cleanup, Cancel and completion keep issue checkouts with unretained or unreadable
-submodule history, including deinitialized submodules. Before a repository-wide prune,
-the worker locks each affected registration with `submodule_history` if its gitfile is gone.
+submodule history, including deinitialized submodules. Before each repository-wide prune,
+including after a staged no-change deletion, the worker checks prunable Haive registrations
+and locks those with at-risk history using `submodule_history`. Cleanup and prune recheck
+these locks even after gitfile repair and release them once history is retained. Other locks
+stay in place. When the ownership checks pass and no lock remains,
 Cancel finishes interrupted removals with no submodule repositories or only retained history.
 Activity shows `dag_issue.worktree_cleanup` for kept issues and `worktree.cleanup_deferred`
 for a task worktree kept on Cancel.

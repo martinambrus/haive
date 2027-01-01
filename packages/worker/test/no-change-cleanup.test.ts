@@ -300,6 +300,22 @@ describe('no-change cleanup with real Git', () => {
     expect(readFileSync(join(tree, 'a'), 'utf8')).toBe('base\n');
     expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
   });
+  it('locks a sibling that loses its gitfile during staged removal', async () => {
+    const sibling = join(root, '.haive/worktrees/sibling');
+    git(root, 'worktree', 'add', '--detach', sibling);
+    const admin = git(sibling, 'rev-parse', '--absolute-git-dir');
+    writeFileSync(join(admin, 'modules'), 'invalid');
+    const remove = fsSafe.removeNoFollow;
+    vi.spyOn(fsSafe, 'removeNoFollow').mockImplementationOnce(async (...args) => {
+      const result = await remove(...args);
+      rmSync(join(sibling, '.git'));
+      return result;
+    });
+    expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
+    expect(git(root, 'worktree', 'list', '--porcelain')).toContain('locked submodule_history');
+    expect(existsSync(admin)).toBe(true);
+  });
+
   it('resumes after a worker dies during recursive removal', async () => {
     const remove = fsSafe.removeNoFollow;
     vi.spyOn(fsSafe, 'removeNoFollow').mockImplementationOnce(async (anchor, rel) => {
