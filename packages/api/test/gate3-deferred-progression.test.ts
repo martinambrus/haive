@@ -123,6 +123,18 @@ function fixture() {
     status: 'done',
     rerunGeneration: 0,
   });
+  // PostgreSQL supplies this default when the runner creates the next row; the fake does not.
+  fake.insert(schema.taskSteps, {
+    taskId: TASK,
+    stepId: G3,
+    round: 1,
+    status: 'pending',
+    rerunGeneration: 0,
+    runSeq: 7,
+    stepIndex: 10,
+    idleMs: 0,
+    iterationCount: 0,
+  });
   fake.insert(schema.taskSteps, {
     taskId: TASK,
     stepId: QA,

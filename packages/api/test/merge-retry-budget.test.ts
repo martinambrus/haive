@@ -103,6 +103,7 @@ function setup() {
   fake.insert(schema.taskSteps, {
     taskId: TASK,
     stepId: '10-gate-3-commit',
+    rerunGeneration: 0,
     stepIndex: 0,
     runSeq: 0,
     round: 0,
@@ -121,6 +122,26 @@ it.each(['failed', 'pending'])(
       action: 'retry',
     });
     expect(response.status).toBe(200);
+    const gate = fake.rows(schema.taskSteps).find((row) => row.stepId === '10-gate-3-commit')!;
+    const events = fake
+      .rows(schema.taskEvents)
+      .filter((row) => row.eventType === 'change_size.delivery_invalidated');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      taskId: TASK,
+      taskStepId: gate.id,
+      payload: {
+        version: 2,
+        taskStepId: gate.id,
+        generation: 0,
+        round: 0,
+        outcome: 'invalidated',
+        terminal: true,
+        accepted: false,
+        invalidatedAt: expect.any(String),
+      },
+    });
+    expect(gate.rerunGeneration).toBe(1);
     const state = fake.rows(schema.taskSteps)[0]!.mergeResolveState;
     expect(is(state, SQL)).toBe(true);
     expect(new PgDialect().sqlToQuery(state as unknown as SQL).sql).toContain('recheckFeature');

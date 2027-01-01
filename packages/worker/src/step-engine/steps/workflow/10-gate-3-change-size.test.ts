@@ -431,3 +431,58 @@ describe('retained delivery controls', () => {
     expect(events).toEqual([]);
   });
 });
+
+it('recovers the landed commit when HEAD has advanced and finalizes that commit size', async () => {
+  const { ctx, events } = context();
+  await change();
+  await git(['add', '-A']);
+  await gitExec(
+    ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-m', 'delivered'],
+    {
+      cwd: state.root,
+      env: { GIT_REFLOG_ACTION: 'gate3-commit-recovered' },
+    },
+  );
+  const delivered = (await git(['rev-parse', 'HEAD'])).trim();
+  await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
+  await commitAll();
+  expect((await git(['rev-parse', 'HEAD'])).trim()).not.toBe(delivered);
+  const receipts = await import('../../apply-receipt.js');
+  vi.spyOn(receipts, 'withReceipt').mockResolvedValueOnce({
+    id: 'recovered',
+    kind: 'gate3-commit',
+    result: null,
+    input: JSON.stringify({
+      generation: 0,
+      message: 'delivered',
+      verificationStamp: null,
+      excludedRepositories: [],
+      credentialScan: { hits: [], omitted: 0, files: 1, incomplete: [] },
+    }),
+  } as never);
+  const output = await gate(ctx);
+  expect(output.commitSha).toBe(delivered);
+  expect(preparedDelivery(ctx)).toMatchObject({
+    headCommit: delivered,
+    measurement: { state: 'measured', result: { total: { net: 3 } } },
+  });
+  await finalizeDelivery(
+    ctx.db,
+    {
+      id: ctx.taskStepId,
+      taskId: ctx.taskId,
+      stepId: '10-gate-3-commit',
+      rerunGeneration: 0,
+      round: 0,
+      output,
+      endedAt: new Date(),
+    },
+    preparedDelivery(ctx),
+  );
+  expect(events).toHaveLength(1);
+  expect(events[0]!.payload).toMatchObject({
+    accepted: true,
+    headCommit: delivered,
+    measurement: { state: 'measured', result: { total: { net: 3 } } },
+  });
+});
