@@ -20,7 +20,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { briefFromTaskMeta, hydrateTaskBrief, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
-import { selectAgentReport, selectCheckReport } from './_agent-json.js';
+import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { QA_LENS_NUMBERED } from '../_qa-lenses.js';
 import { SCOPE_FENCE_DOC_REPORT_ONLY, SCOPE_FENCE_REPORT_ONLY } from '../_scope-fence.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
@@ -245,6 +245,13 @@ const validatorOutputSchema = z.object({
   rule_conflicts: z.unknown().optional().transform(parseRuleConflicts),
 });
 
+const recoveredIssues = cutList(validationIssueSchema);
+const cutValidatorOutputSchema = validatorOutputSchema.extend({
+  // A malformed list alone cannot justify repair.
+  issues: recoveredIssues.refine((issues) => issues.length > 0),
+  dimensions: cutList(validatorOutputSchema.shape.dimensions.unwrap().element).default([]),
+});
+
 const fixerOutputSchema = z.object({
   fixes_made: z.array(z.string()).default([]),
   notes: z.string().default(''),
@@ -272,7 +279,8 @@ function validatorVerdict(report: ReturnType<typeof selectCheckReport>): {
   ruleConflicts: RuleConflict[];
 } | null {
   if (report?.cut && report.candidate.verdict !== 'ISSUES_FOUND') return null;
-  const parsed = validatorOutputSchema.safeParse(report?.candidate);
+  let parsed = validatorOutputSchema.safeParse(report?.candidate);
+  if (!parsed.success && report?.cut) parsed = cutValidatorOutputSchema.safeParse(report.candidate);
   if (!parsed.success) return null;
   const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;
   return { ...rest, ruleConflicts };
@@ -1232,12 +1240,8 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       };
     }
     // Parse miss: never wedge the loop, never silently pass — gate-2 shows it.
-    const partial = selected?.cut ? selected.candidate.issues : null;
-    const issues = Array.isArray(partial)
-      ? partial.flatMap((entry) => {
-          const issue = validationIssueSchema.safeParse(entry);
-          return issue.success ? [issue.data] : [];
-        })
+    const issues = selected?.cut
+      ? (recoveredIssues.safeParse(selected.candidate.issues).data ?? [])
       : [];
     ctx.logger.warn('phase-4 validator output unparseable — surfacing as UNPARSEABLE at gate-2');
     return {

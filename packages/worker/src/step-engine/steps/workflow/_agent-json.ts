@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { parseJsonLooseValidated, type AgentReportOptions } from '../_fenced-json.js';
 
 /**
@@ -73,6 +74,19 @@ export function selectAgentReport(
 export function selectCheckReport(raw: unknown, keys: readonly string[]) {
   return parseAgentReport(raw, (candidate, _, cut = false) =>
     hasAnyKey(candidate, keys) ? { candidate, cut } : null,
+  );
+}
+
+/**
+ * A cut report can prove individual problems even when the last entry
+ * is unfinished. The caller must keep the report failing or incomplete.
+ */
+export function cutList<T>(item: z.ZodType<T>) {
+  return z.array(z.unknown()).transform((entries) =>
+    entries.flatMap((entry) => {
+      const parsed = item.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    }),
   );
 }
 
