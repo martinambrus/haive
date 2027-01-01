@@ -41,6 +41,20 @@ describe('08c2 change-set guard', () => {
     });
   });
 
+  it('records recovered findings and marks a cut audit after a clean draft incomplete', async () => {
+    const values = vi.fn(() => ({ onConflictDoNothing: vi.fn() }));
+    const output = await codeAuditStep.apply(
+      { round: 0, db: { insert: () => ({ values }) } } as never,
+      {
+        detected: detect({ files: ['a.ts'], total: 1, truncated: false, scanError: null }),
+        llmOutput: '{"findings":[]}\n{"findings":[{"path":"a.ts","issue":"x"',
+      } as never,
+    );
+    const finding = { path: 'a.ts', issue: 'x' };
+    expect(output).toMatchObject({ incomplete: true, findings: [finding] });
+    expect(values).toHaveBeenCalledWith([expect.objectContaining(finding)]);
+  });
+
   it('keeps a finding recovered from a cut audit reply', () => {
     expect(parseCodeAuditReport('{"findings":[{"issue":"drops the row"}')).toMatchObject([
       { issue: 'drops the row' },

@@ -132,3 +132,30 @@ describe('parseJsonLooseValidated', () => {
     expect(parseJsonLooseValidated('no json at all', wantVerdict)).toBeNull();
   });
 });
+
+describe('agent report selection', () => {
+  const draft = '{"verdict":"APPROVE","findings":[]}';
+  const cut = '{"verdict":"REQUEST_CHANGES","findings":[{"path":"a.ts","issue":"x"';
+  const accept = (value: unknown, repaired: boolean) =>
+    value && typeof value === 'object' && 'verdict' in value ? { value, repaired } : null;
+  const report = (text: string) => parseJsonLooseValidated(text, accept, { agentReport: true });
+  const clean = { value: JSON.parse(draft), repaired: false };
+
+  it('offers the cut final report to the guard as repaired only on opt-in', () => {
+    const text = [draft, cut].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toEqual({
+      value: { verdict: 'REQUEST_CHANGES', findings: [{ path: 'a.ts', issue: 'x' }] },
+      repaired: true,
+    });
+  });
+
+  it.each(['{"notes":"cut', '{"notes":"supplement"}'])(
+    'keeps the accepted report when the guard rejects %s',
+    (suffix) => {
+      const text = [draft, suffix].join('\n');
+      expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+      expect(report(text)).toEqual(clean);
+    },
+  );
+});

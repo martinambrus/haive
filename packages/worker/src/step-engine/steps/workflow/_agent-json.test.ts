@@ -141,3 +141,31 @@ describe('an agent’s quoted JSON never stands in for its report', () => {
     expect(parseTesterOutput(EVIDENCE).testsCreated).toEqual([]);
   });
 });
+
+describe('final workflow reports', () => {
+  const draft = '{"verdict":"APPROVE","findings":[]}';
+  const cut = '{"verdict":"REQUEST_CHANGES","findings":[{"path":"a.ts","issue":"x"';
+  const review = (text: string) => parseReviewJson(text, (value) => value);
+
+  it('recovers the final review while preserving the default used by replay', () => {
+    const text = [draft, cut].join('\n');
+    expect(parseAgentJson(text, (value) => value)).toEqual(JSON.parse(draft));
+    expect(review(text)).toEqual({
+      verdict: 'REQUEST_CHANGES',
+      findings: [{ path: 'a.ts', issue: 'x' }],
+    });
+  });
+
+  it('keeps the final review through complete and cut supplementary blocks', () => {
+    const final = '{"verdict":"REQUEST_CHANGES"}';
+    expect(review([draft, final, '{"notes":[]}', '{"details":"cut'].join('\n'))).toEqual({
+      verdict: 'REQUEST_CHANGES',
+    });
+  });
+
+  it('recovers a producer’s cut final list after a clean draft', () => {
+    expect(
+      parseTesterOutput('{"tests_created":[]}\n{"tests_created":["a.spec.ts"').testsCreated,
+    ).toEqual(['a.spec.ts']);
+  });
+});

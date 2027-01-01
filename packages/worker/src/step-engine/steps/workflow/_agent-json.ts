@@ -42,16 +42,26 @@ export function hasAnyKey(
 export function parseAgentJson<T>(
   raw: unknown,
   accept: (candidate: unknown, repaired: boolean) => T | null,
+  options?: { agentReport: boolean },
 ): T | null {
   if (!raw) return null;
   if (typeof raw === 'object') return accept(raw, false);
   if (typeof raw !== 'string') return null;
-  return parseJsonLooseValidated(raw, accept);
+  return parseJsonLooseValidated(raw, accept, options);
+}
+
+// Native replay and other structured-output readers share parseAgentJson.
+// Only workflow report readers opt into recovering a cut final object.
+export function parseAgentReport<T>(
+  raw: unknown,
+  accept: (candidate: unknown, repaired: boolean) => T | null,
+) {
+  return parseAgentJson(raw, accept, { agentReport: true });
 }
 
 /** Select the last report by its identifying keys, even when it fails validation. */
 export function selectAgentReport(raw: unknown, keys: readonly string[]) {
-  return parseAgentJson(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
+  return parseAgentReport(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
 }
 
 /** A review names a verdict or a findings list. Anything else is not one. */
@@ -73,6 +83,8 @@ export function parseReviewJson<T>(
   accept: (candidate: unknown) => T | null,
 ): T | null {
   // Select by shape before validating so an unusable final report supersedes a clean draft.
-  const report = parseAgentJson(raw, (candidate) => (hasReviewShape(candidate) ? candidate : null));
+  const report = parseAgentReport(raw, (candidate) =>
+    hasReviewShape(candidate) ? candidate : null,
+  );
   return report === null ? null : accept(report);
 }

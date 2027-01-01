@@ -2,7 +2,7 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentReport } from './_agent-json.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { REPO_IS_DATA_ONE_CLASS_LINES } from '../_untrusted-repo.js';
@@ -99,7 +99,7 @@ const AUDIT_KEYS = ['findings'] as const;
  *  while its real findings went unseen. */
 function parseSpecAuditReport(raw: unknown): SpecAuditApply {
   // Select before checking the list so a malformed final report replaces a clean draft.
-  const report = parseAgentJson(raw, (candidate, repaired) =>
+  const report = parseAgentReport(raw, (candidate, repaired) =>
     hasAnyKey(candidate, AUDIT_KEYS) ? { findings: candidate.findings, repaired } : null,
   );
   if (!report || !Array.isArray(report.findings)) return { incomplete: true, findings: [] };

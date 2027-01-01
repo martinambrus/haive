@@ -80,6 +80,10 @@ export function extractFencedJson(text: string): string | null {
  * `{` followed by a quoted key. Returns the object slices in order.
  */
 export function extractFencedJsonObjects(text: string): string[] {
+  return scanJsonObjects(text).objects;
+}
+
+function scanJsonObjects(text: string) {
   const out: string[] = [];
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
@@ -88,11 +92,11 @@ export function extractFencedJsonObjects(text: string): string[] {
     const m = candidateRe.exec(text);
     if (!m) break;
     const end = findBalancedEnd(text, m.index);
-    if (end < 0) break;
+    if (end < 0) return { objects: out, tail: text.slice(m.index) };
     out.push(text.slice(m.index, end + 1));
     cursor = end + 1;
   }
-  return out;
+  return { objects: out, tail: null };
 }
 
 /**
@@ -210,13 +214,21 @@ function parseCandidate(slice: string): JsonCandidate | null {
 export function parseJsonLooseValidated<T>(
   text: string,
   accept: (candidate: unknown, repaired: boolean) => T | null,
+  options?: { agentReport: boolean },
 ): T | null {
   let last: T | null = null;
-  for (const slice of extractFencedJsonObjects(text)) {
+  const { objects, tail } = scanJsonObjects(text);
+  for (const slice of objects) {
     const candidate = parseCandidate(slice);
     if (candidate === null || candidate.value === null) continue;
     const accepted = accept(candidate.value, candidate.repaired);
     if (accepted !== null) last = accepted;
+  }
+  // A cut final report can supersede a complete draft. Repair just that object
+  // so an earlier config fence cannot hide it.
+  if (options?.agentReport && tail) {
+    const recovered = repairCandidates([], tail);
+    if (recovered && recovered.value !== null) last = accept(recovered.value, true) ?? last;
   }
   if (last !== null) return last;
   const loose = parseLooseCandidate(text);
@@ -254,12 +266,16 @@ function parseLooseCandidate(text: string): JsonCandidate | null {
       // fall through to the next candidate / the salvage pass
     }
   }
+  return repairCandidates(candidates, rawJsonTail(text));
+}
+
+function repairCandidates(candidates: string[], tail: string | null): JsonCandidate | null {
   // Salvage pass: jsonrepair the same candidates, plus the raw tail (the only one
   // that survives truncation). Order keeps the cleanest candidate first.
-  const repairCandidates = [...candidates, rawJsonTail(text)].filter(
+  const slices = [...candidates, tail].filter(
     (c): c is string => typeof c === 'string' && c.trim().length > 0,
   );
-  for (const c of repairCandidates) {
+  for (const c of slices) {
     try {
       return { value: JSON.parse(jsonrepair(c)), repaired: true };
     } catch {
@@ -272,7 +288,6 @@ function parseLooseCandidate(text: string): JsonCandidate | null {
   // balanced value, and parse — strict first, then jsonrepair for any remaining
   // defect. Gated on the escape actually changing the text, so clean and
   // narration-only inputs reach `return null` exactly as before.
-  const tail = rawJsonTail(text);
   if (tail) {
     const escaped = escapeInnerQuotes(tail);
     if (escaped !== tail) {

@@ -17,6 +17,7 @@ describe('04a spec audit reports', () => {
 
   it.each([
     '{"findings":[{"severity":"high","comment":"missing rollback"}',
+    '{"findings":[]}\n{"findings":[{"severity":"high","comment":"missing rollback"}',
     '{"findings":[null,{"severity":"high","comment":"missing rollback"}]}',
   ])('keeps recovered findings from a partial report for %s', async (raw) => {
     await expect(apply(raw)).resolves.toMatchObject({
