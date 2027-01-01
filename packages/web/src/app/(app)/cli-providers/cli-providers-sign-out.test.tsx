@@ -210,7 +210,7 @@ it.each(['completed', 'superseded', 'outcomeUnknown'])(
     h.post.mockResolvedValue({ jobId: '7' });
     h.get.mockImplementation(async (path: string) => {
       if (path === '/cli-providers') return { providers };
-      if (path === '/cli-providers/catalog') return { providers: [] };
+      if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
       if (path === '/usage-window') return { snapshots: [] };
       if (path.includes('/test/')) {
         const cli = path.includes('/a/')
