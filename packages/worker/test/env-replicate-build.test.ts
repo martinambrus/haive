@@ -427,22 +427,13 @@ describe('PHP database verification', () => {
     ['sqlite', 'pdo_sqlite'],
   ])('requires the exact PDO module for %s when PHP is selected', async (kind, driver) => {
     const missing = verify(kind, `PDO\n${driver}_extra\n`);
-    await expect(missing.result).resolves.toMatchObject({
-      failed: 1,
-      reports: [
-        { cmd: ['php', '--version'], passed: true },
-        {
-          cmd: ['php', '-m'],
-          passed: false,
-          error: expect.stringContaining(
-            'Required PHP module ' +
-              driver +
-              ' is missing. Please retry the Dockerfile step to regenerate it, or add the package',
-          ),
-        },
-        { id: 'bash', passed: true },
-      ],
-    });
+    await expect(missing.result).rejects.toThrow(driver);
+    await expect(missing.result).rejects.toThrow(/Retry.*Generate Dockerfile.*rebuild/);
+    expect(missing.calls).toEqual([
+      ['php', '--version'],
+      ['php', '-m'],
+      ['bash', '-c', 'echo ok'],
+    ]);
     expect(missing.updates).toEqual([]);
 
     const present = verify(kind, `[PHP Modules]\r\nPDO\r\n${driver.toUpperCase()}\r\n`);
@@ -460,17 +451,23 @@ describe('PHP database verification', () => {
     { exitCode: 1, stderr: 'listing failed', timedOut: false },
     { exitCode: null, stderr: 'partial listing', timedOut: true, error: 'deadline' },
   ])(
-    'keeps the failed module listing and continues even if it printed the driver: %j',
+    'fails after the remaining checks even if a failed listing printed the driver: %j',
     async (failure) => {
-      const { result, updates } = verify('sqlite', 'pdo_sqlite', failure);
-      await expect(result).resolves.toMatchObject({
-        failed: 1,
-        reports: [
-          { cmd: ['php', '--version'], passed: true },
-          { cmd: ['php', '-m'], passed: false, stdout: 'pdo_sqlite', ...failure },
-          { id: 'bash', passed: true },
-        ],
+      const { result, updates, calls } = verify('sqlite', 'pdo_sqlite', {
+        ...failure,
+        stderr: 'discarded prefix' + 'x'.repeat(2100) + failure.stderr,
       });
+      await expect(result).rejects.toThrow('pdo_sqlite');
+      const error = await result.catch((err: Error) => err);
+      expect(error).toMatchObject({
+        message: expect.stringContaining(
+          `php -m (exit ${failure.exitCode}, timedOut=${failure.timedOut})`,
+        ),
+      });
+      await expect(result).rejects.toThrow(failure.stderr);
+      await expect(result).rejects.not.toThrow('discarded prefix');
+      expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
+      expect(calls.at(-1)).toEqual(['bash', '-c', 'echo ok']);
       expect(updates).toEqual([]);
     },
   );

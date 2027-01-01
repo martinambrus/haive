@@ -17,6 +17,7 @@ import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import type { StepDefinition } from '../../step-definition.js';
 import { defaultDockerRunner, type DockerRunner } from '../../../sandbox/docker-runner.js';
+import { ToolOutputError } from '../../../tool-output-error.js';
 import { getTaskEnvTemplate, phpDatabaseDriver } from './_shared.js';
 
 export interface SmokeCheck {
@@ -276,20 +277,26 @@ export function createVerifyEnvironmentStep(
       const selected = Array.isArray(raw) ? (raw as string[]) : [];
       const selectedSet = new Set(selected);
       const reports: VerifyEnvironmentReport[] = [];
+      // Finish the remaining smoke and composed probes before failing the step.
+      let moduleFailure: ToolOutputError | undefined;
 
       const image = composed ? environmentImage!.imageId! : args.detected.imageRef;
       async function runCheck(check: SmokeCheck, requiredModule?: string) {
         const result = await runner.run({ image, cmd: check.cmd, signal: ctx.signal });
-        let error = result.error;
-        const succeeded = result.exitCode === 0 && !result.timedOut;
-        if (succeeded && requiredModule) {
-          const loaded = result.stdout
-            .split('\n')
-            .some((line) => line.trim().toLowerCase() === requiredModule);
-          if (!loaded)
-            error = `Required PHP module ${requiredModule} is missing. Please retry the Dockerfile step to regenerate it, or add the package.`;
+        const succeeded = result.exitCode === 0 && !result.timedOut && !result.error;
+        const passed =
+          succeeded &&
+          (!requiredModule ||
+            result.stdout.split('\n').some((line) => line.trim().toLowerCase() === requiredModule));
+        if (requiredModule && !passed) {
+          const diagnosis = succeeded
+            ? `Required PHP module ${requiredModule} is missing.`
+            : `Could not verify required PHP module ${requiredModule}.`;
+          moduleFailure = new ToolOutputError(
+            `${diagnosis} On a failed task, use Retry on Generate Dockerfile (02) to install the driver and rebuild the image. ` +
+              `php -m (exit ${result.exitCode}, timedOut=${result.timedOut}), stderr: ${result.stderr.slice(-500) || '(empty)'}`,
+          );
         }
-        const passed = succeeded && !error;
         reports.push({
           id: check.id,
           label: check.label,
@@ -300,7 +307,7 @@ export function createVerifyEnvironmentStep(
           durationMs: result.durationMs,
           timedOut: result.timedOut,
           passed,
-          error,
+          error: result.error,
         });
         ctx.logger.info(
           { checkId: check.id, passed, exitCode: result.exitCode },
@@ -404,6 +411,7 @@ export function createVerifyEnvironmentStep(
           runner,
         );
         if (!evidence) throw new Error('No composed environment decision for verification');
+        if (moduleFailure) throw moduleFailure;
         const all = [...reports, ...evidence.entries.flatMap((e) => e.reports)];
         return {
           envTemplateId: args.detected.envTemplateId,
@@ -436,6 +444,7 @@ export function createVerifyEnvironmentStep(
             : {}),
         };
       }
+      if (moduleFailure) throw moduleFailure;
       const passed = reports.filter((r) => r.passed).length;
       const failed = reports.length - passed;
       if (failed === 0 && reports.length > 0) {
