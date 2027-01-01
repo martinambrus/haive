@@ -292,7 +292,9 @@ export function createVerifyEnvironmentStep(
         if (requiredModule && !passed) {
           const diagnosis = succeeded
             ? `Required PHP module ${requiredModule} is missing.`
-            : `Could not verify required PHP module ${requiredModule}.`;
+            : `Could not verify required PHP module ${requiredModule}. ` +
+              `If Docker failed or timed out, retry Verify environment (04); if PHP itself is missing, ` +
+              `the image also needs the php<version>-cli package.`;
           moduleFailure = new ToolOutputError(
             `${diagnosis} On a failed task, use Retry on Generate Dockerfile (02): it adds the driver to a generated apt install line. ` +
               `For any other Dockerfile, add the driver package in that step's form before rebuilding. ` +

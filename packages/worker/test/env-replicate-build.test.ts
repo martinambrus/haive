@@ -428,7 +428,10 @@ describe('PHP database verification', () => {
   ])('requires the exact PDO module for %s when PHP is selected', async (kind, driver) => {
     const missing = verify(kind, `PDO\n${driver}_extra\n`);
     await expect(missing.result).rejects.toThrow(driver);
-    await expect(missing.result).rejects.toThrow(/Retry.*Generate Dockerfile.*rebuild/);
+    await expect(missing.result).rejects.toThrow(
+      /Retry on Generate Dockerfile \(02\): it adds the driver to a generated apt install line/,
+    );
+    await expect(missing.result).rejects.not.toThrow('Could not verify');
     expect(missing.calls).toEqual([
       ['php', '--version'],
       ['php', '-m'],
@@ -478,6 +481,8 @@ describe('PHP database verification', () => {
   it('fails a declared database when PHP itself is absent', async () => {
     const { result, calls } = verify('mysql', '', { exitCode: 127 }, 127);
     await expect(result).rejects.toThrow('Could not verify required PHP module pdo_mysql');
+    await expect(result).rejects.toThrow('php<version>-cli');
+    await expect(result).rejects.toThrow('retry Verify environment (04)');
     expect(calls).toEqual([
       ['php', '--version'],
       ['php', '-m'],
