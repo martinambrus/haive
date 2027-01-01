@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
 const h = vi.hoisted(() => ({ db: undefined as unknown }));
@@ -21,6 +21,9 @@ import { taskRoutes } from '../src/routes/tasks/index.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
 
+import { configService, CONFIG_KEYS } from '@haive/shared';
+afterEach(() => vi.restoreAllMocks());
+
 const OTHER = '00000000-0000-4000-8000-0000000000a2';
 const REPO_A = '00000000-0000-4000-8000-0000000000b1';
 const REPO_B = '00000000-0000-4000-8000-0000000000b2';
@@ -38,7 +41,7 @@ const isExpression = (order: unknown) =>
 
 // The fake db orders by a column only: the summary query's coalesce is read as summary_cli_choice_at, set on every row.
 function setup() {
-  const fake = createFakeDb({ tasks: schema.tasks });
+  const fake = createFakeDb({ tasks: schema.tasks, cliProviders: schema.cliProviders });
   const findFirst = fake.db.query.tasks.findFirst;
   fake.db.query.tasks.findFirst = (opts = {}) =>
     findFirst({
@@ -61,7 +64,7 @@ function setup() {
       summaryCliChoiceAt: minute(at),
       ...over,
     });
-  return { task };
+  return { task, fake };
 }
 
 const lastCli = async (query = '') => {
@@ -140,5 +143,24 @@ describe('GET /tasks/last-cli with a repository', () => {
       cliProviderId: P1,
       cliChoice: { providerId: P1 },
     });
+  });
+});
+
+it.each([false, true])('gates both remembered native choices; allowed=%s', async (allowed) => {
+  const { task, fake } = setup();
+  fake.insert(schema.cliProviders, { id: P1, userId: USER, name: 'muse-code' });
+  task(1, {
+    cliProviderId: P1,
+    summaryCliProviderId: P1,
+    cliChoiceRecorded: true,
+    summaryCliChoiceRecorded: true,
+  });
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify(allowed ? [USER] : []),
+  );
+  expect(await lastCli()).toMatchObject({
+    cliProviderId: allowed ? P1 : null,
+    cliChoice: { providerId: allowed ? P1 : null },
+    summaryChoice: { providerId: allowed ? P1 : null },
   });
 });
