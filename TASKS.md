@@ -130,6 +130,18 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
+### T1061 · Parked audit bundle: provider sign-in guidance
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T747 item 9 (an API-key claude row is told to log in), T989 item 6 (an API-key row's failed Test says "please sign in"), T590 item 33 (Sign out missing on rows sharing a login), T553 item 4 (a disabled provider shows "usage not connected").
+
+### T1062 · Parked audit bundle: gate 3 commit record
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members: T595 item 14 (gate 3 can commit staged bytes it did not show for assume-unchanged or skip-worktree entries), T495 item 2 (a failed changed-file read leaves `task.changedPaths` silently short).
+
 ### T1059 · Parked audit bundle: environment template readiness
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -157,7 +169,7 @@ All PRE-EXISTING.
 
 ### T595 · FNF[root-merge-runapp-followups] · run-app commit and root merge fence follow-ups (+15)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: E1 (#286, #271) reviews 2026-11-10/11 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: E1 (#286, #271) reviews 2026-11-10/11 · priority: P4 · items 14 taken in T1062 (parked audit)
 All low.
 
 1. An index-refresh failure after a landed run-app commit (`worker/src/repo/git-preview.ts` ~:148-160) fails the step; the Retry that recognises the landed commit skips the refresh, so it is never repaired. Fix: re-run the refresh on that Retry.
@@ -960,7 +972,7 @@ status: dropped 2026-11-22 (unreachable): both type deletes lock the type row an
 
 ### T747 · FNF[claude-stream-error-codes] · only one of the Claude CLI's assistant error codes is read
 
-status: [parked: diminishing returns] 2026-12-24; design items 5, 7, 8 left (recommendations in #1367: 5 config/request class, 7 billing separate from rate limit, 8 `api_error_status` as fallback); follow-ups 1-4 DONE in #1367 (720a0ed6b, live 2026-11-27 via worker reload: failing-turn scope, account-action hint from the code map, `authFailure` removed); 6 does not reproduce (no structural amp/grok codes); main item DONE in #1308 (d52dd3722, deployed 2026-11-21 17:47Z: codes mapped to auth / rate_limit / server_error, steered runs classify) · kind: fix · found: #1306 driver 2026-11-21 · priority: P4
+status: [parked: diminishing returns] 2026-12-24; design items 5, 7, 8 left (recommendations in #1367: 5 config/request class, 7 billing separate from rate limit, 8 `api_error_status` as fallback); follow-ups 1-4 DONE in #1367 (720a0ed6b, live 2026-11-27 via worker reload: failing-turn scope, account-action hint from the code map, `authFailure` removed); 6 does not reproduce (no structural amp/grok codes); main item DONE in #1308 (d52dd3722, deployed 2026-11-21 17:47Z: codes mapped to auth / rate_limit / server_error, steered runs classify) · kind: fix · found: #1306 driver 2026-11-21 · priority: P4 · items 9 taken in T1061 (parked audit)
 
 `worker/src/queues/cli-exec/stream.ts` ~:87 and `exec-core.ts` ~:1221 read only `authentication_failed` from the top-level assistant `error` field. Claude CLI 2.1.330 also stamps `oauth_org_not_allowed`, `account_on_hold`, `verification_required`, `cloud_credential_error`, `billing_error`, `rate_limit`, `overloaded`, `server_error`, `invalid_request`, `model_not_found`, `max_output_tokens` and `unknown`; map the ones with a failure class (auth, rate limit, provider outage) to it. A steered run whose later turn fails auth takes the result branch and carries no flag. PRE-EXISTING.
 
@@ -2362,7 +2374,7 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 
 ### T989 · FNF[codex-test-message] · Codex Test message and URL masking edge cases left by PR 1770 (+3)
 
-status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 after PR 1770 merged (all eight are minor: items 1-5 shape the Test error or URL mask only for output codex and gateways have not been seen to produce, and item 4 over-masks rather than leaks; items 6-8 are PRE-EXISTING wording; owner rule 2026-11-14; resume on a user report of a wrong or unmasked Test message, or a related change in `auth-probe.ts` or `cli-login-secret.ts`) · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4
+status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 after PR 1770 merged (all eight are minor: items 1-5 shape the Test error or URL mask only for output codex and gateways have not been seen to produce, and item 4 over-masks rather than leaks; items 6-8 are PRE-EXISTING wording; owner rule 2026-11-14; resume on a user report of a wrong or unmasked Test message, or a related change in `auth-probe.ts` or `cli-login-secret.ts`) · filed: 2026-12-26T11:05Z by TASKS_02@ACTIVIT21 · found: T985 reviews (PR 1770) · kind: fix bundle · priority: P4 · items 6 taken in T1061 (parked audit)
 
 1. Minor: in `codexProbeMessage` (`packages/worker/src/cli-adapters/auth-probe.ts` ~:185-197) the two tiers apply per stream. A stderr `ERROR` log line beats a plain `Error:` line on stdout.
 2. Minor: an uppercase `ERROR:` line counts as a log line, so `ERROR: model not supported` followed by `failed to shut down` keeps only the second line.
@@ -4173,7 +4185,7 @@ status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; 
 
 ### T553 · FNF[disabled-task-cli-2] · leftovers after the disabled-provider hold (+9)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · priority: P3
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · priority: P3 · items 4 taken in T1061 (parked audit)
 From the T406/T408 build (2026-11-07).
 
 1. DONE 2026-11-14 #1162: warns before a disable that would hold tasks (impact preview + confirm).
@@ -5037,7 +5049,7 @@ From the T480 reviews (2026-10-31). PRE-EXISTING and minor unless stated (each n
 
 ### T495 · FNF[failed-read-answers-2] · more git reads read a failure as "absent" (+14)
 
-status: [parked: diminishing returns] 2026-11-27 (re-checked on main 6a700a654: item 15's named residual F1 is already fixed by #1129, `03-upgrade-commit.ts` :96 and :121 require `provesUnbornHead`; its "eight more sites" list was never written to the review file, so item 15 is untraced; item 2 now only lacks a note when `show --name-only` fails with an exit other than no-answer, and loses best-effort estimation metadata; items 4/14 are shielded by `readBlob`; 11, 12, 13 low. Resume on a user report of a wrong absent answer, a related change in the same readers, or a measured failure) (items 6, 7, 8 done 2026-11-27 #1374 (5419185cd): strict hand-back throws MERGE_HAND_BACK_FAILED on a failed stat, the fixer refuses with MERGE_OWNER_UNREADABLE before any move, a plan.md-only conflict needs a positive empty index listing or PLAN_INDEX_UNREADABLE; items 1, 3, 5, 10 done 2026-11-13 #1129 (8e53558ba): absence needs a positive answer; rules staging and refresh use `provesUnbornHead`, baselines a quiet verify exit 1, projections a tree listing; any other failure is unknown) · gate: bounded verification · priority: P2
+status: [parked: diminishing returns] 2026-11-27 (re-checked on main 6a700a654: item 15's named residual F1 is already fixed by #1129, `03-upgrade-commit.ts` :96 and :121 require `provesUnbornHead`; its "eight more sites" list was never written to the review file, so item 15 is untraced; item 2 now only lacks a note when `show --name-only` fails with an exit other than no-answer, and loses best-effort estimation metadata; items 4/14 are shielded by `readBlob`; 11, 12, 13 low. Resume on a user report of a wrong absent answer, a related change in the same readers, or a measured failure) (items 6, 7, 8 done 2026-11-27 #1374 (5419185cd): strict hand-back throws MERGE_HAND_BACK_FAILED on a failed stat, the fixer refuses with MERGE_OWNER_UNREADABLE before any move, a plan.md-only conflict needs a positive empty index listing or PLAN_INDEX_UNREADABLE; items 1, 3, 5, 10 done 2026-11-13 #1129 (8e53558ba): absence needs a positive answer; rules staging and refresh use `provesUnbornHead`, baselines a quiet verify exit 1, projections a tree listing; any other failure is unknown) · gate: bounded verification · priority: P2 · items 2 taken in T1062 (parked audit)
 From the T397 review (2026-10-31). Same class as T397 (git's exit code, never its wording); PRE-EXISTING, minor. See also T379 (git-tree readers).
 
 1. 03-upgrade-commit.ts ~:91 (`headLacksImport`) and ~:114 (`agentsRulesVerdict`): any non-zero `rev-parse --verify -q HEAD` except no-answer reads as "no HEAD" and stages the whole file, taking unrelated edits; only exit 1 means no HEAD.
@@ -5398,7 +5410,7 @@ Owner decision 2026-11-12: item 1: boot refuses to generate a new key when encry
 
 ### T590 · FNF[cli-auth-lock-followups] · CLI auth lock and sign-out follow-ups (+38)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open (lows 20, 22, 24, 25, 26, 29, 30-38; item 2 accepted) · kind: fix · found: #1061 reviews 2026-11-10 · priority: P3
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open (lows 20, 22, 24, 25, 26, 29, 30-38; item 2 accepted) · kind: fix · found: #1061 reviews 2026-11-10 · priority: P3 · items 33 taken in T1061 (parked audit)
 DECIDED by the owner 2026-11-11: all remaining groups approved (lock correctness 4, 6, 7, 15; sign-out flow 8, 9, 10, 14, 18; web UI 16, 17; tests and minor 11, 12, 13). Item 2 stays accepted and documented. Overnight run authorized.
 
 1. DONE #1062. `DELETE /:providerId/usage-auth` and `DELETE /:providerId/secrets/:secretName` (api cli-providers.ts ~:1165-1230) take no auth lock, so a usage refresh that read the secret before the delete can write it back. PRE-EXISTING, moderate. Fix: take the lock (`withCliAuthLock`) like the writers.
