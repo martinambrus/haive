@@ -89,8 +89,19 @@ async function confirmAction(action: string) {
   await act(async () => confirm.click());
 }
 
-it('allows five minutes for cancellation feedback by default', () => {
+it('allows five minutes for cancellation feedback by default', async () => {
   expect(CANCEL_POLL_LIMIT_MS).toBe(300_000);
+  h.events = [];
+  await act(async () => {
+    root.render(<TaskLeftMergeBanner taskId="task" taskStatus="cancelled" ownerId="owner" />);
+  });
+  await advance(CANCEL_POLL_LIMIT_MS - 1);
+  expect(container.textContent).toBe('');
+  await advance(1);
+  expect(container.textContent).toMatch(/cleanup is still running.*reload later/i);
+  const reads = h.readEvents.mock.calls.length;
+  await advance(6000);
+  expect(h.readEvents).toHaveBeenCalledTimes(reads);
 });
 
 it('aborts a hung read and polls again even when the request never settles', async () => {
@@ -169,9 +180,28 @@ it.each(['Abort merge', 'Undo merge'])(
     expect(h.readEvents).toHaveBeenCalledTimes(reads + 2);
     await advance(30_000);
     expect(h.readEvents).toHaveBeenCalledTimes(reads + 2);
-    expect(container.textContent).toMatch(/reload later/i);
+    expect(container.textContent).toMatch(/merge recovery is still pending.*reload later/i);
   },
 );
+
+it.each([
+  ['Undo merge', 'Abort merge'],
+  ['Abort merge', 'Undo merge'],
+] as const)('restarts an expired %s wait when the owner requests %s', async (first, second) => {
+  h.events.unshift(openMerge);
+  await render();
+  await confirmAction(first);
+  await advance(7500);
+  expect(container.textContent).toMatch(/merge recovery is still pending.*reload later/i);
+  const reads = h.readEvents.mock.calls.length;
+  await confirmAction(second);
+  expect(h.post).toHaveBeenCalledTimes(2);
+  expect(container.textContent).not.toMatch(/reload later/i);
+  await advance(6000);
+  expect(h.readEvents).toHaveBeenCalledTimes(reads + 3);
+  await advance(1500);
+  expect(container.textContent).toMatch(/merge recovery is still pending.*reload later/i);
+});
 
 it('shows Undo only to the owner', async () => {
   h.viewer = 'other';
@@ -340,7 +370,7 @@ it('bounds owed re-sync and gives Retry a fresh window to observe completion', a
   await render();
   await advance(30_000);
   expect(h.readEvents).toHaveBeenCalledTimes(3);
-  expect(container.textContent).toMatch(/reload later/i);
+  expect(container.textContent).toMatch(/merge recovery is still pending.*reload later/i);
   await click('Retry');
   expect(container.textContent).not.toMatch(/reload later/i);
   h.events = [...h.events, { eventType: 'merge.left_committed_resynced', payload }];
