@@ -39,6 +39,7 @@ export async function resolveInvocationCost(
     providerName: string | null;
     tokenUsage: CliTokenUsage | null;
     modelIdentity: ModelIdentity | null;
+    antigravityModelId?: string | null;
     requestUsage?: RequestUsageCapture;
   },
 ): Promise<InvocationCost | null> {
@@ -60,10 +61,13 @@ export async function resolveInvocationCost(
   // billing arrangement is unknown is the one error worth avoiding here.
   const authMode = provider?.authMode ?? 'subscription';
 
-  // Which model to price. `served` is what actually answered and is preferred over
-  // `requested`; the provider's configured model is the last resort, and the ONLY
-  // channel codex has — it reports no model at all (see the ModelIdentity doc).
-  const modelKey = costModelKey(modelIdentity, provider?.model);
+  // agy reports a mutable display label as served and ignores the provider's model column.
+  // Without an explicit model ID its default has no reliable price key.
+  const { antigravityModelId = modelIdentity?.requested } = input;
+  const modelKey =
+    providerName === 'antigravity'
+      ? canonicalModelKey(antigravityModelId)
+      : costModelKey(modelIdentity, provider?.model);
 
   const cacheTtl = await resolveCacheTtl(providerName, authMode);
   const candidates = modelKey ? await loadLivePrices(db, providerName, modelKey) : [];

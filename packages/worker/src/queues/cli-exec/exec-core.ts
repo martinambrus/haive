@@ -35,6 +35,7 @@ import {
   CLI_SOFT_TIMEOUT_WIND_DOWN,
   CONFIG_KEYS,
   STEER_IN_CHANNEL_PREFIX,
+  antigravityModelArg,
   configService,
   getCliProviderMetadata,
   parseCommittedSnapshotRefs,
@@ -772,7 +773,7 @@ export async function executeCliSpec(
   } = {},
 ): Promise<ExecutionOutcome> {
   const { onMcpStartFailed, geminiServers, gitBoundary, ...prepared } = options;
-  return executePreparedInvocation({
+  const outcome = await executePreparedInvocation({
     ...prepared,
     spec,
     invocationId,
@@ -880,6 +881,15 @@ export async function executeCliSpec(
       mcpStartFailed: onMcpStartFailed,
     },
   });
+  if (spec.outputFormat === 'antigravity-stream-json') {
+    // The identity reader only recognizes a separate --model value. Pricing also needs
+    // agy's equals and single-dash forms, including on native sub-agent commands built here.
+    const model = antigravityModelArg(spec.args) ?? null;
+    if (model !== (outcome.modelIdentity?.requested ?? null)) {
+      return { ...outcome, antigravityModelId: model };
+    }
+  }
+  return outcome;
 }
 
 /** Delay before the wind-down fires, or null when it must not fire at all.

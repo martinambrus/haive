@@ -850,6 +850,7 @@ async function runCliExecJob(
         providerName,
         tokenUsage: result.tokenUsage ?? null,
         modelIdentity: result.modelIdentity ?? null,
+        antigravityModelId: result.antigravityModelId,
         requestUsage: result.requestUsage,
       });
     } catch (err) {

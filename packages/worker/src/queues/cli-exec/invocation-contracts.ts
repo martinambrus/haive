@@ -50,6 +50,9 @@ export interface ExecutionOutcome {
    *  Persisted to cli_invocations.model_identity. Null when this execution path
    *  captures no stream, and for CLIs that name no model at all (codex, amp). */
   modelIdentity?: ModelIdentity | null;
+  /** Task pricing uses the dispatched agy model when it differs from the recorded request.
+   *  Explicit null means agy chose its default, even if an environment variable named a model. */
+  antigravityModelId?: string | null;
   /** What the CLI's own context compaction did to this run, parsed from the same
    *  stream as tokenUsage. Persisted to cli_invocations.compaction. Null when this
    *  execution path captures no stream-json, and for every CLI that emits no
