@@ -703,6 +703,20 @@ describe('08a app-health probe after a tester pass', () => {
     expect(parseBrowserTestOutput(start + '],}')).toEqual(parseBrowserTestOutput(start + ']}'));
   });
 
+  it.each([',{"kind":"assertion"', '],"screenshots":[{"caption":"unfinished"'])(
+    'keeps a cut failure and its local repair scope before an invalid entry (%#)',
+    (tail) => {
+      const start =
+        '{"passed":false,"fix_scope":"trivial","failures":[{"description":"save button"}';
+      expect(parseBrowserTestOutput(start + tail)).toMatchObject({
+        passed: false,
+        fixScope: 'trivial',
+        failures: [{ description: 'save button' }],
+      });
+      expect(parseBrowserTestOutput(start + tail + '}]}')).toBeNull();
+    },
+  );
+
   it('keeps the implementation diagnosis when the tester returns no report', async () => {
     const out = await browserVerifyStep.apply(ctx, {
       detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },

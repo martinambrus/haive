@@ -190,6 +190,38 @@ describe('final workflow reports', () => {
     },
   );
 
+  it.each([
+    ['peer', parsePeerReview, 'REQUEST_CHANGES'],
+    ['security', parseSecurityReview, 'VULNERABLE'],
+    ['lens', parseReviewLens, 'REQUEST_CHANGES'],
+  ] as const)('keeps every valid %s finding in a mixed cut list', (_, parse, verdict) => {
+    const raw = `{"verdict":"${verdict}","findings":[{"issue":"one"},null,{"issue":"two"},{"path":"a"`;
+    expect(parse(raw)).toMatchObject({
+      incomplete: true,
+      verdict,
+      findings: [{ issue: 'one' }, { issue: 'two' }],
+    });
+    expect(parse(raw + '}]}')).toBeNull();
+  });
+
+  it('keeps cut adversary findings on either side of an invalid entry', () => {
+    const raw = '{"verdict":"FAIL","findings":[{"impact":"one"},null,{"impact":"two"},{"poc":';
+    expect(parseAdversaryOutput(raw)).toMatchObject([{ impact: 'one' }, { impact: 'two' }]);
+    expect(parseAdversaryOutput(raw + 'null}]}')).toBeNull();
+  });
+
+  it.each(['BLOCKING_AMBIGUITY', 'NEEDS_REVISION'])(
+    'retains a cut %s with an unfinished finding',
+    (verdict) => {
+      const raw = `{"verdict":"${verdict}","findings":[{"comment":"scope gap"},{"severity":"high"`;
+      expect(parseSpecQualityOutput(raw)).toMatchObject({
+        verdict,
+        incomplete: true,
+        findings: expect.arrayContaining([expect.objectContaining({ comment: 'scope gap' })]),
+      });
+    },
+  );
+
   it('05 rejects a cut approval after a high gap', () => {
     const blocking =
       '{"verdict":"NEEDS_REVISION","score":4,"findings":[{"severity":"high","comment":"gap"}]}';

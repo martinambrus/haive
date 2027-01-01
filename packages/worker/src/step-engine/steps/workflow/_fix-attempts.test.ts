@@ -361,6 +361,16 @@ describe('review fix-attempt evidence', () => {
       'edge-case-breaker',
       '{"findings":[{"location":"src/a.ts","impact":"lost update"}',
     ],
+    [
+      '08c-code-review',
+      'peer-reviewer',
+      '{"findings":[null,{"path":"src/a.ts","issue":"lost update"},{"severity":"high"',
+    ],
+    [
+      '08d-adversarial-qa',
+      'edge-case-breaker',
+      '{"findings":[null,{"location":"src/a.ts","impact":"lost update"},{"poc":',
+    ],
   ] as const)('a cut %s report cannot clear another target', async (step, agent, raw) => {
     await expect(
       results(

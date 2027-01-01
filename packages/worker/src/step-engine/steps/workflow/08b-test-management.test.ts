@@ -53,6 +53,19 @@ describe('parseTesterOutput', () => {
     expect(parseTesterOutput(start + '],}').incomplete).toBeUndefined();
   });
 
+  it('keeps every available test path before an unfinished entry only on a cut report', () => {
+    const raw =
+      '{"tests_created":["a.ts",null,"b.ts"],"tests_updated":["c.ts"],"tests_deleted":["d.ts",{"path":';
+    expect(parseTesterOutput(raw)).toEqual({
+      testsCreated: ['a.ts', 'b.ts'],
+      testsUpdated: ['c.ts'],
+      testsDeleted: ['d.ts'],
+      notes: '',
+      incomplete: true,
+    });
+    expect(parseTesterOutput(raw + 'null}]}').testsCreated).toEqual([]);
+  });
+
   it('discards draft changes after an invalid final report', () => {
     expect(parseTesterOutput(draft + '{"tests_deleted":[42]}')).toEqual({
       incomplete: true,
