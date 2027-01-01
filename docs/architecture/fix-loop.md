@@ -484,13 +484,13 @@ instead of failing the task. This includes a provider disabled between the initi
 read and the locked choice write: `recordFixRoundCliChoice` converts the writer's
 `ComposedLspProviderDisabledError` to `FixRoundCliUnavailable` by class, while a composed-LSP
 lock refusal retains `FixRoundCliLocked` and its specific explanation.
-The same transaction restores the gate's `waiting_form` status,
-clears its submitted values, stamps `waiting_started_at`, refreshes the eligible options and
-adds a fixed explanation to the form. It leaves the task waiting for the person, writes no
-round choice or continuation event and queues no next step. The original row-ownership and
-task-epoch fences still apply: an overtaken answer rolls every write back, the reset of
-next-round rows included. Unrelated database
-or dispatch errors still propagate.
+The same transaction restores the gate's `waiting_form` status, clears its submitted values
+and stamps `waiting_started_at`. It pre-fills the instruction field with the exact text the
+person typed, refreshes the eligible options and explains the refusal. It returns the task to
+`waiting_user` and clears the task's `completed_at` and `error_message`. It writes no round
+choice or continuation event and queues no next step. The original row-ownership and task-epoch
+fences still apply. An overtaken answer rolls back every write, including the reset of next-round
+rows. Unrelated database or dispatch errors still propagate.
 
 ## Fix attempts: predicted targets, host-observed outcomes
 

@@ -24,14 +24,14 @@ describe('isAwaitingFormInput', () => {
 });
 
 describe('submitErrorFor', () => {
-  const error = { stepId: 'step-a', message: 'The repository is busy, try again' };
+  const error = { stepRowId: 'row-a', message: 'The repository is busy, try again' };
 
   it('shows the message on the step that failed', () => {
-    expect(submitErrorFor(error, 'step-a')).toBe('The repository is busy, try again');
+    expect(submitErrorFor(error, 'row-a')).toBe('The repository is busy, try again');
   });
 
-  it('shows nothing on another step, or with no error', () => {
-    expect(submitErrorFor(error, 'step-b')).toBeNull();
-    expect(submitErrorFor(null, 'step-a')).toBeNull();
+  it('shows nothing on another round of the step, or with no error', () => {
+    expect(submitErrorFor(error, 'row-b')).toBeNull();
+    expect(submitErrorFor(null, 'row-a')).toBeNull();
   });
 });

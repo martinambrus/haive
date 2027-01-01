@@ -5,6 +5,7 @@ const step = (
   stepId: string,
   status: 'pending' | 'running' | 'waiting_form' | 'waiting_cli' | 'done' | 'failed' | 'skipped',
 ) => ({
+  id: stepId,
   stepId,
   status,
 });
@@ -17,6 +18,26 @@ describe('shouldClearSubmitting', () => {
 
   it('keeps state while the submitted step is still waiting_form', () => {
     expect(shouldClearSubmitting('s1', [step('s1', 'waiting_form')])).toBe(false);
+  });
+
+  it('tracks only the submitted row across repeated fix rounds', () => {
+    const earlier = { ...step('gate', 'done'), id: 'first', round: 0 };
+    const submitted = {
+      ...step('gate', 'waiting_form'),
+      id: 'second',
+      round: 1,
+      waitingStartedAt: null,
+    };
+    expect(shouldClearSubmitting('second', [earlier, submitted], 'sent')).toBe(false);
+    expect(
+      shouldClearSubmitting(
+        'second',
+        [earlier, { ...submitted, waitingStartedAt: 'again' }],
+        'sent',
+      ),
+    ).toBe(true);
+    expect(shouldClearSubmitting('second', [earlier], 'sent')).toBe(true);
+    expect(shouldClearSubmitting('first', [earlier, submitted])).toBe(true);
   });
 
   it('clears when the step transitions to running', () => {

@@ -172,6 +172,25 @@ describe('task page: a poll re-renders only the cards whose data changed', () =>
   });
 });
 
+it('header Retry targets the latest failed round of the same step', async () => {
+  const failed = stepRow(1, { status: 'failed' });
+  await mount([failed, { ...failed, id: 's2', round: 1 }], {
+    status: 'failed',
+    currentStepId: failed.stepId,
+    currentRound: 1,
+  });
+
+  const actions = container.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+  await act(async () => actions.click());
+  const retry = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => item.textContent?.trim() === 'Retry',
+  );
+  await act(async () => retry!.click());
+  expect(net.posts).toEqual([
+    { path: '/tasks/t1/steps/step-1/action', body: { action: 'retry', round: 1 } },
+  ]);
+});
+
 describe('task page: a card that did not re-render still acts on current data', () => {
   it('Retry counts the rows that arrived after the card last rendered', async () => {
     await mount([stepRow(1)]);

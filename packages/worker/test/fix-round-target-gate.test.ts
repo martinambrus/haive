@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configService } from '@haive/shared';
+import { configService, type FormSchema } from '@haive/shared';
 import {
   handleResult,
   resolveFixLoopGate,
@@ -325,13 +325,15 @@ const db = {
     },
   }),
   execute: async () => undefined,
-  // A throw rolls back the hints the transaction wrote.
+  // A refused savepoint or an overtaken park must discard its step writes.
   transaction: async (fn: (tx: unknown) => unknown) => {
     const written = h.state.hints.length;
+    const steps = h.state.stepPatches.length;
     try {
       return await fn(db);
     } catch (err) {
       h.state.hints.length = written;
+      h.state.stepPatches.length = steps;
       throw err;
     }
   },
@@ -434,12 +436,14 @@ const llm = phase2ImplementStep.llm;
 const stub = (id: string, workflowType: string, extra: object = {}) =>
   plainStep(id, workflowType, extra);
 const legacyStep = (eligible: boolean) => stub(LEGACY, 'workflow', eligible ? { llm } : {});
-const customStep = (eligible: boolean) =>
-  stub(CUSTOM, 'module.epoch-fix', {
+const customStep = (eligible: boolean) => {
+  const step = stub(CUSTOM, 'module.epoch-fix', {
     fixConsumer: { version: 1 },
     editsCodeOrTests: true,
     ...(eligible ? { llm } : {}),
   });
+  return { ...step, metadata: { ...step.metadata, title: 'Repair the catalog' } };
+};
 const withSteps = (legacyEligible: boolean, customEligible: boolean) => {
   stepRegistry.override(legacyStep(legacyEligible));
   stepRegistry.override(customStep(customEligible));
@@ -464,6 +468,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  h.state.taskEpoch = 5;
   h.state.readsAnswer = false;
   h.state.maxFixRounds = undefined;
   h.state.landedTaskPatches = [];
@@ -549,6 +554,25 @@ describe.each<Gate>(['cap', 'oscillation'])('the %s gate, legacy parity', (gate)
 });
 
 describe.each<Gate>(['cap', 'oscillation'])('the %s gate, pinned custom target', (gate) => {
+  it.each([
+    [CUSTOM, 'Repair the catalog'],
+    ['module.fix-demo.absent', 'the fix step'],
+  ])('describes the target of %s in the instruction field', async (stepId, target) => {
+    withSteps(false, true);
+    await raiseGate(gate, pin(stepId));
+    const patch = h.state.stepPatches.find((p) => p.status === 'waiting_form');
+    const form = patch?.formSchema as FormSchema;
+    const field = form.fields.find((f) => f.id === 'fixLoopInstruction');
+    expect(field?.description).toContain(target);
+    expect(field?.description).not.toContain('implementation agent');
+  });
+
+  it('names the pinned step in the CLI field', async () => {
+    withSteps(false, true);
+    await raiseGate(gate, pin(CUSTOM));
+    expectTargetCopy();
+  });
+
   it('lists the provider when the pinned step is eligible and the implementation step is not', async () => {
     withSteps(false, true);
     await raiseGate(gate, pin(CUSTOM));
@@ -684,3 +708,87 @@ describe('Continue with a CLI pick, pinned custom target', () => {
     expect(h.state.choiceDeletes).toEqual([['task-1', CUSTOM, 'fix:2:default']]);
   });
 });
+
+describe('a refused round CLI choice', () => {
+  const instruction = '  Keep the cache.\nFix the key only.  ';
+  const gate = {
+    ...GATE,
+    formSchema: {
+      fields: [
+        { type: 'textarea', id: 'fixLoopInstruction', initialValue: 'earlier guidance' },
+        { type: 'select', id: FIX_ROUND_CLI_FIELD },
+      ],
+    },
+  };
+  const submit = (text: string) => {
+    withSteps(true, true);
+    h.state.readsAnswer = true;
+    return resolveFixLoopGate(
+      db as never,
+      ctx(pin(CUSTOM)) as never,
+      gate as never,
+      'continue',
+      1,
+      text,
+      'unavailable',
+    );
+  };
+
+  it.each([instruction, ''])(
+    'prefills the exact submitted text on a fresh unanswered park (%#)',
+    async (text) => {
+      await submit(text);
+      expect(h.state.stepPatches).toHaveLength(1);
+      const patch = h.state.stepPatches[0]!;
+      expect(patch).toMatchObject({
+        status: 'waiting_form',
+        waitingStartedAt: expect.any(Date),
+        endedAt: null,
+        formValues: null,
+      });
+      const form = patch.formSchema as FormSchema;
+      expect(form.fields.find((f) => f.id === 'fixLoopInstruction')).toEqual({
+        type: 'textarea',
+        id: 'fixLoopInstruction',
+        initialValue: text,
+      });
+      expect(parkedOptions()).toEqual(['same', PICKED]);
+      expect(h.state.events).toEqual([]);
+      expect(h.state.add).not.toHaveBeenCalled();
+    },
+  );
+
+  it('names the pinned step again on the refreshed CLI field', async () => {
+    await submit(instruction);
+    expectTargetCopy();
+  });
+
+  it('clears stale failure and completion fields in the waiting task write', async () => {
+    await submit(instruction);
+    expect(h.state.landedTaskPatches).toMatchObject([
+      { status: 'waiting_user', completedAt: null, errorMessage: null },
+    ]);
+  });
+
+  it('rolls back the entire park when takeover wins during provider validation', async () => {
+    vi.spyOn(db.query.cliProviders, 'findFirst').mockImplementationOnce(async () => {
+      h.state.taskEpoch++;
+      return undefined;
+    });
+    await submit(instruction);
+    expect(h.state.taskWrites).toEqual([{ epochs: [5], landed: false }]);
+    expect(h.state.stepPatches).toEqual([]);
+    expect(h.state.landedTaskPatches).toEqual([]);
+    expect(h.state.events).toEqual([]);
+    expect(h.state.choiceInserts).toEqual([]);
+    expect(h.state.add).not.toHaveBeenCalled();
+  });
+});
+
+function expectTargetCopy() {
+  const patch = h.state.stepPatches.find((p) => p.status === 'waiting_form');
+  const field = (patch?.formSchema as FormSchema).fields.find((f) => f.id === FIX_ROUND_CLI_FIELD);
+  expect(field?.label).toContain('Repair the catalog');
+  expect(field?.description).toContain('Repair the catalog');
+  expect(field?.description).not.toContain('implementation');
+}

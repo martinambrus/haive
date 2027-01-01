@@ -2063,6 +2063,26 @@ async function loadProviders(
   return rows;
 }
 
+// The preview and the refreshed field must describe the same step whose providers we check.
+async function fixRoundOptions(
+  db: Database | DbHandle,
+  ctx: ResolvedTaskContext,
+  round: number,
+  target = fixRoundTargetDef(ctx.executionContract, stepRegistry),
+) {
+  return {
+    round,
+    targetTitle: target?.metadata.title,
+    providers: await fixRoundOptionProviders(
+      db,
+      ctx.userId,
+      ctx.taskId,
+      await loadProviders(db, ctx.userId),
+      target,
+    ),
+  };
+}
+
 /** Provider directory used by the start-time persona check, after the composed saved-pick skip. */
 export async function personaProviderNameFor(
   db: Database,
@@ -3171,16 +3191,7 @@ export async function handleResult(
           nextRound,
         );
         if (osc.tripped && osc.conflictingDiagnoses) {
-          const cliOptions = {
-            round: nextRound,
-            providers: await fixRoundOptionProviders(
-              db,
-              ctx.userId,
-              ctx.taskId,
-              await loadProviders(db, ctx.userId),
-              fixRoundTargetDef(ctx.executionContract, stepRegistry),
-            ),
-          };
+          const cliOptions = await fixRoundOptions(db, ctx, nextRound);
           await parkEscalation(
             buildOscillationEscalationSchema(
               result.sourceStepId,
@@ -3227,16 +3238,7 @@ export async function handleResult(
         // next round once the gate is parked (an answer to it waits behind this job) so
         // "Continue" can re-enter implementation immediately; it is simply never read if
         // the user accepts or aborts.
-        const cliOptions = {
-          round: nextRound,
-          providers: await fixRoundOptionProviders(
-            db,
-            ctx.userId,
-            ctx.taskId,
-            await loadProviders(db, ctx.userId),
-            fixRoundTargetDef(ctx.executionContract, stepRegistry),
-          ),
-        };
+        const cliOptions = await fixRoundOptions(db, ctx, nextRound);
         await parkEscalation(
           buildFixLoopEscalationSchema(
             result.sourceStepId,
@@ -3642,16 +3644,7 @@ export async function resolveFixLoopGate(
           if (!(err instanceof FixRoundCliUnavailable)) throw err;
           const form = gateRow.formSchema as FormSchema;
           const title = 'CLI choice could not be applied';
-          const field = fixRoundCliField({
-            round: targetRound,
-            providers: await fixRoundOptionProviders(
-              tx,
-              ctx.userId,
-              ctx.taskId,
-              await loadProviders(tx, ctx.userId),
-              target,
-            ),
-          });
+          const field = fixRoundCliField(await fixRoundOptions(tx, ctx, targetRound, target));
           await updateOwnedStep(tx, gateRow.id, {
             status: 'waiting_form',
             endedAt: null,
@@ -3659,7 +3652,13 @@ export async function resolveFixLoopGate(
             waitingStartedAt: new Date(),
             formSchema: {
               ...form,
-              fields: form.fields.map((f) => (f.id === FIX_ROUND_CLI_FIELD ? field : f)),
+              fields: form.fields.map((f) => {
+                if (f.id === FIX_ROUND_CLI_FIELD) return field;
+                // Prefill only the editor so clearing the text on resubmit stays authoritative.
+                if (f.id === FIX_LOOP_INSTRUCTION_FIELD && f.type === 'textarea')
+                  return { ...f, initialValue: instruction };
+                return f;
+              }),
               infoSections: [
                 {
                   title,
@@ -3675,6 +3674,8 @@ export async function resolveFixLoopGate(
             .update(schema.tasks)
             .set({
               status: 'waiting_user',
+              completedAt: null,
+              errorMessage: null,
               updatedAt: new Date(),
             })
             .where(taskWriteTarget(ctx.taskId, fence))

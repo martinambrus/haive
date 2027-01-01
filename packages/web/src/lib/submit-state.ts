@@ -10,12 +10,13 @@ import type { TaskStep } from './api-client.js';
  *  clock. Keeping the submit button disabled across the post-submit/pre-state-update
  *  gap stops it from re-enabling for a frame and then immediately disappearing. */
 export function shouldClearSubmitting(
-  submitting: string | null,
-  steps: (Pick<TaskStep, 'stepId' | 'status'> & { waitingStartedAt?: string | null })[],
+  submittingRowId: string | null,
+  steps: (Pick<TaskStep, 'id' | 'status'> & { waitingStartedAt?: string | null })[],
   submittedPark: string | null = null,
 ): boolean {
-  if (!submitting) return false;
-  const step = steps.find((s) => s.stepId === submitting);
+  if (!submittingRowId) return false;
+  // Every fix round reuses the step id, but only the submitted row can release its guard.
+  const step = steps.find((s) => s.id === submittingRowId);
   if (!step || step.status !== 'waiting_form') return true;
   const park = step.waitingStartedAt ?? null;
   return park !== null && park !== submittedPark;
@@ -40,8 +41,8 @@ export function isAwaitingFormInput(
 /** The answer-form error belongs to the step that failed, and stays shown after `submitting`
  *  clears so the form is not just silently clickable again. */
 export function submitErrorFor(
-  error: { stepId: string; message: string } | null,
-  stepId: string,
+  error: { stepRowId: string; message: string } | null,
+  stepRowId: string,
 ): string | null {
-  return error?.stepId === stepId ? error.message : null;
+  return error?.stepRowId === stepRowId ? error.message : null;
 }

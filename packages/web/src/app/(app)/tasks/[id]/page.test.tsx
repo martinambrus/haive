@@ -1186,6 +1186,28 @@ describe('task page: submitting a parked form', () => {
     expect(net.submits).toEqual([]);
   });
 
+  it('keeps the later round disabled after submit until the worker parks it again', async () => {
+    const earlier = { ...stepRow(), status: 'done', waitingStartedAt: null };
+    const current = { ...parked(P1, 'Note'), id: 's2', round: 1 };
+    const view = await mount({ pausedAt: null, currentStepId: current.stepId, currentRound: 1 }, [
+      earlier,
+      current,
+    ]);
+    const button = () => buttons(view.tree(), /^submit/i)[0]!;
+
+    net.detail.steps = [earlier, { ...current, waitingStartedAt: null }];
+    await submit(view);
+    expect(net.submits).toEqual([
+      { values: { note: 'ok' }, stepRowId: 's2', waitingStartedAt: P1 },
+    ]);
+    expect(button().props.disabled).toBe(true);
+
+    net.detail.steps = [earlier, { ...current, waitingStartedAt: P2 }];
+    vi.advanceTimersByTime(2000);
+    await view.flush();
+    expect(button().props.disabled).toBe(false);
+  });
+
   it('sends the row and park it rendered, then reloads the current form on a stale refusal', async () => {
     const view = await mount({ pausedAt: null, currentStepId: '07-implement' }, [
       parked(P1, 'Old label'),
