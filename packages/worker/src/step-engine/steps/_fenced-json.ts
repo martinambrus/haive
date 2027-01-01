@@ -224,11 +224,15 @@ export function parseJsonLooseValidated<T>(
     const accepted = accept(candidate.value, candidate.repaired);
     if (accepted !== null) last = accepted;
   }
-  // A cut final report can supersede a complete draft. Repair just that object
-  // so an earlier config fence cannot hide it.
+  // A repair can drop blocking findings. If a cut report follows a draft,
+  // neither is safe to use. Without a draft, keep recovering the cut report
+  // before an earlier config fence can win the loose fallback.
   if (options?.agentReport && tail) {
     const recovered = repairCandidates([], tail);
-    if (recovered && recovered.value !== null) last = accept(recovered.value, true) ?? last;
+    if (recovered && recovered.value !== null) {
+      const accepted = accept(recovered.value, true);
+      if (accepted !== null) return last === null ? accepted : null;
+    }
   }
   if (last !== null) return last;
   const loose = parseLooseCandidate(text);

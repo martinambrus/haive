@@ -141,13 +141,21 @@ describe('agent report selection', () => {
   const report = (text: string) => parseJsonLooseValidated(text, accept, { agentReport: true });
   const clean = { value: JSON.parse(draft), repaired: false };
 
-  it('offers the cut final report to the guard as repaired only on opt-in', () => {
+  it('treats a cut final report after a draft as unreadable only on opt-in', () => {
     const text = [draft, cut].join('\n');
     expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
-    expect(report(text)).toEqual({
-      value: { verdict: 'REQUEST_CHANGES', findings: [{ path: 'a.ts', issue: 'x' }] },
-      repaired: true,
-    });
+    expect(report(text)).toBeNull();
+  });
+
+  it('keeps the original repair path for a cut report without a draft', () => {
+    const text = '{"verdict":"APPROVE","findings":[';
+    expect(report(text)).toEqual(parseJsonLooseValidated(text, accept));
+    expect(report(text)).toEqual({ value: JSON.parse(draft), repaired: true });
+  });
+
+  it('still accepts a balanced final report that needs repair', () => {
+    const text = [draft, '{"verdict":"DISCUSS",}'].join('\n');
+    expect(report(text)).toEqual({ value: { verdict: 'DISCUSS' }, repaired: true });
   });
 
   it.each(['{"notes":"cut', '{"notes":"supplement"}'])(

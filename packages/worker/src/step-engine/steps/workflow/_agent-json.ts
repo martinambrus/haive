@@ -20,7 +20,7 @@ export function hasAnyKey(
 }
 
 /**
- * Select an agent's last matching report, or null when the output holds no such shape.
+ * Select an agent's last matching report, or null when the output is unreadable.
  *
  * Agents fence JSON they did not author: a reviewer quotes `composer.json` as evidence,
  * an adversary fences its JSON exploit payload as proof, a validator shows the config it
@@ -51,7 +51,8 @@ export function parseAgentJson<T>(
 }
 
 // Native replay and other structured-output readers share parseAgentJson.
-// Only workflow report readers opt into recovering a cut final object.
+// Workflow readers treat a matching cut report after a draft as unreadable.
+// Without a draft they can still recover it after a quoted config.
 export function parseAgentReport<T>(
   raw: unknown,
   accept: (candidate: unknown, repaired: boolean) => T | null,

@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { hasAnyKey, parseAgentJson, parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { parseCorrectorOutput, parseSpecQualityOutput } from './05-phase-0b5-spec-quality.js';
+import { parsePeerReview, parseReviewLens, parseSecurityReview } from './08c-code-review.js';
+import { parseAdversaryOutput } from './08d-adversarial-qa.js';
 import { specAuditStep } from './04a-spec-audit.js';
 import { parseCodeAuditFindings } from './08c2-code-audit.js';
 import { parseSimplifierOutput, parseFixupOutput } from './07a-code-simplify.js';
@@ -147,13 +150,55 @@ describe('final workflow reports', () => {
   const cut = '{"verdict":"REQUEST_CHANGES","findings":[{"path":"a.ts","issue":"x"';
   const review = (text: string) => parseReviewJson(text, (value) => value);
 
-  it('recovers the final review while preserving the default used by replay', () => {
+  it('rejects a cut final review while preserving the default used by replay', () => {
     const text = [draft, cut].join('\n');
     expect(parseAgentJson(text, (value) => value)).toEqual(JSON.parse(draft));
-    expect(review(text)).toEqual({
-      verdict: 'REQUEST_CHANGES',
-      findings: [{ path: 'a.ts', issue: 'x' }],
+    expect(review(text)).toBeNull();
+  });
+
+  it.each([
+    ['08c security', parseSecurityReview, 'VULNERABLE', 'SECURE'],
+    ['08c peer', parsePeerReview, 'REQUEST_CHANGES', 'APPROVE'],
+    ['08c lens', parseReviewLens, 'REQUEST_CHANGES', 'APPROVE'],
+    ['08d adversary', parseAdversaryOutput, 'FAIL', 'PASS'],
+  ] as const)('%s rejects a cut approval after a blocking draft', (_, parse, verdict, approval) => {
+    const blocking = JSON.stringify({
+      verdict,
+      findings: [{ severity: 'critical', issue: 'sqli' }],
     });
+    expect(parse(blocking)).not.toBeNull();
+    expect(parse(`${blocking}\n{"verdict":"${approval}","findings":[`)).toBeNull();
+  });
+
+  it('05 rejects a cut approval after a high gap', () => {
+    const blocking =
+      '{"verdict":"NEEDS_REVISION","score":4,"findings":[{"severity":"high","comment":"gap"}]}';
+    expect(
+      parseSpecQualityOutput(`${blocking}\n{"verdict":"APPROVED","score":9,"findings":[`),
+    ).toBeNull();
+  });
+
+  it('05 takes no amendment from a cut correction after a scope question', () => {
+    expect(
+      parseCorrectorOutput('{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial'),
+    ).toBeNull();
+  });
+
+  it('07b rejects a cut VALID after reported issues', () => {
+    const blocking =
+      '{"verdict":"ISSUES_FOUND","issues":[{"severity":"high","description":"stale caller"}]}';
+    expect(parseValidatorOutput(`${blocking}\n{"verdict":"VALID","issues":[`)).toBeNull();
+  });
+
+  it('08a rejects a cut pass after a failure', () => {
+    expect(parseBrowserTestOutput('{"passed":false}\n{"passed":true,')).toBeNull();
+  });
+
+  it('treats cut evidence with a report key as unreadable', () => {
+    // Fail closed because evidence with this key is indistinguishable from a cut report.
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"sqli"}]}';
+    expect(review(`${final}\nEvidence: {"findings":[`)).toBeNull();
+    expect(review(`${final}\nEvidence: {"notes":[`)).toEqual(JSON.parse(final));
   });
 
   it('keeps the final review through complete and cut supplementary blocks', () => {
@@ -163,10 +208,15 @@ describe('final workflow reports', () => {
     });
   });
 
-  it('recovers a producer’s cut final list after a clean draft', () => {
-    expect(
-      parseTesterOutput('{"tests_created":[]}\n{"tests_created":["a.spec.ts"').testsCreated,
-    ).toEqual(['a.spec.ts']);
+  it('marks a cut 08b test list after a draft incomplete', () => {
+    expect(parseTesterOutput('{"tests_created":["a.spec.ts"]}\n{"tests_created":[')).toMatchObject({
+      incomplete: true,
+      testsCreated: [],
+    });
+  });
+
+  it('07a cannot verify a cut fixup after a draft', () => {
+    expect(parseFixupOutput('{"fixes_needed":true}\n{"fixes_needed":false,').incomplete).toBe(true);
   });
 
   it('recovers findings after a quoted config even without a draft', () => {
