@@ -2086,6 +2086,12 @@ status: DONE, MERGED 2027-01-01T02:05:56Z as #1946 (`a4c519cfe`; install: web on
 
 PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/looks-like-markdown.ts` ~:16-24) decides the line-break policy of every `MarkdownView` body, and its inline-code and bold tests (``/`[^`\n]+`/`` and `/\*\*[^\n]+?\*\*/`) also match backslash-escaped delimiters. A body whose producer escaped repository text (the T957 triage form does, and any step that escapes before display) is then treated as Markdown: the soft-break plugin is skipped and a multi-line check or note reflows to one line. Fix direction: ignore a delimiter preceded by an odd run of backslashes, with a test for an escaped body that keeps its newlines and one for a real code span that still reflows. Callers: `markdown-view.tsx`~:147,`plan-detail-panel.tsx`~:665,`settings/global-kb/page.tsx` ~:2538.
 
+### T1040 · fix · module routes' host-side refusals carry no `Cache-Control: private, no-store`
+
+status: open · filed: 2027-01-01T06:55Z by TASKS_02@ACTIVIT21 · found: T957 R27a review (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P3
+
+PRE-EXISTING, minor. `packages/api/src/modules/loader.ts` ~:209-217 mounts every module's routes behind `requireAuth`, `requireAdmin` (when `apiRequiresAdmin`) and the deactivated-module check, all before the module's own middleware. So their 401, forced-password-change 403 and deactivated 404 answers go out without the `Cache-Control: private, no-store` that the deep-analysis routes set on every response, errors included. The bodies carry no user data, so the exposure is a cacheable refusal, not a leak. Fix direction: one `sub.use('*', ...)` ahead of the others in the loader that sets `Cache-Control: private, no-store` on every module response, plus a test in the api's module-loader tests for each of the three refusals.
+
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
 status: open · filed: 2027-01-01T06:41Z by TASKS_02@ACTIVIT21 · found: T957 R27 build and review (Codex reproduced it; Sonnet confirmed by reading) · kind: fix · priority: P3
