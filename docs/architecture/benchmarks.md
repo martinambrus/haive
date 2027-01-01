@@ -60,6 +60,19 @@ Secret-looking data is refused before SQL writes. A result refused by the secret
 leaves its run unfinalized; the runner must finalize with an exclusion code. JSONB uses postgres's explicit JSON
 parameter wrapper; passing a canonical JSON string to a JSONB parameter double-encodes it.
 
+Antigravity identity and pricing use shared `resolveServedModel` and the VOLATILE,
+provider-scoped `SERVED_MODEL_LABEL_IDS` measured table. The sole binding is
+`Gemini Neon (High)` → `gemini-4-neon-high`, measured with agy 1.5.32 on 2027-01-01
+in run `9af3f461-f042-44e5-9079-1c9c054c9485`. A new binding requires retained
+requested-id/served-label evidence, CLI version and run identity, plus controls for
+the exact pair and unknown labels. There is no label parsing or requested-id guess.
+Settlement and judge identity inspect every Antigravity `label` observation and retain
+the raw evidence; differing labels exclude `mixed_model`. An unmapped nonempty label
+remains unknown/different and cannot match a requested id merely by agreeing with its
+text. Resolved served ids drive `servedModel`, settlement costs, both execution ports
+and price approvals. Served-first precedence remains; a mismatched approved price is
+refused, unknown labels stay unpriced, and subscription prices are notional.
+
 ## Read API
 
 The loader supplies session, deactivation and admin gates. Routes accept UUID query

@@ -946,6 +946,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       outcome.modelIdentity?.served,
       req.snapshot.requestedModel,
       provider.modelKey,
+      provider.name,
     );
     let chosen: LivePriceRow | null = null;
     if (opts.priceLookup && provider.name !== null && modelKey !== null) {

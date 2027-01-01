@@ -508,7 +508,9 @@ not erase a known timeout. Error sentences never select these fields. Model obse
 all distinct identities in first-observed order, including child turns, unacknowledged/other-turn reroutes and earlier served models;
 requested, served and billed stream channels stay distinct. Gemini keys are `used`, Antigravity's
 retained diagnostic labels are `label`, and absent identity remains absent. Neither a billed key
-nor a selected human label proves a served-model binding. The legacy last-model column is unchanged.
+nor an unmeasured selected human label proves a served-model binding. Antigravity labels
+resolve only through the provider-scoped VOLATILE `SERVED_MODEL_LABEL_IDS` table
+([Model pricing](model-pricing.md)); every raw label stays in evidence.
 
 `runtime.input` owns stdin/result/stop/awaited teardown independently of optional
 `runtime.steering`. Its old `open`/soft-timeout members remain B1 compatibility only; production now

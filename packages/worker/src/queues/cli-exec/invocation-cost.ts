@@ -5,6 +5,7 @@ import {
   CLI_PROVIDER_CATALOG,
   CONFIG_KEYS,
   canonicalModelKey,
+  resolveServedModel,
   configService,
   pickLivePrice,
   rethrowIfConfigUnavailable,
@@ -63,7 +64,7 @@ export async function resolveInvocationCost(
   // Which model to price. `served` is what actually answered and is preferred over
   // `requested`; the provider's configured model is the last resort, and the ONLY
   // channel codex has — it reports no model at all (see the ModelIdentity doc).
-  const modelKey = costModelKey(modelIdentity, provider?.model);
+  const modelKey = costModelKey(modelIdentity, provider?.model, providerName);
 
   const cacheTtl = await resolveCacheTtl(providerName, authMode);
   const candidates = modelKey ? await loadLivePrices(db, providerName, modelKey) : [];
@@ -84,9 +85,13 @@ export async function resolveInvocationCost(
 export function costModelKey(
   modelIdentity: ModelIdentity | null | undefined,
   providerModel: string | null | undefined,
+  providerName?: string | null,
 ): string | null {
   return canonicalModelKey(
-    modelIdentity?.served ?? modelIdentity?.requested ?? providerModel ?? null,
+    resolveServedModel(providerName, modelIdentity?.served) ??
+      modelIdentity?.requested ??
+      providerModel ??
+      null,
   );
 }
 

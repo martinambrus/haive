@@ -1,3 +1,4 @@
+import { resolveServedModel } from '@haive/shared';
 import type { ModelIdentity } from '@haive/shared';
 import type { CliCommandSpec } from '../../cli-adapters/types.js';
 
@@ -63,7 +64,7 @@ export function isPlaceholderModel(value: string): boolean {
  *  null so the caller records "no served model" — the same honest outcome as codex.
  *  It never throws and never fails a run. Note the captured value is a human LABEL
  *  ("Gemini 3.7 Flash (High)"), not a model id, so it will not string-equal a
- *  configured model and `match` stays 'unknown' unless a label was configured. */
+ *  configured model without a measured provider-scoped label binding. */
 const AGY_MODEL_LABEL_RE = /selected model override to backend:\s*label="([^"]+)"/i;
 
 export function parseAntigravityModelLabel(log: string | null | undefined): string | null {
@@ -218,7 +219,7 @@ export function buildModelIdentity(input: ModelIdentityInput): ModelIdentity | n
   if (!served) {
     const label = parseAntigravityModelLabel(input.antigravityLog);
     if (label) {
-      served = label;
+      served = resolveServedModel('antigravity', label);
       source = 'antigravity-log';
     }
   }
@@ -226,5 +227,13 @@ export function buildModelIdentity(input: ModelIdentityInput): ModelIdentity | n
   if (!served && requested) source = 'provider-config';
   if (!requested && !served && billed.length === 0) return null;
 
-  return { requested, served, billed, source, match: classifyModelMatch(requested, served) };
+  const unresolvedLabel =
+    source === 'antigravity-log' && served === parseAntigravityModelLabel(input.antigravityLog);
+  return {
+    requested,
+    served,
+    billed,
+    source,
+    match: unresolvedLabel ? 'unknown' : classifyModelMatch(requested, served),
+  };
 }

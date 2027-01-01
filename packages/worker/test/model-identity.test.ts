@@ -249,3 +249,28 @@ describe('buildModelIdentity with a codex app-server report', () => {
     });
   });
 });
+
+it('T836 resolves only the measured Antigravity label and retains an unknown label', () => {
+  const identity = (label: string) =>
+    buildModelIdentity({
+      specRequested: 'gemini-4-neon-high',
+      antigravityLog: `selected model override to backend: label="${label}"`,
+    });
+  expect(identity('Gemini Neon (High)')).toMatchObject({
+    served: 'gemini-4-neon-high',
+    match: 'exact',
+  });
+  expect(identity('Gemini Helium (High)')).toMatchObject({
+    served: 'Gemini Helium (High)',
+    match: 'unknown',
+  });
+});
+
+it('an unmeasured Antigravity label cannot prove identity even when requested verbatim', () => {
+  expect(
+    buildModelIdentity({
+      specRequested: 'Gemini Helium (High)',
+      antigravityLog: 'selected model override to backend: label="Gemini Helium (High)"',
+    }),
+  ).toMatchObject({ match: 'unknown' });
+});

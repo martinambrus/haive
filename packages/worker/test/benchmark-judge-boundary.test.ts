@@ -24,7 +24,13 @@ const ALLOWED: Record<string, string[]> = {
     './run.js:type',
   ],
   'judge-manifest.ts': [`${MB}/graders`, `${MB}/judge`, `${MB}/pack-codec`, './judge-exec.js'],
-  'judge-evidence.ts': [`${MB}/judge`, `${MB}/pack-codec`, './judge-exec.js', './settlement.js'],
+  'judge-evidence.ts': [
+    '@haive/shared',
+    `${MB}/judge`,
+    `${MB}/pack-codec`,
+    './judge-exec.js',
+    './settlement.js',
+  ],
   'judge-admission.ts': [
     './child-execution-refusal.js',
     `${MB}/graders`,

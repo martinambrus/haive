@@ -1,5 +1,6 @@
 import {
   canonicalModelKey,
+  resolveServedModel,
   type AuthMode,
   type CacheTtl,
   type InvocationCost,
@@ -123,10 +124,14 @@ function knownSuccess(o: SettledOutcome): boolean {
   );
 }
 
-function servedModels(o: SettledOutcome): string[] {
+function servedModels(o: SettledOutcome, provider: string | null): string[] {
   return [
     ...new Set(
-      (o.evidence?.models ?? []).filter((m) => m.channel === 'served').map((m) => m.model),
+      (o.evidence?.models ?? [])
+        .filter(
+          (m) => m.channel === 'served' || (provider === 'antigravity' && m.channel === 'label'),
+        )
+        .map((m) => resolveServedModel(provider, m.model)!),
     ),
   ];
 }
@@ -139,13 +144,28 @@ function derivedExclusions(e: SettlementEvidence, o: SettledOutcome): Set<Exclus
     if (seen.some((v) => v !== null && v !== wanted)) out.add('version_mismatch');
     if (seen.every((v) => v === null)) out.add('environment_unverifiable');
   }
-  const want = canonicalModelKey(e.requested.model);
-  const served = servedModels(o);
-  const identityServed = o.modelIdentity?.served ?? null;
+  const want = canonicalModelKey(resolveServedModel(e.provider.name, e.requested.model));
+  const served = servedModels(o, e.provider.name);
+  const identityServed = resolveServedModel(e.provider.name, o.modelIdentity?.served);
+  if (e.provider.name === 'antigravity' && identityServed !== null) served.push(identityServed);
   if (
+    (e.provider.name === 'antigravity' &&
+      o.modelIdentity?.source === 'antigravity-log' &&
+      identityServed !== null &&
+      identityServed === o.modelIdentity.served &&
+      o.modelIdentity.match === 'unknown') ||
+    (e.provider.name === 'antigravity' &&
+      (o.evidence?.models ?? []).some(
+        (m) => m.channel === 'label' && resolveServedModel(e.provider.name, m.model) === m.model,
+      )) ||
     served.some((m) => canonicalModelKey(m) !== want) ||
     (identityServed !== null && canonicalModelKey(identityServed) !== want) ||
-    o.modelIdentity?.match === 'differs'
+    (o.modelIdentity?.match === 'differs' &&
+      !(
+        e.provider.name === 'antigravity' &&
+        identityServed !== null &&
+        canonicalModelKey(identityServed) === want
+      ))
   )
     out.add('reroute');
   if (new Set(served.map((m) => canonicalModelKey(m))).size > 1) out.add('mixed_model');
@@ -193,6 +213,8 @@ function measure(e: SettlementEvidence, o: SettledOutcome, verifiedExit: boolean
     modelKey: benchmarkModelKey(
       o.modelIdentity?.served,
       e.pricingRequestedModel ?? e.requested.model,
+      null,
+      e.provider.name,
     ),
     tokenUsage: tu,
     requestUsage: o.requestUsage,
@@ -336,7 +358,7 @@ export function settle(e: SettlementEvidence): RunResult {
     startedAt: e.dispatchedAt,
     durationMs: e.durationMs,
     effortDecision: effortOf(e.effortDecision),
-    servedModel: o?.modelIdentity?.served ?? null,
+    servedModel: resolveServedModel(e.provider.name, o?.modelIdentity?.served),
     usage: measured.usage,
     cost: measured.cost,
     tools: o?.toolUsage ? json(o.toolUsage) : null,

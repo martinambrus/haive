@@ -1135,3 +1135,26 @@ describe('settlement (R1-R13)', () => {
     expect(Date.parse(early.endedAt)).toBeGreaterThanOrEqual(Date.parse(END));
   });
 });
+
+it('judge identity resolves Antigravity labels and retains all unknown observations', () => {
+  const o = cleanOutcome({
+    modelIdentity: {
+      requested: 'gemini-4-neon-high',
+      served: 'gemini-4-neon-high',
+      source: 'antigravity-log',
+      match: 'exact',
+      billed: [],
+    },
+    evidence: invocationEvidence({
+      models: [
+        { channel: 'label', model: 'Gemini Neon (High)', source: 'antigravity-log' },
+        { channel: 'label', model: 'Gemini Helium (High)', source: 'antigravity-log' },
+      ],
+    }),
+  });
+  expect(judgeServedModels(o, 'antigravity')).toEqual([
+    'gemini-4-neon-high',
+    'Gemini Helium (High)',
+  ]);
+  expect(judgeServedModels(o, 'gemini')).toEqual(['gemini-4-neon-high']);
+});

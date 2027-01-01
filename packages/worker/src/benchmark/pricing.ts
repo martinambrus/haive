@@ -1,11 +1,19 @@
-import { canonicalModelKey, PRICE_RATE_KEYS, type LivePriceRow } from '@haive/shared';
+import {
+  canonicalModelKey,
+  resolveServedModel,
+  PRICE_RATE_KEYS,
+  type LivePriceRow,
+} from '@haive/shared';
 
 export function benchmarkModelKey(
   servedModel: string | null | undefined,
   requestedModel: string | null | undefined,
   providerModel?: string | null,
+  providerName?: string | null,
 ): string | null {
-  return canonicalModelKey(servedModel ?? requestedModel ?? providerModel ?? null);
+  return canonicalModelKey(
+    resolveServedModel(providerName, servedModel) ?? requestedModel ?? providerModel ?? null,
+  );
 }
 
 export function benchmarkPrice(row: LivePriceRow | null): LivePriceRow | null {

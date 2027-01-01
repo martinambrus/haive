@@ -235,6 +235,28 @@ export function canonicalModelKey(model: string | null | undefined): string | nu
   return MODEL_KEY_ALIASES[key] ?? key;
 }
 
+/** VOLATILE — vendor display copy, matched exactly and scoped to its provider.
+ * Measured: agy 1.5.32, 2027-01-01, benchmark run
+ * 9af3f461-f042-44e5-9079-1c9c054c9485 requested gemini-4-neon-high
+ * and reported this label. Add a pair only with retained requested/served evidence.
+ * Unknown labels remain verbatim: never infer an id from wording or the request. */
+export const SERVED_MODEL_LABEL_IDS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  antigravity: { 'Gemini Neon (High)': 'gemini-4-neon-high' },
+};
+
+/** Resolve measured display labels without changing ids or unknown evidence. */
+export function resolveServedModel(
+  provider: string | null | undefined,
+  model: string | null | undefined,
+): string | null {
+  if (model == null) return null;
+  const labels =
+    provider && Object.hasOwn(SERVED_MODEL_LABEL_IDS, provider)
+      ? SERVED_MODEL_LABEL_IDS[provider]
+      : undefined;
+  return labels && Object.hasOwn(labels, model) ? labels[model]! : model;
+}
+
 // --- LiteLLM feed --------------------------------------------------------
 
 export interface LitellmPriceEntry {

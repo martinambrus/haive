@@ -943,3 +943,92 @@ describe('probed Antigravity settlement', () => {
     },
   );
 });
+
+describe('T836 Antigravity served labels', () => {
+  const id = 'gemini-4-neon-high';
+  const label = 'Gemini Neon (High)';
+  const price: LivePriceRow = {
+    ...row,
+    provider: 'antigravity',
+    modelKey: id,
+    source: 'manual',
+    rates: {
+      inputRate: 1,
+      outputRate: 2,
+      cacheReadRate: null,
+      cacheWriteRate: null,
+      cacheWrite1hRate: null,
+    },
+  };
+  function agy(labels = [label]) {
+    return ev({
+      requested: { model: id, version: null, effort: null },
+      provider: { name: 'antigravity', authMode: 'subscription', cacheTtl: '5m', chosen: price },
+      outcome: outcome({
+        modelIdentity: {
+          requested: id,
+          served: labels[0]!,
+          billed: [],
+          source: 'antigravity-log',
+          match: 'differs',
+        },
+        tokenUsage: usage({
+          inputTokens: 10,
+          outputTokens: 2,
+          totalTokens: 12,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        }),
+        evidence: evidence({
+          models: labels.map((model) => ({ channel: 'label', model, source: 'antigravity-log' })),
+        }),
+      }),
+    });
+  }
+  it('resolves the measured label without reroute, preserving raw evidence', () => {
+    const input = agy();
+    const raw = structuredClone(input.outcome!.evidence!.models);
+    const result = settle(input);
+    expect(result.exclusions).not.toContain('reroute');
+    expect(result.servedModel).toBe(id);
+    expect(input.outcome!.evidence!.models).toEqual(raw);
+  });
+  it('prices the measured label as non-billable notional', () => {
+    expect(settle(agy()).cost).toMatchObject({
+      cost: { modelKey: id, costUsd: 14, billable: false },
+      billableUsd: null,
+      notionalUsd: 14,
+    });
+  });
+  it('keeps unmapped labels different and unpriced even beside an approved requested row', () => {
+    const result = settle(agy(['Gemini Helium (High)']));
+    expect(result.exclusions).toContain('reroute');
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none' },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+  });
+  it('includes all label observations in mixed-model detection', () => {
+    expect(settle(agy([label, 'Gemini Helium (High)'])).exclusions).toContain('mixed_model');
+  });
+});
+
+it('an unknown Antigravity identity cannot match a verbatim request without label observations', () => {
+  const label = 'Gemini Helium (High)';
+  const input = ev({
+    requested: { model: label, version: null, effort: null },
+    provider: { name: 'antigravity', authMode: 'subscription', cacheTtl: '5m', chosen: null },
+    outcome: outcome({
+      modelIdentity: {
+        requested: label,
+        served: label,
+        source: 'antigravity-log',
+        match: 'unknown',
+        billed: [],
+      },
+      evidence: evidence({ models: [] }),
+    }),
+  });
+  expect(settle(input).exclusions).toContain('reroute');
+});

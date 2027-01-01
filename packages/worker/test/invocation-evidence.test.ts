@@ -118,6 +118,21 @@ describe('bounded kernel evidence', () => {
     ]);
     expect(out.modelIdentity?.served).toBe('new');
   });
+  it('retains every raw Antigravity label while resolving the completion identity', async () => {
+    const labels = ['Gemini Neon (High)', 'Gemini Helium (High)'];
+    const { input } = fixture(async () => ({
+      ...result('answer'),
+      capturedLog: labels
+        .map((label) => `selected model override to backend: label="${label}"`)
+        .join('\n'),
+    }));
+    input.spec.args = ['--model', 'gemini-4-neon-high'];
+    const out = await executePreparedInvocation(input);
+    expect(out.evidence?.models).toEqual(
+      labels.map((model) => ({ channel: 'label', model, source: 'antigravity-log' })),
+    );
+    expect(out.modelIdentity?.served).toBe('gemini-4-neon-high');
+  });
   it('records send and creation events structurally, never from an error sentence', async () => {
     const cancel = new AbortController();
     const { input } = fixture(async (opts) => {

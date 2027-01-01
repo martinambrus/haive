@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   canonicalModelKey,
+  resolveServedModel,
+  SERVED_MODEL_LABEL_IDS,
   computeInvocationCost,
   convertFromUsd,
   hasAnyRate,
@@ -618,5 +620,31 @@ describe('computeInvocationCost with unknown output', () => {
     expect(out.unpricedBuckets).toEqual(['output']);
     expect(out.costUsd).toBe(0);
     expect(out).not.toHaveProperty('tier');
+  });
+});
+
+describe('measured served labels', () => {
+  it('resolves the sole measured pair only for its provider', () => {
+    expect(SERVED_MODEL_LABEL_IDS).toEqual({
+      antigravity: { 'Gemini Neon (High)': 'gemini-4-neon-high' },
+    });
+    expect(resolveServedModel('antigravity', 'Gemini Neon (High)')).toBe('gemini-4-neon-high');
+    for (const provider of ['gemini', 'codex', null, 'toString']) {
+      expect(resolveServedModel(provider, 'Gemini Neon (High)')).toBe('Gemini Neon (High)');
+    }
+  });
+  it('never guesses from display copy, request ids or prototype properties', () => {
+    for (const model of [
+      'Gemini Helium (High)',
+      'Gemini Neon (Low)',
+      'gemini neon (high)',
+      'Gemini Neon (High) ',
+      'constructor',
+      'toString',
+      'gemini-4-neon-high',
+    ]) {
+      expect(resolveServedModel('antigravity', model)).toBe(model);
+    }
+    expect(resolveServedModel('antigravity', null)).toBeNull();
   });
 });
