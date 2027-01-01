@@ -2055,7 +2055,8 @@ describe.skipIf(!url)('queue-owned claim park (real PostgreSQL, fake dispatch)',
       } as never),
       vi.spyOn(gitExec, 'gitRun').mockImplementation(async (cwd, args) => ({
         code: args.includes('diff-tree') ? 1 : 0,
-        // An issue directory now exists on disk, so a reopened issue's branch is checked.
+        // Issue directories now exist on disk, so dispatch checks each one's branch
+        // instead of preparing it again.
         stdout: args.includes('symbolic-ref')
           ? cwd.startsWith(join(repo, '.haive', 'worktrees'))
             ? `refs/heads/${basename(cwd)}\n`
