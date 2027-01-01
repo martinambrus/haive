@@ -204,15 +204,19 @@ export async function mountModules(
   registerModuleMiningSeats(loaded);
   setModuleExecutors(entries.map((entry) => entry.integrations));
 
+  // Every answer under /m is private and never cached, including the auth, admin and
+  // deactivation refusals that run before any module middleware. It is set here, on the
+  // whole prefix, so an unknown module's 404 matches a deactivated module's exactly.
+  // Hono has finalized early returns and handled errors by the time next() resolves.
+  app.use('/m/*', async (c, next) => {
+    await next();
+    if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'private, no-store');
+  });
+
   for (const [index, entry] of entries.entries()) {
     const { manifest } = loaded[index]!;
     if (entry.routes) {
       const sub = new Hono<AppEnv>();
-      sub.use('*', async (c, next) => {
-        await next();
-        // Hono has finalized early returns and handled errors here, too.
-        if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'private, no-store');
-      });
       sub.use('*', requireAuth);
       if (manifest.apiRequiresAdmin === true) sub.use('*', requireAdmin);
       sub.use('*', async (c, next) => {

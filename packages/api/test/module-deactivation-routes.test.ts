@@ -211,6 +211,14 @@ describe('/m/<id> Cache-Control', () => {
     expect(res.status).toBe(404);
     expect(res.headers['cache-control']).toBe('private, no-store');
   });
+  it('covers an unknown module, matching a deactivated one', async () => {
+    const app = await buildApp();
+    const unknown = await read(app, '/m/ghost/x');
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers['cache-control']).toBe('private, no-store');
+    h.deactivated.add('alpha');
+    expect(await read(app, '/m/alpha/x')).toEqual(unknown);
+  });
   it('supplies a default on a successful response', async () => {
     const res = await read(await buildApp(), '/m/alpha/x');
     expect(res.status).toBe(200);
