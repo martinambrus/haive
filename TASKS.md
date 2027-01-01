@@ -130,6 +130,18 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
+### T1059 · Parked audit bundle: environment template readiness
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T719 item 2 (boot reaper and failed tasks a Retry still needs), T719 item 13 (unchanged re-declare of a shared row resets it), T707 item b (declared PHP database drivers not verified), T732 item 3 (core-image ensure failure swallowed).
+
+### T1060 · Parked audit bundle: terminal open lifecycle
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members: T568 (open request delivered after its reply timeout), T568 item 1 (PTY opened for a closed WebSocket), T568 item 2 (first open waits 15 s while the shell image builds for ~92 s), T661 item 5 (container created before the registry write).
+
 ### T594 · FNF[repo-recovery-followups] · checkout recovery and revival follow-ups (+7)
 
 status: done 2026-11-27, merged #1353 854a785b5 and live (`pnpm docker libs`, migration 0250 applied 02:52:54Z): recovery starts fenced, escalated rebuilds hidden behind `cloning`, 7-day legacy cancel bound, root-claim refusals retry, refresh drain markers bound to their job; leftovers in T780 · kind: fix · found: F2 (#1065) reviews 2026-11-10/11 · priority: P3
@@ -782,7 +794,7 @@ Step 01's detect still suggests `intelephense` for a PHP project that is neither
 
 ### T732 · FNF[composed-image-launch] · composed sandbox image launch lows (+1)
 
-status: parked 2026-11-26 (session triage, not owner: low, coverage-only or inputs no current path produces); follow-ups 2-3 remain; item 1 DONE in #1312 (21246ebb7, deployed 2026-11-21 20:02Z: one shared base rule with the composer, tags unchanged) · kind: fix · found: legacy composed image fix (T712 build) 2026-11-20 · priority: P4
+status: parked 2026-11-26 (session triage, not owner: low, coverage-only or inputs no current path produces); follow-ups 2-3 remain; item 1 DONE in #1312 (21246ebb7, deployed 2026-11-21 20:02Z: one shared base rule with the composer, tags unchanged) · kind: fix · found: legacy composed image fix (T712 build) 2026-11-20 · priority: P4 · items 3 taken in T1059 (parked audit)
 
 1. A launch ensures the sandbox core image even when the composition does not build on it (`worker/src/sandbox/composed-image-cache.ts` ~:247-253 calling ~:283-291; hash rule `sandbox/image-composer.ts` ~:126-128). A composition built on its environment image (contract 2, and legacy with a usable environment image) never uses the core image, so that ensure is dead work at every launch. PRE-EXISTING. Fix direction: ensure the core image only when the composition's base is the core image.
 
@@ -3469,7 +3481,7 @@ OWNER DECISION 2026-11-19: the usage connection (`CLAUDE_USAGE_OAUTH`, refreshed
 
 ### T719 · FNF[env-template-lifecycle] · environment template lifecycle leftovers (+19)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: legacy template replacement design (T709) 2026-11-19 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: legacy template replacement design (T709) 2026-11-19 · priority: P4 · items 2, 13 taken in T1059 (parked audit)
 
 All PRE-EXISTING, none blocking the replacement series. Paths are under `packages/`.
 
@@ -3571,7 +3583,7 @@ UPDATE 2026-11-27: fenced five shipped #1389 (b08fc27b0), deployed. (a) FIXED: u
 
 ### T707 · PHP database driver lows after the generator fix
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: PHP database driver review (#1267) · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: PHP database driver review (#1267) · priority: P4 · items b taken in T1059 (parked audit)
 
 Small leftovers, none blocking: (a) an existing PHP template with a SQLite, Postgres or MySQL database and no `ext-*` requirement keeps its saved Dockerfile without the driver until its declared dependencies change or someone edits it; a self-heal like `dockerfileTargetsUnbuildablePhp` would force a rebuild, so only do it if wanted; (b) `04-verify-environment` checks only `php --version`, so an image missing the PDO driver verifies green; add a `php -m` module check for the declared database.
 
@@ -4146,7 +4158,7 @@ status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; 
 
 ### T661 · FNF[provider-shell-close-lows] · provider shell revocation lows, after #1156 (+6)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1156 reviews 2026-11-14 · priority: P4
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1156 reviews 2026-11-14 · priority: P4 · items 5 taken in T1060 (parked audit)
 
 1. `api/routes/cli-providers.ts` ~:258: `publish` returns the receiver count and it is ignored; a close-provider sent while the worker's subscriber reconnects is lost silently (open shells then outlive the disable). Log or retry on zero receivers.
 2. Design, documented: the tmux process tree keeps running in the container for the 2-minute grace plus up to a 30 s sweep after revocation; input is dead and the socket closed.
@@ -4348,7 +4360,7 @@ PRE-EXISTING. `closeRedis` (api src/redis.ts ~:101) has no production caller and
 
 ### T568 · FNF[terminal-open-late-replay] · a shell open request can reach the worker after its reply timeout (+3)
 
-status: parked · reason: diminishing returns (owner triage 2026-11-10); resume on a user report, a measured failure, or a change in the same code · kind: fix · found: T549 run 2026-11-08 · priority: P4
+status: parked · reason: diminishing returns (owner triage 2026-11-10); resume on a user report, a measured failure, or a change in the same code · kind: fix · found: T549 run 2026-11-08 · priority: P4 · items the open-request item, 1, 2 taken in T1060 (parked audit)
 PRE-EXISTING. terminal-shell.ts `openSession` (api routes ~:439-476) publishes the open request on the patient client, whose offline queue can deliver it after the 15 s `OPEN_REPLY_TIMEOUT_MS` (~:35) and the session's cleanup, so the worker may open a session nobody waits for.
 
 1. PRE-EXISTING (since ff4927bb6), seen in the T549 live check 2026-11-09 with Redis up. When the WebSocket closes during the open window (React StrictMode double-mount on every dev load, or a reload or tab close), `runShellSession` quits the reply subscriber (api terminal-shell.ts ~:186-200, logged "shell ws closed before refcount acquired" then "open-session request failed: worker did not reply within timeout" 15 s later), yet the worker still opens the PTY (`tmux new-session -A`) and replies to nobody (worker terminal-session-manager.ts ~:181-187). Nobody sends `close` for that sessionId, so the PTY and its `terminal:out:<sid>` publishing live until the container reap (~2 min after the last tab): 8 sessions torn down by `pty-end` at one reap. Bounded, but each dead tmux client stays attached while a tab keeps the container up. Fix direction: when the open resolves after the socket is gone (or after the timeout), publish `{op:'close', sessionId}`; the same closes the late-replay case above.
