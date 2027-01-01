@@ -98,8 +98,9 @@ function parseCodeAuditResult(
     const findings = candidate.findings;
     return Array.isArray(findings) ? { findings, repaired } : null;
   });
-  // Repair can close a cut list before its first entry. Check after selection so an
-  // earlier clean draft cannot stand in for the final report.
+  // Repair can close a cut list before its first entry. Check after selection so
+  // a balanced final report that needed repair still supersedes a clean draft.
+  // The scan can miss an unbalanced final report and select the draft instead.
   if (!selected) return null;
   if (!selected.findings.length)
     return selected.repaired ? null : { findings: [], incomplete: false };
