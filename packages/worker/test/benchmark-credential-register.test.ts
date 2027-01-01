@@ -721,6 +721,55 @@ describe('control 9: readStdinSecret', () => {
 });
 
 describe('T836c file-backed registration controls', () => {
+  it('invalid install id refuses before stdin and writes nothing', async () => {
+    vi.stubEnv('HAIVE_INSTALL_ID', 'invalid/install');
+    const w = await world();
+    const readSecret = vi.fn(async () => hex(24));
+    const r = await bench(
+      cliArgs(w, { transport: 'antigravity' }, ['--source-volume', `bench_${hex(6)}`]),
+      { readSecret },
+    );
+    expect(r.code).toBe(3);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'install_id_invalid' }]);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(await snapshot(w.parent)).toEqual([]);
+  });
+
+  for (const transport of ['codex-app-server', 'antigravity']) {
+    for (const state of ['ready', 'blocked']) {
+      it(`${transport}: source volume already registered in ${state} entry refuses without writes`, async () => {
+        const w = await world();
+        const sourceVolume = `bench_${hex(6)}`;
+        await registerCredential({
+          registryDir: w.dir,
+          ref: w.ref,
+          transport: 'codex-exec',
+          sourceVolume,
+        });
+        const regPath = path.join(w.dir, 'registry.json');
+        const reg = JSON.parse(await readFile(regPath, 'utf8'));
+        reg.entries[w.ref].state = state;
+        await writeFile(regPath, JSON.stringify(reg));
+        const before = await snapshot(w.parent);
+        const ref = `cred_${hex(6)}`;
+        const readSecret = vi.fn(async () => hex(24));
+        const r = await bench(cliArgs(w, { ref, transport }, ['--source-volume', sourceVolume]), {
+          readSecret,
+        });
+        expect(r.code).toBe(3);
+        expect(r.lines).toEqual([{ result: 'refused', code: 'source_volume_registered' }]);
+        expect(readSecret).not.toHaveBeenCalled();
+        expect(await snapshot(w.parent)).toEqual(before);
+        await registerCredential({
+          registryDir: w.dir,
+          ref,
+          transport,
+          sourceVolume: `bench_${hex(6)}`,
+        });
+      });
+    }
+  }
+
   for (const transport of ['antigravity', 'codex-exec', 'codex-app-server']) {
     it(`a/b: ${transport} round trips without reading stdin or writing a secret`, async () => {
       const w = await world();
@@ -771,8 +820,8 @@ describe('T836c file-backed registration controls', () => {
   }
 
   for (const [name, volume, code] of [
-    ['c default live', 'haive_cli_auth_login', 'registry_invalid'],
-    ['c configured live', 'live_a_cli_auth_login', 'registry_invalid'],
+    ['c default live', 'haive_cli_auth_login', 'source_volume_live'],
+    ['c configured live', 'live_a_cli_auth_login', 'source_volume_live'],
     ['d slash', 'bad/name', 'source_volume_invalid'],
     ['d option', '-bad', 'source_volume_invalid'],
     ['d whitespace', 'bad name', 'source_volume_invalid'],
@@ -858,7 +907,15 @@ describe('T836c file-backed registration controls', () => {
     registryWrite.fail = true;
     try {
       expect(
-        (await refusal(registerCredential({ ...given, ref: `cred_${hex(6)}` } as never))).code,
+        (
+          await refusal(
+            registerCredential({
+              ...given,
+              ref: `cred_${hex(6)}`,
+              sourceVolume: `bench_${hex(6)}`,
+            }),
+          )
+        ).code,
       ).toBe('write_failed');
     } finally {
       registryWrite.fail = false;

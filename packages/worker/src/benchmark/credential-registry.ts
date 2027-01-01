@@ -26,6 +26,9 @@ export const REGISTER_REFUSAL_CODES = [
   'source_volume_required',
   'source_volume_unexpected',
   'source_volume_invalid',
+  'source_volume_live',
+  'source_volume_registered',
+  'install_id_invalid',
   'secret_unexpected',
   'registry_dir_invalid',
   'registry_dir_exposed',
@@ -109,9 +112,9 @@ export function registrationSource(transport: string, sourceVolume?: string) {
     try {
       live = installId();
     } catch {
-      throw new RegisterRefusal('registry_invalid');
+      throw new RegisterRefusal('install_id_invalid');
     }
-    if (isLiveAuthVolume(sourceVolume, live)) throw new RegisterRefusal('registry_invalid');
+    if (isLiveAuthVolume(sourceVolume, live)) throw new RegisterRefusal('source_volume_live');
   }
   return { cli, spec, ...(spec.file ? { source: { volume: sourceVolume!, generation: 0 } } : {}) };
 }
@@ -193,6 +196,11 @@ async function write(input: RegisterInput, v: ReturnType<typeof validate>): Prom
   try {
     const reg = await readRegistry(dir);
     if (Object.hasOwn(reg.entries, input.ref)) throw new RegisterRefusal('ref_exists');
+    if (
+      v.source &&
+      Object.values(reg.entries).some((entry) => entry.source?.volume === v.source!.volume)
+    )
+      throw new RegisterRefusal('source_volume_registered');
     const file = v.spec.env ? `secrets/${input.ref}.json` : undefined;
     if (file) {
       if (!(await assertPrivateDir(dir, 'secrets', 'ok')))

@@ -1811,12 +1811,14 @@ describe('T836c writer to source-volume controls', () => {
         routingHash: routingHashFor(transport),
       });
       expect(w.fake.data(lease.ownedVolumes[0]!, file)).toBe(token);
-      w.fake.write(lease.ownedVolumes[0]!, file, hex(24));
+      const refreshed = hex(24);
+      w.fake.write(lease.ownedVolumes[0]!, file, refreshed);
       await expect(w.broker.finish(lease)).resolves.toMatchObject({
         ok: true,
         carried: true,
         generation: 1,
       });
+      expect(w.fake.data(source, file)).toBe(refreshed);
     });
   }
 });
