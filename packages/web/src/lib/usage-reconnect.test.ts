@@ -81,6 +81,7 @@ describe('cliLoginOffered', () => {
     name: 'codex' as const,
     authMode: 'subscription' as const,
     envVars: null,
+    cliArgs: null,
     testStatus: undefined,
     rowStatus: undefined,
     usageTokenDead: false,
@@ -138,6 +139,7 @@ describe('storedLoginStatus', () => {
     } = {},
   ) => ({
     envVars: extra.envVars ?? {},
+    cliArgs: null,
     id,
     userId: extra.userId ?? 'u',
     name: extra.name ?? ('codex' as const),

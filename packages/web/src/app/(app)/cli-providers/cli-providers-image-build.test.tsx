@@ -308,6 +308,7 @@ describe('image build state on the providers list', () => {
     authStatus: string,
     error: string,
     gateway = true,
+    cliArgs: string[] = [],
   ) {
     fakeDocument();
     const row = {
@@ -315,6 +316,7 @@ describe('image build state on the providers list', () => {
       name,
       label: name,
       authMode,
+      cliArgs,
       envVars:
         gateway && name === 'codex' && authMode === 'api_key'
           ? { OPENAI_BASE_URL: 'https://gateway.test' }
@@ -335,6 +337,14 @@ describe('image build state on the providers list', () => {
     view.draw();
     return view.tree();
   }
+
+  it('offers Log in when the Codex row overrides the gateway model provider', async () => {
+    const tree = await failedTest('codex', 'api_key', 'auth_denied', 'Please sign in', true, [
+      '-c model_provider="openai"',
+    ]);
+    expect(buttons(tree, /^log in$/i)).toHaveLength(2);
+    expect(textOf(tree)).toContain('login denied');
+  });
 
   it('offers both Log in controls for a codex key row without a gateway', async () => {
     const tree = await failedTest('codex', 'api_key', 'auth_denied', 'Please sign in', false);

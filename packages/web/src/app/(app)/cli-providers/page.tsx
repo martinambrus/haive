@@ -649,6 +649,7 @@ export default function CliProvidersPage() {
                     name: p.name,
                     authMode: p.authMode,
                     envVars: p.envVars,
+                    cliArgs: p.cliArgs,
                     testStatus: cliAuthStatus,
                     rowStatus: loginStatus,
                     usageTokenDead: loginRepairsUsage,

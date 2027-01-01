@@ -23,6 +23,7 @@ const card = (
   rowAuthMode: 'subscription' | 'api_key' = 'subscription',
   providerName: 'codex' | 'claude-code' = 'codex',
   envVars: Record<string, string> = {},
+  cliArgs: string[] = [],
 ) =>
   createRenderer(() =>
     createElement(CliProviderTest, {
@@ -31,6 +32,7 @@ const card = (
       providerLabel: 'Codex',
       rowAuthMode,
       envVars,
+      cliArgs,
       rowAuthStatus: 'auth_expired',
       loginBlockMessage,
     }),
@@ -67,6 +69,11 @@ it('T1 gates the Log in inside a test result as well', async () => {
 });
 
 const gateway = { OPENAI_BASE_URL: 'https://gateway.test' };
+
+it('offers Log in when the Codex row names its own model provider', () => {
+  const view = card(null, 'api_key', 'codex', gateway, ['-c', 'model_provider="openai"']);
+  expect(buttons(view.tree(), /^log in$/i)).toHaveLength(1);
+});
 
 it('offers both Log in controls for a codex key row without a gateway', async () => {
   h.probe.mockResolvedValue({

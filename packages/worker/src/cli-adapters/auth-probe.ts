@@ -26,7 +26,7 @@ export interface AuthProbeExecResult {
 
 import { AUTH_RE } from '../queues/cli-exec/failure-class.js';
 import type { BaseCliAdapter } from './base-adapter.js';
-import { codexGatewayUrl } from './codex.js';
+import { codexGatewayUrl } from '@haive/shared/usage-window';
 
 const AUTH_PROBE_PROMPT = 'respond with the single word pong';
 // `not authenticated` is here for grok: `grok models` exits 0 whether or not it
@@ -225,12 +225,14 @@ export function classifyAuthProbeOutput(
     providerName,
     authMode,
     envVars,
+    cliArgs,
     messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
     secrets = [],
   }: {
     providerName?: CliProviderName;
     authMode?: CliAuthMode;
     envVars?: CliProviderRecord['envVars'];
+    cliArgs?: CliProviderRecord['cliArgs'];
     messageLimit?: number;
     secrets?: readonly string[];
   } = {},
@@ -250,7 +252,8 @@ export function classifyAuthProbeOutput(
       if (status === 'auth_expired' || status === 'auth_denied') {
         return {
           status,
-          message: apiKeyHint(providerName, authMode, envVars) ?? FRIENDLY_MESSAGES[status],
+          message:
+            apiKeyHint(providerName, authMode, envVars, cliArgs) ?? FRIENDLY_MESSAGES[status],
         };
       }
       return { status, message: FRIENDLY_MESSAGES[status] };
@@ -314,7 +317,8 @@ export function buildGatewayProbeCommand(
   versionDetail?: string,
 ): CliCommandSpec | null {
   if (provider.name !== 'codex') return null;
-  if (codexGatewayUrl(provider, providerPlainEnv(provider)) === null) return null;
+  if (codexGatewayUrl(provider.authMode, providerPlainEnv(provider), provider.cliArgs) === null)
+    return null;
   // The Test just ran --version, even for an unpinned or cached image.
   const installed = versionDetail?.match(/^codex-cli (\d+\.\d+\.\d+)$/m)?.[1];
   return adapter.buildCliInvocation(

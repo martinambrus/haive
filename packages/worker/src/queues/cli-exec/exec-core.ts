@@ -179,6 +179,7 @@ export function interpretCliFailure(
   providerName: string | null,
   authMode?: CliAuthMode,
   envVars?: CliProviderRecord['envVars'],
+  cliArgs?: CliProviderRecord['cliArgs'],
 ): string | null {
   const existing = result.errorMessage ?? null;
   // agy (antigravity) swallows provider-fatal errors to its own log file and ALWAYS
@@ -198,7 +199,7 @@ export function interpretCliFailure(
         agy.class,
         providerName,
         agy.detail,
-        apiKeyHint(providerName, authMode, envVars),
+        apiKeyHint(providerName, authMode, envVars, cliArgs),
       );
     }
   }
@@ -253,7 +254,7 @@ export function interpretCliFailure(
     fatalClass,
     providerName,
     existing,
-    apiKeyHint(providerName, authMode, envVars),
+    apiKeyHint(providerName, authMode, envVars, cliArgs),
     result.streamErrorCode,
   );
 }

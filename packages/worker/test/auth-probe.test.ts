@@ -79,10 +79,11 @@ describe('classifyAuthProbeOutput', () => {
     const result = { stdout: '', stderr: reason + ' ' + secret, exitCode: 1 };
     const codex = { providerName: 'codex', authMode: 'api_key' } as const;
     expect(classifyAuthProbeOutput(result, codex)).toEqual({ status, message: login });
-    const key = classifyAuthProbeOutput(result, {
-      ...codex,
-      envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
-    });
+    const gateway = { ...codex, envVars: { OPENAI_BASE_URL: 'https://gateway.test' } };
+    expect(
+      classifyAuthProbeOutput(result, { ...gateway, cliArgs: ['-c', 'model_provider="openai"'] }),
+    ).toEqual({ status, message: login });
+    const key = classifyAuthProbeOutput(result, gateway);
     expect(key.status).toBe(status);
     expect(key.message).toMatch(/check.*API key.*gateway/i);
     expect(key.message).not.toMatch(/sign in|log ?in/i);

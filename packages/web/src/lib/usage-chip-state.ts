@@ -41,6 +41,7 @@ export function resolveUsageChipState(args: {
   providerEnabled?: boolean;
   providerAuthMode?: 'subscription' | 'api_key';
   providerEnvVars?: Readonly<Record<string, string>> | null;
+  providerCliArgs?: readonly string[] | null;
   snapshots: readonly UsageWindowSnapshot[] | null;
 }): UsageChipState {
   const { providerId, providerName, snapshots } = args;
@@ -48,9 +49,14 @@ export function resolveUsageChipState(args: {
   // Polling skips disabled providers, even when an older reading remains on file.
   if (args.providerEnabled === false) return { kind: 'fault', fault: 'disabled' };
   if (!snapshots) return { kind: 'hidden' };
+  const metered = hasUsageWindow(
+    providerName,
+    args.providerAuthMode,
+    args.providerEnvVars,
+    args.providerCliArgs,
+  );
   // Claude usage OAuth is subscription-only, including the empty-meter fallback.
-  if (providerName === 'claude-code' && !hasUsageWindow(providerName, args.providerAuthMode))
-    return { kind: 'hidden' };
+  if (providerName === 'claude-code' && !metered) return { kind: 'hidden' };
 
   const snap = snapshots.find((s) => s.providerId === providerId);
   if (!snap) {
@@ -58,8 +64,7 @@ export function resolveUsageChipState(args: {
     // never got a reading for this provider — not signed in, or never polled — a fault a user
     // can act on. For any other CLI it is the normal permanent state, stated rather than left
     // blank so the header keeps a line where the bars were on the previous step's CLI.
-    if (hasUsageWindow(providerName, args.providerAuthMode, args.providerEnvVars))
-      return { kind: 'fault', fault: 'not_connected' };
+    if (metered) return { kind: 'fault', fault: 'not_connected' };
     // Which CLI this is has not been established yet (the provider list loads after the task),
     // so there is nothing to make a claim about. Blank, not "no meter" — the latter would be a
     // guess that contradicts itself one render later.

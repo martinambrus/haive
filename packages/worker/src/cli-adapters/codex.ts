@@ -4,6 +4,7 @@ import {
   isCliVersionBelow,
   normalizeCliArgsArray,
 } from '@haive/shared';
+import { codexGatewayUrl } from '@haive/shared/usage-window';
 import { BaseCliAdapter } from './base-adapter.js';
 import type {
   CliCommandSpec,
@@ -78,24 +79,6 @@ const CODEX_APP_SERVER_ARGS: readonly string[] = [
   ...CODEX_BUNDLED_SKILLS_OFF,
   ...CODEX_PROJECT_DOC_LIMIT,
 ];
-
-/** The base URL a codex key row is routed to, or null when it is not routed.
- *
- *  Codex reads neither OPENAI_BASE_URL nor the OPENAI_API_KEY Haive sets. MEASURED on 0.149.1 and
- *  0.180.0 against a local gateway with no network: `codex exec` reads CODEX_API_KEY beside
- *  `openai_base_url`, but `codex app-server` does not, and sends a stored ChatGPT login to the
- *  gateway instead. A model provider of the row's own with `env_key` sends the key alone in both,
- *  never the login, and refuses the run when the key is missing. */
-export function codexGatewayUrl(
-  provider: CliProviderRecord,
-  env: Record<string, string> | null | undefined,
-): string | null {
-  const url = env?.OPENAI_BASE_URL?.trim();
-  if (provider.authMode !== 'api_key' || !url) return null;
-  // A row that names its own model provider keeps it.
-  const own = configArgValue(normalizeCliArgsArray(provider.cliArgs ?? []), 'model_provider');
-  return own === undefined ? url : null;
-}
 
 /** The `-c` overrides that route a run to `url`, with the key read from `keyEnv`. */
 function codexGatewayArgs(url: string | null, keyEnv: string): string[] {
@@ -182,7 +165,10 @@ export class CodexAdapter extends BaseCliAdapter {
     const appPolicy = opts.steeringMode ? this.resolvePolicy('codex-app-server', opts) : null;
     const effort = execPolicy?.effort ?? this.resolveEffortLevel(provider, opts);
     const env = this.mergedEnv(provider, opts);
-    const gateway = codexGatewayArgs(codexGatewayUrl(provider, env), this.apiKeyEnvName);
+    const gateway = codexGatewayArgs(
+      codexGatewayUrl(provider.authMode, env, provider.cliArgs),
+      this.apiKeyEnvName,
+    );
     const { cliArgs, ...turn } = this.resolveTurnSettings(
       provider,
       effort,

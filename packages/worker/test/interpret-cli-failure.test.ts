@@ -55,6 +55,18 @@ describe('interpretCliFailure', () => {
     },
   );
 
+  it('points a Codex row with its own model provider at the stored login', () => {
+    const msg = interpretCliFailure(
+      outcome({ errorMessage: 'HTTP 401' }),
+      'codex',
+      'api_key',
+      { OPENAI_BASE_URL: 'https://gateway.test' },
+      ['-c', 'model_provider="openai"'],
+    );
+    expect(msg).toContain('codex login');
+    expect(msg).not.toContain('API key');
+  });
+
   it('points a codex key row without a gateway at the stored login', () => {
     const msg = interpretCliFailure(outcome({ errorMessage: 'HTTP 401' }), 'codex', 'api_key');
     expect(msg).toContain('codex login');

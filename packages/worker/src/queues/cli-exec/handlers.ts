@@ -375,6 +375,7 @@ async function readCliInvocation(db: Database, invocationId: string) {
           userId: true,
           authMode: true,
           envVars: true,
+          cliArgs: true,
           isolateAuth: true,
         },
       },
@@ -807,6 +808,7 @@ async function runCliExecJob(
       providerName,
       row.cliProvider?.authMode,
       row.cliProvider?.envVars,
+      row.cliProvider?.cliArgs,
     );
 
     // A codex run that found its app-server transport broken sends the rest of this task back to

@@ -3661,6 +3661,7 @@ function HeaderUsageChip({
       providerEnabled: row?.enabled,
       providerAuthMode: row?.authMode,
       providerEnvVars: row?.envVars,
+      providerCliArgs: row?.cliArgs,
       snapshots,
     });
     if (state.kind !== 'fault') return null;

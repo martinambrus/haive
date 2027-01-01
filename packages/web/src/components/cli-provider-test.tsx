@@ -34,6 +34,7 @@ interface CliProviderTestProps {
   rowAuthStatus?: CliAuthStatus | null;
   rowAuthMode: CliAuthMode;
   envVars: ProviderAuth['envVars'];
+  cliArgs: ProviderAuth['cliArgs'];
   // Fired after a successful interactive CLI login wrote a new encrypted
   // secret. Parent uses this to re-fetch the sibling form's secret list.
   onLoginCompleted?: () => void;
@@ -56,6 +57,7 @@ export function CliProviderTest({
   rowAuthStatus,
   rowAuthMode,
   envVars,
+  cliArgs,
   onLoginCompleted,
 }: CliProviderTestProps) {
   const [testing, setTesting] = useState(false);
@@ -101,7 +103,7 @@ export function CliProviderTest({
   }
 
   const cliAuthStatus = result?.cli?.authStatus;
-  const provider = { name: providerName, authMode: rowAuthMode, envVars };
+  const provider = { name: providerName, authMode: rowAuthMode, envVars, cliArgs };
   const showLogin = cliLoginOffered({
     ...provider,
     testStatus: cliAuthStatus,

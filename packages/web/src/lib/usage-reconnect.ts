@@ -55,10 +55,10 @@ const AUTH_STATUS_LABEL: Record<CliAuthStatus, string> = {
   unknown_error: 'error',
 };
 
-export type ProviderAuth = Pick<CliProvider, 'name' | 'authMode' | 'envVars'>;
+export type ProviderAuth = Pick<CliProvider, 'name' | 'authMode' | 'envVars' | 'cliArgs'>;
 
 export function checksApiKey(row: ProviderAuth): boolean {
-  return usesApiKeyAuth(row.name, row.authMode, row.envVars);
+  return usesApiKeyAuth(row.name, row.authMode, row.envVars, row.cliArgs);
 }
 
 export function authStatusLabel(status: CliAuthStatus, row: ProviderAuth): string {

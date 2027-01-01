@@ -163,15 +163,16 @@ for"). The form says to log in again when a save moves the address past where th
 
 codex reads neither `OPENAI_BASE_URL` nor the `OPENAI_API_KEY` Haive sets, so an `api_key` row with
 a base URL is routed by `-c` overrides to a model provider of its own (`codexGatewayUrl`,
-`cli-adapters/codex.ts`): `model_provider="haive_gateway"`, the row's `base_url` and
+`@haive/shared/usage-window`): `model_provider="haive_gateway"`, the row's `base_url` and
 `env_key="OPENAI_API_KEY"`. MEASURED on 0.149.1 and 0.180.0 against a local gateway with no network:
 the key alone reaches it through `codex exec`, the app-server and its exec fallback, never a stored
 ChatGPT login, and a run with no key refuses. `CODEX_API_KEY` with `openai_base_url` is not used:
 the app-server ignores `CODEX_API_KEY` and sends a stored ChatGPT login to the gateway. A row whose
-`cliArgs` set `model_provider` keeps its own. The row's Test sends one request through the same argv
-(`codex login status` reads no env key), and it has no usage window. Not routed: codex run by hand in
-the web terminal, a base URL that an older version stored as a secret, and a key row with no base
-URL, which still runs on a stored ChatGPT login if there is one.
+`cliArgs` set `model_provider` keeps its own. Only a routed row's Test sends a request through
+the gateway. With an explicit provider or no base URL, Test uses `codex login status`, the UI
+offers Log in when needed and the row remains eligible for a ChatGPT usage window.
+Haive also skips gateway routing for Codex run by hand in the web terminal and for a base URL
+that an older version stored as a secret.
 
 Not covered: a key posted after a save moved the row is taken as entered for the new address, and a
 login that finishes while such a save is in flight can be replaced or cleared by it.
@@ -453,8 +454,8 @@ per arm says so.
 
 Usage-window eligibility is one browser-safe shared predicate, `hasUsageWindow`
 (`@haive/shared/usage-window`), used by poll target selection, outage probe expectations,
-rate-limit watch arming and snapshot display. API-key Claude rows, and codex `api_key` rows with a
-base URL, have no window and use the existing five-minute server-error cool-off without waiting for a
+rate-limit watch arming and snapshot display. API-key Claude rows and Codex rows routed through
+Haive's gateway have no window and use the existing five-minute server-error cool-off without waiting for a
 snapshot the poller cannot produce. Subscription Claude still requires a post-failure `ok` probe.
 Rate-limit recovery keeps its captured-reset/percentage verdict (above), including a reset captured
 before an auth-mode change;
