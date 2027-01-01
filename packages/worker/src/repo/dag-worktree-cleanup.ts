@@ -136,7 +136,7 @@ async function releaseIssue(
       return kept('dirty_or_unreadable');
     if (!missingGitfile) ownsBranch ||= intent.payload?.createBranch === true;
     const removal = await removeWorktreeDir(root, worktreePath, dir.stats);
-    if (!removal.removed) return kept('removal_failed');
+    if (!removal.removed) return { ...kept('removal_failed'), ...removal.details };
   }
   if (!ownsBranch) return { removed: true, branchDeleted: false, cause: 'pre_existing_branch' };
   if (reason === 'completed')
@@ -206,7 +206,10 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
     }));
     if (!result) continue;
     if (!result.removed || result.cause === 'branch_retained')
-      logger.warn({ ...ids, ...result }, 'DAG issue cleanup retained work');
+      logger.warn(
+        { ...ids, worktreePath: issue.worktreePath, ...result },
+        'DAG issue cleanup retained work',
+      );
     await db
       .insert(schema.taskEvents)
       .values({

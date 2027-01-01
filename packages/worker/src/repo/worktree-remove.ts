@@ -1,7 +1,7 @@
 import { assertWorktreeRestored, keptForSharer } from './worktree-restore.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { logger, safeErrorDetails } from '@haive/shared/logger';
+import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { lstatNoFollow, removeNoFollow, type FileIdentity } from '@haive/shared/fs-safe';
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
@@ -15,6 +15,7 @@ export interface WorktreeRemovalResult {
    *  'rmdir' = the parent .git was gone, so the directory was rm'd directly. */
   method: 'git' | 'rmdir' | null;
   error?: string;
+  details?: ReturnType<typeof safeErrorDetails>;
 }
 
 export interface TaskWorktreeRemoval extends WorktreeRemovalResult {
@@ -162,6 +163,7 @@ export async function removeWorktreeDir(
       removed: false,
       worktreePath,
       method: null,
+      details: { name: 'TypeError', code: 'invalid_worktree_path' },
       error: `${worktreePath} does not name a worktree under ${WORKTREE_SUBDIR}/`,
     };
   }
@@ -199,7 +201,8 @@ export async function removeWorktreeDir(
       removed: false,
       worktreePath,
       method: null,
-      error: err instanceof Error ? err.message : String(err),
+      error: safeErrorMessage(err),
+      details: safeErrorDetails(err),
     };
   }
 }

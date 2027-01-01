@@ -1481,7 +1481,10 @@ async function releaseIntegrationWorktree(
           branchDeleted: wt.branchDeleted,
         });
       } else if (wt.error) {
-        logger.warn({ taskId, reason }, 'worktree removal failed');
+        logger.warn(
+          { taskId, reason, worktreePath: wt.worktreePath, ...wt.details },
+          'worktree removal failed',
+        );
       }
     } catch (err) {
       if (err instanceof WorktreeRefusalWriteError) throw err;

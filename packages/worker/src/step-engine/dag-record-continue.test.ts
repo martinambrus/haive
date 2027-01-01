@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { schema, resetDagCurrentLevelForRetry } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
+import * as fsSafe from '@haive/shared/fs-safe';
 import {
   resolveDagPhase,
   resolveEscalationPhase,
@@ -1372,6 +1373,30 @@ describe('DAG branches shadowed by tags', () => {
     expect(h.enqueued).toEqual([]);
     await cancellation;
     expect(await git('branch', '--list', 'feature--A')).toBe('');
+  });
+
+  it('records only the path and structural diagnostics on a failed issue removal', async () => {
+    const h = await startCoders();
+    const dir = h.rows[0]!.worktreePath;
+    const failure = Object.assign(new Error('private stderr'), { code: 'EACCES' });
+    const remove = vi.spyOn(fsSafe, 'removeNoFollow').mockRejectedValueOnce(failure);
+    try {
+      const fake = await taskFor(h.rows, 'running', h.events);
+      const event = fake
+        .rows(schema.taskEvents)
+        .find((e) => e.eventType === 'dag_issue.worktree_cleanup');
+      expect(event?.payload).toMatchObject({
+        worktreePath: dir,
+        cause: 'removal_failed',
+        name: 'Error',
+        code: 'EACCES',
+        removed: false,
+        branchDeleted: false,
+      });
+      expect(JSON.stringify(event)).not.toContain('private stderr');
+    } finally {
+      remove.mockRestore();
+    }
   });
 
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {
