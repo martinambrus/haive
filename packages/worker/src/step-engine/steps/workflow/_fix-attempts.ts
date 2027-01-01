@@ -221,6 +221,8 @@ export function completedTargets(
       s.stepId === '08d-adversarial-qa' ||
       s.stepId === '08c2-code-audit'
     ) {
+      // A readable invocation cannot override the audit step's recorded gap.
+      if (s.stepId === '08c2-code-audit' && o.incomplete === true) continue;
       const lenses = new Set(
         (Array.isArray(o.extraLenses) ? o.extraLenses : []).map((l) => object(l).id),
       );
@@ -237,7 +239,7 @@ export function completedTargets(
       for (const seat of seats) if (seat.readable === true) add('reviewer', seat.agentId);
       if (
         s.stepId === '08c2-code-audit' &&
-        out.some((t) => t.kind === 'reviewer' && t.id === 'code-auditor')
+        seats.some((seat) => seat.agentId === 'code-auditor' && seat.readable === true)
       )
         add('check', s.stepId);
       if (
@@ -694,9 +696,10 @@ async function observations(
           readable = parsed !== null;
           reported = parsed ?? [];
         } else if (m.stepId === '08c2-code-audit') {
-          const parsed = (await import('./08c2-code-audit.js')).parseCodeAuditReport(raw);
-          readable = parsed !== null;
-          reported = parsed ?? [];
+          const parsed = (await import('./08c2-code-audit.js')).parseCodeAuditResult(raw);
+          // A partial reply can prove a finding returned, but cannot clear any other target.
+          readable = parsed?.incomplete === false;
+          reported = parsed?.findings ?? [];
         }
       }
       const raised: Target[] = reported.map((f) => {

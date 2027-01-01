@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   parseAttempt,
+  loadAttemptPreview,
   observeAttempts,
   scoreAttempt,
   attemptsPrompt,
@@ -16,7 +17,7 @@ import {
 } from './_fix-attempts.js';
 import { lensesForLevel } from './08c-code-review.js';
 import { ADVERSARIES } from './08d-adversarial-qa.js';
-import type { Database } from '@haive/database';
+import { schema, type Database } from '@haive/database';
 import { StepSupersededError } from '../../step-ownership.js';
 import { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } from '../_untrusted-repo.js';
 import { phase2ImplementStep } from './07-phase-2-implement.js';
@@ -293,6 +294,67 @@ describe('host scoring', () => {
         },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe('08c2 fix-attempt evidence', () => {
+  const stepId = '08c2-code-audit';
+  const reviewer = { ...target, id: 'code-auditor' };
+  const targets = [reviewer, { ...reviewer, path: 'src/b.ts' }, { ...check, id: stepId }];
+
+  async function results(output: unknown, reply: unknown) {
+    // Supply the invocation separately from the step and omit durable findings so
+    // the preview must recover raised paths from the original report.
+    const db = {
+      query: {
+        taskEvents: { findFirst: async () => undefined },
+        tasks: { findFirst: async () => ({ currentRound: 1 }) },
+      },
+      select: (fields: Record<string, unknown>) => ({
+        from(table: unknown) {
+          const where = () => {
+            if (table === schema.taskSteps) return [{ stepId, status: 'done', output }];
+            if (table === schema.cliInvocations) return [{ output: reply }];
+            if (table === schema.taskEvents && fields.payload)
+              return {
+                orderBy: () => ({ limit: () => [{ payload: { ...attempt(), targets } }] }),
+                limit: () => [],
+              };
+            return [];
+          };
+          return { where, innerJoin: () => ({ where }) };
+        },
+      }),
+    } as unknown as Database;
+    const [preview] = await loadAttemptPreview(db, 'task');
+    return preview?.score?.targets.map((t) => t.result);
+  }
+
+  it.each([
+    '{"findings":[{"path":"src/a.ts","issue":"lost update"}',
+    '{"findings":[{"path":"src/a.ts","issue":"lost update"},null]}',
+  ])('keeps recovered targets without crediting a partial invocation (%#)', async (reply) => {
+    await expect(results({ audited: true }, reply)).resolves.toEqual([
+      're_raised',
+      'not_checked',
+      'not_checked',
+    ]);
+  });
+
+  it('honors a stored incomplete marker even with a readable invocation', async () => {
+    await expect(results({ audited: true, incomplete: true }, { findings: [] })).resolves.toEqual([
+      'not_checked',
+      'not_checked',
+      'not_checked',
+    ]);
+  });
+
+  it('credits both the seat and the check for a complete report', async () => {
+    await expect(results({ audited: true }, { findings: [] })).resolves.toEqual([
+      'not_re_raised',
+      'not_re_raised',
+      'not_re_raised',
+    ]);
   });
 });
 
