@@ -238,10 +238,14 @@ const adversaryOutputSchema = z.object({
 
 /** Parse one adversarial agent's JSON; null when unparseable. */
 export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null {
-  return parseReviewJson(raw, (candidate) => {
+  return parseAdversaryReport(raw)?.findings ?? null;
+}
+
+export function parseAdversaryReport(raw: unknown) {
+  return parseReviewJson(raw, (candidate, cut) => {
     const parsed = adversaryOutputSchema.safeParse(candidate);
     if (!parsed.success) return null;
-    return parsed.data.findings;
+    return { findings: parsed.data.findings, incomplete: cut };
   });
 }
 
@@ -1117,6 +1121,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     const byLocation = new Map<string, AdversarialFinding>();
     const unlocated: AdversarialFinding[] = [];
     const unreadable: string[] = [];
+    let partialReport = false;
     // Every finding as REPORTED, before the location merge below collapses them, with the
     // adversary and invocation that raised it. The merge keeps one finding per location and
     // drops the rest outright — impact, PoC and fix included — so recording post-merge threw
@@ -1133,7 +1138,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     }[] = [];
     for (const r of results) {
       const raw = r.status === 'done' ? (r.output ?? r.rawOutput) : null;
-      const parsed = raw == null ? null : parseAdversaryOutput(raw);
+      const parsed = raw == null ? null : parseAdversaryReport(raw);
       if (parsed == null) {
         // The adversary reported nothing usable. Two causes, one consequence: it RAN and
         // emitted output the jsonrepair salvage could not read, or it was KILLED before it
@@ -1151,7 +1156,16 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
         });
         continue;
       }
-      for (const f of parsed) {
+      if (parsed.incomplete) {
+        // Keep the recovered findings instead of replacing them with a re-roll.
+        partialReport = true;
+        unlocated.push({
+          severity: 'medium',
+          category: 'qa-gap',
+          impact: `Adversarial agent "${r.agentId}" returned a partial report. Some findings may be missing.`,
+        });
+      }
+      for (const f of parsed.findings) {
         reported.push({ finding: f, agentId: r.agentId, invocationId: r.invocationId ?? null });
         const key = (f.location ?? '').trim().toLowerCase();
         if (!key) {
@@ -1184,7 +1198,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     const high = findings.filter((f) => f.severity === 'high').length;
     // Dispatched, not succeeded — see AdversarialApply.ran.
     const ran = results.length > 0;
-    const qaIncomplete = unreadable.length > 0;
+    const qaIncomplete = unreadable.length > 0 || partialReport;
 
     // PoC verification. Blocking findings only: those are the ones that send the change
     // back to be reimplemented, so those are the ones worth spending invocations proving.

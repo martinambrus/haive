@@ -304,12 +304,15 @@ describe('host scoring', () => {
   });
 });
 
-describe('08c2 fix-attempt evidence', () => {
-  const stepId = '08c2-code-audit';
-  const reviewer = { ...target, id: 'code-auditor' };
-  const targets = [reviewer, { ...reviewer, path: 'src/b.ts' }, { ...check, id: stepId }];
-
-  async function results(output: unknown, reply: unknown) {
+describe('review fix-attempt evidence', () => {
+  async function results(
+    output: unknown,
+    reply: unknown,
+    stepId = '08c2-code-audit',
+    agentId = 'code-auditor',
+  ) {
+    const reviewer = { ...target, id: agentId };
+    const targets = [reviewer, { ...reviewer, path: 'src/b.ts' }, { ...check, id: stepId }];
     // Supply the invocation separately from the step and omit durable findings so
     // the preview must recover raised paths from the original report.
     const db = {
@@ -321,7 +324,10 @@ describe('08c2 fix-attempt evidence', () => {
         from(table: unknown) {
           const where = () => {
             if (table === schema.taskSteps) return [{ stepId, status: 'done', output }];
-            if (table === schema.cliInvocations) return [{ output: reply }];
+            if (table === schema.taskStepAgentMinings && stepId !== '08c2-code-audit')
+              return [{ stepId, agentId, status: 'done', output: reply }];
+            if (table === schema.cliInvocations && stepId === '08c2-code-audit')
+              return [{ output: reply }];
             if (table === schema.taskEvents && fields.payload)
               return {
                 orderBy: () => ({ limit: () => [{ payload: { ...attempt(), targets } }] }),
@@ -346,6 +352,24 @@ describe('08c2 fix-attempt evidence', () => {
       'not_checked',
       'not_checked',
     ]);
+  });
+
+  it.each([
+    ['08c-code-review', 'peer-reviewer', '{"findings":[{"path":"src/a.ts","issue":"lost update"}'],
+    [
+      '08d-adversarial-qa',
+      'edge-case-breaker',
+      '{"findings":[{"location":"src/a.ts","impact":"lost update"}',
+    ],
+  ] as const)('a cut %s report cannot clear another target', async (step, agent, raw) => {
+    await expect(
+      results(
+        { reviewed: true, reviewIncomplete: true, ran: true, qaIncomplete: true },
+        raw,
+        step,
+        agent,
+      ),
+    ).resolves.toEqual(['re_raised', 'not_checked', 'not_checked']);
   });
 
   it('honors a stored incomplete marker even with a readable invocation', async () => {

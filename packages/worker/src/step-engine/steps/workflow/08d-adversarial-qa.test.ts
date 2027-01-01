@@ -163,6 +163,23 @@ describe('adversarialQaStep.apply de-silence', () => {
     ).toMatchObject([{ severity: 'high', impact: 'data loss' }]);
   });
 
+  it.each(['', '{"severity":"medium","impact":"lost update"}'])(
+    'keeps a cut PASS incomplete (%#)',
+    async (tail) => {
+      const start = '{"verdict":"PASS","findings":[';
+      const run = (raw: string) => runQa([mining('edge-case-breaker', raw)], true);
+      const out = await run(start + tail);
+      expect(out.qaIncomplete).toBe(true);
+      expect(out.findings).toContainEqual(expect.objectContaining({ category: 'qa-gap' }));
+      if (tail)
+        expect(out.findings).toContainEqual(expect.objectContaining({ impact: 'lost update' }));
+      await expect(run(start + '],}')).resolves.toMatchObject({
+        qaIncomplete: false,
+        findings: [],
+      });
+    },
+  );
+
   it('retries an unusable final report and then shows the QA gap', async () => {
     const results = [mining('edge-case-breaker', invalid)];
     await expect(runQa(results, true)).resolves.toMatchObject({

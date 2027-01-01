@@ -193,6 +193,25 @@ describe('parseSpecQualityOutput', () => {
     },
   );
 
+  it.each([
+    ['', []],
+    [
+      '{"severity":"medium","comment":"missing limit"}',
+      [expect.objectContaining({ comment: 'missing limit' })],
+    ],
+  ] as const)('stubs a cut approval and retains any findings (%#)', async (tail, findings) => {
+    const start = '{"verdict":"APPROVED","score":9,"findings":[';
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 0,
+      previousIterations: [],
+      formValues: {},
+      llmOutput: start + tail,
+    } as never);
+    expect(out).toMatchObject({ source: 'stub', verdict: 'NEEDS_REVISION', score: 5, findings });
+    expect(parseSpecQualityOutput(start + '],}')?.verdict).toBe('APPROVED');
+  });
+
   it('parses a valid JSON review', () => {
     const raw =
       '```json\n{"verdict":"NEEDS_REVISION","score":6,"findings":[{"dimension":"x","severity":"error","comment":"c"}]}\n```';
@@ -261,28 +280,31 @@ describe('corrector prompt (review-to-corrector handoff)', () => {
     expect(prompt).not.toContain('=== Findings from iteration');
   });
 
-  it('passes the real review findings to the corrector when the review parsed', () => {
-    const prompt = buildIterationPrompt({
-      detected,
-      formValues: { focusAreas: '' },
-      iteration: 1,
-      previousIterations: [
-        pass(
-          review({
-            source: 'review',
-            score: 6,
-            findings: [
-              { dimension: 'acceptance_criteria', severity: 'high', comment: 'AC4 fails' },
-            ],
-            spec: 'S',
-          }),
-        ),
-      ],
-    });
-    expect(prompt).toContain('=== Findings from iteration 1 ===');
-    expect(prompt).toContain('[high] acceptance_criteria: AC4 fails');
-    expect(prompt).not.toContain('No usable reviewer findings');
-  });
+  it.each(['review', 'stub'] as const)(
+    'passes recovered findings from a %s to the corrector',
+    (source) => {
+      const prompt = buildIterationPrompt({
+        detected,
+        formValues: { focusAreas: '' },
+        iteration: 1,
+        previousIterations: [
+          pass(
+            review({
+              source,
+              score: 6,
+              findings: [
+                { dimension: 'acceptance_criteria', severity: 'high', comment: 'AC4 fails' },
+              ],
+              spec: 'S',
+            }),
+          ),
+        ],
+      });
+      expect(prompt).toContain('=== Findings from iteration 1 ===');
+      expect(prompt).toContain('[high] acceptance_criteria: AC4 fails');
+      expect(prompt).not.toContain('No usable reviewer findings');
+    },
+  );
 });
 
 describe('REVIEW prompt hardening', () => {

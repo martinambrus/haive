@@ -213,6 +213,21 @@ describe('agent report selection', () => {
     expect(report(text)).toBeNull();
   });
 
+  it.each([
+    ['{"verdict":"APPROVE","findings":[', true],
+    ['```json\n{"verdict":"APPROVE","findings":[\n```', true],
+    ['{"verdict":"APPROVE",}', false],
+    ["{'verdict':'APPROVE'}", false],
+    [draft, false],
+  ] as const)('distinguishes an unclosed repair from a balanced candidate (%#)', (text, cut) => {
+    expect(
+      parseJsonLooseValidated(text, (_, repaired, truncated = false) => ({ repaired, truncated }), {
+        agentReport: true,
+      }),
+    ).toEqual({ repaired: text !== draft, truncated: cut });
+    expect(parseJsonLooseValidated(text, (...args) => args.length)).toBe(2);
+  });
+
   it('keeps the original repair path for a cut report without a draft', () => {
     const text = '{"verdict":"APPROVE","findings":[';
     expect(report(text)).toEqual(parseJsonLooseValidated(text, accept));

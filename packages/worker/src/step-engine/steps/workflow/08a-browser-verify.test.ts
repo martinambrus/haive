@@ -673,6 +673,22 @@ describe('08a app-health probe after a tester pass', () => {
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
   });
 
+  it('keeps failures from a cut browser pass without trusting the verdict', async () => {
+    const out = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: '{"passed":true,"failures":[{"description":"missing button"}',
+    } as never);
+    expect(out.passed).toBe(false);
+    expect(out.failures).toContainEqual({ description: 'missing button' });
+    expect(out.failures).toContainEqual({
+      description: expect.stringContaining('could not be parsed'),
+    });
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
   it('defers a health acquisition refusal before recording the tester notes', async () => {
     m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
       const refusal = new ConfigUnavailableError('get');

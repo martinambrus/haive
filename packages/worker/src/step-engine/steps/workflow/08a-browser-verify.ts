@@ -41,7 +41,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
-import { selectAgentReport } from './_agent-json.js';
+import { selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
@@ -312,7 +312,11 @@ const TESTER_KEYS = ['passed', 'failures'] as const;
 
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse
  *  miss as a FAILED test so a broken tester never silently passes). */
-export function parseBrowserTestOutput(raw: unknown): {
+export function parseBrowserTestOutput(raw: unknown) {
+  return testerVerdict(selectCheckReport(raw, TESTER_KEYS));
+}
+
+function testerVerdict(report: ReturnType<typeof selectCheckReport>): {
   passed: boolean;
   failures: z.infer<typeof testerFailureSchema>[];
   visualVerdict: string | null;
@@ -320,7 +324,8 @@ export function parseBrowserTestOutput(raw: unknown): {
   screenshots: ReportedScreenshot[];
   notes: string;
 } | null {
-  const parsed = testerOutputSchema.safeParse(selectAgentReport(raw, TESTER_KEYS));
+  if (report?.cut) return null;
+  const parsed = testerOutputSchema.safeParse(report?.candidate);
   if (!parsed.success) return null;
   return {
     passed: parsed.data.passed,
@@ -1388,16 +1393,29 @@ async function applyMcp(
   }
 
   // Tester pass: parse the verdict. A parse miss = FAILED (never silently pass).
-  const verdict = parseBrowserTestOutput(args.llmOutput ?? null);
+  const selected = selectCheckReport(args.llmOutput, TESTER_KEYS);
+  const verdict = testerVerdict(selected);
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   if (!verdict) {
+    const partial = selected?.cut ? selected.candidate.failures : null;
+    const failures = Array.isArray(partial)
+      ? partial.flatMap((entry) => {
+          const failure = testerFailureSchema.safeParse(entry);
+          if (!failure.success) return [];
+          const { description, evidence } = failure.data;
+          return [evidence === undefined ? { description } : { description, evidence }];
+        })
+      : [];
     ctx.logger.warn('browser tester output unparseable — treating as failed');
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
     return {
       ...base,
-      failures: [{ description: 'Tester output could not be parsed; review the raw report.' }],
+      failures: [
+        { description: 'Tester output could not be parsed; review the raw report.' },
+        ...failures,
+      ],
       visualVerdict: null,
       checklistMarkdown: null,
       fixesApplied: fixesSoFar,

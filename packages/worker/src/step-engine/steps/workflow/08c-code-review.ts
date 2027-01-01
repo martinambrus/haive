@@ -247,17 +247,20 @@ const reviewLensSchema = z.object({
 
 /** Parse the peer-reviewer JSON; null when unparseable. */
 export function parsePeerReview(raw: unknown): {
+  incomplete?: true;
   verdict: string;
   findings: PeerFinding[];
   positives: string[];
   checks: PeerCheck[];
   ruleConflicts: RuleConflict[];
 } | null {
-  return parseReviewJson(raw, (candidate) => {
+  return parseReviewJson(raw, (candidate, cut) => {
     const parsed = peerSchema.safeParse(candidate);
     if (!parsed.success) return null;
     return {
-      verdict: parsed.data.verdict ?? 'DISCUSS',
+      ...(cut ? { incomplete: true as const } : {}),
+      verdict:
+        cut && parsed.data.verdict === 'APPROVE' ? 'DISCUSS' : (parsed.data.verdict ?? 'DISCUSS'),
       findings: parsed.data.findings,
       positives: parsed.data.positives,
       checks: parsed.data.checks,
@@ -269,20 +272,34 @@ export function parsePeerReview(raw: unknown): {
 /** Parse the security-code-reviewer JSON; null when unparseable. */
 export function parseSecurityReview(
   raw: unknown,
-): { verdict: string; findings: SecurityFinding[] } | null {
-  return parseReviewJson(raw, (candidate) => {
+): { incomplete?: true; verdict: string; findings: SecurityFinding[] } | null {
+  return parseReviewJson(raw, (candidate, cut) => {
     const parsed = securitySchema.safeParse(candidate);
     if (!parsed.success) return null;
-    return { verdict: parsed.data.verdict ?? 'NEEDS_FIXES', findings: parsed.data.findings };
+    return {
+      ...(cut ? { incomplete: true as const } : {}),
+      verdict:
+        cut && parsed.data.verdict === 'SECURE'
+          ? 'NEEDS_FIXES'
+          : (parsed.data.verdict ?? 'NEEDS_FIXES'),
+      findings: parsed.data.findings,
+    };
   });
 }
 
 /** Parse one extra review-lens JSON; null when unparseable. */
-export function parseReviewLens(raw: unknown): { verdict: string; findings: PeerFinding[] } | null {
-  return parseReviewJson(raw, (candidate) => {
+export function parseReviewLens(
+  raw: unknown,
+): { incomplete?: true; verdict: string; findings: PeerFinding[] } | null {
+  return parseReviewJson(raw, (candidate, cut) => {
     const parsed = reviewLensSchema.safeParse(candidate);
     if (!parsed.success) return null;
-    return { verdict: parsed.data.verdict ?? 'DISCUSS', findings: parsed.data.findings };
+    return {
+      ...(cut ? { incomplete: true as const } : {}),
+      verdict:
+        cut && parsed.data.verdict === 'APPROVE' ? 'DISCUSS' : (parsed.data.verdict ?? 'DISCUSS'),
+      findings: parsed.data.findings,
+    };
   });
 }
 
@@ -1537,16 +1554,20 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
           positives: [],
           checks: [],
         };
-    const securityOut: { verdict: string; findings: SecurityFinding[] } = security ?? {
-      verdict: securityIssue ? 'NEEDS_FIXES' : 'SECURE',
-      findings: securityIssue ? [{ severity: 'medium', issue: securityIssue }] : [],
-    };
+    const securityOut: { verdict: string; findings: SecurityFinding[] } = security
+      ? { verdict: security.verdict, findings: security.findings }
+      : {
+          verdict: securityIssue ? 'NEEDS_FIXES' : 'SECURE',
+          findings: securityIssue ? [{ severity: 'medium', issue: securityIssue }] : [],
+        };
 
     // Extra review lenses — present only when the task
     // level enabled them. Mirror the peer/security de-silence rule exactly: a lens that
     // was DISPATCHED and produced no usable verdict surfaces as non-approving, never
     // silent. Only a lens this level never selected is skipped.
     const extraLenses: ReviewLensResult[] = [];
+    // Re-rolling a partial report would replace the findings we recovered from it.
+    let partialReport = peer?.incomplete === true || security?.incomplete === true;
     const unparsedLensIds: string[] = [];
     for (const lens of REVIEW_LENSES) {
       const outcome = miningOutcome(results, lens.id);
@@ -1567,6 +1588,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
         });
         continue;
       }
+      partialReport ||= parsed.incomplete === true;
       extraLenses.push({
         id: lens.id,
         title: lens.title,
@@ -1598,7 +1620,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     // implementer for that would burn a fix round on nothing. It must still not read as
     // OK at gate 2, which is what reviewIncomplete carries.
     // A readable reply with missing rows is incomplete, but never re-dispatched.
-    const reviewIncomplete = unreadable.length > 0 || checksIssue !== null;
+    const reviewIncomplete = unreadable.length > 0 || checksIssue !== null || partialReport;
 
     // A violation of a rule the peer reviewer was given blocks, whatever severity it gave it.
     const peerInvocationId = miningInvocationId(results, 'peer-reviewer');

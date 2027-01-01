@@ -119,6 +119,7 @@ function coerceSeverity(value: unknown): ReviewSeverity {
 }
 
 export interface SpecQualityParseResult {
+  incomplete?: true;
   verdict: SpecVerdict;
   score: number;
   findings: QualityFinding[];
@@ -129,9 +130,20 @@ export interface SpecQualityParseResult {
  *  findings. amendedSpec is accepted (and ignored by review apply) for
  *  backward compatibility. */
 export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | null {
-  return parseReviewJson(raw, (candidate) => {
-    const report = candidate as Record<string, unknown>;
-    if (typeof report.score !== 'number' || !Array.isArray(report.findings)) return null;
+  return parseReviewJson(raw, (report, cut) => {
+    if (!Array.isArray(report.findings)) return null;
+    if (cut) {
+      const { score } = stubSpecQuality();
+      const { findings } = normaliseResult(score, report.findings, null, 'NEEDS_REVISION');
+      return {
+        verdict: 'NEEDS_REVISION' as const,
+        score,
+        findings,
+        amendedSpec: null,
+        incomplete: true as const,
+      };
+    }
+    if (typeof report.score !== 'number') return null;
     return normaliseResult(
       report.score,
       report.findings,
@@ -328,8 +340,8 @@ function normaliseResult(
 
 function stubSpecQuality(): { score: number; findings: QualityFinding[] } {
   // Empty findings on purpose: a parse-failed review must NOT hand the corrector a
-  // fabricated finding. The corrector detects the lost review (source 'stub' / no
-  // findings) and self-reviews instead — see buildIterationPrompt + SELF_REVIEW_FALLBACK.
+  // fabricated finding. With no recovered findings the corrector self-reviews
+  // instead — see buildIterationPrompt + SELF_REVIEW_FALLBACK.
   return {
     score: 5,
     findings: [],
@@ -735,15 +747,12 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       const values = formValues as { focusAreas?: string };
       const workingSpec = latestSpec(det.spec, previousIterations);
       if (roleForIteration(iteration) === ROLE_CORRECTOR) {
-        // When the preceding review was lost (parse-fail stub or zero findings) the
-        // corrector has nothing real to act on — fall back to a self-review instead of
-        // feeding it an empty/fabricated finding block.
+        // A cut review can still supply real findings. Fall back to self-review
+        // only when the corrector has nothing to validate.
         const lastReview = latestReview(previousIterations);
-        const reviewLost =
-          !lastReview || lastReview.source === 'stub' || lastReview.findings.length === 0;
-        const findingsBlock = reviewLost
-          ? SELF_REVIEW_FALLBACK
-          : formatPriorFindings(previousIterations);
+        const findingsBlock = lastReview?.findings.length
+          ? formatPriorFindings(previousIterations)
+          : SELF_REVIEW_FALLBACK;
         return [
           ...CORRECT_RULES,
           '',
@@ -814,7 +823,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
     // REVIEW pass: assess the working spec (never amends). Regression guard keeps
     // the higher-ranked prior REVIEW so a worse re-review can't lose better work.
     const parsed = parseSpecQualityOutput(args.llmOutput ?? null);
-    if (parsed) {
+    if (parsed && !parsed.incomplete) {
       const current: SpecQualityApply = {
         verdict: parsed.verdict,
         score: parsed.score,
@@ -850,7 +859,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       return current;
     }
 
-    const stub = stubSpecQuality();
+    const stub = parsed ?? stubSpecQuality();
     ctx.logger.info(
       {
         iteration: args.iteration,

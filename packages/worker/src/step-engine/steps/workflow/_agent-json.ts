@@ -41,7 +41,7 @@ export function hasAnyKey(
  */
 export function parseAgentJson<T>(
   raw: unknown,
-  accept: (candidate: unknown, repaired: boolean) => T | null,
+  accept: (candidate: unknown, repaired: boolean, cut?: boolean) => T | null,
   options?: AgentReportOptions,
 ): T | null {
   if (!raw) return null;
@@ -54,7 +54,7 @@ export function parseAgentJson<T>(
 // Readers that can safely reject an ambiguous draft opt in here.
 export function parseAgentReport<T>(
   raw: unknown,
-  accept: (candidate: unknown, repaired: boolean) => T | null,
+  accept: (candidate: unknown, repaired: boolean, cut?: boolean) => T | null,
 ) {
   return parseAgentJson(raw, accept, { agentReport: true });
 }
@@ -67,6 +67,13 @@ export function selectAgentReport(
 ) {
   const parse = options?.keepDraftOnCut ? parseAgentJson : parseAgentReport;
   return parse(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
+}
+
+/** Keep partial evidence separate so a repaired pass cannot authorize a check. */
+export function selectCheckReport(raw: unknown, keys: readonly string[]) {
+  return parseAgentReport(raw, (candidate, _, cut = false) =>
+    hasAnyKey(candidate, keys) ? { candidate, cut } : null,
+  );
 }
 
 /** A review names a verdict or a findings list. Anything else is not one. */
@@ -85,11 +92,21 @@ export function hasReviewShape(value: unknown): value is Record<string, unknown>
  */
 export function parseReviewJson<T>(
   raw: unknown,
-  accept: (candidate: unknown) => T | null,
+  accept: (candidate: Record<string, unknown>, cut: boolean) => T | null,
 ): T | null {
   // Select by shape before validating so an unusable final report supersedes a clean draft.
-  const report = parseAgentReport(raw, (candidate) =>
-    hasReviewShape(candidate) ? candidate : null,
+  const report = parseAgentReport(raw, (candidate, _, cut = false) =>
+    hasReviewShape(candidate) ? { candidate, cut } : null,
   );
-  return report === null ? null : accept(report);
+  if (!report) return null;
+  const { candidate, cut } = report;
+  if (!cut) return accept(candidate, false);
+  // A cut reply can establish a finding, never its absence. An unfinished
+  // last entry can also fail validation without invalidating the earlier ones.
+  const findings = candidate.findings;
+  if (!Array.isArray(findings) || !findings.length) return null;
+  return (
+    accept(candidate, true) ??
+    (findings.length > 1 ? accept({ ...candidate, findings: findings.slice(0, -1) }, true) : null)
+  );
 }

@@ -174,6 +174,22 @@ describe('final workflow reports', () => {
     expect(parse(`${blocking}\n{"verdict":"${approval}","findings":[`)).toBeNull();
   });
 
+  it.each([
+    ['peer', parsePeerReview, 'APPROVE', 'DISCUSS'],
+    ['security', parseSecurityReview, 'SECURE', 'NEEDS_FIXES'],
+    ['lens', parseReviewLens, 'APPROVE', 'DISCUSS'],
+  ] as const)(
+    'keeps the first %s finding when the second cuts off',
+    (_, parse, approval, verdict) => {
+      const raw = `{"verdict":"${approval}","findings":[{"issue":"lost update"},{"severity":"high"`;
+      expect(parse(raw)).toMatchObject({
+        incomplete: true,
+        verdict,
+        findings: [{ issue: 'lost update' }],
+      });
+    },
+  );
+
   it('05 rejects a cut approval after a high gap', () => {
     const blocking =
       '{"verdict":"NEEDS_REVISION","score":4,"findings":[{"severity":"high","comment":"gap"}]}';
@@ -186,6 +202,15 @@ describe('final workflow reports', () => {
     const text = '{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial';
     expect(parseCorrectorOutput(text)).toEqual({ amendedSpec: null, scopeQuestions: ['Which?'] });
     expect(parseScopeQuestions(text)).toEqual(['Which?']);
+  });
+
+  it.each([
+    ['07b', parseValidatorOutput, '{"verdict":"VALID","issues":['],
+    ['08a', parseBrowserTestOutput, '{"passed":true,"failures":['],
+  ] as const)('%s rejects a cut pass alone but accepts a balanced repair', (_, parse, start) => {
+    expect(parse(start)).toBeNull();
+    expect(parse(start + ']}')).not.toBeNull();
+    expect(parse(start + '],}')).toEqual(parse(start + ']}'));
   });
 
   it('07b rejects a cut VALID after reported issues', () => {

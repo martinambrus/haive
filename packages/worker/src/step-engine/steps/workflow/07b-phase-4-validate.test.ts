@@ -1357,6 +1357,20 @@ describe('phase4ValidateStep.apply: house rule fields', () => {
     expect(out.ruleConflicts).toEqual([]);
   });
 
+  it('keeps issues from a cut VALID without granting a validation pass', async () => {
+    const out = await runApply(
+      ruleWorld({}).ctx,
+      '{"verdict":"VALID","issues":[{"severity":"high","description":"missing guard"}',
+    );
+    expect(out).toMatchObject({
+      source: 'stub',
+      verdict: 'UNPARSEABLE',
+      issues: [{ description: 'missing guard' }],
+    });
+    expect(out.findingsSummary).toContain('missing guard');
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
   it('claims nothing about the rules for a reply it could not read', async () => {
     const w = ruleWorld({ [VALIDATOR_1]: stampOf(RULE_A) });
     const out = await runApply(w.ctx, 'no json at all', { invocationId: VALIDATOR_1 });

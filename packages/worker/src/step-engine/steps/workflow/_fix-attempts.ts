@@ -691,12 +691,12 @@ async function observations(
                 ? parsers.parseSecurityReview
                 : parsers.parseReviewLens;
           const parsed = parse(raw);
-          readable = parsed !== null;
+          readable = parsed !== null && !parsed.incomplete;
           reported = parsed?.findings ?? [];
         } else if (m.stepId === '08d-adversarial-qa') {
-          const parsed = (await import('./08d-adversarial-qa.js')).parseAdversaryOutput(raw);
-          readable = parsed !== null;
-          reported = parsed ?? [];
+          const parsed = (await import('./08d-adversarial-qa.js')).parseAdversaryReport(raw);
+          readable = parsed?.incomplete === false;
+          reported = parsed?.findings ?? [];
         } else if (m.stepId === '08c2-code-audit') {
           const parsed = (await import('./08c2-code-audit.js')).parseCodeAuditResult(raw);
           // A partial reply can prove a finding returned, but cannot clear any other target.

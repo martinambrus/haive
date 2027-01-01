@@ -831,6 +831,51 @@ describe('08c final reviewer reports', () => {
     ).toMatchObject([{ severity: 'high', issue: 'lost update' }]);
   });
 
+  it.each([
+    ['peer-reviewer', clean, 'DISCUSS'],
+    ['security-code-reviewer', secure, 'NEEDS_FIXES'],
+    ['operational-reviewer', clean, 'DISCUSS'],
+  ] as const)(
+    'holds a cut approval from %s even with complete checks',
+    async (id, reply, verdict) => {
+      const run = (raw: string) =>
+        runReview(
+          [...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]), mining(id, raw)],
+          true,
+        );
+      const start = reply.slice(0, -2);
+      const out = await run(start);
+      expect(out).toMatchObject({ reviewIncomplete: true, blocking: false });
+      const seat =
+        id === 'peer-reviewer'
+          ? out.peer
+          : id === 'security-code-reviewer'
+            ? out.security
+            : out.extraLenses[0];
+      expect(seat?.verdict).toBe(verdict);
+      await expect(run(start + '],}')).resolves.toMatchObject({ reviewIncomplete: false });
+      await expect(run(reply)).resolves.toMatchObject({ reviewIncomplete: false });
+    },
+  );
+
+  it('keeps blocking findings from a cut report and marks the review incomplete', async () => {
+    const out = await runReview(
+      [
+        mining(
+          'peer-reviewer',
+          clean.slice(0, -2) + '{"path":"src/a.ts","severity":"high","issue":"lost update"}',
+        ),
+      ],
+      true,
+    );
+    expect(out).toMatchObject({
+      reviewIncomplete: true,
+      blocking: true,
+      peer: { verdict: 'DISCUSS' },
+    });
+    expect(out.peer.findings).toContainEqual(expect.objectContaining({ issue: 'lost update' }));
+  });
+
   it('retries the reviewers with unusable final reports and then shows each gap', async () => {
     const results = [
       mining('peer-reviewer', clean + invalid),

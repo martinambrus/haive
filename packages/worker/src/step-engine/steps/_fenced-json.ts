@@ -169,6 +169,8 @@ export function escapeInnerQuotes(s: string): string {
 interface JsonCandidate {
   value: unknown;
   repaired: boolean;
+  /** Only the loose fallback needs the original slice to distinguish a cut from a balanced repair. */
+  repairedFrom?: string;
 }
 
 /** Strict parse of one candidate slice, then a jsonrepair salvage. Null when neither
@@ -225,7 +227,7 @@ export interface AgentReportOptions {
  */
 export function parseJsonLooseValidated<T>(
   text: string,
-  accept: (candidate: unknown, repaired: boolean) => T | null,
+  accept: (candidate: unknown, repaired: boolean, cut?: boolean) => T | null,
   options?: AgentReportOptions,
 ): T | null {
   const read = (start: number, end: number) => {
@@ -269,7 +271,15 @@ export function parseJsonLooseValidated<T>(
   }
   if (last !== null) return last;
   const loose = parseLooseCandidate(text);
-  return loose === null || loose.value === null ? null : accept(loose.value, loose.repaired);
+  if (loose === null || loose.value === null) return null;
+  // Only report readers ask whether repair supplied the closing bracket. Check the
+  // winning slice, since an earlier example can have different balance.
+  if (options?.agentReport && loose.repairedFrom) {
+    const open = loose.repairedFrom.search(/[{\[]/);
+    if (open >= 0 && findBalancedEnd(loose.repairedFrom, open) < 0)
+      return accept(loose.value, true, true);
+  }
+  return accept(loose.value, loose.repaired);
 }
 
 /**
@@ -314,7 +324,7 @@ function repairCandidates(candidates: string[], tail: string | null): JsonCandid
   );
   for (const c of slices) {
     try {
-      return { value: JSON.parse(jsonrepair(c)), repaired: true };
+      return { value: JSON.parse(jsonrepair(c)), repaired: true, repairedFrom: c };
     } catch {
       // fall through to the next candidate
     }
@@ -330,12 +340,12 @@ function repairCandidates(candidates: string[], tail: string | null): JsonCandid
     if (escaped !== tail) {
       const sliced = extractFencedJson(escaped) ?? escaped;
       try {
-        return { value: JSON.parse(sliced), repaired: true };
+        return { value: JSON.parse(sliced), repaired: true, repairedFrom: tail };
       } catch {
         // fall through to the repair attempt
       }
       try {
-        return { value: JSON.parse(jsonrepair(sliced)), repaired: true };
+        return { value: JSON.parse(jsonrepair(sliced)), repaired: true, repairedFrom: tail };
       } catch {
         // give up — return null below
       }

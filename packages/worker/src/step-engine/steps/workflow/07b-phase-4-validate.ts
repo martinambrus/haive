@@ -20,7 +20,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { briefFromTaskMeta, hydrateTaskBrief, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
-import { selectAgentReport } from './_agent-json.js';
+import { selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { QA_LENS_NUMBERED } from '../_qa-lenses.js';
 import { SCOPE_FENCE_DOC_REPORT_ONLY, SCOPE_FENCE_REPORT_ONLY } from '../_scope-fence.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
@@ -218,23 +218,21 @@ interface ValidateApply {
   source: 'validator' | 'fixer' | 'stub';
 }
 
+const validationIssueSchema = z.object({
+  severity: z
+    .unknown()
+    .optional()
+    .transform((v) => coerceReviewSeverity(v, 'medium')),
+  file: z.string().optional(),
+  description: z.string(),
+  fix: z.string().optional(),
+  rule: z.unknown().optional().transform(parseRuleRef),
+});
+
 const validatorOutputSchema = z.object({
   verdict: z.enum(['VALID', 'ISSUES_FOUND']),
   summary: z.string().default(''),
-  issues: z
-    .array(
-      z.object({
-        severity: z
-          .unknown()
-          .optional()
-          .transform((v) => coerceReviewSeverity(v, 'medium')),
-        file: z.string().optional(),
-        description: z.string(),
-        fix: z.string().optional(),
-        rule: z.unknown().optional().transform(parseRuleRef),
-      }),
-    )
-    .default([]),
+  issues: z.array(validationIssueSchema).default([]),
   dimensions: z
     .array(
       z.object({
@@ -262,14 +260,19 @@ const VALIDATOR_KEYS = ['verdict', 'issues'] as const;
 
 /** Parse the validator's final fenced JSON; null when unparseable (the step then
  *  records UNPARSEABLE — no fix loop, surfaced as a warning at gate-2). */
-export function parseValidatorOutput(raw: unknown): {
+export function parseValidatorOutput(raw: unknown) {
+  return validatorVerdict(selectCheckReport(raw, VALIDATOR_KEYS));
+}
+
+function validatorVerdict(report: ReturnType<typeof selectCheckReport>): {
   verdict: 'VALID' | 'ISSUES_FOUND';
   summary: string;
   issues: ValidationIssue[];
   dimensions: DimensionResult[];
   ruleConflicts: RuleConflict[];
 } | null {
-  const parsed = validatorOutputSchema.safeParse(selectAgentReport(raw, VALIDATOR_KEYS));
+  if (report?.cut) return null;
+  const parsed = validatorOutputSchema.safeParse(report?.candidate);
   if (!parsed.success) return null;
   const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;
   return { ...rest, ruleConflicts };
@@ -1130,7 +1133,8 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
     const reply =
       typeof args.llmOutput === 'string' ? args.llmOutput : JSON.stringify(args.llmOutput ?? '');
     const report = reply.length > REPORT_CAP ? excerptDiagnosis(reply, REPORT_CAP, false) : reply;
-    const parsed = parseValidatorOutput(args.llmOutput ?? null);
+    const selected = selectCheckReport(args.llmOutput, VALIDATOR_KEYS);
+    const parsed = validatorVerdict(selected);
     if (parsed) {
       const d = args.detected as ValidateDetect;
       const { files: given, scanFailed } = fixerFiles(previous);
@@ -1228,18 +1232,25 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       };
     }
     // Parse miss: never wedge the loop, never silently pass — gate-2 shows it.
+    const partial = selected?.cut ? selected.candidate.issues : null;
+    const issues = Array.isArray(partial)
+      ? partial.flatMap((entry) => {
+          const issue = validationIssueSchema.safeParse(entry);
+          return issue.success ? [issue.data] : [];
+        })
+      : [];
     ctx.logger.warn('phase-4 validator output unparseable — surfacing as UNPARSEABLE at gate-2');
     return {
       validationSnapshot,
       verdict: 'UNPARSEABLE',
       summary: 'Validator output could not be parsed; review the raw report at gate 2.',
-      issues: [],
+      issues,
       dimensions: [],
       excludedDimensions,
       converged: true,
       churnFiles: [],
       fixesApplied: fixesSoFar,
-      findingsSummary: buildFindingsSummary('UNPARSEABLE', fixesSoFar, []),
+      findingsSummary: buildFindingsSummary('UNPARSEABLE', fixesSoFar, issues),
       report,
       reportChars: reply.length,
       validatorPasses: validatorPasses + 1,
