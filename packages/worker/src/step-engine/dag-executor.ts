@@ -179,6 +179,7 @@ import {
   removeEmptyDirectoryIfNoFollow,
 } from '@haive/shared/fs-safe';
 import { withDagWorktree } from '../repo/dag-worktree-section.js';
+import { submoduleHistoryAtRisk } from '../repo/submodule-history.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { carryUntrackedForTask } from '../repo/carry-untracked.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -1413,6 +1414,9 @@ async function runLevelMerge(
 async function cleanupLevelWorktrees(ctx: StepContext, issues: DagIssueRow[]): Promise<void> {
   for (const issue of issues) {
     if (!issue.worktreePath) continue;
+    // A checkpoint preserves the parent commit only. Leave uncertain checkouts
+    // for task-end cleanup to recheck and report, including on checkpoint replay.
+    if (await submoduleHistoryAtRisk(ctx.repoPath, issue.worktreePath)) continue;
     await gitRun(ctx.repoPath, ['worktree', 'remove', '--force', issue.worktreePath]);
   }
 }

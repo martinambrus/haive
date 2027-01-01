@@ -16,6 +16,7 @@ import { schema, resetDagCurrentLevelForRetry } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
 import * as fsSafe from '@haive/shared/fs-safe';
+import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
 import {
   resolveDagPhase,
   resolveEscalationPhase,
@@ -1210,6 +1211,85 @@ describe('DAG branches shadowed by tags', () => {
     expect(replay).not.toContain(locked.worktreePath);
   });
 
+  it.each(['cancel', 'completion', 'checkpoint', 'missing gitfile', 'sibling prune'] as const)(
+    'keeps unpushed submodule history during DAG cleanup (%s)',
+    async (scenario) => {
+      const h = fixture(
+        scenario === 'sibling prune' ? [freshIssue('B'), freshIssue('A')] : [freshIssue('A')],
+      );
+      h.ctx.repoPath = root;
+      await h.run();
+      const row = h.rows.at(-1)!;
+      const dir = row.worktreePath;
+      const sub = await addWorktreeSubmodule(dir, 'unpushed');
+      try {
+        expect(await git('-C', dir, 'status', '--porcelain')).toBe('');
+        const admin = await git('-C', path.join(dir, 'mod'), 'rev-parse', '--absolute-git-dir');
+        const object = () => gitRun(root, [`--git-dir=${admin}`, 'cat-file', '-t', sub.sha]);
+        expect((await object()).stdout.trim()).toBe('commit');
+        if (scenario === 'sibling prune') await rm(h.rows[0]!.worktreePath, { recursive: true });
+        if (scenario === 'missing gitfile' || scenario === 'sibling prune')
+          await rm(path.join(dir, '.git'));
+        if (scenario === 'checkpoint') {
+          Object.assign(row, { outcome: 'completed', mergeStatus: 'clean', mergedAt: new Date() });
+          h.levels[0].checkpointedAt = new Date();
+          expect((await h.run()).resolved).toBe(true);
+          expect.soft((await object()).stdout.trim()).toBe('commit');
+        }
+        const status =
+          scenario === 'completion' || scenario === 'checkpoint' ? 'completed' : 'running';
+        const fake = await taskFor(h.rows, status, h.events);
+        expect.soft((await object()).stdout.trim()).toBe('commit');
+        expect.soft(await git('worktree', 'list', '--porcelain')).toContain(dir);
+        expect.soft(await git('branch', '--list', row.branchName)).toContain(row.branchName);
+        expect(fake.rows(schema.taskEvents)).toContainEqual(
+          expect.objectContaining({
+            eventType: 'dag_issue.worktree_cleanup',
+            payload: expect.objectContaining({
+              worktreePath: dir,
+              cause: 'submodule_history',
+              removed: false,
+              branchDeleted: false,
+            }),
+          }),
+        );
+      } finally {
+        await sub.cleanup();
+      }
+    },
+  );
+
+  it('keeps issues with an unreadable index or a nested checkout after losing the gitfile', async () => {
+    const h = fixture([freshIssue('A'), freshIssue('B')]);
+    h.ctx.repoPath = root;
+    await h.run();
+    const [unreadable, partial] = h.rows as [Row, Row];
+    await mkdir(path.join(partial.worktreePath, 'mod', '.git'), { recursive: true });
+    await rm(path.join(partial.worktreePath, '.git'));
+    await git('worktree', 'prune');
+    const real = vi.mocked(gitRun).getMockImplementation()!;
+    vi.mocked(gitRun).mockImplementation(async (...args) =>
+      args[0] === unreadable.worktreePath && args[1].includes('--stage')
+        ? { ...success, code: 128, stderr: 'private stderr' }
+        : real(...args),
+    );
+    const fake = await taskFor(h.rows, 'running', h.events);
+    const events = fake
+      .rows(schema.taskEvents)
+      .filter((e) => e.eventType === 'dag_issue.worktree_cleanup');
+    expect(events).toHaveLength(2);
+    expect(JSON.stringify(events)).not.toContain('private stderr');
+    for (const { worktreePath, branchName } of h.rows) {
+      expect(await readFile(path.join(worktreePath, 'earlier'), 'utf8')).toBe('old');
+      expect(await git('branch', '--list', branchName)).toContain(branchName);
+    }
+    expect(events).toMatchObject(
+      h.rows.map(() => ({
+        payload: { cause: 'submodule_history', removed: false, branchDeleted: false },
+      })),
+    );
+  });
+
   it('keeps an adopted branch, an adopted checkout and a shared issue tree on cancel', async () => {
     await git('branch', 'feature--A', integrationTip);
     const adopted = path.join(root, '.haive/worktrees/feature--B');
@@ -1322,6 +1402,7 @@ describe('DAG branches shadowed by tags', () => {
     expect.soft(list).not.toContain(gone);
     expect.soft(list).not.toContain(partial);
     expect(await readFile(path.join(replaced, 'personal'), 'utf8')).toBe('keep');
+    await expect(readFile(path.join(replaced, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(path.join(partial, 'earlier'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
