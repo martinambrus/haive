@@ -1166,8 +1166,8 @@ it('R5b pins both fork tips and their base in one bounded fetch sequence', async
     const options = { ...binding(), refs: [branch(), branch('side')], deepenStep: 2 };
     expect(await resolveMergeBase(w, options)).toEqual({
       tips: [
-        { ...branch(), oid: commits[5] },
-        { ...branch('side'), oid: side },
+        { ...branch(), oid: commits[5], commit: commits[5] },
+        { ...branch('side'), oid: side, commit: side },
       ],
       base: commits[1],
       depth: 5,
@@ -1227,7 +1227,7 @@ it('R5b selects Git’s single merge base for a criss-cross and peels tag tips',
     resolveMergeBase(w, { ...binding(), refs: [branch('left'), tag] }),
   );
   expect(result.base).toBe(git(source, 'merge-base', left, right));
-  expect(result.tips[1]).toEqual({ ...tag, oid: right });
+  expect(result.tips[1]).toEqual({ ...tag, oid: git(source, 'rev-parse', 'right'), commit: right });
 });
 
 it('R5b distinguishes an unreached fork from a misleading shallow base', async () => {

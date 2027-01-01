@@ -109,6 +109,15 @@ export async function isAncestor(
   return { ancestor, descendant, isAncestor: ancestry, depth };
 }
 
+function resolvedRef({
+  kind,
+  name,
+  oid,
+  sha,
+}: Awaited<ReturnType<typeof fetchScanRefs>>['tips'][number]): ScanResolvedRef {
+  return { kind, name, oid, commit: sha };
+}
+
 export async function resolveMergeBase(
   workspace: ScanGitWorkspace,
   options: ScanFetchOptions,
@@ -120,8 +129,7 @@ export async function resolveMergeBase(
     until: { mergeBase: [0, 1] },
   });
   if (!base) throw new ScanGitRefusalError('Scan merge base proof did not complete');
-  const peeled = ({ kind, name, sha }: (typeof tips)[number]) => ({ kind, name, oid: sha });
-  return { tips: [peeled(tips[0]!), peeled(tips[1]!)], base, depth };
+  return { tips: [resolvedRef(tips[0]!), resolvedRef(tips[1]!)], base, depth };
 }
 
 export async function readFirstParent(
@@ -143,6 +151,5 @@ export async function resolveSourceRef(
   ref: ScanRef,
 ): Promise<ScanResolvedRef> {
   const { tips } = await fetchScanRefs(workspace, { ...options, refs: [ref] });
-  const { kind, name, oid, sha } = tips[0]!;
-  return { kind, name, oid, commit: sha };
+  return resolvedRef(tips[0]!);
 }

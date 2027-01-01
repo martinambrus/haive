@@ -1068,8 +1068,8 @@ export interface ScanResolvedRef extends ScanSourceRef {
   commit: string;
 }
 export interface ScanMergeBase {
-  /** These oids are the peeled commits in caller order, including for annotated tags. */
-  tips: [ScanSourceRef, ScanSourceRef];
+  /** Each tip retains its direct oid and peeled commit in caller order. */
+  tips: [ScanResolvedRef, ScanResolvedRef];
   base: string;
   depth: number;
 }
