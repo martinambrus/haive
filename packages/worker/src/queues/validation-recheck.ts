@@ -1,5 +1,6 @@
 import { and, desc, eq, lte, or, sql } from 'drizzle-orm';
 import { logger } from '@haive/shared';
+import { isCustomStepId } from '@haive/shared/modularity';
 import { TaskCancelledError } from '@haive/shared/step';
 import { schema, type Database } from '@haive/database';
 import type { StepDefinition } from '../step-engine/step-definition.js';
@@ -109,9 +110,9 @@ export async function validationSuccessor(
     }
     before = validation.validationSnapshot;
   } else {
-    // Only declared code/test editors can make a successful late fixer require revalidation.
-    // This also bounds static lists with no commit gate: learning/skill writes are excluded.
-    if (steps[index]?.editsCodeOrTests !== true) return ordinary;
+    // Prompt capabilities select a provider. Even an empty list leaves its shell able to
+    // edit the worktree. Other steps opt in explicitly so learning/skill writes stay out.
+    if (steps[index]?.editsCodeOrTests !== true && !isCustomStepId(stepId)) return ordinary;
     const validated = await db.query.taskSteps.findFirst({
       where: and(
         eq(schema.taskSteps.taskId, ctx.taskId),

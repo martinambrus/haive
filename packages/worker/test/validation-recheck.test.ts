@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
+import { promptStepEntrySchema } from '@haive/shared/modularity';
+import { buildPromptStep } from '../src/step-engine/steps/custom/prompt-step.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 import type { ResolvedTaskContext } from '../src/queues/run-list.js';
 import { validationSuccessor } from '../src/queues/validation-recheck.js';
@@ -85,6 +87,44 @@ describe('validation successor runtime hand-off', () => {
         }),
       ).toEqual({ next: steps[1], round: 0, evaluateFixLoop: true });
       expect(h.snapshot).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('late prompt steps', () => {
+  it.each([['tool_use'], ['file_write'], []].map((capabilities) => ({ capabilities })))(
+    'rechecks a shell edit before commit without changing the requested capabilities ($capabilities)',
+    async ({ capabilities }) => {
+      const id = 'custom.demo.inspect';
+      const entry = promptStepEntrySchema.parse({
+        slug: 'inspect',
+        title: 'Inspect',
+        template: 'Inspect the change.',
+        capabilities,
+        timeoutMs: 120_000,
+      });
+      const prompt = buildPromptStep(id, entry, 2);
+      expect(prompt.llm!.requiredCapabilities).toEqual(capabilities);
+      const commit = step('10-gate-3-commit');
+      const steps = [step(RECONCILE), step(VALIDATE), prompt, commit];
+      const db = {
+        query: {
+          taskSteps: {
+            findFirst: async () => ({ output: { validationSnapshot: { 'a.ts': 'before' } } }),
+          },
+        },
+      } as unknown as Database;
+      h.snapshot.mockResolvedValue({ 'a.ts': 'after' });
+      expect(await validationSuccessor(db, ctx, id, 0, steps, {})).toEqual({
+        next: steps[0],
+        round: 1,
+        recheck: { sourceStepId: id, resumeStepId: commit.metadata.id, affectedFiles: ['a.ts'] },
+      });
+      h.snapshot.mockResolvedValue({ 'a.ts': 'before' });
+      expect(await validationSuccessor(db, ctx, id, 0, steps, {})).toEqual({
+        next: commit,
+        round: 0,
+      });
     },
   );
 });
