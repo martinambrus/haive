@@ -527,6 +527,26 @@ describe('runShellSession refcount lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('pings during a build and stops immediately on disconnect while still awaiting the reply', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(0);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    for (let i = 0; i < 3; i++) {
+      sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(ws.pingCount).toBe(1);
+    ws.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1); // Only the open deadline remains.
+    sub.emitReply(replyChannel, { ok: false, error: 'build failed' });
+    await done;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('times out a silent worker one window after its last build notice', async () => {
     vi.useFakeTimers();
     const ws = new FakeWs();

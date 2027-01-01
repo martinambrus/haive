@@ -237,15 +237,25 @@ export async function runScopedShellSession(
   let refcountHeld = false;
   let registryKey: string | null = null;
   let outChannel: string | null = null;
-  let keepalive: NodeJS.Timeout | null = null;
   let cleanupRan = false;
   let awaitingReply = false;
   let sessionId: string | null = null;
 
+  // The image build can outlast a proxy's idle timeout before the PTY attaches.
+  const keepalive = setInterval(() => {
+    if (ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, KEEPALIVE_INTERVAL_MS);
+
   const cleanup = async () => {
     if (cleanupRan) return;
     cleanupRan = true;
-    if (keepalive) clearInterval(keepalive);
+    clearInterval(keepalive);
     if (sessionId) closeShell(sessionId);
     if (outChannel) await subscriber.unsubscribe(outChannel).catch(() => undefined);
     await subscriber.quit().catch(() => undefined);
@@ -267,6 +277,7 @@ export async function runScopedShellSession(
   };
 
   ws.on('close', () => {
+    clearInterval(keepalive);
     // Once published, keep listening until the bounded reply gives us the PTY id to close.
     if (!awaitingReply) void cleanup();
   });
@@ -329,10 +340,15 @@ export async function runScopedShellSession(
     return;
   }
 
+  const failAttach = (err: unknown): never => {
+    clearInterval(keepalive);
+    throw err;
+  };
+
   // Refcount += 1. Reaper only kills container when refcount==0 AND idle > grace.
-  await publisher.hincrby(registryKey, 'refcount', 1);
+  await publisher.hincrby(registryKey, 'refcount', 1).catch(failAttach);
   refcountHeld = true;
-  await publisher.hset(registryKey, 'lastSeenAt', String(Date.now()));
+  await publisher.hset(registryKey, 'lastSeenAt', String(Date.now())).catch(failAttach);
 
   // Race window: ws.close() may have fired while hincrby was in flight.
   // If cleanup already ran, refcountHeld was false at that time → no -1
@@ -355,7 +371,7 @@ export async function runScopedShellSession(
   }
 
   const workdirChannel = `${TERMINAL_WORKDIR_CHANNEL_PREFIX}${sessionId}`;
-  await subscriber.subscribe(outChannel, workdirChannel);
+  await subscriber.subscribe(outChannel, workdirChannel).catch(failAttach);
   if (cleanupRan) return;
 
   let exited = false;
@@ -411,16 +427,6 @@ export async function runScopedShellSession(
     }
     sendJson(ws, { type: 'output', data: raw });
   });
-
-  keepalive = setInterval(() => {
-    if (ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.ping();
-      } catch {
-        // ignore
-      }
-    }
-  }, KEEPALIVE_INTERVAL_MS);
 
   ws.on('message', async (raw) => {
     if (ws.readyState !== WebSocket.OPEN) return;
