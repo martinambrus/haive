@@ -1035,17 +1035,18 @@ globalKbRoutes.post('/enrich', requireNewWorkAllowed, async (c) => {
 
   if (queued) await enqueueStart(taskId, userId);
 
-  return c.json({ entry, taskId }, 201);
+  return c.json({ entry: await withSourceTask(c, entry), taskId }, 201);
 });
 
-/** Each entry's source task status, read from the main database since the global KB is a separate
- *  one. Another user's task reads as null: none of its actions are the caller's to take. */
-export async function withSourceTaskStatus<T extends { sourceTaskId: string | null }>(
-  db: ReturnType<typeof getDb>,
-  userId: string,
-  entries: T[],
-) {
-  const ids = [...new Set(entries.flatMap((e) => (e.sourceTaskId ? [e.sourceTaskId] : [])))];
+/** The global store can be shared across installs. Check ownership on both the entry
+ *  and the main database task, even for an admin who can manage any entry. */
+export async function withSourceTaskStatus<
+  T extends Pick<GlobalKbEntry, 'userId' | 'sourceTaskId'>,
+>(db: ReturnType<typeof getDb>, userId: string, entries: T[]) {
+  const owned = entries.map((entry) => ({ ...entry, isOwner: entry.userId === userId }));
+  const ids = [
+    ...new Set(owned.flatMap((e) => (e.isOwner && e.sourceTaskId ? [e.sourceTaskId] : []))),
+  ];
   const rows =
     ids.length === 0
       ? []
@@ -1054,10 +1055,15 @@ export async function withSourceTaskStatus<T extends { sourceTaskId: string | nu
           .from(schema.tasks)
           .where(and(inArray(schema.tasks.id, ids), eq(schema.tasks.userId, userId)));
   const statusById = new Map(rows.map((r) => [r.id, r.status]));
-  return entries.map((e) => ({
+  return owned.map((e) => ({
     ...e,
-    sourceTaskStatus: e.sourceTaskId ? (statusById.get(e.sourceTaskId) ?? null) : null,
+    sourceTaskStatus: e.isOwner && e.sourceTaskId ? (statusById.get(e.sourceTaskId) ?? null) : null,
   }));
+}
+
+async function withSourceTask<T extends GlobalKbEntry>(c: Context<AppEnv>, entry: T) {
+  const [row] = await withSourceTaskStatus(getDb(), c.get('userId'), [entry]);
+  return row!;
 }
 
 // Server-side paginated browse. Only one page of rows ever reaches the client,
@@ -1183,7 +1189,7 @@ globalKbRoutes.get('/entries/:id', async (c) => {
     globalKbCallOptions({ signal: c.req.raw.signal }),
   );
   if (!found) throw new HttpError(404, 'global KB entry not found');
-  return c.json(found);
+  return c.json({ ...found, entry: await withSourceTask(c, found.entry) });
 });
 
 globalKbRoutes.post('/entries', async (c) => {
@@ -1219,7 +1225,7 @@ globalKbRoutes.post('/entries', async (c) => {
   );
 
   await enqueueSync(entry.id, entry.namespace, 'upsert');
-  return c.json({ entry }, 201);
+  return c.json({ entry: await withSourceTask(c, entry) }, 201);
 });
 
 /** Refuse a major-version facet that names no technology.
@@ -1556,7 +1562,8 @@ globalKbRoutes.patch('/entries/:id', async (c) => {
   if (!entry) throw new HttpError(404, 'global KB entry not found');
   if (result.reembed) await enqueueSync(entry.id, entry.namespace, 'upsert');
   if (result.supersededId) await enqueueSync(result.supersededId, entry.namespace, 'delete');
-  return c.json({ entry: presentEntry(entry, await houseRuleContext(result.namespace), c) });
+  const presented = presentEntry(entry, await houseRuleContext(result.namespace), c);
+  return c.json({ entry: await withSourceTask(c, presented) });
 });
 
 // Hard delete is admin-only for approved or ownerless entries, otherwise owner-or-admin.
@@ -1725,7 +1732,8 @@ globalKbRoutes.put('/entries/:id/enforcement', requireAdmin, async (c) => {
     globalKbCallOptions({ signal: c.req.raw.signal }),
   ).catch(lockBusyError);
 
-  return c.json({ entry: presentEntry(result.row, await houseRuleContext(result.namespace), c) });
+  const presented = presentEntry(result.row, await houseRuleContext(result.namespace), c);
+  return c.json({ entry: await withSourceTask(c, presented) });
 });
 
 // Removes the approval and keeps the settings, as the last ones given.
@@ -1777,5 +1785,6 @@ globalKbRoutes.delete('/entries/:id/enforcement', requireAdmin, async (c) => {
     },
     globalKbCallOptions({ signal: c.req.raw.signal }),
   ).catch(lockBusyError);
-  return c.json({ entry: presentEntry(result.row, await houseRuleContext(result.namespace), c) });
+  const presented = presentEntry(result.row, await houseRuleContext(result.namespace), c);
+  return c.json({ entry: await withSourceTask(c, presented) });
 });

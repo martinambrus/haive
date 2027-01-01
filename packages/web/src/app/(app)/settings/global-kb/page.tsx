@@ -52,14 +52,16 @@ import { IN_STACK_OLLAMA_URL, DEFAULT_EXTERNAL_OLLAMA_URL } from '@haive/shared/
 import { collapseToLine } from '@haive/shared/collapse-line';
 import { houseRuleShortIds, renderHouseRuleEntry } from '@haive/shared/house-rule-render';
 
-// Admins can manage other people's entries. Only the task owner receives its status,
-// and cancelling a completed or already cancelled task would do nothing.
+// Admins can manage other people's entries, but task routes are owner-only.
+function canViewSourceTask(entry: GlobalKbEntry): boolean {
+  return entry.isOwner && !!entry.sourceTaskId && entry.sourceTaskStatus != null;
+}
+
 function canCancelEnrichment(entry: GlobalKbEntry): boolean {
   return (
     entry.canManage &&
     entry.source === 'user' &&
-    !!entry.sourceTaskId &&
-    entry.sourceTaskStatus != null &&
+    canViewSourceTask(entry) &&
     entry.sourceTaskStatus !== 'completed' &&
     entry.sourceTaskStatus !== 'cancelled'
   );
@@ -1215,7 +1217,7 @@ export default function GlobalKbPage() {
   // Retry a failed enrichment: re-run the kb_author enrich step. Its detect phase
   // flips the entry back to 'enriching' and the list poll picks it up.
   async function retryEnrich(e: GlobalKbEntry) {
-    if (!e.sourceTaskId) return;
+    if (!canViewSourceTask(e)) return;
     setRetryNotice(null);
     setBusy(true);
     try {
@@ -2154,7 +2156,8 @@ export default function GlobalKbPage() {
             const inProgress = e.status === 'enriching' || e.status === 'skeleton';
             const failed = e.status === 'failed';
             // The step Retry refuses a task that is not failed, and finds no deleted one.
-            const retryable = failed && !!e.sourceTaskId && e.sourceTaskStatus === 'failed';
+            const canViewTask = canViewSourceTask(e);
+            const retryable = failed && canViewTask && e.sourceTaskStatus === 'failed';
             const clickable = !inProgress && !failed;
             return (
               <Card
@@ -2225,7 +2228,7 @@ export default function GlobalKbPage() {
                           Retry
                         </Button>
                       )}
-                      {failed && e.sourceTaskId && (
+                      {failed && canViewTask && (
                         <Button
                           size="sm"
                           variant="secondary"
@@ -2293,7 +2296,7 @@ export default function GlobalKbPage() {
                     {e.source === 'user' && e.sourceTaskId && e.userId && (
                       <span className="break-all text-xs text-neutral-400">Owner: {e.userId}</span>
                     )}
-                    {e.sourceTaskId && (
+                    {canViewTask && (
                       <a
                         href={`/tasks/${e.sourceTaskId}`}
                         target="_blank"
@@ -2311,9 +2314,11 @@ export default function GlobalKbPage() {
                     )}
                     {failed && (
                       <span className="text-xs text-red-400">
-                        {retryable
-                          ? 'Enrichment failed — retry, or open the task for details.'
-                          : 'Enrichment failed — open the task for details.'}
+                        {!canViewTask
+                          ? 'Enrichment failed.'
+                          : retryable
+                            ? 'Enrichment failed — retry, or open the task for details.'
+                            : 'Enrichment failed — open the task for details.'}
                       </span>
                     )}
                   </div>
@@ -2373,7 +2378,7 @@ export default function GlobalKbPage() {
                 <Badge variant="default">{selected.category.replace(/_/g, ' ')}</Badge>
                 {selected.source === 'promoted' && <Badge variant="info">promoted</Badge>}
                 <HouseRuleBadge state={selected.enforcementState} />
-                {selected.sourceTaskId && (
+                {canViewSourceTask(selected) && (
                   <a
                     href={`/tasks/${selected.sourceTaskId}`}
                     target="_blank"

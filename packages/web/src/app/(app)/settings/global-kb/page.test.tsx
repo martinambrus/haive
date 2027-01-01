@@ -96,6 +96,7 @@ type El = ReactElement<{
   body?: string;
   id?: string;
   htmlFor?: string;
+  href?: string;
   value?: string;
   disabled?: boolean;
   'data-testid'?: string;
@@ -687,7 +688,9 @@ describe('entry management controls', () => {
     facets: {},
     status: 'active',
     source: 'user',
+    isOwner: true,
     sourceTaskId: null,
+    sourceTaskStatus: null,
     supersedesEntryId: null,
     embedStatus: 'embedded',
     canManage: true,
@@ -888,7 +891,7 @@ describe('entry management controls', () => {
   it.each(['skeleton', 'enriching'])(
     'shows the owner instead of Cancel to an admin for another user’s %s entry',
     async (status) => {
-      const row = entry({ status, sourceTaskId: 'other-task', sourceTaskStatus: null });
+      const row = entry({ status, isOwner: false, sourceTaskId: 'other-task' });
       const ui = await mount({}, [], [row]);
       expect(
         ui.all().some((e) => e.props.title === 'Cancel the enrichment task and discard this entry'),
@@ -896,6 +899,54 @@ describe('entry management controls', () => {
       expect(ui.text()).toContain(row.userId);
     },
   );
+
+  const taskLinks = (ui: Awaited<ReturnType<typeof mount>>) =>
+    ui.all().filter((e) => e.type === 'a' && e.props.href?.startsWith('/tasks/'));
+
+  it.each(['enriching', 'failed', 'draft'])(
+    'offers no task links or instructions for a foreign %s entry',
+    async (status) => {
+      const row = entry({ status, isOwner: false, sourceTaskId: 'other-task' });
+      const ui = await mount({}, [], [row]);
+      expect.soft(taskLinks(ui)).toHaveLength(0);
+      expect.soft(ui.button('Go to task')).toBeUndefined();
+      expect.soft(ui.text()).not.toContain('open the task for details');
+      if (status === 'draft') {
+        await ui.openEntry();
+        expect(taskLinks(ui)).toHaveLength(0);
+      }
+    },
+  );
+
+  it('keeps View task and Delete cancellation only for the owner after an edit', async () => {
+    const row = entry({
+      sourceTaskId: 'enrich-task',
+      sourceTaskStatus: 'running',
+      status: 'draft',
+    });
+    const foreign = entry({
+      id: 'foreign',
+      isOwner: false,
+      canManage: false,
+      source: 'promoted',
+      sourceTaskId: 'workflow-task',
+    });
+    const ui = await mount({ canEnforce: false }, [], [row, foreign]);
+    await ui.openEntry();
+    await ui.pressTarget(namedControls(ui, 'Edit description')[0], 'Edit description');
+    api.patch.mockResolvedValueOnce({ entry: { ...row, description: 'Updated' } });
+    await ui.press('Save description');
+    expect(api.patch).toHaveBeenCalledOnce();
+    expect.soft(taskLinks(ui).map((link) => [textOf(link), link.props.href])).toEqual([
+      ['View task ↗', '/tasks/enrich-task'],
+      ['View task ↗', '/tasks/enrich-task'],
+    ]);
+    await ui.pressTarget(deleteButtons(ui).at(-1), 'Delete');
+    expect(window.confirm).toHaveBeenCalledWith(
+      `Delete "${row.title}" permanently and cancel its enrichment task? This cannot be undone.`,
+    );
+    expect(api.post).toHaveBeenCalledWith('/tasks/enrich-task/action', { action: 'cancel' });
+  });
 
   it.each([null, undefined, 'completed', 'cancelled'])(
     'does not promise or request cancellation on Delete with source task status %s',

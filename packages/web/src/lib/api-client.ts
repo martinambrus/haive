@@ -1466,6 +1466,7 @@ export interface GlobalKbEntry {
   id: string;
   namespace: string;
   userId: string | null;
+  isOwner: boolean;
   /** Server-authorized changes and deletion for the current actor. */
   canManage: boolean;
   title: string;
@@ -1477,8 +1478,8 @@ export interface GlobalKbEntry {
   status: 'skeleton' | 'enriching' | 'draft' | 'active' | 'archived' | 'failed';
   source: 'user' | 'promoted';
   sourceTaskId: string | null;
-  /** Sent on list rows only; null when the task is gone or belongs to another user. */
-  sourceTaskStatus?: TaskStatus | null;
+  /** Null unless both the entry and an existing source task belong to the viewer. */
+  sourceTaskStatus: TaskStatus | null;
   sourceRepoId: string | null;
   contentHash: string | null;
   embedStatus: 'pending' | 'embedded' | 'failed' | 'stale';
