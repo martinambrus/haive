@@ -19,7 +19,9 @@ beforeEach(() => {
 
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>();
-  return { ...actual, open: vi.fn(actual.open) };
+  // The capture dir's owner is outside these tests; a CI runner that is not the sandbox uid
+  // cannot chown it and would add a warning.
+  return { ...actual, open: vi.fn(actual.open), chown: vi.fn(async () => undefined) };
 });
 
 let root: string;

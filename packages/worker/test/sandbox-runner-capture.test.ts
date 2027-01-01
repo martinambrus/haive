@@ -18,6 +18,12 @@ vi.mock('@haive/shared', async (original) => ({
   ...(await original<typeof import('@haive/shared')>()),
   logger: { child: () => ({ warn: warning, debug: vi.fn() }) },
 }));
+// The capture dir's owner is outside these tests; a CI runner that is not the sandbox uid
+// cannot chown it and would add a warning.
+vi.mock('node:fs/promises', async (original) => ({
+  ...(await original<typeof import('node:fs/promises')>()),
+  chown: vi.fn(async () => undefined),
+}));
 beforeEach(() => warning.mockClear());
 const label = (name: string) => `selected model override to backend: label="${name}"\n`;
 async function capture(log: string, extra: Partial<SandboxRunnerOptions> = {}) {
