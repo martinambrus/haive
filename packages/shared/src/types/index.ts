@@ -24,7 +24,8 @@ export type CliProviderName =
   | 'ollama'
   | 'muse'
   | 'grok'
-  | 'openrouter';
+  | 'openrouter'
+  | 'muse-code';
 
 export type AuthMode = 'subscription' | 'api_key';
 
