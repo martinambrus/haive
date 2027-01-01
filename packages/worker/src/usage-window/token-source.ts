@@ -132,7 +132,7 @@ export async function writeVolumeFile(
   const script = [
     'set -e',
     `mkdir -p "$(dirname ${shellQuote(target)})"`,
-    `printf '%s' ${shellQuote(content)} > ${shellQuote(tmp)}`,
+    `cat > ${shellQuote(tmp)}`,
     `chown 1000:1000 ${shellQuote(tmp)}`,
     `chmod 600 ${shellQuote(tmp)}`,
     `mv ${shellQuote(tmp)} ${shellQuote(target)}`,
@@ -143,6 +143,7 @@ export async function writeVolumeFile(
     entrypoint: '',
     user: 'root',
     cmd: ['sh', '-c', script],
+    stdinPrompt: content,
     mounts: [{ source: vol, target: '/vol', readOnly: false }],
     timeoutMs: WRITE_TIMEOUT_MS,
   });

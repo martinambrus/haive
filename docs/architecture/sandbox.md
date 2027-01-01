@@ -451,7 +451,10 @@ a failed credential write. Admission refuses when the source still holds that to
 login or a successfully persisted rotated token has a different fingerprint. When the vendor
 keeps the same refresh token, refresh clears the marker only after persisting success.
 Sync-back never promotes the marked token from a copy. The marker contains no credential
-bytes and is never logged. A received HTTP 4xx other than a rejected grant clears the fence
+bytes and is never logged. The volume writer sends file content through the helper's stdin
+(`stdinPrompt`), using `cat` into the temporary file before chown 1000:1000, chmod 600 and
+rename; credential JSON never enters the helper command arguments. The whole-file MCP
+volume writer also delivers its configuration through stdin. A received HTTP 4xx other than a rejected grant clears the fence
 only if it was not already set at this attempt's entry; a previous ambiguous grant stays fenced.
 Refresh checks that clearing its own fence succeeds. Network loss, timeouts, malformed success and 5xx remain
 possibly consumed and retain the fence. A failed same-token success clear is logged and its

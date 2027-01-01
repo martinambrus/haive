@@ -5,6 +5,7 @@ import {
   NonRegularVolumeFileError,
   readAuthVolumeFile,
   readVolumeFile,
+  writeVolumeFile,
   VOLUME_FILE_NON_REGULAR_EXIT,
   VolumeFileLimitError,
 } from './token-source.js';
@@ -80,4 +81,18 @@ it('T994.57 identifies the Codex usage volume without logging the credential', a
     },
     'credential read refused',
   );
+});
+
+it('delivers credential bytes only through stdin, preserving atomic write permissions', async () => {
+  const content = JSON.stringify({ refresh_token: randomBytes(24).toString('hex') });
+  const run = vi.fn(async () => ({ exitCode: 0 }));
+  const runner = { volumeExists: async () => true, run } as unknown as DockerRunner;
+  expect(await writeVolumeFile('fixture-volume', 'auth.json', content, runner)).toBe(true);
+  const call = (run.mock.calls as unknown as [Parameters<DockerRunner['run']>[0]][])[0]![0];
+  expect(call.stdinPrompt === content).toBe(true);
+  expect(call.cmd.some((part) => part.includes(content))).toBe(false);
+  expect(call.cmd[2]).toContain("cat > '/vol/auth.json.haive-tmp'");
+  expect(call.cmd[2]).toContain("chown 1000:1000 '/vol/auth.json.haive-tmp'");
+  expect(call.cmd[2]).toContain("chmod 600 '/vol/auth.json.haive-tmp'");
+  expect(call.cmd[2]).toContain("mv '/vol/auth.json.haive-tmp' '/vol/auth.json'");
 });

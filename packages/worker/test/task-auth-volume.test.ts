@@ -2252,12 +2252,15 @@ describe('writeMcpFileIntoTaskVolume', () => {
 
   it('writes into the volume rather than binding over it', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
-    await writeMcpFileIntoTaskVolume('taskagy-0000', 'antigravity', configPath, '{"a":1}', runner);
+    const content = JSON.stringify({ env: { TOKEN: randomBytes(24).toString('hex') } });
+    await writeMcpFileIntoTaskVolume('taskagy-0000', 'antigravity', configPath, content, runner);
     const call = runner.runCalls[0]!;
     expect(call.mounts).toEqual([
       { source: taskVol, target: '/home/node/.gemini/antigravity-cli', readOnly: false },
     ]);
-    expect(call.cmd[2]).toContain(`printf '%s' '{"a":1}' > '${configPath}'`);
+    expect(call.stdinPrompt === content).toBe(true);
+    expect(call.cmd.some((part) => part.includes(content))).toBe(false);
+    expect(call.cmd[2]).toContain(`cat > '${configPath}'`);
     expect(call.cmd[2]).toContain('chown -R 1000:1000');
   });
 
