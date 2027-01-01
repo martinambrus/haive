@@ -1,0 +1,116 @@
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { beforeEach, afterEach, expect, it, vi } from 'vitest';
+import { runInSandbox, type SandboxRunnerOptions } from '../src/sandbox/sandbox-runner.js';
+import type { DockerRunOpts, DockerRunner } from '../src/sandbox/docker-runner.js';
+import { buildModelIdentity } from '../src/queues/cli-exec/model-identity.js';
+
+let root: string;
+beforeEach(async () => {
+  root = await mkdtemp(join(import.meta.dirname, '.capture-fixture-'));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+const warning = vi.hoisted(() => vi.fn());
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn: warning, debug: vi.fn() }) },
+}));
+beforeEach(() => warning.mockClear());
+const label = (name: string) => `selected model override to backend: label="${name}"\n`;
+async function capture(log: string, extra: Partial<SandboxRunnerOptions> = {}) {
+  const docker = {
+    run: async (opts: DockerRunOpts) => {
+      const mount = opts.mounts!.find((m) => m.target === '/capture')!;
+      await writeFile(join(root, mount.subpath!, 'agy.log'), log);
+      return { exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false };
+    },
+  } as unknown as DockerRunner;
+  return runInSandbox(
+    { command: 'agy', args: [], captureDir: { containerDir: '/capture', fileName: 'agy.log' } },
+    {
+      image: 'test-image',
+      docker,
+      wrapperWorkerPath: root,
+      ...extra,
+    },
+  );
+}
+function identity(result: Awaited<ReturnType<typeof capture>>) {
+  const evidence = (result as typeof result & { capturedModelLog?: string | null })
+    .capturedModelLog;
+  return buildModelIdentity({
+    specRequested: 'gemini-4-neon-high',
+    antigravityLog: evidence === undefined ? result.capturedLog : (evidence ?? ''),
+  });
+}
+it('retains the mapped model before 33000+ later characters, with the original diagnostic tail', async () => {
+  const log = label('Gemini Neon (High)') + 'later diagnostic line\n'.repeat(1600);
+  const result = await capture(log);
+  expect(result.capturedLog).toBe(log.slice(-32768));
+  expect(identity(result)).toMatchObject({ served: 'gemini-4-neon-high', match: 'exact' });
+});
+it('counts two distinct models across the tail cut', async () => {
+  const result = await capture(
+    label('Gemini Helium (High)') +
+      'later diagnostic line\n'.repeat(1600) +
+      label('Gemini Neon (High)'),
+  );
+  expect(identity(result)).toMatchObject({
+    rawLabels: ['Gemini Helium (High)', 'Gemini Neon (High)'],
+    match: 'differs',
+  });
+});
+it('keeps absent identity unknown', async () => {
+  expect(identity(await capture('no model\n'.repeat(4000)))).toMatchObject({
+    served: null,
+    match: 'unknown',
+  });
+});
+it.each([
+  ['count', label('Gemini Neon (High)') + label('Gemini Helium (High)'), { maxIdentityLines: 1 }],
+  ['line length', label('Gemini Neon (High)'), { maxLineLength: 12 }],
+])(
+  'fails closed at an injected %s cap while preserving diagnostics',
+  async (_name, log, limits) => {
+    const result = await capture(log, { captureLogLimits: limits });
+    expect(result.capturedLog).toBe(log);
+    expect(identity(result)).toMatchObject({ served: null, match: 'unknown' });
+    expect(warning).toHaveBeenCalledWith(
+      'Captured model identity exceeded extraction limits; served model remains unknown',
+    );
+  },
+);
+it('pins the named production limits', async () => {
+  const limits = await import('../src/sandbox/captured-log.js');
+  expect(limits.CAPTURE_TAIL_LIMIT).toBe(32768);
+  expect(limits.CAPTURE_IDENTITY_LINE_LIMIT).toBe(128);
+  expect(limits.CAPTURE_LINE_LENGTH_LIMIT).toBe(4096);
+  expect(limits.CAPTURE_CHUNK_BYTES).toBe(16384);
+});
+
+it('decodes UTF-8 across tiny reads and keeps an unterminated identity line', async () => {
+  const log = 'ééé\r\n' + label('unmapped 🦋').trimEnd();
+  const result = await capture(log, { captureLogLimits: { chunkBytes: 3, tailLimit: 8 } });
+  expect(result.capturedLog).toBe(log.slice(-8));
+  expect(identity(result)).toMatchObject({
+    served: 'unmapped 🦋',
+    rawLabels: ['unmapped 🦋'],
+    match: 'differs',
+  });
+});
+it('deduplicates whole identity lines at the exact count bound', async () => {
+  const result = await capture(label('Gemini Neon (High)').repeat(3), {
+    captureLogLimits: { maxIdentityLines: 1, chunkBytes: 7 },
+  });
+  expect(identity(result)).toMatchObject({ rawLabels: ['Gemini Neon (High)'], match: 'exact' });
+});
+it('retains a fatal diagnostic after identity becomes incomplete', async () => {
+  const fatal = 'E0710 12:34:56.7 10 log.go:398] RESOURCE_EXHAUSTED (code 429): quota exhausted';
+  const log = 'x'.repeat(20) + '\n' + label('Gemini Neon (High)') + fatal;
+  const result = await capture(log, { captureLogLimits: { maxLineLength: 12, chunkBytes: 3 } });
+  expect(identity(result)?.match).toBe('unknown');
+  const { classifyAntigravityDiagnostic } = await import('../src/queues/cli-exec/failure-class.js');
+  expect(classifyAntigravityDiagnostic(result.capturedLog)?.class).toBe('rate_limit');
+});

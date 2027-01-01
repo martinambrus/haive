@@ -1,3 +1,5 @@
+import { createReadStream } from 'node:fs';
+import { collectCapturedLog, CAPTURE_CHUNK_BYTES, type CaptureLogLimits } from './captured-log.js';
 import { privateHomeCopyPrelude, codexCredentialLinksPrelude } from './private-home-preparation.js';
 import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
 import { codexMcpPrelude } from './codex-mcp.js';
@@ -17,7 +19,7 @@ import {
 import { ResourceRefusal, assertMounts } from '../benchmark/resource-guards.js';
 import { SANDBOX_CORE_IMAGE } from './image-composer.js';
 import { randomUUID } from 'node:crypto';
-import { chmod, chown, mkdir, open, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, chown, mkdir, open, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { IN_STACK_OLLAMA_HOSTS, logger, type CliNetworkPolicy } from '@haive/shared';
 import {
@@ -50,11 +52,6 @@ const DEFAULT_WORKDIR = SANDBOX_WORKDIR;
 // Exported so worktree creation can chown the tree to the same owner: the sandbox
 // runs as node and never chowns its own workdir (unlike the terminal container), so a
 // root-owned worktree is silently unwritable to the agent.
-// Only the tail of a captured CLI log is needed for fatal-error classification (the
-// provider-fatal line is near the end); cap the readback so a verbose debug log
-// can't balloon memory.
-const CAPTURE_TAIL_LIMIT = 32_768;
-
 /** The in-stack Ollama host a spec targets via ANTHROPIC_BASE_URL, or null when
  *  it targets an external/cloud endpoint (or none). Drives the models-network
  *  attach + NO_PROXY bypass so a local Ollama model is reachable directly rather
@@ -182,6 +179,8 @@ export interface SandboxRunSpec extends ExecutionControl {
 }
 
 export interface SandboxRunnerOptions {
+  /** Bounded diagnostic/identity readback; injectable for small-limit controls. */
+  captureLogLimits?: CaptureLogLimits;
   /** Opt-in: every resource of the run is the benchmark install's own (see owned-resources.ts).
    *  Absent, the run is exactly the production run. */
   resources?: OwnedSandboxResources;
@@ -223,6 +222,8 @@ export interface SandboxRunResult extends DockerRunResult {
   wrapperId: string | null;
   /** Tail of the captured CLI log when `spec.captureDir` was set, else null. */
   capturedLog?: string | null;
+  /** Whole-log identity lines; null means incomplete/unreadable, undefined means legacy capture. */
+  capturedModelLog?: string | null;
 }
 
 /** Replace each `privateCopy` mount with its volume read-only plus a tmpfs at the target, and
@@ -618,16 +619,39 @@ export async function runInSandbox(
     if (resources && result.cleanup) {
       await runOwnedHook(() => resources.containers.cleaned(result.cleanup!));
     }
-    // Read the captured log back out of the volume (best-effort, tail-capped). Done
-    // before the `finally` removes the dir. A missing file (CLI wrote nothing) or a
-    // read error yields null — never throws.
+    // Stream the capture once before cleanup. Diagnostic consumers keep the exact tail;
+    // identity consumers get bounded whole-log evidence, never a partial exact match.
     let capturedLog: string | null = null;
+    let capturedModelLog: string | null = null;
     if (captureHostDir && spec.captureDir) {
-      capturedLog = await readFile(join(captureHostDir, spec.captureDir.fileName), 'utf8')
-        .then((t) => (t.length > CAPTURE_TAIL_LIMIT ? t.slice(-CAPTURE_TAIL_LIMIT) : t))
-        .catch(() => null);
+      try {
+        const chunkBytes = options.captureLogLimits?.chunkBytes ?? CAPTURE_CHUNK_BYTES;
+        if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1)
+          throw new RangeError('Invalid capture chunk limit');
+        const captured = await collectCapturedLog(
+          createReadStream(join(captureHostDir, spec.captureDir.fileName), {
+            encoding: 'utf8',
+            highWaterMark: chunkBytes,
+          }) as AsyncIterable<string>,
+          options.captureLogLimits,
+        );
+        capturedLog = captured.capturedLog;
+        capturedModelLog = captured.capturedModelLog;
+        if (capturedModelLog === null)
+          log.warn(
+            'Captured model identity exceeded extraction limits; served model remains unknown',
+          );
+      } catch (err) {
+        log.warn({ err }, 'Could not read captured diagnostic log; served model remains unknown');
+      }
     }
-    return { ...result, resolvedCommand, wrapperId, capturedLog };
+    return {
+      ...result,
+      resolvedCommand,
+      wrapperId,
+      capturedLog,
+      ...(spec.captureDir ? { capturedModelLog } : {}),
+    };
   } finally {
     for (const mount of options.extraMounts ?? []) {
       if (codexClaim && mount.codexSharedCredentials && mount.privateCopy) {

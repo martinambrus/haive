@@ -1319,6 +1319,9 @@ export function createSandboxSpawner(
               ? `${CLI_PREEMPTED_HEADLINE}. The step re-runs automatically; nothing is lost but this round's work.`
               : undefined),
       capturedLog: result.capturedLog,
+      ...(result.capturedModelLog !== undefined
+        ? { capturedModelLog: result.capturedModelLog }
+        : {}),
       ...(result.cleanup ? { cleanup: result.cleanup } : {}),
       ...(result.clientClosed !== undefined ? { clientClosed: result.clientClosed } : {}),
       ...(transportPolicy ? { transportPolicy } : {}),

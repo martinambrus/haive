@@ -22,7 +22,11 @@ beforeEach(() => {
   warning.mockClear();
 });
 
-async function run(log: string | null, outputFormat: CliOutputFormat = 'antigravity-stream-json') {
+async function run(
+  log: string | null,
+  outputFormat: CliOutputFormat = 'antigravity-stream-json',
+  capturedModelLog?: string | null,
+) {
   const stdout =
     JSON.stringify({
       event: 'result',
@@ -60,6 +64,7 @@ async function run(log: string | null, outputFormat: CliOutputFormat = 'antigrav
           durationMs: 1,
           timedOut: false,
           capturedLog: log,
+          ...(capturedModelLog !== undefined ? { capturedModelLog } : {}),
         };
       },
     },
@@ -71,11 +76,11 @@ it.each([
   [null, 'Antigravity run captured no diagnostic log, so no model label was examined'],
   [
     '',
-    'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
+    'Antigravity diagnostic has no complete model evidence; extraction limits were exceeded or the VOLATILE label pattern may no longer match',
   ],
   [
     'Vendor reworded the model-selection line',
-    'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
+    'Antigravity diagnostic has no complete model evidence; extraction limits were exceeded or the VOLATILE label pattern may no longer match',
   ],
 ])('warns once when an agy log has no label: %s', async (log, message) => {
   const result = await run(log);
@@ -111,4 +116,25 @@ it('retains all raw labels in the production completion without a model sink', a
 it('does not warn for a non-agy run with no diagnostic label', async () => {
   await run(null, 'codex-jsonl');
   expect(warning).not.toHaveBeenCalled();
+});
+
+it('uses whole-log identity evidence while keeping the diagnostic tail separate', async () => {
+  const rawLabels = ['Gemini Helium (High)', 'Gemini Neon (High)'];
+  const result = await run(
+    'diagnostic tail',
+    'antigravity-stream-json',
+    rawLabels.map((label) => `selected model override to backend: label="${label}"`).join('\n'),
+  );
+  expect(result.modelIdentity).toMatchObject({ rawLabels, match: 'differs' });
+  expect(result.providerDiagnosticLog).toBe('diagnostic tail');
+  expect(warning).not.toHaveBeenCalled();
+});
+it('does not trust a tail label when whole-log evidence is incomplete', async () => {
+  const result = await run(
+    'selected model override to backend: label="Gemini Neon (High)"',
+    'antigravity-stream-json',
+    null,
+  );
+  expect(result.modelIdentity).toMatchObject({ served: null, rawLabels: [], match: 'unknown' });
+  expect(warning).toHaveBeenCalledOnce();
 });

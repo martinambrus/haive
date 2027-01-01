@@ -432,13 +432,16 @@ async function executeKernelBody(
     }
   }
   if (result.transportPolicy) holder.record = result.transportPolicy;
-  const antigravityLabels = parseAntigravityModelLabels(result.capturedLog ?? '');
+  // Explicit null means whole-log extraction was incomplete: do not fall back to a partial tail.
+  const identityLog =
+    result.capturedModelLog === undefined ? result.capturedLog : result.capturedModelLog;
+  const antigravityLabels = parseAntigravityModelLabels(identityLog ?? '');
   if (outputFormat === 'antigravity-stream-json' && antigravityLabels.length === 0) {
     log.warn(
       { invocationId },
       result.capturedLog == null
         ? 'Antigravity run captured no diagnostic log, so no model label was examined'
-        : 'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
+        : 'Antigravity diagnostic has no complete model evidence; extraction limits were exceeded or the VOLATILE label pattern may no longer match',
     );
   }
   if (sinks.model) {
@@ -468,8 +471,7 @@ async function executeKernelBody(
   // spec-derived value is the fallback for CLIs whose output names no model at all
   // (codex names it only in its own argv; amp not at all).
   const specRequestedModel = requestedFromSpec(mergedSpec);
-  const antigravityLog =
-    result.capturedLog ?? (outputFormat === 'antigravity-stream-json' ? '' : null);
+  const antigravityLog = identityLog ?? (outputFormat === 'antigravity-stream-json' ? '' : null);
   const modelIdentityFrom = (
     extra: Omit<ModelIdentityInput, 'specRequested'> = {},
   ): ModelIdentity | null => buildModelIdentity({ specRequested: specRequestedModel, ...extra });
