@@ -1253,6 +1253,20 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     .limit(1);
   const step = stepRows[0];
   if (!step) throw formNotWaiting('form submission', stepId);
+  // A stale tab needs the reload code even when its answer fails the new schema.
+  // Neither latched gate transforms its submitted values before storage.
+  if (await insightGateLatched(db, id, stepId)) {
+    if (
+      body.stepRowId !== step.id ||
+      (step.waitingStartedAt === null
+        ? step.formValues === null || !isDeepStrictEqual(step.formValues, body.values)
+        : new Date(body.waitingStartedAt as string).getTime() !==
+          step.waitingStartedAt.getTime()) ||
+      typeof body.waitingStartedAt !== 'string'
+    )
+      throw formStale();
+  }
+
   // Upgrade the same persisted 06 schema the display and worker readers use. Keep all
   // other fields sparse: their existing defaults/presets are resolved by 06 apply.
   const submitSchema = upgradeRunConfigSchema(
@@ -1280,18 +1294,6 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
   const normalized = normalizeStepFormValues(stepId, submittedValues);
   if (!normalized.success) throw new HttpError(400, normalized.issues.join('; '));
   const values = normalized.data;
-  if (await insightGateLatched(db, id, stepId)) {
-    if (
-      body.stepRowId !== step.id ||
-      (step.waitingStartedAt === null
-        ? step.formValues === null || !isDeepStrictEqual(step.formValues, values)
-        : new Date(body.waitingStartedAt as string).getTime() !==
-          step.waitingStartedAt.getTime()) ||
-      typeof body.waitingStartedAt !== 'string'
-    )
-      throw formStale();
-  }
-
   if (
     stepId === '04-tooling-infrastructure' &&
     typeof values.ragConnectionString === 'string' &&

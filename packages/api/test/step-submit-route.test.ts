@@ -308,6 +308,33 @@ it.each([
   await expectRefused(res, fake, before);
 });
 
+it('refuses a stale gate before checking feedback against the current form', async () => {
+  const { fake, stepRowId } = gateFixture({
+    stepId: GATE2,
+    kinds: [check('verify_failed')],
+    formSchema: {
+      title: 'Verify',
+      fields: [{ type: 'textarea', id: 'feedback', label: 'Feedback', required: true }],
+    },
+  });
+  const before = snap(fake);
+  const submit = (stamp: Date) =>
+    postGate(
+      GATE2,
+      { stepRowId: stepRowId(), waitingStartedAt: stamp.toISOString() },
+      {
+        decision: 'reject',
+        feedback: '   ',
+      },
+    );
+  await expectRefused(await submit(STALE_PARK), fake, before);
+  const current = await submit(PARK);
+  expect(current.status).toBe(400);
+  expect(await current.json()).toMatchObject({ error: 'feedback: Feedback is required' });
+  expect(snap(fake)).toEqual(before);
+  expect(h.add).not.toHaveBeenCalled();
+});
+
 it('accepts a latched gate-2 answer that carries the form it was rendered for', async () => {
   const { fake, stepRowId } = gateFixture({ stepId: GATE2, kinds: [check('verify_failed')] });
   const res = await postGate(GATE2, {
