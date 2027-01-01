@@ -2139,7 +2139,7 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (n) From the T1042 reviews: an 08d adversarial finding with only a `severity` (no issue text) satisfies the schema and counts as blocking (`08d-adversarial-qa.ts` ~:225-234, ~:1224). PRE-EXISTING, consequential. Direction: require the issue text, and treat a finding without it as unreadable rather than blocking or clean.
 - (o) From the T1042 reviews: the cut 08c/08d schemas keep the strict `verdict` enum, so a reply cut inside the verdict word (`..."verdict":"REQ`) nulls the whole report, complete findings included, and the re-roll budget ends in only the "unreadable" finding (`08c-code-review.ts` ~:177, ~:199, ~:230; `08d-adversarial-qa.ts` ~:221). PRE-EXISTING, minor. Direction: on a cut report, drop an invalid verdict and keep the complete findings (a cut report never approves after T1042).
 
-(b), (c), (j), (n), (o) claimed by TASKS_02@ACTIVIT21 2027-01-01 as T1041b.
+(c), (j), (n), (o) claimed by TASKS_02@ACTIVIT21 2027-01-01 as T1041b. (b) [parked: diminishing returns, 2027-01-01]: the T1041b build excluded inline code and non-json fences, and its xhigh review showed the same trap as T1041 (c)/(e): the last accepted candidate wins, so dropping a later candidate promotes an earlier APPROVE draft over a real REQUEST_CHANGES report in a plain, `jsonc` or inline-code form, and a sole report in those forms becomes unreadable (the secret sweep then reads empty lists). Reverted. Resume only with a rule that can change a result to null, never to another report (select with and without the filter, null when they differ), tested with draft-first cases.
 
 - Next: (b), (c) and (j) as one bundle after T1042 merges (same parser and 05 code).
 
