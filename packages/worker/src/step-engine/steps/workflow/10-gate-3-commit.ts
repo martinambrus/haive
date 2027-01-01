@@ -384,6 +384,13 @@ async function resumeCommit(
     // Boot can clear the warning column even when it preserves the receipt.
     const { output, notes } = receipt.result as { output: CommitGateApply; notes: string[] };
     if (output.committed) await commitWarnings(ctx, intent.credentialScan, notes);
+    await recordDeliveredSize(
+      ctx,
+      workspace,
+      output.committed
+        ? { outcome: 'committed', headCommit: output.commitSha }
+        : { outcome: 'nothing_to_commit' },
+    );
     return output;
   }
   const landed = await readLanded(workspace, [
@@ -471,7 +478,7 @@ async function finishCommit(
     );
   }
   await commitWarnings(ctx, credentialScan, notes);
-  await recordDeliveredSize(ctx, workspace, true);
+  await recordDeliveredSize(ctx, workspace, { outcome: 'committed', headCommit: commitSha });
   return saveCommitResult(
     ctx,
     receipt,
@@ -1002,7 +1009,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     };
     if (!values.commit) {
       await stampSubmit('skip');
-      await recordDeliveredSize(ctx, args.detected.workspacePath, false);
+      await recordDeliveredSize(ctx, args.detected.workspacePath, { outcome: 'declined' });
       return { ...summary, committed: false, commitSha: null, message: 'commit skipped' };
     }
     if (!args.detected.hasGit) {
@@ -1090,7 +1097,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       ['GIT_CONFIG_VALUE_' + count]: 'true',
     };
     if (!(await gitCommitStaged(workspace, message, env))) {
-      await recordDeliveredSize(ctx, workspace, false);
+      await recordDeliveredSize(ctx, workspace, { outcome: 'nothing_to_commit' });
       return {
         ...summary,
         ...(await saveCommitResult(ctx, receipt, {

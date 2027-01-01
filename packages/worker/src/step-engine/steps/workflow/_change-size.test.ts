@@ -350,3 +350,39 @@ it('does not freeze a failed frozen-base path scan as a complete measurement', a
   expect(events).toHaveLength(0);
   expect(fake.read).not.toHaveBeenCalled();
 });
+
+it('canonicalizes the manifest and includes unsupported coverage gaps', async () => {
+  const { measureImplementationSize } = await import('./_change-size.js');
+  const { ctx } = context();
+  fake.collect.mockResolvedValue({ files: ['z.rs', 'a.py'], truncated: false });
+  const first = await measureImplementationSize(ctx, '/repo/work', oid);
+  fake.collect.mockResolvedValue({ files: ['a.py', 'z.rs'], truncated: false });
+  const reversed = await measureImplementationSize(ctx, '/repo/work', oid);
+  expect(reversed.diffHash).toBe(first.diffHash);
+  fake.collect.mockResolvedValue({ files: ['a.py', 'other.rs'], truncated: false });
+  expect((await measureImplementationSize(ctx, '/repo/work', oid)).diffHash).not.toBe(
+    first.diffHash,
+  );
+});
+
+it('bounds a stuck parser initialization for delivery and leaves no persistence behind', async () => {
+  const { recordDeliveredSize } = await import('./_change-size.js');
+  const { ctx, events } = context();
+  const deadline = new AbortController();
+  fake.init.mockImplementationOnce(() => {
+    deadline.abort();
+    return new Promise(() => {});
+  });
+  const captured = await recordDeliveredSize(
+    ctx,
+    '/repo/work',
+    { outcome: 'committed', headCommit: oid },
+    deadline.signal,
+  );
+  expect(captured).toMatchObject({
+    terminal: false,
+    accepted: false,
+    unknownReason: 'Measurement exceeded its time limit.',
+  });
+  expect(events).toHaveLength(0);
+});
