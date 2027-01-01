@@ -83,7 +83,7 @@ export function extractFencedJsonObjects(text: string): string[] {
   return Array.from(scanJsonObjects(text), ({ start, end }) => text.slice(start, end + 1));
 }
 
-function* scanJsonObjects(text: string, agentReport = false) {
+function* scanJsonObjects(text: string, includeUnbalanced = false) {
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
   while (cursor < text.length) {
@@ -91,7 +91,7 @@ function* scanJsonObjects(text: string, agentReport = false) {
     const m = candidateRe.exec(text);
     if (!m) break;
     const end = findBalancedEnd(text, m.index);
-    if (end < 0 && !agentReport) break;
+    if (end < 0 && !includeUnbalanced) break;
     yield { start: m.index, end };
     // An unfinished example in narration can precede the actual report.
     cursor = end < 0 ? m.index + 1 : end + 1;
@@ -203,8 +203,9 @@ function parseCandidate(slice: string): JsonCandidate | null {
  * object": the answer is what it finishes with, and anything JSON-shaped before it is
  * working material. Taking the first accepted candidate instead would let an inline
  * `{"verdict": "APPROVE"}` written in narration outrank the real REQUEST_CHANGES that
- * followed it — the same silent approval, entered through a different door. Trailing
- * content after the final object is prose, not JSON, so scanning to the end is safe.
+ * followed it — the same silent approval, entered through a different door. The scan
+ * stops at the first unbalanced candidate. Agent reports can reject an ambiguous
+ * draft there, but always use the same fallback when no draft was accepted.
  *
  * `accept` returns the parsed value on a match and null to reject. Falls back to
  * parseJsonLoose's deeper salvage — truncated tails, single quotes, unescaped inner
@@ -215,23 +216,27 @@ export function parseJsonLooseValidated<T>(
   accept: (candidate: unknown, repaired: boolean) => T | null,
   options?: { agentReport: boolean },
 ): T | null {
-  let last: T | null = null;
-  for (const { start, end } of scanJsonObjects(text, options?.agentReport)) {
-    if (end < 0) {
-      // An unbalanced candidate the caller accepts once repaired is a cut report, and
-      // everything after its start lies inside it, so nothing nested in it may be read
-      // as a later report. A repair can drop blocking findings: after a draft, neither
-      // is safe to use. Without a draft, the cut report is recovered before an earlier
-      // config fence can win the loose fallback. One that repairs to no accepted shape
-      // is an unfinished example in narration, and the scan goes on past it.
-      const recovered = repairCandidates([], text.slice(start));
-      const accepted = recovered && recovered.value !== null ? accept(recovered.value, true) : null;
-      if (accepted !== null) return last === null ? accepted : null;
-      continue;
-    }
+  const read = (start: number, end: number) => {
     const candidate = parseCandidate(text.slice(start, end + 1));
-    if (candidate === null || candidate.value === null) continue;
-    const accepted = accept(candidate.value, candidate.repaired);
+    return candidate === null || candidate.value === null
+      ? null
+      : accept(candidate.value, candidate.repaired);
+  };
+  let last: T | null = null;
+  const objects = scanJsonObjects(text, options?.agentReport);
+  for (const { start, end } of objects) {
+    if (end < 0) {
+      if (last === null) break;
+      // A repair can lose findings, and a later object could be nested in a cut
+      // report or follow unfinished narration. Neither can safely replace the draft.
+      const recovered = repairCandidates([], text.slice(start));
+      if (!recovered || accept(recovered.value, true) !== null) return null;
+      for (const later of objects) {
+        if (later.end >= 0 && read(later.start, later.end) !== null) return null;
+      }
+      return last;
+    }
+    const accepted = read(start, end);
     if (accepted !== null) last = accepted;
   }
   if (last !== null) return last;

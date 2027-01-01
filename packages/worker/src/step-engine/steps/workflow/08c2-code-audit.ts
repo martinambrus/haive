@@ -102,8 +102,7 @@ export function parseCodeAuditResult(
   });
   // Repair can close a cut list before its first entry. Check after selection so
   // a balanced final report that needed repair still supersedes a clean draft.
-  // An unbalanced final report can still leave the draft selected if repair
-  // fails to recover an object with a findings key.
+  // An ambiguous cut report after a draft makes the audit unreadable.
   if (!selected || !selected.findings) return null;
   if (!selected.findings.length)
     return selected.repaired ? null : { findings: [], incomplete: false };

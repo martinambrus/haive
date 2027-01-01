@@ -25,7 +25,7 @@ export function hasAnyKey(
  * Agents fence JSON they did not author: a reviewer quotes `composer.json` as evidence,
  * an adversary fences its JSON exploit payload as proof, a validator shows the config it
  * checked. Anchoring on the first fence — what parseJsonLoose does — takes that quoted
- * value and never sees the answer. parseJsonLooseValidated scans every candidate and
+ * value and never sees the answer. parseJsonLooseValidated scans complete objects and
  * takes the LAST one `accept` approves, because the agent prompts all say "when finished
  * emit ONE JSON object": the answer is what it finishes with.
  *
@@ -51,8 +51,7 @@ export function parseAgentJson<T>(
 }
 
 // Native replay and other structured-output readers share parseAgentJson.
-// Workflow readers treat a matching cut report after a draft as unreadable.
-// Without a draft they can still recover it after a quoted config.
+// Readers that can safely reject an ambiguous draft opt in here.
 export function parseAgentReport<T>(
   raw: unknown,
   accept: (candidate: unknown, repaired: boolean) => T | null,
