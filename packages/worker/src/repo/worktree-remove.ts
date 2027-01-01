@@ -212,7 +212,13 @@ export async function removeWorktreeDir(
       // cleanup still tolerates a missing parent repository.
       const prune = pruneWorktreesBeforeAdd(repoRoot);
       if (expectedDirectory) await prune;
-      else await prune.catch(() => undefined);
+      else
+        await prune.catch((err: unknown) => {
+          logger.warn(
+            safeErrorDetails(err),
+            'could not prune worktree registrations after removal',
+          );
+        });
     }
     // Only ever 'rmdir' now; the 'git' variant stays in the type because step outputs written before
     // this change carry it and are replayed.

@@ -161,10 +161,18 @@ export async function protectPrunableWorktrees(
     const risk = await registrationHistoryAtRisk(root, checkout);
     if (!risk) continue;
     const result = await gitRun(root, ['worktree', 'lock', '--reason', historyLock, checkout]);
-    if (result.code !== 0 && !(await isWorktreeLocked(root, checkout)))
-      throw Object.assign(new Error('Could not protect the worktree registration from pruning.'), {
-        code: result.code,
-      });
+    if (result.code !== 0) {
+      // A concurrent cleanup can prune the entry or lock it before this command runs.
+      const current = await worktreeRegistration(root, checkout);
+      if (!current) continue;
+      if (!lockField(current))
+        throw Object.assign(
+          new Error('Could not protect the worktree registration from pruning.'),
+          {
+            code: result.code,
+          },
+        );
+    }
     if (target) return risk;
   }
   return null;
