@@ -5,7 +5,8 @@ import { scanFences } from '@haive/shared/markdown-fences';
  *  `[text](url)`. Stays conservative on bare "- " lists and single `*`/`_` emphasis
  *  (which collide with plain text — bullet-looking prose, arithmetic, snake_case
  *  names) to avoid false positives; paired backticks / `**bold**` / a full link with
- *  parens are specific enough to be safe signals.
+ *  parens are specific enough to be safe signals. An odd run of backslashes
+ *  escapes a heading or inline delimiter. An even run leaves it active.
  *
  *  This decides the LINE-BREAK POLICY, nothing else. It used to gate whether a body
  *  was rendered as markdown at all, which made an identical block of prose jump
@@ -14,11 +15,16 @@ import { scanFences } from '@haive/shared/markdown-fences';
  *  a false answer only means the soft-break plugin runs, so plain text keeps its
  *  newlines while hard-wrapped markdown prose still reflows to the column width. */
 export function looksLikeMarkdown(text: string): boolean {
+  if (/^\s*(?:\\\\)*#{1,6}\s+\S/m.test(text) || scanFences(text.split('\n')).length > 0) {
+    return true;
+  }
+
+  // Consume backslash pairs before a leftover backslash can escape a delimiter.
+  // A placeholder keeps escaped text inside spans without joining adjacent markers.
+  const inline = text.replace(/\\[\\`*[\]()]/g, 'x');
   return (
-    /^\s*#{1,6}\s+\S/m.test(text) ||
-    scanFences(text.split('\n')).length > 0 ||
-    /`[^`\n]+`/.test(text) ||
-    /\*\*[^\n]+?\*\*/.test(text) ||
-    /\[[^\]\n]+\]\([^)\s]+\)/.test(text)
+    /`[^`\n]+`/.test(inline) ||
+    /\*\*[^\n]+?\*\*/.test(inline) ||
+    /\[[^\]\n]+\]\([^)\s]+\)/.test(inline)
   );
 }
