@@ -408,8 +408,10 @@ export default function CliProvidersPage() {
           error: informational ? null : summary,
         },
       }));
-      if (result.ok && !result.superseded && !result.outcomeUnknown) {
-        // A cached login Test can hide Log in after sign-out. Key Tests remain valid.
+      if (informational && !result.superseded) {
+        // A cached login Test can hide Log in after a sign-out that happened or may have
+        // happened (outcomeUnknown: the job finished but its result aged out). Key Tests
+        // remain valid.
         setTestStates((s) => {
           const next = { ...s };
           for (const row of providers ?? []) {

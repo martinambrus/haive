@@ -185,7 +185,7 @@ it.each(['unknown', 'ok'])(
 );
 
 it.each(['completed', 'superseded', 'outcomeUnknown'])(
-  'keeps independent Test failures and clears only a confirmed sign-out (%s)',
+  'keeps independent Test failures and clears a sign-out that may have happened (%s)',
   async (outcome) => {
     vi.useFakeTimers();
     vi.stubGlobal('confirm', () => true);
@@ -247,7 +247,7 @@ it.each(['completed', 'superseded', 'outcomeUnknown'])(
     expect(textOf(view.tree())).toContain('Gateway rejected the key');
     fire.click(buttons(view.tree(), /^sign out$/i)[0]!);
     await flush();
-    expect(textOf(view.tree()).includes('Login verified')).toBe(outcome !== 'completed');
+    expect(textOf(view.tree()).includes('Login verified')).toBe(outcome === 'superseded');
     expect(textOf(view.tree())).toContain('Gateway rejected the key');
   },
 );
