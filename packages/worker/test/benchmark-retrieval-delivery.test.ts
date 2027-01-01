@@ -18,6 +18,7 @@ import {
 } from '../src/benchmark/retrieval-delivery.js';
 import { verifyDeliveredPolicy } from '../src/queues/cli-exec/transport-policy-verify.js';
 import { RAG_MCP_SERVER_JS, RAG_MCP_SERVER_PATH } from '../src/sandbox/rag-mcp-server.js';
+import { SANDBOX_USER_HOME } from '../src/sandbox/sandbox-identity.js';
 import type { DispatchPlan } from '../src/orchestrator/dispatcher.js';
 
 const calls = vi.hoisted(() => ({ servers: 0, config: 0 }));
@@ -347,4 +348,91 @@ describe('refusals', () => {
     deliver(frozenSpec());
     expect(calls).toEqual({ servers: 1, config: 1 });
   });
+});
+
+describe('production bind delivery', () => {
+  const agyPath = `${SANDBOX_USER_HOME}/.gemini/config/mcp_config.json`;
+  const expectedContent = () =>
+    JSON.stringify(
+      {
+        mcpServers: {
+          'haive-rag': {
+            command: 'node',
+            args: [RAG_MCP_SERVER_PATH],
+            env: { RAG_API_URL: URL_OK, RAG_TASK_TOKEN: TOKEN, HAIVE_LSP_AVAILABLE: '0' },
+          },
+        },
+      },
+      null,
+      2,
+    );
+
+  it('keeps Claude delivery byte-identical', () => {
+    const frozen = frozenSpec();
+    const expected = {
+      ...frozen,
+      args: [...frozen.args, '--mcp-config', MCP_PATH, '--strict-mcp-config'],
+      configFiles: [
+        ...frozen.configFiles!,
+        { containerPath: MCP_PATH, content: expectedContent() },
+        { containerPath: RAG_MCP_SERVER_PATH, content: RAG_MCP_SERVER_JS },
+      ],
+    };
+    // Compare booleans so a failed assertion cannot print the generated token.
+    expect(JSON.stringify(deliver(frozen)) === JSON.stringify(expected)).toBe(true);
+  });
+
+  it('delivers Antigravity files at the production path without args or frozen mutations', () => {
+    const frozen = deepFreeze({ ...frozenSpec(), command: 'agy', args: ['--print', 'prompt'] });
+    const before = JSON.stringify(frozen);
+    const filled = withRetrievalDelivery(
+      frozen,
+      { url: URL_OK, token: TOKEN },
+      {
+        cli: 'antigravity',
+        ragEnabled: true,
+      },
+    );
+    expect(filled.args).toEqual(frozen.args);
+    expect(filled.args).not.toBe(frozen.args);
+    expect(filled.configFiles).not.toBe(frozen.configFiles);
+    expect(JSON.stringify(frozen) === before).toBe(true);
+    const added = filled.configFiles!.slice(frozen.configFiles!.length);
+    expect(added.map((f) => f.containerPath)).toEqual([agyPath, RAG_MCP_SERVER_PATH]);
+    expect(added[0]!.content === expectedContent()).toBe(true);
+    expect(added[1]!.content === RAG_MCP_SERVER_JS).toBe(true);
+    const withoutConfig = {
+      ...filled,
+      configFiles: filled.configFiles!.filter((f) => f.containerPath !== agyPath),
+    };
+    for (const value of [TOKEN, URL_OK]) {
+      expect(added[0]!.content.split(value).length).toBe(2);
+      expect(JSON.stringify(withoutConfig).includes(value)).toBe(false);
+      expect(before.includes(value)).toBe(false);
+    }
+  });
+
+  it.each([agyPath, RAG_MCP_SERVER_PATH])(
+    'refuses Antigravity file conflict at %s',
+    (containerPath) => {
+      const frozen = deepFreeze({
+        ...frozenSpec(),
+        configFiles: [{ containerPath, content: 'existing' }],
+      });
+      const before = JSON.stringify(frozen);
+      expect(
+        code(() =>
+          withRetrievalDelivery(
+            frozen,
+            { url: URL_OK, token: TOKEN },
+            {
+              cli: 'antigravity',
+              ragEnabled: true,
+            },
+          ),
+        ),
+      ).toBe('delivery_conflict');
+      expect(JSON.stringify(frozen) === before).toBe(true);
+    },
+  );
 });

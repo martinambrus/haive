@@ -53,7 +53,11 @@ describe('approved runtime plan', () => {
       const config = buildMcpConfigForCli(egressProfile(transport).adapter as CliProviderName, [
         { name: 'haive-rag', command: 'node', args: [] },
       ]);
-      return !config || config.delivery !== 'bind' || !config.cliArgs?.length;
+      return (
+        !config ||
+        config.delivery !== 'bind' ||
+        (!config.cliArgs?.length && transport !== 'antigravity')
+      );
     },
   );
   function withTransport(s: Setup, transport: PolicyTransport) {
@@ -475,9 +479,20 @@ describe('approved runtime plan', () => {
     });
   });
 
+  it('plans Antigravity retrieval through the real runtime-cohort delivery check without execution', async () => {
+    const s = await setup();
+    enableRetrieval(s);
+    const runtime = withTransport(s, 'antigravity');
+    const result = await buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir);
+    expect(result.plan.runtime!.transport).toBe('antigravity');
+    expect(result.plan.runtime!.retrieval).toBe(true);
+    expect(result.plan.cohort.retrieval).toEqual(s.input.cohort.retrieval);
+    expect(result.plan.cohort.images.retrieval).toBe(runtime.images.retrieval);
+  });
+
   it('covers every unsupported retrieval transport', () => {
     expect(unsupportedRetrievalTransports).toEqual(
-      expect.arrayContaining(['codex-exec', 'codex-app-server', 'gemini', 'antigravity']),
+      expect.arrayContaining(['codex-exec', 'codex-app-server', 'gemini']),
     );
   });
 

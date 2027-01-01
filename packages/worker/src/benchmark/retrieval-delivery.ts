@@ -15,6 +15,8 @@ export class RetrievalDeliveryRefusal extends Error {
 }
 
 const MAX_TOKEN_CHARS = 4096;
+/** Production agy discovers its bound config without an argv flag. Keep this explicit. */
+const FILE_DISCOVERY_CLIS = new Set<CliProviderName>(['antigravity']);
 const OWNED_FLAGS = new Set(['mcp-config', 'strict-mcp-config']);
 /** A placeholder the dry delivery check signs nothing with; it only has to be a valid, non-empty token. */
 export const DRY_DELIVERY_TOKEN = 'dry-delivery-check';
@@ -66,7 +68,7 @@ export function withRetrievalDelivery(
   if (
     !config ||
     config.delivery !== 'bind' ||
-    !config.cliArgs?.length ||
+    (!config.cliArgs?.length && !FILE_DISCOVERY_CLIS.has(opts.cli)) ||
     servers.length !== 1 ||
     servers[0]!.name !== 'haive-rag'
   )
@@ -81,7 +83,7 @@ export function withRetrievalDelivery(
 
   return {
     ...frozen,
-    args: [...frozen.args, ...config.cliArgs],
+    args: [...frozen.args, ...(config.cliArgs ?? [])],
     configFiles: [
       ...files,
       { containerPath: config.path, content: config.content },
