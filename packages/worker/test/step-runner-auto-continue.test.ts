@@ -2469,7 +2469,12 @@ describe('App session stale preview', () => {
       const answers = { commit: true, commitMessage: 'Keep my edits', push: true };
       const old = { head: 'head', ref: 'refs/heads/main', tree: 'old', paths: ['a.txt'] };
       const fresh = { ...old, tree: 'fresh' };
-      const detected = { hasGit: true, hasOrigin: true, commitPreview: old };
+      const detected = {
+        hasGit: true,
+        hasOrigin: true,
+        commitPreview: old,
+        liveBrowser: { available: false },
+      };
       Object.assign(state.taskStepRow, {
         stepId: runAppReadyStep.metadata.id,
         rerunGeneration: 2,
@@ -2514,7 +2519,9 @@ describe('App session stale preview', () => {
       const result = await run(state, step, answers);
       expect(result.status).toBe('waiting_form');
       expect(apply).toHaveBeenCalledOnce();
-      expect(detect).toHaveBeenLastCalledWith(expect.objectContaining({ appSessionReopen: true }));
+      expect(detect).toHaveBeenLastCalledWith(
+        expect.objectContaining({ appSessionReopen: true, previousBrowserAvailable: false }),
+      );
       expect(state.taskStepRow).toMatchObject({
         waitingStartedAt: expect.any(Date),
         formValues: null,
@@ -2533,6 +2540,7 @@ describe('App session stale preview', () => {
         push: false,
         commitMessage: 'chore: run-app session edits',
       });
+      expect(state.appSessionEvent?.payload).toMatchObject({ previousBrowserAvailable: false });
       expect(state.appSessionEvent?.payload).not.toHaveProperty('defaults');
     },
   );

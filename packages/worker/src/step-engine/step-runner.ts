@@ -32,7 +32,10 @@ import {
 import { classifierPolicy } from './steps/workflow/_insight-auto.js';
 import { DataEdgePlanError } from '@haive/shared/data-edge-plan';
 import { assertRequiredRoleInputs } from './module-role-read.js';
-import type { AppSessionDetectContext } from './steps/run-app/99-run-app-ready.js';
+import type {
+  AppSessionDetectContext,
+  RunAppReadyDetect,
+} from './steps/run-app/99-run-app-ready.js';
 import { browserSetupPreAnswer, publishBrowserSetup } from './steps/workflow/08a-browser-setup.js';
 import { publishInsightStep } from './steps/workflow/_insight-continuation.js';
 import type { InsightReviseContinuation } from '@haive/shared/step';
@@ -2761,11 +2764,24 @@ function reopenFormNotice(err: ReopenStepFormError): string | undefined {
 }
 
 // A runtime refusal can interrupt the refresh after the old preview was consumed.
-// Only the warning survives. The refreshed preview needs fresh choices.
+// Keep the warning and desktop state, since the refreshed preview needs fresh choices.
 const APP_SESSION_REOPEN_EVENT = 'step.app_session_reopen';
 
-function appSessionReopenContext(ctx: StepContext): AppSessionDetectContext {
-  return { ...ctx, appSessionReopen: true };
+interface AppSessionReopen {
+  notice?: string;
+  previousBrowserAvailable?: boolean;
+}
+
+function appSessionReopenContext(
+  ctx: StepContext,
+  session?: AppSessionReopen,
+): AppSessionDetectContext {
+  if (!session) return ctx;
+  return {
+    ...ctx,
+    appSessionReopen: true,
+    previousBrowserAvailable: session.previousBrowserAvailable,
+  };
 }
 
 async function heldAppSessionReopen(db: Database, row: TaskStepRow) {
@@ -2785,7 +2801,7 @@ async function heldAppSessionReopen(db: Database, row: TaskStepRow) {
     orderBy: desc(schema.taskEvents.createdAt),
     columns: { payload: true },
   });
-  const held = event?.payload as { notice: string; rerunGeneration: number } | undefined;
+  const held = event?.payload as (AppSessionReopen & { rerunGeneration: number }) | undefined;
   return held && held.rerunGeneration === row.rerunGeneration ? held : undefined;
 }
 
@@ -3249,9 +3265,9 @@ export async function holdReopenedForm(
   at: Date,
   nextGeneration?: number,
   ctx?: StepContext,
-  options?: { error: ReopenStepFormError; appSessionNotice?: string },
+  options?: { error: ReopenStepFormError; appSession?: AppSessionReopen },
 ): Promise<unknown> {
-  const { error, appSessionNotice } = options ?? {};
+  const { error, appSession } = options ?? {};
   const pin =
     nextGeneration == null
       ? undefined
@@ -3294,12 +3310,12 @@ export async function holdReopenedForm(
       },
       nextGeneration == null ? undefined : nextGeneration - 1,
     );
-    if (appSessionNotice) {
+    if (appSession) {
       await tx.insert(schema.taskEvents).values({
         taskId: held.taskId,
         taskStepId: held.id,
         eventType: APP_SESSION_REOPEN_EVENT,
-        payload: { notice: appSessionNotice, rerunGeneration: held.rerunGeneration },
+        payload: { ...appSession, rerunGeneration: held.rerunGeneration },
       });
     }
     return held.detectOutput;
@@ -4652,7 +4668,7 @@ async function advanceStepWithinNonce(
         retryPhase = 'detect';
         try {
           detected = stepDef.detect
-            ? await stepDef.detect(heldSession ? appSessionReopenContext(ctx) : ctx)
+            ? await stepDef.detect(appSessionReopenContext(ctx, heldSession))
             : null;
           const previousHead = retry?.kbBaseline?.head ?? retry?.kbAfter?.head;
           if (
@@ -5500,7 +5516,14 @@ async function advanceStepWithinNonce(
               ? (current.rerunGeneration ?? 0) + 1
               : undefined;
             const notice = reopenFormNotice(applyErr);
-            const appSession = meta.id === '99-run-app-ready';
+            const appSession =
+              meta.id === '99-run-app-ready'
+                ? {
+                    notice,
+                    previousBrowserAvailable: (detected as RunAppReadyDetect | null)?.liveBrowser
+                      ?.available,
+                  }
+                : undefined;
             const retainedDetection = await holdReopenedForm(
               db,
               current.id,
@@ -5508,10 +5531,7 @@ async function advanceStepWithinNonce(
               new Date(),
               nextGeneration,
               ctx,
-              {
-                error: applyErr,
-                appSessionNotice: appSession ? notice : undefined,
-              },
+              { error: applyErr, appSession },
             );
             if (nextGeneration != null) {
               current = { ...current, rerunGeneration: nextGeneration };
@@ -5519,8 +5539,7 @@ async function advanceStepWithinNonce(
             }
             retryPhase = 'detect';
             const refreshedDetected =
-              retainedDetection ??
-              (await stepDef.detect(appSession ? appSessionReopenContext(ctx) : ctx));
+              retainedDetection ?? (await stepDef.detect(appSessionReopenContext(ctx, appSession)));
             retryPhase = 'form';
             if (stepDef.prepareForm) {
               await stepDef.prepareForm(ctx, refreshedDetected, llmOutput);

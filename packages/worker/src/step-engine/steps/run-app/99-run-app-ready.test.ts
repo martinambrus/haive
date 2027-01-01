@@ -125,6 +125,31 @@ describe('run-app ready gate runtime bring-up', () => {
     },
   );
 
+  it.each(['ddev', 'app-runner'])(
+    'retries a failed %s desktop on reopen without navigating and warns until it starts',
+    async (mode) => {
+      m.ensureAppServing.mockResolvedValue({ mode, url: 'http://app.local', handle: {} });
+      m.desktop.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error());
+      const first = await detect();
+      expect(first.liveBrowser?.available).toBe(false);
+      const reopen = {
+        ...ctx,
+        appSessionReopen: true,
+        previousBrowserAvailable: first.liveBrowser!.available,
+      };
+      const failed = await runAppReadyStep.detect!(reopen);
+      expect(failed.liveBrowser?.available).toBe(false);
+      expect(runAppReadyStep.form!(ctx, failed)!.description).toContain('browser could not start');
+      const recovered = await runAppReadyStep.detect!(reopen);
+      expect(recovered.liveBrowser?.available).toBe(true);
+      expect(runAppReadyStep.form!(ctx, recovered)!.description).not.toContain(
+        'browser could not start',
+      );
+      expect(m.desktop).toHaveBeenCalledTimes(3);
+      expect(m.navigate).not.toHaveBeenCalled();
+    },
+  );
+
   it('defers a database access configuration outage', async () => {
     readTask.mockResolvedValueOnce({ exposeDbPort: true });
     const read = vi

@@ -68,9 +68,11 @@ const FALLBACK_GIT_IDENTITY = {
 export interface AppSessionDetectContext extends StepContext {
   /** A preview refresh stays in the same session, even after a runtime deferral. */
   appSessionReopen?: boolean;
+  /** Older reopen events have no record of the desktop start. */
+  previousBrowserAvailable?: boolean;
 }
 
-interface RunAppReadyDetect {
+export interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
@@ -156,7 +158,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     let mode: RunAppReadyDetect['mode'] = 'none';
     let runtimeFailed = false;
     let restoreRefusal: string | undefined;
-    let desktopReady = false;
+    let desktopReady = ctx.appSessionReopen === true && ctx.previousBrowserAvailable !== false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
     try {
@@ -171,27 +173,31 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
-      // On review refresh the VNC bridge reuses the live desktop. Leave a missing
-      // desktop to the bridge too, so it opens the app when it starts Chromium.
-      const openDesktop = !directAccess && !ctx.appSessionReopen;
+      // A failed start can leave VNC reachable without Chromium. Retry that start
+      // on refresh, but never navigate away from the user's page.
+      const openDesktop = !directAccess && !desktopReady;
       if (openDesktop && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
         desktopReady = true;
-        await runnerExec(
-          runtime.handle,
-          `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
-          {
-            timeoutMs: 60_000,
-          },
-        );
+        if (!ctx.appSessionReopen) {
+          await runnerExec(
+            runtime.handle,
+            `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
+            {
+              timeoutMs: 60_000,
+            },
+          );
+        }
       } else if (openDesktop && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
         desktopReady = true;
-        await appRunnerExec(
-          runtime.handle,
-          `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
-          { timeoutMs: 60_000 },
-        );
+        if (!ctx.appSessionReopen) {
+          await appRunnerExec(
+            runtime.handle,
+            `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
+            { timeoutMs: 60_000 },
+          );
+        }
       }
     } catch (err) {
       if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
@@ -327,8 +333,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       liveBrowser:
         mode !== 'none' && (!directAccess || mode !== 'host')
           ? {
-              available:
-                directAccess || mode === 'host' || ctx.appSessionReopen === true || desktopReady,
+              available: directAccess || mode === 'host' || desktopReady,
               appUrl,
               mailpitUrl,
             }
