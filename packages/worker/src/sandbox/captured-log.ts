@@ -34,10 +34,12 @@ export async function collectCapturedLog(
   let incomplete = false;
   const identityLines = new Map<string, string>();
   const finishLine = () => {
-    const label = AGY_MODEL_LABEL_RE.exec(line)?.[1];
-    if (!incomplete && label !== undefined && !identityLines.has(label)) {
-      if (identityLines.size === maxIdentityLines) incomplete = true;
-      else identityLines.set(label, line);
+    for (const match of line.matchAll(new RegExp(AGY_MODEL_LABEL_RE.source, 'gi'))) {
+      const label = match[1];
+      if (!incomplete && label !== undefined && !identityLines.has(label)) {
+        if (identityLines.size === maxIdentityLines) incomplete = true;
+        else identityLines.set(label, match[0]);
+      }
     }
     line = '';
   };

@@ -147,3 +147,20 @@ it('keeps only the bounded prefix of an overlong line and resumes after its newl
     match: 'differs',
   });
 });
+
+it('keeps every distinct label on one line, including after a repeated first label', async () => {
+  const first = label('Gemini Neon (High)').trimEnd();
+  const result = await capture(first + '\n' + first + ' ' + label('Gemini Helium (High)'));
+  expect(identity(result)).toMatchObject({
+    rawLabels: ['Gemini Neon (High)', 'Gemini Helium (High)'],
+    match: 'differs',
+  });
+});
+it('counts every label on a single line against the distinct cap', async () => {
+  const result = await capture(
+    label('Gemini Neon (High)').trimEnd() + ' ' + label('Gemini Helium (High)'),
+    { captureLogLimits: { maxIdentityLines: 1 } },
+  );
+  expect(result.capturedModelLog).toBeNull();
+  expect(warning).toHaveBeenCalledTimes(1);
+});
