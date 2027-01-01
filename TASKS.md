@@ -2153,6 +2153,12 @@ status: DONE, MERGED 2027-01-01T12:28:01Z as #1960 (`d3c22ac72`; Codex build and
 
 Leftovers (T1042 reviews, verified): (1) a cut 08a pass that also says `visual_verdict: "UNSTYLED"` is treated as no failure, so it gets no fix round and gate 2 does not show the verdict, though it still defaults to Reject (`08a-browser-verify.ts` ~:1412-1413; fix: exclude `UNSTYLED` from `cutPassWithoutFailures`), low; (2) a complete 08a pass followed by an ambiguous unfinished restatement still starts an implementation fix round (`readsAsReport` returns null, `selected` is null), PRE-EXISTING, low; (3) the gate 2 detail when a partial reviewer and other causes coexist is fixed. Other parser shapes are on T1041 (l), (m).
 
+### T1047 · fix · an unreadable secret-sweep reply reads as "no findings"
+
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T13:04Z · filed: 2027-01-01T13:04Z by TASKS_02@ACTIVIT21 · found: T1041b reviews (both the Codex report and the xhigh review, verified in code) · kind: fix · priority: P2
+
+`parseSweepReport` (`packages/worker/src/step-engine/steps/onboarding/07_7-secret-sweep.ts` ~:440-480) falls back to `{ findings: [], dismissed: [] }` when the sweeper's reply cannot be read (`?? { findings: [], dismissed: [] }` ~:479). Every other reviewer marks an unreadable reply incomplete, and its gate defaults to Reject (T1036-T1042). Here an unreadable reply has the same shape as a clean sweep. `unruledCandidates` then lists every deterministic hit as unruled, which may be the only signal, and a sweep with no deterministic hits shows nothing. PRE-EXISTING, consequential. Validate first: what the 07_7 form and its gate show for an unreadable reply, with and without candidates. Direction: carry an `unreadable` flag (or null) so the form says the sweep could not be read and offers Retry, as 06_5 does; never render it as a clean sweep. See `docs/architecture/secret-sweep.md` before changing it.
+
 ### T1046 · feature · Benchmark transport for Grok (model comparison arm)
 
 status: [parked: waits for the T836 Antigravity and Ollama arms] (owner decision 202, 2027-01-01T11:02Z: run those first, build this afterwards, then add the Grok arm) · kind: feature · found: T836 scoping · priority: P3
