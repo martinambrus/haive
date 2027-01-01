@@ -165,16 +165,10 @@ describe('agent report selection', () => {
     expect(report(text)).toMatchObject({ value: { verdict: 'REQUEST_CHANGES' }, repaired: true });
   });
 
-  it.each([
-    '{verdict: "REQUEST_CHANGES", findings: []}',
-    "{'verdict': 'REQUEST_CHANGES', 'findings': []}",
-  ])('only considers the nonstandard final object on opt-in for %s', (final) => {
-    const text = [draft, final].join('\n');
+  it('keeps the draft when the final report starts with a bare key (known limit)', () => {
+    const text = [draft, '{verdict: "REQUEST_CHANGES", findings: []}'].join('\n');
     expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
-    expect(report(text)).toEqual({
-      value: { verdict: 'REQUEST_CHANGES', findings: [] },
-      repaired: true,
-    });
+    expect(report(text)).toEqual(clean);
   });
 
   it('does not offer prose braces to the guard', () => {

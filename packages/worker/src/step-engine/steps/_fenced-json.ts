@@ -22,11 +22,11 @@ import { jsonrepair } from 'jsonrepair';
  * ignored. Tracks only the open char's bracket type; the other bracket type is
  * always balanced within a valid JSON value, so it can be skipped.
  */
-export function findBalancedEnd(text: string, openIdx: number, singleQuotes = false): number {
+export function findBalancedEnd(text: string, openIdx: number): number {
   const open = text[openIdx];
   const close = open === '[' ? ']' : '}';
   let depth = 0;
-  let quote = '';
+  let inString = false;
   let escape = false;
   for (let i = openIdx; i < text.length; i++) {
     const c = text[i];
@@ -34,12 +34,12 @@ export function findBalancedEnd(text: string, openIdx: number, singleQuotes = fa
       escape = false;
       continue;
     }
-    if (quote) {
+    if (inString) {
       if (c === '\\') escape = true;
-      else if (c === quote) quote = '';
+      else if (c === '"') inString = false;
       continue;
     }
-    if (c === '"' || (singleQuotes && c === "'")) quote = c;
+    if (c === '"') inString = true;
     else if (c === open) depth++;
     else if (c === close) {
       depth--;
@@ -83,16 +83,15 @@ export function extractFencedJsonObjects(text: string): string[] {
   return scanJsonObjects(text).objects;
 }
 
-function scanJsonObjects(text: string, agentReport = false) {
+function scanJsonObjects(text: string) {
   const out: string[] = [];
-  // Require a colon after a bare key so globs and template expressions stay prose.
-  const candidateRe = agentReport ? /\{\s*(?:["']|[\w$]+\s*:)/g : /\{\s*"/g;
+  const candidateRe = /\{\s*"/g;
   let cursor = 0;
   while (cursor < text.length) {
     candidateRe.lastIndex = cursor;
     const m = candidateRe.exec(text);
     if (!m) break;
-    const end = findBalancedEnd(text, m.index, agentReport);
+    const end = findBalancedEnd(text, m.index);
     if (end < 0) return { objects: out, tail: text.slice(m.index) };
     out.push(text.slice(m.index, end + 1));
     cursor = end + 1;
@@ -218,7 +217,7 @@ export function parseJsonLooseValidated<T>(
   options?: { agentReport: boolean },
 ): T | null {
   let last: T | null = null;
-  const { objects, tail } = scanJsonObjects(text, options?.agentReport);
+  const { objects, tail } = scanJsonObjects(text);
   for (const slice of objects) {
     const candidate = parseCandidate(slice);
     if (candidate === null || candidate.value === null) continue;

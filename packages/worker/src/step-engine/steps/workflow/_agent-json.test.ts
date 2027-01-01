@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentJson, parseReviewJson, selectAgentReport } from './_agent-json.js';
 import { specAuditStep } from './04a-spec-audit.js';
 import { parseCodeAuditFindings } from './08c2-code-audit.js';
 import { parseSimplifierOutput, parseFixupOutput } from './07a-code-simplify.js';
@@ -176,18 +176,23 @@ describe('final workflow reports', () => {
   });
 
   it.each([
-    '{verdict: "REQUEST_CHANGES", findings: []}',
-    "{'verdict': 'REQUEST_CHANGES', 'findings': []}",
-  ])('selects %s after the draft and ignores trailing prose', (final) => {
-    const text = [draft, final, 'src/{a,b}.ts and ${x}'].join('\n');
-    expect(parseAgentJson(text, (value) => value)).toEqual(JSON.parse(draft));
-    expect(review(text)).toEqual({ verdict: 'REQUEST_CHANGES', findings: [] });
+    'The handler returns `{ findings: [] }` when empty.',
+    "```ts\nreturn { verdict: 'APPROVE', findings: [] };\n```",
+    "```ts\nexpect(out).toEqual({ verdict: 'APPROVE' });\n```",
+    '```ts\nreturn { findings: rows, total: rows.length };\n```',
+    "The fixture holds `{'verdict': 'APPROVE'}`.",
+  ])('keeps the blocking review before quoted code %s', (code) => {
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"sqli"}]}';
+    expect(review([final, code].join('\n'))).toEqual(JSON.parse(final));
   });
 
-  it('keeps braces inside single-quoted findings within the report', () => {
-    const final = "{'verdict':'REQUEST_CHANGES','findings':[{'issue':'extra } here'}]}";
-    expect(review([draft, final].join('\n'))).toMatchObject({
-      findings: [{ issue: 'extra } here' }],
-    });
+  it('ignores a refutation example after the actual decision', () => {
+    const text = '{"refuted":false}\nThe fixture holds `{ refuted: true, evidence: "a.ts:12" }`.';
+    expect(selectAgentReport(text, ['refuted'])).toEqual({ refuted: false });
+  });
+
+  it('reads past apostrophes in quoted code before a complete review', () => {
+    const final = '{"verdict":"REQUEST_CHANGES"}';
+    expect(review([draft, `{"a": 1 /* don't */}`, final].join('\n'))).toEqual(JSON.parse(final));
   });
 });
