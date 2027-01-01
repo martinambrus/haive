@@ -220,7 +220,9 @@ function fixture(rows: Row[], review = false) {
   let fault: ((table: unknown, patch: Row) => void) | undefined;
   const checkpoints: string[] = [];
   const operations: { kind: 'lock' | 'write'; table: unknown }[] = [];
-  const history = vi.fn(async () => events);
+  const history = vi.fn(async (opts?: any) =>
+    events.filter((event) => !opts?.where || matches(opts.where, event)),
+  );
   const db: any = {
     transaction: async (fn: any) => {
       const snapshot = [...tables].map(([t, rs]) => [t, structuredClone(rs)] as const);
@@ -1315,6 +1317,96 @@ describe('DAG branches shadowed by tags', () => {
   function freshIssue(key: string) {
     return issue(key, { outcome: 'pending', worktreePath: null, branchName: null });
   }
+
+  describe('DAG worktree adoption', () => {
+    it.each([false, true])(
+      'refuses local edits before dispatch and preserves both files (path recorded=%s)',
+      async (recorded) => {
+        const dir = path.join(root, '.haive/worktrees/feature--A');
+        await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+        await writeFile(path.join(dir, 'earlier'), 'modified');
+        await writeFile(path.join(dir, 'local'), 'untracked');
+        const h = fixture([
+          recorded ? issue('A', { outcome: 'pending', worktreePath: dir }) : freshIssue('A'),
+        ]);
+        h.ctx.repoPath = root;
+        const refusal = /\.haive\/worktrees\/feature--A.*preserve.*commit.*move.*aside.*retry/i;
+        await expect(h.run()).rejects.toThrow(refusal);
+        expect(h.rows[0]).toMatchObject({
+          outcome: 'failed_unrecoverable',
+          errorMessage: expect.stringMatching(refusal),
+        });
+        expect(h.enqueued).toEqual([]);
+        expect(await git('-C', dir, 'status', '--porcelain')).toBe('M earlier\n?? local');
+        expect(await git('-C', dir, 'diff', '--cached', '--name-only')).toBe('');
+        expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('modified');
+        expect(await readFile(path.join(dir, 'local'), 'utf8')).toBe('untracked');
+        expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
+        expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
+      },
+    );
+
+    it('commits prior coder edits in the checkout this task created', async () => {
+      const first = fixture([freshIssue('A')]);
+      first.ctx.repoPath = root;
+      await first.run();
+      const dir = first.rows[0]!.worktreePath;
+      await writeFile(path.join(dir, 'earlier'), 'modified');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      const retry = fixture([freshIssue('A')]);
+      retry.ctx.repoPath = root;
+      retry.events.push(...first.events);
+      await retry.run();
+      expect(retry.enqueued).toHaveLength(1);
+      Object.assign(retry.invocations[0]!, {
+        startedAt: new Date(),
+        endedAt: new Date(),
+        exitCode: 0,
+        parsedOutput: { issue_id: 'A', outcome: 'completed', files_modified: [] },
+      });
+      expect((await retry.run()).resolved).toBe(true);
+      expect(retry.rows[0]!.mergeStatus).toBe('clean');
+      for (const ref of ['refs/heads/feature--A', 'HEAD']) {
+        expect(await git('show', `${ref}:earlier`)).toBe('modified');
+        expect(await git('show', `${ref}:local`)).toBe('untracked');
+      }
+    });
+
+    it('dispatches in a clean pre-deploy checkout without a journal', async () => {
+      const dir = path.join(root, '.haive/worktrees/feature--A');
+      await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+      const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+      h.ctx.repoPath = root;
+      await h.run();
+      expect(h.enqueued).toHaveLength(1);
+    });
+
+    it('refuses an untracked file in a replacement at the same path and branch', async () => {
+      const first = fixture([freshIssue('A')]);
+      first.ctx.repoPath = root;
+      await first.run();
+      const dir = first.rows[0]!.worktreePath;
+      await git('worktree', 'move', dir, dir + '-old');
+      await git('-C', dir + '-old', 'switch', '--detach');
+      await git('worktree', 'add', dir, 'feature--A');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+      h.ctx.repoPath = root;
+      h.events.push(...first.events);
+      await expect(h.run()).rejects.toThrow(/preserve.*retry/i);
+      expect(h.enqueued).toEqual([]);
+    });
+
+    it('refuses adoption when Git cannot verify a tracked file', async () => {
+      const dir = path.join(root, '.haive/worktrees/feature--A');
+      await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+      await git('-C', dir, 'update-index', '--assume-unchanged', 'earlier');
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      await expect(h.run()).rejects.toThrow(/cannot confirm.*clean.*retry/i);
+      expect(h.enqueued).toEqual([]);
+    });
+  });
 
   it('recovers ownership after a restart between Git add and path publication', async () => {
     const h = fixture([freshIssue('A')]);
