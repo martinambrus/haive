@@ -337,7 +337,7 @@ larger than the exact prompt is shown unclamped and flagged `exceedsPrompt`.
 **Estimates are characters / 4 and labelled so.** `weightedChars` is characters times the turns a result
 stayed in context before compaction: repeated exposure, not billed tokens (cache reads dominate real
 spend). Unknown is null and renders as a dash, a known zero as `≈0`, never the other way round.
-When only unweighted runs read files, the headline shows a dash and explains why. The rollup
+When only unweighted runs read files, the headline and the `otherPaths`, `overflow` and `multiFile` buckets show a dash, and the headline explains why. The rollup
 counts reads on weighted runs separately because a read can spend zero turns in context. That
 read still supports a known zero, as does a window with weighted runs and no reads. A share's
 n is the repository's weighted runs; below `MIN_SAMPLES_FOR_TREND` it renders `n=` instead of a

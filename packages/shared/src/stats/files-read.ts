@@ -231,6 +231,10 @@ export function buildFilesRead(
     }))
     .sort((a, b) => b.total - a.total || providerOrder(a.provider, b.provider));
 
+  const fileReads = sum((g) => g.fileReads);
+  const fileChars = sum((g) => g.fileChars);
+  // A weighted read can spend zero turns in context, so check the read count, not the weight.
+  const onlyUnweightedReads = fileReads > 0 && !groups.some((g) => g.weightedFileReads > 0);
   const W = coverage.weighted;
   const T = sum((g) => g.weightedChars);
   const estimate = (part: number | null): number | null =>
@@ -241,7 +245,7 @@ export function buildFilesRead(
     sufficient: hasEnoughSamples(W),
   });
   const bucket = (reads: number, chars: number, weighted: number): FilesReadBucket => {
-    const part = W > 0 ? weighted : null;
+    const part = W > 0 && !onlyUnweightedReads ? weighted : null;
     return { reads, chars, estimatedTokens: estimate(part), share: shareOf(part) };
   };
 
@@ -263,11 +267,6 @@ export function buildFilesRead(
   const multiReads = sum((g) => g.multiFileReads);
   const multiChars = sum((g) => g.multiFileChars);
   const multiWeighted = sum((g) => g.multiFileWeightedChars);
-  const fileReads = sum((g) => g.fileReads);
-  const fileChars = sum((g) => g.fileChars);
-  // A read can spend zero turns in context, so only the read count tells us whether
-  // the weighted runs cover any of the reads beside the headline estimate.
-  const onlyUnweightedReads = fileReads > 0 && !groups.some((g) => g.weightedFileReads > 0);
   const rowSum = (pick: (r: FilesReadPathRow) => number | null): number =>
     ranked.reduce((acc, r) => acc + (pick(r) ?? 0), 0);
 

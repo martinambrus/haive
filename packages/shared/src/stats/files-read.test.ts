@@ -158,7 +158,7 @@ describe('buildFilesRead estimates and shares', () => {
 });
 
 describe('buildFilesRead unknown weight', () => {
-  it('withholds the headline when all reads came from runs without a known weight', () => {
+  it('withholds the headline and bucket estimates when all reads came from runs without a known weight', () => {
     const out = buildFilesRead(
       rollup(
         [],
@@ -171,12 +171,23 @@ describe('buildFilesRead unknown weight', () => {
             observable: 31,
             fileReads: 69,
             fileChars: 353_368,
+            overflowReads: 2,
+            overflowOmitted: 1,
+            overflowRuns: 1,
+            multiFileReads: 1,
+            multiFileRuns: 1,
           }),
         ],
+        1,
       ),
     );
     expect(out.coverage).toMatchObject({ weighted: 36, observable: 67 });
     expect(out.totals).toEqual({ fileReads: 69, fileChars: 353_368, estimatedTokens: null });
+    expect(out).toMatchObject({
+      otherPaths: { reads: 66, estimatedTokens: null },
+      overflow: { reads: 2, estimatedTokens: null },
+      multiFile: { reads: 1, estimatedTokens: null },
+    });
   });
 
   it('keeps a genuine zero for a weighted read alongside unweighted reads in the same group', () => {
