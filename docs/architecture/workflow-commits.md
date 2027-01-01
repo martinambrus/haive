@@ -333,8 +333,8 @@ Gate 3 shares Run app's flag check before building the diff. Detect saves the pr
 including rename sources. Before the real add, even on unattended and root-mode submits, the
 check covers those paths plus the staged paths (staged only for older forms). Unrelated flags
 are left alone. The refusal names up to eight paths, counts the rest and gives two
-`git update-index` commands covering every flagged path, each quoted for the shell, in the repository Terminal,
-targeting the linked worktree's own index when present. Submitting a refused preview always
+`git update-index` commands to run in the repository Terminal. They cover every flagged path, each
+quoted for the shell, and target the linked worktree's own index when present. Submitting a refused preview always
 reopens the form for a fresh review, regardless of the commit box. Once the preview succeeds,
 `rerunPreForm` runs the message generation skipped during refusal. Ordinary staging or committing
 in the terminal between park and submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
