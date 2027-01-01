@@ -1,3 +1,5 @@
+import { unknownDelivery } from '@haive/shared/delivered-size';
+import { preparedDelivery } from './steps/workflow/_change-size.js';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { KnowledgeCommitRefusedError, KnowledgeRevertError } from './steps/workflow/_kb-commit.js';
 import { knowledgeRetry, resetRunApprovalForRetry } from '@haive/shared/knowledge-paths';
@@ -5962,8 +5964,23 @@ async function advanceStepWithinNonce(
         return (meta.id === INSIGHT_STEP || meta.id === '10-gate-3-commit') &&
           ((output as { continuation?: unknown } | null)?.continuation ||
             (output as { insightCheckpoint?: unknown } | null)?.insightCheckpoint)
-          ? publishInsightStep(ctx, patch)
-          : updateRow(db, current.id, patch);
+          ? publishInsightStep(ctx, patch, preparedDelivery(ctx))
+          : meta.id === '10-gate-3-commit'
+            ? updateOwnedStep(
+                db,
+                current.id,
+                patch,
+                ctx.rerunGeneration ?? 0,
+                preparedDelivery(ctx) ??
+                  unknownDelivery({
+                    taskId: ctx.taskId,
+                    taskStepId: ctx.taskStepId,
+                    generation: ctx.rerunGeneration ?? 0,
+                    epoch: ctx.epoch ?? 0,
+                    round: ctx.round,
+                  }),
+              )
+            : updateRow(db, current.id, patch);
       };
       const finalize = async (patch: UpdatePatch) => {
         try {

@@ -47,6 +47,7 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'guidance.injection_missed',
   'change_size.measured',
   'change_size.delivered',
+  'change_size.delivery_invalidated',
   'fix_loop.attempt',
   'fix_loop.attempt_scored',
   'insight.batch',

@@ -1,3 +1,4 @@
+import type { DeliveredSize } from '@haive/shared/delivered-size';
 import { lockOwnedStep, StepSupersededError, updateOwnedStep } from '../../step-ownership.js';
 import { and, asc, desc, eq, gte, lte, isNull, notInArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -116,6 +117,7 @@ export async function activeInsightContinuation(
 export async function publishInsightStep(
   ctx: import('../../step-definition.js').StepContext,
   patch: Parameters<typeof updateOwnedStep>[2],
+  delivery?: DeliveredSize,
 ): Promise<typeof schema.taskSteps.$inferSelect> {
   ctx.throwIfCancelled();
   return ctx.db.transaction(async (tx) => {
@@ -176,6 +178,6 @@ export async function publishInsightStep(
         })
         .where(eq(schema.taskEvents.id, event.id));
     }
-    return updateOwnedStep(tx, ctx.taskStepId, patch);
+    return updateOwnedStep(tx, ctx.taskStepId, patch, ctx.rerunGeneration ?? 0, delivery);
   });
 }

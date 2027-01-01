@@ -1,3 +1,4 @@
+import { invalidateDeliveries } from '@haive/shared/delivery-events';
 import { knowledgeRetry } from '@haive/shared/knowledge-paths';
 import { keepLegacyUploadImport } from '@haive/shared/legacy-upload-import';
 import {
@@ -265,6 +266,7 @@ export async function resetStepAndDownstream(
       // Epoch-only demotion does not call this helper and keeps its park.
       await supersedeClaimParks(tx, taskId, held);
       await keepLegacyUploadImport(tx, taskId, held);
+      await invalidateDeliveries(tx, taskId, held, now.toISOString());
       for (const r of held) {
         const c = computeFoldContribution(r, now.getTime());
         await tx
