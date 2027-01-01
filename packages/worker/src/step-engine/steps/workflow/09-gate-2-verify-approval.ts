@@ -1535,7 +1535,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         status: 'info',
         statusLabel: cAudit.incomplete ? 'INCOMPLETE' : caCoverage ? 'PARTIAL' : 'ADVISORY',
         detail: cAudit.incomplete
-          ? 'The audit output could not be read; this audit is incomplete.'
+          ? `The audit output could not be read; this audit is incomplete.${caCoverage ? ` (${caCoverage})` : ''}`
           : caCoverage
             ? `${cAudit.findings.length} finding(s); ${caCoverage}`
             : `${cAudit.findings.length} finding(s)`,

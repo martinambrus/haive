@@ -338,6 +338,19 @@ describe('gate-2 status summary', () => {
     expect(decisionDefault(d)).toBe('approve');
   });
 
+  it('keeps the coverage gap visible in the detail of an incomplete broad audit', () => {
+    const d = baseDetect({
+      codeAudit: {
+        incomplete: true,
+        findings: [],
+        coverage: { listed: 100, total: 150, truncated: true },
+      },
+    });
+    const audit = row(d, 'Code audit (broad)');
+    expect(audit?.statusLabel).toBe('INCOMPLETE');
+    expect(audit?.detail).toContain('only 100 of 150 changed files');
+  });
+
   it('still renders no audit row when the audit was complete and clean', () => {
     const d = baseDetect({
       codeAudit: { findings: [], coverage: { listed: 12, total: 12, truncated: false } },
