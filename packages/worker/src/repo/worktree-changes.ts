@@ -25,11 +25,14 @@ export async function worktreeGone(worktreePath: string): Promise<boolean> {
   }
 }
 
+// Pin every read to this checkout so Git cannot discover a parent if .git disappears after lstat.
+const CHECKOUT_ARGS = ['--no-optional-locks', '--git-dir=.git', '--work-tree=.'];
+
 /** Whether git was told not to check some tracked file (assume-unchanged, which core.ignoreStat
  *  sets, or skip-worktree): status never sees an edit there. null when git cannot list them. A
  *  checked-out submodule's own listing is read with the rest of it, by `nestedCheckoutDirty`. */
 async function hasUncheckedEntries(worktreePath: string): Promise<boolean | null> {
-  const listed = await gitRun(worktreePath, ['--no-optional-locks', 'ls-files', '-v', '-z']);
+  const listed = await gitRun(worktreePath, [...CHECKOUT_ARGS, 'ls-files', '-v', '-z']);
   if (listed.code !== 0) return null;
   return listed.stdout.split('\0').some((entry) => /^([a-z]|S) /.test(entry));
 }
@@ -41,12 +44,9 @@ async function dirtyGitlinks(
   worktreePath: string,
   known: ReadonlySet<string>,
 ): Promise<string[] | null> {
-  const listed = await gitRun(
-    worktreePath,
-    ['--no-optional-locks', 'ls-files', '-s', '-z'],
-    undefined,
-    { encoding: 'latin1' },
-  );
+  const listed = await gitRun(worktreePath, [...CHECKOUT_ARGS, 'ls-files', '-s', '-z'], undefined, {
+    encoding: 'latin1',
+  });
   if (listed.code !== 0) return null;
   const { anchor, prefix } = workspaceAnchor(worktreePath);
   const dirty: string[] = [];
@@ -75,11 +75,20 @@ export async function readUncommittedChanges(
   worktreePath: string,
   listLimit = 20,
 ): Promise<UncommittedChanges | null> {
+  const { anchor, prefix } = workspaceAnchor(worktreePath);
+  try {
+    const entry = await lstatNoFollow(anchor, `${prefix}.git`, { strict: true });
+    if (!entry) return (await worktreeGone(worktreePath)) ? { count: 0, paths: [] } : null;
+    if (entry.kind !== 'file' && entry.kind !== 'directory') return null;
+  } catch {
+    return null;
+  }
+
   // A repository that trusts less stat data than git's defaults would hide a same-size rewrite.
   // Case folding would hide an untracked FILE beside a tracked file even on a case-sensitive
   // filesystem, and a monitor or an untracked cache can report a stale view of the tree.
   const status = await gitRun(worktreePath, [
-    '--no-optional-locks',
+    ...CHECKOUT_ARGS,
     '-c',
     'core.ignorecase=false',
     '-c',

@@ -128,6 +128,26 @@ describe('readUncommittedChanges', () => {
     }
   });
 
+  it('never reports the parent checkout when the worktree loses its gitfile', async () => {
+    const { root, wt } = await setup();
+    try {
+      await writeIn(root, { '.git/info/exclude': '.haive/\n' });
+      await writeIn(wt, { 'f.txt': 'local edit\n' });
+      await rm(path.join(wt, '.git'));
+      expect(await readUncommittedChanges(root)).toEqual({ count: 0, paths: [] });
+      expect.soft(await readUncommittedChanges(wt)).toBeNull();
+
+      await writeIn(root, { 'parent.txt': 'unrelated\n' });
+      expect.soft(await readUncommittedChanges(wt, 0)).toBeNull();
+
+      // Git also walks past an empty .git directory during discovery.
+      await mkdir(path.join(wt, '.git'));
+      expect(await readUncommittedChanges(wt)).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reads a worktree that is already gone as zero changes', async () => {
     const { root, wt } = await setup();
     try {
