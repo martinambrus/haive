@@ -629,6 +629,24 @@ describe('focused secret-sweep completion', () => {
     expect(unruledCandidates(d.credentialScan.hits, d.completion!.report)).toEqual(['file-0.js:1']);
   });
 
+  it('discards unattributed legacy dismissals when a cut sweep replays', async () => {
+    const d: Detection = detection(2);
+    const legacy = {
+      findings: [{ path: 'old.js', issue: 'credential' }],
+      dismissed: [{ path: 'file-0.js', line: 1, reason: 'placeholder' }],
+    };
+    await complete(d, 'legacy', legacy);
+    expect(d.completion!.report.dismissed).toHaveLength(1);
+    const replay = await complete(d, 'legacy', JSON.stringify(legacy).slice(0, -1));
+    expect(replay.llmOutput).toMatchObject({
+      incomplete: true,
+      findings: [{ path: 'old.js' }],
+      dismissed: [],
+    });
+    expect(replay.continueRequested).toBe(false);
+    expect(unruledCandidates(d.credentialScan.hits, replay.llmOutput)).toHaveLength(2);
+  });
+
   it('treats a malformed dismissal as incomplete without coercing an object to a line', () => {
     const raw = { findings: [], dismissed: [{ path: 'a', line: { toString: 1 } }] };
     expect(parseSweepReport(raw)).toEqual({ ...empty, incomplete: true });
