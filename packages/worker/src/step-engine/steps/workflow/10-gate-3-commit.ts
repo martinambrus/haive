@@ -463,7 +463,7 @@ async function finishCommit(
     workspace,
     commitSha,
     gitGaveNoAnswer(sha),
-    recoveredSha ?? 'HEAD',
+    commitSha ?? 'HEAD',
   );
   if (gitGaveNoAnswer(sha)) {
     notes.unshift(

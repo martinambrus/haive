@@ -344,3 +344,21 @@ it('logs the no-exit reason and stderr when reading the landed paths fails twice
     spy.mockRestore();
   }
 });
+
+it('reads the recorded commit paths even when HEAD moves after rev-parse', async () => {
+  const t = await setup(false);
+  const run = gitExec.gitRun;
+  const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (args[1][0] === 'show' && args[1].includes('--name-only')) {
+      await git(t.dir, 'commit', '--allow-empty', '-m', 'later');
+    }
+    return run(...args);
+  });
+  try {
+    const out = await t.apply();
+    expect(out.commitSha).toBe((await git(t.dir, 'rev-parse', 'HEAD^')).trim());
+    expect(t.stored()).toMatchObject({ commitSha: out.commitSha, changedPaths: ['change'] });
+  } finally {
+    spy.mockRestore();
+  }
+});
