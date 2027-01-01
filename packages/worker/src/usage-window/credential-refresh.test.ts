@@ -513,3 +513,86 @@ describe('task credential copy refresh holds', () => {
     },
   );
 });
+
+// T994.89: foreground admission cannot depend on the next five-minute sweep.
+describe('Grok foreground credential refresh', () => {
+  async function fixture(expiryOffset = -60_000) {
+    const f = refreshFixture();
+    const tokens = () => randomBytes(24).toString('hex');
+    let credential = JSON.stringify({
+      'issuer::client': {
+        key: tokens(),
+        refresh_token: tokens(),
+        oidc_client_id: 'client',
+        expires_at: new Date(Date.now() + expiryOffset).toISOString(),
+      },
+    });
+    let fence = 'none';
+    vi.mocked(readVolumeFile).mockImplementation(async (_vol, path) =>
+      path === 'auth.json' ? credential : fence,
+    );
+    vi.mocked(writeVolumeFile).mockImplementation(async (_vol, path, value) => {
+      if (path === 'auth.json') credential = value;
+      else fence = value;
+      return true;
+    });
+    const request = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: tokens(), refresh_token: tokens(), expires_in: 21600 }),
+    }));
+    vi.stubGlobal('fetch', request);
+    const module = await import('./credential-refresh.js');
+    const prepare = () =>
+      module.refreshGrokCredentialsBeforeUse(
+        f.db,
+        { ...f.row, name: 'grok', authMode: 'subscription' },
+        {} as DockerRunner,
+        authLock.release.assertHeld,
+      );
+    return { ...f, prepare, request };
+  }
+
+  it('renews an expired but refreshable login before foreground use without another lock', async () => {
+    const f = await fixture();
+    await f.prepare();
+    expect(f.request).toHaveBeenCalledOnce();
+    expect(credentialWrites()).toHaveLength(1);
+    expect(authLock.acquire).not.toHaveBeenCalled();
+    expect(authLock.release.assertHeld).toHaveBeenCalled();
+  });
+
+  it.each([29, 31])('respects the thirty-minute skew at %i minutes', async (minutes) => {
+    const f = await fixture(minutes * 60_000);
+    await f.prepare();
+    expect(f.request).toHaveBeenCalledTimes(minutes < 30 ? 1 : 0);
+  });
+
+  it('keeps the live-copy hold and returns busy rather than trying an expired login', async () => {
+    const f = await fixture();
+    vi.mocked(listTaskAuthVolumes).mockResolvedValue([cliAuthTaskVolumeName(taskId, 'grok', 0)]);
+    await expect(f.prepare()).rejects.toMatchObject({ code: 'cli_auth_busy' });
+    expect(f.request).not.toHaveBeenCalled();
+    expect(writeVolumeFile).not.toHaveBeenCalled();
+  });
+
+  it('returns retryable unknown after transient renewal failure', async () => {
+    const f = await fixture();
+    f.request.mockRejectedValue(new Error('offline'));
+    await expect(f.prepare()).rejects.toMatchObject({ code: 'cli_auth_probe_unknown' });
+    expect(credentialWrites()).toHaveLength(0);
+  });
+
+  it('rechecks freshness and skips a second grant for a fresh login', async () => {
+    const f = await fixture();
+    await f.prepare();
+    await f.prepare();
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+
+  it('never spends a token after losing the admission lock', async () => {
+    const f = await fixture();
+    authLock.release.assertHeld.mockRejectedValue(new Error('lock lost'));
+    await expect(f.prepare()).rejects.toThrow('lock lost');
+    expect(f.request).not.toHaveBeenCalled();
+  });
+});

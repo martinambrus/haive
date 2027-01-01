@@ -84,7 +84,7 @@ function barrier() {
   return { promise, resolve };
 }
 
-function fixture() {
+function fixture(expired = true) {
   const root = mkdtempSync(join(tmpdir(), 'grok-adoption-'));
   roots.push(root);
   mkdirSync(join(root, 'bin'));
@@ -112,16 +112,16 @@ function fixture() {
   const taskVol = cliAuthTaskVolumeName(taskId, 'grok', 0);
   const dirs = new Map<string, string>();
   const labels = new Map<string, string>();
-  const raw = (refreshToken = randomBytes(24).toString('hex')) =>
+  const raw = (refreshToken = randomBytes(24).toString('hex'), expired = false) =>
     JSON.stringify({
       'issuer::client': {
         key: randomBytes(24).toString('hex'),
         refresh_token: refreshToken,
         oidc_client_id: 'client',
-        expires_at: '2020-01-01T00:00:00Z',
+        expires_at: new Date(Date.now() + (expired ? -60_000 : 6 * 60 * 60_000)).toISOString(),
       },
     });
-  const initial = raw();
+  const initial = raw(undefined, expired);
   for (const vol of [userVol, taskVol]) {
     const dir = join(root, vol);
     mkdirSync(dir);
@@ -667,7 +667,7 @@ it('never removes the original if preserving the recovery copy fails', async () 
 });
 
 it('recreates a half-built copy using the exact readiness and population scripts', async () => {
-  const f = fixture();
+  const f = fixture(false);
   rmSync(join(f.dirs.get(f.taskVol)!, '.haive-ready'));
   rmSync(join(f.dirs.get(f.taskVol)!, '.haive-source'));
   await f.adopt();
@@ -918,7 +918,7 @@ it.each(
 )(
   'T994.48 rebuilds the Grok task copy without reading or archiving it, $kind, login=$login',
   async ({ kind, login }) => {
-    const f = fixture();
+    const f = fixture(false);
     const expected = login ? f.freshLogin() : f.initial;
     const dir = f.dirs.get(f.taskVol)!;
     const file = join(dir, 'auth.json');
@@ -1198,4 +1198,23 @@ it('keeps an empty copy for a gateway key row, whatever its run wrote into it', 
   writeFileSync(join(f.dirs.get(copy)!, 'auth.json'), f.raw());
   await ensureTaskAuthVolumes(ctx, taskId, f.runner, db);
   expect(f.removed).toEqual([]);
+});
+
+it('T994.89 renews an expired source before populating a new task copy', async () => {
+  const f = fixture();
+  await f.runner.volumeRemove(f.taskVol);
+  await f.adopt();
+  expect(f.fetchMock).toHaveBeenCalledOnce();
+  expect(f.credential(f.taskVol) === f.credential(f.userVol)).toBe(true);
+  expect(f.credential(f.userVol) === f.initial).toBe(false);
+});
+
+it('T994.89 holds new-copy admission when live work can still rotate the expired source', async () => {
+  const f = fixture();
+  await f.runner.volumeRemove(f.taskVol);
+  f.task.status = 'running';
+  listing.list.mockResolvedValue([f.taskVol]);
+  await expect(f.adopt()).rejects.toMatchObject({ code: 'cli_auth_busy' });
+  expect(f.fetchMock).not.toHaveBeenCalled();
+  expect(f.dirs.has(f.taskVol)).toBe(false);
 });

@@ -1,11 +1,13 @@
 import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
+import { refreshGrokCredentialsBeforeUse } from '../../usage-window/credential-refresh.js';
+import { CliAuthRetryableError } from '../../sandbox/cli-auth-errors.js';
 import { randomUUID } from 'node:crypto';
 import { trackCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { ComposedImageNotVerifiedError } from '../../lsp/composed-image-refs.js';
 import { asc, eq, inArray, ne, or } from 'drizzle-orm';
-import { schema, type Database } from '@haive/database';
+import { schema, tryCliAuthLock, type Database } from '@haive/database';
 import {
   getCliProviderMetadata,
   splitSecretLikeEnv,
@@ -311,6 +313,61 @@ export async function probeCliPath(
   secrets: Record<string, string> = {},
   { candidateOnly = false }: { candidateOnly?: boolean } = {},
 ): Promise<CliProbePathResult> {
+  if (provider.name !== 'grok' || provider.authMode !== 'subscription')
+    return probeCliPathUnlocked(db, adapter, provider, secrets, { candidateOnly });
+  // Keep the writable CLI probe and the poller's refresh in the same login turn.
+  // A busy/uncertain login is not evidence that the owner must sign in again.
+  let preparedImage: string | null;
+  try {
+    preparedImage = await ensureProviderSandboxImage(db, provider);
+  } catch (err) {
+    return { ok: false, error: safeErrorMessage(err) };
+  }
+  const release = await tryCliAuthLock(db, cliAuthScope(provider));
+  if (!release) return { ok: false, error: 'cli_auth_busy' };
+  try {
+    const current = await db.query.cliProviders.findFirst({
+      where: eq(schema.cliProviders.id, provider.id),
+    });
+    if (
+      !current ||
+      current.userId !== provider.userId ||
+      cliAuthScope(current) !== cliAuthScope(provider)
+    )
+      throw new CliAuthRetryableError('cli_auth_probe_unknown');
+    await refreshGrokCredentialsBeforeUse(
+      db,
+      current,
+      defaultDockerRunner,
+      release.assertHeld,
+      true,
+    );
+    await release.assertHeld();
+    return await probeCliPathUnlocked(
+      db,
+      adapter,
+      provider,
+      secrets,
+      { candidateOnly },
+      release.assertHeld,
+      preparedImage,
+    );
+  } catch (err) {
+    return { ok: false, error: safeErrorMessage(err) };
+  } finally {
+    await release();
+  }
+}
+
+async function probeCliPathUnlocked(
+  db: Database,
+  adapter: BaseCliAdapter,
+  provider: CliProviderRecord,
+  secrets: Record<string, string>,
+  { candidateOnly }: { candidateOnly: boolean },
+  assertHeld?: () => Promise<void>,
+  preparedImage?: string | null,
+): Promise<CliProbePathResult> {
   if (candidateOnly) {
     if (provider.name !== 'claude-code') return { ok: false };
     // Keep the configured command/wrapper and endpoint, but supply no competing legacy
@@ -355,7 +412,8 @@ export async function probeCliPath(
   }
   let sandboxImage: string | null;
   try {
-    sandboxImage = await ensureProviderSandboxImage(db, provider);
+    sandboxImage =
+      preparedImage === undefined ? await ensureProviderSandboxImage(db, provider) : preparedImage;
   } catch (err) {
     return {
       ok: false,
@@ -398,8 +456,11 @@ export async function probeCliPath(
       // Asked as each sandbox is made: the image wait above gave a login time to replace a volume.
       let loginReplaced: string | null = null;
       const startRefusal =
-        replaced || (provider.name === 'codex' && provider.authMode === 'subscription')
+        assertHeld ||
+        replaced ||
+        (provider.name === 'codex' && provider.authMode === 'subscription')
           ? async () => {
+              await assertHeld?.();
               return (loginReplaced = replaced ? await replaced(authMounts) : null);
             }
           : undefined;

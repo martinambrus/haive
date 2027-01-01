@@ -86,6 +86,7 @@ import {
   withholdsLogin,
 } from './login-destinations.js';
 import { CliLoginRequiredError, CliAuthRetryableError } from './cli-auth-errors.js';
+import { refreshGrokCredentialsBeforeUse } from '../usage-window/credential-refresh.js';
 import { parseGrokAuthFile } from '../cli-adapters/grok-oauth.js';
 import {
   GROK_REFRESH_FENCE_FILE,
@@ -628,6 +629,8 @@ export function ensureTaskAuthVolumes(
               runner,
               true,
               db,
+              undefined,
+              () => refreshGrokCredentialsBeforeUse(db, current, runner, release.assertHeld),
             );
             await release.assertHeld();
             holdCopy(cohort.ids, taskKey, ctx.destinations);
@@ -918,6 +921,7 @@ async function ensureTaskAuthVolumesUnlocked(
   preserveGrokCopy = false,
   db?: Database,
   invocationId?: string,
+  beforeCopy?: () => Promise<void>,
 ): Promise<void> {
   const meta = getCliProviderMetadata(ctx.providerName);
   for (let idx = 0; idx < meta.authConfigPaths.length; idx += 1) {
@@ -1180,6 +1184,7 @@ async function ensureTaskAuthVolumesUnlocked(
       if (release) {
         ({ userHasData } = await readSource());
       }
+      await beforeCopy?.();
       await makeTaskCopy(ctx, taskId, runner, idx, userHasData, invocationId);
     } finally {
       await release?.();

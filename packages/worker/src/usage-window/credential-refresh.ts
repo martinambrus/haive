@@ -24,6 +24,8 @@ import { GROK_CREDENTIAL_FILE } from './credential-files.js';
 import { readVolumeFile, writeVolumeFile } from './token-source.js';
 import { GROK_REFRESH_FENCE_FILE, grokRefreshFingerprint } from './grok-refresh-fence.js';
 
+import { CliAuthRetryableError } from '../sandbox/cli-auth-errors.js';
+
 const log = logger.child({ module: 'credential-refresh' });
 
 /** The one CLI Haive refreshes itself.
@@ -210,6 +212,58 @@ export async function refreshExpiringCliCredentials(
       await release?.();
     }
   }
+}
+
+/** Foreground callers already hold the login scope lock. Use the poller's writer and
+ * durable fence, then verify its result: best-effort renewal must not become a false
+ * signed-out probe or an expired task copy. Never rotate beside live work. */
+export async function refreshGrokCredentialsBeforeUse(
+  db: Database,
+  provider: GrokProviderRow,
+  runner: DockerRunner,
+  assertHeld: () => Promise<void>,
+  probe = false,
+): Promise<void> {
+  if (provider.name !== 'grok' || provider.authMode !== 'subscription') return;
+  const vol = resolveCliAuthUserVolumeName(
+    { ...provider, providerId: provider.id, providerName: provider.name },
+    GROK_CREDENTIAL_FILE.authPathIdx,
+  );
+  const read = () =>
+    readVolumeFile(vol, GROK_CREDENTIAL_FILE.relPath, runner, {
+      throwOnFailure: true,
+      provider: 'grok',
+    });
+  const raw = await read();
+  const cred = raw ? parseGrokAuthFile(raw) : null;
+  if (!cred) return;
+  const priorFence = await readVolumeFile(vol, GROK_REFRESH_FENCE_FILE, runner, {
+    throwOnFailure: true,
+  });
+  if (
+    priorFence &&
+    priorFence !== 'none' &&
+    (!/^[a-f0-9]{64}$/.test(priorFence) || priorFence === grokRefreshFingerprint(cred.refreshToken))
+  )
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
+  const due = grokTokenNeedsRefresh(cred.expiresAtMs);
+  if (!due && !probe) return;
+  // Admission and the poller list AFTER locking, never from a cached snapshot.
+  if (await taskVolumesHoldProvider(await listTaskAuthVolumes(), GROK, vol, db, runner))
+    throw new CliAuthRetryableError('cli_auth_busy');
+  if (!due) return;
+  await refreshGrokVolume(db, vol, [provider], runner, assertHeld);
+  const renewed = await read();
+  const parsed = renewed ? parseGrokAuthFile(renewed) : null;
+  const fence = await readVolumeFile(vol, GROK_REFRESH_FENCE_FILE, runner, {
+    throwOnFailure: true,
+  });
+  if (
+    !parsed ||
+    grokTokenNeedsRefresh(parsed.expiresAtMs) ||
+    (fence && fence !== 'none' && fence === grokRefreshFingerprint(parsed.refreshToken))
+  )
+    throw new CliAuthRetryableError('cli_auth_probe_unknown');
 }
 
 async function refreshGrokVolume(

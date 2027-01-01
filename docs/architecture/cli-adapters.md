@@ -329,6 +329,15 @@ for transport overrides in exec (argv and stdin), app-server and its exec fallba
 ## Credential refresh and usage polling
 
 The singleton usage-poll worker refreshes expiring Grok credentials before polling usage.
+The five-minute sweep can yield past access-token expiry while live task copies hold the
+credential. Grok subscription Test probes and new/rebuilt task copies therefore call
+`refreshGrokCredentialsBeforeUse` under the same login scope lock, using the poller's grant,
+30-minute skew, writer and durable fence. A failed renewal stays inconclusive/retryable
+instead of running against known-expiring credentials. Existing task-copy lineage checks
+run before renewal; a ready copy remains owned by its task. The writable Test probe keeps
+the scope lock through both CLI commands and checks lock ownership at container start;
+image preparation happens before locking. It yields to live copies even with a fresh token,
+because the CLI itself can rotate. No new classification depends on Grok's output wording.
 Grok's token grant and the Claude, Codex, z.ai and Gemini usage requests each carry a
 15-second `AbortSignal.timeout`, matching the existing Claude OAuth grant deadline. The
 signal also covers response body consumption, so a stalled body cannot hold the worker
