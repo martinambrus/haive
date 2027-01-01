@@ -1284,33 +1284,42 @@ describe('the login file is read again after the run', () => {
     },
   );
 
-  it('runs the Antigravity seal command over both generated token files', async () => {
-    const [old, unified] = [hex(24), hex(24)];
-    const dir = path.join(root, `agy-seal-${hex(4)}`);
-    await mkdir(dir);
-    try {
-      const files = ['antigravity-oauth-token', 'antigravity-oauth-token-unified'].map((f) =>
-        path.join(dir, f),
-      );
-      await writeFile(files[0]!, JSON.stringify({ token: old }));
-      await writeFile(files[1]!, JSON.stringify({ token: unified }));
-      spies.helperBase = {
-        run: vi.fn(async (opts: any) => ({
-          ...ran(),
-          stdout: execFileSync('sh', [...opts.cmd.slice(0, -2), ...files], { encoding: 'utf8' }),
-        })),
-      };
-      says(`x ${unified} y`);
-      const frame = loginFrame(hex(24));
-      frame.leaseSealRead!.file = 'antigravity-oauth-token-unified';
-      const ctx = await makeCtx();
-      const result = await runBenchmarkInvocation(frame, ctx);
-      expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
-      expect(await filesUnder(ctx.scopeDir)).toEqual([]);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
+  it.each(['old', 'unified'])(
+    'runs the Antigravity seal command over both generated token files (%s printed)',
+    async (printed) => {
+      const [old, unified] = [hex(24), hex(24)];
+      const dir = path.join(root, `agy-seal-${hex(4)}`);
+      await mkdir(dir);
+      try {
+        const files = ['antigravity-oauth-token', 'antigravity-oauth-token-unified'].map((f) =>
+          path.join(dir, f),
+        );
+        await writeFile(files[0]!, JSON.stringify({ token: old }));
+        await writeFile(files[1]!, JSON.stringify({ token: unified }));
+        spies.helperBase = {
+          run: vi.fn(async (opts: any) => ({
+            ...ran(),
+            stdout: execFileSync(
+              'sh',
+              opts.cmd.map((arg: string) =>
+                arg.startsWith('/seal/') ? path.join(dir, path.basename(arg)) : arg,
+              ),
+              { encoding: 'utf8' },
+            ),
+          })),
+        };
+        says(`x ${printed === 'old' ? old : unified} y`);
+        const frame = loginFrame(hex(24));
+        frame.leaseSealRead!.file = 'antigravity-oauth-token-unified';
+        const ctx = await makeCtx();
+        const result = await runBenchmarkInvocation(frame, ctx);
+        expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+        expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('reads nothing for an env login', async () => {
     const run = prints('');
