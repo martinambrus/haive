@@ -310,6 +310,18 @@ async function specFor<T>(
   return recorded && !presence ? recorded : fromLabels();
 }
 
+// A failed stop or removal leaves the old runner in doubt. Keep the command
+// for exit diagnostics, but give the job a safe message before it reaches BullMQ.
+function appRemovalGuard(taskId: string, removalGuard: RemovalGuard): RemovalGuard {
+  return (remove) =>
+    removalGuard(() =>
+      remove().catch((cause: unknown) => {
+        if (!isBootCommandError(cause)) throw cause;
+        throw new AppRunnerRemovalError(appRunnerName(taskId), cause);
+      }),
+    );
+}
+
 /** The same image on the same workspace, then the app 01a booted started again. */
 async function replaceAppRunner(
   db: Database,
@@ -318,17 +330,8 @@ async function replaceAppRunner(
   removalGuard: RemovalGuard,
   kept: () => boolean,
 ): Promise<void> {
-  // A failed stop or removal leaves the old runner in doubt. Keep the command
-  // for exit diagnostics, but give the job a safe message before it reaches BullMQ.
-  const guard: RemovalGuard = (remove) =>
-    removalGuard(() =>
-      remove().catch((cause: unknown) => {
-        if (!isBootCommandError(cause)) throw cause;
-        throw new AppRunnerRemovalError(appRunnerName(taskId), cause);
-      }),
-    );
   const handle = await withRunnerReplacement(taskId, () =>
-    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard: guard }).catch(
+    ensureAppRunnerStarted(taskId, repoSubpath, imageTag, port, { removalGuard }).catch(
       (err: unknown) => {
         // The removal guard also runs inside ensure. Preserve its non-command failures by identity.
         if (!isBootCommandError(err)) throw err;
@@ -446,8 +449,9 @@ export async function reconcileRunnerAccess(
     // Only a replacement leaves something to finish, so only it is recorded.
     const mark = onRemoval && (() => onRemoval(plan));
     if (todo.app) {
-      if (plan.app) await replaceAppRunner(db, taskId, plan.app, guard(mark), () => kept);
-      else if (!(await retireAppRunner(taskId, guard()))) kept = true;
+      const remove = appRemovalGuard(taskId, guard(plan.app ? mark : undefined));
+      if (plan.app) await replaceAppRunner(db, taskId, plan.app, remove, () => kept);
+      else if (!(await retireAppRunner(taskId, remove))) kept = true;
     }
     if (todo.ddev) {
       // Checked here for every way this removes it: a runner that is not serving cannot be counted.

@@ -239,6 +239,7 @@ vi.mock('../sandbox/app-runner.js', async (original) => ({
     h.state.calls.push(['retireAppRunner', taskId]);
     await h.state.meanwhile?.();
     return removalGuard(async () => {
+      await h.state.removing();
       if (!h.state.keepsPort) h.state.runners.delete(appRunnerName(taskId));
     });
   },
@@ -944,17 +945,32 @@ describe('a replacement that did not run', () => {
     expect(h.state.owed.size).toBe(0);
   });
 
-  it.each(['stop', 'rm'])('keeps a failed docker %s distinct from relaunch', async (command) => {
+  it.each([
+    ['stop', 'running'],
+    ['rm', 'running'],
+    ['stop', 'failed'],
+    ['rm', 'failed'],
+  ])('keeps a failed docker %s distinct from relaunch for a %s task', async (command, status) => {
     appRunner();
+    h.state.task = { repositoryId: null, status };
     const output = randomBytes(16).toString('hex');
     const failure = Object.assign(new Error(output), {
       cmd: `docker ${command}`,
       stderr: output,
       code: 1,
     });
-    h.state.removing.mockRejectedValueOnce(failure);
+    // A wrapper must work even when the command error cannot be marked in place.
+    h.state.removing.mockRejectedValueOnce(command === 'rm' ? Object.freeze(failure) : failure);
     const error = await runRunnerAccessJob(TASK).catch((err: unknown) => err);
     expect(error).not.toBeInstanceOf(AppRelaunchError);
+    expect(String(error)).not.toContain(output);
+    const logged = serializeError(error);
+    expect(JSON.stringify(logged)).not.toContain(output);
+    expect(logged).toMatchObject({
+      type: 'AppRunnerRemovalError',
+      message: `Could not remove app runner ${APP}`,
+      cause: { name: 'Error', code: 1 },
+    });
     expect(error).toMatchObject({
       message: `Could not remove app runner ${APP}`,
       cause: failure,
@@ -965,15 +981,14 @@ describe('a replacement that did not run', () => {
       reason: 'nonzero_exit',
       exitCode: 1,
     });
-    const logged = serializeBootError(error);
-    expect(logged).toMatchObject({
+    const bootLogged = serializeBootError(error);
+    expect(bootLogged).toMatchObject({
       message: `Could not remove app runner ${APP}`,
       cause: { name: 'Error', code: 1 },
     });
-    expect(JSON.stringify(logged)).not.toContain(output);
-    expect(JSON.stringify(serializeError(error))).not.toContain(output);
+    expect(JSON.stringify(bootLogged)).not.toContain(output);
     expect(h.state.runners.has(APP)).toBe(true);
-    expect(h.state.owed.has(TASK)).toBe(true);
+    expect(h.state.owed.has(TASK)).toBe(status === 'running');
   });
 
   it('reports a replacement boot command failure as a relaunch failure', async () => {
