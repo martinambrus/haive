@@ -2351,20 +2351,21 @@ describe('gate-2 verification results read from 08', () => {
   );
 
   it.each([
-    [null, [], 'warn', 'approve'],
-    [true, ['a.test.ts'], 'warn', 'approve'],
-    [false, ['a.test.ts'], 'fail', 'reject'],
-    [null, ['a.test.ts'], 'warn', 'reject'],
+    [null, [], true, 'warn', 'reject'],
+    [true, ['a.test.ts'], true, 'warn', 'reject'],
+    [false, ['a.test.ts'], true, 'fail', 'reject'],
+    [null, ['a.test.ts'], true, 'warn', 'reject'],
+    [true, ['a.test.ts'], false, 'pass', 'approve'],
   ] as const)(
-    'discloses an unreadable test report without changing the decision default (%#)',
-    async (testsPassed, testsCreated, status, decision) => {
+    'holds approval for an unreadable test report even if the known tests passed (%#)',
+    async (testsPassed, testsCreated, incomplete, status, decision) => {
       const output = {
         action: 'manage',
         testsCreated,
         testsUpdated: [],
         testsDeleted: [],
         testsPassed,
-        incomplete: true,
+        ...(incomplete ? { incomplete } : {}),
       };
       m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
         if (selectorId(id) === '08b-test-management') return { output };
@@ -2379,8 +2380,10 @@ describe('gate-2 verification results read from 08', () => {
       const row = form.statusSummary?.find((r) => r.label === 'Test management');
       expect(row).toMatchObject({
         status,
-        statusLabel: testsPassed === false ? 'FAIL' : 'INCOMPLETE',
-        detail: expect.stringContaining('The test report could not be read.'),
+        statusLabel: testsPassed === false ? 'FAIL' : incomplete ? 'INCOMPLETE' : 'PASS',
+        detail: expect.stringContaining(
+          incomplete ? 'The test report could not be read.' : 'related tests PASS',
+        ),
       });
       expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: decision });
     },

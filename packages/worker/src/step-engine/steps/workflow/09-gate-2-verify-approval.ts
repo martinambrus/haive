@@ -1149,7 +1149,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const validationPartial = partialCoverage(v?.coverage);
     const validationOk = v === null || (v.verdict === 'VALID' && !validationPartial);
     const tm = detected.testManagement;
-    const testsOk = tm === null || (tm.testsPassed !== false && !tm.notRun);
+    const testsOk = tm === null || (tm.testsPassed !== false && !tm.notRun && !tm.incomplete);
     const b = detected.browser;
     // A pass with no evidence the browser was ever driven is not a clean check. It does
     // not block (the CODE may be fine — the VERIFICATION failed), but it must not default

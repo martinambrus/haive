@@ -195,7 +195,7 @@ Tests 08b wrote or changed that have no verdict get the same NOT RUN row and do 
 Approve either, whether its run found nothing runnable, did not start or finish, or was turned off
 on 08b's form. The canonical status reads `not-run` for them and for a pass that wrote no test
 alike (`test/canonical-check-result-contract.test.ts` pins it), so gate 2 tells them apart by the
-written count; a skip or a pass that wrote no test keeps its INFO row and the default.
+written count; a skip or a complete pass that wrote no test keeps its INFO row and the default.
 Any DDEV slot that fails because its runner went away reads as NOT RUN the same way, since no agent
 can bring the runner back: `execSlot` reads the runner's lifecycle before the run and again after a
 non-zero exit (`ddevRunnerLife`), and a runner now gone or stopped, or one whose `StartedAt` moved (a
