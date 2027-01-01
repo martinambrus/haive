@@ -2096,7 +2096,7 @@ Leftover from the T1040 reviews (not in #1953), minor, test only: `packages/api/
 
 ### T1041 · fix · a cut or unusual final agent report still lets an earlier draft win (shared candidate scan)
 
-status: in review, PR #1956, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · filed: 2027-01-01T07:48Z by TASKS_02@ACTIVIT21 · found: T1037 parked notes (c), (d), (e) and T1038 leftover (g) (the T1038 reviews rate it medium) · kind: fix · priority: P3
+status: DONE 2027-01-01, MERGED 2027-01-01T09:10:16Z as #1956 (`e63bd06f0`; install: worker restart only), claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · filed: 2027-01-01T07:48Z by TASKS_02@ACTIVIT21 · found: T1037 parked notes (c), (d), (e) and T1038 leftover (g) (the T1038 reviews rate it medium) · kind: fix · priority: P3
 
 `parseJsonLooseValidated` (`packages/worker/src/step-engine/steps/_fenced-json.ts` ~:214-223) keeps the LAST candidate the caller's `accept` approves, so a reviewer's or producer's final report supersedes earlier drafts (T1036, T1037, T1038). The candidate scan (`extractFencedJsonObjects` ~:84-97) still loses the final report in three shapes, and then the earlier clean draft is used:
 
@@ -2106,7 +2106,7 @@ status: in review, PR #1956, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · 
 
 Fix direction: after the scan, try the text after the last accepted candidate (a cut tail, through the same repair chain) and let it supersede when `accept` approves it, passing `repaired: true` so the readers that mark repaired reports incomplete (08c2, 04a) do so; widen the candidate start to unquoted and single-quoted keys, still gated by `accept`. Every reviewer and producer reads through this, so it gets an xhigh review.
 
-Result (PR #1956, in review): (d) fixed by one rule: with `parseAgentReport` (workflow readers) the result is exactly the default selection or null, so it never approves where `main` blocks. An unfinished object after an accepted report makes the reply unreadable when it cannot be repaired, repairs into an array, repairs into something the guard accepts, or is followed by an accepted object or another such unfinished object. Caps: 8 checks, 65,536 characters of tail. The 05 corrector, 05a and 08b keep the default selection (the draft is safer for them). (c) bare or single-quoted keys and (e) the cut report behind an earlier config fence were built, then dropped: reviews showed both let quoted code or a prose fragment become an approval where `main` blocks; both fail safe on `main` today. 5 Sonnet reviews (2 xhigh), Codex build + 2 fix rounds, 4 small session fixes.
+Result (PR #1956, merged): (d) fixed by one rule: with `parseAgentReport` (workflow readers) the result is exactly the default selection or null, so it never approves where `main` blocks. An unfinished object after an accepted report makes the reply unreadable when it cannot be repaired, repairs into an array, repairs into something the guard accepts, or is followed by an accepted object or another such unfinished object. Caps: 8 checks, 65,536 characters of tail. The 05 corrector, 05a and 08b keep the default selection (the draft is safer for them). (c) bare or single-quoted keys and (e) the cut report behind an earlier config fence were built, then dropped: reviews showed both let quoted code or a prose fragment become an approval where `main` blocks; both fail safe on `main` today. 5 Sonnet reviews (2 xhigh), Codex build + 2 fix rounds, 4 small session fixes.
 
 Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 
@@ -2118,6 +2118,8 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (f) A bare-key final report (`{verdict: ...}`) and a cut report behind an earlier config fence still leave the draft or nothing (the parked (c) and (e)). Minor.
 - (g) Benchmark native replay keeps the default selection, so replay and an opted-in 08c/08d step can disagree on a cut reply (`benchmark/native-replay.ts:33-35`; benchmark code is off limits). REGRESSION in parity, minor.
 - (h) `01e-external-kb-sync.ts:112` and `plan/_plan-prompt.ts:155` read `repaired` but keep the default selection. Minor.
+- (i) No test exercises the default limits (`MAX_UNBALANCED_CHECKS`, `MAX_UNBALANCED_TAIL`) by behaviour: the boundary tests inject small limits and one test pins the constants, so a broken fallback in `parseJsonLooseValidated` would stay green (review 6). Minor.
+- (a), (d) and (e) are decided (owner decisions 189, 190) and move to T1042.
 
 ### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
 
@@ -2125,7 +2127,7 @@ status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-
 
 - (189, T1041 (d)) Gate 2 keeps its default at Approve when 08b's tester report is incomplete: `testsOk` reads only `testsPassed` and `notRun` (`workflow/09-gate-2-verify-approval.ts` ~:1152). Decision: default Reject when 08b is incomplete, as gate 2 already does for 08c2.
 - (189, T1041 (e)) An unreadable 05 review records a stub with no findings, and gate 1 then defaults to Approve (`workflow/05-phase-0b5-spec-quality.ts` ~:851, `workflow/06-gate-1-spec-approval.ts` ~:434). Decision: default Reject when the last 05 review was a stub.
-- (190, T1041 (a)) A reviewer reply that is only a cut-off approval (`{"verdict":"APPROVE","findings":[`, no earlier report) is repaired into a clean approval through the loose fallback. Decision: the parser flags a repaired cut-off tail, and 08c, 08d and 05 treat that approval as incomplete, never as a clean approve. Starts after #1956 (T1041) merges: same parser file (`steps/_fenced-json.ts`).
+- (190, T1041 (a)) A reviewer reply that is only a cut-off approval (`{"verdict":"APPROVE","findings":[`, no earlier report) is repaired into a clean approval through the loose fallback. Decision: the parser flags a repaired cut-off tail, and 08c, 08d and 05 treat that approval as incomplete, never as a clean approve. #1956 merged 09:10Z, so this starts now.
 
 ### T1043 · fix · T957 (37a): reap report entry rows nothing reads any more (deep-analysis module)
 
