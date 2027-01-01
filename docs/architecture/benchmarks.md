@@ -1312,9 +1312,11 @@ the prepared `agy` executable in the exact agent image ID, as root with an empty
 `--network none`, no mounts and no credentials. The measured `agy --version` output in
 `haive-cli-sandbox:antigravity-installer-8dfd14e5f498f949` was `1.5.32` followed by one newline,
 exit 0; the registry admits only that numeric three-part format. Output is capped at 256 bytes
-and the probe has a three-second deadline. Five sequential offline create/start measurements in
+and the probe has a five-second deadline. Five sequential offline create/start measurements in
 that image took 711.802, 733.363, 708.457, 729.909 and 702.560 ms; including removal the
-slowest was 847.380 ms. The deadline is over three times that slowest total, with teardown
+slowest was 847.380 ms, measured while other builds and test runs shared the machine. The deadline
+is about six times that slowest total, because a timeout refuses the run before dispatch and Docker
+create slows under concurrent image builds; only a failing probe waits for it. Teardown is
 separately bounded. Evidence records the duration including reservation, execution and teardown.
 Its container is journalled in the observation scope and torn down before returning; late Docker operations remain tracked for cleanup.
 The run's evidence member records CLI, executable, image ID, validated version, exit status and

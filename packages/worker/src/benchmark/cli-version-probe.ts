@@ -14,7 +14,7 @@ import {
 export const AGY_VERSION_OUTPUT = /^([0-9]+\.[0-9]+\.[0-9]+)\n$/;
 export const CLI_VERSION_PROBE_BYTES = 256;
 // Five offline create/start measurements peaked at 734 ms (848 ms including removal); >3x total.
-export const CLI_VERSION_PROBE_MS = 3_000;
+export const CLI_VERSION_PROBE_MS = 5_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
 const PROBES = {

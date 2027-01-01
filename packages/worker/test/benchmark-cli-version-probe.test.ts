@@ -188,7 +188,7 @@ describe('offline contestant CLI version', () => {
     },
   );
   it('pins the production bounds', () => {
-    expect(CLI_VERSION_PROBE_MS).toBe(3_000);
+    expect(CLI_VERSION_PROBE_MS).toBe(5_000);
     expect(CLI_VERSION_PROBE_BYTES).toBe(256);
   });
   it.each(['image-tag', 'unmeasured-command'])(
