@@ -78,6 +78,17 @@ const advance = (ms: number) =>
     await vi.advanceTimersByTimeAsync(ms);
   });
 
+const openMerge = {
+  eventType: 'merge.left_open',
+  payload: { dir: '/other', ref: 'feature', head: 'h1', mergeHead: 'm1' },
+};
+async function confirmAction(action: string) {
+  await click(action);
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const confirm = [...dialog.querySelectorAll('button')].find((b) => b.textContent === action)!;
+  await act(async () => confirm.click());
+}
+
 it('allows five minutes for cancellation feedback by default', () => {
   expect(CANCEL_POLL_LIMIT_MS).toBe(300_000);
 });
@@ -148,20 +159,11 @@ it('keeps a successful empty read when later polls fail', async () => {
 it.each(['Abort merge', 'Undo merge'])(
   'bounds a missing %s outcome after cleanup',
   async (action) => {
-    if (action === 'Abort merge') {
-      h.events[0] = {
-        eventType: 'merge.left_open',
-        payload: { dir: '/repo', ref: 'feature', head: 'h1', mergeHead: 'm1' },
-      };
-    }
+    if (action === 'Abort merge') h.events[0] = openMerge;
     await render();
     await advance(10_000);
     expect(container.textContent).not.toMatch(/reload later/i);
-    await click(action);
-    const confirm = [...document.querySelector('[role="dialog"]')!.querySelectorAll('button')].find(
-      (b) => b.textContent === action,
-    )!;
-    await act(async () => confirm.click());
+    await confirmAction(action);
     const reads = h.readEvents.mock.calls.length;
     await advance(6000);
     expect(h.readEvents).toHaveBeenCalledTimes(reads + 2);
@@ -214,12 +216,7 @@ it('confirms the exact move, posts only after confirmation, then displays the ou
   expect(h.post).not.toHaveBeenCalled();
   await click('Cancel');
   expect(h.post).not.toHaveBeenCalled();
-  await click('Undo merge');
-  const dialog = document.querySelector('[role="dialog"]')!;
-  const confirm = [...dialog.querySelectorAll('button')].find(
-    (b) => b.textContent === 'Undo merge',
-  )!;
-  await act(async () => confirm.click());
+  await confirmAction('Undo merge');
   expect(h.post).toHaveBeenCalledWith('/tasks/task/merges/undo', {
     dir: '/repo',
     baseShaAfter: payload.baseShaAfter,
@@ -245,11 +242,7 @@ it('confirms the exact move, posts only after confirmation, then displays the ou
 
 it('offers another Undo after a retryable refusal and shows the reason', async () => {
   await render();
-  await click('Undo merge');
-  const confirm = [...document.querySelector('[role="dialog"]')!.querySelectorAll('button')].find(
-    (b) => b.textContent === 'Undo merge',
-  )!;
-  await act(async () => confirm.click());
+  await confirmAction('Undo merge');
   expect(document.body.textContent).toContain('Undoing…');
   h.events = [
     ...h.events,
@@ -282,6 +275,66 @@ const oweResync = () =>
     eventType: 'merge.left_committed_settled',
     payload: { ...payload, outcome: 'undone', reason: 'Restored main' },
   });
+
+it.each(['Abort merge', 'Undo merge', 'Retry'])(
+  'shows the queue error and watches for a late %s outcome after an unknown result',
+  async (action) => {
+    if (action === 'Abort merge') h.events[0] = openMerge;
+    if (action === 'Retry') oweResync();
+    h.post.mockRejectedValueOnce(
+      Object.assign(new Error('The action may still complete.'), {
+        status: 503,
+        code: 'queue_outcome_unknown',
+      }),
+    );
+    await render();
+    await advance(30_000);
+    const reads = h.readEvents.mock.calls.length;
+    if (action === 'Retry') await click(action);
+    else await confirmAction(action);
+    expect(document.body.textContent).toContain('The action may still complete.');
+    expect(h.readEvents).toHaveBeenCalledTimes(reads + 1);
+    expect(container.textContent).not.toMatch(/reload later/i);
+    await advance(3000);
+    expect(h.readEvents).toHaveBeenCalledTimes(reads + 2);
+
+    const outcome =
+      action === 'Retry'
+        ? { eventType: 'merge.left_committed_resynced', payload }
+        : action === 'Abort merge'
+          ? {
+              eventType: 'merge.left_open_settled',
+              payload: { ...openMerge.payload, outcome: 'aborted', reason: 'Aborted' },
+            }
+          : {
+              eventType: 'merge.left_committed_settled',
+              payload: { ...payload, outcome: 'moved', reason: 'Branch moved' },
+            };
+    h.events = [...h.events, outcome];
+    await advance(3000);
+    expect(button(action)).toBeUndefined();
+    expect(document.body.textContent).not.toContain('The action may still complete.');
+    await advance(30_000);
+    expect(h.readEvents).toHaveBeenCalledTimes(reads + 3);
+    expect(container.textContent).not.toMatch(/reload later/i);
+    expect(h.post).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('does not restart an expired wait for a different 503 response', async () => {
+  oweResync();
+  h.post.mockRejectedValueOnce(
+    Object.assign(new Error('Queue unavailable'), { status: 503, code: 'queue_unavailable' }),
+  );
+  await render();
+  await advance(7500);
+  const reads = h.readEvents.mock.calls.length;
+  await click('Retry');
+  await advance(3000);
+  expect(container.textContent).toContain('Queue unavailable');
+  expect(h.readEvents).toHaveBeenCalledTimes(reads);
+});
+
 it('bounds owed re-sync and gives Retry a fresh window to observe completion', async () => {
   oweResync();
   await render();
