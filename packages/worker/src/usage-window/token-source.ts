@@ -131,6 +131,9 @@ export async function writeVolumeFile(
   const tmp = `${target}.haive-tmp`;
   const script = [
     'set -e',
+    // A failed cat or chown ends the script before mv: never leave credential bytes behind.
+    `t=${shellQuote(tmp)}`,
+    `trap 'rm -f -- "$t"' EXIT`,
     `mkdir -p "$(dirname ${shellQuote(target)})"`,
     `cat > ${shellQuote(tmp)}`,
     `[ "$(wc -c < ${shellQuote(tmp)})" -eq ${Buffer.byteLength(content)} ] || { rm -f ${shellQuote(tmp)}; exit 1; }`,

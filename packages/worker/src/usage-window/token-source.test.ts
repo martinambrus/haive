@@ -95,6 +95,7 @@ it('delivers credential bytes only through stdin, preserving atomic write permis
   const call = (run.mock.calls as unknown as [Parameters<DockerRunner['run']>[0]][])[0]![0];
   expect(call.stdinPrompt === content).toBe(true);
   expect(call.cmd.some((part) => part.includes(content))).toBe(false);
+  expect(call.cmd[2]).toContain("t='/vol/auth.json.haive-tmp'\ntrap 'rm -f -- \"$t\"' EXIT");
   expect(call.cmd[2]).toContain("cat > '/vol/auth.json.haive-tmp'");
   expect(call.cmd[2]).toContain(
     `"$(wc -c < '/vol/auth.json.haive-tmp')" -eq ${Buffer.byteLength(content)}`,

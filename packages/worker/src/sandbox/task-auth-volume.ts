@@ -2251,6 +2251,9 @@ async function writeMcpFileIntoTaskVolumeUnlocked(
   const tmp = `${containerPath}.haive-tmp`;
   const script = [
     'set -e',
+    // A failed cat or chown ends the script before mv: never leave MCP token bytes behind.
+    `t=${shellQuote(tmp)}`,
+    `trap 'rm -f -- "$t"' EXIT`,
     `mkdir -p ${shellQuote(relDir)}`,
     repairOwnership(home),
     `cat > ${shellQuote(tmp)}`,

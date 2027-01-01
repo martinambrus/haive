@@ -2260,6 +2260,7 @@ describe('writeMcpFileIntoTaskVolume', () => {
     ]);
     expect(call.stdinPrompt === content).toBe(true);
     expect(call.cmd.some((part) => part.includes(content))).toBe(false);
+    expect(call.cmd[2]).toContain(`t='${configPath}.haive-tmp'\ntrap 'rm -f -- "$t"' EXIT`);
     expect(call.cmd[2]).toContain(`cat > '${configPath}.haive-tmp'`);
     expect(call.cmd[2]).toContain(
       `"$(wc -c < '${configPath}.haive-tmp')" -eq ${Buffer.byteLength(content)}`,
