@@ -1,6 +1,6 @@
 import type { Redis } from 'ioredis';
 import { describe, expect, it } from 'vitest';
-import { MODULES_LOADED_WORKER_KEY } from '@haive/shared/modularity';
+import { MODULES_LOADED_WORKER_KEY, parseStepId } from '@haive/shared/modularity';
 import {
   publishWorkerBootReport,
   registerModuleSteps,
@@ -33,6 +33,25 @@ function entryFor(taskTypes: unknown[], localSteps: string[] = ['report']): Work
 }
 
 const load = (entry: WorkerModuleEntry) => registerModuleSteps(new StepRegistry(), [entry]);
+
+describe('module step ids at registration', () => {
+  it.each(['_x', '-x'])('refuses %s before it enters the registry', (localId) => {
+    const registry = new StepRegistry();
+    expect(() => registerModuleSteps(registry, [entryFor([], [localId])])).toThrow(
+      `Module fx step "${localId}" is not a valid local step id`,
+    );
+    expect(registry.all()).toEqual([]);
+  });
+
+  it('round-trips a digit-leading id with internal punctuation', () => {
+    const [loaded] = load(entryFor([], ['1_x-y']));
+    expect(parseStepId(loaded!.stepIds[0]!)).toEqual({
+      kind: 'module',
+      moduleId: 'fx',
+      localId: '1_x-y',
+    });
+  });
+});
 
 describe('module task type seeds at load', () => {
   it('fails the boot naming the module, the task type and the step when a seed names an own step the module did not register', () => {

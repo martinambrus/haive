@@ -126,6 +126,13 @@ describe('moduleManifestSchema', () => {
     expect(ok({ ...manifest, composableSteps: [{ ...step, stepId: 'a.b' }] })).toBe(false);
   });
 
+  it.each(['_x', '-x'])(
+    'rejects a composable step that cannot be read back as module.acme.%s',
+    (stepId) => {
+      expect(ok({ ...manifest, composableSteps: [{ ...step, stepId }] })).toBe(false);
+    },
+  );
+
   it('rejects duplicate step ids and task type slugs', () => {
     expect(ok({ ...manifest, composableSteps: [step, step] })).toBe(false);
     expect(ok({ ...manifest, taskTypes: [taskType, taskType] })).toBe(false);

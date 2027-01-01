@@ -11,6 +11,7 @@ import {
   MODULES_LOADED_WORKER_KEY,
   moduleManifestSchema,
   modulePackageId,
+  moduleStepId,
   moduleExecutionPredicates,
   type ModuleExecutionPredicates,
   type ComposableStepEntry,
@@ -120,10 +121,10 @@ export function registerModuleSteps(
     const predicates = new Map<string, NonNullable<StepDefinition['guardPredicates']>[string]>();
     for (const def of entry.steps ?? []) {
       const localId = def.metadata.id;
-      if (!isCoreStepId(localId)) {
+      const id = moduleStepId(moduleId, localId);
+      if (id === null) {
         throw new Error(`Module ${moduleId} step "${localId}" is not a valid local step id`);
       }
-      const id = namespaced(moduleId, localId);
       try {
         registry.register({
           ...def,
