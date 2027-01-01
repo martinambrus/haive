@@ -312,3 +312,17 @@ it("keeps a login's token over one typed in the env field before it, on a move",
   expect(h.delete).not.toHaveBeenCalled();
   expect(h.post).not.toHaveBeenCalled();
 });
+
+it.each(['Save', 'Rebuild image'])(
+  'refuses a blank env secret hidden by a stored marker on a moving %s',
+  async (button) => {
+    await open();
+    env('ANTHROPIC_BASE_URL=https://new.example\nANTHROPIC_AUTH_TOKEN="  "');
+    secrets('ANTHROPIC_AUTH_TOKEN=');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+    expect(h.patch).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+    expect(h.delete).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('Secret needs a non-blank value');
+  },
+);
