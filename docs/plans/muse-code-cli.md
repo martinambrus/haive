@@ -4,7 +4,7 @@
 
 ## Context and owner decisions
 
-Decisions 211–213 (`TASKS.md:2203`, T1055): 211 adds the benchmark arm after Antigravity; 212 adds the native provider with subscription and API-key authentication; 213 makes Contributor off an editable default argument.
+Decisions 211–213 (`TASKS.md:2203`, T1055): 211 adds the benchmark arm after Antigravity; 212 adds the native provider with subscription and API-key authentication; 213 makes Contributor off an editable default argument. The original brief quoted them as follows:
 
 > Owner decisions 211-213 (2027-01-01): add Meta's Muse Code CLI (`muse`) as a new Haive CLI provider that works with a
 > Muse Code subscription (browser sign-in) and with a Model API key (`META_API_KEY`); then a benchmark Muse arm uses it
@@ -243,7 +243,7 @@ Current broker `SPECS` has one auth mode per CLI; Muse needs two. Represent sele
 
 **Dependency:** U11b, with all earlier prerequisites retained.
 
-**Files/symbols:** `benchmark/retrieval-delivery.ts` (`withRetrievalDelivery`), `sandbox/mcp-config.ts` (`buildMcpConfigForCli`), `benchmark/runtime-document.ts`, `prepare-unit.ts`, `contestant-composition.ts`, `runtime-composition.ts`, `observation-port.ts` (`PreparedContestant`, dry delivery and final delivery at `packages/worker/src/benchmark/observation-port.ts:503`, `:789`), `runtime-cohort.ts` (dry delivery at `packages/worker/src/benchmark/runtime-cohort.ts:74`) and run controller; production final-policy validator. Depends on U11a/U11b.
+**Files/symbols:** `benchmark/retrieval-delivery.ts` (`withRetrievalDelivery`), `sandbox/mcp-config.ts` (`buildMcpConfigForCli`), `benchmark/runtime-document.ts`, `prepare-unit.ts`, `contestant-composition.ts`, `runtime-composition.ts`, `observation-port.ts` (`PreparedContestant`, dry delivery and final delivery at `packages/worker/src/benchmark/observation-port.ts:503`, `:789`), `runtime-cohort.ts` (dry delivery at `packages/worker/src/benchmark/runtime-cohort.ts:74`) and run controller; production final-policy validator (`queues/cli-exec/transport-policy-verify.ts`, called from `queues/cli-exec/exec-core.ts:1158` with delivered files and from `queues/cli-exec/invocation-kernel.ts:163` without them). Depends on U11a/U11b.
 
 `withRetrievalDelivery` accepts flagless bind discovery for `FILE_DISCOVERY_CLIS` (`packages/worker/src/benchmark/retrieval-delivery.ts:19`, `:71`), currently only Antigravity. Extend it for Muse only after all five conditions hold:
 
@@ -253,7 +253,9 @@ Current broker `SPECS` has one auth mode per CLI; Muse needs two. Represent sele
 4. The U7 image rebuild pre-creates the chosen bound parent owned by node through U7's `nodeOwnedDirs` update; prove uid-1000 execution with no auth mount there.
 5. Then add `muse-code` to `FILE_DISCOVERY_CLIS` and controls in `packages/worker/test/benchmark-retrieval-delivery.test.ts` for flagless success, hostile project MCP, mounted-auth path, config collision and wrong parent ownership.
 
-If any condition fails, explicitly refuse retrieval-enabled Muse plans; never turn retrieval off or pretend Claude flags exist. Keep frozen spec/delivery hash immutable, inject ephemeral URL/token only into a copy, detect conflicting paths/arguments, and omit secrets from hashes/artifacts. Final policy verification examines that delivered copy. For a subscription Muse plan, dry-plan and final-spawn checks must refuse final argv without exactly one effective `--contributor-mode off`, unless the owner explicitly approved the changed data-use setting in the hashed acceptance manifest. No fallback to catalog defaults or automatic flag reinsertion is allowed.
+The frozen private settings reach the final verifier in the benchmark child without a new frame field: they are an entry of the frozen spec's `configFiles`, which travels inside the opaque `frame.spec` (`packages/worker/src/benchmark/child-protocol.ts:316-317`) and which `exec-core.ts:1166` adds to the verifier's delivered files. The Muse settings rule returns `deferred` in the file-less kernel pass (`invocation-kernel.ts:163-168`), as `claudeMcpInventory` does for `--mcp-config` (`transport-policy-verify.ts:349-350`, `:551`), and decides only where the files are known.
+
+If condition 1, 2, 3 or 4 fails, refuse every Muse plan, since RAG-off also depends on Muse reading the bound private settings; if only condition 5 fails, refuse retrieval-enabled Muse plans; never turn retrieval off or pretend Claude flags exist. Keep frozen spec/delivery hash immutable, inject ephemeral URL/token only into a copy, detect conflicting paths/arguments, and omit secrets from hashes/artifacts. Final policy verification examines that delivered copy. For a subscription Muse plan, dry-plan and final-spawn checks must refuse final argv without exactly one effective `--contributor-mode off`, unless the owner explicitly approved the changed data-use setting in the hashed acceptance manifest. No fallback to catalog defaults or automatic flag reinsertion is allowed.
 
 Use pinned image IDs/full CLI build, model, effort, Contributor args, cost basis, credential auth mode, egress/tool-policy hashes and observed cohort identity. Changed mechanics require new plan/cohort hashes and new approval. Keep existing serial benchmark admission, isolated observation resources, verifier and judge boundaries, no steering, no provider substitution. Unknown required mechanism refuses dry-plan before spend. A permissive runtime schema without working dispatch, broker and final-delivery validation is not completion.
 
