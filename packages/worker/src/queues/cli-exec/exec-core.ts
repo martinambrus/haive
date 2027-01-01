@@ -227,7 +227,9 @@ export function interpretCliFailure(
 
   // Native Muse has no captured provider-error codes. Its text can include tool output.
   if (providerName === 'muse-code') {
-    return result.exitCode === 2 ? 'Muse Code rejected an invalid invocation (exit 2).' : existing;
+    return result.exitCode === 2
+      ? ['Muse Code rejected an invalid invocation (exit 2).', existing].filter(Boolean).join('\n')
+      : existing;
   }
 
   // The partial reply in the scan below must not reclassify a truncation.

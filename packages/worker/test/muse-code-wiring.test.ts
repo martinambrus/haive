@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { interpretCliFailure } from '../src/queues/cli-exec/exec-core.js';
 import { executePreparedInvocation } from '../src/queues/cli-exec/invocation-kernel.js';
 import {
   CLI_TIMEOUT_HEADLINE,
@@ -210,4 +211,14 @@ describe('Muse process failure precedence', () => {
     expect(seq.trace[0]?.error).toBe('local models experiment disabled');
     expect(seq.synthesis).toBeNull();
   });
+});
+
+it('prefixes exit-2 guidance without dropping Muse diagnostics', () => {
+  const diagnostic = 'parser diagnostic\nsecond line';
+  expect(
+    interpretCliFailure(
+      { exitCode: 2, rawOutput: null, parsedOutput: null, errorMessage: diagnostic },
+      'muse-code',
+    ),
+  ).toBe('Muse Code rejected an invalid invocation (exit 2).\n' + diagnostic);
 });
