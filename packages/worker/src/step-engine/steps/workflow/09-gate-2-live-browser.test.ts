@@ -212,6 +212,30 @@ function navigationControls(exec: typeof m.runnerExec) {
     expect(runtimeErrors).not.toContain('Navigation failed:');
   });
 
+  it('rejects a navigation timeout without a document response', async () => {
+    exec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({
+        navigation: 'timeout',
+        httpStatus: null,
+        passed: false,
+        consoleErrors: ['Navigation failed: Navigation timeout of 30000 ms exceeded'],
+        networkErrors: ['https://private.invalid/?key=secret'],
+      }),
+    });
+    const detected = await detect();
+    expect(detected.liveBrowser).toMatchObject({ available: true, probeStatus: 'failed' });
+    const form = formWithPassingChecks(detected);
+    const cause = 'no response within the navigation timeout';
+    expect(form.infoSections?.[0]?.body).toContain(cause);
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: 'reject',
+    });
+    const { runtimeErrors } = await rejectGate(detected);
+    expect(runtimeErrors).toContain(cause);
+    expect(runtimeErrors).not.toContain('private.invalid');
+  });
+
   it('keeps the desktop when the exec is killed by its limit', async () => {
     exec.mockResolvedValueOnce({
       exitCode: 1,

@@ -581,26 +581,22 @@ function liveBrowserAfterNavigation(
     !report.navigation && !report.passed && !report.httpStatus
       ? consoleErrors.find((line) => line.startsWith('Navigation failed: '))
       : undefined;
-  if (
+  const navigationTimedOut =
     report.navigation === 'timeout' ||
-    legacyFailure?.startsWith('Navigation failed: Navigation timeout')
-  ) {
-    const status =
-      typeof report.httpStatus === 'number' && report.httpStatus > 0
-        ? report.httpStatus
-        : undefined;
+    legacyFailure?.startsWith('Navigation failed: Navigation timeout');
+  const status = report.httpStatus;
+  if (navigationTimedOut && typeof status === 'number' && status > 0) {
     return {
       ...desktop,
       probeStatus: 'unsettled',
       consoleErrors: consoleErrors.filter((line) => !line.startsWith('Navigation failed: ')),
       networkErrors,
       httpStatus: status,
-      reason: status
-        ? `The page returned HTTP ${status} but did not settle before the timeout. Verify it manually.`
-        : 'The page did not settle before the timeout. Verify it manually.',
+      reason: `The page returned HTTP ${status} but did not settle before the timeout. Verify it manually.`,
     };
   }
   if (
+    navigationTimedOut ||
     report.navigation === 'failed' ||
     legacyFailure ||
     report.httpStatus === 0 ||
@@ -609,6 +605,7 @@ function liveBrowserAfterNavigation(
     // Puppeteer can append the full URL. Only carry the Chromium error code.
     const failure = report.navigation === 'failed' ? consoleErrors[0] : legacyFailure;
     const code = failure?.match(/^Navigation failed: (net::ERR_[A-Z0-9_]{1,80})\b/)?.[1];
+    const cause = navigationTimedOut ? 'no response within the navigation timeout' : code;
     ctx.logger.warn(
       { taskId: ctx.taskId, exitCode: nav.exitCode, code },
       'gate-2 browser navigation failed',
@@ -616,9 +613,9 @@ function liveBrowserAfterNavigation(
     return {
       ...desktop,
       probeStatus: 'failed',
-      ...(code && { consoleErrors: [`Navigation failed: ${code}`] }),
-      reason: code
-        ? `Browser navigation failed: ${code}`
+      ...(cause && { consoleErrors: [`Navigation failed: ${cause}`] }),
+      reason: cause
+        ? `Browser navigation failed: ${cause}`
         : 'Browser navigation failed before the requested page could be verified.',
     };
   }
