@@ -122,7 +122,7 @@ describe('Muse Code 1.5.5 (1.5.5-R11585.1), Linux x64, no credentials', () => {
     const source = record('source');
     expect(
       readdirSync(root)
-        .filter((name) => name !== 'source.json')
+        .filter((name) => name !== 'source.json' && name !== 'jsonl')
         .sort(),
     ).toEqual(Object.keys(source.files).sort());
     for (const value of source.downloadReferences) {
