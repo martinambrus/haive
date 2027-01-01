@@ -104,8 +104,9 @@ describe('agentDiscoveryStep preForm retry gate', () => {
     expect(gate('no json here at all')).toBe(true);
   });
 
-  it('does not retry on empty output', () => {
-    expect(gate('')).toBe(false);
+  it('retries blank replies but leaves a missing invocation alone', () => {
+    expect(gate('')).toBe(true);
+    expect(gate('  \n')).toBe(true);
     expect(gate(null)).toBe(false);
   });
 
