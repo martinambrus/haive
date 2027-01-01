@@ -70,5 +70,5 @@ export function coerceReviewSeverity(raw: unknown, fallback: ReviewSeverity): Re
   if (typeof raw !== 'string') return fallback;
   const key = raw.trim().toLowerCase();
   if ((REVIEW_SEVERITIES as readonly string[]).includes(key)) return key as ReviewSeverity;
-  return LEGACY_ALIASES[key] ?? fallback;
+  return Object.hasOwn(LEGACY_ALIASES, key) ? LEGACY_ALIASES[key]! : fallback;
 }
