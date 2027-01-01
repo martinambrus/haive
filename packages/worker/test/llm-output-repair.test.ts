@@ -74,6 +74,35 @@ describe('parseKbEntriesWithDiagnostic — jsonrepair salvage', () => {
   });
 });
 
+describe('06_5 agent discovery form after pre-form retries', () => {
+  const detected = { candidates: [], framework: null, language: null };
+  const llm = agentDiscoveryStep.llm!;
+
+  it.each(['plain', 'fenced'])('explains an unreadable %s reply after the last attempt', (kind) => {
+    const output = randomBytes(8).toString('hex');
+    const reply = kind === 'plain' ? output : { result: '```json\n!' + output + '\n```' };
+    expect(llm.shouldRetryPreForm!(reply)).toBe(true);
+    const warn = vi.fn();
+    const form = agentDiscoveryStep.form!({ logger: { warn } } as never, detected, reply)!;
+    expect(form.description).toContain(
+      `could not read the agent's reply after ${llm.retry!.maxAttempts} attempts`,
+    );
+    expect(form.description).toContain('Retry');
+    expect(form.description).toContain('continue without');
+    expect(form.description).not.toContain('recommended by AI');
+    expect(JSON.stringify([form, warn.mock.calls])).not.toContain(output);
+  });
+
+  it.each([undefined, '', '{"predefined":{},"custom":[]}', agentCorruptBody])(
+    'does not report exhausted retries for missing, valid or repaired replies (#%#)',
+    (reply) => {
+      expect(llm.shouldRetryPreForm!(reply)).toBe(false);
+      const ctx = { logger: { warn: vi.fn() } } as never;
+      expect(agentDiscoveryStep.form!(ctx, detected, reply)!.description).not.toContain('Retry');
+    },
+  );
+});
+
 describe('parseLlmAgentOutputWithDiagnostic — jsonrepair salvage', () => {
   it('salvages predefined + custom from a body that strict JSON.parse rejects', () => {
     const { result, diagnostic } = parseLlmAgentOutputWithDiagnostic(agentCorruptBody);

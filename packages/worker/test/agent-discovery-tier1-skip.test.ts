@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  agentDiscoveryStep,
   injectMissingTier1Specialists,
   parseLlmAgentOutputWithDiagnostic,
 } from '../src/step-engine/steps/onboarding/06_5-agent-discovery.js';
@@ -24,6 +25,19 @@ const inventory = (names: string[]): TechInventory => ({
 });
 
 describe('injectMissingTier1Specialists', () => {
+  it('keeps the fallback specialist without crediting an unreadable reply', () => {
+    const form = agentDiscoveryStep.form!(
+      {} as never,
+      { candidates: [], framework: null, language: null, __techInventory: inventory(['symfony']) },
+      'no json here',
+    )!;
+    expect(form.fields[0]).toMatchObject({
+      options: [{ value: 'symfony-specialist' }],
+      defaults: ['symfony-specialist'],
+    });
+    expect(JSON.stringify(form)).not.toContain('AI-suggested');
+  });
+
   it('still fills a row the model never ruled on — the net it has always been', () => {
     const candidates: never[] = [];
     injectMissingTier1Specialists(candidates, inventory(['symfony']), []);
