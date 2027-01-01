@@ -1261,6 +1261,63 @@ describe('DAG branches shadowed by tags', () => {
     },
   );
 
+  it.each([
+    ['unpushed', 0],
+    ['unpushed', 1],
+    ['pushed', 0],
+    ['pushed', 1],
+  ] as const)(
+    'protects only unretained history after gitfile loss beside an intact sibling (%s, issue %i)',
+    async (state, index) => {
+      const h = await startCoders();
+      const sibling = h.rows[1 - index]!.worktreePath;
+      const dir = h.rows[index]!.worktreePath;
+      const sub = await addWorktreeSubmodule(dir, state);
+      try {
+        const admin = await git('-C', path.join(dir, 'mod'), 'rev-parse', '--absolute-git-dir');
+        await rm(path.join(dir, '.git'));
+        const fake = await taskFor(h.rows, 'running', h.events);
+        await git('worktree', 'prune', '--expire', 'now');
+        const list = await git('worktree', 'list', '--porcelain');
+        expect(list).not.toContain(sibling);
+        expect(list).not.toContain('worktree ' + integrationFixture.path + '\n');
+        const events = fake.rows(schema.taskEvents);
+        const cleanup = (result: Record<string, unknown>) =>
+          expect.objectContaining({
+            eventType: 'dag_issue.worktree_cleanup',
+            payload: expect.objectContaining({ worktreePath: dir, ...result }),
+          });
+        if (state === 'pushed') {
+          expect(list).not.toContain(dir);
+          expect(events).toContainEqual(cleanup({ removed: true }));
+          await expect(readFile(path.join(dir, 'earlier'))).rejects.toMatchObject({
+            code: 'ENOENT',
+          });
+          return;
+        }
+        const object = await gitRun(root, [
+          `--git-dir=${admin}`,
+          '--work-tree=.',
+          'cat-file',
+          '-t',
+          sub.sha,
+        ]);
+        expect.soft(object.stdout.trim()).toBe('commit');
+        expect
+          .soft(list.split('\n\n').find((row) => row.startsWith('worktree ' + dir + '\n')))
+          .toContain('locked submodule_history');
+        expect
+          .soft(events)
+          .toContainEqual(
+            cleanup({ removed: false, branchDeleted: false, cause: 'submodule_history' }),
+          );
+        expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('old');
+      } finally {
+        await sub.cleanup();
+      }
+    },
+  );
+
   it('keeps an issue with an unreadable index without recording Git stderr', async () => {
     const h = fixture([freshIssue('A')]);
     h.ctx.repoPath = root;

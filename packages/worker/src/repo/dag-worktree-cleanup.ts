@@ -7,6 +7,8 @@ import { loadRepositoryRoot } from './task-worktree.js';
 import { gitRun } from './git-exec.js';
 import {
   canFinishWorktreeRemoval,
+  protectPrunableWorktrees,
+  worktreeLockReason,
   isWorktreeRegistered,
   worktreesHoldingBranch,
   pruneWorktreesBeforeAdd,
@@ -104,10 +106,14 @@ async function releaseIssue(
   // A later task can adopt the path after cancellation commits but before teardown runs.
   if (await sharedPath(db, taskId, expectedPath)) return kept('shared');
 
+  const lock = await worktreeLockReason(root, worktreePath);
+  if (lock !== undefined) return kept(lock === 'submodule_history' ? lock : 'checkout_changed');
+
   const dir = await lstatNoFollow(root, split.rel, { strict: true, bigint: true });
   if (!dir) {
     // A crash between the last rmdir and prune leaves the branch checked out in Git.
     if (reason !== 'cancelled') return;
+    if (await submoduleHistoryAtRisk(root, worktreePath)) return kept('submodule_history');
     await pruneWorktreesBeforeAdd(root);
   } else {
     if (dir.kind !== 'directory') return kept('checkout_changed');
@@ -121,6 +127,7 @@ async function releaseIssue(
     const ref = `refs/heads/${branch}`;
     const missingGitfile = !(await lstatNoFollow(root, `${split.rel}/.git`, { strict: true }));
     if (missingGitfile) {
+      if (await submoduleHistoryAtRisk(root, worktreePath)) return kept('submodule_history');
       // Completion cannot verify cleanliness without the gitfile. Cancel may discard
       // edits, but only in the same directory and with no conflicting registration.
       if (
@@ -234,6 +241,19 @@ async function releaseIssues(
   issues: Issue[],
   history: Event[],
 ) {
+  // Even a repair aimed at an intact sibling can restore another checkout's gitfile.
+  // Protect interrupted removals before either repair or prune can reach them.
+  if (root) {
+    try {
+      await protectPrunableWorktrees(root);
+    } catch (err) {
+      // Each removal still checks its own path and every prune repeats the guard.
+      logger.warn(
+        { taskId, ...safeErrorDetails(err) },
+        'could not check all worktree registrations',
+      );
+    }
+  }
   for (const issue of issues) {
     const ids = { taskId, issueId: issue.id };
     const prior = history.filter(({ payload }) => payload?.branch === issue.branchName);

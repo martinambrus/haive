@@ -30,7 +30,11 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { recordedBranch } from '../../../repo/checkout-head.js';
 import { gitRun } from '../../../repo/git-exec.js';
 import { gitOperationMarker } from '../../../repo/git-operation.js';
-import { isWorktreeLocked, worktreesHoldingBranch } from '../../../repo/git-workspace.js';
+import {
+  isWorktreeLocked,
+  protectPrunableWorktrees,
+  worktreesHoldingBranch,
+} from '../../../repo/git-workspace.js';
 import { NESTED_ENV, nestedCheckoutDirty } from '../../../repo/nested-repository.js';
 import { unretainedSubmoduleHistory } from '../../../repo/submodule-history.js';
 import { readUncommittedChanges } from '../../../repo/worktree-changes.js';
@@ -508,6 +512,9 @@ export const noChangeCleanupStep: StepDefinition<
     // resume a partial tree, while an unverified move must still pass the clean check.
     const keptBeforeRemoval = await ownedCleanup(ctx, async (tx) => {
       ctx.throwIfCancelled();
+      await protectPrunableWorktrees(ctx.repoPath);
+      if (await isWorktreeLocked(ctx.repoPath, setup.worktreePath))
+        return refuse('the worktree is locked; unlock it before cleanup');
       if (journal) {
         const current = await lstatNoFollow(ctx.repoPath, stageRel(journal), {
           strict: true,

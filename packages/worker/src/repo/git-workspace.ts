@@ -10,7 +10,8 @@ import {
 } from '@haive/shared/fs-safe';
 import { shellQuote } from '../sandbox/shell-quote.js';
 import { code } from '../step-engine/markdown-literal.js';
-import { workspaceAnchor } from './worktree-paths.js';
+import { registrationHistoryAtRisk } from './submodule-admin.js';
+import { splitWorktreePath, workspaceAnchor } from './worktree-paths.js';
 import { gitExec, gitRun, type GitRunResult } from './git-exec.js';
 
 /** `absent` — no `.git` entry: a legitimate in-place / no-git workspace.
@@ -86,6 +87,7 @@ export async function requireUsableGit(dir: string): Promise<boolean> {
 
 // Git still lists a missing checkout until pruning clears its registration.
 export async function pruneWorktreesBeforeAdd(repoPath: string): Promise<void> {
+  await protectPrunableWorktrees(repoPath);
   const prune = await gitRun(repoPath, ['worktree', 'prune']);
   if (prune.code === 0) return;
   const detail = (prune.stderr.trim() || prune.stdout.trim()).slice(0, 500);
@@ -119,10 +121,64 @@ export class UnusableWorktreeError extends Error {
   }
 }
 
+const historyLock = 'submodule_history';
+
+async function worktreeRecords(root: string) {
+  const list = await gitRun(root, ['worktree', 'list', '--porcelain', '-z']);
+  if (list.code !== 0) throw worktreeListError(root, list);
+  return list.stdout.split('\0\0').filter(Boolean);
+}
+
+function lockField(record: string) {
+  return record.split('\0').find((field) => field === 'locked' || field.startsWith('locked '));
+}
+
+/** A sibling can prune this registration before its owner even starts cleanup.
+ * Check each prunable Haive checkout independently, and refuse the sweep if Git
+ * cannot protect one. An existing lock belongs to whoever placed it. */
+export async function protectPrunableWorktrees(
+  root: string,
+  target?: string,
+): Promise<string | null> {
+  const records = await worktreeRecords(root);
+  for (const record of records) {
+    const [first, ...fields] = record.split('\0');
+    if (!first?.startsWith('worktree ')) continue;
+    const checkout = first.slice('worktree '.length);
+    if (target !== undefined) {
+      if (checkout !== target) continue;
+    } else if (
+      splitWorktreePath(checkout)?.anchor !== root ||
+      !fields.some((field) => field === 'prunable' || field.startsWith('prunable '))
+    )
+      continue;
+    const lock = lockField(record);
+    if (lock) {
+      if (target && lock === `locked ${historyLock}`)
+        return 'the registration is locked to preserve submodule history';
+      continue;
+    }
+    const risk = await registrationHistoryAtRisk(root, checkout);
+    if (!risk) continue;
+    const result = await gitRun(root, ['worktree', 'lock', '--reason', historyLock, checkout]);
+    if (result.code !== 0 && !(await isWorktreeLocked(root, checkout)))
+      throw Object.assign(new Error('Could not protect the worktree registration from pruning.'), {
+        code: result.code,
+      });
+    if (target) return risk;
+  }
+  return null;
+}
+
 async function worktreeRegistration(repoPath: string, worktreePath: string) {
-  const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
-  if (list.code !== 0) throw worktreeListError(repoPath, list);
-  return list.stdout.split('\0\0').find((row) => row.startsWith(`worktree ${worktreePath}\0`));
+  return (await worktreeRecords(repoPath)).find((row) =>
+    row.startsWith(`worktree ${worktreePath}\0`),
+  );
+}
+
+export async function worktreeLockReason(root: string, checkout: string) {
+  const record = await worktreeRegistration(root, checkout);
+  return record ? lockField(record)?.slice('locked '.length) : undefined;
 }
 
 /** A partial removal can lose the gitfile and then its registration to a sibling's prune.
@@ -153,9 +209,7 @@ export async function isWorktreeRegistered(
   // Git registers the checkout before populating it. A kill can leave the
   // initializing lock through prune, and unlocking alone creates no index.
   const relative = relUnder(repoPath, worktreePath);
-  const lock = record
-    .split('\0')
-    .find((field) => field === 'locked' || field.startsWith('locked '));
+  const lock = lockField(record);
   const locked = lock !== undefined;
   const target = shellQuote(relative);
   const unlock = locked
@@ -284,13 +338,5 @@ export async function worktreesHoldingBranch(
 
 /** A locked registration survives prune even when its directory is gone. */
 export async function isWorktreeLocked(repoPath: string, worktreePath: string): Promise<boolean> {
-  const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
-  if (list.code !== 0) throw worktreeListError(repoPath, list);
-  let listedPath = '';
-  for (const field of list.stdout.split('\0')) {
-    if (field.startsWith('worktree ')) listedPath = field.slice(9);
-    if (listedPath === worktreePath && (field === 'locked' || field.startsWith('locked ')))
-      return true;
-  }
-  return false;
+  return (await worktreeLockReason(repoPath, worktreePath)) !== undefined;
 }

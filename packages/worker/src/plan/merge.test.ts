@@ -362,6 +362,22 @@ describe('ensurePlanMergeWorktree', () => {
     expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
   });
 
+  it('leaves a confirmation locked for submodule history in place', async () => {
+    const { local } = await unrelatedPair();
+    const dir = path.join(
+      local,
+      '.haive/worktrees/plan-confirm-11111111-2222-4333-8444-555555555555',
+    );
+    await git(local, ['worktree', 'add', '--detach', dir]);
+    await git(local, ['worktree', 'lock', '--reason', 'submodule_history', dir]);
+    await rm(path.join(dir, '.git'));
+    await removePlanMergeWorktree(local);
+    expect(await git(local, ['worktree', 'list', '--porcelain'])).toContain(
+      'locked submodule_history',
+    );
+    expect((await lstat(dir)).isDirectory()).toBe(true);
+  });
+
   it('removes cleanly', async () => {
     const { local } = await unrelatedPair();
     await ensurePlanMergeWorktree(local);
