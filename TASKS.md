@@ -2190,6 +2190,12 @@ After the application's cancel finished (`task.cancel_finished` recorded), the D
 
 Filed from the T1049 reviews (LOW, err toward keeping; a later bundle): (a) a branch the task created is kept and reported `pre_existing_branch` when the worker dies between `git worktree add` and the `dag_issue.worktree_created` insert (`dag-executor.ts` ~:404-408); fix direction: on adoption, record `worktree_created` when the directory matches one of this task's intents. (b) A completed task with pre-deploy or adopted rows logs a "retained work" warning and an `unconfirmed_owner` event for a directory level cleanup already removed (`repo/dag-worktree-cleanup.ts` ~:93-108); fix direction: for `completed`, return first when the directory is absent. (c) No control pins the identity check for a registered replacement directory (`repo/dag-worktree-cleanup.ts` ~:117; `dag-record-continue.test.ts` ~:1201, ~:1316). Pre-existing, consequential, own task: T1051.
 
+### T1053 · feature · T957 targeted live-check kit for R9a, R12 and R14b (decision 208)
+
+status: claimed by TASKS_01 2027-01-01T15:36Z (Codex build running, module branch `t1053-kit`) · filed: 2027-01-01T15:36Z by TASKS_01 · found: owner decision 208 · kind: feature (module `live/` kit only) · priority: P2
+
+Owner decision 208 keeps T957 open until one targeted live batch, at most 30 real calls in total, gives the three units never seen live a realistic chance: R9a (a note on a removed line of a pinned diff), R12 (an ignored finding matched again by a later scan) and R14b (the remediation allowance hold and its 2-3-call recovery). Neither batch triggered them: no removed-line trigger in L3/L5; the L2 subtree scan did not re-find the ignored finding; L4's triage offered one eligible finding in one theme. This task adds a new kit scenario (RUNBOOK section, fixture support, tests, watcher caps), combining units on as few tasks as the module allows; no module `src/` change. Then the live run (T957), within the 30-call cap; a unit whose trigger stays model-dependent (themes, re-find) is recorded UNVERIFIED with no extra spend.
+
 ### T1052 · fix · DAG and task worktree removal after the gitfile is gone does not protect submodule history
 
 status: open · filed: 2027-01-01T15:13Z by TASKS_02@ACTIVIT21 · found: T1049 review 4 (verified with real git in `round2-prune.log`) · kind: fix · priority: P3
