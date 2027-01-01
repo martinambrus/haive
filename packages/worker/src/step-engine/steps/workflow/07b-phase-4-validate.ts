@@ -20,7 +20,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { briefFromTaskMeta, hydrateTaskBrief, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
-import { hasAnyKey, parseAgentJson, selectAgentReport } from './_agent-json.js';
+import { selectAgentReport } from './_agent-json.js';
 import { QA_LENS_NUMBERED } from '../_qa-lenses.js';
 import { SCOPE_FENCE_DOC_REPORT_ONLY, SCOPE_FENCE_REPORT_ONLY } from '../_scope-fence.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
@@ -277,14 +277,9 @@ export function parseValidatorOutput(raw: unknown): {
 
 /** Parse the fixer's JSON; falls back to "no fixes recorded" on a parse miss. */
 export function parseFixerOutput(raw: unknown): { fixesMade: string[]; notes: string } {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, FIXER_KEYS)) return null;
-      const parsed = fixerOutputSchema.safeParse(candidate);
-      if (!parsed.success) return null;
-      return { fixesMade: parsed.data.fixes_made, notes: parsed.data.notes };
-    }) ?? { fixesMade: [], notes: '' }
-  );
+  const parsed = fixerOutputSchema.safeParse(selectAgentReport(raw, FIXER_KEYS));
+  if (!parsed.success) return { fixesMade: [], notes: '' };
+  return { fixesMade: parsed.data.fixes_made, notes: parsed.data.notes };
 }
 
 /** Latest validator (or stub) pass — its verdict/issues drive the fixer and are
