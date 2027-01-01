@@ -158,6 +158,41 @@ describe('resolveReviewResult (regression guard)', () => {
 });
 
 describe('parseSpecQualityOutput', () => {
+  const draft = '```json\n{"verdict":"APPROVED","score":10,"findings":[]}\n```';
+
+  it.each(['```json\n{"require":{"example":"1"}}\n```', draft])(
+    'uses the final review after quoted JSON or an approved draft (%#)',
+    (first) => {
+      const final = '```json\n{"verdict":"NEEDS_REVISION","score":4,"findings":[]}\n```';
+      expect(parseSpecQualityOutput(`${first}\n${final}`)).toMatchObject({
+        verdict: 'NEEDS_REVISION',
+        score: 4,
+      });
+    },
+  );
+
+  it.each(['{"verdict":"NEEDS_REVISION","score":4}', '{"score":"bad","findings":[]}'])(
+    'treats an invalid final review as unreadable despite an approved draft (%#)',
+    async (final) => {
+      const llmOutput = `${draft}\n${final}`;
+      expect(parseSpecQualityOutput(llmOutput)).toBeNull();
+      const out = await phase0b5SpecQualityStep.apply(ctx, {
+        detected: { spec: 'Original' },
+        iteration: 0,
+        previousIterations: [],
+        formValues: {},
+        llmOutput,
+      } as never);
+      expect(out).toMatchObject({
+        source: 'stub',
+        verdict: 'NEEDS_REVISION',
+        score: 5,
+        findings: [],
+        spec: 'Original',
+      });
+    },
+  );
+
   it('parses a valid JSON review', () => {
     const raw =
       '```json\n{"verdict":"NEEDS_REVISION","score":6,"findings":[{"dimension":"x","severity":"error","comment":"c"}]}\n```';

@@ -3,7 +3,6 @@ import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { STEP_CLI_ROLES, type FormSchema } from '@haive/shared';
 import type { StepContext, StepDefinition, StepLoopPassRecord } from '../../step-definition.js';
-import { parseJsonLoose } from '../_fenced-json.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import {
@@ -19,7 +18,7 @@ import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
 import { coerceReviewSeverity, isBlockingSeverity } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import { briefFromTaskMeta, hydrateTaskBrief } from './_spec-artifact.js';
-import { selectAgentReport } from './_agent-json.js';
+import { parseReviewJson, selectAgentReport } from './_agent-json.js';
 
 interface SpecQualityDetect {
   taskBrief?: string;
@@ -130,40 +129,16 @@ export interface SpecQualityParseResult {
  *  findings. amendedSpec is accepted (and ignored by review apply) for
  *  backward compatibility. */
 export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | null {
-  if (!raw) return null;
-  let text: string;
-  if (typeof raw === 'string') {
-    text = raw;
-  } else if (typeof raw === 'object') {
-    const asObj = raw as Record<string, unknown>;
-    if (typeof asObj.score === 'number' && Array.isArray(asObj.findings)) {
-      return normaliseResult(
-        asObj.score,
-        asObj.findings,
-        typeof asObj.amendedSpec === 'string' ? asObj.amendedSpec : null,
-        asObj.verdict,
-      );
-    }
-    return null;
-  } else {
-    return null;
-  }
-  const parsed = parseJsonLoose(text);
-  if (
-    typeof parsed === 'object' &&
-    parsed !== null &&
-    typeof (parsed as Record<string, unknown>).score === 'number' &&
-    Array.isArray((parsed as Record<string, unknown>).findings)
-  ) {
-    const obj = parsed as Record<string, unknown>;
+  return parseReviewJson(raw, (candidate) => {
+    const report = candidate as Record<string, unknown>;
+    if (typeof report.score !== 'number' || !Array.isArray(report.findings)) return null;
     return normaliseResult(
-      obj.score as number,
-      obj.findings as unknown[],
-      typeof obj.amendedSpec === 'string' ? (obj.amendedSpec as string) : null,
-      obj.verdict,
+      report.score,
+      report.findings,
+      typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+      report.verdict,
     );
-  }
-  return null;
+  });
 }
 
 /** A correction and its scope decisions must come from the same report. Older
