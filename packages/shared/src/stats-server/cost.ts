@@ -113,8 +113,6 @@ export interface TaskProviderUsage {
   costBasis: string;
   invocations: number;
   inputTokens: number;
-  /** Statistics needs this total only when the provider's input convention is lost. */
-  storedTotal?: number;
   /** null when no invocation in the group reported an output (killed or still running). */
   outputTokens: number | null;
   /** Invocations in the group whose output is not reported; above 0 the sum is "at least". */
@@ -282,7 +280,6 @@ export async function providerBreakdownWhere(
       authMode: schema.cliProviders.authMode,
       invocations: sql<number>`count(*)::int`,
       inputTokens: tokenSumSql(tu, 'inputTokens'),
-      storedTotal: tokenSumSql(tu, 'totalTokens'),
       outputTokens: outputTokensSumSql(tu),
       outputUnknownRuns: outputUnknownRunsSql(tu),
       cacheReadTokens: tokenSumSql(tu, 'cacheReadTokens'),
@@ -351,9 +348,6 @@ export function buildProviderBreakdown(
       costBasis: basis,
       invocations,
       inputTokens,
-      ...(!includeUnknownTiers && row.provider === null
-        ? { storedTotal: Number(row.storedTotal) || 0 }
-        : {}),
       outputTokens,
       outputUnknownRuns: Number(row.outputUnknownRuns) || 0,
       cacheReadTokens: Number(row.cacheReadTokens) || 0,

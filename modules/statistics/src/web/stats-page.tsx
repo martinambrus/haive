@@ -805,8 +805,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 single &quot;Tokens&quot; figure above says much less about cost than this split
                 does. Normalised before the buckets are added: codex and gemini report input
                 inclusive of the cached prefix, the rest exclusive. These shares are of all four
-                buckets. The &quot;cached&quot; figure above covers only prompt tokens from known
-                providers. Runs without a provider still count toward the recorded total.
+                buckets, so the cache-read share here is lower than the &quot;cached&quot; figure
+                above, which is of the prompt side alone.
               </CardDescription>
             </CardHeader>
             {/* Every bar shares one left edge, the total included, so the mixes can be read
@@ -886,8 +886,8 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
               <CardTitle>By provider</CardTitle>
               <CardDescription>
                 Token totals are normalised before providers are compared: codex and gemini report
-                input inclusive of the cached prefix, the rest exclusive. Runs without a provider
-                use their stored token totals and are excluded from the cache hit ratio.
+                input inclusive of the cached prefix, the rest exclusive. Deleted providers are
+                treated as exclusive, so their totals may count cached tokens twice.
               </CardDescription>
             </CardHeader>
             <div className="overflow-x-auto">

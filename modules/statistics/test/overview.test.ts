@@ -3,14 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   defaultWindow: null as string | null,
   deletedProvider: false,
-  mixedProviders: false,
   providerOutput: { outputTokens: 200 as number | null, outputUnknownRuns: 0 },
   timelineOutput: null as Array<{
     reportedOutputTokens: number | null;
     outputUnknown: boolean;
-    provider?: null;
-    cacheReadTokens?: number;
-    storedTotal?: number;
   }> | null,
   stepTokenRows: null as Array<Record<string, unknown>> | null,
 }));
@@ -56,42 +52,12 @@ function fakeDb(): Database {
       return [{ realUsd: 3.5, notionalUsd: 40.25, invocations: 7, unpricedInvocations: 1 }];
     }
     if (has('provider', 'authMode')) {
-      if (h.mixedProviders) {
-        const usage = {
-          inputTokens: 100,
-          outputTokens: 20,
-          cacheCreationTokens: 0,
-          outputUnknownRuns: 0,
-          costUsd: 0,
-          notionalCostUsd: 0,
-          costSources: [],
-          unpricedInvocations: 0,
-        };
-        return [
-          {
-            ...usage,
-            provider: 'claude-code',
-            authMode: 'subscription',
-            invocations: 6,
-            cacheReadTokens: 100,
-          },
-          {
-            ...usage,
-            provider: null,
-            authMode: null,
-            invocations: 1,
-            cacheReadTokens: 80,
-            storedTotal: 120,
-          },
-        ];
-      }
       return [
         {
           provider: h.deletedProvider ? null : 'claude-code',
           authMode: h.deletedProvider ? null : 'subscription',
           invocations: 7,
           inputTokens: 1000,
-          storedTotal: 6500,
           outputTokens: h.providerOutput.outputTokens,
           outputUnknownRuns: h.providerOutput.outputUnknownRuns,
           cacheReadTokens: 5000,
@@ -183,7 +149,6 @@ describe('statistics overview page', () => {
   beforeEach(() => {
     h.defaultWindow = null;
     h.deletedProvider = false;
-    h.mixedProviders = false;
     h.providerOutput = { outputTokens: 200, outputUnknownRuns: 0 };
     h.timelineOutput = null;
     h.stepTokenRows = null;
@@ -228,38 +193,6 @@ describe('statistics overview page', () => {
       },
     ]);
     expect(tokens.totalTokens).toBe(6500);
-    expect(tokens.cacheHitRatio).toBeNull();
-  });
-
-  it('uses the stored total once and only known providers for the window cache ratio', async () => {
-    h.mixedProviders = true;
-    const app = buildApp();
-    const { spend, tokens } = await get(app, '/m/statistics/summary');
-    expect(tokens).toMatchObject({ totalTokens: 340, freshInputTokens: 120, cacheHitRatio: 0.5 });
-    const missing = spend.byProvider.find(
-      (row: { costBasis: string }) => row.costBasis === 'unknown',
-    );
-    expect(missing.tokens).toMatchObject({ totalTokens: 120, cacheHitRatio: null });
-    expect(missing).not.toHaveProperty('storedTotal');
-    expect((await get(app, KPI.tokens)).value).toBe(340);
-  });
-
-  it('retains the recorded daily total when a provider disappears', async () => {
-    h.timelineOutput = [
-      {
-        provider: null,
-        reportedOutputTokens: 2,
-        outputUnknown: false,
-        cacheReadTokens: 8,
-        storedTotal: 12,
-      },
-    ];
-    const { days } = await get(buildApp(), '/m/statistics/timeline');
-    expect(days.find((day: { invocations: number }) => day.invocations === 1)).toMatchObject({
-      totalTokens: 12,
-      freshInputTokens: 2,
-      cacheReadTokens: 8,
-    });
   });
 
   it('includes deleted providers in the step token totals', async () => {
@@ -272,41 +205,14 @@ describe('statistics overview page', () => {
         outputUnknownRuns: 3,
         cacheReadTokens: 5,
         cacheCreationTokens: 1,
-        storedTotal: 16,
       },
     ];
     const { rows } = await get(buildApp(), '/m/statistics/steps');
     expect(rows[0].tokens).toMatchObject({
       totalTokens: 16,
-      cacheHitRatio: null,
       outputTokens: null,
       outputUnknownRuns: 3,
     });
-  });
-
-  it('does not count a deleted inclusive reporter’s cached input twice in a step', async () => {
-    h.stepTokenRows = [
-      {
-        stepId: 's1',
-        provider: null,
-        inputTokens: 100,
-        outputTokens: 20,
-        cacheReadTokens: 80,
-        cacheCreationTokens: 0,
-        storedTotal: 120,
-      },
-      {
-        stepId: 's1',
-        provider: 'codex',
-        inputTokens: 100,
-        outputTokens: 5,
-        cacheReadTokens: 25,
-        cacheCreationTokens: 0,
-        storedTotal: 105,
-      },
-    ];
-    const { rows } = await get(buildApp(), '/m/statistics/steps');
-    expect(rows[0].tokens).toMatchObject({ totalTokens: 225, cacheHitRatio: 0.25 });
   });
 
   it('charts the same daily series /timeline serves', async () => {

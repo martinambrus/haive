@@ -230,7 +230,7 @@ export function StatsWidget({ moduleId, api }: ModuleDashboardWidgetProps) {
                     summary.tokens.totalTokens,
                     summary.tokens.outputUnknownRuns,
                   )}
-                  hint={`${formatPercent(summary.tokens.cacheHitRatio)} of prompt tokens cached (known providers)`}
+                  hint={`${formatPercent(summary.tokens.cacheHitRatio)} of the prompt side from cache`}
                   tone="text-sky-300"
                 />
                 <StatTile
