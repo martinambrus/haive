@@ -814,6 +814,41 @@ describe('codeReviewStep.fixLoop diagnosis', () => {
   });
 });
 
+describe('08c final reviewer reports', () => {
+  const clean = peerReply({ verdict: 'APPROVE', findings: [] });
+  const secure = '{"verdict":"SECURE","findings":[]}';
+  const invalid = '\n{"findings":[{"severity":"high"}]}';
+
+  it.each([
+    ['peer', parsePeerReview, clean],
+    ['security', parseSecurityReview, secure],
+    ['lens', parseReviewLens, clean],
+  ] as const)('judges the last %s report even when it fails validation', (_, parse, draft) => {
+    expect(parse(draft + invalid)).toBeNull();
+    expect(parse(draft + '\n{"findings":false}')).toBeNull();
+    expect(
+      parse(draft + '\n{"findings":[{"severity":"high","issue":"lost update"}]}')?.findings,
+    ).toMatchObject([{ severity: 'high', issue: 'lost update' }]);
+  });
+
+  it('retries the reviewers with unusable final reports and then shows each gap', async () => {
+    const results = [
+      mining('peer-reviewer', clean + invalid),
+      mining('security-code-reviewer', secure + invalid),
+      mining('operational-reviewer', clean + invalid),
+    ];
+    await expect(runReview(results, true)).resolves.toMatchObject({
+      reviewIncomplete: true,
+      peer: { verdict: 'DISCUSS' },
+      security: { verdict: 'NEEDS_FIXES' },
+      extraLenses: [{ verdict: 'DISCUSS' }],
+    });
+    await expect(runReview(results, false)).rejects.toMatchObject({
+      agentIds: results.map((r) => r.agentId),
+    });
+  });
+});
+
 describe('codeReviewStep.apply de-silence', () => {
   it.each(['peer-reviewer', 'security-code-reviewer', 'operational-reviewer'])(
     'does not refute or repair unlocated critical findings from %s',

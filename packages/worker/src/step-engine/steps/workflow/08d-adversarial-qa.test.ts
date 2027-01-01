@@ -153,6 +153,25 @@ function runQa(results: AgentMiningResult[], isFinalMiningAttempt?: boolean) {
 }
 
 describe('adversarialQaStep.apply de-silence', () => {
+  const draft = '{"verdict":"PASS","findings":[]}\n';
+  const invalid = draft + '{"verdict":"FAIL","findings":false}';
+
+  it('judges the final adversary report even when it fails validation', () => {
+    expect(parseAdversaryOutput(invalid)).toBeNull();
+    expect(
+      parseAdversaryOutput(draft + '{"findings":[{"severity":"high","impact":"data loss"}]}'),
+    ).toMatchObject([{ severity: 'high', impact: 'data loss' }]);
+  });
+
+  it('retries an unusable final report and then shows the QA gap', async () => {
+    const results = [mining('edge-case-breaker', invalid)];
+    await expect(runQa(results, true)).resolves.toMatchObject({
+      qaIncomplete: true,
+      findings: [{ category: 'qa-gap' }],
+    });
+    await expect(runQa(results, false)).rejects.toMatchObject({ agentIds: ['edge-case-breaker'] });
+  });
+
   it('surfaces a qa-gap finding (not silent 0-findings) once the re-roll budget is spent', async () => {
     const out = await runQa(
       [mining('edge-case-breaker', 'I tried hard to break it but did not emit any json')],

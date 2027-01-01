@@ -67,5 +67,7 @@ export function parseReviewJson<T>(
   raw: unknown,
   accept: (candidate: unknown) => T | null,
 ): T | null {
-  return parseAgentJson(raw, (candidate) => (hasReviewShape(candidate) ? accept(candidate) : null));
+  // Select by shape before validating so an unusable final report supersedes a clean draft.
+  const report = parseAgentJson(raw, (candidate) => (hasReviewShape(candidate) ? candidate : null));
+  return report === null ? null : accept(report);
 }
