@@ -217,3 +217,26 @@ it('does not skip an implicit Muse candidate when its gate read fails', async ()
     }),
   ).rejects.toBe(error);
 });
+
+it('skips a Muse row that is not the pick when its gate read fails', async () => {
+  vi.spyOn(configService, 'getFresh').mockRejectedValue(new Error('settings read outage'));
+  const db = {
+    query: {
+      cliProviders: { findFirst: async () => ({ name: 'muse-code', userId: owner }) },
+      tasks: { findFirst: async () => ({ userId: owner }) },
+    },
+  } as unknown as Database;
+  snapshots.mockClear();
+  await expect(
+    resolveTaskDispatch(db, 'task', {
+      providers: [
+        { id: 'native', name: 'muse-code', enabled: true },
+        { id: 'claude', name: 'claude-code', enabled: true, createdAt: new Date(1) },
+      ] as CliProviderRecord[],
+      preferredProviderId: 'claude',
+      input: { kind: 'prompt', prompt: 'work', capabilities: [] },
+      invokeOpts: {},
+    }),
+  ).rejects.toThrow('snapshot effect');
+  expect(snapshots).toHaveBeenCalledTimes(1);
+});

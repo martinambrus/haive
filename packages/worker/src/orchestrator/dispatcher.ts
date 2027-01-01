@@ -449,6 +449,9 @@ export async function resolveTaskDispatch(
           availableProviders.push(provider);
           continue;
         }
+        // With another CLI picked, this row can never run, so a gate read fault only skips it.
+        // Without a pick it may be the implicit default, so the fault stays visible and retryable.
+        if (req.preferredProviderId && provider.id !== req.preferredProviderId) continue;
         if (!(err instanceof MuseCodeUnavailableError)) throw err;
         if (provider.id !== req.preferredProviderId) continue;
         throw err;
