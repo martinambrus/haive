@@ -341,6 +341,18 @@ describe('implementation overview', () => {
       }),
     ).toMatchObject({ tone: 'warning', message: 'Validation found issues.' });
   });
+  it.each([
+    { findings: [], message: 'Audit incomplete. The report could not be read.' },
+    {
+      findings: [{ severity: 'high', comment: 'missing rollback' }],
+      message: 'Audit incomplete; 1 finding recovered from a partial report.',
+    },
+  ])('shows an incomplete spec audit in history (%#)', ({ findings, message }) => {
+    expect(
+      entry({ stepId: '04a-spec-audit', output: { incomplete: true, findings } }),
+    ).toMatchObject({ tone: 'warning', message });
+  });
+
   it('warns when the audit report was unreadable', () => {
     expect(
       entry({
@@ -472,11 +484,17 @@ describe('implementation overview', () => {
       }),
     ).toMatchObject({ tone: 'warning', message: 'Verification found failing checks.' });
   });
-  it('includes only the implementation-to-gate-2 segment, across all rounds', () => {
+  it('keeps ordinary spec audits outside the implementation history across all rounds', () => {
     const history = buildTaskHistory([
       step({ id: 'early-error', stepId: '01c-ddev-env', status: 'failed' }),
       step({ id: 'model-health', stepId: '00-model-health-workflow', output: { ok: true } }),
       step({ id: 'discovery', stepId: '03-phase-0a-discovery' }),
+      step({
+        id: 'spec-audit',
+        stepId: '04a-spec-audit',
+        output: { findings: [{ severity: 'high', comment: 'missing rollback' }] },
+        warningMessage: 'Audit incomplete.',
+      }),
       step({ id: 'spec', stepId: '05-phase-0b5-spec-quality', output: { verdict: 'APPROVED' } }),
       step({ id: 'dag', stepId: '06c-dag-execute' }),
       step({ id: 'implement', round: 0 }),

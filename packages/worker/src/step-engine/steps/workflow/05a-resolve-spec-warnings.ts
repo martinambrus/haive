@@ -55,6 +55,7 @@ interface ResolveWarningsDetect {
   /** True when the broad auditor (04a) contributed findings — the form then
    *  defaults to the agent fix (validate-then-act) instead of "continue". */
   hasAuditFindings: boolean;
+  auditIncomplete?: boolean;
 }
 
 interface ResolveWarningsApply {
@@ -78,10 +79,13 @@ async function loadQuality(ctx: StepContext): Promise<SpecQualityOutput> {
 
 /** Findings from the broad spec auditor (04a). Merged with the narrow 05 findings
  *  so the existing validate-then-act corrector resolves both sets. */
-async function loadAuditFindings(ctx: StepContext): Promise<QualityFinding[]> {
+async function loadAudit(ctx: StepContext) {
   const a = await loadPreviousStepOutput(ctx.db, ctx.taskId, '04a-spec-audit');
-  const findings = (a?.output as { findings?: QualityFinding[] } | null)?.findings;
-  return Array.isArray(findings) ? findings : [];
+  const output = a?.output as { findings?: QualityFinding[]; incomplete?: boolean } | null;
+  return {
+    findings: Array.isArray(output?.findings) ? output.findings : [],
+    incomplete: output?.incomplete === true,
+  };
 }
 
 /** Mechanical check of the spec itself, as a finding in the same shape the reviewers emit.
@@ -144,12 +148,13 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
       requiresCli: false,
     },
 
-    // Skip entirely (→ straight to gate 1) when the spec-quality pass left no findings.
+    // Skip only when there are no findings and no incomplete audit to show.
     async shouldRun(ctx: StepContext): Promise<boolean> {
       const q = await loadQuality(ctx);
       const qf = Array.isArray(q.findings) ? q.findings.length : 0;
       if (qf > 0) return true;
-      if ((await loadAuditFindings(ctx)).length > 0) return true;
+      const audit = await loadAudit(ctx);
+      if (audit.incomplete || audit.findings.length > 0) return true;
       // A spec clean by 05/04a can still prescribe something that cannot build, and skipping
       // this step would carry it straight past gate 1 unmentioned.
       return specGuardFindings(q.spec || (await loadDraftSpec(ctx))).length > 0;
@@ -157,12 +162,12 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
 
     async detect(ctx: StepContext): Promise<ResolveWarningsDetect> {
       const q = await loadQuality(ctx);
-      const auditFindings = await loadAuditFindings(ctx);
+      const audit = await loadAudit(ctx);
       const spec = q.spec || (await loadDraftSpec(ctx));
       const findings = [
         ...specGuardFindings(spec),
         ...(Array.isArray(q.findings) ? q.findings : []),
-        ...auditFindings,
+        ...audit.findings,
       ];
       // Materialize the spec to a workspace file for hand-editing, but only if
       // absent so a re-detect (e.g. CLI-provider change) doesn't clobber edits.
@@ -188,11 +193,14 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
         spec,
         specFilePath: `${ctx.sandboxWorkdir}/${SPEC_REVIEW_REL}`,
         revising: (await loadOutstandingSpecFeedback(ctx)).length > 0,
-        hasAuditFindings: auditFindings.length > 0,
+        hasAuditFindings: audit.findings.length > 0,
+        auditIncomplete: audit.incomplete,
       };
     },
 
     form(_ctx, detected): FormSchema {
+      // An unreadable audit can open this form without giving the corrector any work.
+      const auditOnly = detected.auditIncomplete === true && detected.findings.length === 0;
       const infoSections: InfoSection[] = [
         {
           title: `Remaining findings (${detected.blockingCount} blocking / ${detected.advisoryCount} advisory)`,
@@ -207,9 +215,13 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
       return {
         title: 'Resolve spec warnings',
         description: [
-          'The spec reviewer left the findings below. The approved spec was written to',
+          detected.auditIncomplete
+            ? 'The broad spec audit is incomplete. Some findings may be missing. Review the draft at'
+            : 'The spec reviewer left the findings below. The approved spec was written to',
           `\`${detected.specFilePath}\` — open the **Terminal** tab to hand-edit it, then pick`,
-          '"use my terminal edits". Or have an agent fix them (pick the CLI on this card), or',
+          auditOnly
+            ? '"use my terminal edits". You can also'
+            : '"use my terminal edits". Or have an agent fix them (pick the CLI on this card), or',
           'continue to approval as-is.',
         ].join('\n'),
         infoSections,
@@ -217,14 +229,20 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
           {
             type: 'radio',
             id: 'action',
-            label: 'How do you want to handle these findings?',
+            label: auditOnly
+              ? 'How do you want to proceed?'
+              : 'How do you want to handle these findings?',
             options: [
               { value: 'continue', label: 'Continue — send the spec to approval as-is' },
               { value: 'manual', label: `Use my terminal edits to ${detected.specFilePath}` },
-              {
-                value: 'agent',
-                label: 'Have an agent fix them (uses the CLI picked on this card)',
-              },
+              ...(auditOnly
+                ? []
+                : [
+                    {
+                      value: 'agent',
+                      label: 'Have an agent fix them (uses the CLI picked on this card)',
+                    },
+                  ]),
             ],
             default: detected.revising
               ? 'continue'
