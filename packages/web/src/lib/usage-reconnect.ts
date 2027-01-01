@@ -43,6 +43,24 @@ const LOGIN_RECOVERABLE: readonly CliAuthStatus[] = [
   'timeout',
 ];
 
+const AUTH_STATUS_LABEL: Record<CliAuthStatus, string> = {
+  unknown: 'unknown',
+  ok: 'authenticated',
+  auth_expired: 'login expired',
+  auth_denied: 'login denied',
+  rate_limited: 'rate limited',
+  network_error: 'network error',
+  timeout: 'timeout',
+  unknown_error: 'error',
+};
+
+export function authStatusLabel(status: CliAuthStatus, mode: CliAuthMode): string {
+  if (mode === 'api_key' && (status === 'auth_expired' || status === 'auth_denied')) {
+    return 'authentication failed';
+  }
+  return AUTH_STATUS_LABEL[status];
+}
+
 /** What the Log in decision reads of a provider row. */
 type LoginRow = Pick<
   CliProvider,
@@ -98,8 +116,8 @@ export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): Cli
  *  without it a subscription row's stored status decides (pass it through
  *  `storedLoginStatus`). Reading only the Test result left the button missing after a
  *  sign-out, which clears that result and writes `unknown` to the row, until the user ran
- *  Test to rediscover what the row already said. An api_key row's `unknown` says nothing
- *  about a login, so the row alone never offers it there. A dead usage token offers it only
+ *  Test to rediscover what the row already said. A failed key Test cannot be repaired
+ *  by logging in. A dead usage token offers it only
  *  for a CLI whose usage a login repairs. */
 export function cliLoginOffered(input: {
   name: CliProviderName;
@@ -112,8 +130,8 @@ export function cliLoginOffered(input: {
   // A dead usage token is itself the evidence, but only where a login is what repairs it:
   // claude-code's meters run on a separate usage-OAuth token with its own Reconnect.
   if (input.usageTokenDead && usageReconnectFix(input.name) === 'cli-login') return true;
-  const status =
-    input.testStatus ?? (input.authMode === 'subscription' ? input.rowStatus : undefined);
+  if (input.authMode === 'api_key') return false;
+  const status = input.testStatus ?? input.rowStatus;
   return status != null && LOGIN_RECOVERABLE.includes(status);
 }
 

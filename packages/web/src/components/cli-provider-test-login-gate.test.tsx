@@ -77,6 +77,8 @@ it.each(['auth_expired', 'auth_denied', 'timeout', 'unknown', 'rate_limited', 'n
     await vi.advanceTimersByTimeAsync(0);
     view.draw();
     expect(textOf(view.tree())).not.toContain('Not logged in');
+    expect(textOf(view.tree())).not.toMatch(/login (expired|denied)/i);
+    expect(buttons(view.tree(), /^log in$/i)).toHaveLength(0);
     expect(textOf(view.tree())).toContain('Probe failed');
   },
 );

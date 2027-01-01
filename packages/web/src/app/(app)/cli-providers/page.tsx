@@ -46,6 +46,7 @@ import { useCliLogin } from '@/lib/use-cli-login';
 import { usePageTitle } from '@/lib/use-page-title';
 import {
   CLI_LOGIN_PROVIDERS,
+  authStatusLabel,
   cliLoginOffered,
   storedLoginStatus,
   usageReconnectFix,
@@ -963,17 +964,6 @@ export default function CliProvidersPage() {
   );
 }
 
-const AUTH_STATUS_LABEL: Record<CliAuthStatus, string> = {
-  unknown: 'unknown',
-  ok: 'authenticated',
-  auth_expired: 'login expired',
-  auth_denied: 'login denied',
-  rate_limited: 'rate limited',
-  network_error: 'network error',
-  timeout: 'timeout',
-  unknown_error: 'error',
-};
-
 function authBadgeVariant(status: CliAuthStatus): 'success' | 'warning' | 'error' | 'default' {
   if (status === 'ok') return 'success';
   if (status === 'rate_limited' || status === 'network_error') return 'warning';
@@ -1008,7 +998,7 @@ function TestPathLine({
       <Badge variant={res.ok ? 'success' : 'error'}>{res.ok ? 'OK' : 'FAIL'}</Badge>
       {res.authStatus && (
         <Badge variant={authBadgeVariant(res.authStatus)}>
-          {AUTH_STATUS_LABEL[res.authStatus]}
+          {authStatusLabel(res.authStatus, authMode)}
         </Badge>
       )}
       {typeof res.durationMs === 'number' && (

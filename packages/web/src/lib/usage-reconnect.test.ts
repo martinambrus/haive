@@ -97,7 +97,7 @@ describe('cliLoginOffered', () => {
     expect(cliLoginOffered({ ...base, rowStatus: 'unknown', testStatus: 'ok' })).toBe(false);
     expect(cliLoginOffered({ ...base, rowStatus: 'ok', testStatus: 'auth_expired' })).toBe(true);
   });
-  it('never offers it from an api_key row alone, but a Test result still can', () => {
+  it('does not offer a login to repair an API-key Test', () => {
     expect(cliLoginOffered({ ...base, authMode: 'api_key', rowStatus: 'unknown' })).toBe(false);
     expect(
       cliLoginOffered({
@@ -106,7 +106,7 @@ describe('cliLoginOffered', () => {
         rowStatus: 'unknown',
         testStatus: 'auth_expired',
       }),
-    ).toBe(true);
+    ).toBe(false);
   });
   it('offers it for a dead usage token whatever the status', () => {
     expect(cliLoginOffered({ ...base, rowStatus: 'ok', usageTokenDead: true })).toBe(true);

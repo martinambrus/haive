@@ -335,6 +335,8 @@ describe('image build state on the providers list', () => {
     async (status) => {
       const tree = await failedTest('codex', 'api_key', status, 'Probe failed');
       expect(inlineLogin(tree)).toHaveLength(0);
+      expect(textOf(tree)).not.toMatch(/login (expired|denied)/i);
+      expect(buttons(tree, /^log in$/i)).toHaveLength(0);
       expect(textOf(tree)).toContain('Probe failed');
     },
   );

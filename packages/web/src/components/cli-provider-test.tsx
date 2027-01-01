@@ -11,7 +11,7 @@ import {
 import { Badge, Button, FormError } from '@/components/ui';
 import { runCliProbe, type QueuedJobPhase } from '@/lib/cli-jobs';
 import { useCliLogin } from '@/lib/use-cli-login';
-import { CLI_LOGIN_PROVIDERS, cliLoginOffered } from '@/lib/usage-reconnect';
+import { CLI_LOGIN_PROVIDERS, authStatusLabel, cliLoginOffered } from '@/lib/usage-reconnect';
 
 interface CliProviderTestProps {
   providerId: string;
@@ -40,17 +40,6 @@ const LOGIN_RECOVERABLE: CliAuthStatus[] = [
   'unknown_error',
   'timeout',
 ];
-
-const AUTH_STATUS_LABEL: Record<CliAuthStatus, string> = {
-  unknown: 'unknown',
-  ok: 'authenticated',
-  auth_expired: 'login expired',
-  auth_denied: 'login denied',
-  rate_limited: 'rate limited',
-  network_error: 'network error',
-  timeout: 'timeout',
-  unknown_error: 'error',
-};
 
 function authBadgeVariant(status: CliAuthStatus): 'success' | 'warning' | 'error' | 'default' {
   if (status === 'ok') return 'success';
@@ -206,7 +195,7 @@ function PathResultRow({
         <Badge variant={res.ok ? 'success' : 'error'}>{res.ok ? 'OK' : 'FAIL'}</Badge>
         {res.authStatus && (
           <Badge variant={authBadgeVariant(res.authStatus)}>
-            {AUTH_STATUS_LABEL[res.authStatus]}
+            {authStatusLabel(res.authStatus, authMode)}
           </Badge>
         )}
         {typeof res.durationMs === 'number' && (

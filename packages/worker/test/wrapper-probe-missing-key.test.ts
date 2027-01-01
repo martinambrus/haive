@@ -72,6 +72,7 @@ describe('probeCliPath: wrapper CLI with no API key', () => {
     const result = await probeCliPath(db, adapter, makeProvider({}), {});
 
     expect(result.ok).toBe(false);
+    expect(result.error).not.toContain('/login');
     expect(result.error).toContain('No OpenRouter API key');
     // The binary itself is fine — the version detail must still be reported, so the
     // user is told which of the two things is wrong.

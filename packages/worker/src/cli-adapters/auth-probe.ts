@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import type { CliAuthStatus } from '@haive/shared';
-import type { CliCommandSpec, CliProviderName, CliProviderRecord } from './types.js';
+import { apiKeyHint } from './api-key-hint.js';
+import type { CliAuthMode, CliCommandSpec, CliProviderName, CliProviderRecord } from './types.js';
 import { providerPlainEnv } from '../secrets/provider-secrets.js';
 
 export class CliAuthProbeUnsupportedError extends Error {
@@ -68,7 +69,7 @@ const TRUST_OVERRIDE_PATTERN =
   /approval[_\s-]?mode[_\s-]?overridden|folder[_\s-]?is[_\s-]?not[_\s-]?trusted/i;
 
 // Gemini's no-creds error message. Distinct enough that we surface it as
-// auth_expired so the UI prompts a re-login instead of "unknown_error".
+// auth_expired so the UI can suggest checking the API key.
 const AUTH_METHOD_MISSING_PATTERN =
   /please[_\s-]?set[_\s-]?an[_\s-]?auth[_\s-]?method|specify[_\s-]?one[_\s-]?of[_\s-]?the[_\s-]?following[_\s-]?environment[_\s-]?variables/i;
 
@@ -93,7 +94,7 @@ const PATTERNS: Array<{ pattern: RegExp; status: CliAuthStatus }> = [
   },
   // Gemini's "Please set an Auth method..." stderr — fired when ~/.gemini has
   // no oauth_creds.json and no GEMINI_API_KEY env. Treat as auth_expired so
-  // the UI offers a re-login button instead of "unknown_error".
+  // the UI offers key advice instead of "unknown_error".
   {
     pattern: AUTH_METHOD_MISSING_PATTERN,
     status: 'auth_expired',
@@ -222,10 +223,12 @@ export function classifyAuthProbeOutput(
   result: AuthProbeExecResult,
   {
     providerName,
+    authMode,
     messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
     secrets = [],
   }: {
     providerName?: CliProviderName;
+    authMode?: CliAuthMode;
     messageLimit?: number;
     secrets?: readonly string[];
   } = {},
@@ -242,6 +245,9 @@ export function classifyAuthProbeOutput(
 
   for (const { pattern, status } of PATTERNS) {
     if (pattern.test(haystack)) {
+      if (authMode === 'api_key' && (status === 'auth_expired' || status === 'auth_denied')) {
+        return { status, message: apiKeyHint(providerName) };
+      }
       return { status, message: FRIENDLY_MESSAGES[status] };
     }
   }
