@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { finalizeDelivery } from '@haive/shared/delivery-events';
 import { schema } from '@haive/database';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import {
@@ -41,15 +42,13 @@ type Row = { eventType: string; taskStepId: string; payload: any };
 interface Fake {
   writerRows: unknown[];
   insightEvents: unknown[];
-  insertFails: boolean;
   writersSql: string[];
   writersRead?: () => Promise<unknown[]>;
-  insertWait?: () => Promise<void>;
 }
 
 function context() {
   const events: Row[] = [];
-  const fake: Fake = { writerRows: [], insightEvents: [], insertFails: false, writersSql: [] };
+  const fake: Fake = { writerRows: [], insightEvents: [], writersSql: [] };
   const select = () => {
     let table: unknown;
     const chain: Record<string, any> = {};
@@ -93,12 +92,12 @@ function context() {
     },
     update: () => ({ set: () => ({ where: async () => undefined }) }),
     insert: () => ({
-      values: async (row: Row) => {
-        if (row.eventType !== 'change_size.delivered') return;
-        if (fake.insertFails) throw new Error('insert failed');
-        if (fake.insertWait) return fake.insertWait();
-        events.push(structuredClone(row));
-      },
+      values: (row: Row) => ({
+        onConflictDoNothing: async () => {
+          if (row.eventType !== 'change_size.delivered') return;
+          events.push(structuredClone(row));
+        },
+      }),
     }),
   };
   const cancel = new AbortController();
@@ -264,6 +263,7 @@ describe('delivery preparation', () => {
       { outcome: 'committed', headCommit },
       AbortSignal.abort(),
     );
+    expect(preparedDelivery(ctx)).toBe(value);
     expect(value).toMatchObject({
       unknownReason: 'Measurement exceeded its time limit.',
       terminal: false,
@@ -282,6 +282,7 @@ describe('delivery preparation', () => {
         headCommit: (await git(['rev-parse', 'HEAD'])).trim(),
       }),
     ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(preparedDelivery(ctx)).toBeUndefined();
     expect(events).toEqual([]);
   });
 });
@@ -306,5 +307,127 @@ it('a missing delivered SHA stays unknown without substituting HEAD', async () =
     headCommit: null,
     partial: true,
     measurement: { state: 'unknown' },
+  });
+});
+
+describe('retained delivery controls', () => {
+  it('records who ran, keeping superseded runs apart and an unreported model null', async () => {
+    const { ctx, fake } = context();
+    const run = (provider: string, served: string | null, supersededAt: Date | null = null) => ({
+      stepId: '07-phase-2-implement',
+      provider,
+      identity: { requested: 'asked', served },
+      supersededAt,
+    });
+    fake.writerRows = [
+      run('claude-code', 'm1'),
+      run('claude-code', 'm1'),
+      run('claude-code', 'm1', new Date()),
+      run('codex', null),
+      { stepId: '07-phase-2-implement', provider: null, identity: null, supersededAt: null },
+    ];
+    await change();
+    await gate(ctx);
+    const base = { stepId: '07-phase-2-implement', requested: 'asked' };
+    expect(preparedDelivery(ctx)!.writers).toEqual([
+      { ...base, provider: 'claude-code', served: 'm1', superseded: false, count: 2 },
+      { ...base, provider: 'claude-code', served: 'm1', superseded: true, count: 1 },
+      { ...base, provider: 'codex', served: null, superseded: false, count: 1 },
+      { ...base, provider: null, requested: null, served: null, superseded: false, count: 1 },
+    ]);
+    // Summary runs carry no task_step_id, so the join on it leaves them out.
+    const sql = fake.writersSql.join(' | ');
+    expect(sql).toContain('"cli_invocations"."task_step_id" = "task_steps"."id"');
+    expect(sql).toContain('"cli_invocations"."task_id" = ');
+    expect(sql).toContain('"cli_invocations"."started_at" is not null');
+    expect(sql).not.toContain('superseded_at');
+  });
+
+  it('measures what the commit holds, not what is left on disk', async () => {
+    const { ctx } = context();
+    await git(['rm', '--cached', 'a.py']);
+    await writeFile(join(state.root, '.gitignore'), 'a.py\n');
+    const output = await gate(ctx);
+    expect(output.committed).toBe(true);
+    const committed = preparedDelivery(ctx)!.measurement;
+    expect(committed.state).toBe('measured');
+    expect(committed.result.total.net).toBeLessThan(0);
+    await writeFile(join(state.root, 'tests/a.py'), 'x = 0\ny = 1\n');
+    await writeFile(join(state.root, 'a.py'), 'x = 0\ny = 1\nz = 2\n');
+    await recordDeliveredSize(ctx, state.root, {
+      outcome: 'committed',
+      headCommit: output.commitSha,
+    });
+    expect(preparedDelivery(ctx)!.measurement).toEqual(committed);
+  });
+
+  it('returns the normal gate output when writersRead outlives the deadline', async () => {
+    const { ctx, events, fake } = context();
+    await change();
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    let fail!: (err: Error) => void;
+    fake.writersRead = () =>
+      new Promise<never>((_resolve, reject) => {
+        fail = reject;
+        setImmediate(() => deadline.abort());
+      });
+    const output = await gate(ctx);
+    expect(output).toMatchObject({
+      committed: true,
+      commitSha: (await git(['rev-parse', 'HEAD'])).trim(),
+      message: 'feat: change',
+    });
+    expect(ctx.logger.warn).toHaveBeenCalled();
+    const prepared = preparedDelivery(ctx)!;
+    expect(prepared).toMatchObject({
+      terminal: false,
+      accepted: false,
+      writers: null,
+      unknownReason: 'Measurement exceeded its time limit.',
+      measurement: { state: 'unknown' },
+    });
+    await finalizeDelivery(
+      ctx.db,
+      {
+        id: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '10-gate-3-commit',
+        rerunGeneration: 0,
+        round: 0,
+        output,
+        endedAt: new Date(),
+      },
+      prepared,
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]!.payload).toMatchObject({
+      accepted: true,
+      terminal: true,
+      headCommit: output.commitSha,
+      measurement: { state: 'unknown' },
+      writers: null,
+    });
+    // vitest fails the run on an unhandled rejection.
+    fail(new Error('late failure'));
+    await new Promise((resolve) => setImmediate(resolve));
+  }, 10_000);
+
+  it('appends no row when a cancel arrives during the writers read', async () => {
+    const { ctx, events, fake, cancel } = context();
+    await change();
+    await commitAll();
+    fake.writersRead = async () => {
+      cancel.abort();
+      return [];
+    };
+    await expect(
+      recordDeliveredSize(ctx, state.root, {
+        outcome: 'committed',
+        headCommit: (await git(['rev-parse', 'HEAD'])).trim(),
+      }),
+    ).rejects.toBeInstanceOf(TaskCancelledError);
+    expect(preparedDelivery(ctx)).toBeUndefined();
+    expect(events).toEqual([]);
   });
 });
