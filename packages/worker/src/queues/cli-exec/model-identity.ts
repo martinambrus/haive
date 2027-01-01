@@ -67,13 +67,6 @@ export function isPlaceholderModel(value: string): boolean {
  *  configured model without a measured provider-scoped label binding. */
 const AGY_MODEL_LABEL_RE = /selected model override to backend:\s*label="([^"]+)"/i;
 
-export function parseAntigravityModelLabel(log: string | null | undefined): string | null {
-  if (!log) return null;
-  const m = AGY_MODEL_LABEL_RE.exec(log);
-  const label = m?.[1]?.trim();
-  return label ? label : null;
-}
-
 /** Every label observed in the retained diagnostic, in wire order. */
 export function parseAntigravityModelLabels(log: string): string[] {
   return [...log.matchAll(new RegExp(AGY_MODEL_LABEL_RE.source, 'gi'))]

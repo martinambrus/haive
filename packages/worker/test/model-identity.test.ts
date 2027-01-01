@@ -3,7 +3,7 @@ import {
   buildModelIdentity,
   classifyModelMatch,
   isPlaceholderModel,
-  parseAntigravityModelLabel,
+  parseAntigravityModelLabels,
   requestedFromSpec,
 } from '../src/queues/cli-exec/model-identity.js';
 
@@ -30,26 +30,25 @@ describe('isPlaceholderModel', () => {
   });
 });
 
-describe('parseAntigravityModelLabel', () => {
+describe('parseAntigravityModelLabels', () => {
   const REAL_LINE =
     'ERROR: logging before google.Init: I0818 06:29:09.374366       1 model_config_manager.go:311] ' +
     'Propagating selected model override to backend: label="Gemini 3.7 Flash (High)"';
 
   it('extracts the label from the real agy log line', () => {
-    expect(parseAntigravityModelLabel(REAL_LINE)).toBe('Gemini 3.7 Flash (High)');
+    expect(parseAntigravityModelLabels(REAL_LINE)).toEqual(['Gemini 3.7 Flash (High)']);
   });
 
   it('finds it inside a full multi-line log', () => {
     const log = ['some unrelated line', REAL_LINE, 'Language server shutting down'].join('\n');
-    expect(parseAntigravityModelLabel(log)).toBe('Gemini 3.7 Flash (High)');
+    expect(parseAntigravityModelLabels(log)).toEqual(['Gemini 3.7 Flash (High)']);
   });
 
-  it('returns null (never throws) when upstream rewords the line', () => {
+  it('returns none (never throws) when upstream rewords the line', () => {
     // The line is volatile Go log prose. A reword must degrade to "no served
     // model" — the same honest outcome as codex — not crash the invocation.
-    expect(parseAntigravityModelLabel('Now using model: Gemini 3.7 Flash')).toBeNull();
-    expect(parseAntigravityModelLabel('')).toBeNull();
-    expect(parseAntigravityModelLabel(null)).toBeNull();
+    expect(parseAntigravityModelLabels('Now using model: Gemini 3.7 Flash')).toEqual([]);
+    expect(parseAntigravityModelLabels('')).toEqual([]);
   });
 });
 
