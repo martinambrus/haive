@@ -551,13 +551,13 @@ function liteCheck(c?: StoredCheck): LiteCheck | null {
 
 function liveBrowserAfterNavigation(
   ctx: StepContext,
-  nav: RunnerExecResult & { timedOut?: boolean; complete?: boolean },
+  nav: RunnerExecResult & { timedOut?: boolean; killed?: boolean; complete?: boolean },
   urls: { appUrl: string; mailpitUrl?: string | null },
 ): VerifyGateDetect['liveBrowser'] {
   const desktop = { available: true, ...urls };
   const report = nav.exitCode === 0 ? extractReport(nav.output) : null;
-  // DDEV reports a deadline explicitly. The app runner marks any cut output incomplete.
-  const incomplete = nav.timedOut || nav.complete === false;
+  // DDEV can report a kill with a numeric exit code and no timeout flag.
+  const incomplete = nav.timedOut || nav.killed || nav.complete === false;
   if (incomplete || typeof report?.passed !== 'boolean') {
     ctx.logger.warn(
       { taskId: ctx.taskId, exitCode: nav.exitCode, incomplete },

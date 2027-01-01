@@ -361,6 +361,18 @@ describe('gate-2 live browser bring-up', () => {
 
   navigationControls(m.runnerExec);
 
+  it('treats a killed DDEV exec with a numeric exit code and no timeout flag as incomplete', async () => {
+    m.runnerExec.mockResolvedValueOnce({ killed: true, exitCode: 1, output: '' });
+    const detected = await detect();
+    expect(detected.liveBrowser).toMatchObject({ available: true, probeStatus: 'incomplete' });
+    expect(
+      formWithPassingChecks(detected).fields.find((field) => field.id === 'decision'),
+    ).toMatchObject({
+      default: 'approve',
+    });
+    expect((await rejectGate(detected)).runtimeErrors).toBe('');
+  });
+
   function failBrowserOutput(error: Error) {
     m.loadPreviousStepOutput.mockImplementation(async (_db, _task, step) => {
       // The earlier browser role read can use the same step. Fail only the address lookup.
