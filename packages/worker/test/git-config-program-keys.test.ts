@@ -728,7 +728,7 @@ describe('host git hardening: merge driver selection', () => {
       }
 
       const argv = ['merge', '--no-edit', 'incoming'];
-      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128, signal: null });
       expect(await exists(marker), 'positive control').toBe(true);
       await g('merge', '--abort');
       await fs.unlink(marker);
@@ -761,14 +761,22 @@ describe('host git hardening: merge driver selection', () => {
       await signedBranch(path.join(repo, '.git'), g, kind);
       const marker = path.join(repo, '.git', 'marker');
       const program = path.join(repo, '.git', 'verifier');
-      await writeFile(program, '#!/bin/sh\necho selected > .git/marker\nexit 1\n');
+      // The stub must read the payload git hands it: exiting without reading raced git's write,
+      // and git was then sometimes killed by SIGPIPE instead of exiting 128 (measured with git
+      // 2.43: 1 of 300 ssh verifications; T1035). An ssh `find-principals` call gets no payload
+      // and inherits the test's stdin, which never closes, so it must not read.
+      await writeFile(
+        program,
+        '#!/bin/sh\ncase "$*" in *find-principals*) ;; *) cat > /dev/null ;; esac\n' +
+          'echo selected > .git/marker\nexit 1\n',
+      );
       await fs.chmod(program, 0o755);
       await g('config', 'branch.main.mergeOptions', '--verify-signatures');
       await g('config', key, program);
       if (kind === 'ssh') await g('config', 'gpg.ssh.allowedSignersFile', '/dev/null');
 
       const argv = ['merge', '--no-ff', '--no-edit', `signed-${kind}`];
-      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128, signal: null });
       expect(await exists(marker), 'positive control').toBe(true);
       await fs.unlink(marker);
 
@@ -778,11 +786,18 @@ describe('host git hardening: merge driver selection', () => {
         cwd: repo,
         env: { ...process.env, ...hermetic },
       }).then(
-        () => ({ code: 0, stderr: '' }),
-        (err: { code?: number; stderr?: string }) => ({ code: err.code, stderr: err.stderr }),
+        () => ({ code: 0, signal: null, stderr: '' }),
+        (err: { code?: number | null; signal?: string | null; stderr?: string }) => ({
+          code: err.code,
+          signal: err.signal,
+          stderr: err.stderr,
+        }),
       );
       expect(await exists(marker)).toBe(false);
-      expect(result.code, result.stderr).toBe(128);
+      // The hardened `gpg.ssh.program=false` reads no payload either, so git's ssh check can die of
+      // SIGPIPE instead of exiting 128 (measured with git 2.43: 2 of 600). Both refuse the merge.
+      const refused = kind === 'ssh' && result.signal === 'SIGPIPE' ? 'SIGPIPE' : 128;
+      expect(result.signal ?? result.code, result.stderr).toBe(refused);
       await g('merge', '--abort').catch(() => undefined); // A refused signature leaves the merge open.
       expect((await gitRun(repo, argv, hermetic)).code).toBe(0);
       expect(await exists(marker)).toBe(false);
