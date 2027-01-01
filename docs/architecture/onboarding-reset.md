@@ -241,8 +241,9 @@ and the blanket removal this replaced took them. They are LEFT and reported rath
 `.claude` survives the reset anyway, so there is nothing to move them out of the way OF, and a
 `-legacy` sibling of it would be noise. Three of its entries are kept by name for their own
 reasons:
-`mcp_settings.json` (created once, never rewritten), any `*-legacy` entry (the reset identifies
-`agents-legacy` and `skills-legacy` by name), and a `settings.json` whose bytes do not match the
+`mcp_settings.json` (created once, never rewritten), any `*-legacy` quarantine (what 07 or an
+earlier reset MOVED aside: the user's own agents, and agents or skills added or edited after
+onboarding; the reset names `agents-legacy` and `skills-legacy` by directory), and a `settings.json` whose bytes do not match the
 live artifact row's `written_hash` — `writeIfAllowed` SKIPS an existing file, so that row is the
 only evidence Haive wrote the one on disk. Each kept file is REPORTED through the same `skipped`
 channel a refused link uses; the reset says what it left alone rather than passing it off as

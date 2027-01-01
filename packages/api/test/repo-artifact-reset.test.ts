@@ -1766,8 +1766,8 @@ describe('resetOnboardingArtifacts', () => {
   it('labels each kept quarantine by its directory name', async () => {
     const root = await repo('reset-quarantines-');
     const labels = [
-      ['agents-legacy', 'quarantined agents you had before onboarding'],
-      ['skills-legacy', 'quarantined skills you had before onboarding'],
+      ['agents-legacy', 'quarantined agents'],
+      ['skills-legacy', 'quarantined skills'],
       ['other-legacy', 'kept because the name ends in -legacy'],
     ] as const;
     for (const [name] of labels) {

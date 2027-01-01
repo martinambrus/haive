@@ -1959,8 +1959,10 @@ const ONBOARDING_SETTINGS_FILES = RTK_SETTINGS_PATHS;
  *  `*-legacy` entry because the quarantine directories hold agents and skills moved aside. */
 function keptSweepReason(name: string): string | null {
   if (name === 'mcp_settings.json') return 'user-owned after its first write';
-  if (name === 'agents-legacy') return 'quarantined agents you had before onboarding';
-  if (name === 'skills-legacy') return 'quarantined skills you had before onboarding';
+  // Neither label says where the entries came from: 07 moves the user's own agents aside, and a
+  // reset moves aside agents and skills that were added or edited after onboarding.
+  if (name === 'agents-legacy') return 'quarantined agents';
+  if (name === 'skills-legacy') return 'quarantined skills';
   if (name.endsWith('-legacy')) return 'kept because the name ends in -legacy';
   return null;
 }
