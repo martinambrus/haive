@@ -2860,7 +2860,7 @@ Plan: [Benchmark comparison report](../plans/benchmark-report.md). Pure calculat
 the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `bench-commands.ts`.
 
 - `bench report --spec <file> [--json]` reads stored experiments only. It never opens the run runtime, a credential,
-  docker, replay or a provider. The spec is strict JSON: `schemaVersion: 1`, `axis: "effort"`, `arms` (1-8 experiment
+  docker, replay or a provider. The spec is strict JSON: `schemaVersion: 1`, `axis: "effort"` or `"model"`, `arms` (1-8 experiment
   ids), `pilotExperimentId` (or null), `graderVersion` (`GRADER_VERSION`, now `s5a-v4`), optional `keyHash`,
   `historicalGrades`, `floor: "pilot_range"`, `confidence: 0.95`, and `retainedPlans` (each `experimentId` with the saved
   dry plan inline as `plan` or as `planFile` relative to the spec, plus an optional `composition`). Every spec error is
@@ -2883,6 +2883,20 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
   saved dry plan lacks two of the composition's inputs (`verifier.planSha256`, `vendorTreeHash`): without a supplied
   composition the cells are descriptive and the comparison names `composition_evidence_missing`. Different packs,
   builds, judges, calibration keys, models, CLIs, units (`unit_mismatch`) or account refs refuse with a named reason.
+- Model axis (T836a, owner decision 197): `axis: "model"` also lets arms differ in the contestant: account ref, requested
+  and served model, CLI, CLI version, effort, the provider identity fields, the runtime transport and the transport
+  policy's model and effort (its hash still dropped only after its preimage matched). Everything else stays pinned as
+  under `effort`: pack, units, inputs, key, grader, producer build, judge, calibration key, verifier, images, provider
+  rules, user and the policy's other fields. Each cell still needs exactly one known served model and a known CLI and
+  version on both axes (`model_mismatch`, `cli_mismatch`). Three cohort hashes mix the contestant with invariant inputs
+  whose preimages no plan or composition retains: `cohort.producer.adapterHash` and `cohort.transport.acceptanceHash`
+  (the contestant and judge adapter selection hashed with execution inventories, `cohort-measurement.ts`) and
+  `transport.egressHash` (the transport's egress profile with its domains and rendered proxy config,
+  `egress-profile.ts`). Under `model` they may differ, but then the pair, or the cell against the pilot, is descriptive:
+  the reason `contestant_hash_unverified` names the differing paths (`contestantHashDifferences`), per-cell means stay,
+  and the difference, interval and floor are withheld exactly as for `composition_evidence_missing`. So two CLIs never
+  get a controlled comparison until those preimages are retained; two models on one CLI and transport can. The text
+  title prints the spec's axis; `effort` output is byte-identical to before (pinned by a readable fixture).
 - `bench composition --pack <dir> --runtime <abs file> --vendor-dir <abs dir>` prints that document and its hash through
   the code dry-plan and `cohort` use (`deriveRuntimeComposition`); no database, docker, provider or registry. Paste its
   `composition` into the spec. MEASURED 2026-12-21: on run 6's and the A/A pilot's runtime files it reproduced both
