@@ -802,3 +802,34 @@ measured (plan U4).
 
 Rollback closes the native provider gates and restores the prior install selection;
 retain images referenced by active runs.
+
+### Native Muse exec JSONL (U3b; adapter pending U5)
+
+`muse-code-stream.ts` reads `payload_type` and `payload` from the measured
+1.5.5-R11585.1 exec envelopes. The versioned `fixtures/muse-code/.../jsonl/`
+README records exact commands. **MEASURED (echo):** `run.lifecycle.started`,
+`run.output.delta`, `run.usage`, `run.terminal.completed`, `task.stream.linked`
+and `task.lifecycle.*`. Only terminal text becomes the final answer; deltas feed
+live prose. Task events and unknown payload types are ignored with bounded counts.
+Event ids deduplicate deliveries, command ids exclude child runs, and absent
+terminals fail as incomplete in both the kernel and sequential runner. Byte chunks
+use a UTF-8 decoder; live usage polling leaves partial JSON lines intact.
+
+Usage snapshots replace earlier counters. Native model entries retain missing
+counters as null and measured echo zeroes as zero. Cache/reasoning inclusion is
+**unknown**: normalized totals are available only when both buckets are explicitly
+zero and input/output are known; otherwise native fields remain available from the
+collector and retained raw stream, while normalized usage is null. Per-request
+usage, context size and served model remain unknown. Model labels in `run.usage`
+are retained as billed evidence, never served identity; requested comes from argv.
+The existing provider-independent invocation insertion stamps `haive_build`.
+
+**UNOBSERVED:** tool/MCP records, served-model reply records and failure/cancel
+terminal events. The local-stub probe used `--provider local` and a loopback
+`--base-url` inside a network-none container; the CLI refused before HTTP because
+its local-model experiment was disabled. Cancellation was not staged: exec rejects
+the delay flag, and root placement selected the TUI parser. Thus no local-stub or
+schema-derived fixtures are claimed. Failure/cancel tests are explicitly synthetic
+mutations of measured envelopes. The MSP export describes a different protocol;
+schema-only fields stay unknown. Native Muse tool/read coverage is `none`, including
+backfill; U3b registers no adapter and leaves provider activation to later units.
