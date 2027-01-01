@@ -2877,7 +2877,7 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
   all-k. A flagged head of an already excluded run (exclusions, or an outcome other than `succeeded`) is counted as
   `excluded` but still listed in the row. Structural, semantic and judge tallies still cover every current head, as they
   already do for pending grades.
-- Compatibility: two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
+- Compatibility (`axis: "effort"`): two cells compare only when their plans differ in effort and design fields alone (k, slots, limits,
   admission, judge slots). Effort moves `transport.toolPolicyHash` and the cohort's `compositionHash`; a hash is dropped
   only after its preimage matched, so the report needs the retained plan and the composition of both experiments. A
   saved dry plan lacks two of the composition's inputs (`verifier.planSha256`, `vendorTreeHash`): without a supplied
@@ -2891,7 +2891,7 @@ the commands in `worker/src/benchmark/report.ts`, `runtime-composition.ts` and `
   version on both axes (`model_mismatch`, `cli_mismatch`). Three cohort hashes mix the contestant with invariant inputs
   whose preimages no plan or composition retains: `cohort.producer.adapterHash` and `cohort.transport.acceptanceHash`
   (the contestant and judge adapter selection hashed with execution inventories, `cohort-measurement.ts`) and
-  `transport.egressHash` (the transport's egress profile with its domains and rendered proxy config,
+  `cohort.transport.egressHash` (the transport's egress profile with its domains and rendered proxy config,
   `egress-profile.ts`). Under `model` they may differ, but then the pair, or the cell against the pilot, is descriptive:
   the reason `contestant_hash_unverified` names the differing paths (`contestantHashDifferences`), per-cell means stay,
   and the difference, interval and floor are withheld exactly as for `composition_evidence_missing`. So two CLIs never

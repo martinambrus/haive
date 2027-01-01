@@ -490,7 +490,9 @@ describe('model axis controls', () => {
       difference: null,
       interval: null,
     });
-    expect(renderBenchmarkReport(report, false)).toContain('unverified hashes=' + paths.join(', '));
+    const text = renderBenchmarkReport(report, false);
+    expect(text).toContain('Pilot unverified hashes=' + paths.join(', '));
+    expect(text).toContain('; unverified hashes=' + paths.join(', '));
   });
   it('pins existing effort JSON and text bytes', () => {
     ids.next = 0;
@@ -499,6 +501,7 @@ describe('model axis controls', () => {
     const expected = JSON.parse(
       readFileSync(new URL('./fixtures/benchmark-report-effort.json', import.meta.url), 'utf8'),
     ) as { json: string; text: string };
+    expect(JSON.parse(canonicalReport(report))).toEqual(JSON.parse(expected.json));
     expect(canonicalReport(report)).toBe(expected.json);
     expect(renderBenchmarkReport(report, false)).toBe(expected.text);
   });
