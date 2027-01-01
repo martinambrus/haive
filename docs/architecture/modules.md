@@ -1144,6 +1144,56 @@ total budget too. These services use R4's captured task/owner binding and cancel
 controls; identity failures throw, while safe Git/bound refusals return `ok: false`.
 Their aggregate clock starts after scratch acquisition.
 
+### DAG issue merge receipts
+
+`readDagIssueMerges()` returns `{issueKey, mergeStatus, mergeCommit}[]` from the
+latest-created DAG plan of the captured task (creation time, then id as a tie breaker).
+Both plan and issue queries constrain the captured task id. It accepts no task or plan
+identifier, requires the usual task-step/owner binding, and needs no surviving worktree.
+No plan returns an empty list. Historical and unlanded issues retain null receipts;
+null never proves a comment-only repair.
+
+`readDagIssueMergeTreeDiff({issueKey, maxEntries?, maxBytes?, timeoutMs?})` derives
+M^1..M from the same task-bound receipt and returns the complete changed-path list
+through `readScanTreeDiff`. Rename detection is disabled, with the same entry, byte
+and time bounds and whole-read refusals. Use this list to discover every path before
+requesting line diffs; findings' named paths alone cannot prove comment-only changes.
+Both issue diff services share receipt validation and first-parent derivation.
+
+Receipts cover only DAG issue merges. Fix-round edits through step 07 in DAG mode
+and a person's commits have no receipts. Receipts do not describe the whole task's
+change, and an empty merge delta never proves a comment-only repair.
+
+`readDagIssueMergeLineDiff({issueKey, paths, ...bounds})` looks up that same task's
+receipt, requires `clean` or `resolved` and a two-parent merge commit M, then delegates
+the literal named paths to `readScanLineDiff` with base M^1 and target M. All existing
+path/file/aggregate/time bounds and per-path statuses remain in force. Missing receipts,
+missing objects, invalid commits and oversized commit metadata explicitly refuse;
+a refusal or a non-ready file never establishes a successful comment-only assertion.
+Commit metadata defaults to a 1 MiB ceiling (`DAG_MERGE_METADATA_MAX_BYTES`, injectable
+in the host factory). The caller's `timeoutMs` deadline starts before receipt lookup;
+each metadata and diff Git read receives only its remaining time, and exhaustion
+refuses the whole read. The entire scan section also has a 300 s deadline.
+There is no network fetch: the scan store borrows the managed checkout's objects,
+including linked-worktree merges, through its validated alternate. Git's accepted
+borrowed-object mtime freshening still applies. Source refs and current worktree bytes
+are not used to reconstruct a receipt.
+
+The executor records the nearest merge on integration HEAD's first-parent chain whose
+second parent equals the issue branch tip, in the same owned transaction as each
+successful merge status. Normal landings record HEAD; Retry after a hand merge, a
+second hand merge or a commit on top records the original lower merge and its original
+first parent. Two Git reads are used: the branch tip and a first-parent merge listing
+of `<tip>..HEAD` (nearest first, at most 1000 merges, 1 MiB output and 5 s per read).
+These defaults are exported as `LANDED_ISSUE_LIMITS`; `landedIssueHead` accepts
+optional overrides so tests can prove each bound with small inputs.
+An unreadable tip/history or absent matching merge fails the write, naming the issue,
+branch and recovery action. No partial or unrelated receipt is recorded.
+The shared issue failure reset clears the receipt
+along with merge status and timestamp. Applied migration 0271 must never be edited or
+removed; code rollback leaves the nullable column unused, with a later roll-forward
+migration available to drop it.
+
 ### Scan Git scratch lifecycle
 
 `repo/scan-git-workspace.ts` provides the worker-internal `withScanGitWorkspace` callback.

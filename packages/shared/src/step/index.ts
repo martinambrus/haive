@@ -1133,7 +1133,23 @@ export interface ScanSnapshot {
   omissions: readonly SnapshotOmission[];
 }
 
+export interface DagIssueMergeReceipt {
+  issueKey: string;
+  mergeStatus: string | null;
+  mergeCommit: string | null;
+}
+
 export interface StepHostServices {
+  /** Latest DAG plan of the captured task; historical/unlanded receipts remain null. */
+  readDagIssueMerges(): Promise<DagIssueMergeReceipt[]>;
+  /** Complete changed paths for M^1..M, with scan tree-diff bounds and whole-read refusals. */
+  readDagIssueMergeTreeDiff(
+    input: Omit<ScanTreeDiffInput, 'base' | 'target'> & { issueKey: string },
+  ): Promise<ScanGitRead<ScanTreeChange[]>>;
+  /** Derives M^1..M from this task's issue receipt; uses scan line-diff bounds/refusals. */
+  readDagIssueMergeLineDiff(
+    input: Omit<ScanLineDiffInput, 'base' | 'target'> & { issueKey: string },
+  ): Promise<ScanGitRead<ScanLineDiff[]>>;
   /** Call after isAncestor, resolveSourceRef, resolveMergeBase or readFirstParent has brought
    * the commit into this task's scan store. HEAD refs keep the original reader.
    * Throws the same SNAPSHOT_INVALID refusals as issueHeadSnapshot. */

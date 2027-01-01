@@ -237,6 +237,7 @@ export async function resetDagCurrentLevelForRetry(
       errorMessage: null,
       mergeStatus: null,
       mergedAt: null,
+      mergeCommit: null,
       startedAt: null,
       endedAt: null,
       updatedAt: now,
