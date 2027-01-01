@@ -111,7 +111,8 @@ export async function validationSuccessor(
     before = validation.validationSnapshot;
   } else {
     // Prompt capabilities select a provider. Even an empty list leaves its shell able to
-    // edit the worktree. Other steps opt in explicitly so learning/skill writes stay out.
+    // edit the worktree. Other steps opt in explicitly. Comparing against the 07b
+    // snapshot can also reveal edits by intervening steps that did not opt in.
     if (steps[index]?.editsCodeOrTests !== true && !isCustomStepId(stepId)) return ordinary;
     const validated = await db.query.taskSteps.findFirst({
       where: and(
