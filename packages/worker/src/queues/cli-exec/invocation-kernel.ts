@@ -666,10 +666,15 @@ async function executeKernelBody(
       rawOutput: museCollector ? '' : proseForClean('', result.stdout),
       parsedOutput: null,
       errorMessage:
-        museCollector?.getNoResultReason() ??
         result.error ??
-        outputLimitMessage ??
-        formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined) ??
+        museCollector?.getTerminalFailure() ??
+        (museCollector
+          ? result.exitCode !== 0
+            ? formatCliErrorMessage(result.exitCode, result.stderr, '', undefined)
+            : null
+          : (outputLimitMessage ??
+            formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined))) ??
+        museCollector?.getNoResultReason() ??
         jsonlCollector.getNoResultReason() ??
         `${jsonlCliName} emitted no agent message`,
       tokenUsage,
@@ -684,7 +689,7 @@ async function executeKernelBody(
       toolUsage: jsonlCollector.getToolUsage(),
       ...persisted,
       cleanTranscript: withoutModelProse(persisted.cleanTranscript),
-      providerErrorScan: museCollector ? '' : providerErrorScan,
+      providerErrorScan: museCollector ? result.stderr : providerErrorScan,
       providerDiagnosticLog: result.capturedLog ?? undefined,
     };
   }

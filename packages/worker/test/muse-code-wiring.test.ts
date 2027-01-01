@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { executePreparedInvocation } from '../src/queues/cli-exec/invocation-kernel.js';
+import {
+  CLI_TIMEOUT_HEADLINE,
+  CLI_PREEMPTED_HEADLINE,
+} from '../src/queues/cli-exec/failure-class.js';
 import { runSequentialSubAgent } from '../src/cli-executor/sub-agent-runner.js';
 import type { PreparedInvocation } from '../src/queues/cli-exec/invocation-contracts.js';
 import type { CliCommandSpec, SubAgentInvocation } from '../src/cli-adapters/types.js';
@@ -130,8 +134,55 @@ describe('Muse output wiring without an adapter registration', () => {
     const spawn = input.runtime.spawner;
     input.runtime.spawner = async (...args) => ({ ...(await spawn(...args)), exitCode: 1 });
     const out = await executePreparedInvocation(input);
-    expect(out.errorMessage).toContain('without a terminal');
+    expect(out.errorMessage).toBe('cli exited with code 1');
     expect(out.errorMessage).not.toContain('authentication');
     expect(out.providerErrorScan).toBe('');
+  });
+});
+
+// Synthetic process failures; no vendor failure envelope is claimed.
+describe('Muse process failure precedence', () => {
+  it.each([CLI_TIMEOUT_HEADLINE, CLI_PREEMPTED_HEADLINE, 'spawn failed', 'superseded run'])(
+    'preserves exec-core error %s in both paths',
+    async (error) => {
+      const input = prepared('');
+      const spawn = async () => ({ ...result(''), exitCode: null, error });
+      input.runtime.spawner = spawn;
+      const out = await executePreparedInvocation(input);
+      const seq = await runSequentialSubAgent(invocation, () => spec, spawn);
+      expect(out.errorMessage).toBe(error);
+      expect(seq.trace[0]?.error).toBe(error);
+    },
+  );
+  it.each(['401 authentication failed', '429 rate limit exceeded'])(
+    'keeps stderr cause and classifier scan: %s',
+    async (stderr) => {
+      const text = JSON.stringify({
+        record_type: 'event',
+        payload_type: 'future.tool',
+        payload: { text: 'untrusted model JSONL' },
+      });
+      const input = prepared(text);
+      input.runtime.spawner = async (_spec, options) => {
+        options.onStdoutChunk?.(text);
+        return { ...result(text), exitCode: 2, stderr };
+      };
+      const out = await executePreparedInvocation(input);
+      expect(out.errorMessage).toBe(stderr);
+      expect(out.providerErrorScan).toBe(stderr);
+    },
+  );
+  it('surfaces a sequential stderr-only nonzero exit', async () => {
+    const seq = await runSequentialSubAgent(
+      invocation,
+      () => spec,
+      async () => ({
+        ...result(''),
+        exitCode: 1,
+        stderr: 'local models experiment disabled',
+      }),
+    );
+    expect(seq.trace[0]?.error).toBe('local models experiment disabled');
+    expect(seq.synthesis).toBeNull();
   });
 });

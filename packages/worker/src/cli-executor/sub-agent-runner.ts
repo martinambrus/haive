@@ -1,3 +1,4 @@
+import { formatCliErrorMessage } from '../queues/cli-exec/invocation-format.js';
 import { withAutoCompactWindow } from '../cli-adapters/auto-compact-usage.js';
 import { requestedFromSpec } from '../queues/cli-exec/model-identity.js';
 import type { CliTokenUsage } from '@haive/shared';
@@ -168,7 +169,13 @@ async function runOneStep(
     text = extracted.text ?? '';
     tokenUsage = extracted.tokenUsage;
     requestUsage = extracted.requestUsage;
-    structuredError = extracted.incompleteReason;
+    structuredError =
+      result.error ??
+      extracted.terminalFailure ??
+      (result.exitCode !== 0
+        ? formatCliErrorMessage(result.exitCode, result.stderr, '', undefined)
+        : null) ??
+      extracted.incompleteReason;
   } else if (spec.outputFormat === 'codex-jsonl') {
     const extracted = extractCodexJsonlOutput(result.stdout, requestedFromSpec(spec));
     requestUsage = extracted.requestUsage;
