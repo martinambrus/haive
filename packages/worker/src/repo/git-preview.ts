@@ -102,7 +102,7 @@ export async function gitPreview(
         ...scope,
       ]);
       // Missing staged deletions and ignored, no-longer-tracked files are not listed.
-      const add = visiblePreviewPaths(tagged).map((name) => `:(top,literal)${name}`);
+      const add = (await visiblePreviewPaths(cwd, tagged)).map((name) => `:(top,literal)${name}`);
       if (add.length) await run(['add', '-A', '--', ...add], true);
     }
     const tree = await run(['write-tree'], true);

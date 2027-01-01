@@ -1,4 +1,5 @@
 import '../../../../test/support/single-gate-submit.js';
+import { execFileSync } from 'node:child_process';
 import { afterEach, expect, it, vi } from 'vitest';
 import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitTemplate } from '../../../../test/support/git-template.js';
@@ -54,6 +55,8 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     expect(gate3CommitStep.llm!.skipIf!({ detected, formValues: {} })).toBe(true);
     expect(form.fields.find((field) => field.id === 'commit')).toMatchObject({ default: false });
     expect(form.description).toContain('a.txt');
+    expect(form.description).toContain('repository Terminal');
+    expect(form.description).not.toContain('--git-dir=');
     expect(form.description).toContain('git update-index --no-' + flag.slice(2));
     await git(dir, ['update-index', '--no-' + flag.slice(2), '--', 'a.txt']);
     await expect(
@@ -103,4 +106,32 @@ it('refuses a failed flag read before staging', async () => {
   );
   await expect(submit()).rejects.toThrow(/index flags/i);
   expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
+});
+
+it('clears both flags from the repository Terminal in a linked worktree with a distinct admin name', async () => {
+  const { dir } = await template.copy();
+  const rel = '.haive/worktrees/topic';
+  const worktree = dir + '/' + rel;
+  // Git disambiguates admin directories when two worktrees share a basename.
+  await git(dir, ['worktree', 'add', '--detach', '.haive/other/topic']);
+  await git(dir, ['worktree', 'add', '--detach', rel]);
+  const name = "a '$(false).txt";
+  await writeFileNoFollow(dir, rel + '/' + name, 'staged');
+  await git(worktree, ['add', '--', name]);
+  for (const flag of ['--skip-worktree', '--assume-unchanged'])
+    await git(worktree, ['update-index', flag, '--', name]);
+  const flags = () => git(worktree, ['ls-files', '-v', '--', name]);
+  expect(await flags()).toBe('s ' + name + '\n');
+  const ctx = { ...gateContext(worktree, 'main'), repoPath: dir };
+  const detected = await gate3CommitStep.detect!(ctx);
+  const refusal = detected.commitPreviewError!;
+  expect(refusal).toContain('repository Terminal');
+  const commands = [...refusal.matchAll(/`(git [^`]+ update-index [^`]+)`/g)].map((m) => m[1]!);
+  expect(commands).toHaveLength(2);
+  for (const command of commands) {
+    expect(command).toContain('--git-dir=');
+    expect(command).toContain(rel);
+    execFileSync('bash', ['-c', command], { cwd: dir });
+  }
+  expect(await flags()).toBe('H ' + name + '\n');
 });

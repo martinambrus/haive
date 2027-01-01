@@ -1,17 +1,56 @@
+import path from 'node:path';
+import { gitRun } from './git-exec.js';
+import { splitWorktreePath } from './worktree-paths.js';
+import { shellQuote } from '../sandbox/shell-quote.js';
 import { toolingDisplayJson } from '@haive/shared/tooling-context';
 import { code } from '../step-engine/markdown-literal.js';
 import { ToolOutputError } from '../tool-output-error.js';
+
+// Keep control characters and bidi overrides out of the copyable Bash command.
+function argument(value: string): string {
+  if (/^[\w./+-]+$/.test(value)) return value;
+  if (!/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return shellQuote(value);
+  return (
+    "$'" +
+    Array.from(Buffer.from(value), (b) => '\\x' + b.toString(16).padStart(2, '0')).join('') +
+    "'"
+  );
+}
+
+async function repairGit(workspace: string): Promise<string | null> {
+  const tree = splitWorktreePath(workspace);
+  if (!tree) return 'git';
+  // The gitfile names a host path. Git may also have suffixed the admin name.
+  const result = await gitRun(workspace, ['rev-parse', '--absolute-git-dir']);
+  if (result.code !== 0) return null;
+  const admin = path.relative(tree.anchor, result.stdout.replace(/\n$/, ''));
+  if (path.dirname(admin) !== '.git/worktrees') return null;
+  return 'git --git-dir=' + argument(admin) + ' --work-tree=' + argument(tree.rel);
+}
 
 export class GitPreviewIndexError extends ToolOutputError {}
 
 /** The scope holds assume-unchanged or skip-worktree entries whose staged bytes the diff cannot show. */
 export class GitPreviewHiddenEntriesError extends GitPreviewIndexError {
-  constructor(readonly paths: string[]) {
+  constructor(
+    readonly paths: string[],
+    git: string | null = 'git',
+  ) {
+    const files = paths.map(argument).join(' ');
     super(
       [
         'Cannot preview or commit these paths. Git keeps their staged contents because they are marked assume-unchanged or skip-worktree.',
         ...paths.map((p) => '- ' + code(toolingDisplayJson(p))),
-        'Clear the flags on each path with `git update-index --no-assume-unchanged -- PATH` and `git update-index --no-skip-worktree -- PATH`, then review the changes again.',
+        '',
+        ...(git
+          ? [
+              'In the repository Terminal, run both commands from the repository root to clear the flags.',
+              code(git + ' update-index --no-assume-unchanged -- ' + files),
+              code(git + ' update-index --no-skip-worktree -- ' + files),
+            ]
+          : [
+              'Could not locate the worktree index. Check the linked worktree in the repository Terminal before retrying.',
+            ]),
       ].join('\n'),
     );
   }
@@ -23,7 +62,11 @@ export function indexFlags(tag: string) {
 }
 
 /** Git skips these worktree reads, so a commit would carry bytes the preview never showed. */
-export function visiblePreviewPaths(tagged: string, scope?: ReadonlySet<string>): string[] {
+export async function visiblePreviewPaths(
+  workspace: string,
+  tagged: string,
+  scope?: ReadonlySet<string>,
+): Promise<string[]> {
   const hidden: string[] = [];
   const visible: string[] = [];
   for (const record of tagged.split('\0')) {
@@ -34,6 +77,6 @@ export function visiblePreviewPaths(tagged: string, scope?: ReadonlySet<string>)
     if (assumed || skipped) hidden.push(name);
     else visible.push(name);
   }
-  if (hidden.length) throw new GitPreviewHiddenEntriesError(hidden);
+  if (hidden.length) throw new GitPreviewHiddenEntriesError(hidden, await repairGit(workspace));
   return visible;
 }

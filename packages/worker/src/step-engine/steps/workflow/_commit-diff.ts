@@ -310,7 +310,7 @@ export async function assertVisibleCommitPaths(
   const tagged = await run(workspace, ['ls-files', '-v', '-z']);
   if (tagged.code !== 0)
     throw new GitPreviewIndexError('Could not read index flags for the commit preview.');
-  visiblePreviewPaths(tagged.stdout, paths);
+  await visiblePreviewPaths(workspace, tagged.stdout, paths);
 }
 
 /** Builds the gate-3 commit-diff artifact for the worktree and writes it to
