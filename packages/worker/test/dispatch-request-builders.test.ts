@@ -182,6 +182,7 @@ describe('miningRequestFields and miningToolProfile', () => {
             preferredEffort: common.effortLevel,
             classifier,
           });
+          if (classifier) want.invokeOpts!.requireToolsOff = true;
           expect(got).toStrictEqual(pick(want, MINING_KEYS));
           expect(miningToolProfile(sp, d, classifier !== null)).toBe(
             classifier

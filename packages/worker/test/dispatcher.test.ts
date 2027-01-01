@@ -182,10 +182,6 @@ describe('resolveDispatch', () => {
         invokeOpts: { disableTools: llm.disableTools },
         toolProfile: llm.toolProfile,
       };
-      if (name === 'muse-code') {
-        expect(() => resolveDispatch(request)).toThrow('cannot enforce bounded');
-        return;
-      }
       const plan = resolveDispatch(request);
       expect(plan.mode).toBe('cli');
       expect(plan.providerId).toBe('preferred');
@@ -212,10 +208,6 @@ describe('resolveDispatch', () => {
       invokeOpts: { disableTools: true },
       toolProfile: 'none',
     };
-    if (name === 'muse-code') {
-      expect(() => resolveDispatch(request)).toThrow('cannot enforce bounded');
-      return;
-    }
     const plan = resolveDispatch(request);
     expect(plan.mode).toBe('cli');
     expect(plan.providerId).toBe('only');

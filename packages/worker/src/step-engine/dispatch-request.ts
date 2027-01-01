@@ -123,7 +123,7 @@ export function miningRequestFields(
       cwd: args.workspacePath,
       effortLevel: args.effortLevel ?? undefined,
       disallowedTools: miningDisallowedTools(args.stepId),
-      ...(args.classified ? { disableTools: true } : {}),
+      ...(args.classified ? { disableTools: true, requireToolsOff: true } : {}),
     },
   };
 }

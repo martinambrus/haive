@@ -255,7 +255,7 @@ Undo is read-only unless `--apply` is present. It uses only the backup's scope, 
 The dispatcher (`resolveDispatch`) filters to enabled providers, orders the resolved preferred provider first and the rest by the default priority (oldest `created_at`, `id` breaking a tie: `orderByDefaultPriority`, see [Step summaries](step-summaries.md)), and picks the first whose adapter is registered and has `supportsCliAuth` — plus `supportsSubagents` when the step declares the `subagents` capability. A candidate whose adapter cannot build its command (it throws `ProviderBuildError`, such as an ollama provider with no model set) is logged and skipped in favour of the next candidate when it was an implicit default. The explicitly selected provider (`preferredProviderId`: a task, step or saved per-step choice) rethrows its build failure instead, so an explicit choice never runs on another CLI silently. An explicit pick whose provider is listed but switched off does not run at all: `dispatchCandidates` yields no candidate and `resolveDispatch` returns a skip plan naming the provider (`disabledProvider`, `@haive/shared/cli-preferred-provider`, which `orchestrator/provider-hold.ts` re-exports), never the next-oldest CLI. A fresh step is held before it gets there (see [Worker restarts](worker-restarts.md)). Only a pick whose provider row is gone (a delete sets the column NULL) is implicit again. When no candidate builds, the first candidate's error is thrown rather than a skip plan. Any other error stays fatal. If none matches, the step is skipped. Every plan it emits is a CLI invocation; there is no API-mode branch. Auth mode selects which credentials the CLI is given, not whether the dispatcher bypasses the CLI. A composed-LSP task refuses a preferred provider outside its allowed set; the one exception is a saved per-step pick the resolver reports as `savedPreference`, which is skipped and said so (see Provider lock in [Sandbox](sandbox.md)). That decision (disabled refusal, lock refusal, saved-pick skip) is one pure function, `resolvePreferredProvider` (`@haive/shared/cli-preferred-provider`), which the step hold calls too, so a switched-off saved pick the lock skips neither refuses nor holds. The api's CLI mirrors (the step cards, the task detail's effective CLI and the disable preview) call the same function, so what the page shows is what dispatch runs. Separately, the task detail's `cliProviderRestrictions` carries `{code, message}` explicit-write refusals from the same pure provider-lock decision as the writer, using dispatch's `composedLspAllowedSet`, for the task page's pickers; web never reconstructs that rule from provider names or image metadata.
 
 `disableTools` is a best-effort optimization, never a provider eligibility requirement.
-The Claude-family adapters and grok honor the flag; codex, gemini, amp and antigravity keep
+The Claude-family adapters and grok honor the flag; codex, gemini, amp, antigravity and native Muse Code keep
 their built-in tools available. The selected provider remains selected in either case.
 `supportsDisableTools` still tells the dispatcher whether its prompt may truthfully state
 that no built-in tools are available. Gate 3 and environment detection pair the preference
@@ -863,8 +863,12 @@ Captured exec help supports the noninteractive controls `--approval-mode never`,
 `--approval-judge off`, `--disable-request-user-input` and `--disable-reminders`; U5 selects
 those. It does not enable `--disable-sandbox` (nested sandbox behavior is unmeasured), `--yolo`
 or `--trust-workspace`. Workspace trust awaits U7 startup-source protection. Native children,
-plugins, MCP, LSP, all-tools-off and steering capabilities remain false. Mining tool denials,
-summary tools-off requests and transport policies refuse rather than claim a bounded run.
+plugins, MCP, LSP, all-tools-off and steering capabilities remain false. Muse Code refuses
+summaries (fresh and recovered recaps), classified mining, transport policies and nonempty tool
+denials. Only recap and classified-mining callers set `InvokeOpts.requireToolsOff`; every other
+adapter ignores that field. A plain `disableTools: true` remains best effort: onboarding
+01-env-detect, gate 3, pr-wait and type draft run with Muse Code's tools on (owner decision 225,
+until U7). `supportsDisableTools: false` keeps dispatch from claiming those tools are off.
 No login command, auth mount change or default egress domains are added: U4/U6 own those.
 Both administrative gates retain their off defaults; registration does not grant access.
 

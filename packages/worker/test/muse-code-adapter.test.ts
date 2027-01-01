@@ -95,10 +95,11 @@ it('builds a key row before execution resolves its stored secrets', () => {
   expect(spec.env.META_API_KEY).toBe(secret);
   expect(spec.args.join(' ')).not.toContain(secret);
 });
-it.each([{ disableTools: true }, { disallowedTools: ['Agent'] }, { disallowedTools: ['Read'] }])(
-  'refuses unsupported bounded tools %j',
-  (opts) => expect(() => build({}, opts)).toThrow(),
-);
+it.each([
+  { requireToolsOff: true as const },
+  { disallowedTools: ['Agent'] },
+  { disallowedTools: ['Read'] },
+])('refuses unsupported bounded tools %j', (opts) => expect(() => build({}, opts)).toThrow());
 it('refuses transport policies including raw override attempts', () => {
   expect(() =>
     build(
@@ -194,7 +195,7 @@ it('cannot adopt composed LSP even after adapter registration', () => {
 it('keeps build failures free of supplied credentials', () => {
   const secret = 'synthetic-key-do-not-log';
   try {
-    build({}, { extraEnv: { META_API_KEY: secret }, disableTools: true });
+    build({}, { extraEnv: { META_API_KEY: secret }, requireToolsOff: true });
   } catch (error) {
     expect(String(error)).not.toContain(secret);
     return;
@@ -214,4 +215,37 @@ it('labels exit 2 independently of diagnostic wording and preserves incomplete r
       'muse-code',
     ),
   ).toBe('missing terminal');
+});
+
+it('ignores a plain tools-off preference without advertising or emitting tools-off', () => {
+  expect(build({}, { disableTools: true })).toEqual(build());
+  expect(adapter().supportsDisableTools).toBe(false);
+});
+it.each(['claude-code', 'gemini'] as const)(
+  'leaves %s builds identical with the tools-off requirement',
+  (name) => {
+    const a = cliAdapterRegistry.get(name);
+    const provider = row({ name });
+    const opts = { disableTools: true };
+    expect(a.buildCliInvocation(provider, 'hello', { ...opts, requireToolsOff: true })).toEqual(
+      a.buildCliInvocation(provider, 'hello', opts),
+    );
+  },
+);
+it.each([false, true])('marks only classified mining as requiring tools off (%s)', (classified) => {
+  const fields = miningRequestFields(
+    { requiredCapabilities: [] } as AgentMiningSpec,
+    {} as AgentMiningDispatch,
+    {
+      classified,
+      stepId: 'triage',
+      text: 'classify',
+      steeringRequested: false,
+      workspacePath: '/w',
+      effortLevel: null,
+    },
+  );
+  expect(fields.invokeOpts.requireToolsOff).toBe(classified ? true : undefined);
+  if (classified) expect(() => build({}, fields.invokeOpts)).toThrow('cannot enforce bounded');
+  else expect(() => build({}, fields.invokeOpts)).not.toThrow();
 });

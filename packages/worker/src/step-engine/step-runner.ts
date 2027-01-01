@@ -6365,6 +6365,7 @@ async function maybeEnqueueStepSummary(
         cwd: params.workspacePath,
         effortLevel: preferredEffort ?? undefined,
         disableTools: true,
+        requireToolsOff: true,
       },
     });
     const invocation = plan.invocation;

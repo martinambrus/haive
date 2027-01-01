@@ -22,7 +22,11 @@ export class MuseCodeAdapter extends BaseCliAdapter {
     prompt: string,
     opts: InvokeOpts,
   ): CliCommandSpec {
-    if (opts.transportPolicy !== undefined || opts.disableTools || opts.disallowedTools?.length) {
+    if (
+      opts.transportPolicy !== undefined ||
+      opts.requireToolsOff ||
+      opts.disallowedTools?.length
+    ) {
       throw new ProviderBuildError(
         this.providerName,
         'Muse Code cannot enforce bounded tool or transport policies yet',
