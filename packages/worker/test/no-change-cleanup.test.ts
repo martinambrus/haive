@@ -20,6 +20,8 @@ import { StepRegistry } from '../src/step-engine/registry.js';
 import { registerAllSteps } from '../src/step-engine/steps/index.js';
 import { CORE_COMPOSABLE_STEPS } from '../src/step-engine/composable-core.js';
 import * as fsSafe from '@haive/shared/fs-safe';
+import { protectPrunableWorktrees } from '../src/repo/git-workspace.js';
+import { addWorktreeSubmodule } from './support/submodule-worktree.js';
 import { discardNoChangeCleanupDirectories } from '../src/step-engine/no-change-cleanup.js';
 
 const state = vi.hoisted(() => ({ setup: {} as Record<string, unknown> }));
@@ -290,6 +292,22 @@ describe('no-change cleanup with real Git', () => {
   it('refuses a locked worktree rather than leaving locked registration behind', async () => {
     git(root, 'worktree', 'lock', tree);
     await preserved(/locked/i);
+  });
+  it('releases the history lock on retry after a submodule push', async () => {
+    const sub = await addWorktreeSubmodule(tree, 'unpushed');
+    try {
+      git(root, 'merge', '--ff-only', 'task');
+      rmSync(join(tree, '.git'));
+      await protectPrunableWorktrees(root);
+      git(root, 'worktree', 'repair');
+      expect(git(root, 'worktree', 'list', '--porcelain')).toContain('locked submodule_history');
+      await preserved(/locked/i);
+      git(join(tree, 'mod'), 'push', 'origin', 'HEAD:refs/heads/saved');
+      expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
+      expect(existsSync(tree)).toBe(false);
+    } finally {
+      await sub.cleanup();
+    }
   });
   it('resumes a crash after the durable intent but before the atomic move', async () => {
     vi.spyOn(fsSafe, 'renameNoFollow').mockRejectedValueOnce(

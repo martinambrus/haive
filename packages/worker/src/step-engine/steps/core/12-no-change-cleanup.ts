@@ -369,6 +369,7 @@ export const noChangeCleanupStep: StepDefinition<
     const holders = await worktreesHoldingBranch(ctx.repoPath, branchRef);
     if (holders.some((holder) => holder !== setup.worktreePath))
       return refuse('another checkout holds the branch');
+    await protectPrunableWorktrees(ctx.repoPath);
     if (await isWorktreeLocked(ctx.repoPath, setup.worktreePath))
       return refuse('the worktree is locked; unlock it before cleanup');
     const source = await lstatNoFollow(ctx.repoPath, split.rel, { strict: true, bigint: true });
