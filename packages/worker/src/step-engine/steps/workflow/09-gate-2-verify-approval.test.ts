@@ -2121,7 +2121,11 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
-  it('names the reviewer in the gate warning when a partial report retained findings', async () => {
+  it.each([
+    ['alone', null],
+    ['security', 'Security review output was unreadable.'],
+    ['peer', 'Peer review omitted checks for enabled dimensions: Data Integrity (data-integrity).'],
+  ] as const)('names the partial reviewer and keeps other reasons (%s)', async (source, other) => {
     const issue =
       'Reviewer "operational-reviewer" returned a partial report. Some findings may be missing.';
     m.loadPreviousStepOutput.mockImplementation(
@@ -2133,6 +2137,9 @@ describe('gate-2 verification results read from 08', () => {
                 reviewIncomplete: true,
                 blocking: false,
                 partialReviewers: ['operational-reviewer'],
+                ...(other
+                  ? { [source]: { findings: [{ severity: 'medium', issue: other }] } }
+                  : {}),
                 extraLenses: [
                   {
                     id: 'operational-reviewer',
@@ -2147,7 +2154,11 @@ describe('gate-2 verification results read from 08', () => {
     const form = gate2VerifyApprovalStep.form!(ctx, await gate2VerifyApprovalStep.detect!(ctx))!;
     const row = form.statusSummary?.find((r) => r.label === 'Code review');
     expect(row?.body).toContain(issue);
-    expect(row?.detail).toContain('operational-reviewer');
+    expect(row?.detail).toContain('partial report from operational-reviewer');
+    if (other) {
+      expect(row?.body).toContain(other);
+      expect(row?.detail).toContain('unreadable or omitted required dimension checks');
+    }
     expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
   });
 

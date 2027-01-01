@@ -1502,7 +1502,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       if (crCoverage) lines.push('', `## Coverage`, `- ${crCoverage}`);
       const base = cr.reviewIncomplete
         ? cr.partialReviewers?.length
-          ? `a review did not complete — partial report from ${cr.partialReviewers.join(', ')}. Read the findings before approving.`
+          ? `a review did not complete — partial report from ${cr.partialReviewers.join(', ')}. Check the findings for any reviewer whose output was unreadable or omitted required dimension checks (peer ${cr.peerVerdict}, security ${cr.securityVerdict}).`
           : `a review did not complete — a reviewer's output was unreadable or omitted required dimension checks; read the findings (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
         : cr.unknownOwnership
           ? 'findings with unknown ownership require a user decision — those findings were not assigned for automatic repair'
