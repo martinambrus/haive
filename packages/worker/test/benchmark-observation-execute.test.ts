@@ -308,6 +308,8 @@ const lookupPrices =
     chooseLivePrice(rows, gate);
 
 interface Over {
+  transport?: string;
+  versionStdout?: string;
   startStores?: ObservationPortOptions['startStores'];
   prepared?: (p: PreparedContestant) => PreparedContestant;
   priceLookup?: ObservationPortOptions['priceLookup'];
@@ -328,14 +330,23 @@ function world(over: Over = {}) {
   const root = tempDir('bench-exec-');
   const fake = new FakeEgressDocker();
   fake.addImage(GATEWAY);
-  fake.logsOf = () => ({ stdout: GOOD_LOG });
+  fake.logsOf = () => ({
+    stdout: GOOD_LOG.replace(
+      HOST,
+      egressProfile(over.transport ?? 'claude-code').domains.find((d) => !d.startsWith('*'))!,
+    ),
+  });
+  fake.attach = () => ({ stdout: over.versionStdout ?? '1.5.32\n' });
   const docker: ObservationPortOptions['docker'] = (args, o) => fake.port(args, o);
   const probe: ProbeRunner = async (run) => ({
     stdout: run.checks.map((c: ProbeCheck) => `${c.id}\t${outcomeOf(c)}`).join('\n') + '\n',
   });
   const cohort = makeCohort(makePack()) as Record<string, any>;
   cohort.images.agent = SANDBOX;
-  cohort.transport.egressHash = allowlistIdentity(PROFILE, GATEWAY).hash;
+  cohort.transport.egressHash = allowlistIdentity(
+    egressProfile(over.transport ?? 'claude-code'),
+    GATEWAY,
+  ).hash;
   const limits = over.limits ?? LIMITS;
   cohort.implementation.limitsHash = limitsIdentity(limits).hash;
   const experiment = { id: randomUUID(), cohort } as unknown as ExperimentRow;
@@ -387,7 +398,7 @@ function world(over: Over = {}) {
   const options: ObservationPortOptions = {
     artifactRoot: root,
     liveInstallId: 'live_a',
-    transport: 'claude-code',
+    transport: over.transport ?? 'claude-code',
     docker,
     broker: broker as never,
     gatewayImageId: GATEWAY,
@@ -438,6 +449,7 @@ function world(over: Over = {}) {
     port,
     child,
     finishArg,
+    options,
   };
 }
 type World = ReturnType<typeof world>;
@@ -1416,7 +1428,7 @@ describe('R1 controls: a released proof and approved prices', () => {
 describe('E8 runSlot with the real port', () => {
   const PLAN = sha('plan');
   /** The least store runSlot needs: one experiment, one slot, rows in memory. */
-  function slotStore(w: World, onDispatch: () => void) {
+  function slotStore(w: World, onDispatch: () => void, version: string | null = '2.1.0') {
     const experimentId = randomUUID();
     let tick = 0;
     const stamp = () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1000).toISOString();
@@ -1435,7 +1447,7 @@ describe('E8 runSlot with the real port', () => {
       requestedModel: MODEL,
       effort: 'high',
       effortSource: 'step',
-      cliVersion: '2.1.0',
+      cliVersion: version,
       imageIdentity: null,
     };
     const policy = {
@@ -1532,8 +1544,8 @@ describe('E8 runSlot with the real port', () => {
     return store;
   }
 
-  async function slot(w: World) {
-    const store = slotStore(w, () => w.events.push('dispatch'));
+  async function slot(w: World, version: string | null = '2.1.0') {
+    const store = slotStore(w, () => w.events.push('dispatch'), version);
     let n = 0;
     let m = 0;
     const deps: RunDeps = {
@@ -1553,8 +1565,48 @@ describe('E8 runSlot with the real port', () => {
         accountRef: w.req.accountRef,
       }),
     );
-    return { store, done };
+    return { store, done, deps };
   }
+
+  it.each([
+    ['pinned failed', '1.5.32', '', false],
+    ['pinned matching', '1.5.32', '1.5.32\n', true],
+    ['unpinned failed', null, '', true],
+  ] as const)('probe admission: %s', async (_label, version, stdout, dispatch) => {
+    const w = world({
+      transport: 'antigravity',
+      versionStdout: stdout,
+      prepared: (p) => ({ ...p, spec: { command: 'agy', args: [], env: {} } }),
+    });
+    const { store, done, deps } = await slot(w, version);
+    const row = [...store.runs.values()][0]!;
+    expect(w.child.calls).toHaveLength(dispatch ? 1 : 0);
+    expect(w.events.includes('dispatch')).toBe(dispatch);
+    if (!dispatch) {
+      expect(done).toMatchObject({
+        status: 'refused',
+        code: 'proof_refused',
+        detail: 'prepare_failed',
+      });
+      expect(row.dispatchedAt).toBeNull();
+      expect(row.outcome).toBeNull();
+      expect(w.events).not.toContain('acquire');
+      w.fake.attach = () => ({ stdout: '1.5.32\n' });
+      const resumed = await drive(
+        runSlot(deps, {
+          experimentId: store.experimentId,
+          slotId: 'slot-1',
+          approvedPlanHash: PLAN,
+          accountRef: w.req.accountRef,
+        }),
+      );
+      expect(resumed.status).toBe('finalized');
+      expect(store.runs.size).toBe(1);
+      expect([...store.runs.values()][0]!.dispatchedAt).not.toBeNull();
+      expect(w.child.calls).toHaveLength(1);
+    }
+    expect(w.fake.isEmpty()).toBe(true);
+  });
 
   it('prove, stamp, execute, release, publish, finalize: the lease is taken before the stamp and finished once', async () => {
     const w = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
@@ -1824,4 +1876,149 @@ it('T871-1 includes a private-store container whose scope removal is unverified'
   expect(isolation.containers.removed).not.toContain(storeId);
   w.fake.hooks.length = 0;
   await w.fake.port(['rm', '-f', '-v', storeId]);
+});
+
+describe('contestant version probe integration', () => {
+  function agy(stdout = '1.5.32\n') {
+    const w = world({
+      transport: 'antigravity',
+      versionStdout: stdout,
+      prepared: (p) => ({ ...p, spec: { command: 'agy', args: [], env: {} } }),
+    });
+    w.child.impl = async (frame, ctx) => {
+      const o = repOutcome().outcome;
+      o.evidence!.raw = {
+        frames: [{ stream: 'stdout', bytes: Buffer.from('answer') }],
+        retainedBytes: 6,
+        observedBytes: 6,
+        complete: true,
+      };
+      return executedFrame(ctx.scopeDir, frame.names, { outcome: o });
+    };
+    return w;
+  }
+  it.each(['cancel', 'deadline'])(
+    'preserves %s during the version probe as prepare_failed',
+    async (kind) => {
+      const w = world({
+        transport: 'antigravity',
+        timeouts: { proveMs: 1_000 },
+        prepared: (p) => ({ ...p, spec: { command: 'agy', args: [], env: {} } }),
+      });
+      const controller = new AbortController();
+      const hook = {
+        match: (a: string[]) => a[0] === 'start' && a.includes('-a'),
+        action: 'late' as const,
+        release: undefined as (() => void) | undefined,
+      };
+      w.fake.hooks.push(hook);
+      const running = w.port.prove!(w.req, { signal: controller.signal });
+      await reached(() => !!hook.release);
+      if (kind === 'cancel') controller.abort();
+      else await vi.advanceTimersByTimeAsync(1_001);
+      hook.release!();
+      const result = await drive(running);
+      if (result.ok) await drive(result.proof.release());
+      expect(result).toEqual({ ok: false, code: 'prepare_failed' });
+      expect(w.events).not.toContain('acquire');
+      expect(w.child.calls).toEqual([]);
+      expect(w.fake.isEmpty()).toBe(true);
+    },
+  );
+  function versionExclusions(observed: ObservationEvidence) {
+    return settle({
+      ...observed,
+      dispatchedAt: new Date(0).toISOString(),
+      endedAt: new Date(1).toISOString(),
+      durationMs: 1,
+      controllerLost: false,
+      cancelRequested: false,
+      requested: { model: MODEL, version: '1.5.32', effort: 'high' },
+      secretRefused: false,
+      artifact: { ref: null, preApplyHash: null, postApplyHash: null },
+      touchedTests: [],
+      postModelFailure: null,
+    }).exclusions.filter((e) => e === 'environment_unverifiable' || e === 'version_mismatch');
+  }
+  it.each([
+    ['matching', '1.5.32\n', []],
+    ['different', '1.5.33\n', ['version_mismatch']],
+    ['missing', '', ['environment_unverifiable']],
+    ['malformed', 'version 1.5.32\n', ['environment_unverifiable']],
+    ['oversized', '1'.repeat(254) + '.5.32\n', ['environment_unverifiable']],
+  ] as const)('%s probe retains version settlement', async (_label, stdout, expected) => {
+    const w = agy(stdout);
+    const observed = await run(w);
+    expect(versionExclusions(observed)).toEqual(expected);
+    expect(w.child.calls[0]!.frame.image).toBe(SANDBOX);
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it.each(['nonzero', 'timeout', 'overflow'])('%s probe remains unverifiable', async (kind) => {
+    const w = agy();
+    w.fake.rewrite = (a, r) =>
+      a[0] !== 'start' || !a.includes('-a')
+        ? r
+        : {
+            ...r,
+            exitCode: kind === 'nonzero' ? 1 : r.exitCode,
+            timedOut: kind === 'timeout',
+            outputLimited: kind === 'overflow',
+          };
+    const observed = await run(w);
+    expect(versionExclusions(observed)).toEqual(['environment_unverifiable']);
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it('holds a measured agy version in the proof and publishes it with the executed image', async () => {
+    const w = agy();
+    const proof = await proven(w);
+    try {
+      expect(w.fake.calls.some((a) => a[0] === 'create' && a.includes('--version'))).toBe(true);
+      const ev = await drive(w.port.execute(w.req, { proof }));
+      expect(ev.observedCliVersion).toBe('1.5.32');
+      expect(ev.evidenceJson.cliVersionProbe).toMatchObject({
+        version: '1.5.32',
+        image: SANDBOX,
+        exitCode: 0,
+        outputSha256: createHash('sha256').update('1.5.32\n').digest('hex'),
+      });
+      expect(w.child.calls[0]!.frame.image).toBe(SANDBOX);
+    } finally {
+      await drive(proof.release());
+    }
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it('dispatches the proven image even if the caller changes its option after proof', async () => {
+    const w = agy();
+    const proof = await proven(w);
+    try {
+      w.options.sandboxImage = `sha256:${'b'.repeat(64)}`;
+      const observed = await drive(w.port.execute(w.req, { proof }));
+      expect(w.child.calls[0]!.frame.image).toBe(SANDBOX);
+      expect(observed.observedCliVersion).toBe('1.5.32');
+      expect(observed.evidenceJson.cliVersionProbe).toMatchObject({ image: SANDBOX });
+    } finally {
+      await drive(proof.release());
+    }
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it.each(['claude-code', 'codex-exec', 'codex-app-server'])(
+    '%s follows its existing path without a probe',
+    async (transport) => {
+      const w = world({
+        transport,
+        prepared: (p) => ({
+          ...p,
+          spec: {
+            ...p.spec,
+            ...(transport === 'codex-app-server' ? { outputFormat: 'codex-app-server' } : {}),
+          },
+        }),
+      });
+      const observed = await run(w);
+      expect(observed.observedCliVersion).toBe('2.1.0');
+      expect(observed.evidenceJson).not.toHaveProperty('cliVersionProbe');
+      expect(w.fake.calls.some((a) => a.includes('--version'))).toBe(false);
+      expect(w.fake.isEmpty()).toBe(true);
+    },
+  );
 });

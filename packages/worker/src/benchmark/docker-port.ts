@@ -77,7 +77,7 @@ export function createDockerPort(options: DockerPortOptions = {}): DockerPort {
     let outputLimited = false;
     const result = await collect('docker', args, {
       timeoutMs: opts?.timeoutMs ?? defaultTimeoutMs,
-      maxOutputBytes,
+      maxOutputBytes: Math.min(opts?.maxOutputBytes ?? maxOutputBytes, maxOutputBytes),
       commandEnv,
       env: opts?.env === undefined ? undefined : { ...opts.env },
       onLifecycle: (event) => {
