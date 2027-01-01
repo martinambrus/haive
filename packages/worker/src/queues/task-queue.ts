@@ -60,7 +60,6 @@ import Docker from 'dockerode';
 import {
   and,
   eq,
-  gt,
   inArray,
   isNotNull,
   isNull,
@@ -5645,7 +5644,7 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
         { repositoryId: payload.repositoryId, ...safeErrorDetails(err) },
         'repo rag cleanup deferred',
       );
-      await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+      await refundRepoCleanupAttempt(db, payload);
     }
     throw err;
   }
@@ -5661,32 +5660,36 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
   await dropRepoCleanupRow(db, payload.cleanupId);
 }
 
-// Allow the same two hours as a RAG sync lock wait. Only creation time survives
-// every refund unchanged, so a persistent deferral eventually spends attempts.
-const REPO_CLEANUP_REFUND_WINDOW_MS = 2 * 60 * 60_000;
+// A persistent editor failure must eventually spend attempts. A live RAG sync
+// can renew its lock indefinitely, so waiting for it always earns a refund.
+const PROBE_REFUND_WINDOW_MS = 2 * 60 * 60_000;
+
+type ProbeCleanupPayload = RepoResourceCleanupPayload & { firstProbeRefundAt?: number };
 
 async function refundRepoCleanupAttempt(
   db: Database,
-  cleanupId: string | undefined,
-  claimStamp: string | undefined,
-  refundWindowMs = REPO_CLEANUP_REFUND_WINDOW_MS,
+  cleanup: RepoRagCleanupPayload | ProbeCleanupPayload,
 ): Promise<void> {
+  const { cleanupId, claimStamp, ...payload } = cleanup;
   if (!cleanupId || !claimStamp) return;
   const claimed = new Date(claimStamp);
+  // The sweep copies the stored payload into every claim. Start the window
+  // with the first refund so downtime before cleanup cannot consume it.
+  const probe = 'taskIds' in payload;
+  const start = probe ? payload.firstProbeRefundAt : undefined;
+  if (start !== undefined && claimed.getTime() - start >= PROBE_REFUND_WINDOW_MS) return;
   try {
     // Moving the stamp consumes the claim, so a redelivered job cannot refund it twice.
     await db
       .update(schema.repoCleanups)
       .set({
+        ...(probe &&
+          start === undefined && { payload: { ...payload, firstProbeRefundAt: Date.now() } }),
         attempts: sql`greatest(${schema.repoCleanups.attempts} - 1, 0)`,
         lastEnqueuedAt: new Date(claimed.getTime() + 1),
       })
       .where(
-        and(
-          eq(schema.repoCleanups.id, cleanupId),
-          eq(schema.repoCleanups.lastEnqueuedAt, claimed),
-          gt(schema.repoCleanups.createdAt, new Date(claimed.getTime() - refundWindowMs)),
-        ),
+        and(eq(schema.repoCleanups.id, cleanupId), eq(schema.repoCleanups.lastEnqueuedAt, claimed)),
       );
   } catch (refundErr) {
     logger.warn(
@@ -5826,7 +5829,7 @@ async function handleCleanupRepoResources(
   }
 
   if (firstProbeError) {
-    await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+    await refundRepoCleanupAttempt(db, payload);
     throw firstProbeError;
   }
   // Keep the row for redriveRepoCleanups without refunding the attempt.

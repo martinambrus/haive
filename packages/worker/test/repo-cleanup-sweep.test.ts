@@ -154,51 +154,59 @@ describe('redriveRepoCleanups', () => {
     expect(new PgDialect().sqlToQuery(conditions[0]!).sql).toContain('"last_enqueued_at" =');
   });
 
-  it.each(['resources', 'rag'])(
-    'exhausts persistent %s deferrals after the refund window',
-    async (kind) => {
-      vi.useFakeTimers({ toFake: ['Date'] });
-      try {
-        const { fake, db, add, queued, deps } = setup();
-        h.db = db;
-        h.remove.mockClear().mockResolvedValue(undefined);
-        const error =
-          kind === 'rag'
-            ? new RagCleanupDeferredError(REPO, 'sync held')
-            : new RunnerProbeError('editor', new Error('probe failed'));
-        const job =
-          kind === 'rag' ? TASK_JOB_NAMES.CLEANUP_REPO_RAG : TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES;
-        add(1, {
-          kind,
-          createdAt: ago(2 * 60 * 60 * 1000),
-          payload:
-            kind === 'rag'
-              ? { userId: USER, repositoryId: REPO, projectNames: ['p'] }
-              : {
-                  userId: USER,
-                  repositoryId: REPO,
-                  taskIds: [],
-                  envTemplateIds: [],
-                  storagePath: `${process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos'}/${USER}/${REPO}`,
-                },
-        });
-        for (let attempt = 1; attempt <= REPO_CLEANUP_MAX_ATTEMPTS; attempt++) {
-          expect(await redriveRepoCleanups(db, deps)).toBe(1);
-          (kind === 'rag' ? h.ragCleanup : h.killRepoIde).mockRejectedValueOnce(error);
-          const data = queued.at(-1)!.payload;
-          await expect(processTaskJob({ name: job, data } as Job)).rejects.toBe(error);
-          expect(fake.rows(schema.repoCleanups)[0]!.attempts).toBe(attempt);
-          vi.setSystemTime(Date.now() + REPO_CLEANUP_STALE_MS + 2);
-        }
-        expect(await redriveRepoCleanups(db, deps)).toBe(0);
-        expect(fake.rows(schema.repoCleanups)).toHaveLength(0);
-        expect(queued).toHaveLength(REPO_CLEANUP_MAX_ATTEMPTS);
-        expect(h.remove).not.toHaveBeenCalledWith(expect.anything(), REPO, expect.anything());
-      } finally {
-        vi.useRealTimers();
+  it('starts the two-hour window at the first probe refund, then exhausts persistent failures', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { fake, db, add, queued, deps } = setup();
+      h.db = db;
+      h.remove.mockClear().mockResolvedValue(undefined);
+      const error = new RunnerProbeError('editor', new Error('probe failed'));
+      const payload = {
+        userId: USER,
+        repositoryId: REPO,
+        taskIds: [],
+        envTemplateIds: [],
+        storagePath: `${process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos'}/${USER}/${REPO}`,
+      };
+      add(1, { createdAt: ago(24 * 60 * 60_000), payload });
+      const defer = async () => {
+        expect(await redriveRepoCleanups(db, deps)).toBe(1);
+        h.killRepoIde.mockRejectedValueOnce(error);
+        const data = queued.at(-1)!.payload;
+        await expect(
+          processTaskJob({ name: TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES, data } as Job),
+        ).rejects.toBe(error);
+        return fake.rows(schema.repoCleanups)[0]!;
+      };
+
+      const firstProbeRefundAt = Date.now();
+      for (const elapsed of [0, 60 * 60_000]) {
+        vi.setSystemTime(firstProbeRefundAt + elapsed);
+        const row = await defer();
+        expect(row.lastEnqueuedAt).toEqual(new Date(Date.now() + 1));
+        expect(row.payload).toEqual({ ...payload, firstProbeRefundAt });
+        // The fake stores the refund expression without evaluating it for the next sweep.
+        expect(new PgDialect().sqlToQuery(row.attempts as SQL).sql).toBe(
+          'greatest("repo_cleanups"."attempts" - 1, 0)',
+        );
+        await db
+          .update(schema.repoCleanups)
+          .set({ attempts: 0 })
+          .where(eq(schema.repoCleanups.id, ROW(1)));
       }
-    },
-  );
+      vi.setSystemTime(firstProbeRefundAt + 2 * 60 * 60_000);
+      for (let attempt = 1; attempt <= REPO_CLEANUP_MAX_ATTEMPTS; attempt++) {
+        expect((await defer()).attempts).toBe(attempt);
+        vi.setSystemTime(Date.now() + REPO_CLEANUP_STALE_MS + 2);
+      }
+      expect(await redriveRepoCleanups(db, deps)).toBe(0);
+      expect(fake.rows(schema.repoCleanups)).toHaveLength(0);
+      expect(queued).toHaveLength(REPO_CLEANUP_MAX_ATTEMPTS + 2);
+      expect(h.remove).not.toHaveBeenCalledWith(expect.anything(), REPO, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('leaves a just-written row to the api that is queuing it', async () => {
     const { db, add, queued, deps } = setup();
@@ -288,7 +296,7 @@ describe('the rag cleanup job', () => {
   beforeEach(() => h.ragCleanup.mockClear());
 
   const CLAIM = new Date('2026-10-12T08:00:00.000Z');
-  const createdAt = new Date(CLAIM.getTime() - 2 * 60 * 60_000 + 1);
+  const createdAt = new Date(CLAIM.getTime() - 24 * 60 * 60_000);
   const run = (cleanupId?: string, claimStamp: string | null = CLAIM.toISOString()) =>
     processTaskJob({
       name: TASK_JOB_NAMES.CLEANUP_REPO_RAG,
@@ -338,17 +346,17 @@ describe('the rag cleanup job', () => {
       return new PgDialect().sqlToQuery(row!.attempts as SQL).sql;
     };
 
-    it('refunds the attempt it was queued with, floored at zero, and keeps the row', async () => {
+    it('refunds a sync deferral even a day after deletion, floored at zero, and keeps the row', async () => {
       const { fake, add } = setup();
       add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValueOnce(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1))).rejects.toBeInstanceOf(RagCleanupDeferredError);
       expect(fake.rows(schema.repoCleanups)).toHaveLength(1);
-      expect(renderedAttempts(fake)).toBe('greatest("repo_cleanups"."attempts" - 1, 0)');
       expect(fake.rows(schema.repoCleanups)[0]!.lastEnqueuedAt).toEqual(
         new Date(CLAIM.getTime() + 1),
       );
+      expect(renderedAttempts(fake)).toBe('greatest("repo_cleanups"."attempts" - 1, 0)');
     });
 
     it('refunds a claim once, however often the job is delivered', async () => {
