@@ -781,5 +781,11 @@ manifest at runtime. `versionSource: none` keeps registry refresh disabled and
 `versionPinnable: false` keeps user-selectable version pinning disabled. The existing
 rendered-Dockerfile hash includes every artifact field, so a changed pin selects a new
 image without changing cache rules. Legacy `muse` still shares Claude's rendered image.
+While the gates are off, nothing builds this image for a retained row: create, clone, an edit
+that changes image inputs and a rebuild are refused before any write or queued build, and a task
+or repository shell on such a row is refused before its image is resolved. A Muse Code shell
+mounts no stored login, like Codex, Grok and Amp shells, until logout and rotation behaviour is
+measured (plan U4).
+
 Rollback closes the native provider gates and restores the prior install selection;
 retain images referenced by active runs.
