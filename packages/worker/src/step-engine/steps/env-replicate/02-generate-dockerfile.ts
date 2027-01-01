@@ -17,6 +17,7 @@ import {
   hashDockerfile,
   linkTaskToEnvTemplate,
   liveTasksSharingEnvTemplate,
+  phpDatabaseDriver,
 } from './_shared.js';
 
 /** Identity of an env template: its Dockerfile text AND the deps it was declared
@@ -553,16 +554,9 @@ export function renderDockerfile(baseImage: string, rawDeps: Record<string, unkn
     // Install drivers beside the interpreter, after the same source setup and
     // with the same normalized/floored version. A database client alone cannot
     // serve PDO. Composer may require more than the declared database's driver.
-    const databaseExtension =
-      deps.database?.kind === 'sqlite'
-        ? 'sqlite3'
-        : deps.database?.kind === 'postgres'
-          ? 'pgsql'
-          : deps.database?.kind === 'mysql' || deps.database?.kind === 'mariadb'
-            ? 'mysql'
-            : null;
+    const driver = phpDatabaseDriver(deps.database?.kind);
     const extensions = new Set(deps.phpDatabaseExtensions ?? []);
-    if (databaseExtension) extensions.add(databaseExtension);
+    if (driver) extensions.add(driver.packageSuffix);
     // Only fixed package suffixes reach the shell, including for stored deps.
     const databasePackages = ['mysql', 'pgsql', 'sqlite3']
       .filter((extension) => extensions.has(extension))

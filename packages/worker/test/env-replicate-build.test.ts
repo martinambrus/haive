@@ -381,6 +381,64 @@ describe('buildSmokeChecks', () => {
   });
 });
 
+describe('PHP database verification', () => {
+  function verify(kind: string, modules: string, exitCode = 0) {
+    const { ctx, updates } = makeStubCtx();
+    const calls: string[][] = [];
+    const step = createVerifyEnvironmentStep(
+      fakeDockerRunner({
+        run: async ({ cmd }) => {
+          calls.push(cmd);
+          const listing = cmd[1] === '-m';
+          return {
+            exitCode: listing ? exitCode : 0,
+            stdout: listing ? modules : 'PHP 8.3',
+            stderr: '',
+            timedOut: false,
+            durationMs: 1,
+          };
+        },
+      }),
+    );
+    const checks = buildSmokeChecks({ runtimes: ['php'], database: { kind } });
+    const result = step.apply(ctx, {
+      iteration: 0,
+      previousIterations: [],
+      detected: { envTemplateId: 'env', imageRef: 'image', checks },
+      formValues: { selectedChecks: ['php'] },
+    });
+    return { calls, updates, result };
+  }
+
+  it.each([
+    ['mysql', 'pdo_mysql'],
+    ['mariadb', 'pdo_mysql'],
+    ['postgres', 'pdo_pgsql'],
+    ['sqlite', 'pdo_sqlite'],
+  ])('requires the exact PDO module for %s when PHP is selected', async (kind, driver) => {
+    const missing = verify(kind, `PDO\n${driver}_extra\n`);
+    await expect(missing.result).rejects.toThrow(driver);
+    expect(missing.updates).toEqual([]);
+
+    const present = verify(kind, `[PHP Modules]\r\nPDO\r\n${driver.toUpperCase()}\r\n`);
+    await expect(present.result).resolves.toMatchObject({ failed: 0 });
+    expect(present.calls).toEqual([
+      ['php', '--version'],
+      ['php', '-m'],
+    ]);
+  });
+
+  it('rejects a failed module listing even if it printed the driver', async () => {
+    await expect(verify('sqlite', 'pdo_sqlite', 1).result).rejects.toThrow('pdo_sqlite');
+  });
+
+  it('needs only the PHP version when no database is declared', async () => {
+    const { calls, result } = verify('none', '');
+    await expect(result).resolves.toMatchObject({ failed: 0 });
+    expect(calls).toEqual([['php', '--version']]);
+  });
+});
+
 describe('createVerifyEnvironmentStep.apply', () => {
   it('runs each selected check and splits into passed and failed', async () => {
     const calls: string[] = [];

@@ -17,12 +17,13 @@ import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import type { StepDefinition } from '../../step-definition.js';
 import { defaultDockerRunner, type DockerRunner } from '../../../sandbox/docker-runner.js';
-import { getTaskEnvTemplate } from './_shared.js';
+import { getTaskEnvTemplate, phpDatabaseDriver } from './_shared.js';
 
 export interface SmokeCheck {
   id: string;
   label: string;
   cmd: string[];
+  requiredPhpModule?: string;
 }
 
 export interface VerifyEnvironmentDetect {
@@ -75,7 +76,14 @@ export function buildSmokeChecks(deps: DeclaredDepsShape): SmokeCheck[] {
   // they were deliberately excluded from the image, so don't smoke-check them
   // here (they'd fail). 04 only verifies what's actually in the sandbox.
   if (runtimes.includes('php') && deps.containerTool !== 'ddev') {
-    checks.push({ id: 'php', label: 'PHP', cmd: ['php', '--version'] });
+    // Keep the module probe under the PHP selection so saved answers also run it.
+    const driver = phpDatabaseDriver(deps.database?.kind);
+    checks.push({
+      id: 'php',
+      label: driver ? `PHP with ${driver.module}` : 'PHP',
+      cmd: ['php', '--version'],
+      ...(driver ? { requiredPhpModule: driver.module } : {}),
+    });
   }
   if (runtimes.includes('python')) {
     checks.push({
@@ -282,11 +290,18 @@ export function createVerifyEnvironmentStep(
             });
           continue;
         }
-        const result = await runner.run({
-          image: composed ? environmentImage!.imageId! : args.detected.imageRef,
-          cmd: check.cmd,
-          signal: ctx.signal,
-        });
+        const image = composed ? environmentImage!.imageId! : args.detected.imageRef;
+        const result = await runner.run({ image, cmd: check.cmd, signal: ctx.signal });
+        if (check.requiredPhpModule) {
+          const modules = await runner.run({ image, cmd: ['php', '-m'], signal: ctx.signal });
+          if (modules.exitCode !== 0) {
+            throw new Error(`Could not verify ${check.requiredPhpModule} because php -m failed`);
+          }
+          const loaded = modules.stdout
+            .split('\n')
+            .some((line) => line.trim().toLowerCase() === check.requiredPhpModule);
+          if (!loaded) throw new Error(`Required PHP module ${check.requiredPhpModule} is missing`);
+        }
         const passed = result.exitCode === 0;
         reports.push({
           id: check.id,

@@ -26,6 +26,21 @@ export type EnvTemplateRow = typeof schema.envTemplates.$inferSelect;
 export const DEFAULT_GO_VERSION = '1.26.7';
 export const DEFAULT_RUST_VERSION = '1.98.0';
 
+/** Generation and verification must agree even when the package and PDO names differ. */
+export function phpDatabaseDriver(kind: string | undefined) {
+  switch (kind) {
+    case 'sqlite':
+      return { packageSuffix: 'sqlite3', module: 'pdo_sqlite' };
+    case 'postgres':
+      return { packageSuffix: 'pgsql', module: 'pdo_pgsql' };
+    case 'mysql':
+    case 'mariadb':
+      return { packageSuffix: 'mysql', module: 'pdo_mysql' };
+    default:
+      return null;
+  }
+}
+
 export async function getTaskEnvTemplate(
   db: Database,
   taskId: string,
