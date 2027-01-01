@@ -430,10 +430,19 @@ export async function recordDeliveredSize(
     delivery.outcome,
     delivery.headCommit ?? null,
   );
+  let boundedCtx = ctx;
+  const captureVersions = async () => {
+    const ready = await inTime(availableCounter(boundedCtx), deadline);
+    if (ready) {
+      value.counterVersion = ready.module.CHANGE_SIZE_VERSION;
+      Object.assign(value, ready.module.CHANGE_SIZE_DEPENDENCIES);
+    }
+  };
+  let skipMeasurement = false;
   try {
     ctx.throwIfCancelled();
     const signal = AbortSignal.any([ctx.signal, deadline]);
-    const boundedCtx = { ...ctx, signal };
+    boundedCtx = { ...ctx, signal };
     const prefix = relUnder(ctx.repoPath, worktreePath);
     if (!prefix) throw new Error('Integration worktree is unavailable.');
     const dir = await openDirNoFollow(ctx.repoPath, prefix);
@@ -458,11 +467,8 @@ export async function recordDeliveredSize(
         value.headCommit = await git(['rev-parse', '--verify', 'HEAD']);
         if (await git(['--no-optional-locks', 'status', '--porcelain', '-uall'])) {
           value.measurement = unknownSize('commit skipped');
-          value.unknownReason = value.measurement.reason!;
-          preparedDeliveries.set(ctx, value);
-          return value;
-        }
-        if (delivery.outcome === 'declined' || delivery.outcome === 'nothing_to_commit') {
+          skipMeasurement = true;
+        } else if (delivery.outcome === 'declined' || delivery.outcome === 'nothing_to_commit') {
           const setup = await inTime(
             loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup'),
             deadline,
@@ -481,9 +487,7 @@ export async function recordDeliveredSize(
           if (fork && fork !== value.headCommit) value.outcome = 'accepted_clean_tree';
           else if (fork === value.headCommit) {
             value.measurement = unknownSize('no committed change');
-            value.unknownReason = value.measurement.reason!;
-            preparedDeliveries.set(ctx, value);
-            return value;
+            skipMeasurement = true;
           }
         }
       }
@@ -491,36 +495,28 @@ export async function recordDeliveredSize(
       await dir.close();
     }
     // Include lazy parser initialization in the same deadline as all other measurement work.
-    const ready = await inTime(availableCounter(boundedCtx), deadline);
-    if (ready) {
-      value.counterVersion = ready.module.CHANGE_SIZE_VERSION;
-      Object.assign(value, ready.module.CHANGE_SIZE_DEPENDENCIES);
-    }
-    const measurement = await inTime(
-      measureImplementationSize(boundedCtx, worktreePath, undefined, {
-        headCommit: value.headCommit!,
-      }),
-      deadline,
-    );
-    value.measurement = measurement;
-    if (
-      value.measurement.state === 'measured' &&
-      value.measurement.result?.files.length &&
-      value.measurement.result.files.every((file) => file.size === null)
-    )
-      value.measurement = {
-        ...measurement,
-        state: 'unknown',
-        reason: 'No changed file could be measured.',
-        files: measurement.result!.files,
-        result: undefined,
-      };
-    if (deadline.aborted) value.measurement = unknownSize('Measurement exceeded its time limit.');
-    try {
-      value.writers = await inTime(deliveredWriters(ctx), deadline);
-    } catch (err) {
-      ctx.throwIfCancelled();
-      ctx.logger.warn(safeErrorDetails(err), 'Delivered size writers unavailable');
+    await captureVersions();
+    if (!skipMeasurement) {
+      const measurement = await inTime(
+        measureImplementationSize(boundedCtx, worktreePath, undefined, {
+          headCommit: value.headCommit!,
+        }),
+        deadline,
+      );
+      value.measurement = measurement;
+      if (
+        value.measurement.state === 'measured' &&
+        value.measurement.result?.files.length &&
+        value.measurement.result.files.every((file) => file.size === null)
+      )
+        value.measurement = {
+          ...measurement,
+          state: 'unknown',
+          reason: 'No changed file could be measured.',
+          files: measurement.result!.files,
+          result: undefined,
+        };
+      if (deadline.aborted) value.measurement = unknownSize('Measurement exceeded its time limit.');
     }
   } catch (err) {
     if (err instanceof TaskCancelledError) throw err;
@@ -529,6 +525,23 @@ export async function recordDeliveredSize(
     value.measurement = unknownSize(
       deadline.aborted ? 'Measurement exceeded its time limit.' : 'Measurement unavailable.',
     );
+  }
+  ctx.throwIfCancelled();
+  if (!deadline.aborted && value.counterVersion === null) {
+    try {
+      await captureVersions();
+    } catch (err) {
+      ctx.throwIfCancelled();
+      ctx.logger.warn(safeErrorDetails(err), 'Delivered size counter versions unavailable');
+    }
+  }
+  if (!deadline.aborted) {
+    try {
+      value.writers = await inTime(deliveredWriters(ctx), deadline);
+    } catch (err) {
+      ctx.throwIfCancelled();
+      ctx.logger.warn(safeErrorDetails(err), 'Delivered size writers unavailable');
+    }
   }
   ctx.throwIfCancelled();
   value.partial =

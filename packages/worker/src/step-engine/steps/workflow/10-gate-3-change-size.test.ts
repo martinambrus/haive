@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { getTableName } from 'drizzle-orm';
 import { finalizeDelivery } from '@haive/shared/delivery-events';
 import { schema } from '@haive/database';
 import { gate3CommitStep } from './10-gate-3-commit.js';
@@ -14,6 +15,8 @@ import {
 } from './_change-size.js';
 import { TaskCancelledError, type StepContext } from '../../step-definition.js';
 import { gitExec } from '../../../repo/git-exec.js';
+import * as classificationGit from '../../../repo/git-exec.js';
+import * as classificationFork from '../../../orchestrator/fork-point-personas.js';
 
 const state = vi.hoisted(() => ({
   root: '',
@@ -64,7 +67,11 @@ function context() {
     let table: unknown;
     const chain: Record<string, any> = {};
     const note = (condition: any) => {
-      if (table === schema.cliInvocations && condition)
+      if (
+        table &&
+        getTableName(table as typeof schema.cliInvocations) === 'cli_invocations' &&
+        condition
+      )
         fake.writersSql.push(dialect.sqlToQuery(condition).sql);
       return chain;
     };
@@ -77,9 +84,9 @@ function context() {
       limit: () => chain,
       then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
         Promise.resolve(
-          table === schema.cliInvocations
+          table && getTableName(table as typeof schema.cliInvocations) === 'cli_invocations'
             ? (fake.writersRead?.() ?? fake.writerRows)
-            : table === schema.taskEvents
+            : table && getTableName(table as typeof schema.taskEvents) === 'task_events'
               ? fake.insightEvents
               : [],
         ).then(resolve, reject),
@@ -608,7 +615,7 @@ it.each(['fork lookup', 'setup read'] as const)(
       return new Promise<never>(() => {});
     };
     let classificationReady = false;
-    const exec = await import('../../../repo/git-exec.js');
+    const exec = classificationGit;
     const originalGit = exec.gitExec;
     vi.spyOn(exec, 'gitExec').mockImplementation(async (args, opts) => {
       const result = await originalGit(args, opts);
@@ -619,7 +626,7 @@ it.each(['fork lookup', 'setup read'] as const)(
       return result;
     });
     if (read === 'fork lookup') {
-      const fork = await import('../../../orchestrator/fork-point-personas.js');
+      const fork = classificationFork;
       const original = fork.resolveForkPoint;
       vi.spyOn(fork, 'resolveForkPoint').mockImplementation((cwd, base, opts) =>
         classificationReady ? wait() : original(cwd, base, opts),
@@ -662,5 +669,48 @@ it.each(['declined', 'nothing_to_commit'] as const)(
       prepared,
     );
     expect(events[0]!.payload).toMatchObject({ outcome, accepted: false, terminal: true });
+  },
+);
+
+it.each(['dirty skip', 'clean fork', 'counter failure', 'directory failure'] as const)(
+  'retains writers and counter versions for %s',
+  async (path) => {
+    const { ctx, fake } = context();
+    fake.writerRows = [
+      {
+        stepId: '07-phase-2-implement',
+        provider: 'codex',
+        identity: { requested: 'asked', served: 'served' },
+        supersededAt: null,
+      },
+    ];
+    const { recordDeliveredSize: record } = await import('./_change-size.js');
+    if (path === 'dirty skip') await change();
+    if (path === 'counter failure') {
+      await change();
+      await commitAll();
+      state.counterFails = true;
+    }
+    if (path === 'directory failure') {
+      const fs = await import('@haive/shared/fs-safe');
+      vi.spyOn(fs, 'openDirNoFollow').mockRejectedValue(new Error('directory unavailable'));
+    }
+    const value = await record(ctx, state.root, { outcome: 'declined' });
+    expect(value).toMatchObject({
+      outcome: path === 'counter failure' ? 'accepted_clean_tree' : 'declined',
+      counterVersion: expect.any(Number),
+      runtimeVersion: expect.any(String),
+      grammarPackageVersion: expect.any(String),
+      writers: [
+        {
+          stepId: '07-phase-2-implement',
+          provider: 'codex',
+          requested: 'asked',
+          served: 'served',
+          superseded: false,
+          count: 1,
+        },
+      ],
+    });
   },
 );
