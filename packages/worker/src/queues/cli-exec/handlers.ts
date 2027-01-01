@@ -1,4 +1,7 @@
-import { assertMuseCodeDispatchAvailable } from '../../orchestrator/muse-code-availability.js';
+import {
+  assertMuseCodeDispatchAvailable,
+  MuseCodeUnavailableError,
+} from '../../orchestrator/muse-code-availability.js';
 import { toolFailureDetails } from '../../tool-output-error.js';
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
@@ -451,7 +454,9 @@ async function admitCliExecJob(
     try {
       await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
     } catch (err) {
-      return recordCliFailure(db, payload, err, 'Muse Code is not available for this task owner');
+      if (!(err instanceof MuseCodeUnavailableError)) throw err;
+      if (before.row.startedAt) throw err;
+      return recordCliFailure(db, payload, err, err.message);
     }
   }
 

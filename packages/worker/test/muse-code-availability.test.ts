@@ -6,14 +6,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService, CONFIG_KEYS } from '@haive/shared';
-import { assertMuseCodeDispatchAvailable } from '../src/orchestrator/muse-code-availability.js';
+import {
+  assertMuseCodeDispatchAvailable,
+  MuseCodeUnavailableError,
+} from '../src/orchestrator/muse-code-availability.js';
 const snapshots = vi.hoisted(() =>
   vi.fn(async () => {
     throw new Error('snapshot effect');
   }),
 );
 vi.mock('../src/repo/committed-snapshot.js', () => ({ resolveTaskCommittedSnapshots: snapshots }));
-import { resolveTaskDispatch, type DispatchRequest } from '../src/orchestrator/dispatcher.js';
+import {
+  resolveDispatch,
+  resolveTaskDispatch,
+  type DispatchRequest,
+} from '../src/orchestrator/dispatcher.js';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 const owner = '00000000-0000-4000-8000-0000000000a1';
 const other = '00000000-0000-4000-8000-0000000000b1';
@@ -42,7 +49,7 @@ describe('worker Muse Code dispatch admission', () => {
       '00000000-0000-4000-8000-0000000000d1',
     );
     if (allowed) await expect(admission).resolves.toBeUndefined();
-    else await expect(admission).rejects.toThrow('Muse Code');
+    else await expect(admission).rejects.toBeInstanceOf(MuseCodeUnavailableError);
   });
   it('does not read config or task for an existing provider', async () => {
     const fake = createFakeDb({ cliProviders: schema.cliProviders });
@@ -116,4 +123,18 @@ it('refuses an allowed explicit Muse Code choice before preparing another CLI', 
     reason: expect.stringContaining('no execution adapter'),
   });
   expect(snapshots).not.toHaveBeenCalled();
+});
+
+it('pure dispatch refuses an explicit native pick without an adapter', () => {
+  expect(
+    resolveDispatch({
+      providers: [
+        { id: 'native', name: 'muse-code', enabled: true },
+        { id: 'legacy', name: 'muse', enabled: true },
+      ] as CliProviderRecord[],
+      preferredProviderId: 'native',
+      input: { kind: 'prompt', prompt: 'work', capabilities: [] },
+      invokeOpts: {},
+    }),
+  ).toMatchObject({ mode: 'skip', reason: expect.stringContaining('no execution adapter') });
 });
