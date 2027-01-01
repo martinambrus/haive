@@ -1782,3 +1782,41 @@ describe('D4 shaped lock and registry ids, empty credential source', () => {
     expect(await entryOf(w, ref)).toMatchObject({ state: 'ready' });
   });
 });
+
+describe('T836c writer to source-volume controls', () => {
+  for (const [transport, cli, file] of [
+    ['antigravity', 'antigravity', 'antigravity-oauth-token'],
+    ['codex-exec', 'codex', 'auth.json'],
+  ] as const) {
+    it(`${transport}: registered entry reaches source copy and carries generation forward`, async () => {
+      const { registerCredential, routingHashFor } =
+        await import('../src/benchmark/credential-registry.js');
+      const w = await world();
+      const source = `bench_login_${hex(6)}`;
+      const ref = `cred_${hex(6)}`;
+      const token = hex(24);
+      w.fake.seed(source, { [file]: token });
+      await registerCredential({
+        registryDir: w.dir,
+        ref,
+        transport,
+        sourceVolume: source,
+      } as never);
+      await expect(w.broker.check(ref)).resolves.toBeUndefined();
+      const lease = await w.broker.acquire({
+        credentialRef: ref,
+        observationId: randomUUID(),
+        cli,
+        authMode: 'subscription',
+        routingHash: routingHashFor(transport),
+      });
+      expect(w.fake.data(lease.ownedVolumes[0]!, file)).toBe(token);
+      w.fake.write(lease.ownedVolumes[0]!, file, hex(24));
+      await expect(w.broker.finish(lease)).resolves.toMatchObject({
+        ok: true,
+        carried: true,
+        generation: 1,
+      });
+    });
+  }
+});

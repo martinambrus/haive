@@ -291,7 +291,11 @@ describe('control 4: no secret ever appears in anything observable', () => {
     { name: 'success', code: null },
     { name: 'ref_malformed', over: () => ({ ref: 'nope' }), code: 'ref_malformed' },
     { name: 'transport_unknown', over: () => ({ transport: 'nope' }), code: 'transport_unknown' },
-    { name: 'cli_unsupported', over: () => ({ transport: 'codex-exec' }), code: 'cli_unsupported' },
+    {
+      name: 'source_volume_required',
+      over: () => ({ transport: 'codex-exec' }),
+      code: 'source_volume_required',
+    },
     { name: 'label_invalid', over: () => ({ label: '!!' }), code: 'label_invalid' },
     { name: 'label holds the secret', over: (_w, s) => ({ label: s }), code: 'label_invalid' },
     {
@@ -565,9 +569,9 @@ describe('control 8: every refusal writes nothing', () => {
     ['ref_malformed', { ref: 'nope' }, 'ref_malformed'],
     ['ref_malformed', { ref: 'cred_X1234567' }, 'ref_malformed'],
     ['transport_unknown', { transport: 'nope' }, 'transport_unknown'],
-    ['cli_unsupported', { transport: 'codex-exec' }, 'cli_unsupported'],
-    ['cli_unsupported', { transport: 'codex-app-server' }, 'cli_unsupported'],
-    ['cli_unsupported', { transport: 'antigravity' }, 'cli_unsupported'],
+    ['source_volume_required', { transport: 'codex-exec' }, 'source_volume_required'],
+    ['source_volume_required', { transport: 'codex-app-server' }, 'source_volume_required'],
+    ['source_volume_required', { transport: 'antigravity' }, 'source_volume_required'],
     ['label_invalid', { label: '' }, 'label_invalid'],
     ['label_invalid', { label: 'a'.repeat(65) }, 'label_invalid'],
     ['label_invalid', { label: 'bad/char' }, 'label_invalid'],
@@ -713,5 +717,159 @@ describe('control 9: readStdinSecret', () => {
     await expect(
       readStdinSecret({ stdin: stdinOf(Buffer.from([0xff, 0xfe, 0x41])) }),
     ).rejects.toMatchObject({ code: 'secret_malformed' });
+  });
+});
+
+describe('T836c file-backed registration controls', () => {
+  for (const transport of ['antigravity', 'codex-exec', 'codex-app-server']) {
+    it(`a/b: ${transport} round trips without reading stdin or writing a secret`, async () => {
+      const w = await world();
+      const volume = `bench_login_${hex(6)}`;
+      const readSecret = vi.fn(async () => hex(24));
+      const r = await bench(cliArgs(w, { transport }, ['--source-volume', volume]), { readSecret });
+      expect(r.code).toBe(0);
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(r.lines).toEqual([
+        {
+          result: 'registered',
+          ref: w.ref,
+          transport,
+          cli: transport === 'antigravity' ? 'antigravity' : 'codex',
+          authMode: 'subscription',
+          label: w.ref,
+        },
+      ]);
+      const reg = registrySchema.parse(
+        JSON.parse(await readFile(path.join(w.dir, 'registry.json'), 'utf8')),
+      );
+      expect(reg.entries[w.ref]).toEqual({
+        cli: transport === 'antigravity' ? 'antigravity' : 'codex',
+        authMode: 'subscription',
+        label: w.ref,
+        routingHash: routingHashFor(transport),
+        envNames: [],
+        source: { volume, generation: 0 },
+        state: 'ready',
+      });
+      expect(await readdir(w.dir)).toEqual(['registry.json']);
+      const docker = vi.fn<DockerPort>(async () => {
+        throw new Error('check must not run docker');
+      });
+      const broker = new CredentialBroker({
+        registryDir: w.dir,
+        docker,
+        liveInstallId: 'live_a',
+        helperImageId: `sha256:${hex(32)}`,
+      });
+      await expect(broker.check(w.ref)).resolves.toBeUndefined();
+      expect(docker).not.toHaveBeenCalled();
+      const second = await world();
+      expect(
+        (await bench(cliArgs(second, { transport }, ['--source-volume', volume]), {})).code,
+      ).toBe(0);
+    });
+  }
+
+  for (const [name, volume, code] of [
+    ['c default live', 'haive_cli_auth_login', 'registry_invalid'],
+    ['c configured live', 'live_a_cli_auth_login', 'registry_invalid'],
+    ['d slash', 'bad/name', 'source_volume_invalid'],
+    ['d option', '-bad', 'source_volume_invalid'],
+    ['d whitespace', 'bad name', 'source_volume_invalid'],
+  ]) {
+    it(`${name} refuses before stdin and writes nothing`, async () => {
+      vi.stubEnv('HAIVE_INSTALL_ID', 'live_a');
+      const w = await world();
+      const readSecret = vi.fn(async () => hex(24));
+      const r = await bench(
+        cliArgs(w, { transport: 'antigravity' }, ['--source-volume', volume!]),
+        { readSecret },
+      );
+      expect(r.code).toBe(3);
+      expect(r.lines).toEqual([{ result: 'refused', code }]);
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(await snapshot(w.parent)).toEqual([]);
+    });
+  }
+
+  for (const transport of ['claude-code', 'ollama-claude']) {
+    it(`e: ${transport} refuses source volume before stdin`, async () => {
+      const w = await world();
+      const readSecret = vi.fn(async () => hex(24));
+      const r = await bench(cliArgs(w, { transport }, ['--source-volume', `bench_${hex(6)}`]), {
+        readSecret,
+      });
+      expect(r.code).toBe(3);
+      expect(r.lines).toEqual([{ result: 'refused', code: 'source_volume_unexpected' }]);
+      expect(readSecret).not.toHaveBeenCalled();
+      expect(await snapshot(w.parent)).toEqual([]);
+    });
+  }
+
+  it('missing source refuses without reading stdin; direct file secrets are refused', async () => {
+    const w = await world();
+    const readSecret = vi.fn(async () => hex(24));
+    const r = await bench(cliArgs(w, { transport: 'antigravity' }), { readSecret });
+    expect(r.code).toBe(3);
+    expect(r.lines).toEqual([{ result: 'refused', code: 'source_volume_required' }]);
+    expect(readSecret).not.toHaveBeenCalled();
+    for (const sourceVolume of ['', '/tmp/login', 'name:tag', '../login']) {
+      await refusesWithNothingWritten(
+        w,
+        { transport: 'antigravity', sourceVolume, secret: undefined },
+        'source_volume_invalid',
+      );
+    }
+    await refusesWithNothingWritten(
+      w,
+      { transport: 'antigravity', sourceVolume: `bench_${hex(6)}` },
+      'secret_unexpected',
+    );
+    const given = {
+      registryDir: w.dir,
+      ref: w.ref,
+      transport: 'antigravity',
+      sourceVolume: `Bench.${hex(6)}-login_0`,
+    };
+    await registerCredential(given);
+    expect((await stat(w.dir)).mode & 0o777).toBe(0o700);
+    expect((await stat(path.join(w.dir, 'registry.json'))).mode & 0o777).toBe(0o600);
+  });
+
+  it('g: file entries retain ref_exists, lock exclusion, and release after write failure', async () => {
+    const w = await world();
+    const given = {
+      registryDir: w.dir,
+      ref: w.ref,
+      transport: 'antigravity',
+      sourceVolume: `bench_${hex(6)}`,
+    };
+    await registerCredential(given as never);
+    const before = await snapshot(w.parent);
+    expect((await refusal(registerCredential(given as never))).code).toBe('ref_exists');
+    expect(await snapshot(w.parent)).toEqual(before);
+    await writeFile(path.join(w.dir, 'registry.lock'), '', { mode: 0o600 });
+    const locked = await snapshot(w.parent);
+    expect(
+      (await refusal(registerCredential({ ...given, ref: `cred_${hex(6)}` } as never))).code,
+    ).toBe('registry_locked');
+    expect(await snapshot(w.parent)).toEqual(locked);
+    await rm(path.join(w.dir, 'registry.lock'));
+    registryWrite.fail = true;
+    try {
+      expect(
+        (await refusal(registerCredential({ ...given, ref: `cred_${hex(6)}` } as never))).code,
+      ).toBe('write_failed');
+    } finally {
+      registryWrite.fail = false;
+    }
+    expect(await snapshot(w.parent)).toEqual(before);
+    const concurrent = await world();
+    const res = await Promise.allSettled(
+      [0, 1].map(() => registerCredential({ ...given, registryDir: concurrent.dir } as never)),
+    );
+    expect(res.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const bad = res.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(['registry_locked', 'ref_exists']).toContain((bad.reason as RegisterRefusal).code);
   });
 });
