@@ -4,7 +4,7 @@ export class DockerPrivateEnvRefusedError extends Error {
   readonly code = 'DOCKER_PRIVATE_ENV_REFUSED';
   constructor(readonly names: readonly string[]) {
     super(
-      `Refused to start a container: ${names.join(', ')} would be passed privately but the docker client reads that name itself; remove it from the CLI provider's secrets or environment variables`,
+      `Refused to pass ${names.join(', ')} privately to docker: the docker client reads it itself; remove it from the supplied environment (for a CLI provider, its secrets or environment variables)`,
     );
     this.name = 'DockerPrivateEnvRefusedError';
   }
