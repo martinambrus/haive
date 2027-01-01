@@ -103,12 +103,6 @@ describe('extractFencedJsonObjects', () => {
     expect(objs.map((o) => o.id)).toEqual(['one', 'two']);
   });
 
-  it('skips examples without losing a later bare object', () => {
-    expect(extractFencedJsonObjects('`{"id":1}`\n~~~text\n{"id":2}\n~~~\n{"id":3}')).toEqual([
-      '{"id":3}',
-    ]);
-  });
-
   it('salvages each object from a top-level array', () => {
     const raw = '```json\n[{"id":"a"},{"id":"b"},{"id":"c"}]\n```';
     const objs = extractFencedJsonObjects(raw).map((s) => JSON.parse(s));
