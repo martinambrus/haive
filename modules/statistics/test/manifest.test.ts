@@ -13,6 +13,7 @@ describe('statistics manifest', () => {
     const field = parsed.globalSettings?.form.fields.find((f) => f.id === 'defaultWindow');
     expect(field?.type).toBe('select');
     if (field?.type !== 'select') throw new Error('defaultWindow is not a select');
+    expect(field.default).toBe('30d');
     expect(field.label).toBe('Default time window');
     expect(field.options.map((o) => o.value)).toEqual(['7d', '30d', '90d', '1y', 'all']);
   });

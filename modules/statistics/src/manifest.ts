@@ -42,7 +42,7 @@ export default {
           id: 'defaultWindow',
           type: 'select' as const,
           label: 'Default time window',
-          default: '7d',
+          default: '30d',
           options: [
             { value: '7d', label: '7 days' },
             { value: '30d', label: '30 days' },
