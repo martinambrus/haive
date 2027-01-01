@@ -262,6 +262,7 @@ function fixture(rows: Row[], review = false) {
       {},
       {
         get: (_, name) => ({
+          findMany: name === 'taskEvents' ? async () => events : async () => [],
           findFirst: async (opts: any) => {
             if (name === 'taskDagPlans') {
               const columns = opts?.columns ?? {};

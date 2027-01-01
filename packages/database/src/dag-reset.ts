@@ -255,8 +255,10 @@ export async function resetDagCurrentLevelForRetry(
         ),
       );
 
-  // A settled batch's worktrees are gone although its level is still open. The executor
-  // creates only missing paths, so a reopened issue must not keep the removed one.
+  // A settled batch's worktrees are usually removed although its level is still open (level
+  // cleanup keeps a checkout it cannot prove this task created, or whose submodule history is
+  // at risk). The executor creates only missing paths and adopts a kept one, so a reopened issue
+  // must not keep the removed path.
   const settled: unknown[] = Array.isArray(batch?.settledIssueIds) ? batch.settledIssueIds : [];
   const removed = ids.filter((id) => settled.includes(id));
   if (removed.length > 0)

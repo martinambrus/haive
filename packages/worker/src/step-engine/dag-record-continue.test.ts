@@ -220,6 +220,7 @@ function fixture(rows: Row[], review = false) {
   let fault: ((table: unknown, patch: Row) => void) | undefined;
   const checkpoints: string[] = [];
   const operations: { kind: 'lock' | 'write'; table: unknown }[] = [];
+  const history = vi.fn(async () => events);
   const db: any = {
     transaction: async (fn: any) => {
       const snapshot = [...tables].map(([t, rs]) => [t, structuredClone(rs)] as const);
@@ -243,6 +244,8 @@ function fixture(rows: Row[], review = false) {
       {},
       {
         get: (_, name) => ({
+          // The executor fixture has one task, so no other task or issue holds a path.
+          findMany: name === 'taskEvents' ? history : async () => [],
           findFirst: async (opts: any) => {
             if (name === 'taskDagPlans') return plan;
             if (name === 'cliInvocations') return invocations.find((i) => matches(opts.where, i));
@@ -373,6 +376,7 @@ function fixture(rows: Row[], review = false) {
     invocations,
     runs,
     events,
+    history,
     checkpoints,
     operations,
     stepDef,
@@ -1466,6 +1470,44 @@ describe('DAG branches shadowed by tags', () => {
     }
   });
 
+  it('keeps adopted and pre-deploy edits at level end and removes only the owned tree', async () => {
+    const adopted = path.join(root, '.haive/worktrees/feature--A');
+    await git('worktree', 'add', '-b', 'feature--A', adopted, integrationTip);
+    const h = await startCoders();
+    const legacy = h.rows[1]!.worktreePath;
+    const owned = h.rows[2]!.worktreePath;
+    // A worker deployed mid-level sees B's published path without its creation events.
+    for (const event of [...h.events]) {
+      if (event.payload?.worktreePath === legacy) h.events.splice(h.events.indexOf(event), 1);
+    }
+    for (const dir of [adopted, legacy]) {
+      await writeFile(path.join(dir, 'earlier'), 'uncommitted');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      expect(await git('-C', dir, 'status', '--porcelain')).toBe('M earlier\n?? local');
+    }
+    // Resume after the merges, before the checkpoint. No commit should consume these edits.
+    for (const row of h.rows)
+      Object.assign(row, { outcome: 'completed', mergeStatus: 'clean', mergedAt: new Date() });
+    expect((await h.run()).resolved).toBe(true);
+    expect(h.checkpoints).toEqual(['level-0']);
+    const list = await git('worktree', 'list', '--porcelain');
+    for (const dir of [adopted, legacy]) {
+      expect.soft(list).toContain(dir);
+      await expect.soft(readFile(path.join(dir, 'earlier'), 'utf8')).resolves.toBe('uncommitted');
+      await expect.soft(readFile(path.join(dir, 'local'), 'utf8')).resolves.toBe('untracked');
+      const kept = h.events.filter(
+        (e) => e.eventType === 'dag_issue.worktree_cleanup' && e.payload.worktreePath === dir,
+      );
+      expect
+        .soft(kept.map((e) => e.payload))
+        .toMatchObject([
+          { reason: 'level', removed: false, branchDeleted: false, cause: 'unconfirmed_owner' },
+        ]);
+    }
+    expect(list).not.toContain(owned);
+    expect(await git('rev-parse', 'feature--C')).toBe(integrationTip);
+  });
+
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {
     const h = await startCoders();
     const dir = h.rows[0]!.worktreePath;
@@ -1473,11 +1515,30 @@ describe('DAG branches shadowed by tags', () => {
       Object.assign(row, { outcome: 'completed', mergeStatus: 'clean', mergedAt: new Date() });
     h.levels[0].checkpointedAt = new Date();
     const real = vi.mocked(gitRun).getMockImplementation()!;
-    vi.mocked(gitRun).mockImplementation(async (...args) =>
-      args[1].includes('remove') ? { ...success, code: 128 } : real(...args),
-    );
+    // Lock just as removal starts so Git itself refuses after the ownership check.
+    vi.mocked(gitRun).mockImplementation(async (...args) => {
+      if (args[1].includes('remove') && args[1].includes(dir))
+        await git('worktree', 'lock', '--reason', 'private diagnostic', dir);
+      return real(...args);
+    });
     expect((await h.run()).resolved).toBe(true);
     await useRealGit();
+    const event = h.events.find(
+      (e) => e.eventType === 'dag_issue.worktree_cleanup' && e.payload.worktreePath === dir,
+    );
+    expect(event?.payload).toEqual({
+      reason: 'level',
+      issueId: h.rows[0]!.id,
+      issueKey: 'A',
+      branch: 'feature--A',
+      worktreePath: dir,
+      cause: 'removal_failed',
+      name: 'GitError',
+      code: 128,
+      removed: false,
+      branchDeleted: false,
+    });
+    await git('worktree', 'unlock', dir);
     expect(await git('worktree', 'list', '--porcelain')).toContain(dir);
     await taskFor(h.rows, 'completed', h.events);
     expect(await git('worktree', 'list', '--porcelain')).toContain(
@@ -3187,7 +3248,7 @@ it('R6 retains a pre-existing worktree path until crash-safe cleanup replays', a
   const h = fixture([issue('A', { outcome: 'pending' })]);
   const hook = vi.fn().mockResolvedValue('moved');
   refusalHook(h, hook);
-  vi.mocked(gitRun).mockRejectedValueOnce(new Error('cleanup interrupted'));
+  h.history.mockRejectedValueOnce(new Error('cleanup interrupted'));
   await expect(h.run()).rejects.toThrow('cleanup interrupted');
   expect(h.rows[0]!.concerns).toMatch(/^DAG_HOST_DISPATCH_REFUSED:/);
   expect(h.rows[0]!.worktreePath).toBe('/repo/A');

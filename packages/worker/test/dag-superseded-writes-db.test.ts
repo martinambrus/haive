@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
@@ -733,6 +733,27 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     const partial = () => path.join(issuePath('ISSUE-002'), 'partial.txt');
 
     beforeEach(async () => {
+      // These tests need owned checkouts so cleanup reaches Git. Each copy of the
+      // template has its own directory identities, just as a fresh add would.
+      for (const key of KEYS) {
+        const { id, branchName } = await issueNow(key);
+        const worktreePath = issuePath(key);
+        const dir = await lstat(worktreePath, { bigint: true });
+        const payload = {
+          issueId: id,
+          issueKey: key,
+          branch: branchName,
+          worktreePath,
+          createBranch: true,
+          dev: String(dir.dev),
+          ino: String(dir.ino),
+          birthtimeNs: String(dir.birthtimeNs),
+        };
+        await db.insert(schema.taskEvents).values([
+          { taskId, eventType: 'dag_issue.worktree_create', payload },
+          { taskId, eventType: 'dag_issue.worktree_created', payload },
+        ]);
+      }
       await setIssue('ISSUE-002', {
         outcome: 'failed_unrecoverable',
         mergeStatus: null,
@@ -771,8 +792,10 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
 
     it('removes worktrees only once the level is closed, so no Retry can reopen them', async () => {
       // The Retry lands as the pass removes the first worktree.
-      onWorktreeGit('remove', retriedWithDag);
+      const retry = vi.fn(retriedWithDag);
+      onWorktreeGit('remove', retry);
       await expect.soft(pass({ stepDef: recordStep })).resolves.toMatchObject({ resolved: true });
+      expect(retry).toHaveBeenCalledOnce();
       expect.soft(await levelNow()).toMatchObject({ phase: 'checkpointed' });
       expect.soft(await issueNow('ISSUE-002')).toMatchObject({ outcome: 'failed_unrecoverable' });
     });

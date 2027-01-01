@@ -178,8 +178,8 @@ import {
   relUnder,
   removeEmptyDirectoryIfNoFollow,
 } from '@haive/shared/fs-safe';
+import { cleanupLevelWorktrees } from '../repo/dag-worktree-cleanup.js';
 import { withDagWorktree } from '../repo/dag-worktree-section.js';
-import { submoduleHistoryAtRisk } from '../repo/submodule-history.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { carryUntrackedForTask } from '../repo/carry-untracked.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -1409,22 +1409,6 @@ async function runLevelMerge(
     );
   }
   return haltConflicts(m, conflicts);
-}
-
-async function cleanupLevelWorktrees(ctx: StepContext, issues: DagIssueRow[]): Promise<void> {
-  for (const issue of issues) {
-    if (!issue.worktreePath) continue;
-    // A checkpoint preserves the parent commit only. Leave uncertain checkouts
-    // for task-end cleanup to recheck and report, including on checkpoint replay.
-    if (await submoduleHistoryAtRisk(ctx.repoPath, issue.worktreePath)) {
-      logger.warn(
-        { taskId: ctx.taskId, issueKey: issue.issueKey, worktreePath: issue.worktreePath },
-        'DAG level cleanup kept the issue worktree because removal could lose submodule commits',
-      );
-      continue;
-    }
-    await gitRun(ctx.repoPath, ['worktree', 'remove', '--force', issue.worktreePath]);
-  }
 }
 
 // --- Inner review loop (coder <-> reviewer, per issue) --------------------
@@ -3716,7 +3700,10 @@ export async function resolveDagPhase(
       // All levels checkpointed → DAG complete; apply finalizes the step. A pass that died between a
       // checkpoint and its removal left that level's worktrees.
       await cleanupLevelWorktrees(
-        ctx,
+        db,
+        ctx.taskId,
+        ctx.repoPath,
+        integration.branch,
         await db
           .select()
           .from(schema.taskDagIssues)
@@ -3792,7 +3779,7 @@ export async function resolveDagPhase(
         );
       if (reason !== null) {
         const declined = await recordDispatchRefusal(db, current, plan.id, curLevel.level, reason);
-        await cleanupLevelWorktrees(ctx, declined);
+        await cleanupLevelWorktrees(db, ctx.taskId, ctx.repoPath, integration.branch, declined);
         continue;
       }
     }
@@ -4560,8 +4547,9 @@ export async function resolveDagPhase(
           .where(eq(schema.taskDagLevels.id, curLevel.id)),
       );
     // Only now, with the level closed or the batch settled: a refused pass removes nothing, and a
-    // Retry that reopens a settled issue already expects its worktree gone (dag-reset.ts).
-    await cleanupLevelWorktrees(ctx, issues);
+    // Retry that reopens a settled issue drops its path (dag-reset.ts); a checkout level cleanup
+    // kept is adopted again.
+    await cleanupLevelWorktrees(db, ctx.taskId, ctx.repoPath, integration.branch, issues);
 
     // Also after a partial batch: its work is in the tree while the level stays open.
     await refreshClaimActualFiles(ctx);
