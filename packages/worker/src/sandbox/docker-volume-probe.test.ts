@@ -63,7 +63,7 @@ it.each([
     respond(exit, '', error);
     await expect(
       defaultDockerRunner.volumeExists('copy', { throwOnFailure: true }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ exitCode: exit, timedOut: false });
   },
 );
 
@@ -91,12 +91,11 @@ it('reports a volume removal timeout', async () => {
 it('strict volume probe throws on a timeout', async () => {
   vi.useFakeTimers();
   respond(null, '', undefined, true);
-  const result = defaultDockerRunner.volumeExists('copy', { throwOnFailure: true }).then(
-    () => false,
-    () => true,
-  );
+  const result = defaultDockerRunner
+    .volumeExists('copy', { throwOnFailure: true })
+    .catch((err) => err);
   await vi.advanceTimersByTimeAsync(15_000);
-  expect(await result).toBe(true);
+  expect(await result).toMatchObject({ exitCode: null, timedOut: true });
 });
 
 it('reports a volume creation timeout', async () => {

@@ -16,10 +16,11 @@ import { CLI_SIGN_OUT_AUTH_WAIT_MS } from '@haive/shared/constants';
 import { log } from '../src/queues/cli-exec/_shared.js';
 import { handleSignOutJob } from '../src/queues/cli-exec-queue.js';
 import type { Database } from '@haive/database';
-import type {
-  DockerRunner,
-  DockerRunOpts,
-  DockerVolumeOpResult,
+import {
+  VolumeLookupError,
+  type DockerRunner,
+  type DockerRunOpts,
+  type DockerVolumeOpResult,
 } from '../src/sandbox/docker-runner.js';
 
 beforeEach(() => {
@@ -283,6 +284,38 @@ describe('handleSignOutJob', () => {
     // Crucially: the shared volume must remain so other providers stay signed in.
     expect(runner.existing.has(sharedVol)).toBe(true);
   });
+
+  it.each([
+    ['failed', false],
+    ['timed out', false],
+    ['failed', true],
+  ] as const)(
+    'keeps Claude tokens and status when volume lookup %s (resuming=%s)',
+    async (reason, resuming) => {
+      const row = makeProviderRow({ name: 'claude-code' });
+      const calls: DbCalls = { updateSet: null, tokenRows: [{ id: 'secret' }] };
+      const runner = makeRunner({ sweep: true });
+      const volume = 'haive_cli_auth_user1_claude-code_0';
+      runner.volumeExists = async (name, options) => {
+        if (name !== volume || !options?.throwOnFailure) return false;
+        if (reason === 'timed out') throw new VolumeLookupError('auth', null, true);
+        throw new Error('daemon unavailable');
+      };
+      const job = resuming ? { timestamp: Date.now(), data: { signOutStarted: true } } : undefined;
+      const result = await handleSignOutJob(
+        makeDb(row, calls),
+        { providerId: row.id, userId: row.userId },
+        runner,
+        job as never,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.failed).toEqual([{ name: volume, stderr: reason }]);
+      expect(result.removed).not.toContain(volume);
+      expect(runner.order).toEqual([]);
+      expect(calls.deleted).toBeUndefined();
+      expect(calls.updateSet).toBeNull();
+    },
+  );
 
   it('skips volumes that do not exist (idempotent on already-signed-out)', async () => {
     const calls: DbCalls = { updateSet: null };
@@ -1066,8 +1099,9 @@ it('a cleanup failure preserves the original operation error', async () => {
   const row = { ...makeProviderRow({ name: 'codex' }), authGeneration: 'same' };
   const db = makeDb(row, { updateSet: null });
   const runner = makeRunner();
-  const original = new Error('volume inspection failed');
-  runner.volumeExists = async () => {
+  const original = new Error('volume removal failed');
+  runner.volumeExists = async () => true;
+  runner.volumeRemove = async () => {
     lock.release.assertHeld.mockRejectedValue(new Error('lock lost in cleanup'));
     throw original;
   };
@@ -1100,7 +1134,8 @@ it('delays contended marker retirement and replays its saved failure without rem
   const db = makeDb(row, calls);
   const original = new Error('original volume failure');
   const runner = makeRunner();
-  runner.volumeExists = vi.fn(async () => {
+  runner.volumeExists = async () => true;
+  runner.volumeRemove = vi.fn(async () => {
     lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
     throw original;
   });
@@ -1139,7 +1174,7 @@ it('delays contended marker retirement and replays its saved failure without rem
         job as never,
       ),
     ).rejects.toThrow(original.message);
-    expect(runner.volumeExists).toHaveBeenCalledOnce();
+    expect(runner.volumeRemove).toHaveBeenCalledOnce();
     expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
   } finally {
     lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
@@ -1155,7 +1190,8 @@ it.each([0, 1])(
     const calls: DbCalls = { updateSet: null };
     const runner = makeRunner();
     const original = new Error('original volume failure');
-    runner.volumeExists = async () => {
+    runner.volumeExists = async () => true;
+    runner.volumeRemove = async () => {
       if (position === 1) lock.release.assertHeld.mockResolvedValueOnce(undefined);
       lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
       throw original;
@@ -1375,7 +1411,8 @@ it.each([
     vi.spyOn(db.query.cliProviders, 'findFirst').mockRejectedValueOnce(original);
     lock.acquire.mockResolvedValueOnce(null);
   } else if (path === 'main') {
-    runner.volumeExists = async () => {
+    runner.volumeExists = async () => true;
+    runner.volumeRemove = async () => {
       lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
       throw original;
     };

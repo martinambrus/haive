@@ -181,13 +181,14 @@ describe.skipIf(!url)('sign-out generation and critical section on PostgreSQL', 
         .where(eq(schema.cliProviders.id, provider!.id));
       return row;
     }) as any);
-    const original = new Error('synthetic volume inspection failure');
+    const original = new Error('synthetic volume removal failure');
     await expect(
       handleSignOutJob(
         db,
         { providerId: provider!.id, userId },
         {
-          volumeExists: async () => {
+          volumeExists: async () => true,
+          volumeRemove: async () => {
             throw original;
           },
         } as never,

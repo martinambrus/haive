@@ -281,6 +281,16 @@ export interface DockerContainerCleanupResult {
 
 type VolumeKind = 'auth' | 'editor';
 
+export class VolumeLookupError extends Error {
+  constructor(
+    kind: VolumeKind,
+    readonly exitCode: number | null,
+    readonly timedOut: boolean,
+  ) {
+    super(`${kind} volume existence lookup failed`);
+  }
+}
+
 export interface DockerRunner {
   build(opts: DockerBuildOpts): Promise<DockerBuildResult>;
   run(opts: DockerRunOpts): Promise<DockerRunResult>;
@@ -858,7 +868,7 @@ export const defaultDockerRunner: DockerRunner = {
     });
     if (options.throwOnFailure) {
       if (result.exitCode !== 0 || result.timedOut || result.error)
-        throw new Error(`${options.kind ?? 'auth'} volume existence lookup failed`);
+        throw new VolumeLookupError(options.kind ?? 'auth', result.exitCode, result.timedOut);
       return result.stdout.split(/\r?\n/).includes(name);
     }
     return result.exitCode === 0;

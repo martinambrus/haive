@@ -1621,6 +1621,9 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
   removed volumes and, as `tokensDeleted`, whether saved login or usage token rows went, so a sign-out that
   removed no volume (a token-only Claude row, or a retry after a partial removal) does not read as "Already
   signed out.".
+  Sign-out requires a successful volume listing to prove absence. A lookup failure or timeout
+  puts the volume in the failed list even on redelivery, preserving the saved tokens and login
+  status for a retry.
 - **Lock.** Every credential writer and the sign-out job serialise on a session advisory lock keyed
   by the auth volume's name (`cliAuthScope`, path index 0, so shared and isolated rows resolve as a
   task mounts them). `tryCliAuthLock` (`@haive/database`) takes it with `pg_try_advisory_lock` on a

@@ -85,6 +85,7 @@ import {
 } from '../../cli-versions/index.js';
 import {
   defaultDockerRunner,
+  VolumeLookupError,
   volumeRemovalReason,
   type DockerBuildResult,
   type DockerRunner,
@@ -2140,7 +2141,21 @@ async function runSignOutJob(
         throw new Error('Grok sign-out requires auth volume listing');
       const retired = provider.name === 'grok' ? await runner.volumeList!(prefix) : [];
       for (const name of [primary, ...retired.filter((name) => name.startsWith(prefix))]) {
-        if (!(await runner.volumeExists(name))) {
+        // Only a successful lookup proves that a previous delivery removed the volume.
+        let exists: boolean;
+        try {
+          exists = await runner.volumeExists(name, { throwOnFailure: true });
+        } catch (err) {
+          const lookup = err instanceof VolumeLookupError ? err : undefined;
+          const reason = lookup?.timedOut ? 'timed out' : 'failed';
+          log.warn(
+            { volume: name, exitCode: lookup?.exitCode ?? null, reason, ...safeErrorDetails(err) },
+            'cli sign-out volume lookup failed',
+          );
+          failed.push({ name, stderr: reason });
+          continue;
+        }
+        if (!exists) {
           if (resuming) removed.push(name);
           continue;
         }
