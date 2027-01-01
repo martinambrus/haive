@@ -830,7 +830,13 @@ The existing provider-independent invocation insertion stamps `haive_build`.
 terminal events. Open measurements: child terminal/usage records under the parent's
 command id, and whether `children_included: false` omits child calls from totals. The local-stub probe used `--provider local` and a loopback
 `--base-url` inside a network-none container; the CLI refused before HTTP because
-its local-model experiment was disabled. Cancellation was not staged: exec rejects
+its local-model experiment was disabled. With that experiment switched on
+(`MUSE_EXPERIMENTAL_LOCAL_MODELS=1`, measured 2027-01-01 in the same container setup) it
+exits 1 with "not available on this platform or CPU": the local provider is an on-device
+model runtime, not a client for a loopback stub, so this route does not exist on Linux
+x86_64. The Meta provider with a loopback `--base-url` first asks for a model catalog
+(`GET /muse-code/models`); answering it would mean imitating Meta's private API, which is
+not attempted. Tool records wait for the approved signed-in measurement. Cancellation was not staged: exec rejects
 the delay flag, and root placement selected the TUI parser. Thus no local-stub or
 schema-derived fixtures are claimed. Failure/cancel tests are explicitly synthetic
 mutations of measured envelopes. The MSP export describes a different protocol;
