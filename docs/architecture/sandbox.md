@@ -823,6 +823,15 @@ terminals resolve their image through `resolveSandboxImageTag`, whose plain path
 task with a composed image takes the composition path first), so their CLI pickers stay open; Sign
 out removes volumes and never needs the image.
 
+A terminal open normally waits 15 seconds for the worker. Before building or waiting for a
+provider, composed or base image, the worker sends `{status:"building"}` on each waiting open's
+`terminal:reply:<correlationId>` channel if the API sent `supportsBuildStatus: true`. It repeats
+the notice every 5 seconds until container setup ends. The panel shows "Building shell image"
+once. Each notice gives the worker another 15 seconds to reply, up to 20 minutes plus 15 seconds
+from the start of the open. On shutdown the worker refuses every pending open on its own reply
+channel. If it crashes, the API times out 15 seconds after the last notice. Older APIs get only
+the final reply, and workers without build notices keep the ordinary deadline.
+
 **Log in builds a missing image the way Test does.** The image on the host, not the row's status,
 lets a login start. `handleLoginCreateJob` calls `ensureProviderSandboxImage`, the call Test makes
 with no wait budget, before it touches the auth volume. An image on the host is used whatever the
@@ -1298,8 +1307,9 @@ a later connection reads eligibility again. Login containers use a separate life
 
 A disable that lands while a shell is still opening (its container ensure can build an image)
 finds no session to close. The worker therefore reads the provider again once the session is
-registered, after the container's reaper registry entry is written, so a refused container is
-still removed by the idle reaper after the grace. It refuses the open if the provider is
+registered. It writes the container's reaper entry immediately after ensure, before the next
+checkout check or PTY attach, so the idle reaper can remove it after the grace even if setup
+fails. It refuses the open if the provider is
 disabled, and fails it if any close already removed the session; it never subscribes a removed
 session's channels. Only the provider-disabled refusal carries `closeCode` 4425, so the api
 closes that socket as it closes a live revocation; every other failed open closes with 1011.

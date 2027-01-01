@@ -23,6 +23,7 @@ import {
   terminalSessionKey,
   logger,
   type TerminalControlFrame,
+  type TerminalOpenProgress,
   type TerminalOpenRequest,
   type TerminalOpenResult,
   type TerminalRequest,
@@ -30,8 +31,12 @@ import {
 } from '@haive/shared';
 import type { Redis } from 'ioredis';
 import { createRedisConnection } from '@haive/shared';
-import { scrubErrorPaths } from '@haive/shared/logger';
-import { ensureShellContainer, seedShellTrust } from './terminal-container.js';
+import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
+import {
+  ensureShellContainer,
+  seedShellTrust,
+  type EnsureShellContainerResult,
+} from './terminal-container.js';
 import { TerminalProviderDisabledError } from './provider-disabled-error.js';
 import {
   resolveRepoMount,
@@ -58,6 +63,12 @@ const log = logger.child({ module: 'terminal-session-manager' });
 
 const TMUX_SESSION = 'haive-task';
 const STOP_WAIT_MS = 5_000;
+// Repeat well inside the API's 15 s reply window.
+const BUILD_NOTICE_INTERVAL_MS = 5_000;
+const SHUTDOWN_REPLY = JSON.stringify({
+  ok: false,
+  error: 'the worker is shutting down; open the terminal again once it is back',
+} satisfies TerminalOpenResult);
 
 /** A task shell's mounts match the agent sandbox: the boundary of the repository root, and the
  *  worktree the shell starts in writable, with its own boundary. */
@@ -152,8 +163,10 @@ export class TerminalSessionManager {
    *  Cleared after the promise settles. */
   private readonly ensureInFlight = new Map<
     string,
-    Promise<Awaited<ReturnType<typeof ensureShellContainer>>>
+    { result: Promise<EnsureShellContainerResult>; building: Promise<void> }
   >();
+  /** An open belongs to its handler until stop takes over its final reply. */
+  private readonly pendingOpens = new Map<TerminalOpenRequest, NodeJS.Timeout | undefined>();
   private started = false;
   private unregisterCheckoutCloser?: () => void;
 
@@ -192,6 +205,16 @@ export class TerminalSessionManager {
     if (!this.started) return;
     this.started = false;
     this.unregisterCheckoutCloser?.();
+    // Send all refusals before any teardown can stall, under the same stop deadline.
+    const refusals = Array.from(this.pendingOpens, ([{ correlationId }, timer]) => {
+      clearInterval(timer);
+      return this.redis
+        .publish(TERMINAL_REPLY_CHANNEL_PREFIX + correlationId, SHUTDOWN_REPLY)
+        .catch((err) =>
+          log.warn({ ...safeErrorDetails(err), correlationId }, 'shell refusal failed'),
+        );
+    });
+    this.pendingOpens.clear();
     const stopping = (async () => {
       for (const session of this.sessions.values()) {
         await this.teardownSession(session, 'manager-stop').catch(() => undefined);
@@ -210,7 +233,7 @@ export class TerminalSessionManager {
         );
         resolve();
       }, STOP_WAIT_MS);
-      void stopping.then(() => {
+      void Promise.all([stopping, ...refusals]).then(() => {
         clearTimeout(timer);
         resolve();
       });
@@ -223,14 +246,11 @@ export class TerminalSessionManager {
       if (!req) return;
       if (req.op === 'open') {
         const replyChannel = `${TERMINAL_REPLY_CHANNEL_PREFIX}${req.correlationId}`;
-        const refused: TerminalOpenResult = {
-          ok: false,
-          error: 'the worker is shutting down; open the terminal again once it is back',
-        };
         if (!this.started) {
-          await this.redis.publish(replyChannel, JSON.stringify(refused));
+          await this.redis.publish(replyChannel, SHUTDOWN_REPLY);
           return;
         }
+        this.pendingOpens.set(req, undefined);
         const reply = await this.openSession(req).catch((err): TerminalOpenResult => ({
           ok: false,
           error: scrubErrorPaths(err),
@@ -240,15 +260,23 @@ export class TerminalSessionManager {
               ? { closeCode: TERMINAL_CLOSE_CODES.REPOSITORY_REBUILT }
               : {}),
         }));
-        if (this.started) {
-          await this.redis.publish(replyChannel, JSON.stringify(reply));
+        if (this.pendingOpens.delete(req)) {
+          // A timeout or API restart can leave no listener to learn the id and close this PTY.
+          let delivered = false;
+          try {
+            delivered = (await this.redis.publish(replyChannel, JSON.stringify(reply))) > 0;
+          } finally {
+            if (reply.ok && !delivered) {
+              const session = this.sessions.get(reply.sessionId);
+              if (session) await this.teardownSession(session, 'open-undelivered');
+            }
+          }
           return;
         }
         // stop() began while this open ran, and its own pass may have ended before this session was added.
         for (const session of this.sessions.values()) {
           await this.teardownSession(session, 'manager-stop').catch(() => undefined);
         }
-        await this.redis.publish(replyChannel, JSON.stringify(refused));
         return;
       }
       if (req.op === 'close-provider') {
@@ -510,9 +538,12 @@ export class TerminalSessionManager {
       scope === 'task' ? await taskShellMounts(repoMount, ptyWorkingDir, taskHasRepo) : null;
 
     const ensureKey = terminalSessionKey(req.userId, scope, scopeId, providerId);
-    let ensurePromise = this.ensureInFlight.get(ensureKey);
-    if (!ensurePromise) {
-      ensurePromise = ensureShellContainer({
+    let pending = this.ensureInFlight.get(ensureKey);
+    if (!pending) {
+      // A settled promise also signals an opener that joins after the cache miss.
+      const building = Promise.withResolvers<void>();
+      const result = ensureShellContainer({
+        onBuilding: building.resolve,
         db: this.db,
         docker: this.docker,
         userId: req.userId,
@@ -529,9 +560,56 @@ export class TerminalSessionManager {
       }).finally(() => {
         this.ensureInFlight.delete(ensureKey);
       });
-      this.ensureInFlight.set(ensureKey, ensurePromise);
+      pending = { result, building: building.promise };
+      this.ensureInFlight.set(ensureKey, pending);
     }
-    const ensured = await ensurePromise;
+    if (req.supportsBuildStatus === true) {
+      const { correlationId } = req;
+      const progress: TerminalOpenProgress = { status: 'building' };
+      const notify = () => {
+        void this.redis
+          .publish(TERMINAL_REPLY_CHANNEL_PREFIX + correlationId, JSON.stringify(progress))
+          .catch((err) =>
+            log.warn({ ...safeErrorDetails(err), correlationId }, 'shell build notice failed'),
+          );
+      };
+      void pending.building.then(() => {
+        if (!this.pendingOpens.has(req)) return;
+        notify();
+        this.pendingOpens.set(req, setInterval(notify, BUILD_NOTICE_INTERVAL_MS));
+      });
+    }
+    let ensured: EnsureShellContainerResult;
+    try {
+      ensured = await pending.result;
+    } finally {
+      clearInterval(this.pendingOpens.get(req));
+    }
+
+    // Give the idle reaper ownership before the checkout recheck or any attachment can fail.
+    // Registry entry: worker writes container metadata only (HSETNX-style for
+    // startedAt so reuses don't overwrite). API alone owns `refcount` via
+    // HINCRBY +/-1 on WS attach/detach, and updates `lastSeenAt` on detach
+    // so the reaper's idle clock starts when the last tab disconnects. The
+    // worker does NOT touch refcount because openSession is called per-WS
+    // and overwriting would clobber sibling tab counts.
+    const now = Date.now();
+    await this.redis.hset(ensureKey, {
+      containerName: ensured.containerName,
+      shell: ensured.shell,
+      ...(ensured.gitCredMintedAt === undefined
+        ? {}
+        : {
+            scope,
+            scopeId,
+            userId: req.userId,
+            gitCredMintedAt: String(ensured.gitCredMintedAt),
+          }),
+    });
+    await this.redis.hsetnx(ensureKey, 'startedAt', String(now));
+    await this.redis.hsetnx(ensureKey, 'lastSeenAt', String(now));
+    await this.redis.hsetnx(ensureKey, 'refcount', '0');
+
     await checkCheckout();
 
     // Each WS gets its own PTY exec, but the exec attaches to a single
@@ -658,30 +736,6 @@ export class TerminalSessionManager {
     });
 
     try {
-      // Registry entry: worker writes container metadata only (HSETNX-style for
-      // startedAt so reuses don't overwrite). API alone owns `refcount` via
-      // HINCRBY +/-1 on WS attach/detach, and updates `lastSeenAt` on detach
-      // so the reaper's idle clock starts when the last tab disconnects. The
-      // worker does NOT touch refcount because openSession is called per-WS
-      // and overwriting would clobber sibling tab counts.
-      const key = ensureKey;
-      const now = Date.now();
-      await this.redis.hset(key, {
-        containerName: ensured.containerName,
-        shell: ensured.shell,
-        ...(ensured.gitCredMintedAt === undefined
-          ? {}
-          : {
-              scope,
-              scopeId,
-              userId: req.userId,
-              gitCredMintedAt: String(ensured.gitCredMintedAt),
-            }),
-      });
-      await this.redis.hsetnx(key, 'startedAt', String(now));
-      await this.redis.hsetnx(key, 'lastSeenAt', String(now));
-      await this.redis.hsetnx(key, 'refcount', '0');
-
       // A close-provider handled while the ensure above ran (it may build an image) found no
       // session to close. The session is registered now, so a later close finds it; this read
       // catches an earlier one, since the api publishes only after its commit. The registry

@@ -195,9 +195,10 @@ class FakeWs extends EventEmitter {
 }
 
 let publisherFake: FakeRedis;
+let requestFake: FakeRedis;
 
 vi.mock('../src/redis.js', () => ({
-  getRedis: () => publisherFake,
+  getRedis: () => requestFake,
   getPatientRedis: () => publisherFake,
   initRedis: () => ({
     redis: publisherFake,
@@ -208,11 +209,12 @@ vi.mock('../src/redis.js', () => ({
   closeRedis: async () => undefined,
 }));
 
-const { runShellSession, runScopedShellSession, resetStaleRefcounts } =
+const { runShellSession, runScopedShellSession, resetStaleRefcounts, OPEN_BUILD_TIMEOUT_MS } =
   await import('../src/routes/terminal-shell.js');
 
 beforeEach(() => {
   publisherFake = new FakeRedis();
+  requestFake = publisherFake;
 });
 
 afterEach(() => {
@@ -308,6 +310,45 @@ describe('runShellSession refcount lifecycle', () => {
     }
   }
 
+  it('publishes the open only on the client without offline replay', async () => {
+    requestFake = new FakeRedis();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const sub = await waitForOpenInFlight();
+    expect(publisherFake.publishCalls).toEqual([]);
+    expect(requestFake.publishCalls).toHaveLength(1);
+    const [request] = requestFake.publishCalls;
+    expect(request!.channel).toBe(TERMINAL_REQUEST_CHANNEL);
+    const { correlationId } = JSON.parse(request!.data);
+    sub.emitReply(`${TERMINAL_REPLY_CHANNEL_PREFIX}${correlationId}`, {
+      ok: false,
+      error: 'refused',
+    });
+    await done;
+  });
+
+  it('never publishes when the reply subscription resolves after the 15 s deadline', async () => {
+    vi.useFakeTimers();
+    const subscribed = Promise.withResolvers<number>();
+    const sub = publisherFake.duplicate();
+    vi.spyOn(publisherFake, 'duplicate').mockReturnValue(sub);
+    vi.spyOn(sub, 'subscribe').mockReturnValue(subscribed.promise);
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(15_000);
+    await done;
+    subscribed.resolve(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
+    expect(publisherFake.publishCalls).toEqual([]);
+  });
+
+  const closes = () =>
+    publisherFake.publishCalls
+      .filter(({ channel }) => channel === TERMINAL_REQUEST_CHANNEL)
+      .map(({ data }) => JSON.parse(data))
+      .filter(({ op }) => op === 'close');
+
   it('happy path: refcount goes 0 -> 1 on connect, 1 -> 0 on close', async () => {
     const ws = new FakeWs();
     const userId = 'u1';
@@ -342,6 +383,7 @@ describe('runShellSession refcount lifecycle', () => {
     ws.close(1000, 'unmount');
     await drainCloseHandler();
 
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'sess-1' }]);
     expect(publisherFake.storeFor(key)?.get('refcount')).toBe('0');
     expect(refcountIncrements()).toEqual([
       { delta: 1, result: 1 },
@@ -366,6 +408,7 @@ describe('runShellSession refcount lifecycle', () => {
     // Let the close microtask drain, then deliver the worker reply
     // (worker doesn't know the WS died — it replies as normal).
     await new Promise((r) => setImmediate(r));
+    expect(sub.quitCalled).toBe(false);
     sub.emitReply(replyChannel, {
       ok: true,
       sessionId: 'sess-strict',
@@ -375,12 +418,192 @@ describe('runShellSession refcount lifecycle', () => {
 
     await sessionPromise;
 
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'sess-strict' }]);
+    expect(ws.sent).toEqual([]);
     // The bug we fixed: pre-fix this would show `[{ delta: 1, result: 1 }]`
     // — an orphan +1 with no matching -1. Post-fix: zero hincrby calls
     // because cleanupRan was true by the time the post-openSession code
     // ran.
     expect(refcountIncrements()).toEqual([]);
     expect(sub.quitCalled).toBe(true);
+  });
+
+  it('closes a reply Redis delivered while the timeout unsubscribe was still in flight', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(0);
+    const sub = publisherFake.duplicates[0]!;
+    const unsubscribe = Promise.withResolvers<number>();
+    vi.spyOn(sub, 'unsubscribe').mockReturnValueOnce(unsubscribe.promise);
+    const { replyChannel } = captureCorrelationId();
+    await vi.advanceTimersByTimeAsync(15_000);
+    sub.emitReply(replyChannel, {
+      ok: true,
+      sessionId: 'late',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    unsubscribe.resolve(1);
+    await done;
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'late' }]);
+    expect(refcountIncrements()).toEqual([]);
+    expect(sub.listenerCount('message')).toBe(0);
+  });
+
+  it('releases the count only once if the socket closes during the attach timestamp write', async () => {
+    const ws = new FakeWs();
+    const key = registryKey('u1', 't1', 'p1');
+    publisherFake.seed(key, { refcount: '1' });
+    vi.spyOn(publisherFake, 'hset').mockImplementationOnce(async () => {
+      ws.close();
+      await drainCloseHandler();
+      return 0;
+    });
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const sub = await waitForOpenInFlight();
+    sub.emitReply(captureCorrelationId().replyChannel, {
+      ok: true,
+      sessionId: 'attaching',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    await done;
+    expect(publisherFake.storeFor(key)?.get('refcount')).toBe('1');
+  });
+
+  it('closes the PTY once and balances a refcount still being acquired', async () => {
+    const ws = new FakeWs();
+    const gate = Promise.withResolvers<void>();
+    const increment = publisherFake.hincrby.bind(publisherFake);
+    vi.spyOn(publisherFake, 'hincrby').mockImplementationOnce(async (...args) => {
+      const result = await increment(...args);
+      ws.close();
+      await gate.promise;
+      return result;
+    });
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const sub = await waitForOpenInFlight();
+    sub.emitReply(captureCorrelationId().replyChannel, {
+      ok: true,
+      sessionId: 'attaching',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    await drainCloseHandler();
+    gate.resolve();
+    await done;
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'attaching' }]);
+    expect(refcountIncrements().map(({ delta }) => delta)).toEqual([1, -1]);
+  });
+
+  it('keeps a cold open through a 92 s build and accepts the final reply', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(0);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    expect(JSON.parse(publisherFake.publishCalls[0]!.data)).toMatchObject({
+      supportsBuildStatus: true,
+    });
+    for (let elapsed = 0; elapsed < 90_000; elapsed += 5_000) {
+      sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(ws.sent.map((raw) => JSON.parse(raw))).toEqual([{ type: 'building' }]);
+    expect(refcountIncrements()).toEqual([]);
+    sub.emitReply(replyChannel, {
+      ok: true,
+      sessionId: 'cold',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    await done;
+    expect(ws.sent.map((raw) => JSON.parse(raw).type)).toEqual(['building', 'connected']);
+    ws.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('pings during a build and stops immediately on disconnect while still awaiting the reply', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(0);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    for (let i = 0; i < 3; i++) {
+      sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(ws.pingCount).toBe(1);
+    ws.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1); // Only the open deadline remains.
+    sub.emitReply(replyChannel, { ok: false, error: 'build failed' });
+    await done;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('times out a silent worker one window after its last build notice', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    const notice = JSON.stringify({ status: 'building' });
+    sub.emit('message', replyChannel, notice);
+    await vi.advanceTimersByTimeAsync(10_000);
+    sub.emit('message', replyChannel, notice);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(ws.readyState).toBe(FakeWs.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
+    await done;
+    expect(sub.quitCalled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a 20-minute build allowance plus the open budget by default', () => {
+    expect(OPEN_BUILD_TIMEOUT_MS).toBe(20 * 60_000 + 15_000);
+  });
+
+  it('bounds repeated build notices from the start of the open', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1', { buildTimeoutMs: 75_000 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    const building = () =>
+      sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
+    for (let elapsed = 0; elapsed < 60_000; elapsed += 10_000) {
+      building();
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    building();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(ws.readyState).toBe(FakeWs.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
+    expect(sub.quitCalled).toBe(true);
+    expect(ws.sent.map((raw) => JSON.parse(raw).type)).toEqual(['building', 'error']);
+  });
+
+  it('keeps the normal timeout for an older worker or an unrelated build', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(14_999);
+    publisherFake.duplicates[0]!.emit('message', 'other', JSON.stringify({ status: 'building' }));
+    expect(ws.readyState).toBe(FakeWs.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
   });
 
   it('open failure (worker reports error) sends error frame and never touches refcount', async () => {

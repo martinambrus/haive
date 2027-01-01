@@ -12,6 +12,7 @@ import {
   TERMINAL_SESSION_PREFIX,
   logger,
 } from '@haive/shared';
+import { safeErrorMessage } from '@haive/shared/logger';
 import type { Redis } from 'ioredis';
 import {
   inspectOwnedShell,
@@ -144,9 +145,13 @@ export class TerminalSessionReaper {
     if (containerName) {
       const owner = sessionOwner(key);
       if (!owner) return false;
-      await removeShellContainer(this.docker, containerName, owner).catch((err) => {
-        log.warn({ err, containerName }, 'remove failed during reap');
-      });
+      try {
+        // removeShellContainer also succeeds when Docker confirms the shell is gone.
+        await removeShellContainer(this.docker, containerName, owner);
+      } catch (err) {
+        log.warn({ error: safeErrorMessage(err), containerName }, 'remove failed during reap');
+        return false;
+      }
     }
     await this.redis.del(key);
     log.info({ key, containerName }, 'reaped idle terminal session');

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { waitForInFlightBuild } from '../src/queues/cli-exec-queue.js';
+import { resolveSandboxImageTag, waitForInFlightBuild } from '../src/queues/cli-exec-queue.js';
 import type { DockerRunner } from '../src/sandbox/docker-runner.js';
 
 type ProviderRow = {
@@ -136,4 +136,25 @@ describe('waitForInFlightBuild', () => {
 
     await expect(pending).resolves.toEqual({ done: 'timeout' });
   });
+});
+
+it('signals a provider image miss before waiting and stays silent on a hit', async () => {
+  const { db } = makeDb([BUILDING]);
+  const { runner } = makeRunner([false, true]);
+  const provider = {
+    id: 'p1',
+    userId: 'u1',
+    name: 'codex',
+    cliVersion: '1.0.0',
+    sandboxDockerfileExtra: null,
+  };
+  const building = vi.fn();
+  const pending = resolveSandboxImageTag(db, null, provider, runner, building);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(building).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2_000);
+  const tag = await pending;
+  expect(tag).toBeTruthy();
+  expect(await resolveSandboxImageTag(db, null, provider, runner, building)).toBe(tag);
+  expect(building).toHaveBeenCalledOnce();
 });

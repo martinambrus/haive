@@ -150,6 +150,67 @@ describe('launch: the core image is ensured only for a composition that names it
     expect(ensureSandboxCoreImage).not.toHaveBeenCalled();
     expect(tag).toBe(compose(plainBody, { environmentImage: env }).tag);
   });
+  it('reports a cold composed shell image and stays silent on reuse', async () => {
+    const db = database({}, plainBody, okRow);
+    const runner = dockerLike();
+    const building = vi.fn();
+    const tag = await resolveSandboxImageTag(db, 't', provider, runner, building);
+    expect(building).toHaveBeenCalledOnce();
+    expect(await resolveSandboxImageTag(db, 't', provider, runner, building)).toBe(tag);
+    expect(building).toHaveBeenCalledOnce();
+  });
+  it('notifies a terminal while an agent still holds the composed tag lock', async () => {
+    const db = database({}, plainBody, okRow);
+    const runner = dockerLike();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const build = runner.build;
+    runner.build = vi.fn(async (opts) => {
+      started.resolve();
+      await release.promise;
+      return build(opts);
+    });
+    const agent = resolveSandboxImageTag(db, 't', provider, runner);
+    await started.promise;
+    const building = vi.fn();
+    const terminal = resolveSandboxImageTag(db, 't', provider, runner, building);
+    await new Promise((resolve) => setImmediate(resolve));
+    const beforeRelease = building.mock.calls.length;
+    release.resolve();
+    expect(await terminal).toBe(await agent);
+    expect(beforeRelease).toBe(1);
+    expect(building).toHaveBeenCalledOnce();
+    expect(runner.build).toHaveBeenCalledOnce();
+  });
+
+  it('notifies both the starter and a late joiner during a stale core rebuild', async () => {
+    const db = database({}, coreBody, { imageTag: null, builtImageId: null });
+    const runner = dockerLike();
+    const { ensureSandboxCoreImage: ensure } = await vi.importActual<
+      typeof import('../src/sandbox/sandbox-core-image.js')
+    >('../src/sandbox/sandbox-core-image.js');
+    vi.mocked(ensureSandboxCoreImage).mockImplementationOnce(ensure).mockImplementationOnce(ensure);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const build = runner.build;
+    runner.build = async (opts) => {
+      if (opts.tag !== SANDBOX_CORE_IMAGE) return build(opts);
+      started.resolve();
+      await release.promise;
+      return result(opts);
+    };
+    const first = vi.fn();
+    const second = vi.fn();
+    const a = resolveSandboxImageTag(db, 't', provider, runner, first);
+    await started.promise;
+    const b = resolveSandboxImageTag(db, 't', provider, runner, second);
+    await new Promise((resolve) => setImmediate(resolve));
+    const beforeRelease = [first.mock.calls.length, second.mock.calls.length];
+    release.resolve();
+    expect(await a).toBe(await b);
+    expect(beforeRelease).toEqual([1, 1]);
+  });
+
   it('B2 a pasted body on another image', async () => {
     const tag = await resolveSandboxImageTag(
       database({}, nodeBody, { imageTag: null, builtImageId: ENV_ID }),

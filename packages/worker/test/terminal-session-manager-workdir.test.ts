@@ -13,6 +13,9 @@ import {
   type TerminalOpenResult,
 } from '@haive/shared';
 
+vi.mock('../src/sandbox/git-mcp-root.js', () => ({
+  resolveRepoGitDirectory: async () => false,
+}));
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveRepoMount: vi.fn(async () => ({ source: 'repo', target: '/haive/workdir' })),
   resolveTaskRepoMount: vi.fn(async () => ({ source: 'repo', target: '/haive/workdir' })),
@@ -515,27 +518,51 @@ describe('restart shell', () => {
   });
 });
 
-describe('an open that fails after it added its session', () => {
+it('registers a fresh shell for idle cleanup even when tmux start fails', async () => {
+  const h = harness(null);
+  const { redis } = h.mgr as unknown as { redis: { hset: Mock; hsetnx: Mock } };
+  const gate = Promise.withResolvers<void>();
+  h.attachGates.push(gate.promise);
+  const pending = expect(h.openRepo()).rejects.toThrow('start failed');
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(h.attachGates).toHaveLength(0);
+  gate.reject(new Error('start failed'));
+  await pending;
+  const key = 'terminal:session:user-1:repo:repo-1:prov-1';
+  expect(redis.hset).toHaveBeenCalledWith(key, { containerName: 'haive-shell-1', shell: 'bash' });
+  expect(redis.hsetnx).toHaveBeenCalledWith(key, 'lastSeenAt', expect.any(String));
+  expect(redis.hsetnx).toHaveBeenCalledWith(key, 'refcount', '0');
+});
+
+describe('terminal open failure cleanup', () => {
   const internals = (h: Harness) =>
     h.mgr as unknown as {
       sessions: Map<string, unknown>;
       subscriber: { subscribe: Mock };
-      redis: { hset: Mock; publish: Mock };
+      redis: { publish: Mock };
+      db: { query: { cliProviders: { findFirst: () => Promise<unknown> } } };
       handleSubscriberMessage: (channel: string, raw: string) => Promise<void>;
     };
 
-  it.each(['subscribe', 'hset'] as const)(
-    'drops that session and ends its shell when the %s after the attach fails',
+  it.each(['subscribe', 'provider recheck'] as const)(
+    'leaves no session when %s fails during open',
     async (failing) => {
       const h = harness(ROOT);
       const mgr = internals(h);
-      const call = failing === 'subscribe' ? mgr.subscriber.subscribe : mgr.redis.hset;
-      call.mockRejectedValueOnce(new Error('Connection is closed.'));
+      const fail = async () => {
+        expect(mgr.sessions.size).toBe(1);
+        throw new Error('Connection is closed.');
+      };
+      if (failing === 'subscribe') mgr.subscriber.subscribe.mockImplementationOnce(fail);
+      else {
+        // The earlier environment lookup must succeed before the post-attach recheck.
+        mgr.db.query.cliProviders.findFirst = async () =>
+          mgr.sessions.size ? fail() : { enabled: true };
+      }
 
       await expect(h.openTask()).rejects.toThrow('Connection is closed.');
 
       expect(mgr.sessions.size).toBe(0);
-      expect(h.attaches).toHaveLength(1);
       expect(h.attaches[0]!.destroyed).toBe(true);
     },
   );
@@ -544,7 +571,10 @@ describe('an open that fails after it added its session', () => {
     const h = harness(ROOT);
     const mgr = internals(h);
     await h.mgr.start();
-    mgr.redis.hset.mockRejectedValueOnce(new Error('OOM command not allowed'));
+    mgr.subscriber.subscribe.mockImplementationOnce(async () => {
+      expect(mgr.sessions.size).toBe(1);
+      throw new Error('subscription failed');
+    });
     const replyChannel = `${TERMINAL_REPLY_CHANNEL_PREFIX}c-fail`;
     let sessionsAtReply = -1;
     mgr.redis.publish.mockImplementation(async (channel: string) => {
@@ -566,11 +596,12 @@ describe('an open that fails after it added its session', () => {
 
     const replies = mgr.redis.publish.mock.calls.filter(([channel]) => channel === replyChannel);
     expect(replies).toEqual([
-      [replyChannel, JSON.stringify({ ok: false, error: 'OOM command not allowed' })],
+      [replyChannel, JSON.stringify({ ok: false, error: 'subscription failed' })],
     ]);
     expect(sessionsAtReply).toBe(0);
     expect(mgr.sessions.size).toBe(0);
     expect(h.attaches[0]!.destroyed).toBe(true);
+    await h.mgr.stop();
   });
 
   it('keeps the session and the shell of an open that succeeds', async () => {
@@ -580,6 +611,123 @@ describe('an open that fails after it added its session', () => {
     expect(internals(h).sessions.size).toBe(1);
     expect(h.attaches[0]!.destroyed).toBe(false);
   });
+});
+
+const repoRequest = {
+  op: 'open',
+  correlationId: 'repo-open',
+  scope: 'repo',
+  repositoryId: 'repo-1',
+  userId: 'user-1',
+  cliProviderId: 'prov-1',
+};
+
+it('detaches only the unanswered PTY when the reply has no subscribers', async () => {
+  const h = harness(null);
+  await h.mgr.start();
+  await h.openRepo();
+  await h.sendRequest(repoRequest);
+  expect(h.attaches.map((stream) => stream.destroyed)).toEqual([false, true]);
+  expect(killCalls(h.execs)).toEqual([]);
+  h.attaches[1]!.write('abandoned');
+  expect(h.published()).not.toContain('abandoned');
+  await h.mgr.stop();
+});
+
+it('also detaches when publishing a successful reply rejects', async () => {
+  const h = harness(null);
+  await h.mgr.start();
+  const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
+  redis.publish.mockRejectedValueOnce(new Error('disconnected'));
+  await expect(h.sendRequest(repoRequest)).rejects.toThrow('disconnected');
+  expect(h.attaches[0]!.destroyed).toBe(true);
+  await h.mgr.stop();
+});
+
+it('refuses every pending open on stop and stops its notices before the build ends', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const h = harness(null);
+  await h.mgr.start();
+  const gate = Promise.withResolvers<never>();
+  vi.mocked(ensureShellContainer).mockImplementationOnce(({ onBuilding }) => {
+    onBuilding?.();
+    return gate.promise;
+  });
+  const first = h.sendRequest({ ...repoRequest, supportsBuildStatus: true });
+  const legacy = h.sendRequest({ ...repoRequest, correlationId: 'legacy' });
+  await vi.advanceTimersByTimeAsync(0);
+  await h.mgr.stop();
+  const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
+  const timersAtStop = vi.getTimerCount();
+  const atStop = redis.publish.mock.calls.map(([channel, raw]) => [channel, JSON.parse(raw)]);
+  gate.reject(new Error('build ended'));
+  await Promise.all([first, legacy]);
+  const refused = { ok: false, error: expect.stringMatching(/shutting down/) };
+  expect(atStop).toEqual([
+    [TERMINAL_REPLY_CHANNEL_PREFIX + 'repo-open', { status: 'building' }],
+    [TERMINAL_REPLY_CHANNEL_PREFIX + 'repo-open', refused],
+    [TERMINAL_REPLY_CHANNEL_PREFIX + 'legacy', refused],
+  ]);
+  expect(redis.publish).toHaveBeenCalledTimes(3);
+  expect(timersAtStop).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('repeats build notices only for opted-in openers until the shared build ends', async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const h = harness(null);
+  await h.mgr.start();
+  const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
+  redis.publish.mockResolvedValue(1);
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  vi.mocked(ensureShellContainer)
+    .mockClear()
+    .mockImplementationOnce(async ({ onBuilding }) => {
+      onBuilding?.();
+      started.resolve();
+      await gate.promise;
+      return {
+        containerName: 'haive-shell-1',
+        containerId: 'shell-id',
+        shell: 'bash',
+        created: true,
+        imageTag: 'img',
+        cliName: 'codex',
+      };
+    });
+  const first = h.sendRequest({ ...repoRequest, supportsBuildStatus: true });
+  await started.promise;
+  const late = h.sendRequest({ ...repoRequest, correlationId: 'late', supportsBuildStatus: true });
+  const legacy = h.sendRequest({ ...repoRequest, correlationId: 'legacy' });
+  await vi.advanceTimersByTimeAsync(10_000);
+  const progress = [...redis.publish.mock.calls];
+  gate.resolve();
+  await Promise.all([first, late, legacy]);
+  expect(ensureShellContainer).toHaveBeenCalledOnce();
+  const notices = ['repo-open', 'late'].map((id) => [
+    `${TERMINAL_REPLY_CHANNEL_PREFIX}${id}`,
+    JSON.stringify({ status: 'building' }),
+  ]);
+  expect(progress).toEqual([...notices, ...notices, ...notices]);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(
+    h
+      .published()
+      .slice(progress.length)
+      .map((raw) => JSON.parse(raw).ok),
+  ).toEqual([true, true, true]);
+  await h.mgr.stop();
 });
 
 describe('provider shell revocation', () => {
@@ -776,6 +924,11 @@ it('drains a Terminal open started before cloning before stopping detached conta
   resume();
   await refused;
   (await suspension)();
+  const { redis } = h.mgr as unknown as { redis: { hset: Mock } };
+  expect(redis.hset).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ containerName: 'haive-shell-late' }),
+  );
   expect(stop).toHaveBeenCalledOnce();
   expect(h.attaches).toHaveLength(0);
 });

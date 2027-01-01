@@ -1,4 +1,4 @@
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -21,11 +21,13 @@ import {
   logger,
   isReadOnlyLocalRepo,
   terminalClientFrameSchema,
+  type TerminalCloseRequest,
+  type TerminalOpenProgress,
   type TerminalOpenRequest,
   type TerminalOpenResult,
 } from '@haive/shared';
 import { getDb } from '../db.js';
-import { getPatientRedis } from '../redis.js';
+import { getPatientRedis, getRedis } from '../redis.js';
 import { authenticateUpgrade, closeRefused, rejectUpgrade } from '../lib/upgrade-auth.js';
 import { guardUpgradeSocket } from '../lib/upgrade-errors.js';
 import { isForeignOrigin, trustedOrigins } from '../lib/request-origin.js';
@@ -36,6 +38,13 @@ const WS_PATH_PREFIX = '/terminal-shell/';
 const WS_REPO_PATH_PREFIX = '/terminal-repo-shell/';
 const KEEPALIVE_INTERVAL_MS = 30_000;
 const OPEN_REPLY_TIMEOUT_MS = 15_000;
+// Allow one worker image build plus the usual attachment budget, measured from the initial open.
+export const OPEN_BUILD_TIMEOUT_MS = 20 * 60_000 + OPEN_REPLY_TIMEOUT_MS;
+
+/** Time limits for one shell open. Tests pass small values; production uses the defaults. */
+export interface ShellOpenLimits {
+  buildTimeoutMs?: number;
+}
 
 interface TerminalShellWsOptions {
   path?: string;
@@ -190,8 +199,9 @@ export async function runShellSession(
   userId: string,
   taskId: string,
   cliProviderId: string,
+  limits: ShellOpenLimits = {},
 ): Promise<void> {
-  return runScopedShellSession(ws, userId, 'task', taskId, cliProviderId);
+  return runScopedShellSession(ws, userId, 'task', taskId, cliProviderId, limits);
 }
 
 export async function runScopedShellSession(
@@ -200,6 +210,7 @@ export async function runScopedShellSession(
   scope: 'task' | 'repo',
   scopeId: string,
   cliProviderId: string,
+  limits: ShellOpenLimits = {},
 ): Promise<void> {
   const correlationId = randomUUID();
   const replyChannel = `${TERMINAL_REPLY_CHANNEL_PREFIX}${correlationId}`;
@@ -233,14 +244,26 @@ export async function runScopedShellSession(
   let refcountHeld = false;
   let registryKey: string | null = null;
   let outChannel: string | null = null;
-  let keepalive: NodeJS.Timeout | null = null;
   let cleanupRan = false;
+  let awaitingReply = false;
   let sessionId: string | null = null;
+
+  // The image build can outlast a proxy's idle timeout before the PTY attaches.
+  const keepalive = setInterval(() => {
+    if (ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, KEEPALIVE_INTERVAL_MS);
 
   const cleanup = async () => {
     if (cleanupRan) return;
     cleanupRan = true;
-    if (keepalive) clearInterval(keepalive);
+    clearInterval(keepalive);
+    if (sessionId) closeShell(sessionId);
     if (outChannel) await subscriber.unsubscribe(outChannel).catch(() => undefined);
     await subscriber.quit().catch(() => undefined);
     if (refcountHeld && registryKey) {
@@ -261,7 +284,9 @@ export async function runScopedShellSession(
   };
 
   ws.on('close', () => {
-    void cleanup();
+    clearInterval(keepalive);
+    // Once published, keep listening until the bounded reply gives us the PTY id to close.
+    if (!awaitingReply) void cleanup();
   });
   ws.on('error', (err) => {
     log.warn({ err, sessionId }, 'ws error');
@@ -269,17 +294,24 @@ export async function runScopedShellSession(
 
   const reply = await openSession({
     subscriber,
-    publisher,
+    onBuilding: () => sendJson(ws, { type: 'building' }),
+    beginPublish: () => {
+      awaitingReply = !cleanupRan && ws.readyState === WebSocket.OPEN;
+      return awaitingReply;
+    },
     correlationId,
     replyChannel,
     userId,
     scope,
     scopeId,
     cliProviderId,
+    buildTimeoutMs: limits.buildTimeoutMs ?? OPEN_BUILD_TIMEOUT_MS,
   }).catch((err) => {
     log.warn({ err, scope, scopeId, cliProviderId, correlationId }, 'open-session request failed');
     return { ok: false as const, error: safeErrorMessage(err) } satisfies TerminalOpenResult;
   });
+
+  awaitingReply = false;
 
   if (!reply.ok) {
     if (!cleanupRan) sendJson(ws, { type: 'error', message: reply.error });
@@ -307,26 +339,32 @@ export async function runScopedShellSession(
   registryKey = terminalSessionKey(userId, scope, scopeId, cliProviderId);
 
   if (cleanupRan || ws.readyState !== WebSocket.OPEN) {
-    // ws.close() fired during openSession await. cleanup() already ran with
-    // refcountHeld=false → no -1 was issued. Don't take a refcount now.
+    // The socket closed while the worker was opening. Release its PTY without taking a count.
     log.info(
       { scope, scopeId, cliProviderId, sessionId, correlationId },
       'shell ws closed during openSession — skipping refcount',
     );
-    if (!cleanupRan) await cleanup();
+    await cleanup();
     return;
   }
 
+  const failAttach = (err: unknown): never => {
+    clearInterval(keepalive);
+    throw err;
+  };
+
   // Refcount += 1. Reaper only kills container when refcount==0 AND idle > grace.
-  await publisher.hincrby(registryKey, 'refcount', 1);
+  await publisher.hincrby(registryKey, 'refcount', 1).catch(failAttach);
   refcountHeld = true;
-  await publisher.hset(registryKey, 'lastSeenAt', String(Date.now()));
+  await publisher.hset(registryKey, 'lastSeenAt', String(Date.now())).catch(failAttach);
 
   // Race window: ws.close() may have fired while hincrby was in flight.
   // If cleanup already ran, refcountHeld was false at that time → no -1
   // was issued for our +1. Undo it now. (Both commands are issued on the
   // same publisher; redis preserves submission order so this nets to 0.)
   if (cleanupRan) {
+    // Cleanup may already have released the count during the lastSeenAt write.
+    if (!refcountHeld) return;
     refcountHeld = false;
     const undoCount = await publisher.hincrby(registryKey, 'refcount', -1).catch(() => null);
     if (undoCount !== null && undoCount < 0) {
@@ -341,7 +379,7 @@ export async function runScopedShellSession(
   }
 
   const workdirChannel = `${TERMINAL_WORKDIR_CHANNEL_PREFIX}${sessionId}`;
-  await subscriber.subscribe(outChannel, workdirChannel);
+  await subscriber.subscribe(outChannel, workdirChannel).catch(failAttach);
   if (cleanupRan) return;
 
   let exited = false;
@@ -397,16 +435,6 @@ export async function runScopedShellSession(
     }
     sendJson(ws, { type: 'output', data: raw });
   });
-
-  keepalive = setInterval(() => {
-    if (ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.ping();
-      } catch {
-        // ignore
-      }
-    }
-  }, KEEPALIVE_INTERVAL_MS);
 
   ws.on('message', async (raw) => {
     if (ws.readyState !== WebSocket.OPEN) return;
@@ -474,55 +502,101 @@ export async function runScopedShellSession(
   if (endedBefore !== null && ws.readyState === WebSocket.OPEN) deliverExit(endedBefore);
 }
 
+function closeShell(sessionId: string): void {
+  // Only this socket's tmux client should detach. Other tabs share the container.
+  const close: TerminalCloseRequest = { op: 'close', sessionId };
+  void getPatientRedis()
+    .publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(close))
+    .catch((err) => {
+      log.warn({ ...safeErrorDetails(err), sessionId }, 'shell close publication failed');
+    });
+}
+
 interface OpenSessionArgs {
+  onBuilding: () => void;
+  beginPublish: () => boolean;
   subscriber: ReturnType<typeof getPatientRedis>;
-  publisher: ReturnType<typeof getPatientRedis>;
   correlationId: string;
   replyChannel: string;
   userId: string;
   scope: 'task' | 'repo';
   scopeId: string;
   cliProviderId: string;
+  buildTimeoutMs: number;
 }
 
 function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
-  const { subscriber, publisher, correlationId, replyChannel } = args;
+  const { subscriber, correlationId, replyChannel } = args;
   return new Promise<TerminalOpenResult>((resolve, reject) => {
-    const timer = setTimeout(() => {
+    let settled = false;
+    const startedAt = Date.now();
+    let deadline = startedAt + OPEN_REPLY_TIMEOUT_MS;
+    const timeout = () => {
       cleanup();
       reject(new Error('worker did not reply within timeout'));
-    }, OPEN_REPLY_TIMEOUT_MS);
+    };
+    let timer = setTimeout(timeout, OPEN_REPLY_TIMEOUT_MS);
+    let building = false;
 
     const onMessage = (channel: string, raw: string) => {
       if (channel !== replyChannel) return;
-      cleanup();
       try {
-        const parsed = JSON.parse(raw) as TerminalOpenResult;
+        const parsed = JSON.parse(raw) as TerminalOpenResult | TerminalOpenProgress;
+        if ('status' in parsed && parsed.status === 'building') {
+          const now = Date.now();
+          if (settled || now >= deadline) return;
+          deadline = Math.min(now + OPEN_REPLY_TIMEOUT_MS, startedAt + args.buildTimeoutMs);
+          clearTimeout(timer);
+          timer = setTimeout(timeout, deadline - now);
+          if (!building) args.onBuilding();
+          building = true;
+          return;
+        }
+        if (!('ok' in parsed)) throw new Error('invalid shell open reply');
+        if (settled) {
+          if (parsed.ok) closeShell(parsed.sessionId);
+          return;
+        }
+        cleanup(true);
         resolve(parsed);
       } catch (err) {
+        cleanup();
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     };
 
-    const cleanup = () => {
+    const cleanup = (receivedReply = false) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      subscriber.off('message', onMessage);
-      void subscriber.unsubscribe(replyChannel).catch(() => undefined);
+      const detach = () => subscriber.off('message', onMessage);
+      // Until Redis processes UNSUBSCRIBE, a late success can still count us as its listener.
+      if (receivedReply) detach();
+      void subscriber.unsubscribe(replyChannel).then(detach, detach);
     };
 
     subscriber.on('message', onMessage);
     subscriber
       .subscribe(replyChannel)
       .then(() => {
+        // A patient subscription can finish after the timer has abandoned this open.
+        if (settled || Date.now() >= deadline) return;
+        if (!args.beginPublish()) {
+          cleanup();
+          resolve({ ok: false, error: 'socket closed before shell open' });
+          return;
+        }
         const payload: TerminalOpenRequest = {
           op: 'open',
+          supportsBuildStatus: true,
           correlationId,
           userId: args.userId,
           cliProviderId: args.cliProviderId,
           scope: args.scope,
           ...(args.scope === 'repo' ? { repositoryId: args.scopeId } : { taskId: args.scopeId }),
         };
-        return publisher.publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(payload));
+        // An open must never queue offline or replay on reconnect after its caller has left.
+        return getRedis().publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(payload));
       })
       .catch((err) => {
         // Either subscribe or publish failed (most commonly: subscriber.quit()

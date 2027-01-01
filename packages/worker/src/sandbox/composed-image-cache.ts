@@ -71,7 +71,12 @@ export async function withResolvedComposedImage<T>(
   composition: ResolvedSandboxImageComposition,
   use: (composition: ResolvedSandboxImageComposition) => Promise<T>,
   runner: DockerRunner = defaultDockerRunner,
+  onBuilding?: () => void,
 ): Promise<T> {
+  // The tag turn can be held by an agent building this very image. This early
+  // inspect is only for progress. The locked inspect still decides whether to build.
+  const notified = onBuilding && !(await runner.inspect(composition.tag)).exists;
+  if (notified) onBuilding();
   return withImageTagLock(composition.tag, async () => {
     const inspected = await runner.inspect(composition.tag);
     if (inspected.exists) {
@@ -94,6 +99,7 @@ export async function withResolvedComposedImage<T>(
         { tag: composition.tag, hash: composition.hash },
         'composed image cache miss, building',
       );
+      if (!notified) onBuilding?.();
       await buildComposedImage(composition, runner);
       // The tag lock does not cover the environment tag, and docker resolves FROM by name
       // during the build: an environment that moved meanwhile may be the parent, so the
@@ -151,6 +157,7 @@ export async function resolveSandboxImageComposition(
   buildBase = false,
   peekBaseImageId?: () => Promise<string | null>,
   options: {
+    onBuilding?: () => void;
     inputs?: ComposedImageInputs;
     verifiedProviderId?: string;
     environmentImage?: EnvironmentImageRef;
@@ -275,7 +282,7 @@ export async function resolveSandboxImageComposition(
   const baseImageId = pinned
     ? pinned.baseImageId
     : buildBase && composedImageReferencesSandboxBase(composeInput)
-      ? await resolveBaseImageId(runner)
+      ? await resolveBaseImageId(runner, options.onBuilding)
       : peekBaseImageId
         ? await peekBaseImageId()
         : (await runner.inspect(SANDBOX_CORE_IMAGE)).imageId;
@@ -299,14 +306,17 @@ export async function resolveSandboxImageComposition(
  * built yet — the composer treats null as "skip the base-id contribution",
  * which is the legacy behavior.
  */
-async function resolveBaseImageId(runner: DockerRunner): Promise<string | null> {
+async function resolveBaseImageId(
+  runner: DockerRunner,
+  onBuilding?: () => void,
+): Promise<string | null> {
   // Best-effort, because this function's contract is already "null when the base is not
   // built" and it is reached only for a composition whose Dockerfile names the base
   // (`composedImageReferencesSandboxBase`). Rebuilding it here is what stops the silent half
   // of a prune: with no base image the hash below loses its base contribution, so a composed
   // tag built on the OLD base is then served as a cache hit against a rebuilt one — the exact
   // drift this id exists to catch.
-  await ensureSandboxCoreImage(SANDBOX_CORE_IMAGE, runner).catch((err: unknown) => {
+  await ensureSandboxCoreImage(SANDBOX_CORE_IMAGE, runner, onBuilding).catch((err: unknown) => {
     log.warn({ err, baseImage: SANDBOX_CORE_IMAGE }, 'sandbox-core base image rebuild failed');
   });
   const inspected = await runner.inspect(SANDBOX_CORE_IMAGE);

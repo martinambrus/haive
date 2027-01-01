@@ -139,6 +139,7 @@ export async function ensureProviderSandboxImage(
    *  probe wants. Background callers pass a budget and wait it out instead. */
   waitForInFlightBuildMs = 0,
   runner: DockerRunner = defaultDockerRunner,
+  onBuilding?: () => void,
 ): Promise<string | null> {
   const resolution = resolveImageTag({
     name: provider.name as CliProviderName,
@@ -150,6 +151,9 @@ export async function ensureProviderSandboxImage(
 
   const existing = await runner.inspect(resolution.tag);
   if (existing.exists) return resolution.tag;
+
+  // A missing tag can mean either an inline build or a wait for another builder.
+  onBuilding?.();
 
   const fresh = await db.query.cliProviders.findFirst({
     where: eq(schema.cliProviders.id, provider.id),
@@ -214,6 +218,7 @@ export async function resolveSandboxImageTag(
     sandboxDockerfileExtra: string | null;
   },
   runner: DockerRunner = defaultDockerRunner,
+  onBuilding?: () => void,
 ): Promise<string | null> {
   if (taskId) {
     const composition = await resolveSandboxImageComposition(
@@ -223,7 +228,7 @@ export async function resolveSandboxImageTag(
       runner,
       true,
       undefined,
-      { verifiedProviderId: provider.id },
+      { verifiedProviderId: provider.id, onBuilding },
     );
     if (composition?.installContract === 2) {
       const effective = composition.effective!;
@@ -246,9 +251,10 @@ export async function resolveSandboxImageTag(
         );
       return effective.imageId;
     }
-    if (composition) return withResolvedComposedImage(composition, async (c) => c.tag, runner);
+    if (composition)
+      return withResolvedComposedImage(composition, async (c) => c.tag, runner, onBuilding);
   }
-  return ensureProviderSandboxImage(db, provider, IN_FLIGHT_BUILD_WAIT_MS, runner);
+  return ensureProviderSandboxImage(db, provider, IN_FLIGHT_BUILD_WAIT_MS, runner, onBuilding);
 }
 
 export function createSandboxImagePeekBatch(runner: DockerRunner = defaultDockerRunner) {

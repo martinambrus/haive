@@ -44,7 +44,7 @@ function fakeRedis(seed: Map<string, FakeRecord>): {
   return { redis, scans, deletes };
 }
 
-function fakeDocker(taskId = 't1'): { docker: Docker; removed: string[] } {
+function fakeDocker(taskId = 't1', failures: Error[] = []): { docker: Docker; removed: string[] } {
   const removed: string[] = [];
   const docker = {
     getContainer: (name: string) => ({
@@ -59,6 +59,7 @@ function fakeDocker(taskId = 't1'): { docker: Docker; removed: string[] } {
         },
       }),
       remove: async (_opts?: unknown) => {
+        if (failures.length) throw failures.shift();
         removed.push(name);
         return undefined;
       },
@@ -126,6 +127,24 @@ describe('TerminalSessionReaper.sweep', () => {
     expect(result.reaped).toBe(1);
     expect(removed).toEqual(['id-' + containerName]);
     expect(deletes).toEqual([`${TERMINAL_SESSION_PREFIX}u1:t1:p1`]);
+  });
+
+  it.each([
+    ['404', Object.assign(new Error('missing'), { statusCode: 404 })],
+    ['no such container', new Error('No such container: shell')],
+  ] as const)('retries a failed removal until Docker confirms absence (%s)', async (_, gone) => {
+    const key = `${TERMINAL_SESSION_PREFIX}u1:t1:p1`;
+    const { redis, deletes } = fakeRedis(
+      new Map([[key, { refcount: '0', lastSeenAt: '0', containerName: 'shell' }]]),
+    );
+    const failures = [new Error('daemon unavailable'), gone];
+    const { docker } = fakeDocker('t1', failures);
+    const reaper = new TerminalSessionReaper({ redis, docker });
+    expect(await reaper.sweep()).toEqual({ scanned: 1, reaped: 0 });
+    expect(deletes).toEqual([]);
+    expect(await reaper.sweep()).toEqual({ scanned: 1, reaped: 1 });
+    expect(failures).toEqual([]);
+    expect(deletes).toEqual([key]);
   });
 
   it('drops registry entries with no containerName', async () => {

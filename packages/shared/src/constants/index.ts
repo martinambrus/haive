@@ -1178,6 +1178,8 @@ export const TERMINAL_REPLY_CHANNEL_PREFIX = 'terminal:reply:';
 export interface TerminalOpenRequest {
   op: 'open';
   correlationId: string;
+  /** Older APIs treat the first reply as final, so progress requires explicit opt-in. */
+  supportsBuildStatus?: boolean;
   userId: string;
   cliProviderId: string;
   /** Session scope. Omitted is treated as 'task' for backward compatibility. */
@@ -1240,6 +1242,7 @@ export interface TerminalOpenError {
 }
 
 export type TerminalOpenResult = TerminalOpenReply | TerminalOpenError;
+export type TerminalOpenProgress = { status: 'building' };
 
 /** Control frame published by API to terminal:ctl:{sid}. xterm fires resize
  *  on window resize; the worker forwards new dimensions to the PTY via

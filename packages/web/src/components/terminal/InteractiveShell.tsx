@@ -19,7 +19,7 @@ import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { Button } from '@/components/ui';
 
-type ConnectionState = 'connecting' | 'connected' | 'closed' | 'error';
+type ConnectionState = 'connecting' | 'building' | 'connected' | 'closed' | 'error';
 
 interface InteractiveShellProps {
   /** Session scope. Defaults to 'task'. Repo scope opens a standalone shell
@@ -233,6 +233,9 @@ export function InteractiveShell(props: InteractiveShellProps) {
       }
       if (!parsed) return;
       switch (parsed.type) {
+        case 'building':
+          setState('building');
+          break;
         case 'connected':
           setState('connected');
           setRepositoryRebuilt(false);
@@ -436,14 +439,14 @@ function StatusBadge({ state }: { state: ConnectionState }) {
   const color =
     state === 'connected'
       ? 'bg-green-500/20 text-green-300 border-green-500/40'
-      : state === 'connecting'
+      : state === 'connecting' || state === 'building'
         ? 'bg-yellow-500/20 text-yellow-300 border-yellow-500/40'
         : state === 'error'
           ? 'bg-red-500/20 text-red-300 border-red-500/40'
           : 'bg-neutral-500/20 text-neutral-300 border-neutral-500/40';
   return (
     <span className={`rounded border px-1.5 py-0.5 text-[10px] uppercase tracking-wider ${color}`}>
-      {state}
+      {state === 'building' ? 'Building shell image' : state}
     </span>
   );
 }
