@@ -278,6 +278,13 @@ describe('host scoring', () => {
     expect(completed.map((t) => t.id)).toContain('peer-reviewer');
     expect(completed.map((t) => t.id)).not.toContain('security-code-reviewer');
   });
+  it('an incomplete tester report that passed proves no absence; a failure still counts', () => {
+    const run = (output: object) =>
+      completedTargets([{ stepId: check.id, status: 'done', output }], []).map((t) => t.id);
+    expect(run({ action: 'create', testsPassed: true, incomplete: true })).toEqual([]);
+    expect(run({ action: 'create', testsPassed: false, incomplete: true })).toEqual([check.id]);
+    expect(run({ action: 'create', testsPassed: true })).toEqual([check.id]);
+  });
   it('a completed step whose check did not run or whose review is incomplete proves no absence', () => {
     expect(
       completedTargets([

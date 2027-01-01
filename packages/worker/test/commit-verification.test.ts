@@ -61,6 +61,36 @@ const validation = (changedFilesCoverage: object) =>
   source('07b-phase-4-validate', { verdict: 'VALID', changedFilesCoverage });
 
 const rows: [string, Partial<VerificationInputs>, VerificationCheck, VerificationResult][] = [
+  [
+    'test management that passed after an unreadable tester report',
+    {
+      testManagement: source('08b-test-management', {
+        action: 'create',
+        testsPassed: true,
+        incomplete: true,
+      }),
+    },
+    'test_management',
+    'not_run',
+  ],
+  [
+    'test management that failed after an unreadable tester report',
+    {
+      testManagement: source('08b-test-management', {
+        action: 'create',
+        testsPassed: false,
+        incomplete: true,
+      }),
+    },
+    'test_management',
+    'failed',
+  ],
+  [
+    'test management that passed',
+    { testManagement: source('08b-test-management', { action: 'create', testsPassed: true }) },
+    'test_management',
+    'passed',
+  ],
   ['no row', {}, 'qa', 'none'],
   [
     'validation over the whole change',
