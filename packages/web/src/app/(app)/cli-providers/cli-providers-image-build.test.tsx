@@ -95,6 +95,7 @@ function provider() {
 
 const catalog = {
   providers: [
+    { name: 'claude-code' },
     {
       name: 'codex',
       description: 'd',

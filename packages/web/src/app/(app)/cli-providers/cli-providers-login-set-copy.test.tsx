@@ -78,7 +78,8 @@ function sentenceHosts(root: Host): Host[] {
 function answer(rows: unknown[], reconnectIds: string[] = [], connected = true) {
   h.get.mockImplementation(async (path: string) => {
     if (path === '/cli-providers') return { providers: rows };
-    if (path === '/cli-providers/catalog') return { providers: [] };
+    if (path === '/cli-providers/catalog')
+      return { providers: [{ name: 'claude-code' }, { name: 'codex' }] };
     if (path === '/usage-window')
       return {
         snapshots: reconnectIds.map((providerId) => ({ providerId, status: 'needs_reconnect' })),
@@ -109,6 +110,20 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it('keeps only Delete available for an unknown provider type', async () => {
+  answer([{ ...row('a', 'future-cli'), sandboxImageBuildStatus: 'failed' }]);
+  vi.stubGlobal('confirm', () => true);
+  const view = await renderPage();
+  const text = textOf(view.tree());
+  expect(text).toContain('Row a');
+  expect(text).toContain('future-cli');
+  expect(text).toContain('still saved');
+  const actions = buttons(view.tree(), /.*/);
+  expect(actions.map((button) => textOf(button))).toEqual(['Delete']);
+  fire.click(actions[0]!);
+  expect(h.delete).toHaveBeenCalledWith('/cli-providers/a');
 });
 
 describe('login set copy on the providers list', () => {

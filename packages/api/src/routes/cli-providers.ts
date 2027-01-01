@@ -671,7 +671,8 @@ cliProviderRoutes.get('/', async (c) => {
   // dropdown and hide it for CLIs without an effort knob.
   const providers = rows.map((p) => ({
     ...withRulesState(p),
-    effortScale: CLI_PROVIDER_CATALOG[p.name].effortScale,
+    // A row saved by a newer version must not prevent the owner from listing providers.
+    effortScale: CLI_PROVIDER_CATALOG[p.name]?.effortScale ?? null,
   }));
   const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
   return c.json({

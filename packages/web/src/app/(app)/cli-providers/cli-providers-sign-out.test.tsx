@@ -53,7 +53,7 @@ it('aborts sign-out polling when the providers page unmounts', async () => {
           },
         ],
       };
-    if (path === '/cli-providers/catalog') return { providers: [] };
+    if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
     if (path === '/usage-window') return { snapshots: [] };
     return { status: 'pending', state: 'waiting' };
   });
@@ -93,7 +93,7 @@ it('offers Log in after a completed sign-out without running Test first', async 
           },
         ],
       };
-    if (path === '/cli-providers/catalog') return { providers: [] };
+    if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
     if (path === '/usage-window') return { snapshots: [] };
     if (path.includes('/sign-out/')) {
       // The worker resets the row to 'unknown' when it removes the auth volume.
@@ -149,7 +149,7 @@ it('does not offer Log in on a row whose shared login a sibling checked ok since
           },
         ],
       };
-    if (path === '/cli-providers/catalog') return { providers: [] };
+    if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
     if (path === '/usage-window') return { snapshots: [] };
     return { status: 'pending', state: 'waiting' };
   });

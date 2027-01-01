@@ -16,6 +16,7 @@ import { ClaudeUsageAuth, LOGIN_SET_NOTE } from '@/components/claude-usage-auth'
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { usePageTitle } from '@/lib/use-page-title';
 import { storedLoginStatus } from '@/lib/usage-reconnect';
+import { UnknownProviderNotice } from '../unknown-provider-notice';
 
 export default function EditCliProviderPage() {
   const params = useParams<{ id: string }>();
@@ -41,10 +42,11 @@ export default function EditCliProviderPage() {
       api.get<{ providers: CliProvider[] }>('/cli-providers'),
     ])
       .then(([providerData, catalogData, listData]) => {
-        setProvider(providerData.provider);
-        setStoredAuthStatus(storedLoginStatus(providerData.provider, listData.providers));
         const found = catalogData.providers.find((p) => p.name === providerData.provider.name);
         setMeta(found ?? null);
+        if (found)
+          setStoredAuthStatus(storedLoginStatus(providerData.provider, listData.providers));
+        setProvider(providerData.provider);
       })
       .catch((err) => setError((err as Error).message ?? 'Failed to load provider'));
   }, [id]);
@@ -79,17 +81,27 @@ export default function EditCliProviderPage() {
   }, [id, secretsReloadNonce]);
 
   if (error) return <FormError message={error} />;
-  if (!provider || !meta) return <p className="text-sm text-neutral-500">Loading...</p>;
+  // The provider arrives after all three reads, even when this version lacks its catalog entry.
+  if (!provider) return <p className="text-sm text-neutral-500">Loading...</p>;
+
+  const header = (
+    <div>
+      <Link href="/cli-providers" className="text-xs text-neutral-500 hover:text-neutral-300">
+        Back to providers
+      </Link>
+      <h1 className="mt-2 text-2xl font-bold text-neutral-50">{provider.label}</h1>
+      {meta ? (
+        <p className="text-sm text-neutral-400">{meta.description}</p>
+      ) : (
+        <UnknownProviderNotice name={provider.name} />
+      )}
+    </div>
+  );
+  if (!meta) return header;
 
   return (
     <div className="flex max-w-2xl flex-col gap-6">
-      <div>
-        <Link href="/cli-providers" className="text-xs text-neutral-500 hover:text-neutral-300">
-          Back to providers
-        </Link>
-        <h1 className="mt-2 text-2xl font-bold text-neutral-50">{provider.label}</h1>
-        <p className="text-sm text-neutral-400">{meta.description}</p>
-      </div>
+      {header}
 
       <Card>
         <CardHeader>
