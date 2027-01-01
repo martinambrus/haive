@@ -575,6 +575,8 @@ export const skillVerificationStep: StepDefinition<
         description:
           'Which CLI/model runs the repair or regeneration. Defaults to the task’s current model.',
         options,
+        // An automatic pre-answer without repairCli must keep the task's CLI,
+        // rather than silently switching to the first enabled provider.
         default: hasCurrent ? (detected.currentCliId as string) : undefined,
         visibleWhen: { field: 'decision', notEquals: 'accept' },
       });
