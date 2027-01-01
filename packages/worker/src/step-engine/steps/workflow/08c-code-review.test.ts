@@ -858,6 +858,36 @@ describe('08c final reviewer reports', () => {
     },
   );
 
+  it.each([
+    ['peer-reviewer', clean],
+    ['security-code-reviewer', secure],
+    ['operational-reviewer', clean],
+  ] as const)(
+    'names the cut reviewer %s without losing findings or retrying',
+    async (id, reply) => {
+      const partial = reply.slice(0, -2) + '{"severity":"medium","issue":"missing guard"}';
+      const out = await runReview(
+        [...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]), mining(id, partial)],
+        false,
+      );
+      expect(out).toMatchObject({
+        reviewIncomplete: true,
+        partialReviewers: [id],
+        blocking: false,
+      });
+      const seat =
+        id === 'peer-reviewer'
+          ? out.peer
+          : id === 'security-code-reviewer'
+            ? out.security
+            : out.extraLenses[0]!;
+      expect(seat.findings).toMatchObject([
+        { issue: 'missing guard' },
+        { severity: 'medium', issue: expect.stringMatching(new RegExp(id + '.*partial report')) },
+      ]);
+    },
+  );
+
   it('keeps blocking findings from a cut report and marks the review incomplete', async () => {
     const out = await runReview(
       [

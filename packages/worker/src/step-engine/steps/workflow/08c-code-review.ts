@@ -146,7 +146,7 @@ type PeerFinding = CodeReviewOutput['peer']['findings'][number];
 type PeerCheck = NonNullable<CodeReviewOutput['peer']['checks']>[number];
 type SecurityFinding = CodeReviewOutput['security']['findings'][number];
 type ReviewLensResult = CodeReviewOutput['extraLenses'][number];
-type CodeReviewApply = CodeReviewOutput;
+export type CodeReviewApply = CodeReviewOutput & { partialReviewers?: string[] };
 
 const peerCheckSchema = z.object({
   dimension: z.string(),
@@ -1567,7 +1567,16 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     // silent. Only a lens this level never selected is skipped.
     const extraLenses: ReviewLensResult[] = [];
     // Re-rolling a partial report would replace the findings we recovered from it.
-    let partialReport = peer?.incomplete === true || security?.incomplete === true;
+    const partialReviewers: string[] = [];
+    function markPartial(id: string, findings: PeerFinding[] | SecurityFinding[]) {
+      partialReviewers.push(id);
+      findings.push({
+        severity: 'medium',
+        issue: `Reviewer "${id}" returned a partial report. Some findings may be missing.`,
+      });
+    }
+    if (peer?.incomplete) markPartial('peer-reviewer', peerOut.findings);
+    if (security?.incomplete) markPartial('security-code-reviewer', securityOut.findings);
     const unparsedLensIds: string[] = [];
     for (const lens of REVIEW_LENSES) {
       const outcome = miningOutcome(results, lens.id);
@@ -1588,7 +1597,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
         });
         continue;
       }
-      partialReport ||= parsed.incomplete === true;
+      if (parsed.incomplete) markPartial(lens.id, parsed.findings);
       extraLenses.push({
         id: lens.id,
         title: lens.title,
@@ -1620,7 +1629,11 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     // implementer for that would burn a fix round on nothing. It must still not read as
     // OK at gate 2, which is what reviewIncomplete carries.
     // A readable reply with missing rows is incomplete, but never re-dispatched.
-    const reviewIncomplete = unreadable.length > 0 || checksIssue !== null || partialReport;
+    if (partialReviewers.length) {
+      ctx.logger.warn({ partialReviewers }, 'reviewers returned partial reports');
+    }
+    const reviewIncomplete =
+      unreadable.length > 0 || checksIssue !== null || partialReviewers.length > 0;
 
     // A violation of a rule the peer reviewer was given blocks, whatever severity it gave it.
     const peerInvocationId = miningInvocationId(results, 'peer-reviewer');
@@ -1846,6 +1859,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       extraLenses,
       blocking,
       reviewIncomplete,
+      ...(partialReviewers.length ? { partialReviewers } : {}),
       advisoryVerdict,
       coverage: fileCoverage(args.detected.implementationFiles),
       refutedCount,

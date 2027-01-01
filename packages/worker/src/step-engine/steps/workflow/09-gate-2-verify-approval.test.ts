@@ -2121,6 +2121,36 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
+  it('names the reviewer in the gate warning when a partial report retained findings', async () => {
+    const issue =
+      'Reviewer "operational-reviewer" returned a partial report. Some findings may be missing.';
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) =>
+        selectorId(id) === '08c-code-review'
+          ? {
+              output: {
+                reviewed: true,
+                reviewIncomplete: true,
+                blocking: false,
+                partialReviewers: ['operational-reviewer'],
+                extraLenses: [
+                  {
+                    id: 'operational-reviewer',
+                    verdict: 'DISCUSS',
+                    findings: [{ severity: 'medium', issue }],
+                  },
+                ],
+              },
+            }
+          : null,
+    );
+    const form = gate2VerifyApprovalStep.form!(ctx, await gate2VerifyApprovalStep.detect!(ctx))!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code review');
+    expect(row?.body).toContain(issue);
+    expect(row?.detail).toContain('operational-reviewer');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+  });
+
   it('renders omitted dimension checks from stored 08c output as incomplete with neutral copy', async () => {
     const issue =
       'Peer review omitted checks for enabled dimensions: Data Integrity (data-integrity) — review did not complete; re-run code review.';
