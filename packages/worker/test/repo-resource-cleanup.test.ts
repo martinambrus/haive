@@ -249,7 +249,11 @@ describe('repository resource cleanup', () => {
         const claim = new Date('2026-11-13T08:00:00.000Z');
         await fake.db
           .update(schema.repoCleanups)
-          .set({ attempts: 3, lastEnqueuedAt: claim })
+          .set({
+            attempts: 3,
+            lastEnqueuedAt: claim,
+            createdAt: new Date(claim.getTime() - 60 * 60_000),
+          })
           .where(eq(schema.repoCleanups.id, ROW));
         const error = new RunnerProbeError('fixture-editor', new Error('daemon unavailable'));
         (isTask ? h.killTaskIde : h.killRepoIde).mockRejectedValueOnce(error);

@@ -919,7 +919,7 @@ containers but keeps both named volumes so reopening can restore unsaved edits.
 Repository deletion tears down each captured task editor, including those kept after failure.
 The task rows survive with a null repository id, so the same prefix check still applies. If the
 task row itself is gone, an unlabelled legacy volume stays. An unreadable editor listing keeps
-the session and repository cleanup row and refunds the sweep attempt for retry.
+the session and workspace and defers repository cleanup to the bounded sweep.
 A failed task volume removal or legacy ownership lookup keeps the cleanup row under the
 same attempt cap as a failed repository volume removal. A successful lookup that cannot
 establish ownership leaves the legacy volume alone without requesting a retry.
@@ -947,7 +947,8 @@ unknown answer leaves the runner, browser surcharge and editor session in place,
 unreadable editor ownership label; a repository editor's user-data volume is kept as well. If listing task editors fails, teardown still tries to remove
 owned task volumes unless PR wait is keeping them. Docker refuses removal while a container
 holds a volume. Task completion and cancellation log the error without retrying. Repository
-cleanup keeps its row and refunds the attempt for retry. `lastSeenAt`
+cleanup retains the workspace and refunds only claims made in the cleanup row's first two hours,
+after which deferrals count toward the five-attempt cap. `lastSeenAt`
 is written by the api on attach and detach and by the worker on every ensure (task and repository)
 and before every launch, so a task editor no socket ever reached is reaped as well. The reaper's sweep also lists this
 install's running editors (`listIdeRunnerSessions`: `label=haive.ide`, the session id read off the

@@ -60,6 +60,7 @@ import Docker from 'dockerode';
 import {
   and,
   eq,
+  gt,
   inArray,
   isNotNull,
   isNull,
@@ -5640,7 +5641,10 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
     result = await cleanupRagForRepository(db, payload);
   } catch (err) {
     if (err instanceof RagCleanupDeferredError) {
-      logger.warn({ repositoryId: payload.repositoryId, err }, 'repo rag cleanup deferred');
+      logger.warn(
+        { repositoryId: payload.repositoryId, ...safeErrorDetails(err) },
+        'repo rag cleanup deferred',
+      );
       await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
     }
     throw err;
@@ -5657,10 +5661,15 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
   await dropRepoCleanupRow(db, payload.cleanupId);
 }
 
+// Allow the same two hours as a RAG sync lock wait. Only creation time survives
+// every refund unchanged, so a persistent deferral eventually spends attempts.
+const REPO_CLEANUP_REFUND_WINDOW_MS = 2 * 60 * 60_000;
+
 async function refundRepoCleanupAttempt(
   db: Database,
   cleanupId: string | undefined,
   claimStamp: string | undefined,
+  refundWindowMs = REPO_CLEANUP_REFUND_WINDOW_MS,
 ): Promise<void> {
   if (!cleanupId || !claimStamp) return;
   const claimed = new Date(claimStamp);
@@ -5673,10 +5682,17 @@ async function refundRepoCleanupAttempt(
         lastEnqueuedAt: new Date(claimed.getTime() + 1),
       })
       .where(
-        and(eq(schema.repoCleanups.id, cleanupId), eq(schema.repoCleanups.lastEnqueuedAt, claimed)),
+        and(
+          eq(schema.repoCleanups.id, cleanupId),
+          eq(schema.repoCleanups.lastEnqueuedAt, claimed),
+          gt(schema.repoCleanups.createdAt, new Date(claimed.getTime() - refundWindowMs)),
+        ),
       );
   } catch (refundErr) {
-    logger.warn({ cleanupId, err: refundErr }, 'repo cleanup attempt refund failed');
+    logger.warn(
+      { cleanupId, ...safeErrorDetails(refundErr) },
+      'repo cleanup attempt refund failed',
+    );
   }
 }
 

@@ -166,10 +166,10 @@ A take the client rejected is released behind itself: a SET rejected at a comman
 still land, so a compare-and-delete with the owner token is queued after it on the same connection.
 Deleting a repository reclaims its internal store under the same lock (`cleanupRagForRepository`): while
 a sync holds it, or Redis cannot say, the cleanup defers by throwing `RagCleanupDeferredError` before it
-touches anything, the cleanup row stays, and the stalled-cleanup sweep retries it every 10 minutes; a deferral gives back the attempt it was counted
-as, so the sweep's five-attempt cap never gives up on a cleanup that only waited for a sync. The sweep
-counts the attempt before the job can run, and a deferral is unrecoverable for BullMQ, so each counted
-attempt runs, and refunds, once. Statements
+touches anything, the cleanup row stays, and the stalled-cleanup sweep retries it every 10 minutes.
+Only claims made in the row's first two hours qualify for a refund. Later deferrals count toward
+the sweep's five-attempt cap. The sweep counts the attempt before the job can run, and a deferral
+is unrecoverable for BullMQ, so each claim can be refunded at most once. Statements
 inside a transaction of the fenced store are fenced too; a lock lost before the `DROP DATABASE` keeps the database. The per-repository lock does not
 cover two repositories sharing one external store, so the claim of legacy rows with no repository
 (`repository_id IS NULL`) runs per file in one transaction under `pg_advisory_xact_lock` on the path.

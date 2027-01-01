@@ -8,9 +8,20 @@ import { TASK_JOB_NAMES } from '@haive/shared';
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
+  killRepoIde: vi.fn(),
+  remove: vi.fn(),
   ragCleanup: vi.fn(async (..._args: unknown[]) => ({ dropped: [], kept: [] })),
 }));
 
+vi.mock('../src/sandbox/ide-runner.js', async (original) => ({
+  ...(await original<object>()),
+  killRepoIdeRunner: h.killRepoIde,
+}));
+vi.mock('@haive/shared/fs-safe', async (original) => ({
+  ...(await original<object>()),
+  removeNoFollow: h.remove,
+}));
+import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/step-engine/steps/onboarding/_rag-connection.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -143,6 +154,52 @@ describe('redriveRepoCleanups', () => {
     expect(new PgDialect().sqlToQuery(conditions[0]!).sql).toContain('"last_enqueued_at" =');
   });
 
+  it.each(['resources', 'rag'])(
+    'exhausts persistent %s deferrals after the refund window',
+    async (kind) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const { fake, db, add, queued, deps } = setup();
+        h.db = db;
+        h.remove.mockClear().mockResolvedValue(undefined);
+        const error =
+          kind === 'rag'
+            ? new RagCleanupDeferredError(REPO, 'sync held')
+            : new RunnerProbeError('editor', new Error('probe failed'));
+        const job =
+          kind === 'rag' ? TASK_JOB_NAMES.CLEANUP_REPO_RAG : TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES;
+        add(1, {
+          kind,
+          createdAt: ago(2 * 60 * 60 * 1000),
+          payload:
+            kind === 'rag'
+              ? { userId: USER, repositoryId: REPO, projectNames: ['p'] }
+              : {
+                  userId: USER,
+                  repositoryId: REPO,
+                  taskIds: [],
+                  envTemplateIds: [],
+                  storagePath: `${process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos'}/${USER}/${REPO}`,
+                },
+        });
+        for (let attempt = 1; attempt <= REPO_CLEANUP_MAX_ATTEMPTS; attempt++) {
+          expect(await redriveRepoCleanups(db, deps)).toBe(1);
+          (kind === 'rag' ? h.ragCleanup : h.killRepoIde).mockRejectedValueOnce(error);
+          const data = queued.at(-1)!.payload;
+          await expect(processTaskJob({ name: job, data } as Job)).rejects.toBe(error);
+          expect(fake.rows(schema.repoCleanups)[0]!.attempts).toBe(attempt);
+          vi.setSystemTime(Date.now() + REPO_CLEANUP_STALE_MS + 2);
+        }
+        expect(await redriveRepoCleanups(db, deps)).toBe(0);
+        expect(fake.rows(schema.repoCleanups)).toHaveLength(0);
+        expect(queued).toHaveLength(REPO_CLEANUP_MAX_ATTEMPTS);
+        expect(h.remove).not.toHaveBeenCalledWith(expect.anything(), REPO, expect.anything());
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('leaves a just-written row to the api that is queuing it', async () => {
     const { db, add, queued, deps } = setup();
     add(1, { createdAt: new Date() });
@@ -231,6 +288,7 @@ describe('the rag cleanup job', () => {
   beforeEach(() => h.ragCleanup.mockClear());
 
   const CLAIM = new Date('2026-10-12T08:00:00.000Z');
+  const createdAt = new Date(CLAIM.getTime() - 2 * 60 * 60_000 + 1);
   const run = (cleanupId?: string, claimStamp: string | null = CLAIM.toISOString()) =>
     processTaskJob({
       name: TASK_JOB_NAMES.CLEANUP_REPO_RAG,
@@ -282,7 +340,7 @@ describe('the rag cleanup job', () => {
 
     it('refunds the attempt it was queued with, floored at zero, and keeps the row', async () => {
       const { fake, add } = setup();
-      add(1, { kind: 'rag', attempts: 3, lastEnqueuedAt: CLAIM });
+      add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValueOnce(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1))).rejects.toBeInstanceOf(RagCleanupDeferredError);
@@ -295,7 +353,7 @@ describe('the rag cleanup job', () => {
 
     it('refunds a claim once, however often the job is delivered', async () => {
       const { fake, add } = setup();
-      add(1, { kind: 'rag', attempts: 3, lastEnqueuedAt: CLAIM });
+      add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValue(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1))).rejects.toBeInstanceOf(RagCleanupDeferredError);
@@ -311,7 +369,7 @@ describe('the rag cleanup job', () => {
 
     it('refunds nothing for a job no sweep counted', async () => {
       const { fake, add } = setup();
-      add(1, { kind: 'rag', attempts: 3, lastEnqueuedAt: CLAIM });
+      add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValueOnce(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1), null)).rejects.toBeInstanceOf(RagCleanupDeferredError);

@@ -305,7 +305,7 @@ export function indexableChunks<T extends { sectionId: string }>(
 /* Repository cleanup                                                  */
 /* ------------------------------------------------------------------ */
 
-/** Unrecoverable for BullMQ: a deferral must not retry within its attempt, since each run refunds it. */
+/** Unrecoverable for BullMQ: a deferral must not retry within its attempt, since the sweep may refund it. */
 export class RagCleanupDeferredError extends UnrecoverableError {
   constructor(repositoryId: string, reason: string) {
     super(`RAG cleanup of repository ${repositoryId} deferred: ${reason}`);
