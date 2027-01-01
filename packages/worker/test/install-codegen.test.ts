@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { CLI_INSTALL_METADATA } from '@haive/shared';
 import { resolveImageTag } from '../src/sandbox/image-cache.js';
@@ -130,7 +131,7 @@ describe('native Muse Code artifact', () => {
       [
         "RUN if ! id -u node >/dev/null 2>&1; then if id -u ubuntu >/dev/null 2>&1; then usermod -l node -d /home/node -m ubuntu && groupmod -n node ubuntu; else groupadd -g 1000 node 2>/dev/null || groupadd node; useradd -u 1000 -g node -m -s /bin/bash node 2>/dev/null || useradd -g node -m -s /bin/bash node; fi; fi",
         "RUN test "$(uname -s)/$(uname -m)" = 'Linux/x86_64' || { echo 'Native artifact requires Linux x86_64' >&2; exit 1; }",
-        "RUN mkdir -p '/opt/muse-code' && curl -fsSL --max-time 300 'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux' -o '/opt/muse-code/muse' && printf '%s\\n' 'cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af  /opt/muse-code/muse' | sha256sum -c - && test "$(stat -c %s '/opt/muse-code/muse')" = '562870904' && chmod 0755 '/opt/muse-code/muse' && reported="$('/opt/muse-code/muse' --version)" && test "$(printf '%s\\n' "$reported" | sed -n 's/^Muse Code [^ ]* (\\([^()]*\\))$/\\1/p')" = '1.5.5-R11585.1' && ln -sf '/opt/muse-code/muse' '/usr/local/bin/muse'",
+        "RUN mkdir -p '/opt/muse-code' && curl -fsSL --max-time 300 'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux' -o '/opt/muse-code/muse' && printf '%s\\n' 'cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af  /opt/muse-code/muse' | sha256sum -c - && test "$(stat -c %s '/opt/muse-code/muse')" = '562870904' && chmod 0755 '/opt/muse-code/muse' && reported="$('/opt/muse-code/muse' --version)" && { test "$(printf '%s\\n' "$reported" | sed -n 's/.*(\\([^()]*\\))$/\\1/p')" = '1.5.5-R11585.1' || { printf 'expected Muse Code build %s, got: %s\\n' '1.5.5-R11585.1' "$reported" >&2; exit 1; }; } && ln -sf '/opt/muse-code/muse' '/usr/local/bin/muse'",
         "RUN mkdir -p /home/node/.config/muse && chown node:node /home/node/.config/muse",
       ]
     `);
@@ -163,6 +164,29 @@ describe('native Muse Code artifact', () => {
       versionSource: { kind: 'none' },
       versionPinnable: false,
     });
+  });
+
+  it.each([
+    ['Renamed banner 2.0 (1.5.5-R11585.1)', true],
+    ['Muse Code 1.5.5 (wrong-build)', false],
+    ['Muse Code 1.5.5', false],
+    ['Muse Code 1.5.5 (1.5.5-R11585.1) extra', false],
+  ])('checks only the trailing build token: %s', (reported, accepted) => {
+    const line = buildProviderInstallLines('muse-code', null).lines.find((l) =>
+      l.includes('reported='),
+    )!;
+    const assertion = line.slice(
+      line.indexOf(' && ', line.indexOf('reported=')) + 4,
+      line.lastIndexOf(' && ln'),
+    );
+    const result = spawnSync('/bin/sh', ['-c', assertion], {
+      env: { ...process.env, reported },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(accepted ? 0 : 1);
+    expect(result.stderr).toBe(
+      accepted ? '' : `expected Muse Code build 1.5.5-R11585.1, got: ${reported}\n`,
+    );
   });
 
   it('includes the artifact pin in image identity', () => {

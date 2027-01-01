@@ -83,7 +83,8 @@ export function buildProviderInstallLines(
         `test "$(stat -c %s ${quote(payload)})" = ${quote(String(install.size))} && ` +
         `chmod 0755 ${quote(payload)} && ` +
         `reported="$(${quote(payload)} --version)" && ` +
-        `test "$(printf '%s\\n' "$reported" | sed -n 's/^Muse Code [^ ]* (\\([^()]*\\))$/\\1/p')" = ${quote(install.version)} && ` +
+        `{ test "$(printf '%s\\n' "$reported" | sed -n 's/.*(\\([^()]*\\))$/\\1/p')" = ${quote(install.version)} || ` +
+        `{ printf 'expected Muse Code build %s, got: %s\\n' ${quote(install.version)} "$reported" >&2; exit 1; }; } && ` +
         `ln -sf ${quote(payload)} ${quote(`/usr/local/bin/${install.binary}`)}`,
     );
   } else if (install.kind === 'piggyback') {
