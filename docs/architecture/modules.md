@@ -1071,6 +1071,12 @@ shallow updates. The aggregate clock starts after acquiring that section. Listin
 deepen steps to depth 1001). Timeout refusals include the last depth reached. Cancellation
 kills the command but retains the section until child exit.
 
+The same task binding, scratch section and ancestry budget apply to
+`resolveMergeBase([a, b])`. One bounded fetch sequence returns both peeled commit
+oids in request order, the proven base and the depth reached. For a criss-cross,
+use the one best base Git selects with plain `merge-base a b` in that order.
+Keep the returned second tip and base together for the diff.
+
 ### Scratch snapshots and bounded diffs
 
 `issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,

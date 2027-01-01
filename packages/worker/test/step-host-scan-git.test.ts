@@ -25,6 +25,7 @@ vi.mock('../src/repo/scan-git-ancestry.js', () => ({
     name,
     oid: 'a'.repeat(40),
   })),
+  resolveMergeBase: vi.fn(),
   isAncestor: vi.fn(async (_w, _source, ancestor, descendant) => ({
     ancestor,
     descendant,
@@ -75,6 +76,19 @@ function setup() {
   } as unknown as StepContext;
   return { ctx, task, repo, controller, host: createStepHostServices(ctx) };
 }
+it('R5b captures both merge-base refs and returns a bounded refusal', async () => {
+  const refs = [
+    { kind: 'branch', name: 'main' },
+    { kind: 'tag', name: 'release' },
+  ] as const;
+  const first = { ...refs[0], name: 'main' };
+  vi.mocked(reads.resolveMergeBase).mockRejectedValueOnce(new ScanGitRefusalError('depth 2'));
+  const pending = setup().host.resolveMergeBase([first, refs[1]]);
+  first.name = 'changed';
+  expect(await pending).toEqual({ ok: false, reason: 'depth 2' });
+  expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]![1].refs).toEqual(refs);
+});
+
 it('binds all reads to the captured task and stored source, including credentials', async () => {
   const f = setup();
   f.ctx.taskId = randomUUID();

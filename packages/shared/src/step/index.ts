@@ -1063,6 +1063,12 @@ export interface ScanRef {
 export interface ScanSourceRef extends ScanRef {
   oid: string;
 }
+export interface ScanMergeBase {
+  /** These oids are the peeled commits in caller order, including for annotated tags. */
+  tips: [ScanSourceRef, ScanSourceRef];
+  base: string;
+  depth: number;
+}
 export interface ScanAncestry {
   ancestor: string;
   descendant: string;
@@ -1127,6 +1133,8 @@ export interface StepHostServices {
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
   listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
+  /** One bounded fetch pins both tips and Git's single merge-base choice together. */
+  resolveMergeBase(refs: readonly [ScanRef, ScanRef]): Promise<ScanGitRead<ScanMergeBase>>;
   /** Named refs supply bounded history; oids are immutable operands, never re-resolved names. */
   isAncestor(
     ancestor: string,

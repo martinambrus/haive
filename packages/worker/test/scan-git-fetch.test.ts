@@ -1157,3 +1157,136 @@ it.each(['fetch', 'merge-base'])(
     expect(run.mock.calls.some(([args]) => args.includes('ls-remote'))).toBe(false);
   },
 );
+
+it('R5b pins both fork tips and their base in one bounded fetch sequence', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const options = { ...binding(), refs: [branch(), branch('side')], deepenStep: 2 };
+    expect(await resolveMergeBase(w, options)).toEqual({
+      tips: [
+        { ...branch(), oid: commits[5] },
+        { ...branch('side'), oid: side },
+      ],
+      base: commits[1],
+      depth: 5,
+    });
+    const fetches = spy.mock.calls.map(([args]) => args).filter((args) => args.includes('fetch'));
+    expect(fetches.map((args) => args[args.indexOf('fetch') + 1])).toEqual([
+      '--depth=1',
+      '--deepen=2',
+      '--deepen=2',
+    ]);
+    for (const args of fetches)
+      expect(args.slice(-2)).toEqual([
+        '+refs/heads/main:refs/scan/heads/main',
+        '+refs/heads/side:refs/scan/heads/side',
+      ]);
+  });
+});
+
+it('R5b selects Git’s single merge base for a criss-cross and peels tag tips', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const source = binding().localPath;
+  const merge = (a: string, b: string) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      'HEAD^{tree}',
+      '-p',
+      a,
+      '-p',
+      b,
+      '-m',
+      'merge',
+    );
+  const left = merge('main', 'side');
+  const right = merge('side', 'main');
+  git(source, 'branch', 'left', left);
+  git(
+    source,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'tag',
+    '-a',
+    'right',
+    right,
+    '-m',
+    'right',
+  );
+  expect(git(source, 'merge-base', '--all', left, right).split('\n')).toHaveLength(2);
+  const tag = { kind: 'tag' as const, name: 'right' };
+  const result = await use((w) =>
+    resolveMergeBase(w, { ...binding(), refs: [branch('left'), tag] }),
+  );
+  expect(result.base).toBe(git(source, 'merge-base', left, right));
+  expect(result.tips[1]).toEqual({ ...tag, oid: right });
+});
+
+it('R5b distinguishes an unreached fork from a misleading shallow base', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  misleadingMergeHistory();
+  await use(async (w) => {
+    const options = { ...binding(), maxDepth: 2 };
+    await expect(
+      resolveMergeBase(w, { ...options, refs: [branch(), branch('side')] }),
+    ).rejects.toThrow('depth 2: merge base not reachable');
+    await expect(
+      resolveMergeBase(w, { ...options, refs: [branch('left'), branch('right')] }),
+    ).rejects.toThrow('depth 2: merge base not proven across shallow history');
+  });
+});
+
+it('R5b names an unreadable shallow frontier object without leaking Git output', async () => {
+  misleadingMergeHistory();
+  await use(async (w) => {
+    const run = w.run.bind(w);
+    let missing: string | undefined;
+    vi.spyOn(w, 'run').mockImplementation((args, io) => {
+      if (args[0] === 'cat-file' && args[1] === 'commit') {
+        missing = args.at(-1);
+        return Promise.resolve({ code: 128, stdout: '', stderr: 'private' });
+      }
+      return run(args, io);
+    });
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      maxDepth: 2,
+    }).catch((e: Error) => e.message);
+    expect(missing).toMatch(/^[a-f0-9]{40}$/);
+    expect(result).toBe(
+      `Scan history refused missing object ${missing} at depth 2: not proven across shallow history`,
+    );
+  });
+});
+
+it('R5b refuses a missing merge-base object even when Git exits one', async () => {
+  const missing = commits[3]!;
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args[0] === 'merge-base')
+      return { code: 1, stdout: '', stderr: `error: Could not read ${missing}` };
+    const stdout = args.includes('--is-shallow-repository')
+      ? 'true'
+      : args.includes('--count')
+        ? '1'
+        : args[0] === 'rev-parse'
+          ? commits[5]!
+          : '';
+    return { code: 0, stdout, stderr: '' };
+  });
+  await expect(
+    fetchScanRefs(
+      { run },
+      { ...binding(), refs: [branch(), branch('side')], until: { mergeBase: [0, 1] }, maxDepth: 1 },
+    ),
+  ).rejects.toThrow(`missing object ${missing} at depth 1`);
+});

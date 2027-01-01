@@ -1,6 +1,11 @@
 import { withScanGitWorkspace, ScanGitRefusalError } from '../repo/scan-git-workspace.js';
 import { readScanTreeDiff, readScanLineDiff, SCAN_DIFF_LIMITS } from '../repo/scan-git-reads.js';
-import { listSourceRefs, resolveSourceTip, isAncestor } from '../repo/scan-git-ancestry.js';
+import {
+  resolveMergeBase,
+  listSourceRefs,
+  resolveSourceTip,
+  isAncestor,
+} from '../repo/scan-git-ancestry.js';
 import {
   SCAN_FETCH_TIMEOUT_MS,
   ScanGitTimeoutError,
@@ -8,7 +13,7 @@ import {
   SCAN_FETCH_DEEPEN_STEP,
   type ScanFetchOptions,
 } from '../repo/scan-git-fetch.js';
-import type { ScanGitRead } from '@haive/shared/step';
+import type { ScanGitRead, ScanRef } from '@haive/shared/step';
 import { loadModuleRoleOutput } from './module-role-read.js';
 import path from 'node:path';
 import { parseCommittedSnapshotRef } from '@haive/shared';
@@ -51,6 +56,10 @@ export class StepHostBindingError extends Error {
     super(reason);
     this.name = 'StepHostBindingError';
   }
+}
+
+function captureRef({ kind, name }: ScanRef): ScanRef {
+  return { kind, name };
 }
 
 export function createStepHostServices(
@@ -282,8 +291,12 @@ export function createStepHostServices(
       const name = branch;
       return scanRead((w, source) => resolveSourceTip(w, source, name));
     },
+    resolveMergeBase(refs) {
+      const captured = refs.map(captureRef);
+      return scanRead((w, source) => resolveMergeBase(w, { ...source, refs: captured }), true);
+    },
     isAncestor(ancestor, descendant, refs) {
-      const captured = refs.map((r) => ({ kind: r.kind, name: r.name }));
+      const captured = refs.map(captureRef);
       return scanRead(
         (w, source) => isAncestor(w, { ...source, refs: captured }, ancestor, descendant),
         true,

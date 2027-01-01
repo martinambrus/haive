@@ -190,10 +190,12 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     };
     const walk = async (args: string[]) => {
       const result = await run(args);
-      if (result.code !== 0 && result.code !== 1) {
+      // Some Git versions also exit 1 on missing parents. Only a clean negative proves absence.
+      if (result.code !== 0 && (result.code !== 1 || result.stderr)) {
         const object = scrubSecret(result.stderr, credential?.secret ?? null).match(
           /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/,
         )?.[0];
+        if (result.code === 1 && !object) return result;
         missingObject =
           object ??
           missingObject ??
@@ -257,7 +259,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         const shallow = await run(['rev-parse', '--is-shallow-repository']);
         if (shallow.code !== 0 || !['true', 'false'].includes(shallow.stdout.trim()))
           throw new ScanGitRefusalError('Scan ancestry could not inspect shallow state');
-        if (result.code !== 1) {
+        if (result.code !== 1 || missingObject) {
           unproven = true;
           return false;
         }
@@ -333,14 +335,22 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         }
         for (const root of roots) {
           if (root === candidate) continue;
-          if (
-            (await walk(['merge-base', '--is-ancestor', '--end-of-options', root, candidate]))
-              .code === 0
-          )
-            continue;
+          const proof = await walk([
+            'merge-base',
+            '--is-ancestor',
+            '--end-of-options',
+            root,
+            candidate,
+          ]);
+          if (proof.code === 0) continue;
+          if (proof.code !== 1 || missingObject) {
+            unproven = true;
+            return false;
+          }
           // The stored object keeps its parent lines whatever the shallow list says,
           // so a root whose object names no parent is natural, not a boundary.
           const raw = await run(['cat-file', 'commit', root]);
+          if (raw.code !== 0) missingObject = root;
           if (raw.code !== 0 || /^parent /m.test(raw.stdout.split('\n\n')[0] ?? '')) {
             unproven = true;
             return false;

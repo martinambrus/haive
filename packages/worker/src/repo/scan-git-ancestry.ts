@@ -1,4 +1,9 @@
-import type { ScanSourceRef, ScanSourceRefs, ScanAncestry } from '@haive/shared/step';
+import type {
+  ScanSourceRef,
+  ScanSourceRefs,
+  ScanMergeBase,
+  ScanAncestry,
+} from '@haive/shared/step';
 import {
   checkedRef,
   fetchScanRefs,
@@ -99,4 +104,19 @@ export async function isAncestor(
   });
   if (ancestry === undefined) throw new ScanGitRefusalError('Scan ancestry proof did not complete');
   return { ancestor, descendant, isAncestor: ancestry, depth };
+}
+
+export async function resolveMergeBase(
+  workspace: ScanGitWorkspace,
+  options: ScanFetchOptions,
+): Promise<ScanMergeBase> {
+  if (options.refs.length !== 2)
+    throw new ScanGitRefusalError('Scan merge base requires two named refs');
+  const { tips, base, depth } = await fetchScanRefs(workspace, {
+    ...options,
+    until: { mergeBase: [0, 1] },
+  });
+  if (!base) throw new ScanGitRefusalError('Scan merge base proof did not complete');
+  const peeled = ({ kind, name, sha }: (typeof tips)[number]) => ({ kind, name, oid: sha });
+  return { tips: [peeled(tips[0]!), peeled(tips[1]!)], base, depth };
 }
