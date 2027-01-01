@@ -3131,11 +3131,24 @@ function TerminalTab({
     };
   }, [refreshProviders]);
 
-  useEffect(() => {
-    if (ready && !disabled && selectedCliProviderId) onSelectCliProvider(selectedCliProviderId);
-  }, [ready, disabled, selectedCliProviderId, onSelectCliProvider]);
-
   const usableProviders = providers.filter((p) => p.enabled);
+  const selected =
+    ready && !disabled ? usableProviders.find((p) => p.id === selectedCliProviderId) : undefined;
+  // Keep the explanation outside the shell, whose connection state resets on a switch.
+  const previousShell = useRef<CliProvider | undefined>(undefined);
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+  useEffect(() => {
+    const previous = previousShell.current;
+    previousShell.current = selected;
+    if (previous?.id === selected?.id) return;
+    if (selected) onSelectCliProvider(selected.id);
+    const prior = providers.find((p) => p.id === previous?.id);
+    setFallbackReason(
+      previous && selected && !prior?.enabled
+        ? `${previous.label} ${prior ? 'was disabled' : 'is no longer available'}.`
+        : null,
+    );
+  }, [selected, providers, onSelectCliProvider]);
 
   if (disabled) {
     return (
@@ -3186,10 +3199,15 @@ function TerminalTab({
           (commit, checkout) fail here.
         </span>
       </div>
-      {selectedCliProviderId && usableProviders.some((p) => p.id === selectedCliProviderId) && (
+      {fallbackReason && selected && (
+        <p role="status" className="text-xs text-amber-400">
+          {fallbackReason} Now showing {selected.label}.
+        </p>
+      )}
+      {selected && (
         <InteractiveShell
           taskId={taskId}
-          cliProviderId={selectedCliProviderId}
+          cliProviderId={selected.id}
           onProviderDisabled={refreshProviders}
         />
       )}

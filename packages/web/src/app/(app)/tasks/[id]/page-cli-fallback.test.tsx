@@ -485,6 +485,19 @@ describe('terminal provider refresh', () => {
     );
   });
 
+  it('explains a refused provider switch until the user picks a different shell', async () => {
+    const view = await openTerminal();
+    const third = providerRow('third', 'codex', 'Third');
+    net.providers = [first, { ...second, enabled: false }, third];
+    fire.click(buttons(view.tree(), 'refuse provider')[0]!);
+    await view.flush();
+    expect(picker(view).props.value).toBe(first.id);
+    expect(textOf(view.tree())).toContain('Second was disabled. Now showing First.');
+    fire.type(picker(view), third.id);
+    await view.flush();
+    expect(textOf(view.tree())).not.toContain('Second was disabled.');
+  });
+
   it.each(['visibility', 'picker', 'refusal'])(
     'replaces a disabled manual pick on %s',
     async (trigger) => {
