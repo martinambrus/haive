@@ -1,4 +1,4 @@
-import { parseJsonLooseValidated } from '../_fenced-json.js';
+import { parseJsonLooseValidated, type AgentReportOptions } from '../_fenced-json.js';
 
 /**
  * Does this candidate name at least one of the keys that identify the agent's OWN
@@ -42,7 +42,7 @@ export function hasAnyKey(
 export function parseAgentJson<T>(
   raw: unknown,
   accept: (candidate: unknown, repaired: boolean) => T | null,
-  options?: { agentReport: boolean },
+  options?: AgentReportOptions,
 ): T | null {
   if (!raw) return null;
   if (typeof raw === 'object') return accept(raw, false);

@@ -192,6 +192,13 @@ export const MAX_UNBALANCED_CHECKS = 8;
 /** Longest tail from an unbalanced object that an agent report reader repairs. */
 export const MAX_UNBALANCED_TAIL = 64 * 1024;
 
+/** Opt-in agent report selection; the limits default to the constants above. */
+export interface AgentReportOptions {
+  agentReport: boolean;
+  maxUnbalancedChecks?: number;
+  maxUnbalancedTail?: number;
+}
+
 /**
  * Parse the LAST JSON object in `text` that the CALLER accepts — not merely the first
  * one that is syntactically JSON.
@@ -219,7 +226,7 @@ export const MAX_UNBALANCED_TAIL = 64 * 1024;
 export function parseJsonLooseValidated<T>(
   text: string,
   accept: (candidate: unknown, repaired: boolean) => T | null,
-  options?: { agentReport: boolean },
+  options?: AgentReportOptions,
 ): T | null {
   const read = (start: number, end: number) => {
     const candidate = parseCandidate(text.slice(start, end + 1));
@@ -232,9 +239,11 @@ export function parseJsonLooseValidated<T>(
   // when its repair passes the guard. Each check repairs the whole remaining tail,
   // and one repair can grow faster than the tail, so past MAX_UNBALANCED_CHECKS
   // checks, or a tail over MAX_UNBALANCED_TAIL characters, the reply is unreadable.
+  const maxChecks = options?.maxUnbalancedChecks ?? MAX_UNBALANCED_CHECKS;
+  const maxTail = options?.maxUnbalancedTail ?? MAX_UNBALANCED_TAIL;
   let checks = 0;
   const readsAsReport = (start: number) => {
-    if (++checks > MAX_UNBALANCED_CHECKS || text.length - start > MAX_UNBALANCED_TAIL) {
+    if (++checks > maxChecks || text.length - start > maxTail) {
       return true;
     }
     const recovered = repairCandidates([], text.slice(start));

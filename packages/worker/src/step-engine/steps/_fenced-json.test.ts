@@ -265,21 +265,32 @@ describe('agent report selection', () => {
     }
   });
 
+  it('pins the production limits for unbalanced objects after a draft', () => {
+    expect(MAX_UNBALANCED_CHECKS).toBe(8);
+    expect(MAX_UNBALANCED_TAIL).toBe(64 * 1024);
+  });
+
   it('stops checking unbalanced objects after a draft past the cap', () => {
     // Each line repairs, with the lines after it nested inside, into one rejected object.
     const lines = (n: number) => Array.from({ length: n }, (_, i) => `{"notes":[${i},`);
-    expect(report([draft, ...lines(MAX_UNBALANCED_CHECKS)].join('\n'))).toEqual(clean);
-    const many = [draft, ...lines(MAX_UNBALANCED_CHECKS + 1)].join('\n');
+    const capped = (text: string) =>
+      parseJsonLooseValidated(text, accept, { agentReport: true, maxUnbalancedChecks: 2 });
+    expect(capped([draft, ...lines(2)].join('\n'))).toEqual(clean);
+    const many = [draft, ...lines(3)].join('\n');
     expect(parseJsonLooseValidated(many, accept)).toEqual(clean);
-    expect(report(many)).toBeNull();
+    expect(report(many)).toEqual(clean);
+    expect(capped(many)).toBeNull();
   });
 
   it('does not repair an unbalanced tail after a draft past the length cap', () => {
     const tail = (n: number) => '{"notes":"' + 'x'.repeat(n - '{"notes":"'.length);
-    expect(report([draft, tail(MAX_UNBALANCED_TAIL)].join('\n'))).toEqual(clean);
-    const long = [draft, tail(MAX_UNBALANCED_TAIL + 1)].join('\n');
+    const capped = (text: string) =>
+      parseJsonLooseValidated(text, accept, { agentReport: true, maxUnbalancedTail: 64 });
+    expect(capped([draft, tail(64)].join('\n'))).toEqual(clean);
+    const long = [draft, tail(65)].join('\n');
     expect(parseJsonLooseValidated(long, accept)).toEqual(clean);
-    expect(report(long)).toBeNull();
+    expect(report(long)).toEqual(clean);
+    expect(capped(long)).toBeNull();
   });
 
   it('rejects a draft when a cut report contains a complete nested finding', () => {
