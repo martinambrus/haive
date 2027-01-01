@@ -1319,32 +1319,48 @@ describe('DAG branches shadowed by tags', () => {
   }
 
   describe('DAG worktree adoption', () => {
-    it.each([false, true])(
-      'refuses local edits before dispatch and preserves both files (path recorded=%s)',
-      async (recorded) => {
-        const dir = path.join(root, '.haive/worktrees/feature--A');
-        await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
-        await writeFile(path.join(dir, 'earlier'), 'modified');
-        await writeFile(path.join(dir, 'local'), 'untracked');
-        const h = fixture([
-          recorded ? issue('A', { outcome: 'pending', worktreePath: dir }) : freshIssue('A'),
-        ]);
-        h.ctx.repoPath = root;
-        const refusal = /\.haive\/worktrees\/feature--A.*preserve.*commit.*move.*aside.*retry/i;
-        await expect(h.run()).rejects.toThrow(refusal);
-        expect(h.rows[0]).toMatchObject({
-          outcome: 'failed_unrecoverable',
-          errorMessage: expect.stringMatching(refusal),
-        });
-        expect(h.enqueued).toEqual([]);
-        expect(await git('-C', dir, 'status', '--porcelain')).toBe('M earlier\n?? local');
-        expect(await git('-C', dir, 'diff', '--cached', '--name-only')).toBe('');
-        expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('modified');
-        expect(await readFile(path.join(dir, 'local'), 'utf8')).toBe('untracked');
-        expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
-        expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
-      },
-    );
+    async function existingCheckout() {
+      const dir = path.join(root, '.haive/worktrees/feature--A');
+      await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+      return dir;
+    }
+
+    it('refuses local edits before adoption and preserves both files', async () => {
+      const dir = await existingCheckout();
+      await writeFile(path.join(dir, 'earlier'), 'modified');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      const refusal = /\.haive\/worktrees\/feature--A.*preserve.*commit.*move.*aside.*retry/i;
+      await expect(h.run()).rejects.toThrow(refusal);
+      expect(h.rows[0]).toMatchObject({
+        outcome: 'failed_unrecoverable',
+        errorMessage: expect.stringMatching(refusal),
+      });
+      expect(h.enqueued).toEqual([]);
+      expect(await git('-C', dir, 'status', '--porcelain')).toBe('M earlier\n?? local');
+      expect(await git('-C', dir, 'diff', '--cached', '--name-only')).toBe('');
+      expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('modified');
+      expect(await readFile(path.join(dir, 'local'), 'utf8')).toBe('untracked');
+      expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
+      expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
+    });
+
+    it('re-dispatches a killed coder with edits in its published pre-deploy checkout', async () => {
+      const dir = await existingCheckout();
+      const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+      h.ctx.repoPath = root;
+      await h.run();
+      await writeFile(path.join(dir, 'earlier'), 'partial');
+      Object.assign(h.invocations[0]!, {
+        startedAt: new Date(),
+        endedAt: new Date(),
+        exitCode: 137,
+      });
+      await h.run();
+      expect(h.enqueued).toHaveLength(2);
+      expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('partial');
+    });
 
     it('commits prior coder edits in the checkout this task created', async () => {
       const first = fixture([freshIssue('A')]);
@@ -1390,7 +1406,7 @@ describe('DAG branches shadowed by tags', () => {
       await git('-C', dir + '-old', 'switch', '--detach');
       await git('worktree', 'add', dir, 'feature--A');
       await writeFile(path.join(dir, 'local'), 'untracked');
-      const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+      const h = fixture([freshIssue('A')]);
       h.ctx.repoPath = root;
       h.events.push(...first.events);
       await expect(h.run()).rejects.toThrow(/preserve.*retry/i);

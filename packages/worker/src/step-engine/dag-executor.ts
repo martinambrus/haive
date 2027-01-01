@@ -3624,8 +3624,6 @@ export async function resolveDagPhase(
       'dagExecute.refuseBeforeDispatch requires failurePolicy: record-and-continue',
     );
   const checkedLevels = new Set<number>();
-  // Setup can itself copy untracked files. Only a later pass needs to check adoption again.
-  const preparedIssues = new Set<string>();
   if (!params.providers || !params.deps) {
     const updated = await setStepStatus(db, current.id, {
       status: 'failed',
@@ -3842,7 +3840,6 @@ export async function resolveDagPhase(
       for (const issue of issues) {
         if (issue.worktreePath || issueBlocked(issue)) continue;
         await prepareIssueWorktree({ db, current }, issue, ctx, integration);
-        preparedIssues.add(issue.id);
       }
       await ownedDagWrite(db, current.id, (tx) =>
         tx
@@ -3898,8 +3895,6 @@ export async function resolveDagPhase(
         if (issue.worktreePath === own.worktreePath) {
           if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath))) {
             await checkIssueBranch(ctx.repoPath, own.worktreePath, own.branchName);
-            if (!preparedIssues.has(issue.id))
-              await checkIssueAdoption({ db, current }, issue, ctx, own);
           } else await prepareIssueWorktree({ db, current }, issue, ctx, integration);
         }
         const issueSpec = await issueSpecText(specView, issue);
