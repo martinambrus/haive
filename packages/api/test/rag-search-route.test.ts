@@ -122,7 +122,15 @@ vi.mock('@haive/shared/rag', async (importOriginal) => {
   };
 });
 
-import { Hono } from 'hono';
+vi.mock('../src/middleware/auth.js', () => ({
+  requireAuth: async (c: Context<AppEnv>, next: () => Promise<void>) => {
+    c.set('userId', 'viewer');
+    await next();
+  },
+}));
+
+import { Hono, type Context } from 'hono';
+import { ragPlaygroundRoutes } from '../src/routes/rag-playground.js';
 import { CONFIG_KEYS, configService, secretsService } from '@haive/shared';
 import type { GlobalKbContext } from '@haive/shared/global-kb';
 import { signTaskToken } from '@haive/shared/task-token';
@@ -133,6 +141,7 @@ import type { AppEnv } from '../src/context.js';
 
 const app = new Hono<AppEnv>();
 app.route('/rag', ragRoutes);
+app.route('/rag/playground', ragPlaygroundRoutes);
 app.route('/custom-mcp', customMcpRoutes);
 app.onError(errorHandler);
 
@@ -169,6 +178,28 @@ it('keeps per-repo hits and discloses a refused global DSN on rag_search', async
   });
   expect(JSON.stringify(body)).not.toContain(password);
   expect(JSON.stringify(body)).not.toContain('/private/file');
+});
+
+it('returns the safe global DSN refusal alongside local playground results', async () => {
+  h.realStore = true;
+  const password = randomBytes(12).toString('hex');
+  h.connectionString = `postgres://user:${password}@db.invalid/store?sslkey=%2Fprivate%2Ffile`;
+  const res = await app.request('/rag/playground/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ taskId: randomUUID(), query: 'query' }),
+  });
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body).toEqual({
+    hits: [expect.objectContaining({ sourcePath: 'src/session.ts', scope: 'local' })],
+    text: expect.stringContaining('[local] src/session.ts'),
+    note: REFUSAL_NOTE,
+  });
+  for (const hidden of [password, 'db.invalid', 'postgres://', '/private/file']) {
+    expect(JSON.stringify(body)).not.toContain(hidden);
+  }
+  expect(h.recorded).toEqual([]);
 });
 
 it.each(['all', 'global'] as const)(

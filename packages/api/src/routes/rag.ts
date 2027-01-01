@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { isUndefinedTable, schema } from '@haive/database';
-import { CONFIG_KEYS, configService, logger } from '@haive/shared';
+import { CONFIG_KEYS, configService, logger, safeErrorDetails } from '@haive/shared';
 import { UserPostgresDsnError } from '@haive/shared/egress';
 import {
   DEFAULT_RAG_SEARCH_CONFIG,
@@ -506,7 +506,10 @@ export async function executeRagSearch(
           ` PostgreSQL connection parameter "${err.parameter}" is not allowed. ` +
           'Ask an admin to replace the connection string in Settings > Global KB without this parameter.';
       }
-      log.warn({ err, taskId }, 'global KB search failed; returning local-only');
+      log.warn(
+        { cause: safeErrorDetails(err), taskId },
+        'global KB search failed; returning local-only',
+      );
       globalHits = [];
       globalBodies = new Map();
     }
