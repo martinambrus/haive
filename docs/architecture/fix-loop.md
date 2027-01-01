@@ -721,6 +721,8 @@ only when no valid result exists. An advisor or replanner is checked first, so a
 fails the step even if it printed a decision. A content refusal retains its explicit refusal
 outcome even if partial structured output exists.
 
+Sequential sub-agent failures keep the spawner’s headline before the step ID so timeouts advance the ladder and preemptions spend no retry budget.
+
 The plan's existing `escalationLog` retains a hard-fault streak per auxiliary role and level
 across Retry. Only deterministic faults count: execution-environment faults, replies with no
 valid structured decision where a decision is required, and CLI timeouts. Two distinct
