@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import * as safeFs from '@haive/shared/fs-safe';
 import { git, identity, repoFixture } from '../../test/support/nested-repo.js';
 import * as gitExec from './git-exec.js';
+import { ToolOutputError } from '../tool-output-error.js';
 import { GitPreviewHiddenEntriesError, commitGitPreview, gitPreview } from './git-preview.js';
 import { buildCommitDiffArtifact } from '../step-engine/steps/workflow/_commit-diff.js';
 
@@ -61,6 +62,17 @@ it('pins an ordinary edit and new file while preserving a staged deletion', asyn
   await git(repo, ['add', '-A']);
   expect(preview.tree).toBe((await git(repo, ['write-tree'])).trim());
 });
+
+it.each([0, gitExec.GIT_NO_EXIT])(
+  'keeps a failed HEAD read when the branch lookup does not confirm absence (exit %i)',
+  async (code) => {
+    vi.spyOn(gitExec, 'gitRun')
+      .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' })
+      .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
+      .mockResolvedValueOnce({ code, stdout: '', stderr: '' });
+    await expect(gitPreview('/repo')).rejects.toBeInstanceOf(ToolOutputError);
+  },
+);
 
 it.each(['--assume-unchanged', '--skip-worktree'])(
   'refuses a preview whose scope holds an entry hidden by %s',

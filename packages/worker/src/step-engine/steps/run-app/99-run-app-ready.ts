@@ -40,6 +40,7 @@ import {
 import {
   gitPreview,
   GitPreviewHiddenEntriesError,
+  GitPreviewUnbornHeadError,
   gitPreviewWasCommitted,
   commitGitPreview,
   assertGitPreviewBranch,
@@ -106,6 +107,13 @@ interface RunAppReadyDetect {
   changedFileCount: number;
   /** The branch 01 forked the worktree from; absent where 01 did not run or the output predates it. */
   baseBranch?: string | null;
+}
+
+function reopenChangedPreview(): never {
+  throw new ReopenStepFormError(
+    'The edits changed since the commit preview. Review the refreshed preview before finishing.',
+    { notice: true },
+  );
 }
 
 interface RunAppReadyApply {
@@ -490,11 +498,18 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // Rebuild against the reviewed parent, including deletions already committed.
       // This also ignores the projection-only tree changes put-back may have made.
       // An initially clean session needs an unscoped read to offer later edits for review.
-      const current = await gitPreview(
-        workspace,
-        preview.paths.length ? preview.paths : undefined,
-        preview.head,
-      );
+      let current: GitPreview;
+      try {
+        current = await gitPreview(
+          workspace,
+          preview.paths.length ? preview.paths : undefined,
+          preview.head,
+        );
+      } catch (err) {
+        if (err instanceof GitPreviewHiddenEntriesError || err instanceof GitPreviewUnbornHeadError)
+          reopenChangedPreview();
+        throw err;
+      }
       if (current.head !== preview.head && current.ref === preview.ref) {
         alreadyCommitted = await gitPreviewWasCommitted(workspace, preview, current.head);
         if (alreadyCommitted) committedPreviewSha = current.head;
@@ -515,10 +530,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         current.ref !== preview.ref ||
         current.tree !== preview.tree
       ) {
-        throw new ReopenStepFormError(
-          'The edits changed since the commit preview. Review the refreshed preview before finishing.',
-          { notice: true },
-        );
+        reopenChangedPreview();
       }
       if (alreadyCommitted) {
         nothing = false;

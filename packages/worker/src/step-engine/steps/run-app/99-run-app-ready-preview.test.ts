@@ -80,6 +80,38 @@ it('reopens an initially empty preview to review edits made during the session',
   expect(await finish(ctx, refreshed)).toMatchObject({ committed: true });
 });
 
+it.each(['--assume-unchanged', '--skip-worktree'])(
+  'reopens review when %s hides a previously reviewed edit',
+  async (flag) => {
+    const { repo, ctx } = await setup();
+    await writeFileNoFollow(repo, 'a.txt', 'reviewed\n');
+    const detected = await runAppReadyStep.detect!(ctx);
+    expect(detected.commitPreview?.paths).toEqual(['a.txt']);
+    await git(repo, ['update-index', flag, '--', 'a.txt']);
+    const index = await git(repo, ['ls-files', '-v', '-s']);
+    await expect(finish(ctx, detected)).rejects.toMatchObject({
+      constructor: ReopenStepFormError,
+      notice: true,
+    });
+    expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(detected.commitPreview!.head);
+    expect(await git(repo, ['ls-files', '-v', '-s'])).toBe(index);
+  },
+);
+
+it('reopens review when HEAD becomes unborn after the preview', async () => {
+  const { repo, ctx } = await setup();
+  await writeFileNoFollow(repo, 'new.txt', 'reviewed\n');
+  const detected = await runAppReadyStep.detect!(ctx);
+  expect(detected.commitPreview?.paths).toEqual(['new.txt']);
+  await git(repo, ['switch', '--orphan', 'other']);
+  await expect(finish(ctx, detected)).rejects.toMatchObject({
+    constructor: ReopenStepFormError,
+    notice: true,
+  });
+  expect(await git(repo, ['branch', '--list', 'other'])).toBe('');
+  expect((await git(repo, ['rev-parse', 'main'])).trim()).toBe(detected.commitPreview!.head);
+});
+
 it('finishes an initially empty preview without edits as nothing to commit', async () => {
   const { repo, ctx } = await setup();
   const detected = await runAppReadyStep.detect!(ctx);

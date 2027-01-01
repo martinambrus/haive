@@ -24,6 +24,12 @@ export const RUN_APP_PATHSPECS = [
   ...FS_RECOVERY_EXCLUDES,
 ];
 
+export class GitPreviewUnbornHeadError extends Error {
+  constructor() {
+    super('The checked-out branch has no commit yet.');
+  }
+}
+
 export interface GitPreview {
   head: string;
   ref: string;
@@ -55,11 +61,22 @@ export async function gitPreview(
     return result.stdout.trim();
   };
   try {
-    const head = await run(['rev-parse', 'HEAD']);
+    const tip = await gitRun(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
     const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
     if (symbolic.code !== 0 && symbolic.code !== 1)
       throw new Error('The checkout branch could not be read for the commit preview.');
     const ref = symbolic.code === 0 ? symbolic.stdout.trim() : 'HEAD';
+    if (tip.code !== 0) {
+      // An unresolved HEAD alone does not prove that the branch has no commits.
+      if (tip.code === 1 && ref.startsWith('refs/heads/')) {
+        const branch = await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref]);
+        if (branch.code === 1) throw new GitPreviewUnbornHeadError();
+      }
+      throw new ToolOutputError(
+        `git preview failed: ${tip.stderr || tip.stdout || 'cannot read HEAD'}`,
+      );
+    }
+    const head = tip.stdout.trim();
     const base = baseHead ?? head;
     await run(['read-tree', base], true);
     let selected = paths;
