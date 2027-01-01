@@ -15,6 +15,12 @@ import {
   FIX_LOOP_ACTION_FIELD,
   type FormSchema,
 } from '@haive/shared';
+import { syncBaseStep } from '../src/step-engine/steps/workflow/00a-sync-base.js';
+import { declareDepsStep } from '../src/step-engine/steps/env-replicate/01-declare-deps.js';
+import {
+  buildSmokeChecks,
+  verifyEnvironmentStep,
+} from '../src/step-engine/steps/env-replicate/04-verify-environment.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
@@ -1055,6 +1061,59 @@ describe('advanceStep auto-continue', () => {
     expect(values.action).toBe('skip');
     // omitted checkbox falls back to the (overlaid) schema default
     expect(values.flag).toBe(true);
+  });
+
+  it.each([
+    {
+      step: syncBaseStep,
+      detected: {
+        hasGit: true,
+        baseBranch: 'main',
+        hasOrigin: false,
+        currentBranch: 'main',
+        fetchOk: false,
+        fetchError: null,
+        compareError: null,
+        behindBy: 0,
+        aheadBy: 0,
+        diverged: false,
+        branchName: null,
+        parentBranch: 'main',
+      },
+      preset: { base: '   ' },
+    },
+    {
+      step: verifyEnvironmentStep,
+      detected: { envTemplateId: 'fixture', imageRef: 'fixture', checks: buildSmokeChecks({}) },
+      preset: { selectedChecks: [] },
+    },
+    {
+      step: declareDepsStep,
+      detected: {
+        runtimes: [],
+        containerTool: 'none',
+        webserver: 'nginx-fpm',
+        ddevProjectName: null,
+        database: { kind: 'none', version: null },
+        suggestedLsp: [],
+        cliSupportsLsp: false,
+      },
+      preset: { runtimes: [] },
+    },
+  ])('auto-submits the existing $step.metadata.id preset', async ({ step, detected, preset }) => {
+    const state = freshState();
+    const id = step.metadata.id;
+    state.taskStepRow.stepId = id;
+    state.taskRow = { id: 'task-1', autoContinue: true, preAnswers: { [id]: preset } };
+    // Exercise the real form through the runner without running repository or container operations.
+    const result = await run(state, {
+      ...makeStep({}),
+      metadata: step.metadata,
+      detect: async () => detected,
+      form: step.form!,
+    });
+    expect(result.status).toBe('done');
+    expect(state.taskStepRow.formValues).toMatchObject(preset);
   });
 
   it('auto mode falls back to waiting_form when the pre-answer fails validation', async () => {

@@ -1512,8 +1512,12 @@ export default function TaskDetailPage() {
       if (schema?.submitAction === 'clarify') {
         // Mid-step clarification (e.g. the merge-resolver). The answer must NOT
         // overwrite the step's form values, so it goes to /clarify (task_events).
+        const field = schema.fields.find(
+          (field) => field.type === 'text' || field.type === 'textarea',
+        );
+        if (!field) throw new Error('The clarification form has no answer field.');
         await api.post(`/tasks/${id}/steps/${step.stepId}/clarify`, {
-          answer: String(values.mergeGuidance ?? ''),
+          answer: String(values[field.id] ?? ''),
         });
       } else {
         await api.post(`/tasks/${id}/steps/${step.stepId}/submit`, {

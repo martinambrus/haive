@@ -308,6 +308,33 @@ it.each([
   await expectRefused(res, fake, before);
 });
 
+it('refuses a stale gate before checking feedback against the current form', async () => {
+  const { fake, stepRowId } = gateFixture({
+    stepId: GATE2,
+    kinds: [check('verify_failed')],
+    formSchema: {
+      title: 'Verify',
+      fields: [{ type: 'textarea', id: 'feedback', label: 'Feedback', required: true }],
+    },
+  });
+  const before = snap(fake);
+  const submit = (stamp: Date) =>
+    postGate(
+      GATE2,
+      { stepRowId: stepRowId(), waitingStartedAt: stamp.toISOString() },
+      {
+        decision: 'reject',
+        feedback: '   ',
+      },
+    );
+  await expectRefused(await submit(STALE_PARK), fake, before);
+  const current = await submit(PARK);
+  expect(current.status).toBe(400);
+  expect(await current.json()).toMatchObject({ error: 'feedback: Feedback is required' });
+  expect(snap(fake)).toEqual(before);
+  expect(h.add).not.toHaveBeenCalled();
+});
+
 it('accepts a latched gate-2 answer that carries the form it was rendered for', async () => {
   const { fake, stepRowId } = gateFixture({ stepId: GATE2, kinds: [check('verify_failed')] });
   const res = await postGate(GATE2, {
@@ -663,10 +690,139 @@ it('keeps the dependency form open when the selected DDEV database needs a versi
   const before = structuredClone(fake.rows(schema.taskSteps));
   const result = await postGate(stepId, {}, { databaseKind: 'mysql', databaseVersion: '  ' });
   expect(result.status).toBe(400);
-  expect(await result.json()).toMatchObject({ error: 'Database version is required' });
+  expect(await result.json()).toMatchObject({
+    error: 'databaseVersion: Database version is required',
+  });
   expect(fake.rows(schema.taskSteps)).toEqual(before);
   expect(h.add).not.toHaveBeenCalled();
   expect(
     (await postGate(stepId, {}, { databaseKind: 'mysql', databaseVersion: '8.0' })).status,
   ).toBe(200);
+});
+
+const reviewForm = {
+  title: 'Review',
+  fields: [
+    { type: 'text', id: 'name', label: 'Project', required: true },
+    { type: 'checkbox', id: 'ack', label: 'Confirm', required: true },
+    {
+      type: 'multi-select',
+      id: 'tags',
+      label: 'Labels',
+      required: true,
+      options: [{ value: 'a', label: 'A' }],
+    },
+    {
+      type: 'text',
+      id: 'detail',
+      label: 'Detail',
+      required: true,
+      visibleWhen: { field: 'more', equals: true },
+    },
+    { type: 'text', id: 'color', label: 'Color', default: 'red' },
+  ],
+};
+const reviewValues = { name: '  Project  ', ack: true, tags: ['a'] };
+
+it.each([
+  [{ name: '   ' }, 'name: Project is required'],
+  [{ ack: false }, 'ack: Tick the box to continue'],
+  [{ tags: [] }, 'tags: Labels is required'],
+  [{ tags: ['b'] }, 'tags: invalid option b'],
+])('rejects %j against the parked schema before saving or advancing', async (invalid, error) => {
+  const { fake } = gateFixture({ stepId: 'review', formSchema: reviewForm });
+  const before = snap(fake);
+  const res = await postGate('review', {}, { ...reviewValues, ...invalid });
+  expect(res.status).toBe(400);
+  expect(await res.json()).toEqual({ error, code: null });
+  expect(snap(fake)).toEqual(before);
+  expect(h.add).not.toHaveBeenCalled();
+});
+
+it('stores and queues the sparse answer without a hidden required field', async () => {
+  const { fake } = gateFixture({ stepId: 'review', formSchema: reviewForm });
+  const res = await postGate('review', {}, reviewValues);
+  expect(res.status).toBe(200);
+  expect(fake.rows(schema.taskSteps)[0]?.formValues).toEqual(reviewValues);
+  expect(h.add.mock.calls[0]?.[1].formValues).toEqual(reviewValues);
+});
+
+it('can retry an answer saved before strict validation without accepting a replacement', async () => {
+  const { fake, stepRowId } = gateFixture({
+    stepId: 'review',
+    formSchema: reviewForm,
+    waitingStartedAt: null,
+  });
+  const saved = { ...reviewValues, name: '   ' };
+  fake.patch(schema.taskSteps, stepRowId(), { formValues: saved, updatedAt: PARK });
+  const before = snap(fake);
+  const res = await postGate('review', {}, { ...saved, ack: false });
+  expect(res.status).toBe(409);
+  expect(await res.json()).toMatchObject({ code: 'step_form_not_waiting' });
+  expect((await postGate('review', {}, saved)).status).toBe(200);
+  expect(snap(fake)).toEqual(before);
+  expect(h.add).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  {
+    source: 'plan/01-plan-chat',
+    name: 'planChatStep',
+    detected: { nodeId: 'n1', nodeTitle: 'Plan', pendingQuestion: null },
+    values: { message: '' },
+  },
+  {
+    source: 'type-draft/01-type-draft',
+    name: 'typeDraftStep',
+    detected: { pendingQuestion: null, repairPending: null },
+    values: { message: 'Add a review', draft: JSON.stringify({ title: 'Review' }) },
+  },
+  {
+    source: 'plan/01-plan-merge',
+    name: 'planMergeStep',
+    detected: { repositoryId: 'repo', conflicts: [], attempts: 1 },
+    values: { decision: 'confirm' },
+  },
+])('accepts the sparse client answer for $name', async ({ source, name, detected, values }) => {
+  // Load the shipped form without pulling worker sources into the API typecheck.
+  const path = new URL(`../../worker/src/step-engine/steps/${source}.ts`, import.meta.url).href;
+  const step = (await import(path))[name];
+  const stepId = step.metadata.id;
+  const formSchema = await step.form({}, detected);
+  expect(formSchema).toBeTruthy();
+  const { fake } = gateFixture({ stepId, formSchema });
+  expect((await postGate(stepId, {}, values)).status).toBe(200);
+  expect(fake.rows(schema.taskSteps)[0]?.formValues).toEqual(values);
+  expect(h.add.mock.calls[0]?.[1].formValues).toEqual(values);
+});
+
+it('requeues an identical dependency answer with empty runtimes only when already saved', async () => {
+  const stepId = '01-declare-deps';
+  const formSchema = {
+    title: 'Dependencies',
+    fields: [
+      {
+        type: 'multi-select',
+        id: 'runtimes',
+        label: 'Language runtimes',
+        required: true,
+        options: [{ value: 'node', label: 'Node' }],
+      },
+    ],
+  };
+  const saved = { runtimes: [] };
+  const { fake, stepRowId } = gateFixture({ stepId, formSchema });
+  expect((await postGate(stepId, {}, saved)).status).toBe(400);
+  fake.patch(schema.taskSteps, stepRowId(), {
+    formValues: saved,
+    waitingStartedAt: null,
+    updatedAt: PARK,
+  });
+  const before = snap(fake);
+  const retry = await postGate(stepId, {}, saved);
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual({ ok: true, queued: true });
+  expect(snap(fake)).toEqual(before);
+  expect(h.add).toHaveBeenCalledOnce();
+  expect(h.add.mock.calls[0]?.[1]).not.toHaveProperty('formValues');
 });

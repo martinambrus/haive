@@ -1,5 +1,5 @@
 import type { FormField, FormSchema } from '@haive/shared';
-import { fieldLengthIssue, isFieldRequired } from '@haive/shared/schemas';
+import { fieldLengthIssue, isFieldRequired, requiredValueIssue } from '@haive/shared/schemas';
 import { isFieldVisible } from './form-visibility';
 
 export type FormValues = Record<string, unknown>;
@@ -32,22 +32,8 @@ function checkFields(
     const issue = fieldLengthIssue(field, value);
     if (issue) return issue;
     if (!visible || !isFieldRequired(field, values)) continue;
-    switch (field.type) {
-      case 'checkbox':
-        if (value !== true) return 'Tick the box to continue';
-        break;
-      case 'multi-select':
-      case 'directory-tree':
-        if (!Array.isArray(value) || value.length === 0) return `${field.label} is required`;
-        break;
-      case 'number':
-        if (value === '' || value === null || value === undefined || Number.isNaN(value as number))
-          return `${field.label} is required`;
-        break;
-      default:
-        if (typeof value !== 'string' || value.trim().length === 0)
-          return `${field.label} is required`;
-    }
+    const required = requiredValueIssue(field, value);
+    if (required) return required;
   }
   return null;
 }

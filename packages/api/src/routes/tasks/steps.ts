@@ -1253,6 +1253,20 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     .limit(1);
   const step = stepRows[0];
   if (!step) throw formNotWaiting('form submission', stepId);
+  // A stale tab needs the reload code even when its answer fails the new schema.
+  // Neither latched gate transforms its submitted values before storage.
+  if (await insightGateLatched(db, id, stepId)) {
+    if (
+      body.stepRowId !== step.id ||
+      (step.waitingStartedAt === null
+        ? step.formValues === null || !isDeepStrictEqual(step.formValues, body.values)
+        : new Date(body.waitingStartedAt as string).getTime() !==
+          step.waitingStartedAt.getTime()) ||
+      typeof body.waitingStartedAt !== 'string'
+    )
+      throw formStale();
+  }
+
   // Upgrade the same persisted 06 schema the display and worker readers use. Keep all
   // other fields sparse: their existing defaults/presets are resolved by 06 apply.
   const submitSchema = upgradeRunConfigSchema(
@@ -1260,10 +1274,16 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     (step.formSchema as FormSchema | null) ?? null,
   );
   let submittedValues = body.values;
-  // Reject invalid dependency selections while the form is still open. Keep the
-  // submitted values sparse so the worker applies defaults as for a reused answer.
-  if ((stepId === '06-run-config' || stepId === '01-declare-deps') && submitSchema) {
-    const validated = validateFormValues(submitSchema, body.values);
+  // An identical retry wakes an answer accepted under the rules in force at the time.
+  // Keep the original checks for those retries and leave new answers sparse for the worker.
+  const alreadyAnswered = step.waitingStartedAt === null && step.formValues !== null;
+  if (
+    submitSchema &&
+    (!alreadyAnswered || stepId === '06-run-config' || stepId === '01-declare-deps')
+  ) {
+    const validated = validateFormValues(submitSchema, body.values, {
+      strictRequired: !alreadyAnswered,
+    });
     if (!validated.success) throw new HttpError(400, validated.issues.join('; '));
     if (stepId === '06-run-config')
       submittedValues = { ...body.values, autoActOnInsights: validated.data.autoActOnInsights };
@@ -1274,18 +1294,6 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
   const normalized = normalizeStepFormValues(stepId, submittedValues);
   if (!normalized.success) throw new HttpError(400, normalized.issues.join('; '));
   const values = normalized.data;
-  if (await insightGateLatched(db, id, stepId)) {
-    if (
-      body.stepRowId !== step.id ||
-      (step.waitingStartedAt === null
-        ? step.formValues === null || !isDeepStrictEqual(step.formValues, values)
-        : new Date(body.waitingStartedAt as string).getTime() !==
-          step.waitingStartedAt.getTime()) ||
-      typeof body.waitingStartedAt !== 'string'
-    )
-      throw formStale();
-  }
-
   if (
     stepId === '04-tooling-infrastructure' &&
     typeof values.ragConnectionString === 'string' &&
@@ -1315,6 +1323,8 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
         throw formNotWaiting('form submission', stepId);
       return { accepted: false, answeredAt: held.updatedAt };
     }
+    // A retry that skipped validation cannot answer a new wait opened since the first read.
+    if (alreadyAnswered) throw formNotWaiting('form submission', stepId);
     const answered = await tx
       .update(schema.taskSteps)
       .set({

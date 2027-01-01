@@ -643,7 +643,7 @@ export function moduleRoutes(loaded: readonly LoadedApiModule[]): Hono<AppEnv> {
     const kind = parseKind(c.req.param('kind'));
     const settings = await settingsFor(id, kind);
     const body = putBodySchema.parse(await c.req.json());
-    const result = validateFormValues(settings.form, body.values);
+    const result = validateFormValues(settings.form, body.values, { strictRequired: true });
     if (!result.success) throw new HttpError(400, result.issues.join('; '));
     const entries = Object.entries(result.data).map(([field, value]) => ({
       field,
