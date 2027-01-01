@@ -530,32 +530,40 @@ export async function closeProviderShells(
     userId,
     cliProviderId: providerId,
   };
-  try {
-    const payload = JSON.stringify(request);
-    for (let attempt = 0; ; attempt++) {
+  const payload = JSON.stringify(request);
+  for (let attempt = 0; ; attempt++) {
+    const delayMs = retryDelays[attempt];
+    try {
       const receivers = await getRedis().publish(TERMINAL_REQUEST_CHANNEL, payload);
       if (receivers !== 0) return;
-      const delayMs = retryDelays[attempt];
       log.warn(
         { userId, providerId, receivers, attempt: attempt + 1, delayMs },
         'provider shell closure had no subscribers',
       );
-      if (delayMs === undefined) return;
-      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+    } catch (err) {
+      // A timeout may have landed, but the worker's close-provider is idempotent.
+      log.warn(
+        { ...safeErrorDetails(err), userId, providerId },
+        'could not publish provider shell closure',
+      );
+    }
+    if (delayMs === undefined) return;
+    await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
 
-      // A late close could detach shells opened after the owner re-enabled this provider.
+    // A late close could detach shells opened after the owner re-enabled this provider.
+    try {
       const current = await getDb().query.cliProviders.findFirst({
         where: and(eq(schema.cliProviders.id, providerId), eq(schema.cliProviders.userId, userId)),
         columns: { enabled: true },
       });
       if (current?.enabled) return;
+    } catch (err) {
+      log.warn(
+        { ...safeErrorDetails(err), userId, providerId },
+        'could not check whether the provider was re-enabled, stopping shell closure retries',
+      );
+      return;
     }
-  } catch (err) {
-    // Only zero receivers proves non-delivery. A timed-out publish may have landed.
-    log.warn(
-      { ...safeErrorDetails(err), userId, providerId },
-      'could not publish provider shell closure',
-    );
   }
 }
 

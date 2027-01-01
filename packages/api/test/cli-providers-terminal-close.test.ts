@@ -109,8 +109,9 @@ describe('provider shell revocation', () => {
   );
 
   it.each(['PATCH', 'DELETE'])(
-    'keeps the committed %s successful and logs publication failure',
+    'keeps the committed %s successful and retries a failed publication',
     async (method) => {
+      vi.useFakeTimers();
       const fake = setup();
       const err = Object.assign(new Error('private Redis detail'), { code: 'ECONNRESET' });
       h.publish.mockRejectedValueOnce(err);
@@ -125,6 +126,10 @@ describe('provider shell revocation', () => {
       expect(h.warn).toHaveBeenCalledWith(
         { name: 'Error', code: 'ECONNRESET', userId: USER, providerId: PROVIDER },
         expect.any(String),
+      );
+      await vi.runAllTimersAsync();
+      expect(h.publish.mock.calls).toEqual(
+        Array(2).fill([TERMINAL_REQUEST_CHANNEL, JSON.stringify(closeRequest)]),
       );
     },
   );
@@ -174,6 +179,51 @@ describe('provider shell revocation', () => {
     expect(h.publish).toHaveBeenCalledTimes(2);
     await done;
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops and identifies a failed re-enable check separately from publication', async () => {
+    vi.useFakeTimers();
+    const fake = setup();
+    const read = vi
+      .spyOn(fake.db.query.cliProviders, 'findFirst')
+      .mockRejectedValueOnce(Object.assign(new Error('private query detail'), { code: '08006' }));
+    h.publish.mockResolvedValueOnce(0);
+    const done = closeProviderShells(USER, PROVIDER, [5, 10]);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(read).toHaveBeenCalledOnce();
+    expect(h.publish).toHaveBeenCalledOnce();
+    expect(h.warn).toHaveBeenLastCalledWith(
+      { name: 'Error', code: '08006', userId: USER, providerId: PROVIDER },
+      'could not check whether the provider was re-enabled, stopping shell closure retries',
+    );
+  });
+
+  it('shares the retry budget between zero receivers and rejected publishes', async () => {
+    vi.useFakeTimers();
+    setup();
+    h.publish.mockResolvedValueOnce(0).mockRejectedValue(new Error('offline'));
+    await app.request(`/${PROVIDER}`, { method: 'DELETE' });
+    await vi.runAllTimersAsync();
+    expect(h.publish.mock.calls).toEqual(
+      Array(4).fill([TERMINAL_REQUEST_CHANNEL, JSON.stringify(closeRequest)]),
+    );
+  });
+
+  it('rechecks enablement before retrying a thrown publish', async () => {
+    vi.useFakeTimers();
+    const fake = setup();
+    const read = vi.spyOn(fake.db.query.cliProviders, 'findFirst');
+    h.publish.mockImplementationOnce(() => {
+      throw new Error('offline');
+    });
+    const done = closeProviderShells(USER, PROVIDER, [5]);
+    await vi.advanceTimersByTimeAsync(4);
+    expect(read).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(read).toHaveBeenCalledOnce();
+    expect(h.publish).toHaveBeenCalledOnce();
   });
 
   it('does not send a delayed revocation after the provider is re-enabled', async () => {
