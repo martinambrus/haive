@@ -1,4 +1,4 @@
-import Link from 'next/link';
+import Link from 'next/link.js';
 import { cn } from './cn.js';
 
 /** `href` given -> the tab navigates (a section of the app); omitted -> it calls `onSelect`
