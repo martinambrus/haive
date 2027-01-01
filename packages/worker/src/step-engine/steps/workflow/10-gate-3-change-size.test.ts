@@ -18,6 +18,7 @@ import { gitExec } from '../../../repo/git-exec.js';
 const state = vi.hoisted(() => ({
   root: '',
   counterFails: false,
+  setupWait: undefined as undefined | (() => Promise<never>),
   onCount: () => {},
   onInitialize: () => {},
   initializeWait: undefined as undefined | (() => Promise<never>),
@@ -25,7 +26,9 @@ const state = vi.hoisted(() => ({
 vi.mock('../onboarding/_helpers.js', () => ({
   loadPreviousStepOutput: async (_db: unknown, _task: string, step: string) =>
     step === '01-worktree-setup'
-      ? { output: { worktreePath: state.root, baseBranch: 'main' } }
+      ? state.setupWait
+        ? await state.setupWait()
+        : { output: { worktreePath: state.root, baseBranch: 'main' } }
       : null,
 }));
 vi.mock('@haive/shared/change-size', async (importOriginal) => {
@@ -160,6 +163,7 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   state.counterFails = false;
+  state.setupWait = undefined;
   state.initializeWait = undefined;
   state.onInitialize = () => {};
   state.onCount = () => {};
@@ -592,3 +596,42 @@ describe('delivery classification independent of measurement', () => {
     });
   });
 });
+
+it.each(['fork lookup', 'setup read'] as const)(
+  'returns the normal gate output when the %s outlives the deadline',
+  async (read) => {
+    const { ctx } = context();
+    const deadline = new AbortController();
+    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const wait = () => {
+      setImmediate(() => deadline.abort());
+      return new Promise<never>(() => {});
+    };
+    let classificationReady = false;
+    const exec = await import('../../../repo/git-exec.js');
+    const originalGit = exec.gitExec;
+    vi.spyOn(exec, 'gitExec').mockImplementation(async (args, opts) => {
+      const result = await originalGit(args, opts);
+      if (args.includes('-uall')) {
+        classificationReady = true;
+        if (read === 'setup read') state.setupWait = wait;
+      }
+      return result;
+    });
+    if (read === 'fork lookup') {
+      const fork = await import('../../../orchestrator/fork-point-personas.js');
+      const original = fork.resolveForkPoint;
+      vi.spyOn(fork, 'resolveForkPoint').mockImplementation((cwd, base, opts) =>
+        classificationReady ? wait() : original(cwd, base, opts),
+      );
+    }
+    const output = await gate(ctx, false);
+    expect(output).toMatchObject({ committed: false, commitSha: null });
+    expect(preparedDelivery(ctx)).toMatchObject({
+      outcome: 'declined',
+      measurement: { state: 'unknown' },
+      unknownReason: 'Measurement exceeded its time limit.',
+    });
+  },
+  1000,
+);

@@ -440,12 +440,15 @@ export async function recordDeliveredSize(
     try {
       const git = async (args: string[]) =>
         (
-          await gitExec(args, {
-            cwd: `/proc/self/fd/${dir.fd}`,
-            env: STORED_OBJECTS_GIT_ENV,
-            signal: ctx.signal,
-            timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
-          })
+          await inTime(
+            gitExec(args, {
+              cwd: `/proc/self/fd/${dir.fd}`,
+              env: STORED_OBJECTS_GIT_ENV,
+              signal,
+              timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
+            }),
+            deadline,
+          )
         ).stdout.trim();
       if (delivery.outcome === 'committed') {
         // Missing receipt SHA must remain unknown; HEAD is not a substitute.
@@ -460,14 +463,20 @@ export async function recordDeliveredSize(
           return value;
         }
         if (delivery.outcome === 'declined' || delivery.outcome === 'nothing_to_commit') {
-          const setup = await loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup');
+          const setup = await inTime(
+            loadPreviousStepOutput(ctx.db, ctx.taskId, '01-worktree-setup'),
+            deadline,
+          );
           const base = forkBaseOf(setup?.output);
           const fork = base
-            ? await resolveForkPoint(`/proc/self/fd/${dir.fd}`, base, {
-                head: value.headCommit!,
-                signal: ctx.signal,
-                timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
-              })
+            ? await inTime(
+                resolveForkPoint(`/proc/self/fd/${dir.fd}`, base, {
+                  head: value.headCommit!,
+                  signal,
+                  timeout: CHANGE_SIZE_HOST_LIMITS.gitTimeoutMs,
+                }),
+                deadline,
+              )
             : null;
           if (fork && fork !== value.headCommit) value.outcome = 'accepted_clean_tree';
           else if (fork === value.headCommit) {
