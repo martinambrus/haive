@@ -1,6 +1,11 @@
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
-import { CLI_PROVIDER_CATALOG, type CliProviderName } from '@haive/shared';
+import {
+  canUseMuseCode,
+  configService,
+  CLI_PROVIDER_CATALOG,
+  type CliProviderName,
+} from '@haive/shared';
 import {
   checkTaskComposedLspProvider,
   ComposedLspProviderLockedError,
@@ -35,6 +40,16 @@ export async function loadUsableProvider(
   if (!provider) throw new HttpError(404, `${prefix}CLI provider not found`);
   if (!provider.enabled) {
     throw new HttpError(400, `${prefix}CLI provider is disabled`, 'cli_provider_disabled');
+  }
+  if (
+    provider.name === 'muse-code' &&
+    !(await canUseMuseCode(userId, (key) => configService.getFresh(key)))
+  ) {
+    throw new HttpError(
+      403,
+      'Muse Code is not available for this account',
+      'muse_code_unavailable',
+    );
   }
   return provider;
 }

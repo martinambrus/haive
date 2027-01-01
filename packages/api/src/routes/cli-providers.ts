@@ -12,6 +12,7 @@ import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { schema, type Database } from '@haive/database';
 import {
+  canUseMuseCode,
   isVersionToken,
   VERSION_TOKEN_REQUIREMENT,
   CLI_EXEC_JOB_NAMES,
@@ -538,6 +539,19 @@ export function withRulesState<T extends { rulesContent: string; authGeneration?
   return { ...publicRow, rulesInherited: inheritsDefaultRules(row.rulesContent) };
 }
 
+async function assertMuseCodeAvailable(name: CliProviderName, ownerId: string): Promise<void> {
+  if (
+    name === 'muse-code' &&
+    !(await canUseMuseCode(ownerId, (key) => configService.getFresh(key)))
+  ) {
+    throw new HttpError(
+      403,
+      'Muse Code is not available for this account',
+      'muse_code_unavailable',
+    );
+  }
+}
+
 cliProviderRoutes.use('*', requireAuth);
 
 cliProviderRoutes.get('/catalog', async (c) => {
@@ -553,11 +567,15 @@ cliProviderRoutes.get('/catalog', async (c) => {
       fetchError: row.fetchError,
     });
   }
+  const museCodeAvailable = await canUseMuseCode(c.get('userId'), (key) =>
+    configService.getFresh(key),
+  );
   const providers = CLI_PROVIDER_LIST.map((p) => {
     const name = p.name as CliProviderName;
     const meta = CLI_INSTALL_METADATA[name];
     return {
       ...p,
+      createAvailable: p.name !== 'muse-code' || museCodeAvailable,
       versionPinnable: meta.versionPinnable,
       installSupported: meta.install.kind !== 'unsupported',
       versionCache: versionMap.get(name) ?? null,
@@ -729,6 +747,7 @@ const requestUsagePollTick = () =>
 cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
   const userId = c.get('userId');
   const body = createCliProviderRequestSchema.parse(await c.req.json());
+  await assertMuseCodeAvailable(body.name, userId);
   const meta = CLI_PROVIDER_CATALOG[body.name];
   assertAuthModeSupported(body.name, body.authMode);
   assertAutoCompactSupported(body.name, body.autoCompactWindow, body.autoCompactPercent);
@@ -781,7 +800,12 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
             wrapperPath: body.wrapperPath?.trim() || null,
             wrapperContent: body.wrapperContent?.length ? body.wrapperContent : null,
             envVars: split?.envVars ?? null,
-            cliArgs: body.cliArgs ? normalizeCliArgsArray(body.cliArgs) : null,
+            cliArgs:
+              body.cliArgs !== undefined
+                ? normalizeCliArgsArray(body.cliArgs)
+                : meta.defaultCliArgs
+                  ? [...meta.defaultCliArgs]
+                  : null,
             supportsSubagents: meta.supportsSubagents,
             networkPolicy: body.networkPolicy ?? { mode: 'full', domains: [], ips: [] },
             egressDomains: body.egressDomains ?? [],
@@ -1526,6 +1550,7 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
     where: and(eq(schema.cliProviders.id, id), eq(schema.cliProviders.userId, userId)),
   });
   if (!source) throw new HttpError(404, 'CLI provider not found');
+  await assertMuseCodeAvailable(source.name, userId);
   if (source.cliVersion) assertCliVersionToken(source.cliVersion);
   assertOllamaHasModel(source.name, source.model);
   await assertOllamaSaveAllowed(c.get('userRole'), source);
