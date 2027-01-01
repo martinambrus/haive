@@ -481,14 +481,14 @@ describe('history-only findings carry their commit', () => {
 
 describe('focused secret-sweep completion', () => {
   const empty = { findings: [], dismissed: [] };
-  const context = () =>
+  const stepUpdate = () =>
+    vi.fn((_patch: unknown) => ({
+      where: () => ({ returning: async () => [{ id: 's1' }] }),
+    }));
+  const context = (set = stepUpdate()) =>
     ({
       taskStepId: 's1',
-      db: {
-        update: () => ({
-          set: () => ({ where: () => ({ returning: async () => [{ id: 's1' }] }) }),
-        }),
-      },
+      db: { update: () => ({ set }) },
     }) as unknown as StepContext;
   const detection = (count: number) => ({
     repoPath: '/repo',
@@ -543,6 +543,22 @@ describe('focused secret-sweep completion', () => {
   }
 
   const sentinel = 'UNREADABLE_SWEEP_SENTINEL';
+
+  it('saves the first unreadable sweep id before requesting another whole-tree reply', async () => {
+    const set = stepUpdate();
+    const result = await completeSecretSweep({
+      ctx: context(set),
+      detected: detection(0),
+      llmInvocationId: 'first',
+      llmOutput: sentinel,
+    });
+    expect(result.continueRequested).toBe(true);
+    expect(set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detectOutput: expect.objectContaining({ unreadableSweeps: ['first'] }),
+      }),
+    );
+  });
 
   it('retries only whole-tree replies without usable findings and counts each id once', async () => {
     for (const raw of [
@@ -822,9 +838,7 @@ describe('focused secret-sweep completion', () => {
       await writeFile(join(root, 'build.env'), 'PASSWORD=SyntheticLegacyCredential');
       await gitExec(['add', '--', 'build.env'], { cwd: root });
       const legacy = { repoPath: root, scannable: true };
-      const set = vi.fn((_patch: unknown) => ({
-        where: () => ({ returning: async () => [{ id: 's1' }] }),
-      }));
+      const set = stepUpdate();
       const result = await completeSecretSweep({
         detected: legacy,
         llmInvocationId: 'old-completed-invocation',
