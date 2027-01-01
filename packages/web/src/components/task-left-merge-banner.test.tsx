@@ -134,6 +134,35 @@ it('shows Undo only to the owner', async () => {
   await render();
   expect(button('Undo merge')).toBeUndefined();
 });
+it('shows abandonment without a merge and stops polling after the marker', async () => {
+  h.events = [
+    {
+      eventType: 'task.cancel_finished',
+      payload: { abandoned: true, reason: 'cancelled before the re-drive window' },
+    },
+  ];
+  await render();
+  expect(container.textContent).toMatch(/cleanup was abandoned.*worktree or sandbox may remain/i);
+  expect(container.textContent).toContain('cancelled before the re-drive window');
+  const reads = h.readEvents.mock.calls.length;
+  await advance(30_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(reads);
+  expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+});
+
+it('keeps owner recovery available alongside an abandoned cleanup warning', async () => {
+  h.events.push({ eventType: 'task.cancel_finished', payload: { abandoned: true } });
+  await render();
+  expect(container.textContent).toMatch(/cleanup was abandoned/i);
+  expect(button('Undo merge')).toBeDefined();
+  oweResync();
+  await render(7500, 'next');
+  expect(container.textContent).toMatch(/cleanup was abandoned/i);
+  expect(button('Retry')).toBeDefined();
+  await advance(7500);
+  expect(container.textContent).toMatch(/cleanup was abandoned.*reload later/i);
+  expect(container.textContent).not.toMatch(/cleanup is still running/i);
+});
 it('confirms the exact move, posts only after confirmation, then displays the outcome', async () => {
   await render();
   await click('Undo merge');

@@ -427,7 +427,10 @@ baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step stat
   report throws, so the cancel is re-driven before `task.cancel_finished`. The task page polls
   every three seconds for that event and any pending Abort, Undo or re-sync outcome. After
   five minutes it stops and asks the viewer to reload later. Each accepted merge action
-  starts a fresh five-minute wait. A resolver that clears a stale
+  starts a fresh five-minute wait. When the latest finish marker carries `abandoned: true`,
+  the page warns that a worktree or sandbox may remain, even without a merge report.
+  That marker still allows the owner to undo an eligible merge or retry a re-sync.
+  A resolver that clears a stale
   merge before opening its own first moves that task's fixer changes aside under its report
   (`relocateLeftOpenFixers`, halting instead while the index still holds what the fixer staged),
   then (`peekOpenMerge` before the abort, `noteAbortedByNext` after) settles
