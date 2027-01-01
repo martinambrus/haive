@@ -344,7 +344,7 @@ async function persistCommitOutcome(
       .where(eq(schema.tasks.id, ctx.taskId));
   } catch (err) {
     ctx.logger.warn(
-      { taskId: ctx.taskId, commitSha, cause: safeErrorDetails(err) },
+      { err, taskId: ctx.taskId, commitSha },
       'failed to persist commit outcome (sha / changed paths)',
     );
   }

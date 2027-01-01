@@ -300,3 +300,18 @@ describe('gate 3 and the squash merge with the verification trailer', () => {
     expect(t.stored().verificationStamp).toBeNull();
   });
 });
+
+it('keeps the original error when persisting a landed commit fails', async () => {
+  const t = await setup(false);
+  const warn = vi.spyOn(t.ctx.logger, 'warn');
+  const err = new Error('task update failed');
+  t.fake.hooks.beforeUpdate = (table) => {
+    if (table === schema.tasks && t.stored().verificationStamp) throw err;
+  };
+  const out = await t.apply();
+  expect(out.committed).toBe(true);
+  expect(warn).toHaveBeenCalledWith(
+    { err, taskId: TASK, commitSha: out.commitSha },
+    expect.stringContaining('failed to persist commit outcome'),
+  );
+});
