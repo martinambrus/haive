@@ -189,8 +189,9 @@ export function failureBanner(
     };
   }
   if (step.errorMessage.includes(DAG_BLOCKED_BY_MARKER)) {
-    // The executor separates the issues in an environment halt with a pipe.
-    const marker = new RegExp(DAG_BLOCKED_BY_MARKER + '.*?(?= \\| |$)', 'g');
+    // The executor separates the issues in an environment halt with a pipe. The list bracket
+    // is required so prose that only quotes the marker keeps its words.
+    const marker = new RegExp(DAG_BLOCKED_BY_MARKER + '\\[.*?(?= \\| |$)', 'g');
     return { text: step.errorMessage.replace(marker, dagBlockerReason) };
   }
   return { text: step.errorMessage };

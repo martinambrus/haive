@@ -1,4 +1,5 @@
 import { CLAIM_PARK_MESSAGE } from '@haive/shared/task-claim-paths';
+import { DAG_BLOCKED_BY_MARKER } from '@haive/shared/step';
 import { describe, it, expect } from 'vitest';
 import {
   checkoutPreparationBanner,
@@ -124,6 +125,11 @@ describe('saved blocker text', () => {
     expect(stepOutputText(output)).toBe(JSON.stringify(output, null, 2));
     expect(failureBanner(step({ status: 'failed', errorMessage: reason }))).toEqual({
       text: reason,
+    });
+    // Prose that only quotes the marker, with no issue list, is not a saved halt.
+    const quoted = `expected ${DAG_BLOCKED_BY_MARKER} to be stripped`;
+    expect(failureBanner(step({ status: 'failed', errorMessage: quoted }))).toEqual({
+      text: quoted,
     });
   });
 });
