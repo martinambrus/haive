@@ -319,6 +319,12 @@ describe('manual context tiers', () => {
         ownerName: ' ',
         ownerEmailEncrypted: 'unreadable',
       },
+      {
+        id: 'd',
+        ownerId: 'cafebabe-0000-4000-8000-000000000003',
+        ownerName: null,
+        ownerEmailEncrypted: 'unreadable',
+      },
     ];
     const response = await request('GET', undefined, '/pricing');
     expect(response.status).toBe(200);
@@ -327,6 +333,7 @@ describe('manual context tiers', () => {
       { id: 'a', isOwner: true, ownerLabel: 'Ada' },
       { id: 'b', isOwner: false, ownerLabel: 'bob@example.test' },
       { id: 'c', isOwner: false, ownerLabel: null, ownerShortId: 'cafebabe' },
+      { id: 'd', isOwner: false, ownerLabel: null, ownerShortId: 'cafebabe' },
     ]);
   });
   it('round trips complete tiers through manual writes, reads and replacement history', async () => {

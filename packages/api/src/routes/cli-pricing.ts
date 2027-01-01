@@ -99,12 +99,16 @@ cliPricingRoutes.get('/', async (c) => {
   const fieldKey = tierRows.some((row) => !row.ownerName?.trim())
     ? await configService.getEncryptionKey()
     : null;
+  // One warning per owner, not per run row: a single broken account can own every listed run.
+  const warnedOwners = new Set<string>();
   return c.json({
     unknownTierInvocations: tierRows.map(({ ownerId, ownerName, ownerEmailEncrypted, ...run }) => {
       const ownerLabel =
         ownerName?.trim() || (fieldKey && tryDecryptEmail(ownerEmailEncrypted, fieldKey));
-      if (ownerLabel === null)
+      if (ownerLabel === null && !warnedOwners.has(ownerId)) {
+        warnedOwners.add(ownerId);
         log.warn({ userId: ownerId }, 'Unreadable user email in pricing list');
+      }
       return {
         ...run,
         isOwner: ownerId === viewerId,
