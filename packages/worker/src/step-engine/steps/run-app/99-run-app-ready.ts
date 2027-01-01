@@ -471,37 +471,30 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           { notice: true },
         );
       }
-      let current: GitPreview;
       let alreadyCommitted = false;
-      try {
-        // Rebuild against the reviewed parent, including deletions already committed.
-        // This also ignores the projection-only tree changes put-back may have made.
-        // An initially clean session needs an unscoped read to offer later edits for review.
-        current = await gitPreview(
-          workspace,
-          preview.paths.length ? preview.paths : undefined,
-          preview.head,
-        );
-        if (current.head !== preview.head && current.ref === preview.ref) {
-          alreadyCommitted = await gitPreviewWasCommitted(workspace, preview, current.head);
-          if (alreadyCommitted) committedPreviewSha = current.head;
-          if (!alreadyCommitted && detected.branch) {
-            const beforePutBack = await commitBeforeProjectionPutBack(
-              ctx,
-              detected.branch,
-              current.head,
-            );
-            alreadyCommitted =
-              beforePutBack !== null &&
-              (await gitPreviewWasCommitted(workspace, preview, beforePutBack));
-            if (alreadyCommitted) committedPreviewSha = beforePutBack;
-          }
+      // Let the runner sanitize read failures while it still has the original error.
+      // Rebuild against the reviewed parent, including deletions already committed.
+      // This also ignores the projection-only tree changes put-back may have made.
+      // An initially clean session needs an unscoped read to offer later edits for review.
+      const current = await gitPreview(
+        workspace,
+        preview.paths.length ? preview.paths : undefined,
+        preview.head,
+      );
+      if (current.head !== preview.head && current.ref === preview.ref) {
+        alreadyCommitted = await gitPreviewWasCommitted(workspace, preview, current.head);
+        if (alreadyCommitted) committedPreviewSha = current.head;
+        if (!alreadyCommitted && detected.branch) {
+          const beforePutBack = await commitBeforeProjectionPutBack(
+            ctx,
+            detected.branch,
+            current.head,
+          );
+          alreadyCommitted =
+            beforePutBack !== null &&
+            (await gitPreviewWasCommitted(workspace, preview, beforePutBack));
+          if (alreadyCommitted) committedPreviewSha = beforePutBack;
         }
-      } catch {
-        throw new ReopenStepFormError(
-          'The edits changed or could not be read. Review the refreshed preview before finishing.',
-          { notice: true },
-        );
       }
       if (
         (current.head !== preview.head && !alreadyCommitted) ||

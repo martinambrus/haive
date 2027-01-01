@@ -32,6 +32,8 @@ import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-
 import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
 import { RuntimeAdmissionDeferredError } from '../src/sandbox/runtime-wait.js';
 import * as gitPush from '../src/repo/git-push.js';
+import * as branchRevert from '../src/project-state/branch-revert.js';
+import { ToolOutputError } from '../src/tool-output-error.js';
 import * as preview from '../src/repo/git-preview.js';
 import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registration.js';
 import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
@@ -2426,6 +2428,39 @@ const copiedForms = (state: MockState) =>
   );
 describe('App session stale preview', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['Git preview', 'git preview failed'],
+    ['Git commit', 'git preview commit read failed'],
+    ['put-back history', 'Database operation failed'],
+  ])('fails the step on a %s read error without reopening review', async (source, message) => {
+    const state = freshState();
+    const reviewed = { head: 'head', ref: 'refs/heads/main', tree: 'tree', paths: ['a.txt'] };
+    const detected = { hasGit: true, branch: 'main', commitPreview: reviewed };
+    Object.assign(state.taskStepRow, {
+      stepId: runAppReadyStep.metadata.id,
+      status: 'running',
+      detectOutput: detected,
+      formValues: { commit: true },
+    });
+    vi.spyOn(gitPush, 'gitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
+    vi.spyOn(gitlinks, 'unregisteredGitlinks').mockResolvedValue([]);
+    const read = vi.spyOn(preview, 'gitPreview').mockResolvedValue({ ...reviewed, head: 'tip' });
+    const landed = vi.spyOn(preview, 'gitPreviewWasCommitted').mockResolvedValue(false);
+    if (source === 'Git preview') read.mockRejectedValue(new ToolOutputError(message));
+    else if (source === 'Git commit') landed.mockRejectedValue(new ToolOutputError(message));
+    else {
+      vi.spyOn(branchRevert, 'commitBeforeProjectionPutBack').mockRejectedValue(
+        Object.assign(new Error('query failed with private value'), { params: ['private value'] }),
+      );
+    }
+    const detect = vi.fn().mockResolvedValue(detected);
+    const step = { ...runAppReadyStep, detect } as StepDefinition;
+    await expect(run(state, step)).resolves.toMatchObject({ status: 'failed', error: message });
+    expect(state.taskStepRow.errorMessage).toBe(message);
+    expect(detect).not.toHaveBeenCalled();
+    expect(state.appSessionEvent).toBeUndefined();
+  });
 
   it.each([false, true])(
     'shows the notice with Commit and Push unticked (deferred=%s)',
