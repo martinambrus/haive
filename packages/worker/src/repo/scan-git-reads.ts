@@ -49,12 +49,25 @@ function reader(workspace: ScanGitWorkspace, input: ScanDiffInput) {
       throw new ScanGitRefusalError('Scan diff refused missing or invalid objects');
     return result.stdout;
   };
-  const verify = async () => {
-    for (const oid of [input.base, input.target]) {
+  const verify = async (writeAttributeSource = false) => {
+    // The runner closes stdin. Git hashes the empty tree in the scratch store's object format.
+    const empty = (
+      await run(
+        ['hash-object', '-t', 'tree', ...(writeAttributeSource ? ['-w'] : []), '--stdin'],
+        128,
+      )
+    )?.trim();
+    if (!empty || !SHA.test(empty)) throw new ScanGitRefusalError('Scan diff refused empty tree');
+    const requireCommit = async (oid: string) => {
       const type = await run(['cat-file', '-t', oid], 128);
       if (type?.trim() !== 'commit')
-        throw new ScanGitRefusalError('Scan diff requires commit objects');
-    }
+        throw new ScanGitRefusalError(
+          'Scan diff requires commit objects except for an empty-tree base',
+        );
+    };
+    if (input.base !== empty) await requireCommit(input.base);
+    await requireCommit(input.target);
+    return empty;
   };
   return { run, verify, check };
 }
@@ -117,12 +130,7 @@ export async function readScanLineDiff(
     )
       throw new ScanGitRefusalError('Scan line diff refused invalid path');
   const r = reader(workspace, input);
-  await r.verify();
-  const empty = await r.run(['hash-object', '-t', 'tree', '-w', '--stdin'], 128);
-  // stdin is closed by the workspace runner: hash-object reads the empty tree.
-  const attributeSource = empty?.trim();
-  if (!attributeSource || !SHA.test(attributeSource))
-    throw new ScanGitRefusalError('Scan line diff refused attribute source');
+  const attributeSource = await r.verify(true);
   const output: ScanLineDiff[] = [];
   let bytes = 0;
   for (const path of input.paths) {
@@ -183,7 +191,10 @@ export async function readScanLineDiff(
     bytes += Buffer.byteLength(diff);
     const hunks = [...parseDiffHunks(diff).values()].flatMap((f) => f.hunks);
     const reversed = diff.replace(/^@@ -(\d+(?:,\d+)?) \+(\d+(?:,\d+)?) @@/gm, '@@ -$2 +$1 @@');
-    const removed = [...parseDiffHunks(reversed).values()].flatMap((f) => f.hunks);
+    const removed =
+      input.base === attributeSource
+        ? []
+        : [...parseDiffHunks(reversed).values()].flatMap((f) => f.hunks);
     const numstat = await r.run(
       [...common, '--numstat', '-z', input.base, input.target, '--', `:(literal)${path}`],
       4096,

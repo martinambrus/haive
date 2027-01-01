@@ -1097,6 +1097,7 @@ export interface ScanSourceRefs {
 }
 
 export interface ScanDiffInput {
+  /** A commit oid or the repository's empty-tree oid for a root diff. The target must be a commit. */
   base: string;
   target: string;
   timeoutMs?: number;
@@ -1141,7 +1142,7 @@ export interface StepHostServices {
   readScanTreeDiff(input: ScanTreeDiffInput): Promise<ScanGitRead<ScanTreeChange[]>>;
   /** Raw bounded patches and uncapped +/- hunks. Per-path not-a-file, absent-in-both and
    * too-large statuses are explicit; aggregate overflow refuses. Absence means no tree entry
-   * in either commit; gitlinks retain patches without local commits, and missing blobs refuse. */
+   * on either side. Gitlinks retain patches without local commits, and missing blobs refuse. */
   readScanLineDiff(input: ScanLineDiffInput): Promise<ScanGitRead<ScanLineDiff[]>>;
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
   listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;

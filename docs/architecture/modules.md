@@ -1131,9 +1131,11 @@ commits must already be present, and no transport runs. Patches use `--unified=0
 empty tree; unexpected scratch `info/attributes` refuses the read. The live
 checkout's attributes and config are never read. Ready files include the raw patch,
 binary disclosure, all new-side `hunks` and old-side `removed` ranges, including
-zero-count anchors. Both sides use shared `parseDiffHunks`, without its presentation
+zero-count anchors for commit pairs. Both diff reads also accept the repository's
+empty-tree oid as the base for a root commit, in which case `removed` is empty.
+Both sides use shared `parseDiffHunks`, without its presentation
 layer's 20-range cap. A directory on either side returns `{path, status: 'not-a-file'}`;
-a path with no tree entry in either commit returns `{path, status: 'absent-in-both'}`;
+a path with no tree entry on either side returns `{path, status: 'absent-in-both'}`;
 gitlinks return their patches even without stored submodule commits, while missing blobs refuse. Other paths
 still return their results. File overflow returns `{path, status: 'too-large',
 bound: 'file_bytes', limit}` with no partial patch. Aggregate byte, path and time

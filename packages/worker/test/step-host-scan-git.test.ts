@@ -301,6 +301,7 @@ it('runs real diff reads through the owner-bound signal wrapper and rejects fore
   vi.mocked(diffReads.readScanLineDiff).mockImplementation(actual.readScanLineDiff);
   const run = vi.fn(async (args: string[], io?: { signal?: AbortSignal }) => {
     expect(io?.signal).toBeInstanceOf(AbortSignal);
+    if (args.includes('hash-object')) return { code: 0, stderr: '', stdout: 'c'.repeat(40) };
     return { code: 0, stderr: '', stdout: args.includes('cat-file') ? 'commit\n' : 'M\0text\0' };
   });
   vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) => use({ run }));
