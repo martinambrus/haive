@@ -240,15 +240,11 @@ describe('/m/<id> for a deactivated module', () => {
       for (const init of [undefined, { method: 'POST' }]) {
         const unknown = await read(app, '/m/ghost/x', init);
         expect(unknown.status).toBe(404);
-        const hidden = {
-          ...unknown,
-          headers: { ...unknown.headers, 'cache-control': 'private, no-store' },
-        };
         for (const path of ['/m/alpha', '/m/alpha/x', '/m/alpha/deep/er']) {
-          expect(await read(app, path, init)).toEqual(hidden);
+          expect(await read(app, path, init)).toEqual(unknown);
         }
         const adminModule = await read(app, '/m/gamma/x', init);
-        if (role === 'admin') expect(adminModule).toEqual(hidden);
+        if (role === 'admin') expect(adminModule).toEqual(unknown);
         else expect(adminModule.status).toBe(403);
       }
     },
