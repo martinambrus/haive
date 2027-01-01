@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findingFingerprint } from '../src/step/review.js';
+import { findingFingerprint, splitLocation } from '../src/step/review.js';
 
 describe('review fingerprint content kinds', () => {
   it('separates snippet and issue keys even for equal normalized text', () => {
@@ -45,6 +45,29 @@ describe('review fingerprint content kinds', () => {
     );
     expect(findingFingerprint('', 'src/query.ts', 'return query(value2);', 'snippet')).not.toBe(
       key,
+    );
+  });
+});
+
+// The worker's review-findings writer fingerprints a row from this split, and a module joins
+// a reviewer's step output to those rows with it, so both must see the same path.
+describe('splitLocation on the module contract', () => {
+  it.each([
+    ['src/a.ts:42', { path: 'src/a.ts', lines: '42' }],
+    ['src/a.ts:42:7', { path: 'src/a.ts', lines: '42' }],
+    ['src/a.ts:12-18', { path: 'src/a.ts', lines: '12-18' }],
+    ['  src/a.ts  ', { path: 'src/a.ts', lines: null }],
+    ['https://example.test/a:1', { path: 'https://example.test/a:1', lines: null }],
+    ['', { path: '', lines: null }],
+    [null, { path: '', lines: null }],
+  ])('splits %j', (location, expected) => {
+    expect(splitLocation(location)).toEqual(expected);
+  });
+
+  it('gives the fingerprint the writer stores for a path:line location', () => {
+    const { path } = splitLocation('src/a.ts:42');
+    expect(findingFingerprint('validator', path, 'Unchecked input')).toBe(
+      findingFingerprint('validator', 'src/a.ts', 'Unchecked input'),
     );
   });
 });

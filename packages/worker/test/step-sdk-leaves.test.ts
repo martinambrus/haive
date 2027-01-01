@@ -9,7 +9,10 @@ import type {
 import type * as WorkerInsights from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import * as workerPrompts from '../src/step-engine/steps/_untrusted-repo.js';
 import * as workerReview from '../src/step-engine/steps/workflow/_impl-changes.js';
-import { findingFingerprint } from '../src/step-engine/steps/workflow/_review-findings.js';
+import {
+  findingFingerprint,
+  splitLocation,
+} from '../src/step-engine/steps/workflow/_review-findings.js';
 import { INSIGHTS_INSTRUCTION } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { SCOPE_BOUNDARY, SCOPE_FENCE_INSIGHTS } from '../src/step-engine/steps/_scope-fence.js';
 import * as prompts from '@haive/shared/step/prompts';
@@ -17,7 +20,7 @@ import * as review from '@haive/shared/step/review';
 import { captureLeaves } from './fixtures/step-sdk/leaf-cases.js';
 
 const oldPrompts = { ...workerPrompts, INSIGHTS_INSTRUCTION, SCOPE_BOUNDARY };
-const oldReview = { ...workerReview, findingFingerprint };
+const oldReview = { ...workerReview, findingFingerprint, splitLocation };
 const fixture = new URL('./fixtures/step-sdk/leaf-baseline.json', import.meta.url);
 
 describe('step SDK leaf parity', () => {
@@ -52,6 +55,7 @@ describe('step SDK leaf parity', () => {
       'isListableName',
       'parseChangedLineRanges',
       'parseDiffHunks',
+      'splitLocation',
     ]);
     for (const key of Object.keys(prompts) as (keyof typeof prompts)[]) {
       // LINE_BREAK was worker-private and needs no compatibility export.

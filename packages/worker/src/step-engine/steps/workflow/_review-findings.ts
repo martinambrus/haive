@@ -1,5 +1,7 @@
 import { findingFingerprint } from '@haive/shared/step/review';
-export { findingFingerprint } from '@haive/shared/step/review';
+// splitLocation lives beside findingFingerprint so a module can derive the fingerprint a
+// tail reviewer's row carries from that reviewer's step output, exactly as this writer does.
+export { findingFingerprint, splitLocation } from '@haive/shared/step/review';
 import { and, eq, inArray, lt } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { Database, DbTx } from '@haive/database';
@@ -51,20 +53,6 @@ export function parseLineRange(lines: string | number | undefined | null): {
   const start = Number(matched[1]);
   const end = matched[2] != null ? Number(matched[2]) : start;
   return { start, end };
-}
-
-/** Split a `path:line` or `path:line:col` reference into its parts. Reviewers that
- *  carry no separate line field (07b's `file`, 08d's `location`) pack it in here.
- *  A location that is a URL rather than a file keeps its whole value as the path. */
-export function splitLocation(location: string | undefined | null): {
-  path: string;
-  lines: string | null;
-} {
-  const raw = (location ?? '').trim();
-  if (!raw || /^https?:\/\//i.test(raw)) return { path: raw, lines: null };
-  const matched = raw.match(/^(.*?):(\d+(?:-\d+)?)(?::\d+)?$/);
-  if (!matched?.[1]) return { path: raw, lines: null };
-  return { path: matched[1], lines: matched[2] ?? null };
 }
 
 export interface RecordableFinding {

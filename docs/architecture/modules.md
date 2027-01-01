@@ -667,8 +667,11 @@ and `Insight` DTO types. A module step imports prompt containment and scope text
 `REPO_IS_DATA_AUTHORING_LINES`, `REPO_IS_DATA_ANSWER_LINES`, `fencedAgentBlock`, `balanceFences`,
 `SCOPE_BOUNDARY` and `INSIGHTS_INSTRUCTION`. This entry is portable and imports no Node runtime.
 For changed-file formatting, coverage, line notes, the empty-change guard and finding identity,
-import `changedFilesBlock`, `fileCoverage`, `parseChangedLineRanges`, `assertReviewableChange`
-and `findingFingerprint` from `@haive/shared/step/review`. The review entry is server-only because
+import `changedFilesBlock`, `fileCoverage`, `parseChangedLineRanges`, `assertReviewableChange`,
+`findingFingerprint` and `splitLocation` from `@haive/shared/step/review`. `splitLocation` is the
+`path:line` split the worker's review-findings writer applies to 07b's `file` and 08d's `location`
+before fingerprinting. A module joins 07b's `issues` to their rows with it, under reviewer id
+`validator`. 08d's output findings carry no reviewer id, so join them on their `fingerprints` field. The review entry is server-only because
 fingerprinting uses `node:crypto`; its default line-range cap remains 20, and the worker collector's
 file cap remains 100. These helpers perform no database or git work.
 
