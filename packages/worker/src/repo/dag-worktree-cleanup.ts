@@ -87,35 +87,30 @@ async function releaseIssue(
       payload?.worktreePath === expectedPath &&
       payload.issueKey === issue.issueKey,
   );
-  const legacy = !intents.length;
-  if (legacy && prior.some((e) => e.payload?.reused === 'worktree'))
-    return kept('pre_existing_worktree');
-  let ownsBranch = legacy
-    ? !prior.some((e) => e.payload?.reused === 'branch')
-    : prior.some(
-        (e) =>
-          e.eventType === 'dag_issue.branch_created' && e.payload?.worktreePath === expectedPath,
-      );
+  // Older tasks could adopt a checkout without recording it. A published path alone
+  // therefore grants no authority over either the directory or the branch.
+  if (!intents.length) return kept('unconfirmed_owner');
+  let ownsBranch = prior.some(
+    (e) => e.eventType === 'dag_issue.branch_created' && e.payload?.worktreePath === expectedPath,
+  );
 
   // A later task can adopt the path after cancellation commits but before teardown runs.
   if (await sharedPath(db, taskId, expectedPath)) return kept('shared');
 
   if (worktreePath && !gone) {
-    if (!legacy) {
-      const dir = await lstatNoFollow(root, splitWorktreePath(worktreePath)!.rel, {
-        strict: true,
-        bigint: true,
-      });
-      if (dir?.kind !== 'directory') return kept('checkout_changed');
-      const intent = intents.find(
-        ({ payload }) =>
-          payload?.dev === String(dir.stats.dev) &&
-          payload.ino === String(dir.stats.ino) &&
-          payload.birthtimeNs === String(dir.stats.birthtimeNs),
-      );
-      if (!intent) return kept('checkout_changed');
-      ownsBranch ||= intent.payload?.createBranch === true;
-    }
+    const dir = await lstatNoFollow(root, splitWorktreePath(worktreePath)!.rel, {
+      strict: true,
+      bigint: true,
+    });
+    if (dir?.kind !== 'directory') return kept('checkout_changed');
+    const intent = intents.find(
+      ({ payload }) =>
+        payload?.dev === String(dir.stats.dev) &&
+        payload.ino === String(dir.stats.ino) &&
+        payload.birthtimeNs === String(dir.stats.birthtimeNs),
+    );
+    if (!intent) return kept('checkout_changed');
+    ownsBranch ||= intent.payload?.createBranch === true;
     if (
       !(await isWorktreeRegistered(root, worktreePath)) ||
       !(await worktreesHoldingBranch(root, `refs/heads/${branch}`)).includes(worktreePath)
@@ -152,7 +147,6 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
       inArray(schema.taskEvents.eventType, [
         'dag_issue.worktree_create',
         'dag_issue.branch_created',
-        'dag_issue.worktree_reused',
         'dag_issue.worktree_cleanup',
       ]),
     ),

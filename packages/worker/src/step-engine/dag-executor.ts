@@ -329,13 +329,6 @@ async function createIssueWorktree(
   await pruneWorktreesBeforeAdd(ctx.repoPath);
   if (await isWorktreeRegistered(ctx.repoPath, worktreePath)) {
     await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
-    await ownedDagWrite(pass.db, pass.current.id, (tx) =>
-      tx.insert(schema.taskEvents).values({
-        taskId: ctx.taskId,
-        eventType: 'dag_issue.worktree_reused',
-        payload: { issueId: issue.id, branch: branchName, reused: 'worktree' },
-      }),
-    );
   } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
     const rel = relUnder(ctx.repoPath, worktreePath);

@@ -1283,13 +1283,30 @@ describe('DAG branches shadowed by tags', () => {
     expect(await git('branch', '--list', 'feature--A', 'feature--B')).toBe('');
   });
 
+  it('reports and keeps a pre-deploy checkout and a branch without ownership records', async () => {
+    const h = await startCoders();
+    const dir = h.rows[0]!.worktreePath;
+    await writeFile(path.join(dir, 'personal'), 'keep');
+    await git('worktree', 'remove', h.rows[1]!.worktreePath);
+    const fake = await taskFor(h.rows, 'running');
+    expect.soft(await git('branch', '--list', 'feature--B')).toContain('feature--B');
+    expect
+      .soft(
+        fake.rows(schema.taskEvents).filter((e) => e.eventType === 'dag_issue.worktree_cleanup'),
+      )
+      .toMatchObject(
+        h.rows.map(() => ({
+          payload: { cause: 'unconfirmed_owner', removed: false, branchDeleted: false },
+        })),
+      );
+    expect(await readFile(path.join(dir, 'personal'), 'utf8')).toBe('keep');
+  });
+
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {
-    const dir = path.join(root, '.haive/worktrees/feature--E');
-    await git('worktree', 'add', '-b', 'feature--E', dir);
-    const h = fixture([
-      issue('E', { worktreePath: dir, mergeStatus: 'clean', mergedAt: new Date() }),
-    ]);
-    h.ctx.repoPath = root;
+    const h = await startCoders();
+    const dir = h.rows[0]!.worktreePath;
+    for (const row of h.rows)
+      Object.assign(row, { outcome: 'completed', mergeStatus: 'clean', mergedAt: new Date() });
     h.levels[0].checkpointedAt = new Date();
     const real = vi.mocked(gitRun).getMockImplementation()!;
     vi.mocked(gitRun).mockImplementation(async (...args) =>
@@ -1298,10 +1315,13 @@ describe('DAG branches shadowed by tags', () => {
     expect((await h.run()).resolved).toBe(true);
     await useRealGit();
     expect(await git('worktree', 'list', '--porcelain')).toContain(dir);
-    await taskFor(h.rows, 'completed');
+    await taskFor(h.rows, 'completed', h.events);
+    expect(await git('worktree', 'list', '--porcelain')).toContain(
+      'worktree ' + integrationFixture.path + '\n',
+    );
     expect(await git('worktree', 'list', '--porcelain')).not.toContain(dir);
     expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
-    expect(await git('rev-parse', 'feature--E')).toBe(integrationTip);
+    expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
   });
 
   it('attaches the existing issue and forks a new one from the integration branch', async () => {
