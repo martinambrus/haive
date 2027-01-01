@@ -513,7 +513,9 @@ fix request closes the round, after a usable DAG re-review, and when the workflo
 `re_raised` when the same reviewer flags the same normalised path, or any path for a whole-reviewer target (its parsed
 seat output, the validator's output, or `review_findings` rows written in the current START), or the same check sends
 the round back (`fix_loop.requested`), `not_re_raised` only when that check or reviewer seat finished the round with readable
-output, and `not_checked` otherwise: skipped, failed, cancelled or unreadable seats, a result left from an earlier round,
+output, and `not_checked` otherwise. An incomplete 08c2 step or invocation leaves both the audit check and the
+code-auditor seat unchecked, while recovered findings still count as `re_raised`. Other unchecked cases include
+skipped, failed, cancelled or unreadable seats, a result left from an earlier round,
 and a review or audit step replaced by a task type (no physical row). Targets raised but not predicted are listed as
 `raised`, and the stored score keeps the first 3 of them (as many as an entry shows), with `unpredictedOmitted` counting the
 rest so the entry still states how many there were. When a seat's findings insert was lost, its parsed output supplies the

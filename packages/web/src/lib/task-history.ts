@@ -119,6 +119,11 @@ function findingHeadline(found: Row[], activity: string): string {
   return `${activity} found ${count} ${noun}${severities[0] ? ` (highest severity: ${severities[0]})` : ''}.`;
 }
 
+// Only incomplete spec audits belong in the implementation history.
+function incompleteSpecAudit(step: HistoryStep): boolean {
+  return step.stepId === '04a-spec-audit' && row(step.output).incomplete === true;
+}
+
 /** Deliberately generated headlines, never clipped finding/recap prose. Detail
  * belongs in the linked step; these messages describe the work and its outcome. */
 function outcome(
@@ -153,7 +158,7 @@ function outcome(
   }
   // A cut or partly unusable audit reply keeps the findings it recovered, so only an
   // audit with none says the report could not be read.
-  if (output.audited === true && output.incomplete === true) {
+  if (incompleteSpecAudit(step) || (output.audited === true && output.incomplete === true)) {
     return {
       message: found.length
         ? `Audit incomplete; ${found.length} ${found.length === 1 ? 'finding' : 'findings'} recovered from a partial report.`
@@ -372,6 +377,7 @@ export function buildTaskHistory(
     .flatMap((step) => {
       if (
         (!IMPLEMENTATION_STEPS.has(step.stepId) &&
+          !incompleteSpecAudit(step) &&
           !step.isPinnedFixTarget &&
           !step.outputRoles?.some((role) => Object.values(STEP_ROLES).includes(role))) ||
         !['done', 'failed'].includes(step.status) ||

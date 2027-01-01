@@ -37,7 +37,7 @@ import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_LINES, fencedDebtBlock, safeKey, safeTitle } from '../_untrusted-repo.js';
 import { appAuthPromptLines, type AppLoginOutcome } from './_app-auth.js';
-import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
+import { parseReviewJson, selectAgentReport } from './_agent-json.js';
 import {
   assertReviewableChange,
   changedFilesBlock,
@@ -532,18 +532,14 @@ export function hasObservation(text: unknown): boolean {
 export type Verdict = 'reproduced' | 'not_reproduced' | 'could_not_test';
 
 export function verifyVerdicts(raw: unknown): Map<number, Verdict> {
-  // parseAgentJson with our OWN key gate, not parseReviewJson: that one admits only
+  // Use our own key gate here because parseReviewJson admits only
   // candidates carrying `verdict` or `findings` — a reviewer's report shape — and a
   // verifier emits neither, so it would reject every valid verdict. Same reason 08c's
   // isRefuted gates on `refuted` itself.
-  const parsed = parseAgentJson(raw, (candidate) => {
-    if (!hasAnyKey(candidate, ['verdicts'])) return null;
-    const r = verifySchema.safeParse(candidate);
-    return r.success ? r.data : null;
-  });
+  const parsed = verifySchema.safeParse(selectAgentReport(raw, ['verdicts']));
   const out = new Map<number, Verdict>();
-  if (!parsed) return out;
-  for (const v of parsed.verdicts) {
+  if (!parsed.success) return out;
+  for (const v of parsed.data.verdicts) {
     // First verdict for a position wins. A verifier that answers twice for one finding has
     // contradicted itself, and taking the later answer would let a stray repeat overwrite a
     // reproduction.

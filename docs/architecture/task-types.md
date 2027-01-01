@@ -436,6 +436,8 @@ flag if any entry lacks nonblank `issue` text. 08c2 retains the object entries. 
 and task history then count the recovered findings rather than say the report could not
 be read.
 
+The spec audit (04a) sets `incomplete: true` for unreadable, repaired or mixed reports and keeps recovered findings. 05a shows the warning and waits for a person before gate 1, even on a revise round.
+
 ## Discovery and requirements data roles
 
 `haive.discovery@1` (03) declares `{summary: string, relevantKbIds: string[], source?: string}`.

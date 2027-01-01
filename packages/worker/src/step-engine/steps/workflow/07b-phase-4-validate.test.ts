@@ -60,6 +60,27 @@ import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 
 describe('parseValidatorOutput', () => {
+  const draft = '{"verdict":"VALID"}\n';
+
+  it('rejects an invalid final report after a clean draft', () => {
+    expect(parseValidatorOutput(draft + '{"verdict":"ISSUES_FOUND","issues":[{}]}')).toBeNull();
+    expect(parseValidatorOutput(draft + '{"issues":[]}')).toBeNull();
+  });
+
+  it('uses a valid final report after a clean draft', () => {
+    const final = '{"verdict":"ISSUES_FOUND","issues":[{"description":"stale caller"}]}';
+    expect(parseValidatorOutput(draft + final)).toMatchObject({
+      verdict: 'ISSUES_FOUND',
+      issues: [{ description: 'stale caller' }],
+    });
+  });
+
+  it('keeps a valid report when a supplementary block follows it', () => {
+    expect(parseValidatorOutput('{"verdict":"VALID"}\n{"dimensions":[]}')).toMatchObject({
+      verdict: 'VALID',
+    });
+  });
+
   it('parses a report followed by the final fenced JSON', () => {
     const raw = [
       '## Validation report',

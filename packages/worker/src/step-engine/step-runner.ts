@@ -5114,12 +5114,18 @@ async function advanceStepWithinNonce(
         // (e.g. 06b's single-agent decision).
         // A gate decision is always the person's.
         const isGateForm = persistedSchema.fields.some((f) => f.id === FIX_LOOP_ACTION_FIELD);
+        // A task-type preset can submit 05a even when the form omits autoSubmit.
+        // The person must see an incomplete audit before the spec reaches gate 1.
+        const incompleteSpecAudit =
+          meta.id === '05a-resolve-spec-warnings' &&
+          (detected as { auditIncomplete?: boolean } | null)?.auditIncomplete === true;
         if (
           // A plain manual Retry set pauseFormOnRetry to force this step to STOP at
           // its form even under auto-continue — suppress every auto-submit variant
           // (pre-answer / reuse / zero-field / step defaults / form autoSubmit) so the
           // user can inspect and edit. Cleared on park below (one-shot).
           !isGateForm &&
+          !incompleteSpecAudit &&
           !insightApprovalRequired &&
           !current.pauseFormOnRetry &&
           !meta.alwaysWaitForUser &&

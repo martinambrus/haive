@@ -31,6 +31,7 @@ interface AuditFinding {
 }
 
 interface SpecAuditApply {
+  incomplete?: boolean;
   findings: AuditFinding[];
 }
 
@@ -93,26 +94,30 @@ const AUDIT_KEYS = ['findings'] as const;
 /** Parse the auditor findings into the same shape 05 emits so 05a consumes them
  *  unchanged (dimension / severity high|medium / comment).
  *
- *  An empty array means "the spec is clean", so the auditor's own object has to be the
- *  one that is read: anchoring on the first fenced JSON would let a spec snippet the
- *  auditor quoted report a clean spec while its real findings went unseen. */
-export function parseSpecAuditFindings(raw: unknown): AuditFinding[] {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
-      const findings = candidate.findings;
-      if (!Array.isArray(findings)) return null;
-      return findings
-        .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-        .map((f) => ({
-          dimension: typeof f.dimension === 'string' ? f.dimension : undefined,
-          // Report-only step: an unrecognised severity lands on medium, never on the
-          // blocking tier, so a typo cannot force a spec revision.
-          severity: coerceReviewSeverity(f.severity, 'medium'),
-          comment: typeof f.comment === 'string' ? f.comment : '',
-        }));
-    }) ?? []
+ *  Only a readable empty array means "the spec is clean". Anchoring on the first
+ *  fenced JSON would let a spec snippet the auditor quoted report a clean spec
+ *  while its real findings went unseen. */
+function parseSpecAuditReport(raw: unknown): SpecAuditApply {
+  // Select before checking the list so a malformed final report replaces a clean draft.
+  const report = parseAgentJson(raw, (candidate, repaired) =>
+    hasAnyKey(candidate, AUDIT_KEYS) ? { findings: candidate.findings, repaired } : null,
   );
+  if (!report || !Array.isArray(report.findings)) return { incomplete: true, findings: [] };
+
+  // Only a finding with a problem statement gives the corrector something to validate.
+  const findings: AuditFinding[] = [];
+  for (const f of report.findings) {
+    if (!hasAnyKey(f, ['comment']) || typeof f.comment !== 'string' || !f.comment.trim()) continue;
+    findings.push({
+      dimension: typeof f.dimension === 'string' ? f.dimension : undefined,
+      // Report-only step: an unrecognised severity lands on medium, never on the
+      // blocking tier, so a typo cannot force a spec revision.
+      severity: coerceReviewSeverity(f.severity, 'medium'),
+      comment: f.comment,
+    });
+  }
+  const incomplete = report.repaired || findings.length !== report.findings.length;
+  return { findings, ...(incomplete ? { incomplete: true } : {}) };
 }
 
 export const specAuditStep: StepDefinition<SpecAuditDetect, SpecAuditApply> = {
@@ -173,6 +178,6 @@ export const specAuditStep: StepDefinition<SpecAuditDetect, SpecAuditApply> = {
   },
 
   async apply(_ctx, args): Promise<SpecAuditApply> {
-    return { findings: parseSpecAuditFindings(args.llmOutput ?? null) };
+    return parseSpecAuditReport(args.llmOutput);
   },
 };

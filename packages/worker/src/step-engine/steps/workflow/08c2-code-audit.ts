@@ -88,9 +88,9 @@ export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
   return parseCodeAuditResult(raw)?.findings ?? null;
 }
 
-// Fix-attempt scoring reads recovered findings. Gate 2 also needs to know whether
+// Gate 2 and fix-attempt scoring both need the recovered findings and whether
 // the parser had to repair a reply that may have lost later findings.
-function parseCodeAuditResult(
+export function parseCodeAuditResult(
   raw: unknown,
 ): { findings: AuditFinding[]; incomplete: boolean } | null {
   // Accept every candidate that names `findings`, a list or not, so a final report whose

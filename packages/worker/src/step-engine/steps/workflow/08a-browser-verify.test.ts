@@ -132,6 +132,28 @@ import {
 } from './08a-browser-verify.js';
 
 describe('parseBrowserTestOutput', () => {
+  const draft = '{"passed":true}\n';
+
+  it('rejects an invalid final report after a clean draft', () => {
+    expect(parseBrowserTestOutput(draft + '{"passed":false,"failures":[{}]}')).toBeNull();
+    expect(parseBrowserTestOutput(draft + '{"failures":[]}')).toBeNull();
+  });
+
+  it('uses a valid final report after a clean draft', () => {
+    const final = '{"passed":false,"failures":[{"description":"save failed"}]}';
+    expect(parseBrowserTestOutput(draft + final)).toMatchObject({
+      passed: false,
+      failures: [{ description: 'save failed' }],
+    });
+  });
+
+  it('keeps a valid report when a supplementary block follows it', () => {
+    const report = '{"passed":false,"failures":[{"description":"x"}]}';
+    expect(parseBrowserTestOutput(report + '\n{"screenshots":[]}')).toMatchObject({
+      passed: false,
+    });
+  });
+
   it('parses a fenced tester verdict', () => {
     const raw =
       'tested\n```json\n{"passed":false,"failures":[{"description":"button invisible","evidence":"a.tsx:10"}],"visual_verdict":"UNSTYLED","notes":"x"}\n```';

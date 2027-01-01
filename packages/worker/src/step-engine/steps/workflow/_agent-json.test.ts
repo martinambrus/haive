@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
-import { parseSpecAuditFindings } from './04a-spec-audit.js';
+import { specAuditStep } from './04a-spec-audit.js';
 import { parseCodeAuditFindings } from './08c2-code-audit.js';
 import { parseSimplifierOutput, parseFixupOutput } from './07a-code-simplify.js';
 import {
@@ -65,12 +65,15 @@ describe('parseReviewJson', () => {
 // One case per parser that used to read the quoted evidence as the agent's answer.
 // Each assertion is the finding, fix, failure or test that would otherwise vanish.
 describe('an agent’s quoted JSON never stands in for its report', () => {
-  it('04a spec audit reports the gap, not a clean spec', () => {
-    const f = parseSpecAuditFindings(
-      quoted('{"findings":[{"dimension":"gap","severity":"high","comment":"no rollback"}]}'),
+  const audit = (llmOutput: string) => specAuditStep.apply({} as never, { llmOutput } as never);
+
+  it('04a spec audit reports the gap, not a clean spec', async () => {
+    const raw = quoted(
+      '{"findings":[{"dimension":"gap","severity":"high","comment":"no rollback"}]}',
     );
-    expect(f).toHaveLength(1);
-    expect(f[0]!.severity).toBe('high');
+    await expect(audit(raw)).resolves.toEqual({
+      findings: [{ dimension: 'gap', severity: 'high', comment: 'no rollback' }],
+    });
   });
 
   it('08c2 code audit reports the defect, not clean code', () => {
@@ -129,8 +132,8 @@ describe('an agent’s quoted JSON never stands in for its report', () => {
     ).toEqual(['a.spec.ts']);
   });
 
-  it('a quoted object alone yields each parser’s empty/failed result', () => {
-    expect(parseSpecAuditFindings(EVIDENCE)).toEqual([]);
+  it('a quoted object alone yields each parser’s empty/failed result', async () => {
+    await expect(audit(EVIDENCE)).resolves.toEqual({ incomplete: true, findings: [] });
     expect(parseCodeAuditFindings(EVIDENCE)).toEqual([]);
     expect(parseSimplifierOutput(EVIDENCE)).toBeNull();
     expect(parseValidatorOutput(EVIDENCE)).toBeNull();

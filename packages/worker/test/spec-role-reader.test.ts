@@ -263,6 +263,34 @@ describe('converted stage consumers use their original fallback operators', () =
     const out = await gate1SpecApprovalStep.detect!(ctx);
     expect(out).toMatchObject(await oldGateInputs(ctx));
   });
+  it.each([{ findings: [] }, { findings: [{ severity: 'high', comment: 'missing rollback' }] }])(
+    '05a shows an incomplete audit separately from the recovered findings (%#)',
+    async ({ findings }) => {
+      const { ctx, put, fake } = fixture();
+      put(SPEC_ROLES.draft, { spec: 'draft' });
+      fake.insert(schema.taskSteps, {
+        id: randomUUID(),
+        taskId,
+        stepId: '04a-spec-audit',
+        round: 0,
+        status: 'done',
+        output: { incomplete: true, findings },
+      });
+      expect(await resolveSpecWarningsStep.shouldRun!(ctx)).toBe(true);
+      const detected = await resolveSpecWarningsStep.detect!(ctx);
+      expect(detected.findings).toEqual(
+        findings.length ? ['[HIGH] general: missing rollback'] : [],
+      );
+      expect(detected.hasAuditFindings).toBe(findings.length > 0);
+      const form = resolveSpecWarningsStep.form!(ctx, detected)!;
+      expect(form.description).toMatch(/spec audit is incomplete/i);
+      const action = form.fields.find((field) => field.id === 'action');
+      expect(
+        action?.type === 'radio' && action.options.some((option) => option.value === 'agent'),
+      ).toBe(findings.length > 0);
+    },
+  );
+
   it('05a still falls back to the draft for an empty checked spec', async () => {
     const { ctx, put } = fixture();
     put(SPEC_ROLES.draft, { spec: 'draft' });

@@ -1040,6 +1040,14 @@
     "reason": "05 producer identity, CLI seat, own budget and own-step replay stay physical; only its upstream draft read uses the port."
   },
   {
+    "file": "packages/worker/src/step-engine/step-runner.ts",
+    "symbol": "advanceStepWithinNonce.runPipeline.incompleteSpecAudit",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "05a-resolve-spec-warnings",
+    "count": 1,
+    "reason": "The 05a form must stop on its own incomplete audit detection even with a preset. This is physical form control."
+  },
+  {
     "file": "packages/worker/src/step-engine/steps/workflow/05a-resolve-spec-warnings.ts",
     "symbol": "import",
     "context": "import",
@@ -4836,7 +4844,7 @@
     "symbol": "completedTargets",
     "context": "EqualsEqualsEqualsToken",
     "value": "08c2-code-audit",
-    "count": 2,
+    "count": 3,
     "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
   },
   {
