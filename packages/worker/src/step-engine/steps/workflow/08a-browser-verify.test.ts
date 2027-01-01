@@ -595,6 +595,10 @@ describe('08a live browser bring-up in detect', () => {
           (url) => `node /opt/browser-probe-connect.js ${shellQuote(url)}`,
         ),
       );
+      // The probe's own navigation timeout starts only after it connects, so the
+      // preparation exec needs headroom past it to receive a timed-out report.
+      for (const [, , options] of m.runnerExec.mock.calls)
+        expect(options).toMatchObject({ timeoutMs: 60_000 });
     },
   );
 
