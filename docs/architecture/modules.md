@@ -1153,6 +1153,17 @@ identifier, requires the usual task-step/owner binding, and needs no surviving w
 No plan returns an empty list. Historical and unlanded issues retain null receipts;
 null never proves a comment-only repair.
 
+`readDagIssueMergeTreeDiff({issueKey, maxEntries?, maxBytes?, timeoutMs?})` derives
+M^1..M from the same task-bound receipt and returns the complete changed-path list
+through `readScanTreeDiff`. Rename detection is disabled, with the same entry, byte
+and time bounds and whole-read refusals. Use this list to discover every path before
+requesting line diffs; findings' named paths alone cannot prove comment-only changes.
+Both issue diff services share receipt validation and first-parent derivation.
+
+Receipts cover only DAG issue merges. Fix-round edits through step 07 in DAG mode
+and a person's commits have no receipts. Receipts do not describe the whole task's
+change, and an empty merge delta never proves a comment-only repair.
+
 `readDagIssueMergeLineDiff({issueKey, paths, ...bounds})` looks up that same task's
 receipt, requires `clean` or `resolved` and a two-parent merge commit M, then delegates
 the literal named paths to `readScanLineDiff` with base M^1 and target M. All existing

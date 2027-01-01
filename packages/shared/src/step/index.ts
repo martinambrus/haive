@@ -1142,6 +1142,10 @@ export interface DagIssueMergeReceipt {
 export interface StepHostServices {
   /** Latest DAG plan of the captured task; historical/unlanded receipts remain null. */
   readDagIssueMerges(): Promise<DagIssueMergeReceipt[]>;
+  /** Complete changed paths for M^1..M, with scan tree-diff bounds and whole-read refusals. */
+  readDagIssueMergeTreeDiff(
+    input: Omit<ScanTreeDiffInput, 'base' | 'target'> & { issueKey: string },
+  ): Promise<ScanGitRead<ScanTreeChange[]>>;
   /** Derives M^1..M from this task's issue receipt; uses scan line-diff bounds/refusals. */
   readDagIssueMergeLineDiff(
     input: Omit<ScanLineDiffInput, 'base' | 'target'> & { issueKey: string },
