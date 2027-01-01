@@ -871,7 +871,8 @@ deletion waits out a boot in progress, stops its editor, and removes its user-da
 session through the worker's repository resource cleanup job. If removing the repository volume
 fails, the job logs its name and a classified reason, clears the session and finishes unrelated
 cleanup. It leaves the cleanup row for the [bounded repository cleanup sweep](worker-restarts.md)
-without refunding the attempt. Repository editors keep the same
+without refunding the attempt. The same retry applies when a runner collision prevents
+volume removal. Repository editors keep the same
 read-only git-data boundary as task editors (`repoGitDataBoundary`), since code-server extensions
 and workspace tasks execute repository code; the repository Terminal remains the surface for git
 commits and pushes.

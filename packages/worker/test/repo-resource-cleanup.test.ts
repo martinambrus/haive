@@ -54,7 +54,7 @@ vi.mock('../src/sandbox/app-runner.js', async (importOriginal) => ({
   killTaskAppRunners: h.killApp,
 }));
 
-import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
+import { RunnerCollisionError, RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { processTaskJob } from '../src/queues/task-queue.js';
 
 const TEMPLATE = '00000000-0000-4000-8000-0000000000c1';
@@ -300,15 +300,17 @@ describe('repository resource cleanup', () => {
       expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
     });
 
-    it('continues best-effort session cleanup and drops the row for other editor errors', async () => {
+    it('clears the session and retains the row after a repository editor collision', async () => {
       const fake = withRows();
-      h.killRepoIde.mockRejectedValueOnce(new Error('other teardown error'));
+      h.killRepoIde.mockRejectedValueOnce(new RunnerCollisionError('fixture-editor'));
 
       await expect(
         cleanup({ taskIds: [], envTemplateIds: [], cleanupId: ROW }),
       ).resolves.toBeUndefined();
 
       expect(h.del).toHaveBeenCalledTimes(1);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+      await cleanup({ taskIds: [], envTemplateIds: [], cleanupId: ROW });
       expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
     });
 
