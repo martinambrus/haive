@@ -10,7 +10,6 @@ import {
   logger,
   type RuntimeAccessPayload,
 } from '@haive/shared';
-import { withToolOutput } from '../tool-output-error.js';
 import { getDb } from '../db.js';
 import { getBullRedis, getRedis } from '../redis.js';
 import { pendingDatabaseRestore } from '../repo/database-restore.js';
@@ -21,7 +20,7 @@ import {
   isBootCommandError,
   serializeBootError,
 } from '../sandbox/boot-failure.js';
-import { rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
+import { AppRunnerRemovalError, rethrowRelaunchFailure } from '../sandbox/app-relaunch-error.js';
 import { resolveTaskDirectAccess } from '../sandbox/_browser-access.js';
 import {
   appRunnerHandleForTask,
@@ -325,11 +324,7 @@ async function replaceAppRunner(
     removalGuard(() =>
       remove().catch((cause: unknown) => {
         if (!isBootCommandError(cause)) throw cause;
-        if (cause instanceof Error && Object.isExtensible(cause)) withToolOutput(cause);
-        const container = appRunnerName(taskId);
-        throw Object.assign(new Error(`Could not remove app runner ${container}`, { cause }), {
-          bootDetails: { reason: 'app_start_failed', container },
-        });
+        throw new AppRunnerRemovalError(appRunnerName(taskId), cause);
       }),
     );
   const handle = await withRunnerReplacement(taskId, () =>
