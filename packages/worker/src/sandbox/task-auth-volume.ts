@@ -2248,12 +2248,15 @@ async function writeMcpFileIntoTaskVolumeUnlocked(
   // file is root-owned for the microseconds before the chown, where `rtk init` and a string
   // of `mcp add` calls hold it for seconds. The leading repair still runs, because a volume
   // an older task left root-owned would otherwise fail the write itself.
+  const tmp = `${containerPath}.haive-tmp`;
   const script = [
     'set -e',
     `mkdir -p ${shellQuote(relDir)}`,
     repairOwnership(home),
-    `cat > ${shellQuote(containerPath)}`,
+    `cat > ${shellQuote(tmp)}`,
+    `[ "$(wc -c < ${shellQuote(tmp)})" -eq ${Buffer.byteLength(content)} ] || { rm -f ${shellQuote(tmp)}; exit 1; }`,
     `chown -R ${SANDBOX_UID}:${SANDBOX_GID} ${shellQuote(home)}`,
+    `mv ${shellQuote(tmp)} ${shellQuote(containerPath)}`,
   ].join('\n');
 
   const result = await runner.run({

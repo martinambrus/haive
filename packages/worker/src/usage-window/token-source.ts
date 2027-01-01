@@ -133,6 +133,7 @@ export async function writeVolumeFile(
     'set -e',
     `mkdir -p "$(dirname ${shellQuote(target)})"`,
     `cat > ${shellQuote(tmp)}`,
+    `[ "$(wc -c < ${shellQuote(tmp)})" -eq ${Buffer.byteLength(content)} ] || { rm -f ${shellQuote(tmp)}; exit 1; }`,
     `chown 1000:1000 ${shellQuote(tmp)}`,
     `chmod 600 ${shellQuote(tmp)}`,
     `mv ${shellQuote(tmp)} ${shellQuote(target)}`,

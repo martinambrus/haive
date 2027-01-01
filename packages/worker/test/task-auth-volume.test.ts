@@ -2252,7 +2252,7 @@ describe('writeMcpFileIntoTaskVolume', () => {
 
   it('writes into the volume rather than binding over it', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
-    const content = JSON.stringify({ env: { TOKEN: randomBytes(24).toString('hex') } });
+    const content = JSON.stringify({ env: { TOKEN: randomBytes(24).toString('hex') + 'é' } });
     await writeMcpFileIntoTaskVolume('taskagy-0000', 'antigravity', configPath, content, runner);
     const call = runner.runCalls[0]!;
     expect(call.mounts).toEqual([
@@ -2260,9 +2260,53 @@ describe('writeMcpFileIntoTaskVolume', () => {
     ]);
     expect(call.stdinPrompt === content).toBe(true);
     expect(call.cmd.some((part) => part.includes(content))).toBe(false);
-    expect(call.cmd[2]).toContain(`cat > '${configPath}'`);
+    expect(call.cmd[2]).toContain(`cat > '${configPath}.haive-tmp'`);
+    expect(call.cmd[2]).toContain(
+      `"$(wc -c < '${configPath}.haive-tmp')" -eq ${Buffer.byteLength(content)}`,
+    );
+    expect(call.cmd[2]).toContain(`mv '${configPath}.haive-tmp' '${configPath}'`);
     expect(call.cmd[2]).toContain('chown -R 1000:1000');
   });
+
+  it.each(['empty', 'short', 'oversized'])(
+    'refuses %s MCP stdin and preserves the live file',
+    async (kind) => {
+      const dir = mkdtempSync(join(tmpdir(), 'haive-mcp-stdin-'));
+      try {
+        const target = join(dir, 'mcp_config.json');
+        const prior = randomBytes(24).toString('hex');
+        const content = randomBytes(24).toString('hex') + 'é';
+        writeFileSync(target, prior);
+        const runner = makeRunner({ preExistingVolumes: [taskVol] });
+        runner.run = async (options) => {
+          const script = options.cmd[2]!.replaceAll('/home/node/.gemini/antigravity-cli', dir);
+          const input =
+            kind === 'empty' ? '' : kind === 'short' ? content.slice(0, -1) : content + 'x';
+          const result = spawnSync('sh', ['-c', script], { input });
+          return {
+            exitCode: result.status,
+            stdout: '',
+            stderr: '',
+            durationMs: 1,
+            timedOut: false,
+          };
+        };
+        expect(
+          await writeMcpFileIntoTaskVolume(
+            'taskagy-0000',
+            'antigravity',
+            configPath,
+            content,
+            runner,
+          ),
+        ).toBe(false);
+        expect(readFileSync(target, 'utf8') === prior).toBe(true);
+        expect(existsSync(target + '.haive-tmp')).toBe(false);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('refuses a path outside the auth mount instead of writing it somewhere unmounted', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
