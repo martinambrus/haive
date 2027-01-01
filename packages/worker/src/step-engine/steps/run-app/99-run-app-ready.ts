@@ -79,6 +79,8 @@ export interface RunAppReadyDetect {
   /** A failed ensure also leaves mode 'none'. Older parked forms lack this distinction. */
   runtimeFailed?: boolean;
   restoreRefusal?: string;
+  /** A failed runtime ensure hides the panel but must preserve a pending desktop retry. */
+  browserAvailable?: boolean;
   /** Drives the in-app VNC panel (BrowserVncPanel); offered when direct access is not in use.
    *  `mailpitUrl` is the DDEV project's mail catcher; OPTIONAL because detect_output is
    *  persisted and only rebuilt when null, so a step parked before the field existed
@@ -173,31 +175,25 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
-      // A failed start can leave VNC reachable without Chromium. Retry that start
-      // on refresh, but never navigate away from the user's page.
+      // A failed start can leave VNC reachable without Chromium. A retry opens
+      // the app in the new browser, while a working browser keeps the user's page.
       const openDesktop = !directAccess && !desktopReady;
       if (openDesktop && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
         desktopReady = true;
-        if (!ctx.appSessionReopen) {
-          await runnerExec(
-            runtime.handle,
-            `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
-            {
-              timeoutMs: 60_000,
-            },
-          );
-        }
+        await runnerExec(
+          runtime.handle,
+          `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
+          { timeoutMs: 60_000 },
+        );
       } else if (openDesktop && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
         desktopReady = true;
-        if (!ctx.appSessionReopen) {
-          await appRunnerExec(
-            runtime.handle,
-            `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
-            { timeoutMs: 60_000 },
-          );
-        }
+        await appRunnerExec(
+          runtime.handle,
+          `node /opt/browser/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
+          { timeoutMs: 60_000 },
+        );
       }
     } catch (err) {
       if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
@@ -324,19 +320,17 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       }
     }
 
+    const browserAvailable = directAccess || mode === 'host' || desktopReady;
     return {
       mode,
       appUrl,
       runtimeFailed,
       restoreRefusal,
+      browserAvailable: mode === 'none' ? ctx.previousBrowserAvailable : browserAvailable,
       // A parked direct form can switch to VNC without another detect.
       liveBrowser:
         mode !== 'none' && (!directAccess || mode !== 'host')
-          ? {
-              available: directAccess || mode === 'host' || desktopReady,
-              appUrl,
-              mailpitUrl,
-            }
+          ? { available: browserAvailable, appUrl, mailpitUrl }
           : null,
       directChosen,
       directAccess,

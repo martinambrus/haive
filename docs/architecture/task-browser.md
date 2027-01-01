@@ -55,7 +55,7 @@ detect time (`directAccess`). Older forms use `directAccess` for both. While a f
 omits the saved app and Mailpit addresses because their published ports can change.
 Run app keeps Mailpit available. The bridge can retry a failed ensure, start a missing desktop and navigate to the live
 address. The direct panel returns when access resumes, even if it was off at detect time.
-When the commit review reopens, Run app keeps the user's page by skipping navigation.
+When the commit review reopens, Run app keeps the current page or opens the app if the desktop just restarted.
 It restarts the desktop only if the first start failed.
 
 A repository checkout replacement stops the runtime and its browser transport. The panel's

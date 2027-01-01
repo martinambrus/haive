@@ -5516,12 +5516,14 @@ async function advanceStepWithinNonce(
               ? (current.rerunGeneration ?? 0) + 1
               : undefined;
             const notice = reopenFormNotice(applyErr);
+            const ready = detected as RunAppReadyDetect | null;
             const appSession =
               meta.id === '99-run-app-ready'
                 ? {
                     notice,
-                    previousBrowserAvailable: (detected as RunAppReadyDetect | null)?.liveBrowser
-                      ?.available,
+                    // Older parked forms recorded availability only on the panel.
+                    previousBrowserAvailable:
+                      ready?.browserAvailable ?? ready?.liveBrowser?.available,
                   }
                 : undefined;
             const retainedDetection = await holdReopenedForm(

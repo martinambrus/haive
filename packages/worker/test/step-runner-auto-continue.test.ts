@@ -30,6 +30,9 @@ import { resolveSpecWarningsStep } from '../src/step-engine/steps/workflow/05a-r
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
 import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
+import * as appRuntime from '../src/step-engine/steps/workflow/_app-runtime.js';
+import * as appRunner from '../src/sandbox/app-runner.js';
+import * as gitWorkspace from '../src/repo/git-workspace.js';
 import { RuntimeAdmissionDeferredError } from '../src/sandbox/runtime-wait.js';
 import * as gitPush from '../src/repo/git-push.js';
 import * as branchRevert from '../src/project-state/branch-revert.js';
@@ -2428,6 +2431,51 @@ const copiedForms = (state: MockState) =>
   );
 describe('App session stale preview', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([false, true])(
+    'retries a failed desktop after a reopen with a failed runtime ensure (deferred=%s)',
+    async (deferred) => {
+      const state = freshState();
+      Object.assign(state.taskStepRow, { stepId: runAppReadyStep.metadata.id, rerunGeneration: 2 });
+      const step = {
+        ...runAppReadyStep,
+        async apply() {
+          throw new ReopenStepFormError('The edits changed.');
+        },
+      } as StepDefinition;
+      vi.spyOn(gitWorkspace, 'gitWorkspaceStatus').mockResolvedValue('absent');
+      const ensure = vi.spyOn(appRuntime, 'ensureAppServing').mockResolvedValue({
+        mode: 'app-runner',
+        url: 'http://app.local',
+        port: null,
+        handle: { taskId: 'task-1', container: 'app', projectDir: '/app' },
+      });
+      const start = vi.spyOn(appRunner, 'startBrowserDesktop').mockRejectedValue(new Error());
+      expect((await run(state, step)).status).toBe('waiting_form');
+      expect(state.taskStepRow.detectOutput).toMatchObject({ liveBrowser: { available: false } });
+
+      ensure.mockRejectedValueOnce(new Error());
+      expect((await run(state, step, {})).status).toBe('waiting_form');
+      expect(state.taskStepRow.detectOutput).toMatchObject({
+        runtimeFailed: true,
+        liveBrowser: null,
+      });
+      expect(start).toHaveBeenCalledOnce();
+
+      if (deferred) {
+        ensure.mockRejectedValueOnce(new RuntimeAdmissionDeferredError('Waiting for admission'));
+        expect((await run(state, step, {})).status).toBe('deferred');
+      }
+      const result = await run(state, step, deferred ? undefined : {});
+      expect(result.status).toBe('waiting_form');
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(state.taskStepRow.detectOutput).toMatchObject({ liveBrowser: { available: false } });
+      expect(state.taskStepRow.formSchema).toMatchObject({
+        description: expect.stringContaining('browser could not start'),
+      });
+      expect(state.appSessionEvent?.payload).toMatchObject({ previousBrowserAvailable: false });
+    },
+  );
 
   it.each([
     ['Git preview', 'git preview failed'],

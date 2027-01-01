@@ -126,7 +126,7 @@ describe('run-app ready gate runtime bring-up', () => {
   );
 
   it.each(['ddev', 'app-runner'])(
-    'retries a failed %s desktop on reopen without navigating and warns until it starts',
+    'warns until the %s desktop starts on reopen and then navigates to the app',
     async (mode) => {
       m.ensureAppServing.mockResolvedValue({ mode, url: 'http://app.local', handle: {} });
       m.desktop.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error());
@@ -140,13 +140,19 @@ describe('run-app ready gate runtime bring-up', () => {
       const failed = await runAppReadyStep.detect!(reopen);
       expect(failed.liveBrowser?.available).toBe(false);
       expect(runAppReadyStep.form!(ctx, failed)!.description).toContain('browser could not start');
+      expect(m.navigate).not.toHaveBeenCalled();
       const recovered = await runAppReadyStep.detect!(reopen);
       expect(recovered.liveBrowser?.available).toBe(true);
       expect(runAppReadyStep.form!(ctx, recovered)!.description).not.toContain(
         'browser could not start',
       );
       expect(m.desktop).toHaveBeenCalledTimes(3);
-      expect(m.navigate).not.toHaveBeenCalled();
+      expect(m.navigate).toHaveBeenCalledOnce();
+      expect(m.navigate).toHaveBeenCalledWith(
+        {},
+        expect.stringContaining('http://app.local'),
+        expect.anything(),
+      );
     },
   );
 
