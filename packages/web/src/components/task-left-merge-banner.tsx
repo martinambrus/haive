@@ -16,6 +16,7 @@ import { Button, FormError } from '@/components/ui';
 import { useViewerId } from '@/lib/use-viewer-id';
 
 const POLL_MS = 3000;
+const EVENT_READ_TIMEOUT_MS = 10_000;
 export const CANCEL_POLL_LIMIT_MS = 5 * 60_000;
 
 const ABORT_CONFIRM =
@@ -26,6 +27,7 @@ interface TaskLeftMergeBannerProps {
   taskStatus: string;
   ownerId: string;
   pollLimitMs?: number;
+  readTimeoutMs?: number;
 }
 
 /** A cancelled task can leave a merge open in a directory it merged in. Shows each one, and lets the
@@ -41,6 +43,7 @@ function CancelledTaskMerges({
   taskStatus,
   ownerId,
   pollLimitMs = CANCEL_POLL_LIMIT_MS,
+  readTimeoutMs = EVENT_READ_TIMEOUT_MS,
 }: TaskLeftMergeBannerProps) {
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [pollExpired, setPollExpired] = useState(false);
@@ -83,11 +86,19 @@ function CancelledTaskMerges({
 
   useEffect(() => {
     if (!polling) return;
-    const controller = new AbortController();
-    let loading = false;
+    let active: AbortController | undefined;
+    let readTimer: ReturnType<typeof setTimeout>;
+    const abortRead = () => {
+      clearTimeout(readTimer);
+      active?.abort();
+      // The client may never settle, even after abort. Let the next tick try again.
+      active = undefined;
+    };
     const load = async () => {
-      if (loading) return;
-      loading = true;
+      if (active) return;
+      const controller = new AbortController();
+      active = controller;
+      readTimer = setTimeout(abortRead, readTimeoutMs);
       try {
         const data = await api.get<{ events: TaskEvent[] }>(
           `/tasks/${taskId}/events?type=merge.left_committed,merge.left_committed_settled,merge.left_committed_resynced,merge.left_open,merge.left_open_settled,${CANCEL_FINISHED}`,
@@ -97,12 +108,15 @@ function CancelledTaskMerges({
       } catch {
         // The next poll tries again within the same deadline.
       } finally {
-        loading = false;
+        if (active === controller) {
+          clearTimeout(readTimer);
+          active = undefined;
+        }
       }
     };
     const stop = () => {
       clearInterval(timer);
-      controller.abort();
+      abortRead();
     };
     const deadline = setTimeout(() => {
       stop();
@@ -114,7 +128,7 @@ function CancelledTaskMerges({
       clearTimeout(deadline);
       stop();
     };
-  }, [taskId, polling, pollLimitMs, requestNumber]);
+  }, [taskId, polling, pollLimitMs, readTimeoutMs, requestNumber]);
 
   if (banners.length === 0 && !committed && !cleanup) return null;
 

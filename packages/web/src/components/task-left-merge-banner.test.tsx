@@ -12,7 +12,8 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock('@/lib/api-client', () => ({
   api: {
-    get: async (url: string) => (url === '/auth/me' ? { user: { id: h.viewer } } : h.readEvents()),
+    get: async (url: string, signal?: AbortSignal) =>
+      url === '/auth/me' ? { user: { id: h.viewer } } : h.readEvents(signal),
     post: h.post,
   },
 }));
@@ -53,7 +54,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-const render = (pollLimitMs = 7500, taskId = 'task') =>
+const render = (pollLimitMs = 7500, taskId = 'task', readTimeoutMs?: number) =>
   act(async () => {
     root.render(
       <TaskLeftMergeBanner
@@ -61,6 +62,7 @@ const render = (pollLimitMs = 7500, taskId = 'task') =>
         taskStatus="cancelled"
         ownerId="owner"
         pollLimitMs={pollLimitMs}
+        readTimeoutMs={readTimeoutMs}
       />,
     );
   });
@@ -78,6 +80,38 @@ const advance = (ms: number) =>
 
 it('allows five minutes for cancellation feedback by default', () => {
   expect(CANCEL_POLL_LIMIT_MS).toBe(300_000);
+});
+
+it('aborts a hung read and polls again even when the request never settles', async () => {
+  h.readEvents.mockImplementationOnce(() => new Promise(() => {}));
+  await render(7500, 'task', 1000);
+  const first = h.readEvents.mock.calls[0]![0] as AbortSignal;
+  await advance(999);
+  expect(first.aborted).toBe(false);
+  await advance(1);
+  expect(first.aborted).toBe(true);
+  await advance(2000);
+  expect(h.readEvents).toHaveBeenCalledTimes(2);
+  expect(button('Undo merge')).toBeDefined();
+  await advance(10_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(2);
+});
+
+it('limits each read to ten seconds by default without extending the polling window', async () => {
+  h.readEvents.mockImplementation(() => new Promise(() => {}));
+  await render(13_000);
+  await advance(9999);
+  expect(h.readEvents).toHaveBeenCalledTimes(1);
+  expect(h.readEvents.mock.calls[0]![0].aborted).toBe(false);
+  await advance(1);
+  expect(h.readEvents.mock.calls[0]![0].aborted).toBe(true);
+  await advance(2000);
+  expect(h.readEvents).toHaveBeenCalledTimes(2);
+  expect(h.readEvents.mock.calls[1]![0].aborted).toBe(false);
+  await advance(1000);
+  expect(h.readEvents.mock.calls[1]![0].aborted).toBe(true);
+  await advance(30_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(2);
 });
 
 it('bounds missing cleanup even without a merge and starts fresh for another task', async () => {
