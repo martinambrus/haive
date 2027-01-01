@@ -204,12 +204,12 @@ export async function mountModules(
   registerModuleMiningSeats(loaded);
   setModuleExecutors(entries.map((entry) => entry.integrations));
 
-  // Every answer the module mounts give under /m is private and never cached, including
-  // the auth, admin and deactivation refusals that run before any module middleware. The
-  // app's global gates (origin, maintenance, preflight) answer before this and set their
-  // own headers. It is set on the whole prefix so an unknown module's 404 matches a
-  // deactivated module's exactly.
-  // Hono has finalized early returns and handled errors by the time next() resolves.
+  // Answers under /m default to private, no-store (a module's own Cache-Control wins),
+  // including the auth, admin and deactivation refusals that run before any module
+  // middleware. The app's global gates (origin, maintenance, preflight) answer before
+  // this and set their own headers. It is set on the whole prefix so an unknown module's
+  // 404 matches a deactivated module's exactly. Hono has finalized early returns and
+  // handled errors by the time next() resolves.
   app.use('/m/*', async (c, next) => {
     await next();
     if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'private, no-store');
