@@ -2128,6 +2128,9 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (h) `01e-external-kb-sync.ts:112` and `plan/_plan-prompt.ts:155` read `repaired` but keep the default selection. Minor.
 - (i) No test exercises the default limits (`MAX_UNBALANCED_CHECKS`, `MAX_UNBALANCED_TAIL`) by behaviour: the boundary tests inject small limits and one test pins the constants, so a broken fallback in `parseJsonLooseValidated` would stay green (review 6). Minor.
 - (a), (d) and (e) are decided (owner decisions 189, 190) and move to T1042.
+- (j) (T1042 review 1, 2027-01-01) A cut 05 or 05a corrector reply drops its `scopeQuestions`, because `amendedSpec` comes first in the reply format (`05-phase-0b5-spec-quality.ts` ~:164-182, ~:283-301, ~:575-576; `05a-resolve-spec-warnings.ts` ~:301). Gate 1 can then default to Approve, and a spec cut at half its length or more is accepted as the new spec. Consequential, same class as decision 190. Direction: a cut corrector reply keeps the earlier spec and stops for a person (or reorders the format so questions come first).
+- (k) (same review) Minor shapes: a cut 07a simplifier report reads as "nothing to change" without `incomplete` (`07a-code-simplify.ts` ~:89); a bare-key `{verdict:"APPROVE",findings:[]}` example, then prose, then a cut report reads as a clean APPROVE with `cut: false` (`_fenced-json.ts` ~:301-345).
+- Next: (b), (c) and (j) as one bundle after T1042 merges (same parser and 05 code).
 
 ### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
 
