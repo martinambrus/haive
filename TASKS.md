@@ -2084,7 +2084,7 @@ Leftover from the T1033 review (2027-01-01T10:01Z), PRE-EXISTING, minor, reachab
 
 ### T1045 · fix · Dependabot alerts 183-187: lockfile floors for minimatch, @grpc/grpc-js and @isaacs/nonrecursive-glob-match
 
-status: open, taken by TASKS_01 2027-01-01T10:02Z · filed 2027-01-01T10:02Z by TASKS_01 (seen in a board push notice; no task or PR covered them).
+status: DONE, MERGED 2027-01-01T10:21:38Z as #1957 (`6ee60070d`; Codex clean, Greptile 5/5, CI 25/25; install: `pnpm docker rebuild`, running 2027-01-01T10:22Z) · taken by TASKS_01 2027-01-01T10:02Z · filed 2027-01-01T10:02Z by TASKS_01 (seen in a board push notice; no task or PR covered them).
 
 Alerts 183-187 (opened 2026-12-30/31), all in `pnpm-lock.yaml`: minimatch 11.0.13 (184, 185, 186; patched 11.0.25, 11.0.14, 11.0.23), `@grpc/grpc-js` 1.14.5 (183, low; patched 1.14.6), `@isaacs/nonrecursive-glob-match` 1.1.0 (187; patched 1.1.11). Fix as for alerts 118, 179 and 181: raise the root `pnpm.overrides` floors (`minimatch` ^11.0.8 -> ^11.0.25, `@grpc/grpc-js` ^1.14.5 -> ^1.14.6, add `@isaacs/nonrecursive-glob-match` ^1.1.11), `pnpm install --lockfile-only`, CI. Alert 180 (pillow, Serena requirements) stays as the owner left it.
 
