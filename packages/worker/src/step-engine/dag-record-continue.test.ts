@@ -479,7 +479,13 @@ describe('claim-drop dependency admission', () => {
         let result;
         if (blocked) result = await h.run();
         else {
-          await expect(h.run()).rejects.toThrow('DEPENDENT_WORKTREE');
+          h.ctx.repoPath = await mkdtemp(path.join(tmpdir(), 'dag-dependent-'));
+          try {
+            await expect(h.run()).rejects.toThrow('DEPENDENT_WORKTREE');
+          } finally {
+            await rm(h.ctx.repoPath, { recursive: true, force: true });
+            h.ctx.repoPath = '/repo';
+          }
           h.rows[1]!.worktreePath = '/repo/B';
           h.rows[1]!.branchName = 'feature--B';
           result = await h.run();
@@ -1104,6 +1110,7 @@ describe('DAG branches shadowed by tags', () => {
       if (finished)
         fake.insert(schema.taskEvents, { taskId: owner.id, eventType: 'task.cancel_finished' });
     }
+    const ids = new Map<string, unknown>();
     for (const { id, issueKey, outcome, branchName, worktreePath, taskId: owner } of rows) {
       const row = fake.insert(schema.taskDagIssues, {
         taskId: owner === 'task' ? taskId : owner,
@@ -1112,13 +1119,18 @@ describe('DAG branches shadowed by tags', () => {
         branchName,
         worktreePath,
       });
-      for (const event of events.filter((e) => e.payload?.issueId === id)) {
-        fake.insert(schema.taskEvents, {
-          taskId,
-          eventType: event.eventType,
-          payload: { ...event.payload, issueId: row.id },
-        });
-      }
+      ids.set(id, row.id);
+    }
+    // A replacement plan drops issue rows, but the task's event history survives.
+    for (const event of events.filter((e) => e.eventType.startsWith('dag_issue.'))) {
+      fake.insert(schema.taskEvents, {
+        taskId,
+        eventType: event.eventType,
+        payload: {
+          ...event.payload,
+          issueId: ids.get(event.payload.issueId) ?? event.payload.issueId,
+        },
+      });
     }
     const db = fake.db as never;
     const { markTaskCancelled, releaseTaskWorktree } = await import('../queues/task-queue.js');
@@ -1227,6 +1239,48 @@ describe('DAG branches shadowed by tags', () => {
     expect.soft(list).not.toContain(a.worktreePath);
     expect.soft(list).not.toContain(b.worktreePath);
     expect(list).toContain(c.worktreePath);
+  });
+
+  function freshIssue(key: string) {
+    return issue(key, { outcome: 'pending', worktreePath: null, branchName: null });
+  }
+
+  it('recovers ownership after a restart between Git add and path publication', async () => {
+    const h = fixture([freshIssue('A')]);
+    h.ctx.repoPath = root;
+    const real = vi.mocked(gitRun).getMockImplementation()!;
+    let intent: Row | undefined;
+    vi.mocked(gitRun).mockImplementation(async (...args) => {
+      if (args[1].includes('worktree') && args[1].includes('add'))
+        intent = h.events.find((e) => e.eventType === 'dag_issue.worktree_create')?.payload;
+      return real(...args);
+    });
+    h.fault((table, patch) => {
+      if (table === schema.taskDagIssues && patch.worktreePath) throw new Error('lost publication');
+    });
+    await expect(h.run()).rejects.toThrow('lost publication');
+    expect(h.rows[0]!.worktreePath).toBeNull();
+    h.fault();
+    await h.run();
+    const dir = h.rows[0]!.worktreePath;
+    expect
+      .soft(intent)
+      .toMatchObject({ branch: 'feature--A', worktreePath: dir, createBranch: true });
+    await taskFor(h.rows, 'running', h.events);
+    expect.soft(await git('worktree', 'list', '--porcelain')).not.toContain(dir);
+    expect(await git('branch', '--list', 'feature--A')).toBe('');
+  });
+
+  it('inherits its checkout and its branch across new issue ids after a failed attempt', async () => {
+    const h = await startCoders();
+    await git('worktree', 'remove', h.rows[1]!.worktreePath);
+    const retry = fixture(['A', 'B'].map((key) => ({ ...freshIssue(key), id: 'new-' + key })));
+    retry.ctx.repoPath = root;
+    retry.events.push(...h.events);
+    await retry.run();
+    await taskFor(retry.rows, 'running', retry.events);
+    expect.soft(await git('worktree', 'list', '--porcelain')).not.toContain('feature--A');
+    expect(await git('branch', '--list', 'feature--A', 'feature--B')).toBe('');
   });
 
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {

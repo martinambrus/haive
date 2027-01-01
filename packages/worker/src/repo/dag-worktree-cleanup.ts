@@ -1,5 +1,6 @@
 import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { loadRepositoryRoot } from './task-worktree.js';
 import { gitRun } from './git-exec.js';
@@ -14,6 +15,8 @@ type Issue = Pick<
   typeof schema.taskDagIssues.$inferSelect,
   'id' | 'issueKey' | 'branchName' | 'worktreePath'
 >;
+
+type Event = Pick<typeof schema.taskEvents.$inferSelect, 'eventType' | 'payload'>;
 
 async function sharedPath(db: Database, taskId: string, path: string): Promise<boolean> {
   const issues = await db.query.taskDagIssues.findMany({
@@ -62,7 +65,7 @@ async function releaseIssue(
   root: string | null,
   integration: string | null,
   issue: Issue,
-  reused: 'worktree' | 'branch' | null,
+  prior: Event[],
 ) {
   const { worktreePath, branchName: branch } = issue;
   const kept = (cause: string) => ({ removed: false, branchDeleted: false, cause });
@@ -78,12 +81,41 @@ async function releaseIssue(
   const gone = !worktreePath || (await worktreeGone(worktreePath));
   // Normally the level removed its own directory. Step 12 owns the branch decision on completion.
   if (gone && reason === 'completed') return;
-  if (reused === 'worktree') return kept('pre_existing_worktree');
+  const intents = prior.filter(
+    ({ eventType, payload }) =>
+      eventType === 'dag_issue.worktree_create' &&
+      payload?.worktreePath === expectedPath &&
+      payload.issueKey === issue.issueKey,
+  );
+  const legacy = !intents.length;
+  if (legacy && prior.some((e) => e.payload?.reused === 'worktree'))
+    return kept('pre_existing_worktree');
+  let ownsBranch = legacy
+    ? !prior.some((e) => e.payload?.reused === 'branch')
+    : prior.some(
+        (e) =>
+          e.eventType === 'dag_issue.branch_created' && e.payload?.worktreePath === expectedPath,
+      );
 
   // A later task can adopt the path after cancellation commits but before teardown runs.
   if (await sharedPath(db, taskId, expectedPath)) return kept('shared');
 
   if (worktreePath && !gone) {
+    if (!legacy) {
+      const dir = await lstatNoFollow(root, splitWorktreePath(worktreePath)!.rel, {
+        strict: true,
+        bigint: true,
+      });
+      if (dir?.kind !== 'directory') return kept('checkout_changed');
+      const intent = intents.find(
+        ({ payload }) =>
+          payload?.dev === String(dir.stats.dev) &&
+          payload.ino === String(dir.stats.ino) &&
+          payload.birthtimeNs === String(dir.stats.birthtimeNs),
+      );
+      if (!intent) return kept('checkout_changed');
+      ownsBranch ||= intent.payload?.createBranch === true;
+    }
     if (
       !(await isWorktreeRegistered(root, worktreePath)) ||
       !(await worktreesHoldingBranch(root, `refs/heads/${branch}`)).includes(worktreePath)
@@ -94,8 +126,7 @@ async function releaseIssue(
     const removal = await removeWorktreeDir(root, worktreePath);
     if (!removal.removed) return kept('removal_failed');
   }
-  if (reused === 'branch')
-    return { removed: true, branchDeleted: false, cause: 'pre_existing_branch' };
+  if (!ownsBranch) return { removed: true, branchDeleted: false, cause: 'pre_existing_branch' };
   if (reason === 'completed')
     return { removed: true, branchDeleted: false, cause: 'completion_policy' };
 
@@ -115,6 +146,33 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
     ),
     columns: { id: true, issueKey: true, branchName: true, worktreePath: true },
   });
+  const history = await db.query.taskEvents.findMany({
+    where: and(
+      eq(schema.taskEvents.taskId, taskId),
+      inArray(schema.taskEvents.eventType, [
+        'dag_issue.worktree_create',
+        'dag_issue.branch_created',
+        'dag_issue.worktree_reused',
+        'dag_issue.worktree_cleanup',
+      ]),
+    ),
+    columns: { eventType: true, payload: true },
+  });
+  // The intent survives both an interrupted add and a re-plan that cascades the old rows.
+  for (const { eventType, payload } of history) {
+    if (eventType !== 'dag_issue.worktree_create' || !payload) continue;
+    const { issueId, issueKey, worktreePath, branch } = payload;
+    if (
+      typeof issueId !== 'string' ||
+      typeof issueKey !== 'string' ||
+      typeof worktreePath !== 'string' ||
+      typeof branch !== 'string'
+    )
+      continue;
+    const existing = issues.find((i) => i.branchName === branch);
+    if (existing) existing.worktreePath ??= worktreePath;
+    else issues.push({ id: issueId, issueKey, worktreePath, branchName: branch });
+  }
   if (!issues.length) return;
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
@@ -122,28 +180,11 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
   });
   if (task?.status !== reason) return;
   const root = task.repositoryId ? await loadRepositoryRoot(db, task.repositoryId) : null;
-  const history = await db.query.taskEvents.findMany({
-    where: and(
-      eq(schema.taskEvents.taskId, taskId),
-      inArray(schema.taskEvents.eventType, [
-        'dag_issue.worktree_reused',
-        'dag_issue.worktree_cleanup',
-      ]),
-    ),
-    columns: { payload: true },
-  });
   for (const issue of issues) {
     const ids = { taskId, issueId: issue.id };
-    const prior = history.filter(
-      ({ payload }) => payload?.issueId === issue.id && payload.branch === issue.branchName,
-    );
+    const prior = history.filter(({ payload }) => payload?.branch === issue.branchName);
     // After removal a redelivery has no authority over a replacement with the same name.
     if (prior.some(({ payload }) => payload?.removed === true)) continue;
-    const reused = prior.some(({ payload }) => payload?.reused === 'worktree')
-      ? 'worktree'
-      : prior.some(({ payload }) => payload?.reused === 'branch')
-        ? 'branch'
-        : null;
     const result = await releaseIssue(
       db,
       taskId,
@@ -151,7 +192,7 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
       root,
       task.worktreeBranch,
       issue,
-      reused,
+      prior,
     ).catch((err: unknown) => ({
       removed: false,
       branchDeleted: false,

@@ -171,7 +171,13 @@ import {
   worktreeDirPaths,
   WORKTREE_SUBDIR,
 } from '../repo/worktree-paths.js';
-import { copyFileNoFollow, lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
+import {
+  copyFileNoFollow,
+  ensureDirNoFollow,
+  lstatNoFollow,
+  relUnder,
+  removeEmptyDirectoryIfNoFollow,
+} from '@haive/shared/fs-safe';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { carryUntrackedForTask } from '../repo/carry-untracked.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -312,20 +318,28 @@ async function checkIssueBranch(repo: string, dir: string, branch: string): Prom
 }
 
 async function createIssueWorktree(
+  pass: OwnedPass,
+  issue: DagIssueRow,
   ctx: StepContext,
   integration: IntegrationWorktree,
   worktreePath: string,
   branchName: string,
-): Promise<'worktree' | 'branch' | null> {
-  let reused: 'worktree' | 'branch' | null = null;
+): Promise<void> {
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
   await pruneWorktreesBeforeAdd(ctx.repoPath);
   if (await isWorktreeRegistered(ctx.repoPath, worktreePath)) {
     await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
-    reused = 'worktree';
+    await ownedDagWrite(pass.db, pass.current.id, (tx) =>
+      tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'dag_issue.worktree_reused',
+        payload: { issueId: issue.id, branch: branchName, reused: 'worktree' },
+      }),
+    );
   } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
-    const relative = code(relUnder(ctx.repoPath, worktreePath));
+    const rel = relUnder(ctx.repoPath, worktreePath);
+    const relative = code(rel);
     const ref = branchRef(branchName);
     const exists = await gitRun(ctx.repoPath, ['show-ref', '--verify', '--quiet', ref]);
     if (exists.code !== 0 && exists.code !== 1)
@@ -335,13 +349,36 @@ async function createIssueWorktree(
       );
     // Git attaches a local branch by short name even when a tag shares it.
     // A full ref detaches HEAD, so use one only for the new branch's starting revision.
-    if (exists.code === 0) reused = 'branch';
     const addArgs =
       exists.code === 0
         ? ['worktree', 'add', worktreePath, branchName]
         : ['worktree', 'add', '-b', branchName, worktreePath, branchRef(integration.branch)];
+    // Git populates an empty directory in place. Bind the intent to that directory before
+    // Git runs so recovery can recognize it even if the worker dies before publishing paths.
+    const existing = await lstatNoFollow(ctx.repoPath, rel, { strict: true });
+    if (!existing) await ensureDirNoFollow(ctx.repoPath, rel);
+    const dir = await lstatNoFollow(ctx.repoPath, rel, { strict: true, bigint: true });
+    if (dir?.kind !== 'directory') throw new Error('DAG worktree directory unavailable');
+    const payload = {
+      issueId: issue.id,
+      issueKey: issue.issueKey,
+      branch: branchName,
+      worktreePath,
+      createBranch: exists.code === 1,
+      dev: String(dir.stats.dev),
+      ino: String(dir.stats.ino),
+      birthtimeNs: String(dir.stats.birthtimeNs),
+    };
+    await ownedDagWrite(pass.db, pass.current.id, (tx) =>
+      tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'dag_issue.worktree_create',
+        payload,
+      }),
+    );
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
+      if (!existing) await removeEmptyDirectoryIfNoFollow(ctx.repoPath, rel, dir.stats);
       throw withToolOutput(
         Object.assign(
           new Error(
@@ -353,6 +390,13 @@ async function createIssueWorktree(
         ),
       );
     }
+    // Once level cleanup removes the directory, intent alone cannot prove that -b succeeded.
+    if (payload.createBranch)
+      await pass.db.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'dag_issue.branch_created',
+        payload,
+      });
   }
   // Always check reused worktrees too: retry/recovery can encounter one created
   // by an older worker and left root-owned.
@@ -390,7 +434,6 @@ async function createIssueWorktree(
       'failed to copy the spec artifact into the issue worktree',
     );
   }
-  return reused;
 }
 
 /** Pre-formatted notes from completed lower-level issues that carried debt, so
@@ -3761,17 +3804,14 @@ export async function resolveDagPhase(
         if (issue.worktreePath || issueBlocked(issue)) continue;
         const p = issuePaths(ctx, integration, issue.issueKey);
         ctx.throwIfCancelled?.();
-        const reused = await createIssueWorktree(ctx, integration, p.worktreePath, p.branchName);
-        // A first checkout can adopt a branch or an entire tree that predates this task.
-        // Record that exception before publishing the paths that would authorize deletion.
-        // A settled-batch retry can already own the branch while recreating just the tree.
-        if (reused && (reused === 'worktree' || issue.branchName !== p.branchName)) {
-          await db.insert(schema.taskEvents).values({
-            taskId: ctx.taskId,
-            eventType: 'dag_issue.worktree_reused',
-            payload: { issueId: issue.id, branch: p.branchName, reused },
-          });
-        }
+        await createIssueWorktree(
+          { db, current },
+          issue,
+          ctx,
+          integration,
+          p.worktreePath,
+          p.branchName,
+        );
         await db
           .update(schema.taskDagIssues)
           .set({
