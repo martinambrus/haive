@@ -763,3 +763,66 @@ it('can retry an answer saved before strict validation without accepting a repla
   expect(snap(fake)).toEqual(before);
   expect(h.add).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  {
+    source: 'plan/01-plan-chat',
+    name: 'planChatStep',
+    detected: { nodeId: 'n1', nodeTitle: 'Plan', pendingQuestion: null },
+    values: { message: '' },
+  },
+  {
+    source: 'type-draft/01-type-draft',
+    name: 'typeDraftStep',
+    detected: { pendingQuestion: null, repairPending: null },
+    values: { message: 'Add a review', draft: JSON.stringify({ title: 'Review' }) },
+  },
+  {
+    source: 'plan/01-plan-merge',
+    name: 'planMergeStep',
+    detected: { repositoryId: 'repo', conflicts: [], attempts: 1 },
+    values: { decision: 'confirm' },
+  },
+])('accepts the sparse client answer for $name', async ({ source, name, detected, values }) => {
+  // Load the shipped form without pulling worker sources into the API typecheck.
+  const path = new URL(`../../worker/src/step-engine/steps/${source}.ts`, import.meta.url).href;
+  const step = (await import(path))[name];
+  const stepId = step.metadata.id;
+  const formSchema = await step.form({}, detected);
+  expect(formSchema).toBeTruthy();
+  const { fake } = gateFixture({ stepId, formSchema });
+  expect((await postGate(stepId, {}, values)).status).toBe(200);
+  expect(fake.rows(schema.taskSteps)[0]?.formValues).toEqual(values);
+  expect(h.add.mock.calls[0]?.[1].formValues).toEqual(values);
+});
+
+it('requeues an identical dependency answer with empty runtimes only when already saved', async () => {
+  const stepId = '01-declare-deps';
+  const formSchema = {
+    title: 'Dependencies',
+    fields: [
+      {
+        type: 'multi-select',
+        id: 'runtimes',
+        label: 'Language runtimes',
+        required: true,
+        options: [{ value: 'node', label: 'Node' }],
+      },
+    ],
+  };
+  const saved = { runtimes: [] };
+  const { fake, stepRowId } = gateFixture({ stepId, formSchema });
+  expect((await postGate(stepId, {}, saved)).status).toBe(400);
+  fake.patch(schema.taskSteps, stepRowId(), {
+    formValues: saved,
+    waitingStartedAt: null,
+    updatedAt: PARK,
+  });
+  const before = snap(fake);
+  const retry = await postGate(stepId, {}, saved);
+  expect(retry.status).toBe(200);
+  expect(await retry.json()).toEqual({ ok: true, queued: true });
+  expect(snap(fake)).toEqual(before);
+  expect(h.add).toHaveBeenCalledOnce();
+  expect(h.add.mock.calls[0]?.[1]).not.toHaveProperty('formValues');
+});
