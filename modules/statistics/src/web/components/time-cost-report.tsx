@@ -257,7 +257,7 @@ export function TimeCostReport({
               `reported prices still count. ${report.excludedLegacyInvocations} legacy runs without step ` +
               'attribution are excluded from costs and agent-hours, matching task provider cards. ' +
               `${t.unattributedInvocations} included runs could not be assigned to a category and appear ` +
-              'in Other. Costs retained after a provider is deleted can differ from older task provider cards.',
+              'in Other. Task cards show costs from removed providers in one “Deleted provider” row.',
             `Display currency: ${report.costDisplay.currency}, at the window-end rate` +
               (report.costDisplay.rateDate ? ` dated ${report.costDisplay.rateDate}` : '') +
               (report.costDisplay.approximate ? ' (approximate)' : '') +

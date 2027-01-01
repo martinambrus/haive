@@ -57,6 +57,7 @@ import {
   type ModuleRouteContext,
 } from '@haive/shared/module-host';
 import {
+  DELETED_PROVIDER_LABEL,
   outputTokensSumSql,
   outputUnknownRowSql,
   outputUnknownRunsSql,
@@ -873,7 +874,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         wallMs: row.endedAt ? row.endedAt.getTime() - row.startedAt.getTime() : null,
         apiMs: row.apiMs,
       });
-      const provider = row.provider ?? 'unknown';
+      const provider = row.provider ?? DELETED_PROVIDER_LABEL;
       const t = d.tokensByProvider.get(provider) ?? {
         inputTokens: 0,
         outputTokens: null as number | null,
@@ -1278,16 +1279,13 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       });
     }
 
-    // Per step, normalise each provider's totals and THEN add them — never the reverse; the sum
-    // of raw fields mixes two definitions of `input`. A row whose provider was deleted (the FK
-    // nulls) is skipped exactly as providerBreakdownWhere skips it, so this reconciles with
-    // /summary; MEASURED 0 such rows of 1,853 attributed invocations on this install.
+    // Normalise before summing because raw input has two definitions. Deleted providers
+    // use the same unknown-provider convention as /summary and /timeline.
     const rawByStep = new Map<string, ReturnType<typeof toRawTotals>[]>();
     for (const r of tokenRows) {
-      if (!r.provider) continue;
       const list = rawByStep.get(r.stepId);
       const raw = toRawTotals({
-        provider: r.provider,
+        provider: r.provider ?? DELETED_PROVIDER_LABEL,
         inputTokens: Number(r.inputTokens) || 0,
         outputTokens: r.outputTokens === null ? null : Number(r.outputTokens),
         outputUnknownRuns: Number(r.outputUnknownRuns) || 0,

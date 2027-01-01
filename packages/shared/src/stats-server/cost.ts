@@ -103,11 +103,13 @@ export function notionalCostRowSql() {
 }
 
 export const UNKNOWN_TIER_COST_LIMIT = 50;
+export const DELETED_PROVIDER_LABEL = 'Deleted provider';
 
 export interface TaskProviderUsage {
-  /** CliProviderName of the invocations. */
+  /** The CLI name or DELETED_PROVIDER_LABEL when the provider was removed. */
   provider: string;
-  /** CliProviderMetadata.costBasis — 'metered' | 'subscription' | 'local' | 'estimate'. */
+  /** CliProviderMetadata.costBasis is 'metered', 'subscription', 'local' or 'estimate'.
+   *  It is 'unknown' after deletion. */
   costBasis: string;
   invocations: number;
   inputTokens: number;
@@ -316,18 +318,33 @@ export async function providerBreakdownWhere(
     .where(scoped)
     .groupBy(schema.cliProviders.name, schema.cliProviders.authMode);
 
+  return buildProviderBreakdown(rows, includeUnknownTiers);
+}
+
+type ProviderGroup = Omit<TaskProviderUsage, 'provider' | 'costBasis' | 'costSource'> & {
+  provider: CliProviderName | null;
+  authMode: AuthMode | null;
+  costSources: string[];
+};
+
+export function buildProviderBreakdown(
+  rows: readonly ProviderGroup[],
+  includeUnknownTiers: boolean,
+): TaskProviderUsage[] {
   const out: TaskProviderUsage[] = [];
   for (const row of rows) {
-    if (!row.provider) continue; // provider row deleted (cli_provider_id set null) — skip
-    const name = row.provider as CliProviderName;
-    const authMode = (row.authMode ?? 'subscription') as AuthMode;
-    const basis = resolveCostBasis(name, authMode);
+    // Deletion nulls the provider link. SQL groups those runs together and their
+    // snapshots still establish spend even though the catalog identity is gone.
+    const basis =
+      row.provider === null
+        ? 'unknown'
+        : resolveCostBasis(row.provider, row.authMode ?? 'subscription');
     const inputTokens = Number(row.inputTokens) || 0;
     const outputTokens = row.outputTokens === null ? null : Number(row.outputTokens);
     const invocations = Number(row.invocations) || 0;
     if (inputTokens === 0 && (outputTokens ?? 0) === 0 && invocations === 0) continue;
     out.push({
-      provider: name,
+      provider: row.provider ?? DELETED_PROVIDER_LABEL,
       costBasis: basis,
       invocations,
       inputTokens,

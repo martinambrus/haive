@@ -133,6 +133,12 @@ to the response and NOT folded into `TaskProviderUsage`, which the task detail p
 which has no business carrying a statistics concern. Doing it in the browser was never an option:
 `inputIncludesCache` lives in `@haive/shared`, which web must not import.
 
+Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions but
+no reliable provider name or auth mode. The task card and Money show the single null group
+as **Deleted provider** with an unknown cost basis. Both billed and notional snapshots still
+count. For tokens, `/summary`, `/timeline` and `/steps` use the shared unknown-provider
+fallback (exclusive input), which can overcount cached input from a deleted inclusive reporter.
+
 Every bar in that card — the window total included — shares one left edge and one
 `tokenSegments` definition. Each is normalised to its OWN total, so the card compares
 COMPOSITION and never size (size is the figure beside the name), and a segment that changed
@@ -577,9 +583,8 @@ Billed stays separate from At API rates (real plus notional), with a lower-bound
 mark when any included run is unpriced. Recaps join through
 `coalesce(task_step_id, summary_for_step_id)`. Superseded and legacy unattributed runs are
 excluded as on task provider cards; excluded legacy counts and included runs whose step
-cannot be resolved are disclosed. Missing snapshots are counted separately from missing prices. Retained snapshots after a
-provider is deleted can differ from older task provider cards, which omit those providers;
-the report discloses this pre-existing card limitation rather than dropping known costs.
+cannot be resolved are disclosed. Missing snapshots are counted separately from missing prices.
+The report includes retained snapshots after a provider is deleted, as the task card does.
 
 All task-id reads use batches of 200. Totals and category sums cover every completed task;
 only displayed rows are capped at the 200 with most work, with `taskCount` and `truncated`.
