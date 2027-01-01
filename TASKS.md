@@ -2096,7 +2096,7 @@ Leftover from the T1040 reviews (not in #1953), minor, test only: `packages/api/
 
 ### T1041 · fix · a cut or unusual final agent report still lets an earlier draft win (shared candidate scan)
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · filed: 2027-01-01T07:48Z by TASKS_02@ACTIVIT21 · found: T1037 parked notes (c), (d), (e) and T1038 leftover (g) (the T1038 reviews rate it medium) · kind: fix · priority: P3
+status: in review, PR #1956, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · filed: 2027-01-01T07:48Z by TASKS_02@ACTIVIT21 · found: T1037 parked notes (c), (d), (e) and T1038 leftover (g) (the T1038 reviews rate it medium) · kind: fix · priority: P3
 
 `parseJsonLooseValidated` (`packages/worker/src/step-engine/steps/_fenced-json.ts` ~:214-223) keeps the LAST candidate the caller's `accept` approves, so a reviewer's or producer's final report supersedes earlier drafts (T1036, T1037, T1038). The candidate scan (`extractFencedJsonObjects` ~:84-97) still loses the final report in three shapes, and then the earlier clean draft is used:
 
@@ -2105,6 +2105,19 @@ status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · filed: 2027-01-
 - (e) when nothing is accepted, the loose fallback parses an earlier ` ```json ` fence strictly first (~:241-256), so a quoted config there hides a cut report's recovered findings.
 
 Fix direction: after the scan, try the text after the last accepted candidate (a cut tail, through the same repair chain) and let it supersede when `accept` approves it, passing `repaired: true` so the readers that mark repaired reports incomplete (08c2, 04a) do so; widen the candidate start to unquoted and single-quoted keys, still gated by `accept`. Every reviewer and producer reads through this, so it gets an xhigh review.
+
+Result (PR #1956, in review): (d) fixed by one rule: with `parseAgentReport` (workflow readers) the result is exactly the default selection or null, so it never approves where `main` blocks. An unfinished object after an accepted report makes the reply unreadable when it cannot be repaired, repairs into an array, repairs into something the guard accepts, or is followed by an accepted object or another such unfinished object. Caps: 8 checks, 65,536 characters of tail. The 05 corrector, 05a and 08b keep the default selection (the draft is safer for them). (c) bare or single-quoted keys and (e) the cut report behind an earlier config fence were built, then dropped: reviews showed both let quoted code or a prose fragment become an approval where `main` blocks; both fail safe on `main` today. 5 Sonnet reviews (2 xhigh), Codex build + 2 fix rounds, 4 small session fixes.
+
+Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
+
+- (a) A lone cut approval with no earlier report (`{"verdict":"APPROVE","findings":[`) reads as a clean approval through the loose fallback (`_fenced-json.ts` `parseJsonLooseValidated` tail, `parseReviewJson`). Consequential. Direction: have the fallback report truncation so reviewers can treat a repaired-tail approval as incomplete.
+- (b) Quoted-key JSON with an identifying key quoted after the real report (``Returns `{"findings":[]}` when empty.``) supersedes it (last accepted wins). Consequential. Direction: ignore candidates inside inline code spans and non-json fences (`scanFences`).
+- (c) Escape tier: after a draft, a cut report with unescaped inner quotes that defeat jsonrepair is judged by a later ```json fence instead (`repairCandidates` escape tier anchors on `extractFencedJson(escaped)`), and the draft stays. Low-medium. Fix only in the `readsAsReport` path.
+- (d) Gate 2's default ignores 08b `incomplete` (`09-gate-2-verify-approval.ts` `testsOk` ~:1152). Consequential.
+- (e) An unreadable 05 review reaches gate 1 as a stub with no findings, and gate 1 defaults to approve (`05-phase-0b5-spec-quality.ts` ~:851, `06-gate-1-spec-approval.ts` ~:434). Consequential. Also: a draft `BLOCKING_AMBIGUITY` then a cut report now gives the stub instead of the forced reject (two-sided trade-off, REGRESSION for that shape).
+- (f) A bare-key final report (`{verdict: ...}`) and a cut report behind an earlier config fence still leave the draft or nothing (the parked (c) and (e)). Minor.
+- (g) Benchmark native replay keeps the default selection, so replay and an opted-in 08c/08d step can disagree on a cut reply (`benchmark/native-replay.ts:33-35`; benchmark code is off limits). REGRESSION in parity, minor.
+- (h) `01e-external-kb-sync.ts:112` and `plan/_plan-prompt.ts:155` read `repaired` but keep the default selection. Minor.
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
