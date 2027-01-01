@@ -1,3 +1,4 @@
+import { parseReportSpec } from '../src/report-contracts.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -174,4 +175,18 @@ describe('experiment policy run index', () => {
     expect(experimentPolicySchema.safeParse(policy(2147483647)).success).toBe(true);
     expect(experimentPolicySchema.safeParse(policy(2147483648)).success).toBe(false);
   });
+});
+
+it('accepts the model report axis and keeps other axes invalid', () => {
+  const spec = {
+    schemaVersion: 1,
+    axis: 'model',
+    arms: [randomUUID()],
+    pilotExperimentId: null,
+    graderVersion: 'synthetic',
+    floor: 'pilot_range',
+    confidence: 0.95,
+  };
+  expect(parseReportSpec(spec).axis).toBe('model');
+  expect(() => parseReportSpec({ ...spec, axis: 'cli' })).toThrow('report_spec_invalid');
 });
