@@ -1,6 +1,8 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`production parity pins > agy keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > agy keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -43,6 +45,10 @@ exports[`production parity pins > agy keeps argv, env, stdin, stream entries and
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": "prompt
@@ -268,7 +274,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > cancel-after-spawn keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > cancel-after-spawn keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -309,6 +317,10 @@ exports[`production parity pins > cancel-after-spawn keeps argv, env, stdin, str
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -460,7 +472,9 @@ partialfixture stderr",
 }
 `;
 
-exports[`production parity pins > cancel-before-spawn keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > cancel-before-spawn keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -501,6 +515,10 @@ exports[`production parity pins > cancel-before-spawn keeps argv, env, stdin, st
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": true,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -618,7 +636,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > claude-family keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > claude-family keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -662,6 +682,10 @@ exports[`production parity pins > claude-family keeps argv, env, stdin, stream e
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -961,7 +985,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > claude-family-success keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > claude-family-success keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -1005,6 +1031,10 @@ exports[`production parity pins > claude-family-success keeps argv, env, stdin, 
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -1262,7 +1292,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > codex app-server keeps JSON-RPC stdin and model/usage evidence 1`] = `
+exports[
+  `production parity pins > codex app-server keeps JSON-RPC stdin and model/usage evidence 1`
+] = `
 {
   "calls": [
     {
@@ -1310,6 +1342,10 @@ exports[`production parity pins > codex app-server keeps JSON-RPC stdin and mode
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -1599,7 +1635,9 @@ exports[`production parity pins > codex app-server keeps JSON-RPC stdin and mode
 }
 `;
 
-exports[`production parity pins > codex-exec keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > codex-exec keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -1645,6 +1683,10 @@ exports[`production parity pins > codex-exec keeps argv, env, stdin, stream entr
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": "prompt",
@@ -1881,7 +1923,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > delivers a mid-run steer through production open (soft timeout false) 1`] = `
+exports[
+  `production parity pins > delivers a mid-run steer through production open (soft timeout false) 1`
+] = `
 {
   "calls": [
     {
@@ -1925,6 +1969,10 @@ exports[`production parity pins > delivers a mid-run steer through production op
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": "{"type":"user","message":{"role":"user","content":"prompt"}}
 ",
@@ -2289,7 +2337,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > delivers a mid-run steer through production open (soft timeout true) 1`] = `
+exports[
+  `production parity pins > delivers a mid-run steer through production open (soft timeout true) 1`
+] = `
 {
   "calls": [
     {
@@ -2333,6 +2383,10 @@ exports[`production parity pins > delivers a mid-run steer through production op
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": "{"type":"user","message":{"role":"user","content":"prompt"}}
 ",
@@ -2704,7 +2758,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > exit-zero-with-error keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > exit-zero-with-error keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -2746,6 +2802,10 @@ exports[`production parity pins > exit-zero-with-error keeps argv, env, stdin, s
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -2982,7 +3042,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > gemini keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > gemini keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -3025,6 +3087,10 @@ exports[`production parity pins > gemini keeps argv, env, stdin, stream entries 
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": "prompt",
@@ -3217,7 +3283,9 @@ exports[`production parity pins > gemini keeps argv, env, stdin, stream entries 
 }
 `;
 
-exports[`production parity pins > partial-usage keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > partial-usage keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -3259,6 +3327,10 @@ exports[`production parity pins > partial-usage keeps argv, env, stdin, stream e
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -3495,7 +3567,9 @@ fixture stderr",
 }
 `;
 
-exports[`production parity pins > plain keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > plain keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -3537,6 +3611,10 @@ exports[`production parity pins > plain keeps argv, env, stdin, stream entries a
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -3688,7 +3766,9 @@ ANSWERfixture stderr",
 }
 `;
 
-exports[`production parity pins > production default falls back exactly once with the existing exec stdin and stream notice 1`] = `
+exports[
+  `production parity pins > production default falls back exactly once with the existing exec stdin and stream notice 1`
+] = `
 {
   "calls": [
     {
@@ -3736,6 +3816,10 @@ exports[`production parity pins > production default falls back exactly once wit
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,
@@ -3795,6 +3879,10 @@ exports[`production parity pins > production default falls back exactly once wit
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": "prompt",
@@ -4055,7 +4143,9 @@ exports[`production parity pins > production default falls back exactly once wit
 }
 `;
 
-exports[`production parity pins > timeout keeps argv, env, stdin, stream entries and complete outcome 1`] = `
+exports[
+  `production parity pins > timeout keeps argv, env, stdin, stream entries and complete outcome 1`
+] = `
 {
   "calls": [
     {
@@ -4096,6 +4186,10 @@ exports[`production parity pins > timeout keeps argv, env, stdin, stream entries
         "onStdoutChunk": true,
         "planSnapshot": undefined,
         "prelude": "mkdir -p /tmp/haive-npm-cache && cp -a /haive-npm-cache-base/. /tmp/haive-npm-cache/ 2>/dev/null || echo 'haive: npm cache seed skipped; using an empty private cache' >&2; ",
+        "privateEnvNames": [
+          "FIXTURE_SECRET",
+          "ANTHROPIC_AUTH_TOKEN",
+        ],
         "signal": false,
         "stdinInitial": undefined,
         "stdinPrompt": undefined,

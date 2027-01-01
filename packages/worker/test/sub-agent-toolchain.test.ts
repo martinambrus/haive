@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import type { CliExecJobPayload } from '@haive/shared';
@@ -51,7 +52,11 @@ beforeEach(() => {
   h.specs.length = 0;
   provider.name = 'claude-code';
 });
-async function run(mode: 'native' | 'sequential', prompts: string[]) {
+async function run(
+  mode: 'native' | 'sequential',
+  prompts: string[],
+  secrets: Record<string, string> = {},
+) {
   const invocation: SubAgentInvocation = {
     mode,
     steps: prompts.slice(0, -1).map((prompt, i) => ({
@@ -66,7 +71,7 @@ async function run(mode: 'native' | 'sequential', prompts: string[]) {
   const payload = { cliProviderId: 'p', spec: invocation } as unknown as CliExecJobPayload;
   if (mode === 'native')
     await executeSubAgentNative(db, payload, defaultDeps, {}, null, '/work', [], [], false, false);
-  else await executeSubAgentSequential(db, payload, {}, null, '/work', [], [], false, false);
+  else await executeSubAgentSequential(db, payload, secrets, null, '/work', [], [], false, false);
 }
 it('stamps the actual native copy count and skips full quotes between owned copies', async () => {
   const block = withSandboxToolchain('', fact);
@@ -93,3 +98,13 @@ it.each(['native', 'sequential'] as const)(
     }
   },
 );
+
+it('marks every sequential rebuilt provider secret as private', async () => {
+  const value = randomBytes(12).toString('hex');
+  await run('sequential', ['First', 'Second', 'Combine'], { FOO: value });
+  expect(h.specs).toHaveLength(3);
+  for (const spec of h.specs) {
+    expect(spec.env.FOO).toBe(value);
+    expect(spec.privateEnvNames).toContain('FOO');
+  }
+});

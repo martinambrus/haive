@@ -227,3 +227,13 @@ describe('login candidate queue consumer and sandbox credential boundary', () =>
     },
   );
 });
+
+it('marks arbitrary stored names as private on a normal Test probe', async () => {
+  const value = randomBytes(12).toString('hex');
+  h.readSecrets.mockResolvedValue([{ secretName: 'FOO', ...envelopeEncrypt(value, KEK) }]);
+  h.spawn.mockResolvedValue({ exitCode: 0, stdout: '2.0.0', stderr: '' });
+  await handleProbeJob(db, { providerId: PROVIDER, userId: USER, targetMode: 'cli' });
+  const spec = h.spawn.mock.calls.find(([spec]) => spec.env.FOO === value)?.[0];
+  expect(spec).toBeDefined();
+  expect(spec.privateEnvNames).toContain('FOO');
+});

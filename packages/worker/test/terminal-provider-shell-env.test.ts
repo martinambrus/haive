@@ -16,6 +16,7 @@ describe('terminal provider shell env', () => {
   it('keeps the usage grant out of the shell env and keeps the login token', async () => {
     const token = randomBytes(16).toString('hex');
     const grant = randomBytes(16).toString('hex');
+    const value = randomBytes(16).toString('hex');
     const db = {
       query: {
         cliProviders: {
@@ -24,6 +25,7 @@ describe('terminal provider shell env', () => {
         cliProviderSecrets: {
           findMany: async () => [
             { secretName: 'CLAUDE_CODE_OAUTH_TOKEN', ...envelopeEncrypt(token, KEK) },
+            { secretName: 'FOO', ...envelopeEncrypt(value, KEK) },
             { secretName: 'CLAUDE_USAGE_OAUTH', ...envelopeEncrypt(grant, KEK) },
           ],
         },
@@ -46,5 +48,6 @@ describe('terminal provider shell env', () => {
     expect(Object.keys(env).includes('CLAUDE_USAGE_OAUTH')).toBe(false);
     expect(Object.values(env).includes(grant)).toBe(false);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN === token).toBe(true);
+    expect(env.FOO).toBe(value);
   });
 });

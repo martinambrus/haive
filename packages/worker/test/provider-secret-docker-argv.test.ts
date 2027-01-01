@@ -35,7 +35,7 @@ vi.mock('../src/redis.js', () => ({
   getPatientRedis: () => ({ duplicate: () => new EventEmitter() }),
 }));
 
-import { executeCliSpec } from '../src/queues/cli-exec/exec-core.js';
+import { createSandboxSpawner, executeCliSpec } from '../src/queues/cli-exec/exec-core.js';
 import { defaultDeps } from '../src/queues/cli-exec/_shared.js';
 import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 
@@ -60,15 +60,15 @@ describe('a provider secret on its way to docker', () => {
       env: { TYPED_SERVICE_TOKEN: typedKey, PLAIN_SETTING: plain },
       outputFormat: 'text',
     } as unknown as CliCommandSpec;
-    await executeCliSpec(spec, defaultDeps, 5_000, { ANTHROPIC_API_KEY: providerKey });
+    await executeCliSpec(spec, defaultDeps, 5_000, { FOO: providerKey });
     const call = runCall();
     expect(call, JSON.stringify(boundary.calls.map((c) => c.args.slice(0, 3)))).toBeDefined();
     const argv = call!.args.join('\0');
     expect(argv).not.toContain(providerKey);
     expect(argv).not.toContain(typedKey);
-    expect(call!.args).toContain('ANTHROPIC_API_KEY');
+    expect(call!.args).toContain('FOO');
     expect(call!.args).toContain('TYPED_SERVICE_TOKEN');
-    expect(call!.env.ANTHROPIC_API_KEY).toBe(providerKey);
+    expect(call!.env.FOO).toBe(providerKey);
     expect(call!.env.TYPED_SERVICE_TOKEN).toBe(typedKey);
     expect(call!.args).toContain(`PLAIN_SETTING=${plain}`);
   });
@@ -81,4 +81,27 @@ describe('a provider secret on its way to docker', () => {
     expect(boundary.calls.filter((c) => c.args[0] === 'run' || c.args[0] === 'create')).toEqual([]);
     expect(JSON.stringify(outcome)).not.toContain('fixture:1');
   });
+});
+
+it.each(['Test', 'sequential'])(
+  'carries explicit provider names through the %s spawner',
+  async () => {
+    const value = hex();
+    const spawn = createSandboxSpawner(null);
+    await spawn(
+      { command: 'claude', args: ['-p'], env: { FOO: value }, privateEnvNames: ['FOO'] },
+      { timeoutMs: 5_000 },
+    );
+    const call = runCall()!;
+    expect(call.args).toContain('FOO');
+    expect(call.args.join('\0')).not.toContain(value);
+    expect(call.env.FOO).toBe(value);
+  },
+);
+
+it('refuses a stored docker client name without a secret-like word', async () => {
+  const value = hex();
+  const spec = { command: 'claude', args: ['-p'], env: {} };
+  await executeCliSpec(spec, defaultDeps, 5_000, { DOCKER_HOST: value }).catch(() => undefined);
+  expect(runCall()).toBeUndefined();
 });

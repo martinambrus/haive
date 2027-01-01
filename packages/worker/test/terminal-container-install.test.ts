@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { PassThrough } from 'node:stream';
 import type Docker from 'dockerode';
 import type { Database } from '@haive/database';
@@ -30,6 +31,7 @@ afterEach(() => {
 it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async (scope) => {
   vi.stubEnv('HAIVE_INSTALL_ID', 'tib_second');
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', '');
+  const value = randomBytes(12).toString('hex');
   const create = vi.fn(async (_opts: unknown) => container);
   const container = {
     id: 'shell-id',
@@ -76,11 +78,14 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
     providerId: PROVIDER,
     repoMount: null,
     mcpServers: [],
+    providerEnv: { FOO: value },
   });
 
   expect(create).toHaveBeenCalledWith(
     expect.objectContaining({
       Labels: expect.objectContaining({ [INSTALL_LABEL]: 'tib_second' }),
+      Env: expect.arrayContaining([`FOO=${value}`]),
+      Cmd: ['sleep', 'infinity'],
     }),
   );
 });

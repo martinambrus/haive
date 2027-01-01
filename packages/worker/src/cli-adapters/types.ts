@@ -112,6 +112,8 @@ export interface CliCommandSpec {
   command: string;
   args: string[];
   env: Record<string, string>;
+  /** Stored provider secret names, including names with no credential-related words. */
+  privateEnvNames?: readonly string[];
   cwd?: string;
   outputFormat?: CliOutputFormat;
   /** Steerable invocation: the spawner opens an interactive stdin pipe and exec-core wires a
