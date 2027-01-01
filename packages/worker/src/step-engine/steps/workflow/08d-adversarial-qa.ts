@@ -37,7 +37,7 @@ import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_LINES, fencedDebtBlock, safeKey, safeTitle } from '../_untrusted-repo.js';
 import { appAuthPromptLines, type AppLoginOutcome } from './_app-auth.js';
-import { parseReviewJson, selectCheckReport } from './_agent-json.js';
+import { cutFindings, parseReviewJson, selectCheckReport } from './_agent-json.js';
 import {
   assertReviewableChange,
   changedFilesBlock,
@@ -236,6 +236,10 @@ const adversaryOutputSchema = z.object({
     .default([]),
 });
 
+const cutAdversaryOutputSchema = adversaryOutputSchema.extend({
+  findings: cutFindings(adversaryOutputSchema.shape.findings.unwrap().element),
+});
+
 /** Parse one adversarial agent's JSON; null when unparseable. */
 export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null {
   return parseAdversaryReport(raw)?.findings ?? null;
@@ -243,7 +247,7 @@ export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null 
 
 export function parseAdversaryReport(raw: unknown) {
   return parseReviewJson(raw, (candidate, cut) => {
-    const parsed = adversaryOutputSchema.safeParse(candidate);
+    const parsed = (cut ? cutAdversaryOutputSchema : adversaryOutputSchema).safeParse(candidate);
     if (!parsed.success) return null;
     return { findings: parsed.data.findings, incomplete: cut };
   });

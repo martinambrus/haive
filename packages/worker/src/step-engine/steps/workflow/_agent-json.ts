@@ -90,6 +90,10 @@ export function cutList<T>(item: z.ZodType<T>) {
   );
 }
 
+export function cutFindings<T>(item: z.ZodType<T>) {
+  return cutList(item).refine((findings) => findings.length > 0);
+}
+
 /** A review names a verdict or a findings list. Anything else is not one. */
 const REVIEW_KEYS = ['verdict', 'findings'] as const;
 
@@ -119,12 +123,8 @@ export function parseReviewJson<T>(
   if (!report) return null;
   const { candidate, cut } = report;
   if (!cut) return accept(candidate, false);
-  // A cut reply can establish a finding, never its absence. An unfinished
-  // last entry can also fail validation without invalidating the earlier ones.
-  const findings = candidate.findings;
-  if (!Array.isArray(findings) || !findings.length) return null;
-  return (
-    accept(candidate, true) ??
-    (findings.length > 1 ? accept({ ...candidate, findings: findings.slice(0, -1) }, true) : null)
-  );
+  // A cut reply can establish a finding, never its absence. Each reviewer
+  // checks entries against its own schema before accepting the report.
+  if (!Array.isArray(candidate.findings) || !candidate.findings.length) return null;
+  return accept(candidate, true);
 }

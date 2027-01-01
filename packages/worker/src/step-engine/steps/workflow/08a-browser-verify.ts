@@ -41,7 +41,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
-import { selectAgentReport, selectCheckReport } from './_agent-json.js';
+import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
@@ -297,6 +297,12 @@ const testerOutputSchema = z.object({
   notes: z.string().default(''),
 });
 
+const recoveredFailures = cutList(testerFailureSchema);
+const cutTesterOutputSchema = testerOutputSchema.extend({
+  failures: recoveredFailures.refine((failures) => failures.length > 0),
+  screenshots: cutList(screenshotReportSchema).default([]),
+});
+
 const fixerOutputSchema = z.object({
   fixes_made: z.array(z.string()).default([]),
   screenshots: z.array(screenshotReportSchema).default([]),
@@ -325,7 +331,8 @@ function testerVerdict(report: ReturnType<typeof selectCheckReport>): {
   notes: string;
 } | null {
   if (report?.cut && report.candidate.passed !== false) return null;
-  const parsed = testerOutputSchema.safeParse(report?.candidate);
+  let parsed = testerOutputSchema.safeParse(report?.candidate);
+  if (!parsed.success && report?.cut) parsed = cutTesterOutputSchema.safeParse(report.candidate);
   if (!parsed.success) return null;
   return {
     passed: parsed.data.passed,
@@ -1398,15 +1405,12 @@ async function applyMcp(
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   if (!verdict) {
-    const partial = selected?.cut ? selected.candidate.failures : null;
-    const failures = Array.isArray(partial)
-      ? partial.flatMap((entry) => {
-          const failure = testerFailureSchema.safeParse(entry);
-          if (!failure.success) return [];
-          const { description, evidence } = failure.data;
-          return [evidence === undefined ? { description } : { description, evidence }];
-        })
+    const partial = selected?.cut
+      ? (recoveredFailures.safeParse(selected.candidate.failures).data ?? [])
       : [];
+    const failures = partial.map(({ description, evidence }) =>
+      evidence === undefined ? { description } : { description, evidence },
+    );
     // A cut pass cannot verify the app. Without a recovered failure there is
     // also no defect to send back to implementation.
     const cutPassWithoutFailures =

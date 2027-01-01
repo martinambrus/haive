@@ -46,7 +46,7 @@ import {
   safeKey,
   safeTitle,
 } from '../_untrusted-repo.js';
-import { parseReviewJson, selectCheckReport } from './_agent-json.js';
+import { cutFindings, cutList, parseReviewJson, selectCheckReport } from './_agent-json.js';
 import {
   taskChangeFingerprint,
   hasTaskWorktree,
@@ -245,6 +245,17 @@ const reviewLensSchema = z.object({
     .default([]),
 });
 
+const cutPeerSchema = peerSchema.extend({
+  findings: cutFindings(peerSchema.shape.findings.unwrap().element),
+  positives: cutList(z.string()).default([]),
+});
+const cutSecuritySchema = securitySchema.extend({
+  findings: cutFindings(securitySchema.shape.findings.unwrap().element),
+});
+const cutReviewLensSchema = reviewLensSchema.extend({
+  findings: cutFindings(reviewLensSchema.shape.findings.unwrap().element),
+});
+
 /** Parse the peer-reviewer JSON; null when unparseable. */
 export function parsePeerReview(raw: unknown): {
   incomplete?: true;
@@ -255,7 +266,7 @@ export function parsePeerReview(raw: unknown): {
   ruleConflicts: RuleConflict[];
 } | null {
   return parseReviewJson(raw, (candidate, cut) => {
-    const parsed = peerSchema.safeParse(candidate);
+    const parsed = (cut ? cutPeerSchema : peerSchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
       ...(cut ? { incomplete: true as const } : {}),
@@ -274,7 +285,7 @@ export function parseSecurityReview(
   raw: unknown,
 ): { incomplete?: true; verdict: string; findings: SecurityFinding[] } | null {
   return parseReviewJson(raw, (candidate, cut) => {
-    const parsed = securitySchema.safeParse(candidate);
+    const parsed = (cut ? cutSecuritySchema : securitySchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
       ...(cut ? { incomplete: true as const } : {}),
@@ -292,7 +303,7 @@ export function parseReviewLens(
   raw: unknown,
 ): { incomplete?: true; verdict: string; findings: PeerFinding[] } | null {
   return parseReviewJson(raw, (candidate, cut) => {
-    const parsed = reviewLensSchema.safeParse(candidate);
+    const parsed = (cut ? cutReviewLensSchema : reviewLensSchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
       ...(cut ? { incomplete: true as const } : {}),
