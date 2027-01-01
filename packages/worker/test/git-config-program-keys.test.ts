@@ -761,14 +761,22 @@ describe('host git hardening: merge driver selection', () => {
       await signedBranch(path.join(repo, '.git'), g, kind);
       const marker = path.join(repo, '.git', 'marker');
       const program = path.join(repo, '.git', 'verifier');
-      await writeFile(program, '#!/bin/sh\necho selected > .git/marker\nexit 1\n');
+      // The stub must read the payload git hands it: exiting without reading raced git's write,
+      // and git was then sometimes killed by SIGPIPE instead of exiting 128 (measured with git
+      // 2.43: 1 of 300 ssh verifications; T1035). An ssh `find-principals` call gets no payload
+      // and inherits the test's stdin, which never closes, so it must not read.
+      await writeFile(
+        program,
+        '#!/bin/sh\ncase "$*" in *find-principals*) ;; *) cat > /dev/null ;; esac\n' +
+          'echo selected > .git/marker\nexit 1\n',
+      );
       await fs.chmod(program, 0o755);
       await g('config', 'branch.main.mergeOptions', '--verify-signatures');
       await g('config', key, program);
       if (kind === 'ssh') await g('config', 'gpg.ssh.allowedSignersFile', '/dev/null');
 
       const argv = ['merge', '--no-ff', '--no-edit', `signed-${kind}`];
-      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128, signal: null });
       expect(await exists(marker), 'positive control').toBe(true);
       await fs.unlink(marker);
 
