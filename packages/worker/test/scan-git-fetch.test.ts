@@ -1345,6 +1345,75 @@ it('R5b refuses an exit-one diagnostic without an oid in complete history', asyn
   ).rejects.toThrow(/^Scan history refused incomplete walk at depth 1$/);
 });
 
+it.each([true, false])(
+  'R5b treats exit one naming a missing parent as a failed ancestry walk (shallow %s)',
+  async (shallow) => {
+    const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+    const missing = commits[4]!;
+    let fetches = 0;
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+      if (args.includes('fetch')) fetches++;
+      if (args.includes('--is-ancestor') && fetches === 1)
+        return { code: 1, stdout: '', stderr: `private ${missing}` };
+      const stdout = args.includes('--is-shallow-repository')
+        ? String(shallow)
+        : args.includes('--count')
+          ? String(fetches)
+          : args[0] === 'rev-parse'
+            ? commits[5]!
+            : args.includes('-t')
+              ? 'commit'
+              : args.includes('--max-parents=0')
+                ? commits[0]!
+                : '';
+      return { code: 0, stdout, stderr: '' };
+    });
+    const result = isAncestor(
+      { run },
+      { ...binding(), refs: [branch()], maxDepth: 2 },
+      commits[3]!,
+      commits[5]!,
+    );
+    if (shallow) await expect(result).resolves.toMatchObject({ isAncestor: true, depth: 2 });
+    else
+      await expect(result).rejects.toThrow(
+        `Scan history refused missing object ${missing} at depth 1`,
+      );
+    expect(fetches).toBe(shallow ? 2 : 1);
+  },
+);
+
+it.each(['branch', 'tag'] as const)(
+  'R5b refuses a moved %s between deepen rounds',
+  async (kind) => {
+    const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+    let fetches = 0;
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+      if (args.includes('fetch')) fetches++;
+      if (args[0] === 'merge-base') return { code: 1, stdout: '', stderr: '' };
+      const revision = args.at(-1)!;
+      const stdout = args.includes('--is-shallow-repository')
+        ? 'true'
+        : args.includes('--count')
+          ? '1'
+          : args[0] !== 'rev-parse'
+            ? ''
+            : revision === 'refs/scan/heads/main^{commit}'
+              ? commits[5]!
+              : kind === 'tag' && revision.endsWith('^{commit}')
+                ? commits[2]!
+                : commits[fetches]!;
+      return { code: 0, stdout, stderr: '' };
+    });
+    await expect(
+      resolveMergeBase(
+        { run },
+        { ...binding(), refs: [branch(), { kind, name: 'moving' }], maxDepth: 2 },
+      ),
+    ).rejects.toThrow('named ref moved at depth 2');
+  },
+);
+
 it('R5b refuses a missing merge-base object even when Git exits one', async () => {
   const missing = commits[3]!;
   const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
@@ -1486,7 +1555,7 @@ it('R5b preserves direct tag oids and peels commits from a single depth-one fetc
   });
 });
 
-it('R5b refuses option-shaped names before Git and tree and blob tags before any diff', async () => {
+it('R5b refuses option-shaped names before Git and tree and blob tags at commit peeling', async () => {
   const { resolveSourceRef } = await import('../src/repo/scan-git-ancestry.js');
   const run = vi.fn();
   await expect(resolveSourceRef({ run }, binding(), branch('--bad'))).rejects.toThrow('ref');
@@ -1500,6 +1569,14 @@ it('R5b refuses option-shaped names before Git and tree and blob tags before any
         'not a commit',
       );
     }
-    expect(spy.mock.calls.some(([args]) => args.includes('diff'))).toBe(false);
+    const revisions = spy.mock.calls
+      .filter(([args]) => args.includes('--verify'))
+      .map(([args]) => args.at(-1));
+    expect(revisions).toEqual(
+      ['tree', 'blob'].flatMap((name) => [
+        `refs/scan/tags/${name}`,
+        `${git(source, 'rev-parse', name)}^{commit}`,
+      ]),
+    );
   });
 });

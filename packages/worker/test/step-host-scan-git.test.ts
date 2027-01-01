@@ -212,25 +212,36 @@ it('starts the aggregate clock only after scratch acquisition', async () => {
     vi.useRealTimers();
   }
 });
-it('gives ancestry 21 command budgets and reports timeout depth', async () => {
+it.each([
+  ['isAncestor', 'ancestry'],
+  ['resolveMergeBase', 'merge-base'],
+  ['readFirstParent', 'first-parent'],
+] as const)('gives %s 21 command budgets and reports timeout depth', async (method, label) => {
   vi.useFakeTimers();
-  vi.mocked(reads.isAncestor).mockImplementationOnce(async (_w, options) => {
-    options.onDepth?.(151);
-    return new Promise(() => {});
-  });
   try {
-    const pending = setup().host.isAncestor('a'.repeat(40), 'b'.repeat(40), [
-      { kind: 'branch', name: 'main' },
-    ]);
-    await vi.waitFor(() => expect(reads.isAncestor).toHaveBeenCalled());
+    vi.mocked(reads[method]).mockImplementationOnce(async (_w, options) => {
+      options.onDepth?.(151);
+      return new Promise<never>(() => {});
+    });
+    const { host } = setup();
+    const ref = { kind: 'branch', name: 'main' } as const;
+    const sha = 'a'.repeat(40);
+    const pending =
+      method === 'isAncestor'
+        ? host.isAncestor(sha, 'b'.repeat(40), [ref])
+        : method === 'resolveMergeBase'
+          ? host.resolveMergeBase([ref, ref])
+          : host.readFirstParent(sha, [ref]);
     const settled = vi.fn();
     void pending.then(settled);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads[method]).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(629_999);
     expect(settled).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(await pending).toEqual({
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith({
       ok: false,
-      reason: 'Scan ancestry read timed out at depth 151',
+      reason: `Scan ${label} read timed out at depth 151`,
     });
   } finally {
     vi.useRealTimers();
