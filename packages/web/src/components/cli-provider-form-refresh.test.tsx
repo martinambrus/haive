@@ -33,6 +33,7 @@ vi.mock('@/lib/api-client', async (importOriginal) => ({
 
 const POLL_PATH = '/cli-providers/catalog/claude-code/refresh-versions/7';
 const metadata: CliProviderCatalogEntry = {
+  createAvailable: true,
   name: 'claude-code',
   displayName: 'Claude Code',
   description: 'Anthropic CLI for Claude.',
@@ -370,5 +371,44 @@ describe('model field default', () => {
     expect(h.patch).toHaveBeenCalled();
     const bodies = h.patch.mock.calls.map(([, body]) => body as Record<string, unknown>);
     expect(bodies.some((body) => 'model' in body && body.model !== null)).toBe(false);
+  });
+});
+
+describe('editable catalog argument defaults', () => {
+  const native: CliProviderCatalogEntry = {
+    ...metadata,
+    name: 'muse-code',
+    displayName: 'Muse Code',
+    defaultExecutable: 'muse',
+    defaultCliArgs: ['--contributor-mode', 'off'],
+    createAvailable: false,
+    versionPinnable: false,
+    installSupported: false,
+    autoCompactWindow: null,
+  };
+  it('seeds only new rows from the catalog', async () => {
+    const view = createRenderer(() =>
+      createElement(CliProviderForm, { mode: 'create', metadata: native }),
+    );
+    await settle(view);
+    expect(controls(view.tree(), /^Extra CLI arguments$/i)[0]?.props.value).toBe(
+      '--contributor-mode\noff',
+    );
+  });
+  it('keeps an existing empty array empty with the release gate off', async () => {
+    const provider = {
+      id: 'p1',
+      name: 'muse-code',
+      label: 'native',
+      cliArgs: [],
+      envVars: {},
+      authMode: 'subscription',
+      enabled: true,
+    } as unknown as CliProvider;
+    const view = createRenderer(() =>
+      createElement(CliProviderForm, { mode: 'edit', metadata: native, provider }),
+    );
+    await settle(view);
+    expect(controls(view.tree(), /^Extra CLI arguments$/i)[0]?.props.value).toBe('');
   });
 });

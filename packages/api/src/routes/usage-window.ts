@@ -6,6 +6,7 @@ import {
   USAGE_SNAPSHOT_STALE_AFTER_MS,
   configService,
   resolveTaskCliProviderId,
+  canUseMuseCode,
   hasUsageWindow,
   type AuthMode,
   type UsageWindowSnapshot,
@@ -155,16 +156,20 @@ export async function activeProviderIds(
     db
       .select({
         id: schema.cliProviders.id,
+        name: schema.cliProviders.name,
         enabled: schema.cliProviders.enabled,
         createdAt: schema.cliProviders.createdAt,
       })
       .from(schema.cliProviders)
       .where(eq(schema.cliProviders.userId, userId)),
   ]);
+  const museAllowed =
+    !providers.some((p) => p.name === 'muse-code') ||
+    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
   return [
     ...new Set(
       [
-        ...running.map((r) => resolveTaskCliProviderId(r.providerId, providers)),
+        ...running.map((r) => resolveTaskCliProviderId(r.providerId, providers, museAllowed)),
         ...live.map((r) => r.providerId),
       ].filter((id): id is string => id !== null),
     ),

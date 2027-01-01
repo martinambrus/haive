@@ -52,6 +52,12 @@ export interface CliInstallMetadata {
 }
 
 export const CLI_INSTALL_METADATA: Record<CliProviderName, CliInstallMetadata> = {
+  'muse-code': {
+    install: { kind: 'unsupported', reason: 'Native Muse Code installation is not enabled yet.' },
+    versionSource: { kind: 'none' },
+    autoUpdateDisable: [],
+    versionPinnable: false,
+  },
   'claude-code': {
     install: { kind: 'npm', package: '@anthropic-ai/claude-code', binary: 'claude' },
     versionSource: { kind: 'npm', package: '@anthropic-ai/claude-code' },

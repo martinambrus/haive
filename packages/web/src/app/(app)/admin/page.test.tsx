@@ -64,6 +64,8 @@ const GETS: Record<string, unknown> = {
   },
   '/admin/config/concurrency': { maxParallelAgents: 0 },
   '/admin/config/steering': on,
+  '/admin/config/muse-code': { enabled: false },
+  '/admin/config/muse-code-acceptance-user-ids': { userIds: [] },
   '/admin/config/codex-app-server': { enabled: true, recentFailures: [] },
   '/admin/config/agent-isolation': on,
   '/admin/config/cli-soft-timeout': { enabled: true, percent: 80 },
@@ -813,5 +815,43 @@ describe('admin page: a refused setting read', () => {
     delete net.getRefused[CONCURRENCY];
     await retry(view, 'Performance');
     expect(textOf(view.tree())).toContain('steering save refused');
+  });
+});
+
+describe('admin page: Muse Code release boundary', () => {
+  it('starts disabled with an empty list and saves both controls', async () => {
+    const view = await mount(on);
+    expect(findSwitch(view, /Muse Code availability/).props.checked).toBe(false);
+    fire.check(findSwitch(view, /Muse Code availability/), true);
+    view.draw();
+    await view.flush();
+    expect(net.calls).toContainEqual({
+      method: 'PUT',
+      path: '/admin/config/muse-code',
+      body: { enabled: true },
+    });
+    expect(findSwitch(view, /Muse Code availability/).props.checked).toBe(true);
+    const box = controls(view.tree(), /^acceptance user ids$/)[0]!;
+    expect(valueOf(box)).toBe('');
+    const id = '00000000-0000-4000-8000-0000000000a1';
+    fire.type(box, id);
+    view.draw();
+    fire.click(buttons(view.tree(), /^save acceptance users$/)[0]!);
+    view.draw();
+    await view.flush();
+    expect(net.calls).toContainEqual({
+      method: 'PUT',
+      path: '/admin/config/muse-code-acceptance-user-ids',
+      body: { userIds: [id] },
+    });
+  });
+  it('keeps the previous switch and reports a refused save', async () => {
+    const view = await mount(on);
+    net.refused['/admin/config/muse-code'] = 'save refused';
+    fire.check(findSwitch(view, /Muse Code availability/), true);
+    view.draw();
+    await view.flush();
+    expect(findSwitch(view, /Muse Code availability/).props.checked).toBe(false);
+    expect(textOf(view.tree())).toContain('save refused');
   });
 });

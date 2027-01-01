@@ -748,7 +748,7 @@ describe('gemini task auth volumes', () => {
   it('are mounted as a private copy, like the claude binary and antigravity ones', () => {
     const copied = ['gemini', 'claude-code', 'zai', 'ollama', 'muse', 'openrouter', 'antigravity'];
     const names = CLI_PROVIDER_LIST.map((p) => p.name);
-    expect([...names].sort()).toEqual([...copied, 'codex', 'grok', 'amp'].sort());
+    expect([...names].sort()).toEqual([...copied, 'codex', 'grok', 'amp', 'muse-code'].sort());
     for (const name of names) {
       const mounts = resolveTaskAuthMounts(name, 'task-g');
       expect(mounts.length, name).toBeGreaterThan(0);

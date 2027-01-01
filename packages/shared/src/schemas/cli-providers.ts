@@ -13,6 +13,7 @@ export const cliProviderNameSchema = z.enum([
   'muse',
   'grok',
   'openrouter',
+  'muse-code',
 ]);
 
 export const cliAuthModeSchema = z.enum(['subscription', 'api_key']);

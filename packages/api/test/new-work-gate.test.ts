@@ -82,6 +82,7 @@ import { createFakeDb, type FakeDbHandle } from '@haive/database/testing';
 import {
   BUNDLE_JOB_NAMES,
   CLI_EXEC_JOB_NAMES,
+  CONFIG_KEYS,
   ConfigUnavailableError,
   configService,
   DEFAULT_AGENT_RULES,
@@ -147,11 +148,25 @@ const states = (cached: string, stored: string) => {
   return vi.spyOn(configService, 'getFresh').mockClear().mockResolvedValue(stored);
 };
 
-/** The state is normal at the early check and draining by the time the transaction admits the work. */
+/** The state is normal at the early check and draining by the time the transaction admits the work.
+ *  Only the stored state is scripted: a route may read other settings fresh (the Muse Code gate). */
 const turnsDrainingAfterTheEarlyCheck = () => {
   h.state = 'draining';
-  return vi.spyOn(configService, 'getFresh').mockClear().mockResolvedValueOnce('normal');
+  let early = true;
+  return vi
+    .spyOn(configService, 'getFresh')
+    .mockClear()
+    .mockImplementation(async (key: string) => {
+      if (key !== CONFIG_KEYS.MAINTENANCE_STATE) return null;
+      if (!early) return h.state;
+      early = false;
+      return 'normal';
+    });
 };
+
+/** The reads of the stored state, at the early check and again inside the transaction. */
+const stateReads = (spy: { mock: { calls: unknown[][] } }) =>
+  spy.mock.calls.filter(([key]) => key === CONFIG_KEYS.MAINTENANCE_STATE);
 
 const ROUTES: { name: string; path: string; body: unknown }[] = [
   {
@@ -297,7 +312,7 @@ describe.each(ROUTES)('$name', (route) => {
     expect(await res.json()).toEqual({ error: REFUSAL, code: null });
     expect(fake.rows(schema.tasks).length).toBe(seeded);
     expect(fake.rows(globalKbEntries)).toEqual([]);
-    expect(stored).toHaveBeenCalledTimes(2);
+    expect(stateReads(stored)).toHaveLength(2);
   });
 
   describe('behind the real maintenance gate', () => {
@@ -480,7 +495,7 @@ describe('POST /tasks/:id/action', () => {
       expect(await res.json()).toEqual({ error: REFUSAL, code: null });
       expect(h.queued).toEqual([]);
       expect(written(fake)).toEqual(before);
-      expect(stored).toHaveBeenCalledTimes(2);
+      expect(stateReads(stored)).toHaveLength(2);
     });
   });
 
@@ -651,7 +666,7 @@ describe('POST /tasks/:id/steps/:stepId/action', () => {
       expect(await res.json()).toEqual({ error: REFUSAL, code: null });
       expect(h.queued).toEqual([]);
       expect(written(fake)).toEqual(before);
-      expect(stored).toHaveBeenCalledTimes(2);
+      expect(stateReads(stored)).toHaveLength(2);
     });
   });
 
@@ -684,7 +699,7 @@ describe('POST /tasks/:id/steps/:stepId/action', () => {
       expect(await res.json()).toEqual({ error: REFUSAL, code: null });
       expect(h.queued).toEqual([]);
       expect(written(fake)).toEqual(before);
-      expect(stored).toHaveBeenCalledTimes(2);
+      expect(stateReads(stored)).toHaveLength(2);
     });
   });
 
@@ -711,7 +726,7 @@ describe('POST /tasks/:id/steps/:stepId/action', () => {
       expect(await res.json()).toEqual({ error: REFUSAL, code: null });
       expect(h.queued).toEqual([]);
       expect(written(fake)).toEqual(before);
-      expect(stored).toHaveBeenCalledTimes(2);
+      expect(stateReads(stored)).toHaveLength(2);
     });
   });
 
@@ -885,7 +900,7 @@ describe('PATCH /tasks/:id/steps/:stepId/cli-provider', () => {
       expect(await res.json()).toEqual({ error: REFUSAL, code: null });
       expect(h.queued).toEqual([]);
       expect(rerun()).toEqual(before);
-      expect(stored).toHaveBeenCalledTimes(2);
+      expect(stateReads(stored)).toHaveLength(2);
     });
 
     it('answers 503 and saves no CLI choice when the state turns draining after the early check', async () => {
@@ -1075,7 +1090,7 @@ describe.each([
     expect(await res.json()).toEqual({ error: REFUSAL, code: null });
     expect(h.queued).toEqual([]);
     expect(written(fake)).toEqual(before);
-    expect(stored).toHaveBeenCalledTimes(2);
+    expect(stateReads(stored)).toHaveLength(2);
   });
 
   it.each(['waiting_user', 'running'])(
@@ -1152,7 +1167,7 @@ describe.each([
 
       expect((await answer()).status).toBe(200);
 
-      expect(stored).toHaveBeenCalledTimes(1);
+      expect(stateReads(stored)).toHaveLength(1);
       expect(fake.rows(schema.tasks)[0]).toMatchObject({ status: 'waiting_user' });
       expect(fake.rows(schema.taskSteps)[0]).toMatchObject({ waitingStartedAt: null });
       expect(h.queued).toEqual([TASK_JOB_NAMES.ADVANCE_STEP]);
@@ -1601,7 +1616,7 @@ describe('the routes that start a background job', () => {
       expect(res.status).toBe(503);
       expect(await res.json()).toEqual({ error: REFUSAL, code: null });
       expect(await fx.written()).toEqual(before);
-      expect(stored).toHaveBeenCalledTimes(2);
+      expect(stateReads(stored)).toHaveLength(2);
     });
 
     describe('behind the real maintenance gate', () => {

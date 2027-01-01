@@ -13,9 +13,8 @@ export interface EffortScaleMetadata {
   values: readonly string[];
   /** Identifier for the DEFAULT effort level: what a provider runs at when no
    *  per-provider override is set, and the baseline the onboarding warning
-   *  compares against. It is the highest level in `values` for every CLI except
-   *  ollama, whose top level is measured as unreliable — see
-   *  OLLAMA_EFFORT_SCALE. Consumers must therefore compare POSITION in `values`,
+   *  compares against. It can be below the highest level in `values` (Ollama and
+   *  native Muse Code). Consumers must therefore compare POSITION in `values`,
    *  not equality with this field, when asking "is the chosen level lower?". */
   max: string;
 }
@@ -32,6 +31,7 @@ export interface CliProviderMetadata {
   displayName: string;
   description: string;
   defaultExecutable: string;
+  defaultCliArgs?: string[];
   supportsSubagents: boolean;
   supportsCliAuth: boolean;
   supportsMcp: boolean;
@@ -130,6 +130,12 @@ const MUSE_EFFORT_SCALE: EffortScaleMetadata = {
   max: 'xhigh',
 };
 
+// Shipped 1.5.5-R11585.1 help vocabulary; real-model support remains unmeasured.
+export const MUSE_CODE_EFFORT_SCALE: EffortScaleMetadata = {
+  values: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+  max: 'high',
+};
+
 // Codex's native reasoning effort levels exposed via `model_reasoning_effort`
 // in config.toml or per-run as `-c model_reasoning_effort="<level>"` on
 // `codex exec`, ordered low-to-high per the CLI's own ReasoningEffort enum.
@@ -145,8 +151,7 @@ const CODEX_EFFORT_SCALE: EffortScaleMetadata = {
 
 // Mirrors the adapter's OLLAMA_EFFORT_SCALE; keep the two in sync when levels
 // change. Same four levels as CLAUDE_LIKE_EFFORT_SCALE but the DEFAULT is
-// `high`, not `max` — the one scale in this file whose default is not its top
-// level. See the adapter const for the measurements behind that.
+// `high`, not `max`. See the adapter const for the measurements behind that.
 const OLLAMA_EFFORT_SCALE: EffortScaleMetadata = {
   values: ['low', 'medium', 'high', 'max'],
   max: 'high',
@@ -499,6 +504,31 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     agentFileFormat: 'markdown',
     rulesFile: 'CLAUDE.md',
     rulesFileMode: 'import',
+  },
+  'muse-code': {
+    name: 'muse-code',
+    displayName: 'Muse Code',
+    description: 'Meta Muse Code CLI.',
+    defaultExecutable: 'muse',
+    defaultCliArgs: ['--contributor-mode', 'off'],
+    supportsSubagents: false,
+    supportsCliAuth: true,
+    supportsMcp: false,
+    supportsPlugins: false,
+    supportsLsp: false,
+    defaultAuthMode: 'subscription',
+    apiKeyEnvName: 'META_API_KEY',
+    defaultModel: 'muse-spark-1.2',
+    supportsModelSelection: true,
+    authConfigPaths: ['~/.config/muse'],
+    effortScale: MUSE_CODE_EFFORT_SCALE,
+    autoCompactWindow: null,
+    projectSkillsDir: '.agents/skills',
+    projectAgentsDir: null,
+    agentFileFormat: null,
+    rulesFile: 'AGENTS.md',
+    rulesFileMode: 'native',
+    costBasis: 'subscription',
   },
 };
 

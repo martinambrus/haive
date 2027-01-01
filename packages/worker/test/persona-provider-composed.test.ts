@@ -62,3 +62,31 @@ it.each([true, false])(
     expect(await personaProviderNameFor(db, ctx, stepId, providers)).toBe('claude-code');
   },
 );
+
+it('names no substitute persona provider when the explicit native pick will refuse', async () => {
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    cliProviders: schema.cliProviders,
+    taskStepCliChoices: schema.taskStepCliChoices,
+    userStepCliPreferences: schema.userStepCliPreferences,
+  });
+  const userId = '00000000-0000-4000-8000-000000000001';
+  fake.insert(schema.tasks, { id: '00000000-0000-4000-8000-000000000002', userId });
+  const providers = [
+    { id: 'native', name: 'muse-code', enabled: true, userId, createdAt: new Date(0) },
+    { id: 'legacy', name: 'claude-code', enabled: true, userId, createdAt: new Date(1) },
+  ] as any;
+  expect(
+    await personaProviderNameFor(
+      fake.db as unknown as Database,
+      {
+        userId,
+        taskId: '00000000-0000-4000-8000-000000000002',
+        cliProviderId: 'native',
+        ignoreSavedStepClis: true,
+      } as ResolvedTaskContext,
+      '07-phase-2-implement',
+      providers,
+    ),
+  ).toBeNull();
+});

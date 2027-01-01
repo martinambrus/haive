@@ -11,7 +11,15 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
-import { envelopeEncrypt, secretsService, type CliExecJobPayload } from '@haive/shared';
+import {
+  configService,
+  CONFIG_KEYS,
+  envelopeEncrypt,
+  secretsService,
+  type CliExecJobPayload,
+} from '@haive/shared';
+
+import * as museAdmission from '../src/orchestrator/muse-code-availability.js';
 
 const stubs = vi.hoisted(() => ({
   ensure: vi.fn(),
@@ -182,6 +190,7 @@ function fakeDb(opts: {
   finalized?: boolean;
   started?: boolean;
   codex?: boolean;
+  museCode?: boolean;
   /** The task returned with each read of the run. */
   task?: {
     status: string;
@@ -209,15 +218,18 @@ function fakeDb(opts: {
       cliInvocations: {
         findFirst: async ({ where }: { where: unknown }) => ({
           id: conditionValues(where)[0],
-          cliProvider: opts.codex
-            ? {
-                id: 'provider',
-                userId: 'user',
-                isolateAuth: false,
-                name: 'codex',
-                authMode: 'subscription',
-              }
-            : null,
+          taskId: base.taskId,
+          cliProvider: opts.museCode
+            ? { id: 'provider', name: 'muse-code', userId: base.userId }
+            : opts.codex
+              ? {
+                  id: 'provider',
+                  userId: 'user',
+                  isolateAuth: false,
+                  name: 'codex',
+                  authMode: 'subscription',
+                }
+              : null,
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -241,6 +253,7 @@ function fakeDb(opts: {
       tasks: {
         findFirst: async () => ({
           status: 'running',
+          userId: base.userId,
           ...opts.task,
           repositoryId: opts.noRepo ? null : 'repo',
         }),
@@ -252,7 +265,12 @@ function fakeDb(opts: {
           return opts.providerSecrets ?? [];
         },
       },
-      cliProviders: { findFirst: async () => ({ authMode: 'subscription' }) },
+      cliProviders: {
+        findFirst: async () =>
+          opts.museCode
+            ? { id: 'provider', name: 'muse-code', userId: base.userId }
+            : { authMode: 'subscription' },
+      },
     },
     update: (table: unknown) => ({
       set: (set: Record<string, unknown>) => ({
@@ -2053,3 +2071,84 @@ it.each(['checking', 'renewal'] as const)(
     }
   },
 );
+
+it('records Muse Code admission refusal without retrying or running the CLI', async () => {
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+  );
+  const check = vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable');
+  const { db, writes } = fakeDb({ museCode: true });
+  const result = await handleCliExecJob(db, {
+    ...base,
+    kind: 'cli',
+    cliProviderId: 'provider',
+    agentMiningId: undefined,
+  });
+  expect(check).toHaveBeenCalledWith(db, base.taskId, 'provider');
+  await expect(check.mock.results[0]!.value).rejects.toBeInstanceOf(
+    museAdmission.MuseCodeUnavailableError,
+  );
+  expect(result).toBeUndefined();
+  expect(
+    runWrites(writes).some(
+      (w) =>
+        w.set.exitCode === -1 &&
+        w.set.endedAt instanceof Date &&
+        String(w.set.errorMessage).includes('Muse Code'),
+    ),
+  ).toBe(true);
+  expect(stubs.executeByKind).not.toHaveBeenCalled();
+  expect(stubs.resumeStepIfLinked).toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+it('keeps the dead-task cancellation ahead of Muse Code gate refusal', async () => {
+  const { db, writes } = fakeDb({
+    museCode: true,
+    task: { status: 'running', deadAt: new Date() },
+    lockedRun: { id: RUN, supersededAt: null },
+  });
+  await handleCliExecJob(db, {
+    ...base,
+    kind: 'cli',
+    cliProviderId: 'provider',
+    agentMiningId: undefined,
+  });
+  expect(runWrites(writes)).toHaveLength(1);
+  expect(runWrites(writes)[0]!.set).toMatchObject({
+    exitCode: 137,
+    errorMessage: 'cancelled: the task is dead',
+  });
+  expect(stubs.executeByKind).not.toHaveBeenCalled();
+});
+
+it('rethrows a transient Muse admission read error for queue retry', async () => {
+  const error = new Error('transient read');
+  vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable')
+    .mockRejectedValueOnce(error)
+    .mockResolvedValueOnce();
+  const { db, writes } = fakeDb({ museCode: true });
+  stubs.executeByKind.mockResolvedValue(ok);
+  await expect(handleCliExecJob(db, base)).rejects.toBe(error);
+  expect(runWrites(writes)).toHaveLength(0);
+  await handleCliExecJob(db, base);
+  expect(stubs.executeByKind).toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+it('allows an acceptance-listed task owner through Muse admission to execution', async () => {
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify([base.userId]),
+  );
+  const { db } = fakeDb({ museCode: true });
+  stubs.executeByKind.mockResolvedValue(ok);
+  await handleCliExecJob(db, base);
+  expect(stubs.executeByKind).toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+it('fails a refused started native redelivery instead of completing it', async () => {
+  const error = new museAdmission.MuseCodeUnavailableError();
+  vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable').mockRejectedValue(error);
+  const { db } = fakeDb({ museCode: true, started: true });
+  await expect(handleCliExecJob(db, base)).rejects.toBe(error);
+  expect(stubs.executeByKind).not.toHaveBeenCalled();
+});

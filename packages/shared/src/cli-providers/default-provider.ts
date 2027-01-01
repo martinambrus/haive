@@ -1,5 +1,6 @@
 export interface DefaultProviderCandidate {
   readonly id: string;
+  readonly name?: string;
   readonly enabled: boolean;
   readonly createdAt: Date;
 }
@@ -18,17 +19,23 @@ export function orderByDefaultPriority<T extends DefaultProviderCandidate>(
     });
 }
 
-/** The default provider: the oldest enabled one, the lower id breaking a createdAt tie. */
+/** The oldest enabled provider (id breaks ties), excluding native Muse Code unless the
+ * caller supplies the fresh owner gate verdict. */
 export function resolveDefaultCliProvider<T extends DefaultProviderCandidate>(
   providers: readonly T[],
+  museCodeAllowed = false,
 ): T | null {
-  return orderByDefaultPriority(providers)[0] ?? null;
+  return (
+    orderByDefaultPriority(providers.filter((p) => p.name !== 'muse-code' || museCodeAllowed))[0] ??
+    null
+  );
 }
 
 /** The CLI a task runs on: its own when it names one (even a disabled one), else the default. */
 export function resolveTaskCliProviderId(
   taskCliProviderId: string | null,
   providers: readonly DefaultProviderCandidate[],
+  museCodeAllowed = false,
 ): string | null {
-  return taskCliProviderId ?? resolveDefaultCliProvider(providers)?.id ?? null;
+  return taskCliProviderId ?? resolveDefaultCliProvider(providers, museCodeAllowed)?.id ?? null;
 }

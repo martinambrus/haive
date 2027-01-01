@@ -13,13 +13,13 @@ vi.mock('../src/middleware/auth.js', async (importOriginal) => ({
 }));
 vi.mock('@haive/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared')>()),
-  configService: { getBoolean: async () => true },
+  configService: { getBoolean: async () => true, getFresh: vi.fn(async () => '[]') },
 }));
 
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { resolveDefaultCliProvider } from '@haive/shared';
+import { configService, CONFIG_KEYS, resolveDefaultCliProvider } from '@haive/shared';
 import { taskTypeRoutes } from '../src/routes/task-types.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import { resetStepFlagsCache } from '../src/lib/step-flags.js';
@@ -359,4 +359,18 @@ describe('the default CLI the saved-step-clis answer names', () => {
       expect(resolveDefaultCliProvider(rows(...specs))?.id ?? null).toBe(expected);
     });
   }
+});
+
+it('excludes a gated default from saved-step preselection and allows the owner cohort', async () => {
+  const { defineType, fake } = setup();
+  defineType([A]);
+  fake.insert(schema.cliProviders, { id: CLI, userId: USER, name: 'muse-code', enabled: true });
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+  );
+  expect(await (await get(TYPE)).json()).toMatchObject({ defaultProviderId: null });
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify([USER]),
+  );
+  expect(await (await get(TYPE)).json()).toMatchObject({ defaultProviderId: CLI });
 });

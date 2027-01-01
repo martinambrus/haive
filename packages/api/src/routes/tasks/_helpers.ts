@@ -29,6 +29,7 @@ import {
   worktreeDirName,
   MODEL_HEALTH_STEP_IDS,
   resolveTaskCliProviderId,
+  canUseMuseCode,
   taskMayRunWithoutRepository,
   taskScratchSubpath,
   type CliRoleDescriptor,
@@ -504,6 +505,7 @@ function effectiveStepProvider(args: {
   ignoreSaved: boolean;
   savedDefault: string | null;
   savedRoles: Map<string, string>;
+  museCodeAllowed?: boolean;
 }): { preferredId: string | null; effectiveId: string | null } {
   const { providers, taskProviderId } = args;
   const listed = (id: string | null | undefined) => !!id && providers.some((p) => p.id === id);
@@ -547,6 +549,7 @@ function effectiveStepProvider(args: {
       resolveTaskCliProviderId(
         null,
         providers.filter((p) => allowed.has(p.id)),
+        args.museCodeAllowed,
       ),
   };
 }
@@ -634,6 +637,9 @@ export async function enrichStepsWithCliPreferences<
           .from(schema.cliProviders)
           .where(eq(schema.cliProviders.userId, userId))
       : [];
+  const museCodeAllowed =
+    !ownedProviders.some((p) => p.name === 'muse-code') ||
+    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
   return steps.map((s) => {
     const roles = flags.get(s.stepId)?.cliRoles ?? undefined;
     const seats = seatTask
@@ -671,6 +677,7 @@ export async function enrichStepsWithCliPreferences<
               ignoreSaved,
               savedDefault: byStep.get(s.stepId) ?? null,
               savedRoles: roleProviders,
+              museCodeAllowed,
             })
         : null;
     const unavailable = unavailableRoundChoice(
@@ -798,6 +805,9 @@ export async function resolveCurrentStepCliProviderIds(
     db,
     tasks.map((t) => t.id),
   );
+  const museCodeAllowed =
+    !providerRows.some((p) => p.name === 'muse-code') ||
+    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
   const panels = stepIds.some(hasPanel) ? await loadPanelSettings() : undefined;
   const panelDetects = panels ? await loadPanelDetects(db, tasks) : new Map<string, unknown>();
   for (const task of tasks) {
@@ -839,6 +849,7 @@ export async function resolveCurrentStepCliProviderIds(
             ignoreSaved: task.ignoreSavedStepClis,
             savedDefault: (stepId ? prefs.byStep.get(stepId) : null) ?? null,
             savedRoles: (stepId ? prefs.roleByStep.get(stepId) : null) ?? new Map(),
+            museCodeAllowed,
           }).effectiveId,
       );
       out.set(task.id, [...new Set(ids.filter((id): id is string => !!id))]);
@@ -861,7 +872,7 @@ export async function resolveCurrentStepCliProviderIds(
       (stepId ? prefs.roleByStep.get(stepId) : undefined) ?? new Map<string, string>();
     const stepDefault =
       usable(stepId ? slot('default', prefs.byStep.get(stepId) ?? null) : null) ??
-      resolveTaskCliProviderId(task.cliProviderId, providerRows);
+      resolveTaskCliProviderId(task.cliProviderId, providerRows, museCodeAllowed);
 
     const ids: string[] = [];
     const push = (id: string | null) => {

@@ -1,3 +1,4 @@
+import { assertMuseCodeDispatchAvailable } from './muse-code-availability.js';
 import { lspProviderIdentity } from '../lsp/composed-evidence.js';
 import {
   composedLspAllowedSet,
@@ -424,6 +425,44 @@ export async function resolveTaskDispatch(
   cache?: SnapshotDispatchCache,
   personaBudget = MAX_PERSONA_BODY_BYTES,
 ): Promise<DispatchPlan> {
+  const availableProviders: CliProviderRecord[] = [];
+  // A saved pick the composed lock skips never runs, so passing it on lets resolveDispatch record
+  // the skip and go on with an allowed CLI, whatever its own access or adapter would have said.
+  const savedPickSkipped = async (): Promise<boolean> => {
+    if (!req.savedPreference) return false;
+    const { composedProviderIds } = await lspDispatchState(db, taskId, [], false);
+    const preferred = resolvePreferredProvider({
+      ...req,
+      composedLspProviderIds: composedProviderIds,
+    });
+    return preferred.kind === 'use' && preferred.skipped !== null;
+  };
+  for (const provider of req.providers) {
+    if (provider.name === 'muse-code') {
+      try {
+        await assertMuseCodeDispatchAvailable(db, taskId, provider.id);
+      } catch (err) {
+        if (provider.id !== req.preferredProviderId) continue;
+        if (!(await savedPickSkipped())) throw err;
+        availableProviders.push(provider);
+        continue;
+      }
+    }
+    if (!cliAdapterRegistry.has(provider.name)) {
+      if (provider.id === req.preferredProviderId) {
+        if (await savedPickSkipped()) {
+          availableProviders.push(provider);
+          continue;
+        }
+        return skipPlan(
+          `the selected cli provider "${providerLabel(provider)}" has no execution adapter; choose another CLI`,
+        );
+      }
+      continue;
+    }
+    availableProviders.push(provider);
+  }
+  req = { ...req, providers: availableProviders };
   const snapshots = await resolveTaskCommittedSnapshots(db, taskId, req, undefined, cache);
   const clamped = snapshots
     ? {
@@ -913,6 +952,11 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
       `the selected cli provider "${providerLabel(preferred.provider)}" is disabled; enable it again or choose another CLI for this step`,
     );
   if (preferred.kind === 'locked') return skipPlan(composedLspLockReason(preferred.label));
+  const selected = req.providers.find((p) => p.id === preferred.providerId);
+  if (selected && !(req.registry ?? cliAdapterRegistry).has(selected.name))
+    return skipPlan(
+      `the selected cli provider "${providerLabel(selected)}" has no execution adapter; choose another CLI`,
+    );
   const { providerId: preferredId, skipped } = preferred;
   const composedSet = composedLspAllowedSet(req.providers, req.composedLspProviderIds);
   const allowed = req.providers.filter((p) => !composedSet || composedSet.has(p.id));

@@ -186,7 +186,7 @@ const app = new Hono<AppEnv>();
 app.route('/admin', adminRoutes);
 app.onError(errorHandler);
 
-type Settings = Record<string, boolean | number | string>;
+type Settings = Record<string, boolean | number | string | string[]>;
 interface Route {
   name: string;
   /** What each field reads as while nothing is stored: the GET's own answer. */
@@ -205,6 +205,13 @@ const flag = (name: string, fallback: boolean, field = 'enabled'): Route => ({
 });
 
 const ROUTES: Route[] = [
+  flag('muse-code', false),
+  {
+    name: 'muse-code-acceptance-user-ids',
+    initial: { userIds: [] },
+    a: { userIds: ['00000000-0000-4000-8000-0000000000a1'] },
+    b: { userIds: [] },
+  },
   {
     name: 'concurrency',
     initial: { maxParallelAgents: 0 },
@@ -454,6 +461,10 @@ const put = (name: string, body: unknown) =>
 
 const event = (name: string, before: Settings, body: Settings) => {
   const after = { ...before, ...body };
+  if (name === 'muse-code-acceptance-user-ids') {
+    before = { userIds: JSON.stringify(before.userIds) };
+    after.userIds = JSON.stringify(after.userIds);
+  }
   const fields = Object.keys(before);
   return {
     actorUserId: ADMIN_ID,
@@ -510,7 +521,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(47);
+    expect(ROUTES).toHaveLength(49);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {

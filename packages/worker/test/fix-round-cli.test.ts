@@ -1,6 +1,6 @@
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import { ClaudeCodeAdapter } from '../src/cli-adapters/claude-code.js';
@@ -135,7 +135,7 @@ describe('next-round CLI', () => {
     },
   );
 
-  it('offers only eligible owned providers even though the implement step requiresCli is false', () => {
+  it('offers only eligible owned providers even though the implement step requiresCli is false', async () => {
     expect(phase2ImplementStep.metadata.requiresCli).toBe(false);
     const candidates = [
       picked,
@@ -143,13 +143,15 @@ describe('next-round CLI', () => {
       provider('foreign', { userId: 'someone-else' }),
       provider('unconfigured', { name: 'ollama' }),
     ];
-    expect(eligibleFixRoundProviders('owner', candidates, phase2ImplementStep)).toEqual([picked]);
+    expect(await eligibleFixRoundProviders('owner', candidates, phase2ImplementStep)).toEqual([
+      picked,
+    ]);
     const needsSubagents = {
       ...phase2ImplementStep,
       llm: { ...phase2ImplementStep.llm!, requiredCapabilities: ['subagents' as const] },
     };
     expect(
-      eligibleFixRoundProviders(
+      await eligibleFixRoundProviders(
         'owner',
         [provider('no-subagents', { name: 'codex' })],
         needsSubagents,
@@ -216,4 +218,53 @@ describe('next-round CLI', () => {
     expect(plan.mode).toBe('skip');
     expect(plan.reason).toMatch(/MCP/);
   });
+});
+
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
+import {
+  recordFixRoundCliChoice,
+  FixRoundCliUnavailable,
+} from '../src/step-engine/steps/workflow/_fix-round-cli.js';
+afterEach(() => vi.restoreAllMocks());
+it.each([
+  [false, 'options'],
+  [true, 'options'],
+  [false, 'write'],
+  [true, 'write'],
+] as const)('gates fix-round native %s %s even with an adapter', async (allowed, mode) => {
+  const userId = '00000000-0000-4000-8000-000000000001';
+  const native = provider('native', { name: 'muse-code', userId });
+  const adapter = cliAdapterRegistry.get('claude-code');
+  const has = cliAdapterRegistry.has.bind(cliAdapterRegistry);
+  vi.spyOn(cliAdapterRegistry, 'has').mockImplementation(
+    (name) => name === 'muse-code' || has(name),
+  );
+  vi.spyOn(cliAdapterRegistry, 'get').mockReturnValue(adapter);
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify(allowed ? [userId] : []),
+  );
+  if (mode === 'options') {
+    expect(await eligibleFixRoundProviders(userId, [native], phase2ImplementStep)).toEqual(
+      allowed ? [native] : [],
+    );
+    return;
+  }
+  const write = vi.fn(() => {
+    throw new Error('choice write reached');
+  });
+  const db = {
+    query: { cliProviders: { findFirst: async () => native } },
+    transaction: write,
+  } as unknown as Database;
+  if (allowed)
+    await expect(
+      recordFixRoundCliChoice(db, userId, 'task', phase2ImplementStep, 2, native.id),
+    ).rejects.toThrow('choice write reached');
+  else {
+    await expect(
+      recordFixRoundCliChoice(db, userId, 'task', phase2ImplementStep, 2, native.id),
+    ).rejects.toBeInstanceOf(FixRoundCliUnavailable);
+    expect(write).not.toHaveBeenCalled();
+  }
 });

@@ -79,6 +79,7 @@ import {
   PAUSED_FILTER_TOKEN,
   renameTaskRequestSchema,
   resolveTaskCliProviderId,
+  canUseMuseCode,
   setSummaryCliRequestSchema,
   STEER_IN_CHANNEL_PREFIX,
   taskActionRequestSchema,
@@ -1119,12 +1120,33 @@ taskRoutes.get('/last-cli', async (c) => {
       columns: { summaryCliProviderId: true, summaryLlmEnabled: true },
     }),
   ]);
+  const rememberedIds = [
+    ...new Set(
+      [
+        lastRun?.cliProviderId,
+        cliChoice?.cliProviderId,
+        summaryChoice?.summaryCliProviderId,
+      ].filter((id): id is string => !!id),
+    ),
+  ];
+  const nativeIds = new Set<string>();
+  for (const id of rememberedIds) {
+    const provider = await db.query.cliProviders.findFirst({
+      where: and(eq(schema.cliProviders.id, id), eq(schema.cliProviders.userId, userId)),
+      columns: { name: true },
+    });
+    if (provider?.name === 'muse-code') nativeIds.add(id);
+  }
+  const museAllowed =
+    nativeIds.size === 0 || (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
+  const remembered = (id: string | null | undefined) =>
+    id && (museAllowed || !nativeIds.has(id)) ? id : null;
   return c.json({
-    cliProviderId: lastRun?.cliProviderId ?? null,
-    cliChoice: cliChoice ? { providerId: cliChoice.cliProviderId } : null,
+    cliProviderId: remembered(lastRun?.cliProviderId),
+    cliChoice: cliChoice ? { providerId: remembered(cliChoice.cliProviderId) } : null,
     summaryChoice: summaryChoice
       ? {
-          providerId: summaryChoice.summaryCliProviderId,
+          providerId: remembered(summaryChoice.summaryCliProviderId),
           llmEnabled: summaryChoice.summaryLlmEnabled,
         }
       : null,
@@ -1400,6 +1422,7 @@ taskRoutes.get('/:id', async (c) => {
         : resolveTaskCliProviderId(
             preferred.providerId,
             allowed ? providerRows.filter((p) => allowed.has(p.id)) : providerRows,
+            await canUseMuseCode(userId, (key) => configService.getFresh(key)),
           );
   const cliProviderRestrictions = composedLspProviderRestrictions({
     taskCliProviderId: task.cliProviderId,

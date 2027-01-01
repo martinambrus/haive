@@ -223,6 +223,8 @@ export const CONFIG_KEYS = {
   // steer is mined into the KB. Set 'false' to disable steering everywhere
   // without a redeploy. Steering is a uniform UX affordance, so this is the only
   // toggle — there is no per-repo flag.
+  MUSE_CODE_ENABLED: 'config:muse-code:enabled',
+  MUSE_CODE_ACCEPTANCE_USER_IDS: 'config:muse-code:acceptance-user-ids',
   STEERING_ENABLED: 'config:steering:enabled',
 
   // Whether codex may be steered through its [experimental] `codex app-server` protocol (default
@@ -724,6 +726,8 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.AGENT_ISOLATION_ENABLED]: 'true',
   [CONFIG_KEYS.AGENT_RULES_INJECTION_ENABLED]: 'true',
   [CONFIG_KEYS.TEST_BROWSER_PROVISION_ENABLED]: 'true',
+  [CONFIG_KEYS.MUSE_CODE_ENABLED]: 'false',
+  [CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS]: '[]',
   [CONFIG_KEYS.STEERING_ENABLED]: 'true',
   [CONFIG_KEYS.CODEX_APP_SERVER_ENABLED]: 'true',
   [CONFIG_KEYS.CLI_SOFT_TIMEOUT_ENABLED]: 'true',

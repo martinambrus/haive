@@ -106,3 +106,11 @@ describe('the CLI a task runs on', () => {
     expect(resolveTaskCliProviderId(null, [p('x', '2026-01-01T00:00:00Z', false)])).toBeNull();
   });
 });
+
+it('excludes a gated native implicit default while preserving explicit picks', () => {
+  const native = { id: 'native', name: 'muse-code', enabled: true, createdAt: new Date(0) };
+  const legacy = { ...native, id: 'legacy', name: 'muse', createdAt: new Date(1) };
+  expect(resolveTaskCliProviderId(null, [native, legacy])).toBe('legacy');
+  expect(resolveTaskCliProviderId('native', [native, legacy])).toBe('native');
+  expect(resolveTaskCliProviderId(null, [native, legacy], true)).toBe('native');
+});

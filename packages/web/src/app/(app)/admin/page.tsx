@@ -217,6 +217,10 @@ function AdminPageInner() {
   const [savingConcurrency, setSavingConcurrency] = useState(false);
   const [steeringEnabled, setSteeringEnabled] = useState<boolean | null>(null);
   const [savingSteering, setSavingSteering] = useState(false);
+  const [museCodeEnabled, setMuseCodeEnabled] = useState<boolean | null>(null);
+  const [museCodeUserIds, setMuseCodeUserIds] = useState<string | null>(null);
+  const [savingMuseCode, setSavingMuseCode] = useState(false);
+
   const [codexAppServerEnabled, setCodexAppServerEnabled] = useState<boolean | null>(null);
   const [codexAppServerFailures, setCodexAppServerFailures] = useState<CodexAppServerFailure[]>([]);
   const [codexAppServerViewerId, setCodexAppServerViewerId] = useState<string | null>(null);
@@ -377,6 +381,18 @@ function AdminPageInner() {
           setMaxParallel(concurrencyData.maxParallelAgents);
           setMaxParallelInput(String(concurrencyData.maxParallelAgents));
         },
+      ),
+      settingRead<{ enabled: boolean }>(
+        'execution',
+        'Muse Code',
+        '/admin/config/muse-code',
+        (data) => setMuseCodeEnabled(data.enabled),
+      ),
+      settingRead<{ userIds: string[] }>(
+        'execution',
+        'Muse Code acceptance users',
+        '/admin/config/muse-code-acceptance-user-ids',
+        (data) => setMuseCodeUserIds(data.userIds.join('\n')),
       ),
       settingRead<{ enabled: boolean }>(
         'execution',
@@ -990,6 +1006,30 @@ function AdminPageInner() {
       runtimePreemptionEnabled: runtimeLimits.runtimePreemptionEnabled,
       ...numbers,
     });
+  }
+
+  async function saveMuseCode(nextEnabled?: boolean) {
+    setSavingMuseCode(true);
+    try {
+      if (nextEnabled !== undefined) {
+        const result = await api.put<{ enabled: boolean }>('/admin/config/muse-code', {
+          enabled: nextEnabled,
+        });
+        setMuseCodeEnabled(result.enabled);
+      } else {
+        const userIds = (museCodeUserIds ?? '').split(/[,\s]+/).filter(Boolean);
+        const result = await api.put<{ userIds: string[] }>(
+          '/admin/config/muse-code-acceptance-user-ids',
+          { userIds },
+        );
+        setMuseCodeUserIds(result.userIds.join('\n'));
+      }
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update Muse Code availability');
+    } finally {
+      setSavingMuseCode(false);
+    }
   }
 
   async function setSteering(next: boolean) {
@@ -2227,6 +2267,49 @@ function AdminPageInner() {
               </div>
             )}
           </div>
+        </Card>
+      )}
+
+      {tab === 'execution' && museCodeEnabled !== null && museCodeUserIds !== null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Muse Code availability</CardTitle>
+            <MarkdownView
+              className="text-sm text-neutral-400"
+              body="Keep general availability disabled and the acceptance list empty until offline acceptance and login checks pass. Rollback requires disabling availability and clearing the list."
+            />
+          </CardHeader>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={museCodeEnabled}
+              disabled={savingMuseCode}
+              onChange={(e) => void saveMuseCode(e.target.checked)}
+              className="h-4 w-4"
+            />
+            General availability
+          </label>
+          <label htmlFor="muse-code-user-ids" className="text-sm text-neutral-200">
+            Acceptance user IDs
+          </label>
+          <textarea
+            id="muse-code-user-ids"
+            value={museCodeUserIds}
+            disabled={savingMuseCode}
+            onChange={(e) => setMuseCodeUserIds(e.target.value)}
+            rows={4}
+            className="w-full rounded border border-neutral-700 bg-neutral-950 p-2 text-sm text-neutral-200"
+            aria-describedby="muse-code-users-help"
+          />
+          <div id="muse-code-users-help">
+            <MarkdownView
+              className="text-sm text-neutral-400"
+              body="One UUID per line. Acceptance users can create and select Muse Code while general availability is disabled."
+            />
+          </div>
+          <Button type="button" disabled={savingMuseCode} onClick={() => void saveMuseCode()}>
+            Save acceptance users
+          </Button>
         </Card>
       )}
 

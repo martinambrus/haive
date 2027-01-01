@@ -27,6 +27,8 @@ export default function NewCliProviderPage() {
         const found = data.providers.find((p) => p.name === name);
         if (!found) {
           setError(`Unknown provider: ${name}`);
+        } else if (!found.createAvailable) {
+          setError(`${found.displayName} is not available for this account`);
         } else {
           setMeta(found);
         }

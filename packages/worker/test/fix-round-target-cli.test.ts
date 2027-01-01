@@ -138,16 +138,18 @@ describe('eligibleFixRoundProviders parity', () => {
     provider('foreign', { userId: 'someone-else' }),
   ];
 
-  it('lists the eligible owned provider for the real implementation step', () => {
-    expect(eligibleFixRoundProviders(USER, candidates, phase2ImplementStep)).toEqual([picked]);
+  it('lists the eligible owned provider for the real implementation step', async () => {
+    expect(await eligibleFixRoundProviders(USER, candidates, phase2ImplementStep)).toEqual([
+      picked,
+    ]);
   });
 
   it.each([
     ['an undefined target', undefined],
     ['a core step outside the dispatch list', customStep({}, 'zz-core-not-listed')],
     ['a target without llm', customStep({ llm: undefined })],
-  ])('returns nothing for %s', (_name, target) => {
-    expect(eligibleFixRoundProviders(USER, candidates, target as StepDefinition)).toEqual([]);
+  ])('returns nothing for %s', async (_name, target) => {
+    expect(await eligibleFixRoundProviders(USER, candidates, target as StepDefinition)).toEqual([]);
   });
 });
 
@@ -158,13 +160,13 @@ describe('eligibleFixRoundProviders for a custom fix consumer', () => {
     provider('foreign', { userId: 'someone-else' }),
   ];
 
-  it('lists the eligible owned provider for a capable module step', () => {
-    expect(eligibleFixRoundProviders(USER, candidates, customStep())).toEqual([picked]);
+  it('lists the eligible owned provider for a capable module step', async () => {
+    expect(await eligibleFixRoundProviders(USER, candidates, customStep())).toEqual([picked]);
   });
 
-  it('returns nothing for the same module step without fixConsumer', () => {
+  it('returns nothing for the same module step without fixConsumer', async () => {
     expect(
-      eligibleFixRoundProviders(USER, candidates, customStep({ fixConsumer: undefined })),
+      await eligibleFixRoundProviders(USER, candidates, customStep({ fixConsumer: undefined })),
     ).toEqual([]);
   });
 });

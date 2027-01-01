@@ -35,6 +35,12 @@ const opts: InvokeOpts = { cwd: '/work/repo' };
 describe('LSP capability matrix', () => {
   it('keeps shared UI metadata and runtime adapters in lockstep', () => {
     for (const metadata of CLI_PROVIDER_LIST) {
+      if (metadata.name === 'muse-code') {
+        expect(cliAdapterRegistry.has(metadata.name)).toBe(false);
+        expect(metadata.supportsLsp).toBe(false);
+        expect(metadata.supportsSubagents).toBe(false);
+        continue;
+      }
       const adapter = cliAdapterRegistry.get(metadata.name);
       expect(adapter.supportsLsp, metadata.name).toBe(metadata.supportsLsp);
       // The dispatcher reads the adapter; the settings badge reads the catalog.
@@ -42,8 +48,8 @@ describe('LSP capability matrix', () => {
       // sub-agents that the adapter refuses, so the emulator emitted a
       // sequential script while the UI promised parallel agents.
       expect(adapter.supportsSubagents, metadata.name).toBe(metadata.supportsSubagents);
-      // Onboarding writes the rules files from the adapter; the api's upgrade status reads the
-      // catalog to say which ones are missing.
+      // Onboarding and the api's upgrade status read rules files from the catalog;
+      // keep the adapter's matching metadata consistent.
       expect(adapter.rulesFile, metadata.name).toBe(metadata.rulesFile);
       expect(adapter.rulesFileMode, metadata.name).toBe(metadata.rulesFileMode);
     }
@@ -57,7 +63,7 @@ describe('LSP capability matrix', () => {
       CLI_PROVIDER_LIST.filter((provider) => !provider.supportsLsp).map(
         (provider) => provider.name,
       ),
-    ).toEqual(['codex', 'gemini', 'amp', 'antigravity']);
+    ).toEqual(['codex', 'gemini', 'amp', 'antigravity', 'muse-code']);
   });
 });
 

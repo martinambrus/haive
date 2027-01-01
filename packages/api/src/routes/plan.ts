@@ -35,6 +35,7 @@ import {
 } from '@haive/database';
 import {
   CONFIG_KEYS,
+  canUseMuseCode,
   HAIVE_DATA_FILES,
   PLAN_MERGE_MESSAGE_EVENT,
   configService,
@@ -1267,11 +1268,13 @@ async function resolveProvider(
     await loadUsableProvider(db, userId, cliProviderId);
     return cliProviderId;
   }
-  const enabled = await db.query.cliProviders.findMany({
+  const candidates = await db.query.cliProviders.findMany({
     where: and(eq(schema.cliProviders.userId, userId), eq(schema.cliProviders.enabled, true)),
-    columns: { id: true, enabled: true, createdAt: true },
+    columns: { id: true, name: true, enabled: true, createdAt: true },
   });
-  const fallback = resolveDefaultCliProvider(enabled);
+  const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
+  const enabled = candidates.filter((p) => p.name !== 'muse-code' || museAllowed);
+  const fallback = resolveDefaultCliProvider(enabled, museAllowed);
   if (!fallback) return null;
   const enabledIds = enabled.map((provider) => provider.id);
   for (const scope of [eq(schema.tasks.repositoryId, repositoryId), undefined]) {
@@ -1307,14 +1310,18 @@ planRoutes.get('/:id/plan/build/clis', async (c) => {
     ? await db.query.cliProviders.findFirst({
         where: and(
           eq(schema.cliProviders.id, saved.cliProviderId),
+          eq(schema.cliProviders.userId, userId),
           eq(schema.cliProviders.enabled, true),
         ),
-        columns: { id: true },
+        columns: { id: true, name: true },
       })
     : undefined;
+  const questionerAllowed =
+    questioner?.name !== 'muse-code' ||
+    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
   return c.json({
     plannerCliProviderId: planner,
-    questionerCliProviderId: questioner?.id ?? planner,
+    questionerCliProviderId: (questionerAllowed ? questioner?.id : null) ?? planner,
   });
 });
 

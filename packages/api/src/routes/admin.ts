@@ -5,6 +5,7 @@ import { Hono } from 'hono';
 import { and, desc, eq, gte, isNotNull, isNull, lte, notInArray, sql, type SQL } from 'drizzle-orm';
 import { isLockNotAvailable, schema } from '@haive/database';
 import {
+  museCodeAcceptanceUserIdsSchema,
   ALLOWANCE_WATCH_MODES,
   CONFIG_CONCURRENCY_CHANNEL,
   CONFIG_KEYS,
@@ -1023,6 +1024,41 @@ adminRoutes.put('/config/steering', async (c) => {
   });
   log.info({ enabled }, 'global steering switch updated');
   return c.json({ enabled });
+});
+
+adminRoutes.get('/config/muse-code', async (c) => {
+  return c.json({
+    enabled: (await configService.getFresh(CONFIG_KEYS.MUSE_CODE_ENABLED)) === 'true',
+  });
+});
+
+adminRoutes.put('/config/muse-code', async (c) => {
+  const { enabled } = steeringSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'muse-code', {
+    enabled: [CONFIG_KEYS.MUSE_CODE_ENABLED, enabled, false],
+  });
+  return c.json({ enabled });
+});
+
+const museCodeAcceptanceSchema = z.object({ userIds: museCodeAcceptanceUserIdsSchema });
+adminRoutes.get('/config/muse-code-acceptance-user-ids', async (c) => {
+  const raw = await configService.getFresh(CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS);
+  let stored: unknown;
+  try {
+    stored = JSON.parse(raw ?? '[]');
+  } catch {
+    stored = null;
+  }
+  const parsed = museCodeAcceptanceUserIdsSchema.safeParse(stored);
+  return c.json({ userIds: parsed.success ? parsed.data : [] });
+});
+
+adminRoutes.put('/config/muse-code-acceptance-user-ids', async (c) => {
+  const { userIds } = museCodeAcceptanceSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'muse-code-acceptance-user-ids', {
+    userIds: [CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS, JSON.stringify(userIds), '[]'],
+  });
+  return c.json({ userIds });
 });
 
 const codexAppServerSchema = z.object({ enabled: z.boolean() });

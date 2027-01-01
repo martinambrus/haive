@@ -495,6 +495,7 @@ export function buildMcpConfigForCli(
       };
 
     case 'amp':
+    case 'muse-code':
       return null;
 
     case 'antigravity':

@@ -1,3 +1,4 @@
+import { cliAdapterRegistry } from '../cli-adapters/registry.js';
 import { toolFailureDetails } from '../tool-output-error.js';
 import { KnowledgeRevertError } from '../step-engine/steps/workflow/_kb-commit.js';
 import { revertSkippedKnowledge } from './kb-skip.js';
@@ -2087,6 +2088,8 @@ export async function personaProviderNameFor(
     composedLspProviderIds: composedProviderIds,
   });
   if (preferred.kind !== 'use') return null;
+  const selected = providers.find((p) => p.id === preferred.providerId);
+  if (selected && !cliAdapterRegistry.has(selected.name)) return null;
   const allowed = composedLspAllowedSet(providers, composedProviderIds);
   const needsVision = ctx.customSteps?.[stepId]?.capabilities.includes('vision') === true;
   const first = dispatchCandidates(
@@ -2634,7 +2637,12 @@ export async function handleResult(
         round: result.row.round,
         epoch: ctx.orchestrationEpoch,
       };
-      const claimCtx = buildStepContext(params, result.row, new AbortController().signal, () => {});
+      const claimCtx = await buildStepContext(
+        params,
+        result.row,
+        new AbortController().signal,
+        () => {},
+      );
       let parked;
       try {
         parked = await parkForClaims(claimCtx, result.row, result.units);
@@ -2942,7 +2950,7 @@ export async function handleResult(
       const ownFormParked =
         stepDef.parkTaskStatus !== undefined &&
         stepDef.form?.(
-          buildStepContext(
+          await buildStepContext(
             {
               db,
               taskId: ctx.taskId,
@@ -4561,7 +4569,7 @@ async function handleAdvanceStep(
       }),
       ctx.repoPath,
     );
-    const claimCtx = buildStepContext(
+    const claimCtx = await buildStepContext(
       { ...params, workspacePath: worktree ?? ctx.repoPath },
       existing,
       new AbortController().signal,

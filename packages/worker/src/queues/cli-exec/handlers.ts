@@ -1,3 +1,7 @@
+import {
+  assertMuseCodeDispatchAvailable,
+  MuseCodeUnavailableError,
+} from '../../orchestrator/muse-code-availability.js';
 import { toolFailureDetails } from '../../tool-output-error.js';
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
@@ -444,8 +448,17 @@ async function admitCliExecJob(
 ): Promise<ExecutionOutcome | void> {
   const before = await readCliInvocation(db, payload.invocationId);
   if (!before?.row) return before?.outcome;
-  // Checked before the fence too, so a dead task never holds a slot through an hour's wait.
+  // Checked before admission and the fence, so dead tasks keep their terminal disposition.
   if (await endedForDeadTask(db, before.row)) return;
+  if (before.row.cliProvider?.name === 'muse-code') {
+    try {
+      await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
+    } catch (err) {
+      if (!(err instanceof MuseCodeUnavailableError)) throw err;
+      if (before.row.startedAt) throw err;
+      return recordCliFailure(db, payload, err, err.message);
+    }
+  }
 
   // Every run waits out a runner replacement, summaries included (S27): `needsRuntime` gates the
   // owed-restore check inside, never this fence.
