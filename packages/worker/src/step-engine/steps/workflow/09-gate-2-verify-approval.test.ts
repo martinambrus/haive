@@ -2370,6 +2370,7 @@ describe('gate-2 verification results read from 08', () => {
       expect(row?.statusLabel).toBe('INCOMPLETE');
       expect(row?.status).toBe('warn');
       expect(row?.detail).toContain('The audit reply could not be read. Retry the audit step.');
+      expect(row?.detail).not.toContain('contract');
       expect(detected.codeAudit?.incomplete).toBe(true);
     } else {
       expect(row).toBeUndefined();
@@ -2410,6 +2411,10 @@ describe('gate-2 verification results read from 08', () => {
       expect(JSON.stringify(form.statusSummary)).toContain(
         role === '08c-code-review' ? 'a review did not complete' : 'INCOMPLETE',
       );
+      if (role === STEP_ROLES.codeAudit) {
+        const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
+        expect(row?.detail).toBe('The stored audit output did not match its contract.');
+      }
     },
   );
 

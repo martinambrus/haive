@@ -279,7 +279,12 @@ interface VerifyGateDetect {
     positives: string[];
   } | null;
   /** Phase 6b broad code audit (08c2) result — advisory; null when it didn't run. */
-  codeAudit: { findings: string[]; coverage: FileCoverage | null; incomplete?: boolean } | null;
+  codeAudit: {
+    findings: string[];
+    coverage: FileCoverage | null;
+    incomplete?: boolean;
+    outputCompatible?: boolean;
+  } | null;
   /** Phase 7 adversarial QA result (null when the step didn't run). */
   adversarial: {
     level: string;
@@ -841,13 +846,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const phase8c2 = await loadPreviousStepOutput(ctx.db, ctx.taskId, {
       role: STEP_ROLES.codeAudit,
     });
-    const pc2 = (
-      phase8c2?.outputCompatible === false
-        ? { audited: true, incomplete: true, findings: [] }
-        : phase8c2?.output
-    ) as Partial<CodeAuditOutput> | null;
+    const pc2 = phase8c2?.output as Partial<CodeAuditOutput> | null;
     let codeAudit: VerifyGateDetect['codeAudit'] = null;
-    if (pc2?.audited) {
+    if (phase8c2?.outputCompatible === false) {
+      codeAudit = { outputCompatible: false, incomplete: true, findings: [], coverage: null };
+    } else if (pc2?.audited) {
       codeAudit = {
         ...(pc2.incomplete === true ? { incomplete: true } : {}),
         findings: storedRecords(pc2.findings).map((f) =>
@@ -1528,13 +1531,17 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           : []),
         ...(caCoverage ? ['', '## Coverage', `- ${caCoverage}`] : []),
       ].join('\n');
+      const incompleteDetail =
+        cAudit.outputCompatible === false
+          ? 'The stored audit output did not match its contract.'
+          : 'The audit reply could not be read. Retry the audit step.';
       rows.push({
         label: 'Code audit (broad)',
         // An unreadable reply holds the approval default. Partial coverage alone stays advisory.
         status: cAudit.incomplete ? 'warn' : 'info',
         statusLabel: cAudit.incomplete ? 'INCOMPLETE' : caCoverage ? 'PARTIAL' : 'ADVISORY',
         detail: cAudit.incomplete
-          ? `The audit reply could not be read. Retry the audit step.${caCoverage ? ` (${caCoverage})` : ''}`
+          ? `${incompleteDetail}${caCoverage ? ` (${caCoverage})` : ''}`
           : caCoverage
             ? `${cAudit.findings.length} finding(s); ${caCoverage}`
             : `${cAudit.findings.length} finding(s)`,
