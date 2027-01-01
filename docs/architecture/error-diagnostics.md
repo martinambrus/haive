@@ -462,9 +462,10 @@ ConfigService. A failure that is not a server reply (`!(err instanceof ReplyErro
 `RedisUnavailableError` (`api/src/lib/redis-unavailable.ts`), answered 503
 `{ error: 'Service temporarily unavailable', code: 'redis_unavailable' }`; a server reply passes
 through. A timed-out write may still have landed, and a command issued while the client connects or
-reconnects rejects at once. Request paths use `getRedis()`. Socket-lifetime and boot work (editor and
+reconnects rejects at once. Request paths and the shell open publication use `getRedis()` so a
+disconnected client cannot queue a late open. Socket-lifetime and boot work (editor and
 shell refcounts, their boot resets, subscribers, the CLI stream's `XREAD BLOCK` reader, a shell
-socket's publisher) uses `getPatientRedis()`, which keeps the old unbounded options, and duplicates from
+socket's ongoing publisher) uses `getPatientRedis()`, which keeps the old unbounded options, and duplicates from
 it: `getRedis().duplicate()` throws. `getBullRedis()` and the `createRedisConnection` defaults are unchanged.
 
 The worker's shared finite-command client (`worker/src/redis.ts`, `getRedis()`) now uses

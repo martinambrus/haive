@@ -195,9 +195,10 @@ class FakeWs extends EventEmitter {
 }
 
 let publisherFake: FakeRedis;
+let requestFake: FakeRedis;
 
 vi.mock('../src/redis.js', () => ({
-  getRedis: () => publisherFake,
+  getRedis: () => requestFake,
   getPatientRedis: () => publisherFake,
   initRedis: () => ({
     redis: publisherFake,
@@ -213,6 +214,7 @@ const { runShellSession, runScopedShellSession, resetStaleRefcounts } =
 
 beforeEach(() => {
   publisherFake = new FakeRedis();
+  requestFake = publisherFake;
 });
 
 afterEach(() => {
@@ -307,6 +309,39 @@ describe('runShellSession refcount lifecycle', () => {
       await new Promise((r) => setImmediate(r));
     }
   }
+
+  it('publishes the open only on the client without offline replay', async () => {
+    requestFake = new FakeRedis();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const sub = await waitForOpenInFlight();
+    expect(publisherFake.publishCalls).toEqual([]);
+    expect(requestFake.publishCalls).toHaveLength(1);
+    const [request] = requestFake.publishCalls;
+    expect(request!.channel).toBe(TERMINAL_REQUEST_CHANNEL);
+    const { correlationId } = JSON.parse(request!.data);
+    sub.emitReply(`${TERMINAL_REPLY_CHANNEL_PREFIX}${correlationId}`, {
+      ok: false,
+      error: 'refused',
+    });
+    await done;
+  });
+
+  it('never publishes when the reply subscription resolves after the 15 s deadline', async () => {
+    vi.useFakeTimers();
+    const subscribed = Promise.withResolvers<number>();
+    const sub = publisherFake.duplicate();
+    vi.spyOn(publisherFake, 'duplicate').mockReturnValue(sub);
+    vi.spyOn(sub, 'subscribe').mockReturnValue(subscribed.promise);
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(15_000);
+    await done;
+    subscribed.resolve(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
+    expect(publisherFake.publishCalls).toEqual([]);
+  });
 
   it('happy path: refcount goes 0 -> 1 on connect, 1 -> 0 on close', async () => {
     const ws = new FakeWs();

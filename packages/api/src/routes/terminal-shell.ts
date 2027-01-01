@@ -25,7 +25,7 @@ import {
   type TerminalOpenResult,
 } from '@haive/shared';
 import { getDb } from '../db.js';
-import { getPatientRedis } from '../redis.js';
+import { getPatientRedis, getRedis } from '../redis.js';
 import { authenticateUpgrade, closeRefused, rejectUpgrade } from '../lib/upgrade-auth.js';
 import { guardUpgradeSocket } from '../lib/upgrade-errors.js';
 import { isForeignOrigin, trustedOrigins } from '../lib/request-origin.js';
@@ -269,7 +269,6 @@ export async function runScopedShellSession(
 
   const reply = await openSession({
     subscriber,
-    publisher,
     correlationId,
     replyChannel,
     userId,
@@ -476,7 +475,6 @@ export async function runScopedShellSession(
 
 interface OpenSessionArgs {
   subscriber: ReturnType<typeof getPatientRedis>;
-  publisher: ReturnType<typeof getPatientRedis>;
   correlationId: string;
   replyChannel: string;
   userId: string;
@@ -486,8 +484,9 @@ interface OpenSessionArgs {
 }
 
 function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
-  const { subscriber, publisher, correlationId, replyChannel } = args;
+  const { subscriber, correlationId, replyChannel } = args;
   return new Promise<TerminalOpenResult>((resolve, reject) => {
+    const deadline = Date.now() + OPEN_REPLY_TIMEOUT_MS;
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error('worker did not reply within timeout'));
@@ -514,6 +513,8 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
     subscriber
       .subscribe(replyChannel)
       .then(() => {
+        // A patient subscription can finish after the timer has abandoned this open.
+        if (Date.now() >= deadline) return;
         const payload: TerminalOpenRequest = {
           op: 'open',
           correlationId,
@@ -522,7 +523,8 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
           scope: args.scope,
           ...(args.scope === 'repo' ? { repositoryId: args.scopeId } : { taskId: args.scopeId }),
         };
-        return publisher.publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(payload));
+        // An open must never queue offline or replay on reconnect after its caller has left.
+        return getRedis().publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(payload));
       })
       .catch((err) => {
         // Either subscribe or publish failed (most commonly: subscriber.quit()
