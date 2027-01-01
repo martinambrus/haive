@@ -8,10 +8,10 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
 }));
 import { resetStepAndDownstream } from '../queues/_step-reset.js';
 import { advanceStep } from './step-runner.js';
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, resetDagCurrentLevelForRetry } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger } from '@haive/shared';
@@ -583,7 +583,7 @@ it('blocks A -> B -> C before any worktree or dispatch while independent D merge
     expect.anything(),
     expect.arrayContaining(['worktree', 'add']),
   );
-  expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['feature--D']);
+  expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['refs/heads/feature--D']);
 });
 
 it('keeps an empty branch unmerged, blocks its dependent and checkpoints once on re-entry', async () => {
@@ -822,7 +822,9 @@ it.each([false, true])(
   async (review) => {
     const normalGit = vi.mocked(gitRun).getMockImplementation()!;
     vi.mocked(gitRun).mockImplementation(async (dir, args, opts) =>
-      args.includes('show') && args.at(-1) === 'feature--A' ? success : normalGit(dir, args, opts),
+      args.includes('show') && args.at(-1) === 'refs/heads/feature--A'
+        ? success
+        : normalGit(dir, args, opts),
     );
     const h = fixture(
       [
@@ -847,7 +849,7 @@ it.each([false, true])(
         .mock.calls.slice(calls)
         .filter(([dir, args]) => dir === '/repo/A' && !args.includes('remove')),
     ).toEqual([]);
-    expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['feature--D']);
+    expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['refs/heads/feature--D']);
     expect(h.checkpoints).toEqual(['level-0']);
   },
 );
@@ -981,7 +983,142 @@ it('keeps an unregistered non-empty issue directory and explains how to Retry', 
   }
 });
 
-it('real git leaves a no-change branch unmerged while a sibling commit lands once', async () => {
+describe('DAG branches shadowed by tags', () => {
+  let template: string;
+  let root: string;
+  let issueTip: string;
+  let integrationTip: string;
+  async function git(...args: string[]) {
+    const r = await gitRun(root, args);
+    if (r.code !== 0) throw new Error(`Fixture git ${args[0]} failed (exit ${r.code})`);
+    return r.stdout.trim();
+  }
+  async function useRealGit() {
+    const real = await vi.importActual<typeof import('../repo/git-exec.js')>('../repo/git-exec.js');
+    vi.mocked(gitRun).mockImplementation(real.gitRun);
+  }
+  beforeAll(async () => {
+    await useRealGit();
+    template = root = await mkdtemp(path.join(tmpdir(), 'dag-tag-template-'));
+    await git('init', '-b', 'feature');
+    await git('config', 'maintenance.auto', 'false');
+    await git('config', 'user.name', 'Fixture');
+    await git('config', 'user.email', 'fixture@example.test');
+    await git('commit', '--allow-empty', '-m', 'base');
+    await git('tag', 'feature');
+    // The tag even has a valid two-parent receipt. Only the newer branch tip is unmerged.
+    await git('switch', '-c', 'earlier');
+    await writeFile(path.join(root, 'earlier'), 'old');
+    await git('add', 'earlier');
+    await git('commit', '-m', 'D: earlier');
+    await git('switch', 'feature');
+    await git('merge', '--no-ff', '--no-edit', 'earlier');
+    integrationTip = await git('rev-parse', 'HEAD');
+    await git('switch', '-c', 'feature--D');
+    await writeFile(path.join(root, 'delivered'), 'new');
+    await git('add', 'delivered');
+    await git('commit', '-m', 'D: implementation');
+    issueTip = await git('rev-parse', 'HEAD');
+    await git('switch', 'feature');
+    await git('tag', 'feature--D', 'refs/heads/earlier');
+  });
+  afterAll(async () => {
+    await rm(template, { recursive: true, force: true });
+  });
+  beforeEach(async () => {
+    await useRealGit();
+    const real = await vi.importActual<typeof import('./git-merge.js')>('./git-merge.js');
+    vi.mocked(openMerge).mockImplementation(real.openMerge);
+    vi.mocked(completeMergeHostSide).mockImplementation(real.completeMergeHostSide);
+    root = await mkdtemp(path.join(tmpdir(), 'dag-tag-'));
+    await cp(template, root, { recursive: true });
+    integrationFixture.path = root;
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('keeps an unmerged issue in conflict when a fixer returns with no merge open', async () => {
+    const h = fixture([issue('D', { mergeStatus: 'conflict' })]);
+    h.ctx.repoPath = root;
+    h.levels[0].mergeState = { activeConflict: 'D', fixInvocationId: 'fixer', conflictRetries: {} };
+    h.invocations.push({ id: 'fixer', startedAt: new Date(), endedAt: new Date(), exitCode: 0 });
+    const result = await h.run();
+    expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
+    expect.soft(h.rows[0]).toMatchObject({ mergeStatus: 'conflict', mergedAt: null });
+    expect.soft(h.checkpoints).toEqual([]);
+    expect(result.resolved).toBe(false);
+  });
+
+  it.each([false, true])(
+    'merges the issue tip and records its own receipt (retry=%s)',
+    async (retry) => {
+      const dir = path.join(root, 'D');
+      await git('worktree', 'add', dir, 'feature--D');
+      const h = fixture([
+        issue('D', { worktreePath: dir, mergeStatus: retry ? 'conflict' : null }),
+      ]);
+      h.ctx.repoPath = root;
+      if (retry) h.step.aiFixContext = { reason: 'retry' };
+      expect((await h.run()).resolved).toBe(true);
+      const head = await git('rev-parse', 'HEAD');
+      expect(head).not.toBe(integrationTip);
+      expect(await git('rev-parse', 'HEAD^2')).toBe(issueTip);
+      expect(await git('log', '-1', '--format=%s')).toBe("Merge branch 'feature--D' into feature");
+      expect(h.rows[0]).toMatchObject({ mergeStatus: 'clean', mergeCommit: head });
+      expect(await git('show', 'HEAD:delivered')).toBe('new');
+    },
+  );
+
+  it('attaches the existing issue and forks a new one from the integration branch', async () => {
+    const pending = { outcome: 'pending', worktreePath: null, branchName: null };
+    const h = fixture([issue('D', pending), issue('E', pending)]);
+    h.ctx.repoPath = root;
+    await h.run();
+    for (const [row, tip] of [
+      [h.rows[0]!, issueTip],
+      [h.rows[1]!, integrationTip],
+    ] as const) {
+      expect(row.branchName).toBe(`feature--${row.issueKey}`);
+      expect(await git('-C', row.worktreePath, 'symbolic-ref', 'HEAD')).toBe(
+        `refs/heads/${row.branchName}`,
+      );
+      expect(await git('-C', row.worktreePath, 'rev-parse', 'HEAD')).toBe(tip);
+    }
+  });
+
+  it.each([true, false])(
+    'refuses a detached issue tip without switching it (path recorded=%s)',
+    async (recorded) => {
+      const dir = path.join(root, '.haive/worktrees/feature--D');
+      await git('worktree', 'add', '--detach', dir, issueTip);
+      const h = fixture([issue('D', { outcome: 'pending', worktreePath: recorded ? dir : null })]);
+      h.ctx.repoPath = root;
+      await expect(h.run()).rejects.toThrow(/\.haive\/worktrees\/feature--D.*switch.*feature--D/i);
+      expect(h.enqueued).toEqual([]);
+      expect(await git('-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+      expect(await git('-C', dir, 'rev-parse', 'HEAD')).toBe(issueTip);
+    },
+  );
+
+  it.each([false, true])(
+    'leaves no issue worktree when another checkout holds the branch (bisect=%s)',
+    async (bisect) => {
+      const holder = path.join(root, 'held');
+      await git('worktree', 'add', holder, 'feature--D');
+      if (bisect) await git('-C', holder, 'bisect', 'start', 'HEAD', 'HEAD~2');
+      const h = fixture([issue('D', { outcome: 'pending', worktreePath: null, branchName: null })]);
+      h.ctx.repoPath = root;
+      await expect
+        .soft(h.run())
+        .rejects.toThrow(/\.haive\/worktrees\/feature--D.*git worktree list/);
+      expect(await git('worktree', 'list', '--porcelain')).not.toContain('.haive/worktrees/');
+      expect(h.enqueued).toEqual([]);
+    },
+  );
+});
+
+it('real git leaves a no-change branch unmerged while a sibling commit lands once despite a tag', async () => {
   const realGit =
     await vi.importActual<typeof import('../repo/git-exec.js')>('../repo/git-exec.js');
   const realMerge = await vi.importActual<typeof import('./git-merge.js')>('./git-merge.js');
@@ -1009,6 +1146,7 @@ it('real git leaves a no-change branch unmerged while a sibling commit lands onc
     );
     await git('worktree', 'add', '-b', 'feature--A', path.join(root, 'A'));
     await git('worktree', 'add', '-b', 'feature--D', path.join(root, 'D'));
+    await git('tag', 'feature--D', 'HEAD');
     await writeFile(path.join(root, 'D', 'delivered.txt'), 'delivered\n');
     integrationFixture.path = root;
     const h = fixture([
@@ -1219,7 +1357,7 @@ it('blocks a dependent when an advisor is the first agent refused, while later i
   expect(issueBlocked(h.rows[1] as never)).toBe(true);
   expect(h.runs[0]).toMatchObject({ status: 'done', consumedAt: expect.any(Date) });
   expect(h.enqueued).toEqual([]);
-  expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['feature--D']);
+  expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['refs/heads/feature--D']);
 });
 
 for (const policy of ['fail-step', 'record-and-continue'] as const) {
@@ -1487,7 +1625,7 @@ it.each([
       .mocked(gitRun)
       .mock.calls.some(([, args]) => args.includes('add') && args.includes('worktree')),
   ).toBe(false);
-  expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['feature--D']);
+  expect(vi.mocked(openMerge).mock.calls.map((c) => c[1])).toEqual(['refs/heads/feature--D']);
 });
 
 it('F6 keeps a split parent available when all children merged', async () => {
