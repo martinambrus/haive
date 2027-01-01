@@ -369,7 +369,15 @@ async function readCliInvocation(db: Database, invocationId: string) {
     with: {
       task: { columns: { ...taskBudgetColumns, deadAt: true, orchestrationEpoch: true } },
       cliProvider: {
-        columns: { name: true, id: true, userId: true, authMode: true, isolateAuth: true },
+        columns: {
+          name: true,
+          id: true,
+          userId: true,
+          authMode: true,
+          envVars: true,
+          cliArgs: true,
+          isolateAuth: true,
+        },
       },
     },
   });
@@ -795,7 +803,13 @@ async function runCliExecJob(
     const durationMs = Date.now() - startedAt;
 
     const providerName = await resolveProviderNameForPayload(db, payload);
-    const finalErrorMessage = interpretCliFailure(result, providerName);
+    const finalErrorMessage = interpretCliFailure(
+      result,
+      providerName,
+      row.cliProvider?.authMode,
+      row.cliProvider?.envVars,
+      row.cliProvider?.cliArgs,
+    );
 
     // A codex run that found its app-server transport broken sends the rest of this task back to
     // `codex exec` for that provider, so no later dispatch builds app-server again — including the

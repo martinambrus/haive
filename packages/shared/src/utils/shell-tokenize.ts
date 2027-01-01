@@ -41,7 +41,7 @@ function stripOuterMatchingQuotes(s: string): string {
  * values like `--append-system-prompt 'long text with "quotes"'` where
  * shell escaping rules would be hostile.
  */
-export function normalizeCliArgsArray(raw: string[]): string[] {
+export function normalizeCliArgsArray(raw: readonly string[]): string[] {
   const out: string[] = [];
   for (const entry of raw) {
     const trimmed = entry?.trim();

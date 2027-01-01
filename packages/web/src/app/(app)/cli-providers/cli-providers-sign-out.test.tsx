@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { buttons, createRenderer, fire } from '../../../../test/render-tree';
+import { buttons, createRenderer, fire, textOf } from '../../../../test/render-tree';
 import CliProvidersPage from './page';
 
 vi.mock('react', async (original) => ({
@@ -120,43 +120,134 @@ it('offers Log in after a completed sign-out without running Test first', async 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('does not offer Log in on a row whose shared login a sibling checked ok since', async () => {
-  vi.useFakeTimers();
-  const shared = { name: 'codex', enabled: true, authMode: 'subscription', isolateAuth: false };
-  h.get.mockImplementation(async (path: string) => {
-    if (path === '/cli-providers')
-      return {
-        providers: [
-          {
-            ...shared,
-            id: 'a',
-            userId: 'u',
-            label: 'Codex A',
-            authStatus: 'ok',
-            authLastCheckedAt: '2026-01-02T10:00:39.000Z',
-            envVars: {},
-            cliArgs: [],
+it.each(['unknown', 'ok'])(
+  'offers Sign out on both rows and clears both Test states when the sibling was %s',
+  async (status) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('confirm', () => true);
+    let signedOut = false;
+    h.post.mockResolvedValue({ jobId: crypto.randomUUID() });
+    const shared = { name: 'codex', enabled: true, authMode: 'subscription', isolateAuth: false };
+    h.get.mockImplementation(async (path: string) => {
+      if (path === '/cli-providers')
+        return {
+          providers: [
+            {
+              ...shared,
+              id: 'a',
+              userId: 'u',
+              label: 'Codex A',
+              authStatus: signedOut ? 'unknown' : 'ok',
+              authLastCheckedAt: '2026-01-02T10:00:39.000Z',
+              envVars: {},
+              cliArgs: [],
+            },
+            {
+              ...shared,
+              id: 'b',
+              userId: 'u',
+              label: 'Codex B',
+              authStatus: signedOut ? 'unknown' : status,
+              authLastCheckedAt: '2026-01-02T10:00:00.000Z',
+              envVars: {},
+              cliArgs: [],
+            },
+          ],
+        };
+      if (path.includes('/test/')) {
+        return { status: 'done', result: { ok: true, cli: { ok: true, authStatus: 'ok' } } };
+      }
+      if (path.includes('/sign-out/')) {
+        signedOut = true;
+        return { status: 'done', result: { ok: true, removed: [], failed: [] } };
+      }
+      if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
+      if (path === '/usage-window') return { snapshots: [] };
+      return { status: 'pending', state: 'waiting' };
+    });
+    const view = createRenderer(() => createElement(CliProvidersPage));
+    await vi.advanceTimersByTimeAsync(0);
+    view.draw();
+    fire.click(buttons(view.tree(), /^test$/i)[0]!);
+    await vi.advanceTimersByTimeAsync(0);
+    view.draw();
+    // Row A verified the shared login more recently than row B.
+    expect(buttons(view.tree(), /^sign out$/i)).toHaveLength(2);
+    expect(buttons(view.tree(), /^log in$/i)).toHaveLength(0);
+
+    fire.click(buttons(view.tree(), /^sign out$/i)[1]!);
+    await vi.advanceTimersByTimeAsync(0);
+    view.draw();
+    // Signing out via B also invalidates A's cached successful Test.
+    expect(buttons(view.tree(), /^sign out$/i)).toHaveLength(0);
+    expect(buttons(view.tree(), /^log in$/i)).toHaveLength(2);
+  },
+);
+
+it.each(['completed', 'superseded', 'outcomeUnknown'])(
+  'keeps independent Test failures and clears a sign-out that may have happened (%s)',
+  async (outcome) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('confirm', () => true);
+    const shared = {
+      userId: 'u',
+      name: 'codex',
+      enabled: true,
+      authMode: 'api_key',
+      isolateAuth: false,
+      cliArgs: [],
+    };
+    const providers = [
+      { ...shared, id: 'a', label: 'Login', authStatus: 'ok', envVars: {} },
+      {
+        ...shared,
+        id: 'b',
+        label: 'Gateway',
+        authStatus: 'auth_denied',
+        envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
+      },
+    ];
+    h.post.mockResolvedValue({ jobId: '7' });
+    h.get.mockImplementation(async (path: string) => {
+      if (path === '/cli-providers') return { providers };
+      if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
+      if (path === '/usage-window') return { snapshots: [] };
+      if (path.includes('/test/')) {
+        const cli = path.includes('/a/')
+          ? { ok: true, authStatus: 'ok', detail: 'Login verified' }
+          : { ok: false, authStatus: 'auth_denied', error: 'Gateway rejected the key' };
+        return { status: 'done', result: { ok: cli.ok, cli } };
+      }
+      if (path.includes('/sign-out/')) {
+        if (outcome === 'completed') for (const row of providers) row.authStatus = 'unknown';
+        return {
+          status: 'done',
+          result: {
+            ok: outcome !== 'outcomeUnknown',
+            superseded: outcome === 'superseded',
+            outcomeUnknown: outcome === 'outcomeUnknown',
+            removed: [],
+            failed: [],
           },
-          {
-            ...shared,
-            id: 'b',
-            userId: 'u',
-            label: 'Codex B',
-            authStatus: 'unknown',
-            authLastCheckedAt: '2026-01-02T10:00:00.000Z',
-            envVars: {},
-            cliArgs: [],
-          },
-        ],
-      };
-    if (path === '/cli-providers/catalog') return { providers: [{ name: 'codex' }] };
-    if (path === '/usage-window') return { snapshots: [] };
-    return { status: 'pending', state: 'waiting' };
-  });
-  const view = createRenderer(() => createElement(CliProvidersPage));
-  await vi.advanceTimersByTimeAsync(0);
-  view.draw();
-  // Row A logged the shared volume in after the sign-out that left row B at `unknown`.
-  expect(buttons(view.tree(), /^sign out$/i)).toHaveLength(1);
-  expect(buttons(view.tree(), /^log in$/i)).toHaveLength(0);
-});
+        };
+      }
+      throw new Error(path);
+    });
+    const view = createRenderer(() => createElement(CliProvidersPage));
+    const flush = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      view.draw();
+    };
+    await flush();
+    for (const i of [0, 1]) {
+      fire.click(buttons(view.tree(), /^test$/i)[i]!);
+      await flush();
+    }
+    expect(textOf(view.tree())).toContain('Login verified');
+    expect(textOf(view.tree())).toContain('Gateway rejected the key');
+    fire.click(buttons(view.tree(), /^sign out$/i)[0]!);
+    await flush();
+    expect(textOf(view.tree()).includes('Login verified')).toBe(outcome === 'superseded');
+    expect(textOf(view.tree())).toContain('Gateway rejected the key');
+  },
+);

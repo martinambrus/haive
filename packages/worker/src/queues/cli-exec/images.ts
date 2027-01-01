@@ -627,6 +627,9 @@ async function probeCliPathUnlocked(
         },
         {
           providerName: provider.name,
+          authMode: provider.authMode,
+          envVars: provider.envVars,
+          cliArgs: provider.cliArgs,
           secrets: [
             ...Object.values(secrets),
             ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
@@ -703,9 +706,7 @@ function resolveMissingApiKeyError(
   const meta = getCliProviderMetadata(provider.name);
   return (
     `No ${meta.displayName} API key is configured for this provider. Add a secret named ` +
-    `${meta.apiKeyEnvName ?? 'ANTHROPIC_AUTH_TOKEN'} holding your key — without it the CLI ` +
-    `starts with no credentials and every task step fails with the CLI's own ` +
-    `"Not logged in · Please run /login".`
+    `${meta.apiKeyEnvName ?? 'ANTHROPIC_AUTH_TOKEN'} holding your key.`
   );
 }
 

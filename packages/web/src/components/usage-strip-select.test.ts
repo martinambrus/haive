@@ -35,6 +35,22 @@ const CODEX = snap({
   sevenDay: { usedPct: 100, resetsAt: null },
 });
 
+it('keeps disabled rows and their cached reconnect prompts out of header meters', () => {
+  const disabled = {
+    id: 'c1',
+    name: 'claude-code',
+    authMode: 'subscription',
+    enabled: false,
+  } as const;
+  const enabled = { ...disabled, id: 'c2', enabled: true };
+  const providers = [disabled, enabled];
+  const dead = snap({ providerId: 'c1', status: 'needs_reconnect' });
+  expect(selectMetersForProviderIds(['c1'], [dead], KEYS, providers)).toEqual([]);
+  expect(selectMetersForProviderIds(['c1'], CLAUDE, KEYS, providers)).toEqual([]);
+  expect(selectMetersForProviderIds(['c2'], [dead], KEYS, providers)).toEqual([]);
+  expect(selectMetersForProviderIds(['c1', 'c2'], CLAUDE, KEYS, providers)).toHaveLength(1);
+});
+
 describe('selectStripMeters', () => {
   it('shows one meter per subscription, not per provider row', () => {
     const meters = selectStripMeters([task('c1'), task('c2'), task('c3')], CLAUDE, KEYS);

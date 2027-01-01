@@ -11,7 +11,12 @@ import {
 import { Badge, Button, FormError } from '@/components/ui';
 import { runCliProbe, type QueuedJobPhase } from '@/lib/cli-jobs';
 import { useCliLogin } from '@/lib/use-cli-login';
-import { CLI_LOGIN_PROVIDERS, cliLoginOffered } from '@/lib/usage-reconnect';
+import {
+  authStatusLabel,
+  cliLoginOffered,
+  loginPromptForTest,
+  type ProviderAuth,
+} from '@/lib/usage-reconnect';
 
 interface CliProviderTestProps {
   providerId: string;
@@ -27,30 +32,13 @@ interface CliProviderTestProps {
   needsUsageReconnect?: boolean;
   /** The provider row's stored auth status. Decides Log in until a Test result replaces it. */
   rowAuthStatus?: CliAuthStatus | null;
-  /** Only a subscription row's stored status can offer Log in; see `cliLoginOffered`. */
   rowAuthMode: CliAuthMode;
+  envVars: ProviderAuth['envVars'];
+  cliArgs: ProviderAuth['cliArgs'];
   // Fired after a successful interactive CLI login wrote a new encrypted
   // secret. Parent uses this to re-fetch the sibling form's secret list.
   onLoginCompleted?: () => void;
 }
-
-const LOGIN_RECOVERABLE: CliAuthStatus[] = [
-  'auth_expired',
-  'auth_denied',
-  'unknown_error',
-  'timeout',
-];
-
-const AUTH_STATUS_LABEL: Record<CliAuthStatus, string> = {
-  unknown: 'unknown',
-  ok: 'authenticated',
-  auth_expired: 'login expired',
-  auth_denied: 'login denied',
-  rate_limited: 'rate limited',
-  network_error: 'network error',
-  timeout: 'timeout',
-  unknown_error: 'error',
-};
 
 function authBadgeVariant(status: CliAuthStatus): 'success' | 'warning' | 'error' | 'default' {
   if (status === 'ok') return 'success';
@@ -68,6 +56,8 @@ export function CliProviderTest({
   needsUsageReconnect,
   rowAuthStatus,
   rowAuthMode,
+  envVars,
+  cliArgs,
   onLoginCompleted,
 }: CliProviderTestProps) {
   const [testing, setTesting] = useState(false);
@@ -113,9 +103,9 @@ export function CliProviderTest({
   }
 
   const cliAuthStatus = result?.cli?.authStatus;
+  const provider = { name: providerName, authMode: rowAuthMode, envVars, cliArgs };
   const showLogin = cliLoginOffered({
-    name: providerName,
-    authMode: rowAuthMode,
+    ...provider,
     testStatus: cliAuthStatus,
     rowStatus: rowAuthStatus,
     usageTokenDead: needsUsageReconnect === true,
@@ -166,8 +156,7 @@ export function CliProviderTest({
             <PathResultRow
               label="CLI path"
               res={result.cli}
-              providerName={providerName}
-              authMode={rowAuthMode}
+              provider={provider}
               onLogin={handleLogin}
               loginBlockMessage={loginBlockMessage}
             />
@@ -181,24 +170,17 @@ export function CliProviderTest({
 function PathResultRow({
   label,
   res,
-  providerName,
-  authMode,
+  provider,
   onLogin,
   loginBlockMessage,
 }: {
   label: string;
   res: CliProbePathResult;
-  providerName: CliProviderName;
-  authMode: CliAuthMode;
+  provider: ProviderAuth;
   onLogin: () => void;
   loginBlockMessage?: string | null;
 }) {
-  const loginPrompt =
-    !res.ok &&
-    res.authStatus &&
-    authMode !== 'api_key' &&
-    CLI_LOGIN_PROVIDERS.includes(providerName) &&
-    LOGIN_RECOVERABLE.includes(res.authStatus);
+  const loginPrompt = !res.ok && loginPromptForTest(provider, res.authStatus);
   return (
     <div className="rounded-md border border-neutral-800 bg-neutral-900/50 p-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -206,7 +188,7 @@ function PathResultRow({
         <Badge variant={res.ok ? 'success' : 'error'}>{res.ok ? 'OK' : 'FAIL'}</Badge>
         {res.authStatus && (
           <Badge variant={authBadgeVariant(res.authStatus)}>
-            {AUTH_STATUS_LABEL[res.authStatus]}
+            {authStatusLabel(res.authStatus, provider)}
           </Badge>
         )}
         {typeof res.durationMs === 'number' && (

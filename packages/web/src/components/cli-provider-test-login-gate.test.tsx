@@ -22,6 +22,8 @@ const card = (
   loginBlockMessage?: string | null,
   rowAuthMode: 'subscription' | 'api_key' = 'subscription',
   providerName: 'codex' | 'claude-code' = 'codex',
+  envVars: Record<string, string> = {},
+  cliArgs: string[] = [],
 ) =>
   createRenderer(() =>
     createElement(CliProviderTest, {
@@ -29,6 +31,8 @@ const card = (
       providerName,
       providerLabel: 'Codex',
       rowAuthMode,
+      envVars,
+      cliArgs,
       rowAuthStatus: 'auth_expired',
       loginBlockMessage,
     }),
@@ -64,6 +68,27 @@ it('T1 gates the Log in inside a test result as well', async () => {
   expect(logins.every(isDisabled)).toBe(true);
 });
 
+const gateway = { OPENAI_BASE_URL: 'https://gateway.test' };
+
+it('offers Log in when the Codex row names its own model provider', () => {
+  const view = card(null, 'api_key', 'codex', gateway, ['-c', 'model_provider="openai"']);
+  expect(buttons(view.tree(), /^log in$/i)).toHaveLength(1);
+});
+
+it('offers both Log in controls for a codex key row without a gateway', async () => {
+  h.probe.mockResolvedValue({
+    ok: false,
+    cli: { ok: false, authStatus: 'auth_expired', error: 'Please sign in' },
+  });
+  const view = card(null, 'api_key');
+  expect(buttons(view.tree(), /^log in$/i)).toHaveLength(1);
+  fire.click(buttons(view.tree(), /^test connection$/i)[0]!);
+  await vi.advanceTimersByTimeAsync(0);
+  view.draw();
+  expect(buttons(view.tree(), /^log in$/i)).toHaveLength(2);
+  expect(textOf(view.tree())).toContain('login expired');
+});
+
 it.each(['auth_expired', 'auth_denied', 'timeout', 'unknown', 'rate_limited', 'network_error'])(
   'keeps the API-key failure visible on the card for %s',
   async (authStatus) => {
@@ -72,11 +97,13 @@ it.each(['auth_expired', 'auth_denied', 'timeout', 'unknown', 'rate_limited', 'n
       targetMode: 'cli',
       cli: { ok: false, authStatus, error: 'Probe failed' },
     });
-    const view = card(null, 'api_key');
+    const view = card(null, 'api_key', 'codex', gateway);
     fire.click(buttons(view.tree(), /^test connection$/i)[0]!);
     await vi.advanceTimersByTimeAsync(0);
     view.draw();
     expect(textOf(view.tree())).not.toContain('Not logged in');
+    expect(textOf(view.tree())).not.toMatch(/login (expired|denied)/i);
+    expect(buttons(view.tree(), /^log in$/i)).toHaveLength(0);
     expect(textOf(view.tree())).toContain('Probe failed');
   },
 );
@@ -92,7 +119,7 @@ it.each([
     targetMode: 'cli',
     cli: { ok: false, authStatus: 'unknown_error', authMessage: error, error },
   });
-  const view = card(null, mode, name);
+  const view = card(null, mode, name, name === 'codex' ? gateway : {});
   fire.click(buttons(view.tree(), /^test connection$/i)[0]!);
   await vi.advanceTimersByTimeAsync(0);
   view.draw();

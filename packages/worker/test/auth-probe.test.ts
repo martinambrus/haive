@@ -71,6 +71,41 @@ describe('classifyAuthProbeOutput', () => {
     expect(result.status).toBe('ok');
   });
 
+  it.each([
+    ['401 Unauthorized', 'auth_expired', 'credentials expired — please sign in again'],
+    ['403 Forbidden', 'auth_denied', 'authentication required — please sign in'],
+  ])('matches advice to the row for %s without changing status', (reason, status, login) => {
+    const secret = randomBytes(24).toString('hex');
+    const result = { stdout: '', stderr: reason + ' ' + secret, exitCode: 1 };
+    const codex = { providerName: 'codex', authMode: 'api_key' } as const;
+    expect(classifyAuthProbeOutput(result, codex)).toEqual({ status, message: login });
+    const gateway = { ...codex, envVars: { OPENAI_BASE_URL: 'https://gateway.test' } };
+    expect(
+      classifyAuthProbeOutput(result, { ...gateway, cliArgs: ['-c', 'model_provider="openai"'] }),
+    ).toEqual({ status, message: login });
+    const key = classifyAuthProbeOutput(result, gateway);
+    expect(key.status).toBe(status);
+    expect(key.message).toMatch(/check.*API key.*gateway/i);
+    expect(key.message).not.toMatch(/sign in|log ?in/i);
+    expect(key.message.includes(secret)).toBe(false);
+    expect(classifyAuthProbeOutput(result, { authMode: 'subscription' })).toEqual({
+      status,
+      message: login,
+    });
+  });
+
+  it('keeps rate limits distinct on key rows', () => {
+    expect(
+      classifyAuthProbeOutput(
+        { stdout: '', stderr: 'HTTP 429', exitCode: 1 },
+        { authMode: 'api_key' },
+      ),
+    ).toEqual({
+      status: 'rate_limited',
+      message: 'rate limited by provider',
+    });
+  });
+
   it('detects 401 unauthorized as auth_expired', () => {
     const result = classifyAuthProbeOutput({
       stdout: '',

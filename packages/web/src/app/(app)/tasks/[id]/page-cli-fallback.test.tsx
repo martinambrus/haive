@@ -248,7 +248,7 @@ describe('task page: a task with no CLI of its own runs on the default provider'
     expect(titles.every((t) => t.startsWith('Codex'))).toBe(true);
   });
 
-  it('header chip: a step saved on a disabled CLI still shows that CLI usage window', async () => {
+  it('header chip: a step saved on a disabled CLI shows its disabled state even with a snapshot', async () => {
     net.providers = [
       providerRow('p-claude', 'claude-code', 'Claude'),
       { ...providerRow('p-codex', 'codex', 'Codex'), enabled: false },
@@ -258,9 +258,14 @@ describe('task page: a task with no CLI of its own runs on the default provider'
         { cliProviderId: 'p-claude', effectiveCliProviderId: 'p-claude', currentStepId: 's1' },
         [{ ...stepRow(), preferredCliProviderId: 'p-codex' }],
       );
-      const titles = usageTitles(view);
-      expect(titles.length).toBeGreaterThan(0);
-      expect(titles.every((t) => t.startsWith('Codex'))).toBe(true);
+      expect(usageTitles(view)).toEqual([]);
+      const chips = findAll(
+        view.tree(),
+        (h) =>
+          h.props.title === 'Codex is disabled. Haive checks usage only for enabled providers.',
+      );
+      expect(chips.length).toBeGreaterThan(0);
+      expect(textOf(chips[0]!)).toContain('provider disabled');
     } finally {
       net.providers = null;
     }

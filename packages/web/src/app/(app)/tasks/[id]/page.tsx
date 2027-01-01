@@ -3656,8 +3656,10 @@ function HeaderUsageChip({
     const state = resolveUsageChipState({
       providerId: primaryId,
       providerName: row?.name ?? null,
+      providerEnabled: row?.enabled,
       providerAuthMode: row?.authMode,
       providerEnvVars: row?.envVars,
+      providerCliArgs: row?.cliArgs,
       snapshots,
     });
     if (state.kind !== 'fault') return null;

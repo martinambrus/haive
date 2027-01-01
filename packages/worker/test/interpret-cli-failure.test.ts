@@ -34,6 +34,81 @@ describe('interpretCliFailure', () => {
     }
   });
 
+  it.each(['claude-code', 'codex', 'grok', 'zai'])(
+    'points a %s key row at its API key on text and stream auth failures',
+    (name) => {
+      for (const result of [
+        outcome({ rawOutput: 'Unauthorized 401' }),
+        outcome({
+          streamFailureClass: 'auth',
+          streamErrorCode: 'authentication_failed',
+          errorMessage: 'Not logged in · Please run /login',
+        }),
+      ]) {
+        const envVars = name === 'codex' ? { OPENAI_BASE_URL: 'https://gateway.test' } : undefined;
+        const msg = interpretCliFailure(result, name, 'api_key', envVars);
+        expect(msg).toMatch(/CLI authentication failed .*check.*API key/i);
+        expect(msg).not.toMatch(/sign in|log ?in/i);
+        if (name === 'grok') expect(msg).toContain('credits');
+        if (name === 'codex') expect(msg).toContain('gateway');
+      }
+    },
+  );
+
+  it('points a Codex row with its own model provider at the stored login', () => {
+    const msg = interpretCliFailure(
+      outcome({ errorMessage: 'HTTP 401' }),
+      'codex',
+      'api_key',
+      { OPENAI_BASE_URL: 'https://gateway.test' },
+      ['-c', 'model_provider="openai"'],
+    );
+    expect(msg).toContain('codex login');
+    expect(msg).not.toContain('API key');
+  });
+
+  it('points a codex key row without a gateway at the stored login', () => {
+    const msg = interpretCliFailure(outcome({ errorMessage: 'HTTP 401' }), 'codex', 'api_key');
+    expect(msg).toContain('codex login');
+    expect(msg).not.toContain('API key');
+  });
+
+  it('keeps the provider’s 403 explanation and caps it at 300 characters on a key row', () => {
+    const errorMessage = 'HTTP 403 Forbidden: model unavailable in your region. ' + 'x'.repeat(300);
+    const msg = interpretCliFailure(outcome({ errorMessage }), 'claude-code', 'api_key');
+    expect(msg).toContain(` (${errorMessage.slice(0, 300)}…)`);
+  });
+
+  it('removes only the conflicting /login advice from a key failure', () => {
+    const errorMessage = 'HTTP 403: missing model permission. Please run /login';
+    const msg = interpretCliFailure(outcome({ errorMessage }), 'claude-code', 'api_key');
+    expect(msg).toContain('(HTTP 403: missing model permission.)');
+    expect(msg).not.toContain('/login');
+  });
+
+  it('keeps the original credentials hint for a local Ollama daemon', () => {
+    expect(interpretCliFailure(outcome({ errorMessage: 'HTTP 403' }), 'ollama', 'api_key')).toBe(
+      "CLI authentication failed — check this provider's credentials on the Haive providers page and then retry this step. (HTTP 403)",
+    );
+  });
+
+  it('keeps account actions ahead of key advice and preserves subscription login guidance', () => {
+    const held = outcome({ streamFailureClass: 'auth', streamErrorCode: 'account_on_hold' });
+    expect(interpretCliFailure(held, 'claude-code', 'api_key')).toContain('account action');
+    const failed = outcome({ streamFailureClass: 'auth' });
+    expect(interpretCliFailure(failed, 'claude-code', 'subscription')).toBe(
+      'CLI authentication failed — log in to claude-code from the Haive providers page (Test connection then Log in) and then retry this step.',
+    );
+    expect(interpretCliFailure(failed, 'codex', 'subscription')).toBe(
+      'CLI authentication failed — run `codex login` in your terminal and then retry this step.',
+    );
+    expect(interpretCliFailure(failed, 'grok', 'subscription')).toBe(
+      "CLI authentication failed — check this provider's credentials (the `XAI_API_KEY` secret, or sign in from the Haive " +
+        'providers page) and confirm the xAI account still has credits — grok reports an exhausted ' +
+        'or rejected key with the same "Not signed in" message it uses for no login, then retry this step.',
+    );
+  });
+
   it('detects 401 in raw stdout and points claude-code at the Haive providers page', () => {
     const result = outcome({
       rawOutput:
@@ -127,9 +202,9 @@ describe('interpretCliFailure', () => {
     expect(msg).not.toMatch(/re-authenticate your CLI in your terminal/);
   });
 
-  it('covers both grok auth modes, since the classifier only sees a provider name', () => {
-    // grok takes either a secret or an in-Haive device login and this code path never
-    // learns which the failing row used, so the hint has to name both routes.
+  it('covers both grok auth modes when the caller has only a provider name', () => {
+    // grok takes either a secret or an in-Haive device login and a caller without
+    // the row cannot tell which the failing run used.
     const msg = interpretCliFailure(outcome({ rawOutput: GROK_NOT_SIGNED_IN }), 'grok');
     expect(msg).toMatch(/Haive providers page/);
   });
@@ -146,7 +221,7 @@ describe('interpretCliFailure', () => {
 
   it('points gemini at the GEMINI_API_KEY secret instead of a CLI login', () => {
     const result = outcome({ rawOutput: 'Unauthorized 401' });
-    const msg = interpretCliFailure(result, 'gemini');
+    const msg = interpretCliFailure(result, 'gemini', 'api_key');
     expect(msg).toMatch(/CLI authentication failed/);
     expect(msg).toMatch(/GEMINI_API_KEY/);
     expect(msg).not.toMatch(/gemini auth login/);

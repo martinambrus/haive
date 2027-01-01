@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import type { CliAuthStatus } from '@haive/shared';
-import type { CliCommandSpec, CliProviderName, CliProviderRecord } from './types.js';
+import { apiKeyHint } from './api-key-hint.js';
+import type { CliAuthMode, CliCommandSpec, CliProviderName, CliProviderRecord } from './types.js';
 import { providerPlainEnv } from '../secrets/provider-secrets.js';
 
 export class CliAuthProbeUnsupportedError extends Error {
@@ -25,7 +26,7 @@ export interface AuthProbeExecResult {
 
 import { AUTH_RE } from '../queues/cli-exec/failure-class.js';
 import type { BaseCliAdapter } from './base-adapter.js';
-import { codexGatewayUrl } from './codex.js';
+import { codexGatewayUrl } from '@haive/shared/usage-window';
 
 const AUTH_PROBE_PROMPT = 'respond with the single word pong';
 // `not authenticated` is here for grok: `grok models` exits 0 whether or not it
@@ -68,7 +69,7 @@ const TRUST_OVERRIDE_PATTERN =
   /approval[_\s-]?mode[_\s-]?overridden|folder[_\s-]?is[_\s-]?not[_\s-]?trusted/i;
 
 // Gemini's no-creds error message. Distinct enough that we surface it as
-// auth_expired so the UI prompts a re-login instead of "unknown_error".
+// auth_expired so the UI can suggest checking the API key.
 const AUTH_METHOD_MISSING_PATTERN =
   /please[_\s-]?set[_\s-]?an[_\s-]?auth[_\s-]?method|specify[_\s-]?one[_\s-]?of[_\s-]?the[_\s-]?following[_\s-]?environment[_\s-]?variables/i;
 
@@ -93,7 +94,7 @@ const PATTERNS: Array<{ pattern: RegExp; status: CliAuthStatus }> = [
   },
   // Gemini's "Please set an Auth method..." stderr — fired when ~/.gemini has
   // no oauth_creds.json and no GEMINI_API_KEY env. Treat as auth_expired so
-  // the UI offers a re-login button instead of "unknown_error".
+  // the UI offers key advice instead of "unknown_error".
   {
     pattern: AUTH_METHOD_MISSING_PATTERN,
     status: 'auth_expired',
@@ -222,10 +223,16 @@ export function classifyAuthProbeOutput(
   result: AuthProbeExecResult,
   {
     providerName,
+    authMode,
+    envVars,
+    cliArgs,
     messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
     secrets = [],
   }: {
     providerName?: CliProviderName;
+    authMode?: CliAuthMode;
+    envVars?: CliProviderRecord['envVars'];
+    cliArgs?: CliProviderRecord['cliArgs'];
     messageLimit?: number;
     secrets?: readonly string[];
   } = {},
@@ -242,6 +249,13 @@ export function classifyAuthProbeOutput(
 
   for (const { pattern, status } of PATTERNS) {
     if (pattern.test(haystack)) {
+      if (status === 'auth_expired' || status === 'auth_denied') {
+        return {
+          status,
+          message:
+            apiKeyHint(providerName, authMode, envVars, cliArgs) ?? FRIENDLY_MESSAGES[status],
+        };
+      }
       return { status, message: FRIENDLY_MESSAGES[status] };
     }
   }
@@ -303,7 +317,8 @@ export function buildGatewayProbeCommand(
   versionDetail?: string,
 ): CliCommandSpec | null {
   if (provider.name !== 'codex') return null;
-  if (codexGatewayUrl(provider, providerPlainEnv(provider)) === null) return null;
+  if (codexGatewayUrl(provider.authMode, providerPlainEnv(provider), provider.cliArgs) === null)
+    return null;
   // The Test just ran --version, even for an unpinned or cached image.
   const installed = versionDetail?.match(/^codex-cli (\d+\.\d+\.\d+)$/m)?.[1];
   return adapter.buildCliInvocation(

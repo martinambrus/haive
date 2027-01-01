@@ -174,6 +174,7 @@ interface ProviderRow {
   authMode: AuthMode;
   isolateAuth: boolean;
   envVars: Record<string, string> | null;
+  cliArgs: string[] | null;
 }
 
 /** Usage grant of a login set: the holder's copy, refreshed when its access token is near
@@ -597,6 +598,7 @@ export async function runUsagePollTick(db: Database): Promise<void> {
       authMode: true,
       isolateAuth: true,
       envVars: true,
+      cliArgs: true,
     },
   })) as ProviderRow[];
   // Providers of one Claude login set share one usage grant: poll the set once, through its
@@ -604,7 +606,7 @@ export async function runUsagePollTick(db: Database): Promise<void> {
   const targets: ProviderRow[] = [];
   const setReps = new Map<string, ProviderRow>();
   for (const p of providers) {
-    if (!hasUsageWindow(p.name, p.authMode, p.envVars)) continue;
+    if (!hasUsageWindow(p.name, p.authMode, p.envVars, p.cliArgs)) continue;
     if (USAGE_PROVIDERS[p.name]?.token.kind !== 'oauthRefresh') {
       targets.push(p);
       continue;
@@ -727,6 +729,7 @@ export async function checkProviderRecovery(db: Database): Promise<void> {
       providerName: schema.cliProviders.name,
       providerAuthMode: schema.cliProviders.authMode,
       providerEnvVars: schema.cliProviders.envVars,
+      providerCliArgs: schema.cliProviders.cliArgs,
     })
     .from(schema.tasks)
     .leftJoin(
@@ -777,6 +780,7 @@ export async function checkProviderRecovery(db: Database): Promise<void> {
             task.providerName,
             task.providerAuthMode,
             task.providerEnvVars,
+            task.providerCliArgs,
           ),
         });
         if (!verdict.back) {

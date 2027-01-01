@@ -58,7 +58,8 @@ import { ownedHelperRunner } from '../../sandbox/owned-helper-runner.js';
 import type { OwnedSandboxResources } from '../../sandbox/owned-resources.js';
 import { loopbackForwardSetup } from '../../sandbox/loopback-forward.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
-import type { CliCommandSpec } from '../../cli-adapters/types.js';
+import { apiKeyHint } from '../../cli-adapters/api-key-hint.js';
+import type { CliAuthMode, CliCommandSpec, CliProviderRecord } from '../../cli-adapters/types.js';
 import {
   type CliExecutionResult,
   type CliSpawner,
@@ -147,10 +148,8 @@ const PROVIDER_HAIVE_LOGIN: ReadonlySet<string> = new Set(['antigravity', 'claud
 
 // Auth hints the three maps above cannot express, keyed by provider name.
 //
-// grok needs one for two compounding reasons. It supports BOTH an XAI_API_KEY
-// secret and an in-Haive device login, and this builder only receives a provider
-// NAME, so it cannot tell which mode the failing row used — neither the api-key
-// map nor the Haive-login set is right on its own. And grok collapses "not logged
+// Keep both routes for subscription rows and callers without an auth mode.
+// Grok supports an XAI_API_KEY secret and an in-Haive device login. It collapses "not logged
 // in", "key rejected" and "account out of credits" into a single "Not signed in"
 // string: measured on a real failure whose own init line reported
 // `apiKeySource: "user"` (the key WAS supplied and used) yet still errored with it.
@@ -178,6 +177,9 @@ const PROVIDER_AUTH_HINT_OVERRIDES: Record<string, string> = {
 export function interpretCliFailure(
   result: ExecutionOutcome,
   providerName: string | null,
+  authMode?: CliAuthMode,
+  envVars?: CliProviderRecord['envVars'],
+  cliArgs?: CliProviderRecord['cliArgs'],
 ): string | null {
   const existing = result.errorMessage ?? null;
   // agy (antigravity) swallows provider-fatal errors to its own log file and ALWAYS
@@ -193,7 +195,12 @@ export function interpretCliFailure(
   ) {
     const agy = classifyAntigravityDiagnostic(result.providerDiagnosticLog ?? null);
     if (agy) {
-      return buildProviderFatalMessage(agy.class, providerName, formatAuthDetail(agy.detail));
+      return buildProviderFatalMessage(
+        agy.class,
+        providerName,
+        agy.detail,
+        apiKeyHint(providerName, authMode, envVars, cliArgs),
+      );
     }
   }
   // A refusal is a 200 reply the CLI can exit 0 on, so it alone is classified there.
@@ -246,7 +253,8 @@ export function interpretCliFailure(
   return buildProviderFatalMessage(
     fatalClass,
     providerName,
-    formatAuthDetail(existing),
+    existing,
+    apiKeyHint(providerName, authMode, envVars, cliArgs),
     result.streamErrorCode,
   );
 }
@@ -270,19 +278,34 @@ function buildModelCapabilityMessage(cls: ModelCapabilityClass, detail: string):
 }
 
 /** Build the headlined provider-fatal errorMessage for a class + detail. Shared by the
- *  exit-code path (interpretCliFailure) and the antigravity exit-0 diagnostic-log path.
- *  `detail` is the parenthesized excerpt already formatted by formatAuthDetail. */
+ *  exit-code path (interpretCliFailure) and the antigravity exit-0 diagnostic-log path. */
 function buildProviderFatalMessage(
   fatalClass: ProviderFatalClass,
   providerName: string | null,
-  detail: string,
+  message: string | null,
+  keyHint: string | null,
   streamErrorCode?: string,
 ): string {
+  // Keep the provider's diagnosis (a 403 can name a model or region restriction).
+  // Strip the CLI's conflicting login instruction before capping the excerpt.
+  const detail = formatAuthDetail(
+    fatalClass === 'auth' && keyHint && message
+      ? message.replace(
+          /(?:·\s*)?\b(?:please\s+)?run\s+(?:claude\s+)?\/login\b(?: first| to authenticate)?\.?/gi,
+          '',
+        )
+      : message,
+  );
   if (fatalClass === 'auth') {
-    const override = providerName ? PROVIDER_AUTH_HINT_OVERRIDES[providerName] : null;
-    const apiKeyName = providerName ? PROVIDER_API_KEY_HINTS[providerName] : null;
-    const loginCmd = providerName ? PROVIDER_LOGIN_HINTS[providerName] : null;
     const accountHint = accountActionHintFromStreamErrorCode(streamErrorCode);
+    const apiKeyName = providerName ? PROVIDER_API_KEY_HINTS[providerName] : null;
+    // Keep the named secret for key-only providers. Ollama also uses key mode
+    // for local daemons with no key.
+    const override =
+      keyHint && !apiKeyName && providerName !== 'ollama'
+        ? keyHint
+        : providerName && PROVIDER_AUTH_HINT_OVERRIDES[providerName];
+    const loginCmd = providerName ? PROVIDER_LOGIN_HINTS[providerName] : null;
     const hint = accountHint
       ? `${accountHint}, then retry this step`
       : override

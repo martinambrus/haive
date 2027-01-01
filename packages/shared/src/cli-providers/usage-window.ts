@@ -1,3 +1,5 @@
+import { configArgValue, normalizeCliArgsArray } from './auto-compact.js';
+
 /** Existing UI freshness bound: about 2.5 five-minute poll intervals. Also bounds
  *  new allowance-watch evidence; a previously captured reset stays authoritative. */
 export const USAGE_SNAPSHOT_STALE_AFTER_MS = 13 * 60 * 1000;
@@ -43,9 +45,40 @@ export const USAGE_WINDOW_PROVIDERS = ['claude-code', 'codex', 'gemini', 'zai'] 
 
 export type UsageWindowProviderName = (typeof USAGE_WINDOW_PROVIDERS)[number];
 
+/** The base URL a codex key row is routed to, or null when it is not routed.
+ *
+ *  Codex reads neither OPENAI_BASE_URL nor the OPENAI_API_KEY Haive sets. MEASURED on 0.149.1 and
+ *  0.180.0 against a local gateway with no network: `codex exec` reads CODEX_API_KEY beside
+ *  `openai_base_url`, but `codex app-server` does not, and sends a stored ChatGPT login to the
+ *  gateway instead. A model provider of the row's own with `env_key` sends the key alone in both,
+ *  never the login, and refuses the run when the key is missing. */
+export function codexGatewayUrl(
+  authMode: string | null | undefined,
+  env?: Readonly<Record<string, string>> | null,
+  cliArgs?: readonly string[] | null,
+): string | null {
+  const url = env?.OPENAI_BASE_URL?.trim();
+  if (authMode !== 'api_key' || !url) return null;
+  // A row that names its own model provider keeps it.
+  const own = configArgValue(normalizeCliArgsArray(cliArgs ?? []), 'model_provider');
+  return own === undefined ? url : null;
+}
+
+/** Test checks the stored Codex login unless Haive routes the row through its gateway.
+ * Keep Test, run guidance and usage eligibility on the same rule. */
+export function usesApiKeyAuth(
+  name: string | null | undefined,
+  authMode: string | null | undefined,
+  env?: Readonly<Record<string, string>> | null,
+  cliArgs?: readonly string[] | null,
+): boolean {
+  if (name === 'codex') return codexGatewayUrl(authMode, env, cliArgs) !== null;
+  return authMode === 'api_key';
+}
+
 /** Whether this row can be polled for a usage window. Claude's separate usage OAuth
  * requires subscription auth, even when an API-key row retains a legacy grant/snapshot.
- * A codex key row with a gateway (`env` OPENAI_BASE_URL) runs on its key there, so a ChatGPT
+ * A Codex row routed through the gateway runs on its key there, so a ChatGPT
  * login it holds says nothing about it. Other fetchers keep their existing auth-mode
  * eligibility. Credential presence and provider enablement are separate checks: this describes
  * capability, not liveness.
@@ -54,8 +87,9 @@ export function hasUsageWindow(
   name: string | null | undefined,
   authMode: string | null | undefined,
   env?: Readonly<Record<string, string>> | null,
+  cliArgs?: readonly string[] | null,
 ): boolean {
-  if (name === 'codex' && authMode === 'api_key' && env?.OPENAI_BASE_URL?.trim()) return false;
+  if (name === 'codex' && usesApiKeyAuth(name, authMode, env, cliArgs)) return false;
   return (
     USAGE_WINDOW_PROVIDERS.some((provider) => provider === name) &&
     (name !== 'claude-code' || authMode === 'subscription')

@@ -268,6 +268,15 @@ it('C2 a token recorded dead by the poller keeps auth_expired without a grant', 
   expect((await probe()).authStatus).toBe('auth_expired');
   expect(f.fetch).not.toHaveBeenCalled();
 });
+it('returns key advice in both Test and stored health for a rejected key', async () => {
+  f.spawn.mockImplementation(async (spec) => (spec.args[0] === '--version' ? success : expired));
+  const result = await probe({ ...provider, authMode: 'api_key' });
+  expect(result.authStatus).toBe('auth_expired');
+  expect(result.error).toMatch(/check.*API key/i);
+  expect(result.authMessage).toBe(result.error);
+  expect(result.error).not.toMatch(/sign in|log ?in/i);
+});
+
 it.each(['fresh', 'api_key', 'other'])(
   'preserves auth_expired for %s credentials',
   async (kind) => {

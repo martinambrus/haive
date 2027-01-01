@@ -75,6 +75,26 @@ describe('resolveUsageChipState', () => {
     ).toEqual({ kind: 'hidden' });
   });
 
+  it('names a disabled provider even with a retained reconnect snapshot', () => {
+    for (const snapshots of [null, [], [snap({ status: 'needs_reconnect' })]]) {
+      expect(
+        resolveUsageChipState({
+          providerId: PROVIDER,
+          providerName: 'codex',
+          providerEnabled: false,
+          snapshots,
+        }),
+      ).toEqual({ kind: 'fault', fault: 'disabled' });
+    }
+    expect(usageFaultText('disabled')).toContain('disabled');
+    expect(usageFaultTooltip('disabled', 'Codex')).toMatch(/Codex.*disabled/);
+    expect(usageFaultHref('disabled')).toBeNull();
+  });
+
+  it('does not assume a missing usage reading means a missing login', () => {
+    expect(usageFaultTooltip('not_connected', 'Gemini')).not.toMatch(/signed in|log in/i);
+  });
+
   // Same input shape as the case above — no row — but a different answer, which is the whole
   // reason the metered-CLI list has to exist on this side at all.
   it('reports a metered CLI that produced no reading as not connected', () => {

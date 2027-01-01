@@ -23,7 +23,8 @@ import type { CliProviderName, UsageWindowSnapshot } from '@/lib/api-client';
 
 export const isMeteredCli = hasUsageWindow;
 
-export type UsageChipFault = 'not_connected' | 'unavailable' | 'no_windows' | 'no_meter';
+export type UsageChipFault =
+  'disabled' | 'not_connected' | 'unavailable' | 'no_windows' | 'no_meter';
 
 export type UsageChipState =
   /** Render nothing: no provider resolved, snapshots not loaded yet, or the provider row has
@@ -37,15 +38,25 @@ export type UsageChipState =
 export function resolveUsageChipState(args: {
   providerId: string | null;
   providerName: CliProviderName | null;
+  providerEnabled?: boolean;
   providerAuthMode?: 'subscription' | 'api_key';
   providerEnvVars?: Readonly<Record<string, string>> | null;
+  providerCliArgs?: readonly string[] | null;
   snapshots: readonly UsageWindowSnapshot[] | null;
 }): UsageChipState {
   const { providerId, providerName, snapshots } = args;
-  if (!providerId || !snapshots) return { kind: 'hidden' };
+  if (!providerId) return { kind: 'hidden' };
+  // Polling skips disabled providers, even when an older reading remains on file.
+  if (args.providerEnabled === false) return { kind: 'fault', fault: 'disabled' };
+  if (!snapshots) return { kind: 'hidden' };
+  const metered = hasUsageWindow(
+    providerName,
+    args.providerAuthMode,
+    args.providerEnvVars,
+    args.providerCliArgs,
+  );
   // Claude usage OAuth is subscription-only, including the empty-meter fallback.
-  if (providerName === 'claude-code' && !hasUsageWindow(providerName, args.providerAuthMode))
-    return { kind: 'hidden' };
+  if (providerName === 'claude-code' && !metered) return { kind: 'hidden' };
 
   const snap = snapshots.find((s) => s.providerId === providerId);
   if (!snap) {
@@ -53,8 +64,7 @@ export function resolveUsageChipState(args: {
     // never got a reading for this provider — not signed in, or never polled — a fault a user
     // can act on. For any other CLI it is the normal permanent state, stated rather than left
     // blank so the header keeps a line where the bars were on the previous step's CLI.
-    if (hasUsageWindow(providerName, args.providerAuthMode, args.providerEnvVars))
-      return { kind: 'fault', fault: 'not_connected' };
+    if (metered) return { kind: 'fault', fault: 'not_connected' };
     // Which CLI this is has not been established yet (the provider list loads after the task),
     // so there is nothing to make a claim about. Blank, not "no meter" — the latter would be a
     // guess that contradicts itself one render later.
@@ -76,6 +86,8 @@ export function resolveUsageChipState(args: {
 /** Chip text per fault — short enough to sit in the title strip beside the step badges. */
 export function usageFaultText(fault: UsageChipFault): string {
   switch (fault) {
+    case 'disabled':
+      return 'provider disabled';
     case 'not_connected':
       return 'usage not connected';
     case 'unavailable':
@@ -90,8 +102,10 @@ export function usageFaultText(fault: UsageChipFault): string {
 /** The hover text, which is where the actual explanation lives. */
 export function usageFaultTooltip(fault: UsageChipFault, displayName: string): string {
   switch (fault) {
+    case 'disabled':
+      return `${displayName} is disabled. Haive checks usage only for enabled providers.`;
     case 'not_connected':
-      return `${displayName} does publish a usage endpoint, but no reading has arrived for this provider — it is most likely not signed in. Connect it on the CLI providers page.`;
+      return `No usage reading has arrived for ${displayName}. Check its settings on the CLI providers page.`;
     case 'unavailable':
       return `${displayName}'s last usage reading failed. Haive retries on the next poll, roughly every 5 minutes — no action needed unless it persists.`;
     case 'no_windows':

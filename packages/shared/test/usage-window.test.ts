@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { hasUsageWindow } from '../src/cli-providers/usage-window.js';
+import { hasUsageWindow, usesApiKeyAuth } from '../src/cli-providers/usage-window.js';
+
+describe('Codex key authentication', () => {
+  const gateway = { OPENAI_BASE_URL: 'https://gateway.example/v1' };
+  it.each([
+    { env: gateway, cliArgs: [], key: true },
+    { env: gateway, cliArgs: ['-c model_provider="openai"'], key: false },
+    { env: gateway, cliArgs: ['--config', 'model_provider="mine"'], key: false },
+    { env: gateway, cliArgs: ['-c model_providers.mine.name="Mine"'], key: true },
+    { env: null, cliArgs: [], key: false },
+  ])('uses key=$key with $env and $cliArgs', ({ env, cliArgs, key }) => {
+    expect(usesApiKeyAuth('codex', 'api_key', env, cliArgs)).toBe(key);
+    expect(hasUsageWindow('codex', 'api_key', env, cliArgs)).toBe(!key);
+  });
+});
 
 describe('usage-window eligibility', () => {
   it.each(['api_key', null, undefined])(

@@ -55,14 +55,18 @@ export function selectMetersForProviderIds(
   snapshots: readonly UsageWindowSnapshot[] | null,
   allowanceKeys?: Readonly<Record<string, string>>,
   providers?: readonly (Pick<CliProvider, 'id' | 'name' | 'authMode'> &
-    Partial<Pick<CliProvider, 'envVars'>>)[],
+    Partial<Pick<CliProvider, 'envVars' | 'cliArgs' | 'enabled'>>)[],
 ): StripMeter[] {
   if (!snapshots) return [];
 
   // Allowances these providers actually spend. An id-less entry contributes none.
+  // A disabled step provider must not borrow a sibling's meter. Its own frozen
+  // snapshot must not ask for a reconnect on an enabled sibling either.
+  const byId = new Map(providers?.map((p) => [p.id, p]));
   const visible = new Set<string>();
   for (const providerId of providerIds) {
-    if (providerId) visible.add(allowanceKeyOf(providerId, allowanceKeys));
+    if (providerId && byId.get(providerId)?.enabled !== false)
+      visible.add(allowanceKeyOf(providerId, allowanceKeys));
   }
   if (visible.size === 0) return [];
 
@@ -72,10 +76,13 @@ export function selectMetersForProviderIds(
   for (const snap of snapshots) {
     // Unknown rows (including a failed provider-list fetch) trust the API's eligibility
     // filter and keep the snapshot's own name. Known rows gate retained snapshots by auth.
-    if (providers) {
-      const provider = providers.find((p) => p.id === snap.providerId);
-      if (provider && !hasUsageWindow(provider.name, provider.authMode, provider.envVars)) continue;
-    }
+    const provider = byId.get(snap.providerId);
+    if (provider?.enabled === false) continue;
+    if (
+      provider &&
+      !hasUsageWindow(provider.name, provider.authMode, provider.envVars, provider.cliArgs)
+    )
+      continue;
     const key = allowanceKeyOf(snap.providerId, allowanceKeys);
     if (!visible.has(key)) continue;
     if (snap.status === 'needs_reconnect' || snap.status === 'pending') {
