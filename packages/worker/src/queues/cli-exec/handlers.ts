@@ -1140,7 +1140,8 @@ export async function handleProbeJob(
   }
 
   // Login awaits its probe while the API owns the scope. No worker lock may span
-  // image builds, CLI execution or network calls; publication below is conditional.
+  // image builds or CLI execution; a Grok Test renewal holds the scope lock only
+  // across its grant, as the poller does. Publication below is conditional.
   return probeProvider(db, payload, provider);
 }
 
