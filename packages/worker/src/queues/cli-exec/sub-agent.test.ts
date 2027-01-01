@@ -30,7 +30,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function failStep(failure: Partial<CliExecutionResult>) {
+async function failStep(failure: Partial<CliExecutionResult>, step: 'scan' | 'synthesis' = 'scan') {
   const taskStepId = randomUUID();
   const invocationId = randomUUID();
   const provider = { id: randomUUID(), name: 'gemini', envVars: null, cliArgs: null };
@@ -45,14 +45,15 @@ async function failStep(failure: Partial<CliExecutionResult>) {
     steps: [{ id: 'scan', prompt: 'Scan', expectJsonOutput: false }],
     synthesis: { id: 'synthesis', prompt: 'Summarize', expectJsonOutput: false },
   };
-  const spawn = async () => ({
-    exitCode: 1,
+  const success = {
+    exitCode: 0,
     stdout: '',
     stderr: '',
     durationMs: 1,
     timedOut: false,
-    ...failure,
-  });
+  };
+  const spawn = vi.fn(async () => ({ ...success, exitCode: 1, ...failure }));
+  if (step === 'synthesis') spawn.mockResolvedValueOnce(success);
   vi.spyOn(execCore, 'createSandboxSpawner').mockReturnValue(
     Object.assign(spawn, { publishesRawOutput: false }),
   );
@@ -101,7 +102,7 @@ async function failStep(failure: Partial<CliExecutionResult>) {
   };
 }
 
-it.each([137, null])('keeps the sequential timeout budget on exit %s', async (exitCode) => {
+it.each([0, 137, null])('keeps the sequential timeout budget on exit %s', async (exitCode) => {
   const error = `${CLI_TIMEOUT_HEADLINE} (45m).`;
   const message = `${error} [sub-agent step scan]`;
   expect(await failStep({ exitCode, error, timedOut: true })).toEqual({
@@ -116,7 +117,7 @@ it.each([137, null])('keeps the sequential timeout budget on exit %s', async (ex
   });
 });
 
-it.each([137, null])('keeps sequential preemptions free on exit %s', async (exitCode) => {
+it.each([0, 137, null])('keeps sequential preemptions free on exit %s', async (exitCode) => {
   const error = `${CLI_PREEMPTED_HEADLINE}. The step re-runs automatically.`;
   const message = `${error} [sub-agent step scan]`;
   expect(await failStep({ exitCode, error })).toEqual({
@@ -128,6 +129,26 @@ it.each([137, null])('keeps sequential preemptions free on exit %s', async (exit
     preempted: true,
     free: true,
     rowsAfterFiltering: 0,
+  });
+});
+
+it('restores a null exit when synthesis times out after a successful scan', async () => {
+  const error = `${CLI_TIMEOUT_HEADLINE} (45m).`;
+  const message = `${error} [sub-agent step synthesis]`;
+  expect(await failStep({ exitCode: null, error, timedOut: true }, 'synthesis')).toMatchObject({
+    exitCode: null,
+    formatted: message,
+    stored: message,
+    ladder: { attempts: 1, lastBudgetMinutes: 45 },
+  });
+});
+
+it('maps a null exit without a kill headline to exit 1 and the generic message', async () => {
+  const message = 'sub-agent script exited non-zero';
+  expect(await failStep({ exitCode: null })).toMatchObject({
+    exitCode: 1,
+    formatted: message,
+    stored: message,
   });
 });
 

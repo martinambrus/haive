@@ -685,6 +685,10 @@ No backfill rewrites legacy blob rows or already-built form snapshots. Live lega
 blob reads are rechecked, including the whole-blob binary/NUL rule; stored old content
 remains until normal expiry or eviction under the existing 30-day retention policy.
 
+## Sequential sub-agent timeouts and preemptions
+
+Sequential sub-agent failures keep the spawner's headline before the step ID so timeouts advance the ladder and preemptions spend no retry budget.
+
 ## Optional partial DAG completion
 
 `DagExecuteSpec.failurePolicy` is a code-hook option only: omitted or `fail-step`
@@ -720,8 +724,6 @@ exits by signal or timeout; for those two roles, environment and interruption ch
 only when no valid result exists. An advisor or replanner is checked first, so a killed one
 fails the step even if it printed a decision. A content refusal retains its explicit refusal
 outcome even if partial structured output exists.
-
-Sequential sub-agent failures keep the spawner’s headline before the step ID so timeouts advance the ladder and preemptions spend no retry budget.
 
 The plan's existing `escalationLog` retains a hard-fault streak per auxiliary role and level
 across Retry. Only deterministic faults count: execution-environment faults, replies with no

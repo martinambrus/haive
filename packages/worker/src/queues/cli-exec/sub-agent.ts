@@ -246,12 +246,14 @@ export async function executeSubAgentSequential(
       ),
   );
 
-  const failed = result.exitCode !== 0;
   const last = result.trace.at(-1);
+  // As for a plain CLI run, a spawner-stamped kill is a failure even on exit 0.
+  const killed = isSubAgentKill(last?.error);
+  const failed = result.exitCode !== 0 || killed;
   return {
     // The script maps a null exit to 1. Restore the kill signal so partial output cannot
     // override the spawner's diagnosis in interpretCliFailure's provider error scan.
-    exitCode: last?.exitCode === null && isSubAgentKill(last.error) ? null : result.exitCode,
+    exitCode: last?.exitCode === null && killed ? null : result.exitCode,
     rawOutput: JSON.stringify(result.trace),
     parsedOutput: { collected: result.collected, synthesis: result.synthesis },
     errorMessage: failed ? describeFailedSubAgent(result) : null,
