@@ -151,7 +151,7 @@ Members (their text stays in the parent blocks): T309 item 2 (the left-merge ban
 
 ### T1075 · Parked audit bundle: cross-task claim reporting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · in review #2007 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T814 item "degradedNote shows the raw `DAG_HOST_BLOCKED_BY` marker" (render it as words), T814 item "a failed claims refetch keeps the last snapshot indefinitely" (show a stale marker).
 
@@ -160,6 +160,18 @@ Members (their text stays in the parent blocks): T814 item "degradedNote shows t
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T668 sub-item "per-provider rows drop stored costs after a provider is deleted" (`shared/src/stats-server/cost.ts` `if (!row.provider) continue;`, so the Money total and its rows disagree), T668 sub-item "waits parked at fix-loop escalation gates emit no `step.waiting_form`" (their waiting time is missing from the report).
+
+### T1079 · Parked audit bundle: editor teardown and repository cleanup
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
+
+### T1080 · Parked audit bundle: module step registration
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T678 item 1 (a module's local step id is checked against the core pattern, not the namespaced one, so `_x` or `-x` registers), T678 item 2 (no length bound on a module's local step id, so one over 97 characters cannot be stored in `task_steps.step_id`).
 
 ### T1078 · Parked audit bundle: onboarding reset ownership
 
@@ -199,7 +211,7 @@ Members (their text stays in the parent blocks): T601 item 9 (a `.ddev` path com
 
 ### T1068 · Parked audit bundle: statistics accuracy
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:47Z · in review #1996 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-01, merged #1996 cd25a3ea7 23:31:03Z (install: libs, then api, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T795 (Files read headline shows "≈0" estimated tokens when only unweighted runs read files), T671 item 1 (aggregate tile prints zero check counts for a window recorded before checks were), T701 (admin unpriced-run inventory links to tasks the admin cannot open).
 
@@ -1847,7 +1859,7 @@ Leftovers from T1003b (2026-12-27; #1819):
 
 ### T1005 · FNF[runner-name-collisions] · Other short names two tasks can share, found while shipping T998 (+9)
 
-status: parked 2027-01-01T19:17Z by TASKS_02@ACTIVIT21 (every item merged or parked) · item 9 MERGED 2026-12-26T21:48Z as #1802 (`506533de1`; T1005b; install: worker restart) · items 1, 2, 4, 5, 6 MERGED as #1800 · every open item is now parked or done · items 3, 7, 8, 10-13 parked · last: 2026-12-26T21:48Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3
+status: parked 2027-01-01T19:17Z by TASKS_02@ACTIVIT21 (every item merged or parked) · item 9 MERGED 2026-12-26T21:48Z as #1802 (`506533de1`; T1005b; install: worker restart) · items 1, 2, 4, 5, 6 MERGED as #1800 · every open item is now parked or done · items 3, 7, 8, 10-13 parked · last: 2026-12-26T21:48Z · filed: 2026-12-26T15:16Z by TASKS_02@ACTIVIT21 · found: T998's driver and review · kind: fnf · priority: P3 · item 11 taken in T1079 (parked audit)
 
 1. FIXED in #1800. Terminal shell containers are named from 8 characters each of scope, provider and user (`packages/worker/src/terminal/terminal-container.ts` ~:137-145), and are reused or removed by name without comparing `haive.task.id`, which the container carries (~:268-320). Two colliding tasks of one user and provider can attach to, or remove, each other's shell. PRE-EXISTING, consequential (collision odds as T998: about 3e-5 per pair). Fix direction: the T998 guard (full-label check before reuse or removal), fail closed.
 2. FIXED in #1800. A task editor's user-data volume keeps only 12 hex characters of the task id (`packages/shared/src/constants/index.ts` ~:1036-1040, used at `packages/worker/src/sandbox/ide-runner.ts` ~:199,741), so two tasks can share persisted settings and unsaved buffers. PRE-EXISTING, consequential, lower odds than item 1. Fix direction: verify a label on the volume before mounting it, or name new volumes by the full id (an existing volume must keep working).
@@ -3985,7 +3997,7 @@ Reviews in `.claude/tmp/codex-run/DTY-S/review-1.md` and `DT2-S/review-1.md`.
 
 ### T678 · FNF[step-sdk] · step SDK seam lows, after #1184 and #1188 (+13)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1184 reviews 2026-11-14 · priority: P4
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1184 reviews 2026-11-14 · priority: P4 · items 1, 2 taken in T1080 (parked audit)
 
 Reviews in `.claude/tmp/codex-run/SDK-S/review-{1,2,3,4}.md` and `SD2-S/review-{1,2}.md`.
 
@@ -4639,7 +4651,7 @@ PRE-EXISTING, consequential (data loss). Worker `sandbox/ddev-runner.ts`: `ensur
 
 ### T643 · FNF[runner-probe-lows] · runner presence leftovers after #1127 (+9)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1127 reviews 2026-11-13 · priority: P4
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1127 reviews 2026-11-13 · priority: P4 · items 1, 2 taken in T1079 (parked audit)
 PRE-EXISTING unless marked. Worker `sandbox/`.
 
 1. `ide-runner.ts` ~:623 `stopIdeRunner` swallows `docker stop`/`rm` failures and returns `true`, so a surviving editor is reported stopped (reaper deletes its session key; repository cleanup goes on to `volumeRemove`, which fails on an in-use volume).
