@@ -565,7 +565,7 @@ export default function CliProvidersPage() {
     }
   }
 
-  const availableCatalog = catalog ?? [];
+  const availableCatalog = (catalog ?? []).filter((entry) => entry.createAvailable);
 
   return (
     <div className="flex flex-col gap-6">

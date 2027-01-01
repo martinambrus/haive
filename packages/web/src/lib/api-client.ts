@@ -482,7 +482,8 @@ export type CliProviderName =
   | 'ollama'
   | 'muse'
   | 'grok'
-  | 'openrouter';
+  | 'openrouter'
+  | 'muse-code';
 
 export type CliAuthMode = 'subscription' | 'api_key';
 export type CliSandboxBuildStatus = 'idle' | 'building' | 'ready' | 'failed';
@@ -522,6 +523,7 @@ export const CLI_DEFAULT_EGRESS_DOMAINS: Record<CliProviderName, string[]> = {
   ],
   ollama: ['ollama.com', '*.ollama.com'],
   muse: ['api.meta.ai'],
+  'muse-code': [],
   grok: ['api.x.ai', 'accounts.x.ai', 'auth.x.ai', 'grok.com'],
   openrouter: ['openrouter.ai'],
 };
@@ -557,6 +559,7 @@ export interface CliProviderMetadata {
   displayName: string;
   description: string;
   defaultExecutable: string;
+  defaultCliArgs?: string[];
   supportsSubagents: boolean;
   supportsCliAuth: boolean;
   supportsMcp: boolean;
@@ -583,6 +586,7 @@ export interface CliPackageVersionsEntry {
 }
 
 export interface CliProviderCatalogEntry extends CliProviderMetadata {
+  createAvailable: boolean;
   versionPinnable: boolean;
   installSupported: boolean;
   versionCache: CliPackageVersionsEntry | null;

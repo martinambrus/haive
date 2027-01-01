@@ -411,7 +411,10 @@ export function CliProviderForm({
     wrapperContent: provider?.wrapperContent ?? '',
     envVarsText: envVarsToText(provider?.envVars),
     secretsText: '',
-    cliArgsText: (provider?.cliArgs ?? []).join('\n'),
+    cliArgsText: (mode === 'create'
+      ? (metadata.defaultCliArgs ?? [])
+      : (provider?.cliArgs ?? [])
+    ).join('\n'),
     // An inheriting provider may store an older default; show the live one it actually follows.
     rulesContent:
       provider?.rulesInherited === true
