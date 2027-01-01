@@ -308,3 +308,30 @@ it('records examined Antigravity logs with no label without changing other provi
   });
   expect(buildModelIdentity({ specRequested: 'gpt-5.6-sol' })).not.toHaveProperty('rawLabels');
 });
+
+describe('Muse requested and unobserved served identity', () => {
+  it.each([['--model', 'requested'], ['--model=requested']])(
+    'reads requested from argv %j',
+    (...args) => {
+      const requested = requestedFromSpec({ args, env: {} });
+      expect(requested).toBe('requested');
+      expect(
+        buildModelIdentity({
+          specRequested: requested,
+          museCode: { requested: null, served: null, billed: ['usage-label'] },
+        }),
+      ).toEqual({
+        requested: 'requested',
+        served: null,
+        billed: ['usage-label'],
+        source: 'provider-config',
+        match: 'unknown',
+      });
+    },
+  );
+  it('does not elevate even a supplied Muse served field without a measured reply contract', () => {
+    expect(
+      buildModelIdentity({ museCode: { requested: null, served: 'unmeasured', billed: [] } }),
+    ).toBeNull();
+  });
+});

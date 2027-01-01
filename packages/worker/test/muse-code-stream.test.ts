@@ -123,4 +123,32 @@ describe('measured Muse exec JSONL', () => {
     expect(c.getResult()).toBeNull();
     expect(c.getNoResultReason()).toContain('without a terminal');
   });
+  it('does not consume an incomplete line during live usage polling or accept another command', () => {
+    const source = events();
+    const c = createMuseCodeCollector();
+    const raw = encode(source) + '\n';
+    const cut = raw.indexOf('run.output.delta') + 8;
+    c.onChunk(raw.slice(0, cut));
+    c.getTokenUsage();
+    c.getResult();
+    c.onChunk(raw.slice(cut));
+    const child = structuredClone(source.find((e) => e.payload_type === 'run.terminal.completed'));
+    child.id = 'child';
+    child.payload.command_id = 'other-command';
+    child.payload.text = 'child answer';
+    c.onChunk(encode([child]));
+    expect(c.getResult()).toBe('echo: T1055 local echo only');
+    expect(c.getMalformedLineCount()).toBe(0);
+  });
+  it('retains usage labels across snapshots and never adds snapshot totals', () => {
+    const source = events();
+    const u = structuredClone(source.find((e) => e.payload_type === 'run.usage'));
+    u.id = 'snapshot-two';
+    u.payload.models[0].model = 'second-label';
+    source.find((e) => e.payload_type === 'run.usage').payload.models[0].model = 'first-label';
+    const c = createMuseCodeCollector();
+    c.onChunk(encode([...source, u, u]));
+    expect(c.getModelReport().billed).toEqual(['first-label', 'second-label']);
+    expect(c.getTokenUsage()?.totalTokens).toBe(0);
+  });
 });

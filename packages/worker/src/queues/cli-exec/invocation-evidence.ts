@@ -18,7 +18,8 @@ export const DEFAULT_RAW_EVIDENCE_BYTES = 16 * 1024 * 1024;
 export interface ObservedModel {
   channel: 'requested' | 'served' | 'billed' | 'used' | 'label';
   model: string;
-  source: 'stream-json' | 'codex-app-server' | 'gemini-stats' | 'antigravity-log';
+  source:
+    'stream-json' | 'codex-app-server' | 'gemini-stats' | 'antigravity-log' | 'muse-code-jsonl';
 }
 export interface InvocationEvidence {
   raw: {

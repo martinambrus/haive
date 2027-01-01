@@ -97,4 +97,41 @@ describe('Muse output wiring without an adapter registration', () => {
     expect(out.rawOutput).toBe('');
     expect(out.errorMessage).toContain('run.terminal.failed');
   });
+  it('keeps usage labels in billed evidence and requested in argv, without a served identity', async () => {
+    const events = stdout
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    events.find((e) => e.payload_type === 'run.usage').payload.models[0].model = 'usage-label';
+    const input = prepared(events.map((e) => JSON.stringify(e)).join('\n'));
+    const models: unknown[] = [];
+    input.sinks.model = (e) => models.push(e);
+    const out = await executePreparedInvocation(input);
+    expect(out.modelIdentity).toEqual({
+      requested: 'requested',
+      served: null,
+      billed: ['usage-label'],
+      source: 'provider-config',
+      match: 'unknown',
+    });
+    expect(models).toEqual([
+      { channel: 'billed', model: 'usage-label', source: 'muse-code-jsonl' },
+    ]);
+  });
+  it('keeps ignored JSONL out of failure display and provider scans on a nonzero exit', async () => {
+    const input = prepared(
+      JSON.stringify({
+        id: 'ignored',
+        record_type: 'event',
+        payload_type: 'future.tool',
+        payload: { text: '401 authentication failed' },
+      }),
+    );
+    const spawn = input.runtime.spawner;
+    input.runtime.spawner = async (...args) => ({ ...(await spawn(...args)), exitCode: 1 });
+    const out = await executePreparedInvocation(input);
+    expect(out.errorMessage).toContain('without a terminal');
+    expect(out.errorMessage).not.toContain('authentication');
+    expect(out.providerErrorScan).toBe('');
+  });
 });

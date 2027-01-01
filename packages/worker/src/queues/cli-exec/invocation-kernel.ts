@@ -306,9 +306,7 @@ async function executeKernelBody(
       onModel: sinks.model,
     },
   );
-  // codex and antigravity both speak line-delimited JSON and expose the same
-  // collector shape, so they share the branch below. The only per-provider
-  // difference is the wording when a stream carries no answer.
+  // JSONL collectors share live prose and usage plumbing; each owns its terminal contract.
   const codexCollector =
     outputFormat === 'codex-jsonl' ? createCodexJsonlCollector(onProseText, toolUsage) : null;
   const museCollector =
@@ -612,6 +610,10 @@ async function executeKernelBody(
   }
 
   museCollector?.finish();
+  if (museCollector && sinks.model) {
+    for (const model of museCollector.getModelReport().billed)
+      sinks.model({ channel: 'billed', model, source: 'muse-code-jsonl' });
+  }
   if (jsonlCollector && (museCollector || jsonlCollector.isJsonl())) {
     const jsonlText = jsonlCollector.getResult();
     const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
@@ -620,9 +622,10 @@ async function executeKernelBody(
     const turnFailure =
       museCollector?.getTerminalFailure() ??
       (result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null));
-    const outputLimitMessage = isCodexOutputLimitMessage(turnFailure)
-      ? buildOutputTruncationMessage(`codex turn failed: ${turnFailure}`)
-      : null;
+    const outputLimitMessage =
+      codexCollector && isCodexOutputLimitMessage(turnFailure)
+        ? buildOutputTruncationMessage(`codex turn failed: ${turnFailure}`)
+        : null;
     if (jsonlText !== null && turnFailure === null) {
       // rawOutput = the model's answer text — the step parsers' fenced-JSON
       // contract (parsedOutput ?? rawOutput) is preserved.
@@ -646,7 +649,10 @@ async function executeKernelBody(
         // antigravity's init event names none either; its --log-file is the one
         // place it does. `capturedLog` is set by that adapter alone, so both of
         // these are no-ops on the codex path.
-        modelIdentity: modelIdentityFrom({ antigravityLog }),
+        modelIdentity: modelIdentityFrom({
+          museCode: museCollector?.getModelReport(),
+          antigravityLog,
+        }),
         // The tally over codex's completed items or antigravity's tool steps.
         toolUsage: jsonlCollector.getToolUsage(),
         ...persisted,
@@ -660,6 +666,7 @@ async function executeKernelBody(
       rawOutput: museCollector ? '' : proseForClean('', result.stdout),
       parsedOutput: null,
       errorMessage:
+        museCollector?.getNoResultReason() ??
         result.error ??
         outputLimitMessage ??
         formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined) ??
@@ -670,11 +677,14 @@ async function executeKernelBody(
         museCollector?.getRequestUsage() ??
         codexCollector?.getRequestUsage(specRequestedModel) ??
         unknownRequestUsage(),
-      modelIdentity: modelIdentityFrom({ antigravityLog }),
+      modelIdentity: modelIdentityFrom({
+        museCode: museCollector?.getModelReport(),
+        antigravityLog,
+      }),
       toolUsage: jsonlCollector.getToolUsage(),
       ...persisted,
       cleanTranscript: withoutModelProse(persisted.cleanTranscript),
-      providerErrorScan,
+      providerErrorScan: museCollector ? '' : providerErrorScan,
       providerDiagnosticLog: result.capturedLog ?? undefined,
     };
   }

@@ -1,56 +1,14 @@
 import { StringDecoder } from 'node:string_decoder';
 import type { CliTokenUsage } from '@haive/shared';
-import { record, tokenCount, unknownRequestUsage } from './request-usage.js';
+import { record, museCodeRequestUsage } from './request-usage.js';
+import {
+  museCodeUsageModels,
+  museCodeTokenUsage,
+  type MuseCodeModelUsage,
+} from './usage-extract.js';
 import { unobservedToolUsage } from './tool-usage.js';
 
 const MAX_DIAGNOSTIC_COUNT = 1000;
-
-export interface MuseCodeModelUsage {
-  model: string | null;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  cachedTokens: number | null;
-  reasoningTokens: number | null;
-  calls: number | null;
-}
-
-/** MEASURED on echo: models is a run snapshot, not per-request evidence. Neither cache
- * inclusion nor reasoning inclusion can be inferred from its zero counters. */
-export function museCodeUsageModels(raw: unknown): MuseCodeModelUsage[] | null {
-  const models = record(raw)?.models;
-  if (!Array.isArray(models) || !models.length) return null;
-  return models.map((value) => {
-    const m = record(value);
-    return {
-      model: typeof m?.model === 'string' ? m.model : null,
-      inputTokens: tokenCount(m?.input_tokens),
-      outputTokens: tokenCount(m?.output_tokens),
-      cachedTokens: tokenCount(m?.cached_tokens),
-      reasoningTokens: tokenCount(m?.reasoning_tokens),
-      calls: tokenCount(m?.calls),
-    };
-  });
-}
-
-export function museCodeTokenUsage(models: MuseCodeModelUsage[] | null): CliTokenUsage | null {
-  // The legacy total has no unknown representation. With nonzero or absent cache/reasoning
-  // we cannot derive it without inventing their inclusion convention. Preserve native fields.
-  if (
-    !models?.length ||
-    models.some(
-      (m) =>
-        m.inputTokens === null ||
-        m.outputTokens === null ||
-        m.cachedTokens !== 0 ||
-        m.reasoningTokens !== 0,
-    )
-  )
-    return null;
-  const inputTokens = models.reduce((sum, m) => sum + m.inputTokens!, 0);
-  const outputTokens = models.reduce((sum, m) => sum + m.outputTokens!, 0);
-  if (!Number.isSafeInteger(inputTokens + outputTokens)) return null;
-  return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens, cacheReadTokens: 0 };
-}
 
 /** Native Muse exec envelopes only. MSP schema exports describe a different protocol.
  * Unknown types, including task lifecycle events, are never interpreted as tool calls. */
@@ -66,6 +24,7 @@ export function createMuseCodeCollector(onText?: (text: string) => void) {
   let failure: string | null = null;
   let usage: MuseCodeModelUsage[] | null = null;
   const seen = new Set<string>();
+  const billed = new Set<string>();
 
   function process(value: unknown): void {
     const e = record(value);
@@ -99,6 +58,7 @@ export function createMuseCodeCollector(onText?: (text: string) => void) {
       if (!terminal && typeof p.text === 'string') onText?.(p.text);
     } else if (e.payload_type === 'run.usage') {
       usage = museCodeUsageModels(p);
+      for (const model of usage ?? []) if (model.model) billed.add(model.model);
     } else if (e.payload_type === 'run.terminal.completed') {
       terminal = true;
       if (typeof p.text === 'string') text = p.text;
@@ -185,14 +145,14 @@ export function createMuseCodeCollector(onText?: (text: string) => void) {
       return usage?.map((m) => ({ ...m })) ?? null;
     },
     getRequestUsage() {
-      return unknownRequestUsage('muse-code-unmeasured-request-semantics');
+      return museCodeRequestUsage();
     },
     getModelReport() {
       tail();
       return {
         requested: null,
         served: null,
-        billed: [...new Set((usage ?? []).flatMap((m) => (m.model ? [m.model] : [])))],
+        billed: [...billed],
       };
     },
     getToolUsage: () => unobservedToolUsage('stream'),

@@ -117,7 +117,7 @@ const CLI_TOOL_NAMES = {
   },
   /** Providers whose stream carries no tool events at all, so a tally over it would report
    *  "used nothing" for a run that may have used plenty. amp MEASURED across all 39 stored runs. */
-  unobservableProviders: ['amp'],
+  unobservableProviders: ['amp', 'muse-code'],
 };
 
 /** Agent and skill directories every CLI reads from, derived from the catalog so a new provider

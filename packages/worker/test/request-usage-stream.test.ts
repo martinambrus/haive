@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createStreamJsonCollector } from '../src/queues/cli-exec/stream.js';
 import {
   aggregateRequestUsage,
+  museCodeRequestUsage,
   unobservedSameModelPricingBlockers,
 } from '../src/cli-executor/request-usage.js';
 
@@ -316,4 +317,14 @@ it.each([
       ...values,
     }),
   ).toEqual(reasons);
+});
+
+it('does not price Muse echo provider calls as model request evidence', () => {
+  expect(museCodeRequestUsage()).toMatchObject({
+    requests: null,
+    requestCount: null,
+    inputConvention: 'unknown',
+    modelCoverage: 'unknown',
+    coverage: 'unknown',
+  });
 });
