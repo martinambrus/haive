@@ -27,6 +27,7 @@ vi.mock('../src/repo/scan-git-ancestry.js', () => ({
   })),
   resolveMergeBase: vi.fn(),
   readFirstParent: vi.fn(),
+  resolveSourceRef: vi.fn(),
   isAncestor: vi.fn(async (_w, _source, ancestor, descendant) => ({
     ancestor,
     descendant,
@@ -104,6 +105,19 @@ it('R5b binds first-parent reads to the captured refs and reports timeout depth'
     expect.objectContaining({ refs: [{ kind: 'branch', name: 'main' }] }),
     commit,
   ]);
+});
+
+it('R5b captures the source ref before awaiting ownership and keeps the peeled commit', async () => {
+  const ref = { kind: 'tag' as const, name: 'release' };
+  const value = { ...ref, oid: 'a'.repeat(40), commit: 'b'.repeat(40) };
+  vi.mocked(reads.resolveSourceRef).mockResolvedValueOnce(value);
+  const pending = setup().host.resolveSourceRef(ref);
+  ref.name = 'changed';
+  expect(await pending).toEqual({ ok: true, value });
+  expect(vi.mocked(reads.resolveSourceRef).mock.calls[0]![2]).toEqual({
+    kind: 'tag',
+    name: 'release',
+  });
 });
 
 it('binds all reads to the captured task and stored source, including credentials', async () => {

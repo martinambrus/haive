@@ -4,6 +4,7 @@ import {
   readFirstParent,
   resolveMergeBase,
   listSourceRefs,
+  resolveSourceRef,
   resolveSourceTip,
   isAncestor,
 } from '../repo/scan-git-ancestry.js';
@@ -291,6 +292,10 @@ export function createStepHostServices(
     resolveSourceTip(branch) {
       const name = branch;
       return scanRead((w, source) => resolveSourceTip(w, source, name));
+    },
+    resolveSourceRef(ref) {
+      const captured = captureRef(ref);
+      return scanRead((w, source) => resolveSourceRef(w, source, captured));
     },
     resolveMergeBase(refs) {
       const captured = refs.map(captureRef);

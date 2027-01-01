@@ -1063,6 +1063,10 @@ export interface ScanRef {
 export interface ScanSourceRef extends ScanRef {
   oid: string;
 }
+export interface ScanResolvedRef extends ScanSourceRef {
+  /** The direct oid can name a tag object. This oid always names its peeled commit. */
+  commit: string;
+}
 export interface ScanMergeBase {
   /** These oids are the peeled commits in caller order, including for annotated tags. */
   tips: [ScanSourceRef, ScanSourceRef];
@@ -1140,6 +1144,8 @@ export interface StepHostServices {
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
   listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
+  /** Fetch a branch or tag at depth one. A tag that does not peel to a commit is refused. */
+  resolveSourceRef(ref: ScanRef): Promise<ScanGitRead<ScanResolvedRef>>;
   /** One bounded fetch pins both tips and Git's single merge-base choice together. */
   resolveMergeBase(refs: readonly [ScanRef, ScanRef]): Promise<ScanGitRead<ScanMergeBase>>;
   /** The commit must be reachable through the named refs. A null parent means a natural

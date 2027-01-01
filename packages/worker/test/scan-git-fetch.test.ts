@@ -1375,3 +1375,52 @@ it('R5b refuses an unreachable borrowed commit and invalid typed SHAs', async ()
     'not reachable from named refs',
   );
 });
+
+it('R5b preserves direct tag oids and peels commits from a single depth-one fetch per ref', async () => {
+  const { resolveSourceRef } = await import('../src/repo/scan-git-ancestry.js');
+  const source = binding().localPath;
+  const tag = (name: string) => ({ kind: 'tag' as const, name });
+  git(source, 'tag', 'light', commits[2]!);
+  const oid = git(source, 'rev-parse', 'release');
+  expect(oid).not.toBe(commits[2]);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    expect(await resolveSourceRef(w, binding(), tag('release'))).toEqual({
+      ...tag('release'),
+      oid,
+      commit: commits[2],
+    });
+    expect(await resolveSourceRef(w, binding(), tag('light'))).toEqual({
+      ...tag('light'),
+      oid: commits[2],
+      commit: commits[2],
+    });
+    expect(await resolveSourceRef(w, binding(), branch('+topic'))).toEqual({
+      ...branch('+topic'),
+      oid: commits[3],
+      commit: commits[3],
+    });
+    const fetches = spy.mock.calls.filter(([args]) => args.includes('fetch'));
+    expect(fetches).toHaveLength(3);
+    for (const [args] of fetches) expect(args).toContain('--depth=1');
+    expect(spy.mock.calls.some(([args]) => args.includes('ls-remote'))).toBe(false);
+  });
+});
+
+it('R5b refuses option-shaped names before Git and tree and blob tags before any diff', async () => {
+  const { resolveSourceRef } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn();
+  await expect(resolveSourceRef({ run }, binding(), branch('--bad'))).rejects.toThrow('ref');
+  expect(run).not.toHaveBeenCalled();
+  const source = binding().localPath;
+  git(source, 'tag', 'blob', git(source, 'hash-object', '-w', '.git/HEAD'));
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    for (const name of ['tree', 'blob']) {
+      await expect(resolveSourceRef(w, binding(), { kind: 'tag', name })).rejects.toThrow(
+        'not a commit',
+      );
+    }
+    expect(spy.mock.calls.some(([args]) => args.includes('diff'))).toBe(false);
+  });
+});

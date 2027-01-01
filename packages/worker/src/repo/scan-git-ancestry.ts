@@ -1,4 +1,6 @@
 import type {
+  ScanRef,
+  ScanResolvedRef,
   ScanSourceRef,
   ScanSourceRefs,
   ScanMergeBase,
@@ -133,4 +135,14 @@ export async function readFirstParent(
   });
   if (!firstParent) throw new ScanGitRefusalError('Scan first parent read did not complete');
   return { commit, ...firstParent, depth };
+}
+
+export async function resolveSourceRef(
+  workspace: ScanGitWorkspace,
+  options: ScanSourceOptions,
+  ref: ScanRef,
+): Promise<ScanResolvedRef> {
+  const { tips } = await fetchScanRefs(workspace, { ...options, refs: [ref] });
+  const { kind, name, oid, sha } = tips[0]!;
+  return { kind, name, oid, commit: sha };
 }

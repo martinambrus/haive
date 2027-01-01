@@ -145,16 +145,17 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     const resolve = async () =>
       Promise.all(
         refs.map(async (r) => {
-          const result = await run([
-            'rev-parse',
-            '--verify',
-            '--end-of-options',
-            `${r.destination}^{commit}`,
-          ]);
-          const sha = result.stdout.trim();
-          if (result.code !== 0 || !SHA.test(sha))
-            throw new ScanGitRefusalError(`Scan fetch refused ref ${r.name}: not a commit`);
-          return { kind: r.kind, name: r.name, sha };
+          const verify = async (revision: string) => {
+            const result = await run(['rev-parse', '--verify', '--end-of-options', revision]);
+            const oid = result.stdout.trim();
+            if (result.code !== 0 || !SHA.test(oid))
+              throw new ScanGitRefusalError(`Scan fetch refused ref ${r.name}: not a commit`);
+            return oid;
+          };
+          // Peel the fetched tag by its direct oid so both identities come from one ref read.
+          const tag = r.kind === 'tag' ? await verify(r.destination) : undefined;
+          const sha = await verify(`${tag ?? r.destination}^{commit}`);
+          return { kind: r.kind, name: r.name, sha, oid: tag ?? sha };
         }),
       );
     const retained = await run(['for-each-ref', '--format=%(refname)', 'refs/scan/']);
@@ -438,7 +439,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       const increment = Math.min(step, maxDepth - depth);
       await fetch(`--deepen=${increment}`, depth + increment);
       const current = await resolve();
-      if (current.some((t, i) => t.sha !== tips[i]!.sha))
+      if (current.some((t, i) => t.oid !== tips[i]!.oid || t.sha !== tips[i]!.sha))
         throw new ScanGitRefusalError(
           `Scan history refused: named ref moved at depth ${depth + increment}`,
         );

@@ -1083,6 +1083,13 @@ merges and deepens until the first parent commit is available for snapshot and d
 reads. Only a natural root returns `parent: null` and `root: true`, signalling an
 empty-tree base. A missing parent at the bound refuses with its oid and depth.
 
+With the 30-second tip budget, `resolveSourceRef(ref)` fetches a branch or tag at
+depth one. It returns the direct `oid` and the peeled `commit` from that fetch and
+refuses tags of trees or blobs. These three target reads use `ScanGitRead<T>` and
+are required on current hosts. Before resolving a target on an older worker, check
+`typeof ctx.host?.resolveSourceRef === 'function'` and likewise for each method the
+target needs. If a method is absent, fail clearly and request a worker upgrade.
+
 ### Scratch snapshots and bounded diffs
 
 `issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,
