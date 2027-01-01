@@ -314,7 +314,10 @@ known. No hold result is cached: every usage tick re-reads status and source, so
 lookup failure ends on the next successful read showing settlement, or after the copy is
 removed. A persistent lookup outage continues to hold until repaired; no age timeout rotates
 against work whose state cannot be established. The refresher still locks each credential
-scope and rotates each distinct user volume once.
+scope and rotates each distinct user volume once. The task-copy listing rejects timeout,
+spawn failure, signal termination and nonzero exit with `AuthVolumeListingError`, discarding
+partial output. The tick skips that login; a failed Test renewal returns an inconclusive
+result without storing `auth_expired`. Boot orphan reaping retains its best-effort listing.
 
 Grok copy admission (`ensureTaskAuthVolumes`, reached by `resolveAuthMounts`) waits up to
 30 seconds for that same `cliAuthScope` session lock. Refresh lists task copies and rechecks

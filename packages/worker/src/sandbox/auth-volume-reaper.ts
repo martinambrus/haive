@@ -55,30 +55,54 @@ export interface AuthVolumeReaperDeps {
   removeVolume: (name: string) => Promise<void>;
 }
 
-function runDocker(args: string[], timeoutMs: number): Promise<string> {
-  return new Promise((resolve) => {
+/** A failed inventory cannot establish that no task holds a login copy. No raw diagnostics. */
+export class AuthVolumeListingError extends Error {
+  readonly code = 'auth_volume_listing_failed';
+  constructor(readonly reason: 'timeout' | 'spawn' | 'exit' | 'signal') {
+    super(`Auth volume listing failed (${reason})`);
+    this.name = 'AuthVolumeListingError';
+  }
+}
+
+function runDocker(args: string[], timeoutMs: number, strictListing = false): Promise<string> {
+  return new Promise((resolve, reject) => {
     let stdout = '';
-    const child = spawn('docker', args);
+    const fail = (reason: AuthVolumeListingError['reason']) => {
+      if (strictListing) reject(new AuthVolumeListingError(reason));
+      else resolve(stdout);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn('docker', args);
+    } catch {
+      fail('spawn');
+      return;
+    }
     const timer = setTimeout(() => {
+      fail('timeout');
       child.kill('SIGKILL');
-      resolve(stdout);
     }, timeoutMs);
     onChildText(child, 'stdout', (text) => {
       stdout += text;
     });
-    child.on('close', () => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
-      resolve(stdout);
+      if (code === 0 && !signal) resolve(stdout);
+      else fail(signal || code === null ? 'signal' : 'exit');
     });
     child.on('error', () => {
       clearTimeout(timer);
-      resolve(stdout);
+      fail('spawn');
     });
   });
 }
 
-async function listVolumes(filter: string): Promise<string[]> {
-  const out = await runDocker(['volume', 'ls', '-q', '--filter', `name=${filter}`], 10_000);
+async function listVolumes(filter: string, strictListing = false): Promise<string[]> {
+  const out = await runDocker(
+    ['volume', 'ls', '-q', '--filter', `name=${filter}`],
+    10_000,
+    strictListing,
+  );
   return out.split(/\s+/).filter((s) => s.length > 0);
 }
 
@@ -109,7 +133,7 @@ const defaultDeps: AuthVolumeReaperDeps = {
  *  copies: callers must check task/invocation activity and the source label before
  *  treating a copy as a refresh hold. */
 export async function listTaskAuthVolumes(): Promise<string[]> {
-  return listVolumes(TASK_VOL_FILTER);
+  return listVolumes(TASK_VOL_FILTER, true);
 }
 
 /**

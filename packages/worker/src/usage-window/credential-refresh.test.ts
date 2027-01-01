@@ -133,6 +133,18 @@ afterEach(() => {
 });
 
 describe('Grok refresh suppression and retry', () => {
+  it('skips the volume and retries next tick when task-volume listing fails', async () => {
+    const f = refreshFixture();
+    vi.mocked(listTaskAuthVolumes).mockRejectedValueOnce(new Error('listing failed'));
+    await refreshExpiringCliCredentials(f.db, {} as DockerRunner);
+    expect(readVolumeFile).not.toHaveBeenCalled();
+    expect(writeVolumeFile).not.toHaveBeenCalled();
+    expect(f.update).not.toHaveBeenCalled();
+    expect(authLock.release).toHaveBeenCalledOnce();
+    await refreshExpiringCliCredentials(f.db, {} as DockerRunner);
+    expect(readVolumeFile).toHaveBeenCalled();
+  });
+
   it('T994.57 identifies Grok on the best-effort login read', async () => {
     const { db } = refreshFixture();
     vi.mocked(readVolumeFile).mockResolvedValueOnce(null);
