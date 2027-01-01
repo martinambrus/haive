@@ -1075,18 +1075,23 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         !acquisitionFailed &&
         ((err instanceof DdevRestoreRefused && err.reason === 'restore_failed') ||
           err instanceof DdevSnapshotRestoreError);
-      liveBrowser = {
-        ...(navigationUrls && !collision
-          ? { available: true, ...navigationUrls, probeStatus: 'failed' as const }
-          : { available: false, appUrl: null }),
-        ...(acquisitionFailed && { acquisitionFailed: true }),
-        ...(restoreFailed && { restoreFailed: true }),
-        reason: navigationUrls
-          ? 'The browser navigation probe could not run. The page could not be verified.'
-          : useGenericReason
-            ? 'The runner was unavailable. Runtime health was not verified.'
-            : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
-      };
+      liveBrowser =
+        !collision && navigationUrls
+          ? {
+              available: true,
+              ...navigationUrls,
+              probeStatus: 'failed',
+              reason: 'The browser navigation probe could not run. The page could not be verified.',
+            }
+          : {
+              available: false,
+              appUrl: null,
+              ...(acquisitionFailed && { acquisitionFailed: true }),
+              ...(restoreFailed && { restoreFailed: true }),
+              reason: useGenericReason
+                ? 'The runner was unavailable. Runtime health was not verified.'
+                : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+            };
     }
 
     const rsOut = output.runtimeSmoke ?? null;

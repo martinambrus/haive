@@ -308,6 +308,12 @@ function navigationControls(exec: typeof m.runnerExec) {
     },
   );
 
+  it('names the runner on an ownership collision during navigation', async () => {
+    const collision = new RunnerCollisionError('haive-runner-task-1');
+    exec.mockRejectedValueOnce(collision);
+    await expectAcquisitionFailure(collision.message);
+  });
+
   it('keeps diagnostics when navigation succeeds but the page reports errors', async () => {
     const errors = { consoleErrors: ['script error'], networkErrors: ['missing resource'] };
     exec.mockResolvedValueOnce({
