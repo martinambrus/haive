@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { CLI_INSTALL_METADATA } from '@haive/shared';
+import { resolveImageTag } from '../src/sandbox/image-cache.js';
 import { describe, expect, it } from 'vitest';
 import { buildProviderInstallLines } from '../src/cli-versions/codegen.js';
 
@@ -115,6 +118,62 @@ describe('node-owned home dirs codegen', () => {
   it('adds no such line to any other provider', () => {
     for (const name of ['claude-code', 'codex', 'gemini', 'amp', 'grok'] as const) {
       expect(buildProviderInstallLines(name, null).lines.join('\n')).not.toContain('chown');
+    }
+  });
+});
+
+describe('native Muse Code artifact', () => {
+  it('installs the fixture artifact with size, checksum and full-build assertions', () => {
+    const { lines, supported } = buildProviderInstallLines('muse-code', null);
+    expect(supported).toBe(true);
+    const text = lines.join('\n');
+    const manifest = JSON.parse(
+      readFileSync(
+        new URL('./fixtures/muse-code/1.5.5-R11585.1/download-manifest.json', import.meta.url),
+        'utf8',
+      ),
+    ).body;
+    const artifact = manifest.artifacts.x86_linux;
+    expect(text).toContain(artifact.url);
+    expect(text).toContain(artifact.checksum);
+    expect(text).toContain(String(artifact.size));
+    expect(text).toContain(manifest.version);
+    expect(text).toContain('sha256sum -c -');
+    expect(text).toContain('stat -c %s');
+    expect(text).toContain('--version');
+    expect(text).toContain('uname -s');
+    expect(text).toContain('uname -m');
+    expect(text).toContain('exit 1');
+    expect(text).toContain('/opt/muse-code/muse');
+    expect(text).not.toContain('/root');
+    expect(lines).toContain('ENV MUSE_NO_AUTO_UPDATE=1');
+    expect(lines).toContain(
+      'RUN mkdir -p /home/node/.config/muse && chown node:node /home/node/.config/muse',
+    );
+    expect(buildProviderInstallLines('muse-code', '9.9.9')).toEqual({ lines, supported });
+    expect(CLI_INSTALL_METADATA['muse-code']).toMatchObject({
+      versionSource: { kind: 'none' },
+      versionPinnable: false,
+    });
+  });
+
+  it('includes the artifact pin in image identity', () => {
+    const params = {
+      name: 'muse-code' as const,
+      cliVersion: null,
+      providerId: 'fixture',
+      sandboxDockerfileExtra: null,
+    };
+    const before = resolveImageTag(params);
+    expect(before).not.toBeNull();
+    const install = CLI_INSTALL_METADATA['muse-code'].install;
+    if (install.kind !== 'versioned-artifact') throw new Error('expected native artifact');
+    const original = install.sha256;
+    try {
+      install.sha256 = '0'.repeat(64);
+      expect(resolveImageTag(params)?.tag).not.toBe(before?.tag);
+    } finally {
+      install.sha256 = original;
     }
   });
 });

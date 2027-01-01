@@ -705,7 +705,7 @@ inputs; the versioned subprocess fixtures contain measured output.
 ## Native Muse Code availability and defaults
 
 `muse-code` is a compatibility floor: its enum, schema, public DTO and catalog metadata are
-registered, while installation, adapter execution, MCP, plugins, LSP and agent definitions
+registered, while adapter execution, MCP, plugins, LSP and agent definitions
 remain unsupported. The legacy `muse` catalog and adapter retain their behavior and effort scale.
 Native Muse Code has its own shipped-help effort vocabulary, ordered
 `none|minimal|low|medium|high|xhigh|max|ultra`, with `high` as Haive's explicit default.
@@ -755,3 +755,31 @@ Migration `0272_cli_provider_muse_code.sql` adds the enum value idempotently wit
 Rollback disables general availability, clears the acceptance list, stops new creation and drains runs.
 Retain rows, the enum value and the applied migration. Once native rows exist, the oldest deployable
 code is this name/catalog floor; deeper rollback needs separately approved existing-row handling.
+
+## Native Muse Code sandbox payload
+
+`CLI_INSTALL_METADATA['muse-code']` uses the `MUSE_CODE_ARTIFACT` constant in
+`packages/shared/src/cli-providers/install-metadata.ts`. Its URL, SHA256, byte size and full
+build version come from U1's frozen `download-manifest.json` under
+`packages/worker/test/fixtures/muse-code/1.5.5-R11585.1/` (`x86_linux`, channel `muse-stable`).
+Only Linux x86_64 is accepted; other platforms fail before downloading. The image build
+verifies SHA256, size and the full build from plain `--version`, then exposes the native
+`/opt/muse-code/muse` through `/usr/local/bin/muse`. It installs no launcher or updater.
+The payload remains outside the runtime home and auth mounts. Codegen also sets
+`MUSE_NO_AUTO_UPDATE=1` and creates `/home/node/.config/muse` owned by `node`.
+
+Measured directly on the pinned payload in the sandbox core image: `--version --json`,
+`--version`, `--help` and `exec --help` all exit zero as uid 1000 with a fresh HOME and
+Docker networking disabled. No launcher, credentials or model calls are needed.
+JSON version output contains only the release version (`1.5.5`); plain version output
+contains the full build (`1.5.5-R11585.1`), which is the build-time assertion.
+This measurement covers these commands only, not authenticated execution.
+
+To bump, capture a new U1 contract and repeat standalone offline acceptance, then update all
+fields of `MUSE_CODE_ARTIFACT` together against that fixture. Do not fetch a channel or
+manifest at runtime. `versionSource: none` keeps registry refresh disabled and
+`versionPinnable: false` keeps user-selectable version pinning disabled. The existing
+rendered-Dockerfile hash includes every artifact field, so a changed pin selects a new
+image without changing cache rules. Legacy `muse` still shares Claude's rendered image.
+Rollback closes the native provider gates and restores the prior install selection;
+retain images referenced by active runs.
