@@ -46,7 +46,7 @@ import {
   persistVerificationStamp,
 } from './_commit-verification.js';
 import { appendVerificationTrailer } from '../../verification-trailer.js';
-import { safeErrorDetails } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { readGateSignalMode, type FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -299,30 +299,51 @@ async function persistCommitOutcome(
   const notes: string[] = [];
   try {
     const names = await readLanded(workspace, ['show', '--name-only', '-z', '--format=', revision]);
-    if (gitGaveNoAnswer(names)) {
-      notes.push(
-        "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list.",
+    let changedPaths: string[] | undefined;
+    if (names.code === 0) {
+      const thisCommit = names.stdout.split('\0').filter(Boolean);
+      const row = await ctx.db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, ctx.taskId),
+        columns: { changedPaths: true },
+      });
+      changedPaths = Array.from(new Set([...thisCommit, ...(row?.changedPaths ?? [])])).slice(
+        0,
+        MAX_PERSISTED_CHANGED_PATHS,
       );
+    } else {
+      // Only a successful empty listing proves an empty commit. Leave even a NULL history
+      // untouched so it stays eligible for backfill, and keep the warning in the receipt.
+      const failure = new ToolOutputError(
+        gitGaveNoAnswer(names)
+          ? "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list."
+          : "The commit landed, but Git could not read its changed files. This task's file list is incomplete.",
+      );
+      const note = safeErrorMessage(failure);
+      ctx.logger.warn(
+        {
+          taskId: ctx.taskId,
+          taskStepId: ctx.taskStepId,
+          commitSha,
+          code: names.code,
+          cause: safeErrorDetails(failure),
+        },
+        note,
+      );
+      notes.push(note);
     }
-    const thisCommit = names.code === 0 ? names.stdout.split('\0').filter((s) => s.length > 0) : [];
-    const row = await ctx.db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, ctx.taskId),
-      columns: { changedPaths: true },
-    });
-    const merged = Array.from(new Set([...thisCommit, ...(row?.changedPaths ?? [])])).slice(
-      0,
-      MAX_PERSISTED_CHANGED_PATHS,
-    );
     await ctx.db
       .update(schema.tasks)
       .set({
         ...(keepStoredSha ? {} : { commitSha }),
-        changedPaths: merged,
+        ...(changedPaths === undefined ? {} : { changedPaths }),
         updatedAt: new Date(),
       })
       .where(eq(schema.tasks.id, ctx.taskId));
   } catch (err) {
-    ctx.logger.warn({ err }, 'failed to persist commit outcome (sha / changed paths)');
+    ctx.logger.warn(
+      { taskId: ctx.taskId, commitSha, cause: safeErrorDetails(err) },
+      'failed to persist commit outcome (sha / changed paths)',
+    );
   }
   return notes;
 }

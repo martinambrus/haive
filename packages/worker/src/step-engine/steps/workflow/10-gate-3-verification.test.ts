@@ -10,6 +10,7 @@ import { gitTemplate } from '../../../../test/support/git-template.js';
 import { squashMergeCommit } from '../../git-merge.js';
 import { buildSquashCommitMessage } from '../../squash-message.js';
 import type { StepContext } from '../../step-definition.js';
+import * as gitExec from '../../../repo/git-exec.js';
 import * as commits from '../../../repo/git-commit.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
 
@@ -164,6 +165,57 @@ describe('gate 3 and the squash merge with the verification trailer', () => {
           expect(t.stored().verificationStamp).toBeNull();
         }
         expect(spy).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    { code: 128, prior: ['prior'] },
+    { code: 128, prior: null },
+    { code: 0, prior: null },
+  ])(
+    'records a landed commit when the file read exits $code with prior paths $prior',
+    async ({ code, prior }) => {
+      const t = await setup(false);
+      await t.fake.db
+        .update(schema.tasks)
+        .set({ changedPaths: prior })
+        .where(eq(schema.tasks.id, TASK));
+      const warn = vi.spyOn(t.ctx.logger, 'warn');
+      const run = gitExec.gitRun;
+      const spy = vi
+        .spyOn(gitExec, 'gitRun')
+        .mockImplementation(async (...args) =>
+          args[1][0] === 'show' && args[1].includes('--name-only')
+            ? { code, stdout: code ? 'partial\0' : '', stderr: code ? 'private detail' : '' }
+            : run(...args),
+        );
+      try {
+        const out = await t.apply();
+        const sha = (await git(t.dir, 'rev-parse', 'HEAD')).trim();
+        expect(out).toMatchObject({ committed: true, commitSha: sha });
+        expect(t.stored()).toMatchObject({ commitSha: sha, changedPaths: code ? prior : [] });
+        const step = t.fake.rows(schema.taskSteps).find((row) => row.id === ROW)!;
+        const notes = (step.applyReceipt as typeof schema.taskSteps.$inferSelect.applyReceipt)
+          ?.result?.notes;
+        if (code) {
+          expect(notes).toEqual([expect.stringContaining('file list is incomplete')]);
+          expect(warn).toHaveBeenCalledWith(
+            expect.objectContaining({ taskId: TASK, commitSha: sha, code }),
+            expect.stringContaining('changed files'),
+          );
+          expect(JSON.stringify([warn.mock.calls, notes])).not.toContain('private detail');
+        } else {
+          expect(notes).toEqual([]);
+          expect(warn).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.stringContaining('changed files'),
+          );
+        }
+        expect(await t.apply()).toEqual(out);
+        expect(await git(t.dir, 'rev-parse', 'HEAD')).toBe(sha + '\n');
       } finally {
         spy.mockRestore();
       }
