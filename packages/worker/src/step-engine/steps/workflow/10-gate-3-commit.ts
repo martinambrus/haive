@@ -57,7 +57,13 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
-import { buildCommitDiffArtifact, parsePorcelainZ } from './_commit-diff.js';
+import { GitPreviewIndexError, gitReadFailure } from '../../../repo/git-index-flags.js';
+import {
+  assertVisibleCommitPaths,
+  buildCommitDiffArtifact,
+  commitPaths,
+  parsePorcelainZ,
+} from './_commit-diff.js';
 import { parseJsonLoose } from '../_fenced-json.js';
 import { fencedAgentBlock, REPO_IS_DATA_ONE_CLASS_LINES } from '../_untrusted-repo.js';
 import { taskSecretMaskPolicy } from '../../../queues/cli-exec/secret-mask.js';
@@ -120,6 +126,10 @@ interface CommitGateDetect {
   // the web viewer via the existing /files/raw route. null when there is no git
   // repo, no pending changes, or the build failed (viewer is then hidden).
   diffArtifactPath: string | null;
+  /** A rejected preview needs a fresh review even if the flags are cleared while parked. */
+  commitPreviewError?: string;
+  /** Both sides of the previewed changes, absent on older forms. */
+  previewedPaths?: string[];
   changedFileCount: number;
   diffArtifactTruncated: boolean;
   /** Bounded evidence for message generation. Optional for already persisted detection. */
@@ -268,6 +278,15 @@ function generatedCommitMessage(output: unknown): string | null {
   return trimmed;
 }
 
+function logIndexReadFailure(ctx: StepContext, err: unknown) {
+  if (err instanceof GitPreviewIndexError && err.failure) {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, taskStepId: ctx.taskStepId, ...err.failure },
+      err.message,
+    );
+  }
+}
+
 /** The commit has landed, so a read that gave no answer is made once more before it is given up on. */
 async function readLanded(workspace: string, args: string[]): Promise<GitRunResult> {
   const first = await gitRun(workspace, args);
@@ -292,30 +311,47 @@ async function persistCommitOutcome(
   const notes: string[] = [];
   try {
     const names = await readLanded(workspace, ['show', '--name-only', '-z', '--format=', revision]);
-    if (gitGaveNoAnswer(names)) {
-      notes.push(
-        "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list.",
+    let changedPaths: string[] | undefined;
+    if (names.code === 0) {
+      const thisCommit = names.stdout.split('\0').filter(Boolean);
+      const row = await ctx.db.query.tasks.findFirst({
+        where: eq(schema.tasks.id, ctx.taskId),
+        columns: { changedPaths: true },
+      });
+      changedPaths = Array.from(new Set([...thisCommit, ...(row?.changedPaths ?? [])])).slice(
+        0,
+        MAX_PERSISTED_CHANGED_PATHS,
       );
+    } else {
+      // Only a successful empty listing proves an empty commit. Leave even a NULL history
+      // untouched so it stays eligible for backfill, and keep the warning in the receipt.
+      const note = gitGaveNoAnswer(names)
+        ? "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list."
+        : "The commit landed, but Git could not read its changed files. This task's file list is incomplete.";
+      ctx.logger.warn(
+        {
+          taskId: ctx.taskId,
+          taskStepId: ctx.taskStepId,
+          commitSha,
+          ...gitReadFailure(names),
+        },
+        note,
+      );
+      notes.push(note);
     }
-    const thisCommit = names.code === 0 ? names.stdout.split('\0').filter((s) => s.length > 0) : [];
-    const row = await ctx.db.query.tasks.findFirst({
-      where: eq(schema.tasks.id, ctx.taskId),
-      columns: { changedPaths: true },
-    });
-    const merged = Array.from(new Set([...thisCommit, ...(row?.changedPaths ?? [])])).slice(
-      0,
-      MAX_PERSISTED_CHANGED_PATHS,
-    );
     await ctx.db
       .update(schema.tasks)
       .set({
         ...(keepStoredSha ? {} : { commitSha }),
-        changedPaths: merged,
+        ...(changedPaths === undefined ? {} : { changedPaths }),
         updatedAt: new Date(),
       })
       .where(eq(schema.tasks.id, ctx.taskId));
   } catch (err) {
-    ctx.logger.warn({ err }, 'failed to persist commit outcome (sha / changed paths)');
+    ctx.logger.warn(
+      { err, taskId: ctx.taskId, commitSha },
+      'failed to persist commit outcome (sha / changed paths)',
+    );
   }
   return notes;
 }
@@ -427,7 +463,7 @@ async function finishCommit(
     workspace,
     commitSha,
     gitGaveNoAnswer(sha),
-    recoveredSha ?? 'HEAD',
+    commitSha ?? 'HEAD',
   );
   if (gitGaveNoAnswer(sha)) {
     notes.unshift(
@@ -559,7 +595,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         `git status failed in ${workspacePath}: ${status.stderr.trim() || status.stdout.trim()}`,
       );
     }
-    const dirtyFiles = parsePorcelainZ(status.stdout).length;
+    const entries = parsePorcelainZ(status.stdout);
+    const dirtyFiles = entries.length;
+    const previewedPaths = commitPaths(entries);
     const excludedRepositories = await unbornRepositories(workspacePath, status.stdout);
     let orphanGitlinks: string[] | undefined;
     try {
@@ -579,11 +617,11 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           ? `Pending changes in ${dirtyFiles} file${dirtyFiles === 1 ? '' : 's'}.`
           : 'No pending changes detected against HEAD.';
 
-    // Build the interactive commit-diff artifact for the web viewer. Never fail
-    // the gate on a diff-build error — the viewer is simply hidden.
+    // A failed build hides the viewer. An unsafe index also needs a fresh review before commit.
     let diffArtifactPath: string | null = null;
     let changedFileCount = 0;
     let diffArtifactTruncated = false;
+    let commitPreviewError: string | undefined;
     let messageContext: string | undefined;
     let policy: SecretMaskPolicy | null = null;
     try {
@@ -605,7 +643,10 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           ctx.logger.warn({ err }, 'failed to build safe commit message context');
         }
       } catch (err) {
-        ctx.logger.warn({ err }, 'failed to build commit diff artifact');
+        if (err instanceof GitPreviewIndexError) {
+          logIndexReadFailure(ctx, err);
+          commitPreviewError = err.message;
+        } else ctx.logger.warn({ err }, 'failed to build commit diff artifact');
       }
     }
 
@@ -654,6 +695,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       changedFileCount,
       diffArtifactTruncated,
       commitMessageContext: messageContext,
+      ...(commitPreviewError ? { commitPreviewError } : {}),
+      previewedPaths,
       credentialScan,
       credentialBase,
       sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null, {
@@ -682,7 +725,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     toolProfile: 'none',
     skipIf: ({ detected }) => {
       const d = detected as CommitGateDetect;
-      return !d.hasGit || d.dirtyFiles <= (d.excludedRepositories?.length ?? 0);
+      return (
+        !d.hasGit || !!d.commitPreviewError || d.dirtyFiles <= (d.excludedRepositories?.length ?? 0)
+      );
     },
     buildPrompt: ({ detected }) => {
       const d = detected as CommitGateDetect;
@@ -761,6 +806,14 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       description: [
         `Workspace: ${detected.workspacePath}`,
         `Dirty files: ${detected.dirtyFiles}`,
+        ...(detected.commitPreviewError
+          ? [
+              '',
+              detected.commitPreviewError,
+              '',
+              'After fixing the problem, select Finalise to get a fresh preview. This submission will neither commit nor skip your changes.',
+            ]
+          : []),
         ...(detected.excludedRepositories?.length
           ? [
               '',
@@ -836,7 +889,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
             ? 'Stage remaining changes and commit now'
             : 'Stage all changes and commit now',
           default:
-            detected.hasGit && detected.dirtyFiles > (detected.excludedRepositories?.length ?? 0),
+            !detected.commitPreviewError &&
+            detected.hasGit &&
+            detected.dirtyFiles > (detected.excludedRepositories?.length ?? 0),
         },
         {
           type: 'textarea',
@@ -873,6 +928,14 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         approvalRequired: true,
       };
     }
+    // A refused form never authorized a commit or a skip, even if the index was repaired.
+    const refreshRefusedPreview = async (): Promise<never> => {
+      await stampSubmit('refused');
+      throw new ReopenStepFormError(
+        'Nothing was committed. Review the refreshed preview before deciding whether to commit.',
+        { notice: true, rerunPreForm: true },
+      );
+    };
     const summary = args.detected.insightSummary?.totals.identities
       ? {
           insightSummary: args.detected.insightSummary,
@@ -883,7 +946,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
               : ''),
         }
       : {};
-    await changeInsightPage(ctx, args.detected, args.formValues);
+    await changeInsightPage(
+      ctx,
+      args.detected,
+      args.formValues,
+      args.detected.commitPreviewError ? refreshRefusedPreview : undefined,
+    );
     const offered = selectOfferedInsights(args.detected.insightChoices ?? [], args.formValues);
     if (offered.length) {
       if (!(await gate3InsightPicksAvailable(ctx)))
@@ -915,6 +983,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         },
       };
     }
+    if (args.detected.commitPreviewError) return refreshRefusedPreview();
     const values = args.formValues as {
       commit?: boolean;
       commitMessage?: string;
@@ -951,6 +1020,18 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     await assertDependencyCommitSafe(ctx, workspace, excludedRepositories);
     const orphans = await unregisteredGitlinks(workspace, status.stdout, excludedRepositories);
     if (orphans.length) throw new Error(unregisteredGitlinksMessage(orphans));
+    // Check flags first. A hidden unstaged edit looks removed to the tree check, and a
+    // refreshed preview would then lose the path we need to diagnose it.
+    try {
+      await assertVisibleCommitPaths(workspace, gitRun, {
+        previewedPaths: args.detected.previewedPaths,
+      });
+    } catch (err) {
+      logIndexReadFailure(ctx, err);
+      if (err instanceof GitPreviewIndexError)
+        err.message += ' After fixing the problem, press Retry to refresh the preview.';
+      throw err;
+    }
     // Skipped: a park from before the tree was recorded (legacy), one whose tree was unreadable at
     // form time (unknown), and a form the runner filled itself (unattended, nobody to re-ask).
     if (!args.autoSubmitted && args.detected.tree?.fingerprint != null) {

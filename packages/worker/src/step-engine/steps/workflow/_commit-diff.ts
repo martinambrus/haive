@@ -14,15 +14,14 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import type { GitRunResult } from '../../../repo/git-exec.js';
+import { GitPreviewIndexError, visiblePreviewPaths } from '../../../repo/git-index-flags.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 
 /** Runs git in `cwd` and returns stdout/stderr/exit code. Matches the gitRun
  *  helper in 10-gate-3-commit.ts so the builder can reuse it. */
-export type GitRun = (
-  cwd: string,
-  args: string[],
-) => Promise<{ stdout: string; stderr: string; code: number }>;
+export type GitRun = (cwd: string, args: string[]) => Promise<GitRunResult>;
 
 /** Worktree-relative location of the artifact. Lives under `.haive/`, which
  *  01-worktree-setup adds to `.git/info/exclude`, so `git add -A` never stages
@@ -279,6 +278,38 @@ export async function buildFileEntry(
   return redactCommitDiffFile(file);
 }
 
+export function commitPaths(entries: readonly { path: string; oldPath?: string }[]): string[] {
+  return entries.flatMap(({ path, oldPath }) => (oldPath ? [path, oldPath] : [path]));
+}
+
+export async function assertVisibleCommitPaths(
+  workspace: string,
+  run: GitRun,
+  scope: { entries: PorcelainEntry[] } | { previewedPaths?: string[] },
+): Promise<void> {
+  const paths = new Set('entries' in scope ? commitPaths(scope.entries) : scope.previewedPaths);
+  if (!('entries' in scope)) {
+    // At submit, even a staged gitlink suppressed by status belongs to the whole-index commit.
+    const staged = await run(workspace, [
+      'diff',
+      '--cached',
+      '--name-only',
+      '--no-renames',
+      '--ignore-submodules=none',
+      '-z',
+    ]);
+    if (staged.code !== 0)
+      throw new GitPreviewIndexError('Could not read staged paths for the commit preview.', staged);
+    for (const file of staged.stdout.split('\0')) if (file) paths.add(file);
+  }
+  if (!paths.size) return;
+  // Filter the listing locally so a large change cannot exceed the argument limit.
+  const tagged = await run(workspace, ['ls-files', '-v', '-z']);
+  if (tagged.code !== 0)
+    throw new GitPreviewIndexError('Could not read index flags for the commit preview.', tagged);
+  await visiblePreviewPaths(workspace, tagged.stdout, paths);
+}
+
 /** Builds the gate-3 commit-diff artifact for the worktree and writes it to
  *  `<workspacePath>/.haive/gate3-diff.json`. The changed-file set comes from
  *  `git status --porcelain -z --untracked-files=all` (the exact set `git add -A` will commit,
@@ -299,18 +330,24 @@ export async function buildCommitDiffArtifact(
     // which is not a readable file and would leave its entire diff empty.
     '--untracked-files=all',
   ]);
-  if (statusRes.code !== 0) {
-    // Preserve the status error even if clearing the stale artifact fails.
+  let entries: PorcelainEntry[];
+  try {
+    if (statusRes.code !== 0) {
+      throw withToolOutput(
+        new Error(
+          `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
+        ),
+      );
+    }
+    entries = parsePorcelainZ(statusRes.stdout);
+    await assertVisibleCommitPaths(workspacePath, gitRun, { entries });
+  } catch (error) {
+    // Preserve the preview error even if clearing the stale artifact fails.
     await removeNoFollow(wa.anchor, `${wa.prefix}.haive/${COMMIT_DIFF_ARTIFACT_NAME}`).catch(
       () => undefined,
     );
-    throw withToolOutput(
-      new Error(
-        `git status failed in ${workspacePath}: ${statusRes.stderr.trim() || statusRes.stdout.trim()}`,
-      ),
-    );
+    throw error;
   }
-  const entries = parsePorcelainZ(statusRes.stdout);
 
   const headShaRes = await gitRun(workspacePath, ['rev-parse', 'HEAD']);
   const headSha = headShaRes.code === 0 ? headShaRes.stdout.trim() : null;

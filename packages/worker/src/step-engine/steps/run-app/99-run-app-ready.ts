@@ -289,7 +289,15 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         if (err instanceof GitPreviewHiddenEntriesError)
           commitPreviewError ??= `The commit preview is unavailable because some changed files are marked assume-unchanged or skip-worktree, so their staged contents cannot be shown and these edits cannot be committed here.${discardNote}`;
         commitPreviewError ??= `The commit preview is unavailable because the edits could not be read safely, so they cannot be committed here.${discardNote}`;
-        ctx.logger.warn({ err }, 'run-app-ready: failed to build commit diff artifact');
+        ctx.logger.warn(
+          {
+            err,
+            ...(err instanceof GitPreviewHiddenEntriesError
+              ? { hiddenPathCount: err.paths.length, hiddenPaths: err.paths.slice(0, 3) }
+              : {}),
+          },
+          'run-app-ready: failed to build commit diff artifact',
+        );
       }
     }
 

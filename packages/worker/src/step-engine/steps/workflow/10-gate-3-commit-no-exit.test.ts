@@ -139,7 +139,7 @@ async function run(
     iteration: 0,
     previousIterations: [],
   } as never);
-  const write = rec.taskWrites.at(-1) as { commitSha: string | null; changedPaths: string[] };
+  const write = rec.taskWrites.at(-1) as { commitSha: string | null; changedPaths?: string[] };
   return { out: out as { committed: boolean; commitSha: string | null }, rec, write };
 }
 
@@ -181,7 +181,7 @@ describe('10-gate-3-commit reads after the commit', () => {
     );
     expect(out.commitSha).toMatch(/^[0-9a-f]{40}$/);
     expect(write.commitSha).toBe(out.commitSha);
-    expect(write.changedPaths).not.toContain('a.txt');
+    expect(write).not.toHaveProperty('changedPaths');
     expect(rec.warning()).toContain(FILES_NOTE);
   });
 
