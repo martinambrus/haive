@@ -604,13 +604,10 @@ function liveBrowserAfterNavigation(
     legacyFailure?.startsWith('Navigation failed: Navigation timeout');
   const status = report.httpStatus;
   if (navigationTimedOut && typeof status === 'number' && status > 0) {
-    // Drop only the probe's own marker: the new probe puts it first, the old one last. An app
-    // line with the same prefix is a real page error and stays.
-    const marker = report.navigation
-      ? consoleErrors.findIndex((line) => line.startsWith('Navigation failed: '))
-      : consoleErrors.findLastIndex((line) =>
-          line.startsWith('Navigation failed: Navigation timeout'),
-        );
+    // Drop only the probe's own marker, which it puts first. An app line with the same prefix
+    // is a real page error and stays. Only the new probe reaches here: the old one reported no
+    // status on a timeout.
+    const marker = consoleErrors.findIndex((line) => line.startsWith('Navigation failed: '));
     return {
       ...desktop,
       probeStatus: 'unsettled',
