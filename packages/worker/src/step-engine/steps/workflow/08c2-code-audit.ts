@@ -83,24 +83,27 @@ export function parseCodeAuditFindings(raw: unknown): AuditFinding[] {
   return parseCodeAuditReport(raw) ?? [];
 }
 
-/** The validated report, or null when no candidate is a findings report (unreadable). */
+/** The validated report, or null when the audit reply is unreadable. */
 export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
-  return parseAgentJson(raw, (candidate) => {
+  const selected = parseAgentJson(raw, (candidate, repaired) => {
     if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
     const findings = candidate.findings;
-    if (!Array.isArray(findings)) return null;
-    return findings
-      .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-      .map((f) => ({
-        // Advisory step: an unrecognised severity lands on medium, never on the
-        // blocking tier.
-        severity: coerceReviewSeverity(f.severity, 'medium'),
-        path: typeof f.path === 'string' ? f.path : undefined,
-        lines: typeof f.lines === 'string' ? f.lines : undefined,
-        issue: typeof f.issue === 'string' ? f.issue : undefined,
-        fix: typeof f.fix === 'string' ? f.fix : undefined,
-      }));
+    return Array.isArray(findings) ? { findings, repaired } : null;
   });
+  // Repair can close a cut list before its first entry. Check after selection so an
+  // earlier clean draft cannot stand in for the final report.
+  if (!selected || (selected.repaired && !selected.findings.length)) return null;
+  return selected.findings
+    .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+    .map((f) => ({
+      // Advisory step: an unrecognised severity lands on medium, never on the
+      // blocking tier.
+      severity: coerceReviewSeverity(f.severity, 'medium'),
+      path: typeof f.path === 'string' ? f.path : undefined,
+      lines: typeof f.lines === 'string' ? f.lines : undefined,
+      issue: typeof f.issue === 'string' ? f.issue : undefined,
+      fix: typeof f.fix === 'string' ? f.fix : undefined,
+    }));
 }
 
 export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {

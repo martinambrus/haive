@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { preReportGate } from '../_pre-report-gate.js';
-import { codeAuditStep } from './08c2-code-audit.js';
+import { codeAuditStep, parseCodeAuditReport } from './08c2-code-audit.js';
 
 describe('08c2 change-set guard', () => {
   const detect = (implementationFiles: unknown) => ({
@@ -11,6 +11,8 @@ describe('08c2 change-set guard', () => {
   it.each([
     ['prose only', 'Everything looks good.', true],
     ['quoted JSON', '```json\n{"name":"example"}\n```', true],
+    ['cut before the first finding', '{"findings":[', true],
+    ['repaired empty report after a clean draft', '{"findings":[]}\n{"findings":[],}', true],
     ['empty report', '{"findings":[]}', false],
     ['bypass', codeAuditStep.llm!.bypassStub!({} as never), false],
   ] as const)('audit readability for %s', async (_case, llmOutput, incomplete) => {
@@ -29,6 +31,12 @@ describe('08c2 change-set guard', () => {
       findings: [],
       coverage: { listed: 1, total: 1, truncated: false },
     });
+  });
+
+  it('keeps a finding recovered from a cut audit reply', () => {
+    expect(parseCodeAuditReport('{"findings":[{"issue":"drops the row"}')).toMatchObject([
+      { issue: 'drops the row' },
+    ]);
   });
 
   it('refuses to build the audit prompt when no changed file is known', () => {

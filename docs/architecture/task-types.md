@@ -427,8 +427,9 @@ validated as new writes nor migrated. The broad code audit (08c2) stays report-o
 If the reply has no readable findings list, 08c2 records `audited: true`, `incomplete: true`
 and `findings: []`. Gate 2 shows INCOMPLETE and defaults to Reject even with full file
 coverage. Task history warns that the report could not be read. The `incomplete` boolean
-is optional in `haive.code-audit@1`. A readable empty list, including the bypass stub,
-leaves it absent.
+is optional in `haive.code-audit@1`. An empty list leaves it absent only if the parser
+read the report without repair, as it does for the bypass stub. Repair can close a
+truncated list before its first finding.
 
 ## Discovery and requirements data roles
 
