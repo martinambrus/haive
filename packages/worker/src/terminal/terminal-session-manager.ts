@@ -241,7 +241,16 @@ export class TerminalSessionManager {
               : {}),
         }));
         if (this.started) {
-          await this.redis.publish(replyChannel, JSON.stringify(reply));
+          // A timeout or API restart can leave no listener to learn the id and close this PTY.
+          let delivered = false;
+          try {
+            delivered = (await this.redis.publish(replyChannel, JSON.stringify(reply))) > 0;
+          } finally {
+            if (reply.ok && !delivered) {
+              const session = this.sessions.get(reply.sessionId);
+              if (session) await this.teardownSession(session, 'open-undelivered');
+            }
+          }
           return;
         }
         // stop() began while this open ran, and its own pass may have ended before this session was added.

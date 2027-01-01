@@ -343,6 +343,12 @@ describe('runShellSession refcount lifecycle', () => {
     expect(publisherFake.publishCalls).toEqual([]);
   });
 
+  const closes = () =>
+    publisherFake.publishCalls
+      .filter(({ channel }) => channel === TERMINAL_REQUEST_CHANNEL)
+      .map(({ data }) => JSON.parse(data))
+      .filter(({ op }) => op === 'close');
+
   it('happy path: refcount goes 0 -> 1 on connect, 1 -> 0 on close', async () => {
     const ws = new FakeWs();
     const userId = 'u1';
@@ -377,6 +383,7 @@ describe('runShellSession refcount lifecycle', () => {
     ws.close(1000, 'unmount');
     await drainCloseHandler();
 
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'sess-1' }]);
     expect(publisherFake.storeFor(key)?.get('refcount')).toBe('0');
     expect(refcountIncrements()).toEqual([
       { delta: 1, result: 1 },
@@ -401,6 +408,7 @@ describe('runShellSession refcount lifecycle', () => {
     // Let the close microtask drain, then deliver the worker reply
     // (worker doesn't know the WS died — it replies as normal).
     await new Promise((r) => setImmediate(r));
+    expect(sub.quitCalled).toBe(false);
     sub.emitReply(replyChannel, {
       ok: true,
       sessionId: 'sess-strict',
@@ -410,12 +418,83 @@ describe('runShellSession refcount lifecycle', () => {
 
     await sessionPromise;
 
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'sess-strict' }]);
+    expect(ws.sent).toEqual([]);
     // The bug we fixed: pre-fix this would show `[{ delta: 1, result: 1 }]`
     // — an orphan +1 with no matching -1. Post-fix: zero hincrby calls
     // because cleanupRan was true by the time the post-openSession code
     // ran.
     expect(refcountIncrements()).toEqual([]);
     expect(sub.quitCalled).toBe(true);
+  });
+
+  it('closes a reply Redis delivered while the timeout unsubscribe was still in flight', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(0);
+    const sub = publisherFake.duplicates[0]!;
+    const unsubscribe = Promise.withResolvers<number>();
+    vi.spyOn(sub, 'unsubscribe').mockReturnValueOnce(unsubscribe.promise);
+    const { replyChannel } = captureCorrelationId();
+    await vi.advanceTimersByTimeAsync(15_000);
+    sub.emitReply(replyChannel, {
+      ok: true,
+      sessionId: 'late',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    unsubscribe.resolve(1);
+    await done;
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'late' }]);
+    expect(refcountIncrements()).toEqual([]);
+    expect(sub.listenerCount('message')).toBe(0);
+  });
+
+  it('releases the count only once if the socket closes during the attach timestamp write', async () => {
+    const ws = new FakeWs();
+    const key = registryKey('u1', 't1', 'p1');
+    publisherFake.seed(key, { refcount: '1' });
+    vi.spyOn(publisherFake, 'hset').mockImplementationOnce(async () => {
+      ws.close();
+      await drainCloseHandler();
+      return 0;
+    });
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const sub = await waitForOpenInFlight();
+    sub.emitReply(captureCorrelationId().replyChannel, {
+      ok: true,
+      sessionId: 'attaching',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    await done;
+    expect(publisherFake.storeFor(key)?.get('refcount')).toBe('1');
+  });
+
+  it('closes the PTY once and balances a refcount still being acquired', async () => {
+    const ws = new FakeWs();
+    const gate = Promise.withResolvers<void>();
+    const increment = publisherFake.hincrby.bind(publisherFake);
+    vi.spyOn(publisherFake, 'hincrby').mockImplementationOnce(async (...args) => {
+      const result = await increment(...args);
+      ws.close();
+      await gate.promise;
+      return result;
+    });
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const sub = await waitForOpenInFlight();
+    sub.emitReply(captureCorrelationId().replyChannel, {
+      ok: true,
+      sessionId: 'attaching',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    await drainCloseHandler();
+    gate.resolve();
+    await done;
+    expect(closes()).toEqual([{ op: 'close', sessionId: 'attaching' }]);
+    expect(refcountIncrements().map(({ delta }) => delta)).toEqual([1, -1]);
   });
 
   it('open failure (worker reports error) sends error frame and never touches refcount', async () => {

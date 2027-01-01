@@ -13,6 +13,9 @@ import {
   type TerminalOpenResult,
 } from '@haive/shared';
 
+vi.mock('../src/sandbox/git-mcp-root.js', () => ({
+  resolveRepoGitDirectory: async () => false,
+}));
 vi.mock('../src/queues/cli-exec-queue.js', () => ({
   resolveRepoMount: vi.fn(async () => ({ source: 'repo', target: '/haive/workdir' })),
   resolveTaskRepoMount: vi.fn(async () => ({ source: 'repo', target: '/haive/workdir' })),
@@ -580,6 +583,37 @@ describe('an open that fails after it added its session', () => {
     expect(internals(h).sessions.size).toBe(1);
     expect(h.attaches[0]!.destroyed).toBe(false);
   });
+});
+
+const repoRequest = {
+  op: 'open',
+  correlationId: 'repo-open',
+  scope: 'repo',
+  repositoryId: 'repo-1',
+  userId: 'user-1',
+  cliProviderId: 'prov-1',
+};
+
+it('detaches only the unanswered PTY when the reply has no subscribers', async () => {
+  const h = harness(null);
+  await h.mgr.start();
+  await h.openRepo();
+  await h.sendRequest(repoRequest);
+  expect(h.attaches.map((stream) => stream.destroyed)).toEqual([false, true]);
+  expect(killCalls(h.execs)).toEqual([]);
+  h.attaches[1]!.write('abandoned');
+  expect(h.published()).not.toContain('abandoned');
+  await h.mgr.stop();
+});
+
+it('also detaches when publishing a successful reply rejects', async () => {
+  const h = harness(null);
+  await h.mgr.start();
+  const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
+  redis.publish.mockRejectedValueOnce(new Error('disconnected'));
+  await expect(h.sendRequest(repoRequest)).rejects.toThrow('disconnected');
+  expect(h.attaches[0]!.destroyed).toBe(true);
+  await h.mgr.stop();
 });
 
 describe('provider shell revocation', () => {

@@ -1,4 +1,4 @@
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -21,6 +21,7 @@ import {
   logger,
   isReadOnlyLocalRepo,
   terminalClientFrameSchema,
+  type TerminalCloseRequest,
   type TerminalOpenRequest,
   type TerminalOpenResult,
 } from '@haive/shared';
@@ -235,12 +236,14 @@ export async function runScopedShellSession(
   let outChannel: string | null = null;
   let keepalive: NodeJS.Timeout | null = null;
   let cleanupRan = false;
+  let awaitingReply = false;
   let sessionId: string | null = null;
 
   const cleanup = async () => {
     if (cleanupRan) return;
     cleanupRan = true;
     if (keepalive) clearInterval(keepalive);
+    if (sessionId) closeShell(sessionId);
     if (outChannel) await subscriber.unsubscribe(outChannel).catch(() => undefined);
     await subscriber.quit().catch(() => undefined);
     if (refcountHeld && registryKey) {
@@ -261,7 +264,8 @@ export async function runScopedShellSession(
   };
 
   ws.on('close', () => {
-    void cleanup();
+    // Once published, keep listening until the bounded reply gives us the PTY id to close.
+    if (!awaitingReply) void cleanup();
   });
   ws.on('error', (err) => {
     log.warn({ err, sessionId }, 'ws error');
@@ -269,6 +273,10 @@ export async function runScopedShellSession(
 
   const reply = await openSession({
     subscriber,
+    beginPublish: () => {
+      awaitingReply = !cleanupRan && ws.readyState === WebSocket.OPEN;
+      return awaitingReply;
+    },
     correlationId,
     replyChannel,
     userId,
@@ -279,6 +287,8 @@ export async function runScopedShellSession(
     log.warn({ err, scope, scopeId, cliProviderId, correlationId }, 'open-session request failed');
     return { ok: false as const, error: safeErrorMessage(err) } satisfies TerminalOpenResult;
   });
+
+  awaitingReply = false;
 
   if (!reply.ok) {
     if (!cleanupRan) sendJson(ws, { type: 'error', message: reply.error });
@@ -306,13 +316,12 @@ export async function runScopedShellSession(
   registryKey = terminalSessionKey(userId, scope, scopeId, cliProviderId);
 
   if (cleanupRan || ws.readyState !== WebSocket.OPEN) {
-    // ws.close() fired during openSession await. cleanup() already ran with
-    // refcountHeld=false → no -1 was issued. Don't take a refcount now.
+    // The socket closed while the worker was opening. Release its PTY without taking a count.
     log.info(
       { scope, scopeId, cliProviderId, sessionId, correlationId },
       'shell ws closed during openSession — skipping refcount',
     );
-    if (!cleanupRan) await cleanup();
+    await cleanup();
     return;
   }
 
@@ -326,6 +335,8 @@ export async function runScopedShellSession(
   // was issued for our +1. Undo it now. (Both commands are issued on the
   // same publisher; redis preserves submission order so this nets to 0.)
   if (cleanupRan) {
+    // Cleanup may already have released the count during the lastSeenAt write.
+    if (!refcountHeld) return;
     refcountHeld = false;
     const undoCount = await publisher.hincrby(registryKey, 'refcount', -1).catch(() => null);
     if (undoCount !== null && undoCount < 0) {
@@ -473,7 +484,18 @@ export async function runScopedShellSession(
   if (endedBefore !== null && ws.readyState === WebSocket.OPEN) deliverExit(endedBefore);
 }
 
+function closeShell(sessionId: string): void {
+  // Only this socket's tmux client should detach. Other tabs share the container.
+  const close: TerminalCloseRequest = { op: 'close', sessionId };
+  void getPatientRedis()
+    .publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(close))
+    .catch((err) => {
+      log.warn({ ...safeErrorDetails(err), sessionId }, 'shell close publication failed');
+    });
+}
+
 interface OpenSessionArgs {
+  beginPublish: () => boolean;
   subscriber: ReturnType<typeof getPatientRedis>;
   correlationId: string;
   replyChannel: string;
@@ -486,6 +508,7 @@ interface OpenSessionArgs {
 function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
   const { subscriber, correlationId, replyChannel } = args;
   return new Promise<TerminalOpenResult>((resolve, reject) => {
+    let settled = false;
     const deadline = Date.now() + OPEN_REPLY_TIMEOUT_MS;
     const timer = setTimeout(() => {
       cleanup();
@@ -494,19 +517,28 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
 
     const onMessage = (channel: string, raw: string) => {
       if (channel !== replyChannel) return;
-      cleanup();
       try {
         const parsed = JSON.parse(raw) as TerminalOpenResult;
+        if (settled) {
+          if (parsed.ok) closeShell(parsed.sessionId);
+          return;
+        }
+        cleanup(true);
         resolve(parsed);
       } catch (err) {
+        cleanup();
         reject(err instanceof Error ? err : new Error(String(err)));
       }
     };
 
-    const cleanup = () => {
+    const cleanup = (receivedReply = false) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
-      subscriber.off('message', onMessage);
-      void subscriber.unsubscribe(replyChannel).catch(() => undefined);
+      const detach = () => subscriber.off('message', onMessage);
+      // Until Redis processes UNSUBSCRIBE, a late success can still count us as its listener.
+      if (receivedReply) detach();
+      void subscriber.unsubscribe(replyChannel).then(detach, detach);
     };
 
     subscriber.on('message', onMessage);
@@ -514,7 +546,12 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
       .subscribe(replyChannel)
       .then(() => {
         // A patient subscription can finish after the timer has abandoned this open.
-        if (Date.now() >= deadline) return;
+        if (settled || Date.now() >= deadline) return;
+        if (!args.beginPublish()) {
+          cleanup();
+          resolve({ ok: false, error: 'socket closed before shell open' });
+          return;
+        }
         const payload: TerminalOpenRequest = {
           op: 'open',
           correlationId,
