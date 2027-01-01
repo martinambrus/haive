@@ -209,7 +209,25 @@ export function createStepHostServices(
     checkHostCancellation(ctx);
     return issues;
   }
-  async function dagMergeRange(w: ScanGitWorkspace, signal: AbortSignal, issueKey: string) {
+  async function dagMergeRange(
+    w: ScanGitWorkspace,
+    signal: AbortSignal,
+    issueKey: string,
+    startedAt: number,
+    timeoutMs = SCAN_DIFF_LIMITS.timeoutMs,
+  ) {
+    if (
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs <= 0 ||
+      timeoutMs > SCAN_DIFF_LIMITS.timeoutMs
+    )
+      throw new ScanGitRefusalError('Scan diff refused invalid bound');
+    const deadline = startedAt + timeoutMs;
+    const remaining = () => {
+      const left = deadline - Date.now();
+      if (left <= 0) throw new ScanGitRefusalError(`Scan diff exceeded time bound ${timeoutMs} ms`);
+      return left;
+    };
     const receipt = (await dagIssueMerges()).find((r) => r.issueKey === issueKey);
     if (!receipt?.mergeCommit || !['clean', 'resolved'].includes(receipt.mergeStatus ?? ''))
       throw new ScanGitRefusalError('DAG issue has no landed merge receipt');
@@ -217,15 +235,25 @@ export function createStepHostServices(
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(target))
       throw new ScanGitRefusalError('DAG issue has an invalid merge receipt');
     const workspace = {
-      run: (args: readonly string[], io?: Parameters<typeof w.run>[1]) =>
-        w.run(args, {
+      run: async (args: readonly string[], io?: Parameters<typeof w.run>[1]) => {
+        const left = remaining();
+        const result = await w.run(args, {
           ...io,
-          signal: AbortSignal.any([signal, ...(io?.signal ? [io.signal] : [])]),
-        }),
+          timeout: Math.min(io?.timeout ?? left, left),
+          signal: AbortSignal.any([
+            signal,
+            AbortSignal.timeout(left),
+            ...(io?.signal ? [io.signal] : []),
+          ]),
+        });
+        remaining();
+        if (result.code === 124 || result.noExit === 'ABORT_ERR')
+          throw new ScanGitRefusalError(`Scan diff exceeded time bound ${timeoutMs} ms`);
+        return result;
+      },
     };
     const raw = await workspace.run(['cat-file', 'commit', target], {
       maxBuffer: 1024 * 1024,
-      timeout: SCAN_DIFF_LIMITS.timeoutMs,
     });
     if (raw.code !== 0)
       throw new ScanGitRefusalError('DAG merge receipt object is unavailable or exceeds bounds');
@@ -236,7 +264,7 @@ export function createStepHostServices(
       .map((l) => l.slice(7));
     if (parents.length !== 2 || !parents.every((p) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(p)))
       throw new ScanGitRefusalError('DAG merge receipt is not a two-parent merge');
-    return { workspace, base: parents[0]!, target };
+    return { workspace, base: parents[0]!, target, timeoutMs: remaining() };
   }
   async function bind(requestedPath?: string): Promise<{ resolved: string; held?: FileHandle }> {
     const { task } = await verifyIdentity();
@@ -298,28 +326,34 @@ export function createStepHostServices(
       return hostCall(ctx, dagIssueMerges);
     },
     readDagIssueMergeTreeDiff(input) {
+      const startedAt = Date.now();
       const captured = { ...input };
       return scanRead(async (w, source) => {
-        const { workspace, base, target } = await dagMergeRange(
+        const { workspace, base, target, timeoutMs } = await dagMergeRange(
           w,
           source.signal!,
           captured.issueKey,
+          startedAt,
+          captured.timeoutMs,
         );
-        return readScanTreeDiff(workspace, { ...captured, base, target });
+        return readScanTreeDiff(workspace, { ...captured, base, target, timeoutMs });
       }, 'diff');
     },
     readDagIssueMergeLineDiff(input) {
+      const startedAt = Date.now();
       const captured = {
         ...input,
         paths: Array.isArray(input.paths) ? [...input.paths] : input.paths,
       };
       return scanRead(async (w, source) => {
-        const { workspace, base, target } = await dagMergeRange(
+        const { workspace, base, target, timeoutMs } = await dagMergeRange(
           w,
           source.signal!,
           captured.issueKey,
+          startedAt,
+          captured.timeoutMs,
         );
-        return readScanLineDiff(workspace, { ...captured, base, target });
+        return readScanLineDiff(workspace, { ...captured, base, target, timeoutMs });
       }, 'diff');
     },
     issueScanSnapshot(commitOid) {

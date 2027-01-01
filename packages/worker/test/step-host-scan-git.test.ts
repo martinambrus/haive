@@ -464,6 +464,100 @@ it('runs a real owner line diff and propagates cancellation to its Git command',
   }
 });
 
+describe('DAG merge read deadline', () => {
+  it.each(['tree', 'line'] as const)(
+    'charges receipt time to the %s diff deadline',
+    async (kind) => {
+      vi.useFakeTimers();
+      const f = setup();
+      const oid = 'a'.repeat(40);
+      Object.assign(f.ctx.db.query, {
+        taskDagPlans: { findFirst: async () => ({ id: 'plan' }) },
+        taskDagIssues: {
+          findMany: async () => [{ issueKey: 'ISSUE', mergeStatus: 'clean', mergeCommit: oid }],
+        },
+      });
+      const run = vi.fn(async (_args?: readonly string[], _io?: unknown) => {
+        vi.setSystemTime(Date.now() + 6);
+        return {
+          code: 0,
+          stdout: `tree ${oid}\nparent ${oid}\nparent ${oid}\n\nmerge`,
+          stderr: '',
+        };
+      });
+      vi.mocked(withScanGitWorkspace).mockImplementationOnce(async (_o, use) =>
+        use({ run } as never),
+      );
+      const delegated = vi.fn(async (w: { run: typeof run }) => {
+        await w.run();
+        return [];
+      });
+      // The delegate must not be reached after receipt lookup consumes the deadline.
+      const spy =
+        kind === 'tree'
+          ? vi.mocked(diffReads.readScanTreeDiff)
+          : vi.mocked(diffReads.readScanLineDiff);
+      const previous = spy.getMockImplementation();
+      spy.mockImplementationOnce(delegated as never);
+      try {
+        const input = { issueKey: 'ISSUE', paths: ['text'], timeoutMs: 5 };
+        const result = await (kind === 'tree'
+          ? f.host.readDagIssueMergeTreeDiff(input)
+          : f.host.readDagIssueMergeLineDiff(input));
+        expect(result).toEqual({ ok: false, reason: 'Scan diff exceeded time bound 5 ms' });
+        expect(run.mock.calls[0]?.[1]).toMatchObject({ timeout: 5 });
+        expect(delegated).not.toHaveBeenCalled();
+      } finally {
+        spy.mockReset();
+        if (previous) spy.mockImplementation(previous as never);
+        vi.useRealTimers();
+      }
+    },
+  );
+  it.each(['tree', 'line'] as const)('passes remaining time to every %s git read', async (kind) => {
+    vi.useFakeTimers();
+    const f = setup();
+    const oid = 'a'.repeat(40);
+    Object.assign(f.ctx.db.query, {
+      taskDagPlans: { findFirst: async () => ({ id: 'plan' }) },
+      taskDagIssues: {
+        findMany: async () => [{ issueKey: 'ISSUE', mergeStatus: 'clean', mergeCommit: oid }],
+      },
+    });
+    const run = vi.fn(async (_args: readonly string[], _io?: unknown) => {
+      vi.setSystemTime(Date.now() + (run.mock.calls.length === 1 ? 2 : 1));
+      return { code: 0, stdout: `tree ${oid}\nparent ${oid}\nparent ${oid}\n\nmerge`, stderr: '' };
+    });
+    vi.mocked(withScanGitWorkspace).mockImplementationOnce(async (_o, use) =>
+      use({ run } as never),
+    );
+    const spy =
+      kind === 'tree'
+        ? vi.mocked(diffReads.readScanTreeDiff)
+        : vi.mocked(diffReads.readScanLineDiff);
+    const previous = spy.getMockImplementation();
+    spy.mockImplementationOnce((async (w: { run: typeof run }, input: { timeoutMs: number }) => {
+      expect(input.timeoutMs).toBe(3);
+      await w.run(['first'], { timeout: 100 });
+      await w.run(['second'], { timeout: 100 });
+      return [];
+    }) as never);
+    try {
+      const input = { issueKey: 'ISSUE', paths: ['text'], timeoutMs: 5 };
+      expect(
+        await (kind === 'tree'
+          ? f.host.readDagIssueMergeTreeDiff(input)
+          : f.host.readDagIssueMergeLineDiff(input)),
+      ).toEqual({ ok: true, value: [] });
+      expect(run.mock.calls.map((c) => (c[1] as { timeout: number }).timeout)).toEqual([5, 3, 2]);
+    } finally {
+      spy.mockReset();
+      if (previous) spy.mockImplementation(previous as never);
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('R19b merge receipts', () => {
   let template: string, base: string, mergeCommit: string;
   beforeAll(async () => {
