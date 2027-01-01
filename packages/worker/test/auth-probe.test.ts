@@ -77,7 +77,12 @@ describe('classifyAuthProbeOutput', () => {
   ])('matches advice to the row for %s without changing status', (reason, status, login) => {
     const secret = randomBytes(24).toString('hex');
     const result = { stdout: '', stderr: reason + ' ' + secret, exitCode: 1 };
-    const key = classifyAuthProbeOutput(result, { providerName: 'codex', authMode: 'api_key' });
+    const codex = { providerName: 'codex', authMode: 'api_key' } as const;
+    expect(classifyAuthProbeOutput(result, codex)).toEqual({ status, message: login });
+    const key = classifyAuthProbeOutput(result, {
+      ...codex,
+      envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
+    });
     expect(key.status).toBe(status);
     expect(key.message).toMatch(/check.*API key.*gateway/i);
     expect(key.message).not.toMatch(/sign in|log ?in/i);

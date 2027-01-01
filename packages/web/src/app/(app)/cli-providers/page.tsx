@@ -17,13 +17,11 @@ import {
 } from 'lucide-react';
 import {
   api,
-  type CliAuthMode,
   type CliAuthStatus,
   type CliProbePathResult,
   type CliProbeResult,
   type CliProvider,
   type CliProviderCatalogEntry,
-  type CliProviderName,
 } from '@/lib/api-client';
 import {
   Badge,
@@ -48,19 +46,14 @@ import {
   CLI_LOGIN_PROVIDERS,
   authStatusLabel,
   cliLoginOffered,
+  loginPromptForTest,
+  type ProviderAuth,
   sharesLoginSet,
   storedLoginStatus,
   usageReconnectFix,
   usageReconnectHint,
 } from '@/lib/usage-reconnect';
 import { UnknownProviderNotice } from './unknown-provider-notice';
-
-const LOGIN_RECOVERABLE: CliAuthStatus[] = [
-  'auth_expired',
-  'auth_denied',
-  'unknown_error',
-  'timeout',
-];
 
 interface TestState {
   testing: boolean;
@@ -655,6 +648,7 @@ export default function CliProvidersPage() {
                   const showLogin = cliLoginOffered({
                     name: p.name,
                     authMode: p.authMode,
+                    envVars: p.envVars,
                     testStatus: cliAuthStatus,
                     rowStatus: loginStatus,
                     usageTokenDead: loginRepairsUsage,
@@ -865,8 +859,7 @@ export default function CliProvidersPage() {
                             <TestPathLine
                               label="CLI"
                               res={testState.result.cli}
-                              providerName={p.name}
-                              authMode={p.authMode}
+                              provider={p}
                               onLogin={() => handleLogin(p)}
                               loginBlockMessage={image?.reason}
                             />
@@ -875,8 +868,7 @@ export default function CliProvidersPage() {
                             <TestPathLine
                               label="API"
                               res={testState.result.api}
-                              providerName={p.name}
-                              authMode={p.authMode}
+                              provider={p}
                               onLogin={() => handleLogin(p)}
                               loginBlockMessage={image?.reason}
                             />
@@ -986,31 +978,24 @@ function authBadgeVariant(status: CliAuthStatus): 'success' | 'warning' | 'error
 function TestPathLine({
   label,
   res,
-  providerName,
-  authMode,
+  provider,
   onLogin,
   loginBlockMessage,
 }: {
   label: string;
   res: CliProbePathResult;
-  providerName: CliProviderName;
-  authMode: CliAuthMode;
+  provider: ProviderAuth;
   onLogin: () => void;
   loginBlockMessage?: string;
 }) {
-  const loginPrompt =
-    !res.ok &&
-    res.authStatus &&
-    authMode !== 'api_key' &&
-    CLI_LOGIN_PROVIDERS.includes(providerName) &&
-    LOGIN_RECOVERABLE.includes(res.authStatus);
+  const loginPrompt = !res.ok && loginPromptForTest(provider, res.authStatus);
   return (
     <div className="mt-1 flex items-start gap-2 text-xs">
       <span className="font-semibold text-neutral-400">{label}</span>
       <Badge variant={res.ok ? 'success' : 'error'}>{res.ok ? 'OK' : 'FAIL'}</Badge>
       {res.authStatus && (
         <Badge variant={authBadgeVariant(res.authStatus)}>
-          {authStatusLabel(res.authStatus, authMode)}
+          {authStatusLabel(res.authStatus, provider)}
         </Badge>
       )}
       {typeof res.durationMs === 'number' && (

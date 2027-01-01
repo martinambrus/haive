@@ -80,6 +80,7 @@ describe('cliLoginOffered', () => {
   const base = {
     name: 'codex' as const,
     authMode: 'subscription' as const,
+    envVars: null,
     testStatus: undefined,
     rowStatus: undefined,
     usageTokenDead: false,
@@ -97,17 +98,20 @@ describe('cliLoginOffered', () => {
     expect(cliLoginOffered({ ...base, rowStatus: 'unknown', testStatus: 'ok' })).toBe(false);
     expect(cliLoginOffered({ ...base, rowStatus: 'ok', testStatus: 'auth_expired' })).toBe(true);
   });
-  it('does not offer a login to repair an API-key Test', () => {
-    expect(cliLoginOffered({ ...base, authMode: 'api_key', rowStatus: 'unknown' })).toBe(false);
-    expect(
-      cliLoginOffered({
-        ...base,
-        authMode: 'api_key',
-        rowStatus: 'unknown',
-        testStatus: 'auth_expired',
-      }),
-    ).toBe(false);
-  });
+  it.each([
+    [{}, true],
+    [{ OPENAI_BASE_URL: '  ' }, true],
+    [{ OPENAI_BASE_URL: 'https://gateway.test' }, false],
+  ] as const)(
+    'offers Log in for a codex key row with %j only when it uses a login',
+    (envVars, offered) => {
+      const row = { ...base, authMode: 'api_key', envVars } as const;
+      expect(cliLoginOffered({ ...row, rowStatus: 'unknown' })).toBe(offered);
+      expect(cliLoginOffered({ ...row, rowStatus: 'ok', testStatus: 'auth_expired' })).toBe(
+        offered,
+      );
+    },
+  );
   it('offers it for a dead usage token whatever the status', () => {
     expect(cliLoginOffered({ ...base, rowStatus: 'ok', usageTokenDead: true })).toBe(true);
   });
@@ -144,6 +148,15 @@ describe('storedLoginStatus', () => {
   });
   const signedOutAt = '2026-01-02T10:00:00.000Z';
   const loggedInAt = '2026-01-02T10:00:39.000Z';
+
+  it('shares a codex key-mode login only between rows without a gateway', () => {
+    const checked = { ...row('a', 'ok', loggedInAt), authMode: 'api_key' } as const;
+    const other = { ...row('b', 'unknown', signedOutAt), authMode: 'api_key' } as const;
+    const envVars = { OPENAI_BASE_URL: 'https://gateway.test' };
+    expect(storedLoginStatus(other, [checked])).toBe('ok');
+    expect(storedLoginStatus(other, [{ ...checked, envVars }])).toBe('unknown');
+    expect(storedLoginStatus({ ...other, envVars }, [{ ...checked, envVars }])).toBe('unknown');
+  });
 
   it('does not treat a successful key Test as proof of a shared login', () => {
     const key = { authMode: 'api_key', name: 'grok' } as const;

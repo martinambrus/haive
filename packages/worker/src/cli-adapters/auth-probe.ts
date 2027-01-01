@@ -224,11 +224,13 @@ export function classifyAuthProbeOutput(
   {
     providerName,
     authMode,
+    envVars,
     messageLimit = AUTH_PROBE_MESSAGE_LIMIT,
     secrets = [],
   }: {
     providerName?: CliProviderName;
     authMode?: CliAuthMode;
+    envVars?: CliProviderRecord['envVars'];
     messageLimit?: number;
     secrets?: readonly string[];
   } = {},
@@ -245,8 +247,11 @@ export function classifyAuthProbeOutput(
 
   for (const { pattern, status } of PATTERNS) {
     if (pattern.test(haystack)) {
-      if (authMode === 'api_key' && (status === 'auth_expired' || status === 'auth_denied')) {
-        return { status, message: apiKeyHint(providerName) };
+      if (status === 'auth_expired' || status === 'auth_denied') {
+        return {
+          status,
+          message: apiKeyHint(providerName, authMode, envVars) ?? FRIENDLY_MESSAGES[status],
+        };
       }
       return { status, message: FRIENDLY_MESSAGES[status] };
     }

@@ -59,7 +59,7 @@ import type { OwnedSandboxResources } from '../../sandbox/owned-resources.js';
 import { loopbackForwardSetup } from '../../sandbox/loopback-forward.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
 import { apiKeyHint } from '../../cli-adapters/api-key-hint.js';
-import type { CliAuthMode, CliCommandSpec } from '../../cli-adapters/types.js';
+import type { CliAuthMode, CliCommandSpec, CliProviderRecord } from '../../cli-adapters/types.js';
 import {
   type CliExecutionResult,
   type CliSpawner,
@@ -178,6 +178,7 @@ export function interpretCliFailure(
   result: ExecutionOutcome,
   providerName: string | null,
   authMode?: CliAuthMode,
+  envVars?: CliProviderRecord['envVars'],
 ): string | null {
   const existing = result.errorMessage ?? null;
   // agy (antigravity) swallows provider-fatal errors to its own log file and ALWAYS
@@ -197,7 +198,7 @@ export function interpretCliFailure(
         agy.class,
         providerName,
         formatAuthDetail(agy.detail),
-        authMode,
+        apiKeyHint(providerName, authMode, envVars),
       );
     }
   }
@@ -252,7 +253,7 @@ export function interpretCliFailure(
     fatalClass,
     providerName,
     formatAuthDetail(existing),
-    authMode,
+    apiKeyHint(providerName, authMode, envVars),
     result.streamErrorCode,
   );
 }
@@ -282,15 +283,15 @@ function buildProviderFatalMessage(
   fatalClass: ProviderFatalClass,
   providerName: string | null,
   detail: string,
-  authMode?: CliAuthMode,
+  keyHint: string | null,
   streamErrorCode?: string,
 ): string {
   if (fatalClass === 'auth') {
     const accountHint = accountActionHintFromStreamErrorCode(streamErrorCode);
     // The CLI excerpt can itself tell a key user to run /login. Keep the specific
     // account action when the stream identifies one, and omit that conflicting advice.
-    if (authMode === 'api_key') {
-      return `${PROVIDER_FATAL_HEADLINES.auth} — ${accountHint ?? apiKeyHint(providerName)}, then retry this step.`;
+    if (keyHint) {
+      return `${PROVIDER_FATAL_HEADLINES.auth} — ${accountHint ?? keyHint}, then retry this step.`;
     }
     const override = providerName ? PROVIDER_AUTH_HINT_OVERRIDES[providerName] : null;
     const apiKeyName = providerName ? PROVIDER_API_KEY_HINTS[providerName] : null;

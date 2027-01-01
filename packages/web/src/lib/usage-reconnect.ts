@@ -12,7 +12,8 @@ import {
   providerKeyDestinations,
   sendsSecretElsewhere,
 } from '@haive/shared/schemas';
-import type { CliAuthMode, CliAuthStatus, CliProvider, CliProviderName } from '@/lib/api-client';
+import { usesApiKeyAuth } from '@haive/shared/usage-window';
+import type { CliAuthStatus, CliProvider, CliProviderName } from '@/lib/api-client';
 
 export type UsageReconnectFix = 'usage-oauth' | 'cli-login' | 'api-token';
 
@@ -54,19 +55,32 @@ const AUTH_STATUS_LABEL: Record<CliAuthStatus, string> = {
   unknown_error: 'error',
 };
 
-export function authStatusLabel(status: CliAuthStatus, mode: CliAuthMode): string {
-  if (mode === 'api_key' && (status === 'auth_expired' || status === 'auth_denied')) {
+export type ProviderAuth = Pick<CliProvider, 'name' | 'authMode' | 'envVars'>;
+
+export function checksApiKey(row: ProviderAuth): boolean {
+  return usesApiKeyAuth(row.name, row.authMode, row.envVars);
+}
+
+export function authStatusLabel(status: CliAuthStatus, row: ProviderAuth): string {
+  if (checksApiKey(row) && (status === 'auth_expired' || status === 'auth_denied')) {
     return 'authentication failed';
   }
   return AUTH_STATUS_LABEL[status];
 }
 
-/** What the Log in decision reads of a provider row. */
-type LoginRow = Pick<
-  CliProvider,
-  'id' | 'userId' | 'name' | 'authMode' | 'isolateAuth' | 'authStatus' | 'authLastCheckedAt'
-> &
-  Partial<Pick<CliProvider, 'envVars'>>;
+/** An unknown stored status offers the button, but only a failed probe gets inline advice. */
+export function loginPromptForTest(row: ProviderAuth, status: CliAuthStatus | undefined): boolean {
+  return (
+    status != null &&
+    status !== 'unknown' &&
+    LOGIN_RECOVERABLE.includes(status) &&
+    CLI_LOGIN_PROVIDERS.includes(row.name) &&
+    !checksApiKey(row)
+  );
+}
+
+type LoginRow = ProviderAuth &
+  Pick<CliProvider, 'id' | 'userId' | 'isolateAuth' | 'authStatus' | 'authLastCheckedAt'>;
 
 /** Sign out resets the whole login set, even rows that connect to different addresses. */
 export function sharesLoginSet(row: LoginRow, other: LoginRow): boolean {
@@ -108,8 +122,8 @@ const ROW_LOGIN_PROVIDERS: readonly CliProviderName[] = ['claude-code'];
  *  row does. An isolated row, and a row of a CLI that keeps its login on the row, speaks for
  *  itself. */
 export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): CliAuthStatus {
-  // A successful API-key Test only verifies the key on the checked row.
-  if (row.authMode === 'api_key' || row.isolateAuth || ROW_LOGIN_PROVIDERS.includes(row.name)) {
+  // Only Tests of the shared login count. A gateway Test verifies that row's key.
+  if (checksApiKey(row) || row.isolateAuth || ROW_LOGIN_PROVIDERS.includes(row.name)) {
     return row.authStatus;
   }
   const own = checkedAt(row);
@@ -117,6 +131,7 @@ export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): Cli
     (other) =>
       other.id !== row.id &&
       sharesLoginSet(row, other) &&
+      !checksApiKey(other) &&
       other.authStatus === 'ok' &&
       checkedAt(other) > own &&
       loginReaches(other, row),
@@ -125,24 +140,23 @@ export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): Cli
 }
 
 /** Whether a provider's surfaces offer Log in. A fresh Test result wins when there is one;
- *  without it a subscription row's stored status decides (pass it through
+ *  without it the stored login status decides (pass it through
  *  `storedLoginStatus`). Reading only the Test result left the button missing after a
  *  sign-out, which clears that result and writes `unknown` to the row, until the user ran
  *  Test to rediscover what the row already said. A failed key Test cannot be repaired
  *  by logging in. A dead usage token offers it only
  *  for a CLI whose usage a login repairs. */
-export function cliLoginOffered(input: {
-  name: CliProviderName;
-  authMode: CliAuthMode;
-  testStatus: CliAuthStatus | undefined;
-  rowStatus: CliAuthStatus | null | undefined;
-  usageTokenDead: boolean;
-}): boolean {
-  if (!CLI_LOGIN_PROVIDERS.includes(input.name)) return false;
+export function cliLoginOffered(
+  input: ProviderAuth & {
+    testStatus: CliAuthStatus | undefined;
+    rowStatus: CliAuthStatus | null | undefined;
+    usageTokenDead: boolean;
+  },
+): boolean {
+  if (!CLI_LOGIN_PROVIDERS.includes(input.name) || checksApiKey(input)) return false;
   // A dead usage token is itself the evidence, but only where a login is what repairs it:
   // claude-code's meters run on a separate usage-OAuth token with its own Reconnect.
   if (input.usageTokenDead && usageReconnectFix(input.name) === 'cli-login') return true;
-  if (input.authMode === 'api_key') return false;
   const status = input.testStatus ?? input.rowStatus;
   return status != null && LOGIN_RECOVERABLE.includes(status);
 }

@@ -45,7 +45,8 @@ describe('interpretCliFailure', () => {
           errorMessage: 'Not logged in · Please run /login',
         }),
       ]) {
-        const msg = interpretCliFailure(result, name, 'api_key');
+        const envVars = name === 'codex' ? { OPENAI_BASE_URL: 'https://gateway.test' } : undefined;
+        const msg = interpretCliFailure(result, name, 'api_key', envVars);
         expect(msg).toMatch(/CLI authentication failed .*check.*API key/i);
         expect(msg).not.toMatch(/sign in|log ?in/i);
         if (name === 'grok') expect(msg).toContain('credits');
@@ -53,6 +54,12 @@ describe('interpretCliFailure', () => {
       }
     },
   );
+
+  it('points a codex key row without a gateway at the stored login', () => {
+    const msg = interpretCliFailure(outcome({ errorMessage: 'HTTP 401' }), 'codex', 'api_key');
+    expect(msg).toContain('codex login');
+    expect(msg).not.toContain('API key');
+  });
 
   it('keeps account actions ahead of key advice and preserves subscription login guidance', () => {
     const held = outcome({ streamFailureClass: 'auth', streamErrorCode: 'account_on_hold' });

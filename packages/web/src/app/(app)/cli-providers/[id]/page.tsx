@@ -140,6 +140,7 @@ export default function EditCliProviderPage() {
           needsUsageReconnect={needsUsageReconnect}
           rowAuthStatus={storedAuthStatus}
           rowAuthMode={provider.authMode}
+          envVars={provider.envVars}
           onLoginCompleted={() => setSecretsReloadNonce((n) => n + 1)}
         />
       </Card>

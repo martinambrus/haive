@@ -302,7 +302,13 @@ describe('image build state on the providers list', () => {
     expect(isDisabled(menuButton(ready.tree(), /^log in$/i))).toBe(false);
   });
 
-  async function failedTest(name: string, authMode: string, authStatus: string, error: string) {
+  async function failedTest(
+    name: string,
+    authMode: string,
+    authStatus: string,
+    error: string,
+    gateway = true,
+  ) {
     fakeDocument();
     const row = {
       ...provider(),
@@ -310,7 +316,7 @@ describe('image build state on the providers list', () => {
       label: name,
       authMode,
       envVars:
-        name === 'codex' && authMode === 'api_key'
+        gateway && name === 'codex' && authMode === 'api_key'
           ? { OPENAI_BASE_URL: 'https://gateway.test' }
           : {},
     };
@@ -329,6 +335,12 @@ describe('image build state on the providers list', () => {
     view.draw();
     return view.tree();
   }
+
+  it('offers both Log in controls for a codex key row without a gateway', async () => {
+    const tree = await failedTest('codex', 'api_key', 'auth_denied', 'Please sign in', false);
+    expect(buttons(tree, /^log in$/i)).toHaveLength(2);
+    expect(textOf(tree)).toContain('login denied');
+  });
 
   it.each(['auth_expired', 'auth_denied', 'timeout', 'unknown', 'rate_limited', 'network_error'])(
     'keeps the API-key failure visible on the list for %s',

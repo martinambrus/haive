@@ -622,6 +622,7 @@ async function probeCliPathUnlocked(
         {
           providerName: provider.name,
           authMode: provider.authMode,
+          envVars: provider.envVars,
           secrets: [
             ...Object.values(secrets),
             ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
