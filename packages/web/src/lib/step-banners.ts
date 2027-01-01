@@ -140,8 +140,8 @@ export function parkBanner(
 // delimiter because the saved reason may end partway through its JSON or contain backticks.
 const savedBlocker = new RegExp('\\((`+) ?(' + DAG_BLOCKED_BY_MARKER + '.*?) ?\\1\\)', 'g');
 
-export function stepDisplayText(stepId: string, text: string): string {
-  if (stepId !== '06c-dag-execute' || !text.includes(DAG_BLOCKED_BY_MARKER)) return text;
+export function stepDisplayText(text: string): string {
+  if (!text.includes(DAG_BLOCKED_BY_MARKER)) return text;
   return text.replace(savedBlocker, (_, ticks: string, marker: string) => {
     const reason = dagBlockerReason(marker);
     const pad = reason.endsWith('`') ? ' ' : '';
@@ -149,14 +149,13 @@ export function stepDisplayText(stepId: string, text: string): string {
   });
 }
 
-export function stepOutputText(stepId: string, output: unknown): string {
-  if (stepId !== '06c-dag-execute') return JSON.stringify(output, null, 2);
+export function stepOutputText(output: unknown): string {
   return JSON.stringify(
     output,
     (key, value: unknown) => {
       if (typeof value !== 'string') return value;
       if (key === 'reason') return dagBlockerReason(value);
-      return key === 'degradedNote' ? stepDisplayText(stepId, value) : value;
+      return key === 'degradedNote' ? stepDisplayText(value) : value;
     },
     2,
   );
@@ -189,7 +188,7 @@ export function failureBanner(
       text: `The local ${codeSpan(step.mergeResolveState.baseBranch)} keeps its commits, but its push may not have finished. This task was cancelled. Push ${codeSpan(step.mergeResolveState.baseBranch)} manually from the repository terminal if you want to publish it.`,
     };
   }
-  if (step.stepId === '06c-dag-execute' && step.errorMessage.includes(DAG_BLOCKED_BY_MARKER)) {
+  if (step.errorMessage.includes(DAG_BLOCKED_BY_MARKER)) {
     // The executor separates the issues in an environment halt with a pipe.
     const marker = new RegExp(DAG_BLOCKED_BY_MARKER + '.*?(?= \\| |$)', 'g');
     return { text: step.errorMessage.replace(marker, dagBlockerReason) };
