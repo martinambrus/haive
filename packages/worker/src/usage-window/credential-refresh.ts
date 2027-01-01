@@ -18,7 +18,7 @@ import {
   parseGrokAuthFile,
   refreshGrokToken,
 } from '../cli-adapters/grok-oauth.js';
-import { listTaskAuthVolumes } from '../sandbox/auth-volume-reaper.js';
+import { AuthVolumeListingError, listTaskAuthVolumes } from '../sandbox/auth-volume-reaper.js';
 import { defaultDockerRunner, type DockerRunner } from '../sandbox/docker-runner.js';
 import { GROK_CREDENTIAL_FILE } from './credential-files.js';
 import { readVolumeFile, writeVolumeFile } from './token-source.js';
@@ -210,7 +210,11 @@ export async function refreshExpiringCliCredentials(
       await refreshGrokVolume(db, vol, sharing, runner, release.assertHeld);
     } catch (err) {
       log.warn(
-        { err: safeErrorDetails(err), vol },
+        {
+          err: safeErrorDetails(err),
+          vol,
+          listingReason: err instanceof AuthVolumeListingError ? err.reason : undefined,
+        },
         'grok credential refresh failed; leaving the stored login as-is',
       );
     } finally {

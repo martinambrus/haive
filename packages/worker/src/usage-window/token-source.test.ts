@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import type { DockerRunner } from '../sandbox/docker-runner.js';
@@ -5,6 +9,7 @@ import {
   NonRegularVolumeFileError,
   readAuthVolumeFile,
   readVolumeFile,
+  writeVolumeFile,
   VOLUME_FILE_NON_REGULAR_EXIT,
   VolumeFileLimitError,
 } from './token-source.js';
@@ -81,3 +86,48 @@ it('T994.57 identifies the Codex usage volume without logging the credential', a
     'credential read refused',
   );
 });
+
+it('delivers credential bytes only through stdin, preserving atomic write permissions', async () => {
+  const content = JSON.stringify({ refresh_token: randomBytes(24).toString('hex') + 'é' });
+  const run = vi.fn(async () => ({ exitCode: 0 }));
+  const runner = { volumeExists: async () => true, run } as unknown as DockerRunner;
+  expect(await writeVolumeFile('fixture-volume', 'auth.json', content, runner)).toBe(true);
+  const call = (run.mock.calls as unknown as [Parameters<DockerRunner['run']>[0]][])[0]![0];
+  expect(call.stdinPrompt === content).toBe(true);
+  expect(call.cmd.some((part) => part.includes(content))).toBe(false);
+  expect(call.cmd[2]).toContain("t='/vol/auth.json.haive-tmp'\ntrap 'rm -f -- \"$t\"' EXIT");
+  expect(call.cmd[2]).toContain("cat > '/vol/auth.json.haive-tmp'");
+  expect(call.cmd[2]).toContain(
+    `"$(wc -c < '/vol/auth.json.haive-tmp')" -eq ${Buffer.byteLength(content)}`,
+  );
+  expect(call.cmd[2]).toContain("chown 1000:1000 '/vol/auth.json.haive-tmp'");
+  expect(call.cmd[2]).toContain("chmod 600 '/vol/auth.json.haive-tmp'");
+  expect(call.cmd[2]).toContain("mv '/vol/auth.json.haive-tmp' '/vol/auth.json'");
+});
+
+it.each(['', 'short', 'oversized'])(
+  'refuses %s stdin without replacing the live file',
+  async (inputKind) => {
+    const content = randomBytes(24).toString('hex') + 'é';
+    const dir = mkdtempSync(join(tmpdir(), 'haive-volume-stdin-'));
+    try {
+      const target = join(dir, 'auth.json');
+      const prior = randomBytes(24).toString('hex');
+      writeFileSync(target, prior);
+      const run = vi.fn(async (options: Parameters<DockerRunner['run']>[0]) => {
+        const input =
+          inputKind === '' ? '' : inputKind === 'short' ? content.slice(0, -1) : content + 'x';
+        const result = spawnSync('sh', ['-c', options.cmd[2]!.replaceAll('/vol/', dir + '/')], {
+          input,
+        });
+        return { exitCode: result.status };
+      });
+      const runner = { volumeExists: async () => true, run } as unknown as DockerRunner;
+      expect(await writeVolumeFile('fixture-volume', 'auth.json', content, runner)).toBe(false);
+      expect(readFileSync(target, 'utf8') === prior).toBe(true);
+      expect(existsSync(target + '.haive-tmp')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

@@ -2244,21 +2244,28 @@ async function writeMcpFileIntoTaskVolumeUnlocked(
   if (!(await runner.volumeExists(taskVol))) return false;
 
   const relDir = containerPath.slice(0, containerPath.lastIndexOf('/'));
-  // No privilege drop here, unlike the two merges: this payload is one `printf` and the
+  // No privilege drop here, unlike the two merges: this payload is one stdin-fed `cat` and the
   // file is root-owned for the microseconds before the chown, where `rtk init` and a string
   // of `mcp add` calls hold it for seconds. The leading repair still runs, because a volume
   // an older task left root-owned would otherwise fail the write itself.
+  const tmp = `${containerPath}.haive-tmp`;
   const script = [
     'set -e',
+    // A failed cat or chown ends the script before mv: never leave MCP token bytes behind.
+    `t=${shellQuote(tmp)}`,
+    `trap 'rm -f -- "$t"' EXIT`,
     `mkdir -p ${shellQuote(relDir)}`,
     repairOwnership(home),
-    `printf '%s' ${shellQuote(content)} > ${shellQuote(containerPath)}`,
+    `cat > ${shellQuote(tmp)}`,
+    `[ "$(wc -c < ${shellQuote(tmp)})" -eq ${Buffer.byteLength(content)} ] || { rm -f ${shellQuote(tmp)}; exit 1; }`,
     `chown -R ${SANDBOX_UID}:${SANDBOX_GID} ${shellQuote(home)}`,
+    `mv ${shellQuote(tmp)} ${shellQuote(containerPath)}`,
   ].join('\n');
 
   const result = await runner.run({
     image: HELPER_IMAGE,
     cmd: ['sh', '-c', script],
+    stdinPrompt: content,
     mounts: [{ source: taskVol, target: home, readOnly: false }],
     entrypoint: '',
     user: 'root',

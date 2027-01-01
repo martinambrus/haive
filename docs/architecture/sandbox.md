@@ -314,7 +314,10 @@ known. No hold result is cached: every usage tick re-reads status and source, so
 lookup failure ends on the next successful read showing settlement, or after the copy is
 removed. A persistent lookup outage continues to hold until repaired; no age timeout rotates
 against work whose state cannot be established. The refresher still locks each credential
-scope and rotates each distinct user volume once.
+scope and rotates each distinct user volume once. The task-copy listing rejects timeout,
+spawn failure, signal termination and nonzero exit with `AuthVolumeListingError`, discarding
+partial output. The tick skips that login; a failed Test renewal returns an inconclusive
+result without storing `auth_expired`. Boot orphan reaping retains its best-effort listing.
 
 Grok copy admission (`ensureTaskAuthVolumes`, reached by `resolveAuthMounts`) waits up to
 30 seconds for that same `cliAuthScope` session lock. Refresh lists task copies and rechecks
@@ -455,6 +458,13 @@ possibly consumed and retain the fence. A failed same-token success clear is log
 fenced token is retried on the next usage tick even when the new access token is not due for
 refresh. Only a possibly consumed grant therefore asks for re-login on immediate admission;
 a later successful background refresh can also resolve that hold.
+
+The volume writer sends file content through the helper's stdin
+(`stdinPrompt`), using `cat` into the temporary file and checking its exact byte count
+before chown 1000:1000, chmod 600 and rename; credential JSON never enters the helper
+command arguments. The whole-file MCP volume writer also delivers its configuration through
+stdin, checks the byte count in a temporary file, and renames only a complete write. Both
+writers remove the temporary file and fail on a length mismatch, preserving the live file.
 
 Rollback of fix 9 restores uncapped retries and UUID archive retention. Removed older/partial
 archives cannot be restored by reverting code. No schema rollback is needed; keep fix 7's

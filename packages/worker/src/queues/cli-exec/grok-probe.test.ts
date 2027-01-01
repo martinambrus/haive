@@ -9,6 +9,7 @@ import { refreshExpiringCliCredentials } from '../../usage-window/credential-ref
 const f = vi.hoisted(() => ({
   held: false,
   liveCopy: false,
+  listFailure: false,
   credential: '',
   fence: 'none',
   refusal: null as string | null,
@@ -37,8 +38,15 @@ vi.mock('../../usage-window/token-source.js', () => ({
   },
   writeVolumeFile: (...args: unknown[]) => f.write(...args),
 }));
-vi.mock('../../sandbox/auth-volume-reaper.js', () => ({
-  listTaskAuthVolumes: async () => (f.liveCopy ? ['haive_cli_auth_task_dd682d32fe60_grok_0'] : []),
+vi.mock('../../sandbox/auth-volume-reaper.js', async (original) => ({
+  ...(await original<typeof import('../../sandbox/auth-volume-reaper.js')>()),
+  listTaskAuthVolumes: async () => {
+    if (f.listFailure) {
+      const { AuthVolumeListingError } = await import('../../sandbox/auth-volume-reaper.js');
+      throw new AuthVolumeListingError('exit');
+    }
+    return f.liveCopy ? ['haive_cli_auth_task_dd682d32fe60_grok_0'] : [];
+  },
 }));
 vi.mock('../../sandbox/login-destinations.js', () => ({
   watchLogin: async () => null,
@@ -102,6 +110,7 @@ beforeEach(() => {
   f.set.mockImplementation(() => ({ where: async () => undefined }));
   f.held = false;
   f.liveCopy = false;
+  f.listFailure = false;
   f.refusal = null;
   f.failAuthRead = null;
   f.fence = 'none';
@@ -304,4 +313,28 @@ it('D7 checks stored refusal before preparing the image', async () => {
   expect(f.inspect).not.toHaveBeenCalled();
   expect(f.acquire).not.toHaveBeenCalled();
   expect(f.fetch).not.toHaveBeenCalled();
+});
+
+it('a failed task-volume listing makes renewal inconclusive without storing auth_expired', async () => {
+  failFirstProbe();
+  f.listFailure = true;
+  const result = await probe();
+  expect(result.ok).toBe(false);
+  expect(result.authStatus).toBeUndefined();
+  expect(result.error).toContain('try Test again');
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(f.write).not.toHaveBeenCalled();
+  expect(f.set).not.toHaveBeenCalled();
+  expect(f.release).toHaveBeenCalledOnce();
+  expect(f.spawn).toHaveBeenCalledTimes(2);
+});
+
+it('logs the fixed listing failure reason for inconclusive Test renewal', async () => {
+  failFirstProbe();
+  f.listFailure = true;
+  await probe();
+  expect(f.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ listingReason: 'exit', reason: 'failed' }),
+    'Grok Test renewal inconclusive',
+  );
 });

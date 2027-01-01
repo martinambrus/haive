@@ -131,8 +131,12 @@ export async function writeVolumeFile(
   const tmp = `${target}.haive-tmp`;
   const script = [
     'set -e',
+    // A failed cat or chown ends the script before mv: never leave credential bytes behind.
+    `t=${shellQuote(tmp)}`,
+    `trap 'rm -f -- "$t"' EXIT`,
     `mkdir -p "$(dirname ${shellQuote(target)})"`,
-    `printf '%s' ${shellQuote(content)} > ${shellQuote(tmp)}`,
+    `cat > ${shellQuote(tmp)}`,
+    `[ "$(wc -c < ${shellQuote(tmp)})" -eq ${Buffer.byteLength(content)} ] || { rm -f ${shellQuote(tmp)}; exit 1; }`,
     `chown 1000:1000 ${shellQuote(tmp)}`,
     `chmod 600 ${shellQuote(tmp)}`,
     `mv ${shellQuote(tmp)} ${shellQuote(target)}`,
@@ -143,6 +147,7 @@ export async function writeVolumeFile(
     entrypoint: '',
     user: 'root',
     cmd: ['sh', '-c', script],
+    stdinPrompt: content,
     mounts: [{ source: vol, target: '/vol', readOnly: false }],
     timeoutMs: WRITE_TIMEOUT_MS,
   });
