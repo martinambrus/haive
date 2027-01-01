@@ -130,6 +130,12 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
+### T1068 · Parked audit bundle: statistics accuracy
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:47Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T795 (Files read headline shows "≈0" estimated tokens when only unweighted runs read files), T671 item 1 (aggregate tile prints zero check counts for a window recorded before checks were), T701 (admin unpriced-run inventory links to tasks the admin cannot open).
+
 ### T1067 · Adapter sign-in findings from the T1061 review
 
 status: open · lane: TASKS_01 (queued after T1064-T1066) · kind: fix · found: TASKS_02's T1061 review 2027-01-01
@@ -3257,7 +3263,7 @@ Measured at 360 px (`/cli-providers`, 289 px main column): every card's narrowes
 
 ### T795 · Files read headline shows "≈0" estimated tokens when only unweighted runs read files
 
-status: parked 2026-11-28 (session triage, low: honest by the report's rules, misleading at a glance) · resume at the next change to the Files read report or on a user report · kind: fix (UX) · found: #1409 live browser check 2026-11-28 · priority: P4
+status: parked 2026-11-28 (session triage, low: honest by the report's rules, misleading at a glance) · resume at the next change to the Files read report or on a user report · kind: fix (UX) · found: #1409 live browser check 2026-11-28 · priority: P4 · taken in T1068 (parked audit)
 
 Live check of #1409 (`/m/statistics?tab=tools`, repository T300-S 20261112-1927, preset all) at 1280/768/360 px passed: no page scroll, paths wrap, the provider table scrolls in its own box at 360 px. Data: 67 observable runs, 36 weighted, 69 file reads, 353,368 characters, Estimated tokens "≈0". Measured (counts only): all 69 reads come from 16 codex runs whose weight is unknown (codex weightedChars never recorded); the 36 weighted claude-code runs read 0 files. So the weighted-run sum is a true 0, but beside 69 reads and 353k characters it reads as "the reads cost nothing". Fix: when weighted runs read no file while unweighted runs did, show the headline as unknown with the reason ("no run with a known weight read a file"), not ≈0; keep the honesty rules in `packages/shared/src/stats/files-read.ts`. Also cosmetic: the provider table's native scrollbar renders light on the dark theme at 360 px.
 
@@ -3676,7 +3682,7 @@ status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; 
 
 ### T701 · Admin unpriced-run inventory links to tasks the admin may not own
 
-status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: review of #1245 · priority: P4
+status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: review of #1245 · priority: P4 · taken in T1068 (parked audit)
 
 The admin pricing page lists every invocation whose prompt tier is unknown, across all users, and links each to `/tasks/:id`. That route is owner-only, so on a multi-user install an admin who does not own the task gets "Task not found". Single-owner installs are unaffected. Fix when touched: show the owner, or link to an admin-readable invocation view. An invocation with no proof stays unknown without bounds by design: a finite envelope would trust token totals nothing proves complete.
 
@@ -4075,7 +4081,7 @@ status: parked (item 1 resolved 2026-11-15 in #1194, items 2-3 in #1202; the res
 
 ### T671 · FNF[check-run-records] · check-run recording lows, after #1170 (+8)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); item 8 partly verified live 2026-11-16 (capped run: one passed 08/test row, the task Tests tooltip shows it, an Off lint slot writes none); still owed: 08b rows (needs a fixture with a selective runner) and the Statistics "Time & cost report" for a completed task (the run ended failed at T692) · kind: fix · found: #1170 reviews 2026-11-14 · priority: P4
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); item 8 partly verified live 2026-11-16 (capped run: one passed 08/test row, the task Tests tooltip shows it, an Off lint slot writes none); still owed: 08b rows (needs a fixture with a selective runner) and the Statistics "Time & cost report" for a completed task (the run ended failed at T692) · kind: fix · found: #1170 reviews 2026-11-14 · priority: P4 · items 1 in T1068 (parked audit)
 
 Reviews in `.claude/tmp/codex-run/TC2-S/` (review-2.md, review-3.md).
 
