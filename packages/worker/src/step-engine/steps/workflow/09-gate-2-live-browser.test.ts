@@ -277,6 +277,37 @@ function navigationControls(exec: typeof m.runnerExec) {
     },
   );
 
+  it.each([undefined, 'failed'])(
+    'keeps the load failure code in the gate, log and fix diagnosis (%s)',
+    async (navigation) => {
+      const code = 'net::ERR_CONNECTION_REFUSED';
+      exec.mockResolvedValueOnce({
+        exitCode: 0,
+        output: JSON.stringify({
+          navigation,
+          passed: false,
+          httpStatus: null,
+          consoleErrors: [`Navigation failed: ${code} at https://private.invalid`],
+          networkErrors: [],
+        }),
+      });
+      const detected = await detect();
+      const form = formWithPassingChecks(detected);
+      expect.soft(JSON.stringify(form.infoSections)).toContain(code);
+      expect.soft(JSON.stringify(warn.mock.calls)).toContain(code);
+      const output = await rejectGate(detected);
+      expect.soft(output.runtimeErrors).toContain(code);
+      expect.soft(gate2VerifyApprovalStep.restartLoop!.evaluate(output)?.diagnosis).toContain(code);
+      expect(JSON.stringify([warn.mock.calls, form.infoSections, output])).not.toContain(
+        'private.invalid',
+      );
+      expect(detected.liveBrowser?.available).toBe(true);
+      expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+        default: 'reject',
+      });
+    },
+  );
+
   it('keeps diagnostics when navigation succeeds but the page reports errors', async () => {
     const errors = { consoleErrors: ['script error'], networkErrors: ['missing resource'] };
     exec.mockResolvedValueOnce({

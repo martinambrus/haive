@@ -106,7 +106,8 @@ async function run() {
     } catch (err) {
       navigation = err instanceof puppeteer.TimeoutError ? 'timeout' : 'failed';
       if (navigation === 'timeout') httpStatus = documentStatus;
-      consoleMessages.push({ level: 'error', text: 'Navigation failed: ' + err.message });
+      // Keep the cause even when the page already filled the console error budget.
+      consoleMessages.unshift({ level: 'error', text: 'Navigation failed: ' + err.message });
     }
 
     const title = await page.title().catch(() => null);

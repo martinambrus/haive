@@ -604,14 +604,20 @@ function liveBrowserAfterNavigation(
     report.httpStatus === 0 ||
     (!report.passed && !report.httpStatus && !consoleErrors.length && !networkErrors.length)
   ) {
+    // Puppeteer can append the full URL. Only carry the Chromium error code.
+    const failure = report.navigation === 'failed' ? consoleErrors[0] : legacyFailure;
+    const code = failure?.match(/^Navigation failed: (net::ERR_[A-Z0-9_]{1,80})\b/)?.[1];
     ctx.logger.warn(
-      { taskId: ctx.taskId, exitCode: nav.exitCode },
+      { taskId: ctx.taskId, exitCode: nav.exitCode, code },
       'gate-2 browser navigation failed',
     );
     return {
       ...desktop,
       probeStatus: 'failed',
-      reason: 'Browser navigation failed before the requested page could be verified.',
+      ...(code && { consoleErrors: [`Navigation failed: ${code}`] }),
+      reason: code
+        ? `Browser navigation failed: ${code}`
+        : 'Browser navigation failed before the requested page could be verified.',
     };
   }
   return { ...desktop, consoleErrors, networkErrors };
