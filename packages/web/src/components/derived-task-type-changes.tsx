@@ -141,6 +141,7 @@ export function DerivedTaskTypeChanges({
               id: `operation-${index}`,
               type: 'select',
               label: 'Operation',
+              default: 'remove',
               options: [
                 { value: 'remove', label: 'Remove' },
                 { value: 'insertAfter', label: 'Insert after' },
