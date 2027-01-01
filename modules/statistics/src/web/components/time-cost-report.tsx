@@ -45,6 +45,7 @@ export function reportTestSuite(r: TestChecks) {
 }
 export function reportCheckCoverage(r: TestChecks) {
   const c = r.testCheckCounts;
+  if (!Object.values(c).some((n) => n > 0)) return undefined;
   return `Pass share: ${formatSampledRatio(r.testPassShare)} · ${c.passed} passed · ${c.failed} failed · ${c.not_run} not run · ${c.running + c.interrupted} incomplete (${c.running} running, ${c.interrupted} interrupted)`;
 }
 function Tile({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -65,6 +66,10 @@ export function TimeCostReport({
   MarkdownView: HostMarkdownView;
 }) {
   const t = report.totals;
+  const totalCoverage = reportCheckCoverage(t);
+  const recording = report.recordingStartedAt
+    ? `Recording began ${report.recordingStartedAt.slice(0, 10)} (UTC)`
+    : 'Recording start unavailable';
   const money = (usd: number | null) => (usd === null ? '—' : formatCost(usd, report.costDisplay));
   const apiRates = (r: {
     realUsd: number | null;
@@ -91,7 +96,11 @@ export function TimeCostReport({
         <Tile
           label="Test suite runs"
           value={reportTestSuite(t)}
-          hint={`${reportCheckCoverage(t)}. Suite time can include agent-slot wait and the 08b post-failure enumerate probe. ${report.recordingStartedAt ? `Recording began ${report.recordingStartedAt.slice(0, 10)} (UTC)` : 'Recording start unavailable'}`}
+          hint={
+            totalCoverage
+              ? `${totalCoverage}. Suite time can include agent-slot wait and the 08b post-failure enumerate probe. ${recording}`
+              : recording
+          }
         />
         <Tile
           label="Workflow work"
@@ -166,9 +175,7 @@ export function TimeCostReport({
             </thead>
             <tbody>
               {report.rows.map((r) => {
-                const coverage = Object.values(r.testCheckCounts).some((n) => n > 0)
-                  ? reportCheckCoverage(r)
-                  : undefined;
+                const coverage = reportCheckCoverage(r);
                 return (
                   <tr key={r.taskId} className="border-t border-neutral-800 align-top">
                     <td className="break-words px-1 py-3 [overflow-wrap:anywhere]">
