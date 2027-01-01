@@ -55,6 +55,8 @@ export function TaskClaims({
 }) {
   const [snapshot, setSnapshot] = useState<{
     taskId: string;
+    fetchedAt: Date;
+    stale: boolean;
     claims: TaskClaimView[];
     park: TaskClaimParkView | null;
   } | null>(null);
@@ -77,12 +79,20 @@ export function TaskClaims({
           if (mounted)
             setSnapshot({
               taskId,
+              fetchedAt: new Date(),
+              stale: false,
               claims: Array.isArray(data.claims) ? data.claims : [],
               park: data.park ?? null,
             });
         })
         .catch(() => {
           // Retain the last snapshot until a successful refetch replaces it.
+          if (mounted)
+            setSnapshot((previous) =>
+              previous?.taskId === taskId && !previous.stale
+                ? { ...previous, stale: true }
+                : previous,
+            );
         })
         .finally(() => {
           busy = false;
@@ -95,8 +105,9 @@ export function TaskClaims({
       clearInterval(timer);
     };
   }, [taskId, revision, liveStep?.claimWaitId, liveStep?.claimParkState]);
-  const claims = snapshot?.taskId === taskId ? snapshot.claims : [];
-  const candidate = snapshot?.taskId === taskId ? snapshot.park : null;
+  const current = snapshot?.taskId === taskId ? snapshot : null;
+  const claims = current?.claims ?? [];
+  const candidate = current?.park;
   const park =
     active &&
     candidate &&
@@ -261,6 +272,13 @@ export function TaskClaims({
               Refresh
             </button>
           </div>
+          {current?.stale && (
+            <div role="status" className="mt-2 text-amber-300">
+              <MarkdownView
+                body={`Could not refresh. Showing data from ${current.fetchedAt.toLocaleString()}.`}
+              />
+            </div>
+          )}
           <MarkdownView body="File overlaps describe other in-flight work. Shared components provide context." />
           <ul className="mt-3 space-y-3">
             {claims.map((claim, index) => (
