@@ -189,6 +189,7 @@ function fakeDb(opts: {
   noRepo?: boolean;
   finalized?: boolean;
   started?: boolean;
+  claudeKey?: boolean;
   codex?: boolean;
   museCode?: boolean;
   /** The task returned with each read of the run. */
@@ -229,7 +230,9 @@ function fakeDb(opts: {
                   name: 'codex',
                   authMode: 'subscription',
                 }
-              : null,
+              : opts.claudeKey
+                ? { id: 'provider', name: 'claude-code', userId: base.userId, authMode: 'api_key' }
+                : null,
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -381,6 +384,15 @@ beforeEach(() => {
   stubs.cleanupScratch.mockReset().mockResolvedValue(false);
   stubs.resolveGitEnv.mockReset().mockResolvedValue({});
   stubs.publishCliExit.mockClear();
+});
+
+it('uses the invocation provider mode for the saved authentication hint', async () => {
+  const { db, writes } = fakeDb({ claudeKey: true });
+  stubs.executeByKind.mockResolvedValue({ ...ok, exitCode: 1, streamFailureClass: 'auth' });
+  await handleCliExecJob(db, { ...base, cliProviderId: 'provider' });
+  const saved = runWrites(writes).find((w) => w.set.exitCode === 1)?.set.errorMessage;
+  expect(saved).toContain('API key');
+  expect(saved).not.toMatch(/log in/i);
 });
 
 const knowledgeJob = {

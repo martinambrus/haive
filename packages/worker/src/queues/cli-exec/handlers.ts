@@ -795,7 +795,7 @@ async function runCliExecJob(
     const durationMs = Date.now() - startedAt;
 
     const providerName = await resolveProviderNameForPayload(db, payload);
-    const finalErrorMessage = interpretCliFailure(result, providerName);
+    const finalErrorMessage = interpretCliFailure(result, providerName, row.cliProvider?.authMode);
 
     // A codex run that found its app-server transport broken sends the rest of this task back to
     // `codex exec` for that provider, so no later dispatch builds app-server again — including the

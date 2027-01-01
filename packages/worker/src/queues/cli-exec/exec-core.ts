@@ -58,7 +58,8 @@ import { ownedHelperRunner } from '../../sandbox/owned-helper-runner.js';
 import type { OwnedSandboxResources } from '../../sandbox/owned-resources.js';
 import { loopbackForwardSetup } from '../../sandbox/loopback-forward.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
-import type { CliCommandSpec } from '../../cli-adapters/types.js';
+import { apiKeyHint } from '../../cli-adapters/api-key-hint.js';
+import type { CliAuthMode, CliCommandSpec } from '../../cli-adapters/types.js';
 import {
   type CliExecutionResult,
   type CliSpawner,
@@ -147,10 +148,8 @@ const PROVIDER_HAIVE_LOGIN: ReadonlySet<string> = new Set(['antigravity', 'claud
 
 // Auth hints the three maps above cannot express, keyed by provider name.
 //
-// grok needs one for two compounding reasons. It supports BOTH an XAI_API_KEY
-// secret and an in-Haive device login, and this builder only receives a provider
-// NAME, so it cannot tell which mode the failing row used — neither the api-key
-// map nor the Haive-login set is right on its own. And grok collapses "not logged
+// Keep both routes for subscription rows and callers without an auth mode.
+// Grok supports an XAI_API_KEY secret and an in-Haive device login. It collapses "not logged
 // in", "key rejected" and "account out of credits" into a single "Not signed in"
 // string: measured on a real failure whose own init line reported
 // `apiKeySource: "user"` (the key WAS supplied and used) yet still errored with it.
@@ -178,6 +177,7 @@ const PROVIDER_AUTH_HINT_OVERRIDES: Record<string, string> = {
 export function interpretCliFailure(
   result: ExecutionOutcome,
   providerName: string | null,
+  authMode?: CliAuthMode,
 ): string | null {
   const existing = result.errorMessage ?? null;
   // agy (antigravity) swallows provider-fatal errors to its own log file and ALWAYS
@@ -193,7 +193,12 @@ export function interpretCliFailure(
   ) {
     const agy = classifyAntigravityDiagnostic(result.providerDiagnosticLog ?? null);
     if (agy) {
-      return buildProviderFatalMessage(agy.class, providerName, formatAuthDetail(agy.detail));
+      return buildProviderFatalMessage(
+        agy.class,
+        providerName,
+        formatAuthDetail(agy.detail),
+        authMode,
+      );
     }
   }
   // A refusal is a 200 reply the CLI can exit 0 on, so it alone is classified there.
@@ -247,6 +252,7 @@ export function interpretCliFailure(
     fatalClass,
     providerName,
     formatAuthDetail(existing),
+    authMode,
     result.streamErrorCode,
   );
 }
@@ -276,13 +282,19 @@ function buildProviderFatalMessage(
   fatalClass: ProviderFatalClass,
   providerName: string | null,
   detail: string,
+  authMode?: CliAuthMode,
   streamErrorCode?: string,
 ): string {
   if (fatalClass === 'auth') {
+    const accountHint = accountActionHintFromStreamErrorCode(streamErrorCode);
+    // The CLI excerpt can itself tell a key user to run /login. Keep the specific
+    // account action when the stream identifies one, and omit that conflicting advice.
+    if (authMode === 'api_key') {
+      return `${PROVIDER_FATAL_HEADLINES.auth} — ${accountHint ?? apiKeyHint(providerName)}, then retry this step.`;
+    }
     const override = providerName ? PROVIDER_AUTH_HINT_OVERRIDES[providerName] : null;
     const apiKeyName = providerName ? PROVIDER_API_KEY_HINTS[providerName] : null;
     const loginCmd = providerName ? PROVIDER_LOGIN_HINTS[providerName] : null;
-    const accountHint = accountActionHintFromStreamErrorCode(streamErrorCode);
     const hint = accountHint
       ? `${accountHint}, then retry this step`
       : override

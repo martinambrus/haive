@@ -34,6 +34,37 @@ describe('interpretCliFailure', () => {
     }
   });
 
+  it.each(['claude-code', 'codex', 'grok', 'zai'])(
+    'points a %s key row at its API key on text and stream auth failures',
+    (name) => {
+      for (const result of [
+        outcome({ rawOutput: 'Unauthorized 401' }),
+        outcome({
+          streamFailureClass: 'auth',
+          streamErrorCode: 'authentication_failed',
+          errorMessage: 'Not logged in · Please run /login',
+        }),
+      ]) {
+        const msg = interpretCliFailure(result, name, 'api_key');
+        expect(msg).toMatch(/CLI authentication failed .*check.*API key/i);
+        expect(msg).not.toMatch(/sign in|log ?in/i);
+        if (name === 'grok') expect(msg).toContain('credits');
+        if (name === 'codex') expect(msg).toContain('gateway');
+      }
+    },
+  );
+
+  it('keeps account actions ahead of key advice and preserves subscription login guidance', () => {
+    const held = outcome({ streamFailureClass: 'auth', streamErrorCode: 'account_on_hold' });
+    expect(interpretCliFailure(held, 'claude-code', 'api_key')).toContain('account action');
+    const failed = outcome({ streamFailureClass: 'auth' });
+    for (const name of ['claude-code', 'codex', 'grok']) {
+      expect(interpretCliFailure(failed, name, 'subscription')).toBe(
+        interpretCliFailure(failed, name),
+      );
+    }
+  });
+
   it('detects 401 in raw stdout and points claude-code at the Haive providers page', () => {
     const result = outcome({
       rawOutput:
@@ -127,9 +158,9 @@ describe('interpretCliFailure', () => {
     expect(msg).not.toMatch(/re-authenticate your CLI in your terminal/);
   });
 
-  it('covers both grok auth modes, since the classifier only sees a provider name', () => {
-    // grok takes either a secret or an in-Haive device login and this code path never
-    // learns which the failing row used, so the hint has to name both routes.
+  it('covers both grok auth modes when the caller has only a provider name', () => {
+    // grok takes either a secret or an in-Haive device login and a caller without
+    // the row cannot tell which the failing run used.
     const msg = interpretCliFailure(outcome({ rawOutput: GROK_NOT_SIGNED_IN }), 'grok');
     expect(msg).toMatch(/Haive providers page/);
   });
