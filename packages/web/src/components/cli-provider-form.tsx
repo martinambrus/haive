@@ -242,10 +242,16 @@ function formSecrets(
   return merged;
 }
 
-/** Empty values represent stored names; every typed value uses the API's schema. */
+/** Empty values represent stored names; every typed value uses the API's schema and its
+ *  endpoint-name refusal, so a save the API would refuse sends nothing. */
 function validateFormSecrets(envVarsText: string, secretsText: string, moves = false): void {
   for (const [secretName, value] of Object.entries(formSecrets(envVarsText, secretsText, moves))) {
     if (value.length === 0) continue;
+    if (isEndpointEnvName(secretName)) {
+      throw new Error(
+        `${secretName} chooses where the CLI connects: set it as an environment variable, not as a secret`,
+      );
+    }
     const parsed = setCliProviderSecretRequestSchema.safeParse({ secretName, value });
     if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
   }

@@ -626,6 +626,16 @@ it('sends an ordinary save with a generated secret', async () => {
   });
 });
 
+it('refuses an endpoint name typed as a secret before deleting a removed one', async () => {
+  await mountRead();
+  type(`ANTHROPIC_BASE_URL=${secretValue()}`);
+  await press('Save');
+  expect(h.patch).not.toHaveBeenCalled();
+  expect(h.post).not.toHaveBeenCalled();
+  expect(h.delete).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('ANTHROPIC_BASE_URL chooses where the CLI connects');
+});
+
 it.each(['HTTPS_PROXY', 'https_proxy', 'DOCKER_HOST', 'GODEBUG'])(
   'refuses docker client secret name %s before any save request',
   async (name) => {
