@@ -5,6 +5,7 @@ import { preReportGate } from '../_pre-report-gate.js';
 import {
   phase0b5SpecQualityStep,
   resolveReviewResult,
+  parseScopeQuestions,
   parseSpecQualityOutput,
   type SpecQualityApply,
 } from './05-phase-0b5-spec-quality.js';
@@ -13,6 +14,36 @@ import type { StepContext, StepApplyArgs, StepLoopPassRecord } from '../../step-
 const ctx = { logger: { info: () => {} } } as unknown as StepContext;
 
 describe('spec correction scope boundary', () => {
+  const draft = '{"amendedSpec":"Draft change","scopeQuestions":["Draft?"]}\n';
+
+  it('discards draft questions after an invalid final report', () => {
+    expect(parseScopeQuestions(draft + '{"scopeQuestions":[42]}')).toEqual([]);
+  });
+
+  it('uses the final questions after a draft', () => {
+    expect(parseScopeQuestions(draft + '{"scopeQuestions":[" Final? "]}')).toEqual(['Final?']);
+  });
+
+  it('keeps the questions when a supplementary block follows', () => {
+    expect(parseScopeQuestions(draft + '{"accepted":["a"]}')).toEqual(['Draft?']);
+  });
+
+  it.each([
+    ['{"amendedSpec":"Final change","scopeQuestions":[]}', 'Final change'],
+    ['{"scopeQuestions":[]}', 'Original'],
+    ['{"amendedSpec":"Unsafe change","scopeQuestions":[42]}', 'Original'],
+  ])('takes the amendment and questions from one report (%#)', async (final, spec) => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+      llmOutput: draft + final,
+    } as never);
+    expect(out).toMatchObject({ spec, verdict: 'NEEDS_REVISION' });
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
   it('preserves the original draft and stops automatic correction for a conflicting decision', async () => {
     const questions = ['May Navigation be removed despite the preserve-permissions constraint?'];
     const out = await phase0b5SpecQualityStep.apply(ctx, {
