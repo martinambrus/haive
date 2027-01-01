@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
@@ -15,6 +16,7 @@ vi.mock('../src/middleware/auth.js', () => ({
 }));
 
 import { Hono } from 'hono';
+import { logger } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { RTK_ENABLED_UNIT, claimFileName, conflictSide } from '@haive/shared/project-state';
@@ -423,10 +425,17 @@ describe('POST /repos/:id/project-state/conflicts/:conflictId', () => {
   });
 
   it('is a 502 with nothing said of the cause when the job fails', async () => {
-    h.resolve.mockRejectedValue(new Error('connect ECONNREFUSED 10.0.0.5:6379'));
+    using warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const sentinel = 'conflict-stderr-sentinel';
+    h.resolve.mockRejectedValue(new Error(sentinel));
     const res = await post(PENDING, { answer: 'keep_mine' });
     expect(res.status).toBe(502);
-    expect(JSON.stringify(await res.json())).not.toContain('10.0.0.5');
+    expect(await res.text()).not.toContain(sentinel);
+    expect(inspect(warn.mock.calls, { depth: null })).not.toContain(sentinel);
+    expect(warn).toHaveBeenCalledWith(
+      { repositoryId: REPO, conflictId: PENDING, cause: { name: 'Error' } },
+      expect.any(String),
+    );
   });
 
   it('is a 404 for another user’s repository and never reaches the worker', async () => {

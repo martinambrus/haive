@@ -59,7 +59,10 @@ export async function observeCheckoutBranchForReset(
       }),
     ]);
   } catch (err) {
-    logger.warn({ err, repositoryId }, 'reset checkout branch is unknown: observation failed');
+    logger.warn(
+      { repositoryId, cause: safeErrorDetails(err) },
+      'reset checkout branch is unknown: observation failed',
+    );
     return null;
   } finally {
     clearTimeout(timer);

@@ -212,6 +212,16 @@ it('says the saved tokens were deleted when a sign-out removed no volume', () =>
   );
 });
 
+it('explains a missing provider and handles older failures without an empty volume list', () => {
+  const legacy = { ok: false, removed: [], failed: [] };
+  expect(signOutSummary({ ...legacy, reason: 'provider_not_found' })).toBe(
+    'Sign-out failed. Provider not found.',
+  );
+  expect(signOutSummary(legacy)).toBe(
+    'Sign-out failed. Check the account status before trying again.',
+  );
+});
+
 it('says a failed sign-out left the saved login and status as they were', () => {
   const tail =
     ' The saved login tokens and the recorded login status were left as they were; try again once that is resolved.';

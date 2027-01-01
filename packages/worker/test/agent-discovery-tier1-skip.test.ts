@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   agentDiscoveryStep,
   injectMissingTier1Specialists,
@@ -25,18 +25,26 @@ const inventory = (names: string[]): TechInventory => ({
 });
 
 describe('injectMissingTier1Specialists', () => {
-  it('keeps the fallback specialist without crediting an unreadable reply', () => {
-    const form = agentDiscoveryStep.form!(
-      {} as never,
-      { candidates: [], framework: null, language: null, __techInventory: inventory(['symfony']) },
-      'no json here',
-    )!;
-    expect(form.fields[0]).toMatchObject({
-      options: [{ value: 'symfony-specialist' }],
-      defaults: ['symfony-specialist'],
-    });
-    expect(JSON.stringify(form)).not.toContain('AI-suggested');
-  });
+  it.each(['no json here', { error: 'unreadable-agent-sentinel' }])(
+    'keeps the fallback specialist without crediting an unreadable reply (#%#)',
+    (reply) => {
+      const form = agentDiscoveryStep.form!(
+        { logger: { warn: vi.fn() } } as never,
+        {
+          candidates: [],
+          framework: null,
+          language: null,
+          __techInventory: inventory(['symfony']),
+        },
+        reply,
+      )!;
+      expect(form.fields[0]).toMatchObject({
+        options: [{ value: 'symfony-specialist' }],
+        defaults: ['symfony-specialist'],
+      });
+      expect(JSON.stringify(form)).not.toContain('AI-suggested');
+    },
+  );
 
   it('still fills a row the model never ruled on — the net it has always been', () => {
     const candidates: never[] = [];

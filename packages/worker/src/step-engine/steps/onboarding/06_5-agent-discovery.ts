@@ -821,14 +821,13 @@ export interface AgentParseDiagnostic {
 }
 
 interface ParseAgentBodyOpts {
-  /** When true (post-jsonrepair), reject results where every field is wrong
-   *  shape (e.g. `predefined` came back as a string from a salvaged garbage
-   *  fragment). For strict-parse callers, accept normalised empty defaults. */
+  /** Discovery and repair need at least one recognizable suggestion field before
+   *  filling in defaults. The standalone parser also accepts older empty objects. */
   rejectAllWrongShapes?: boolean;
 }
 
 function parseAgentBody(
-  candidate: string,
+  candidate: unknown,
   opts: ParseAgentBodyOpts = {},
 ): {
   predefined: Record<string, boolean>;
@@ -839,27 +838,26 @@ function parseAgentBody(
    *  where the deterministic signal and the verdict disagree — see the prompt rule. */
   kept: SkippedInventoryRow[];
 } | null {
-  const obj = JSON.parse(candidate) as Record<string, unknown>;
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null;
+  const obj = candidate as Record<string, unknown>;
   const predefinedIsObject =
     obj.predefined !== undefined &&
     obj.predefined !== null &&
     typeof obj.predefined === 'object' &&
     !Array.isArray(obj.predefined);
   const customIsArray = Array.isArray(obj.custom);
-  if (opts.rejectAllWrongShapes) {
-    // jsonrepair on garbage like `{"predefined": not-json-here` returns
-    // `{ predefined: "not-json-here" }`. Decline when nothing parsed cleanly.
-    const predefinedAbsent = obj.predefined === undefined;
-    const customAbsent = obj.custom === undefined;
-    const predefinedWrong = !predefinedAbsent && !predefinedIsObject;
-    const customWrong = !customAbsent && !customIsArray;
-    const nothingValid = (predefinedAbsent || predefinedWrong) && (customAbsent || customWrong);
-    if (nothingValid) return null;
-  }
+  // jsonrepair on garbage like `{"predefined": not-json-here` returns
+  // `{ predefined: "not-json-here" }`. Decline when nothing parsed cleanly.
+  if (opts.rejectAllWrongShapes && !predefinedIsObject && !customIsArray) return null;
   return {
     predefined: predefinedIsObject ? (obj.predefined as Record<string, boolean>) : {},
-    custom: customIsArray ? (obj.custom as LlmAgentSuggestion[]) : [],
+    // Only object entries are suggestions; a null or string entry would break the merge.
+    custom: customIsArray
+      ? (obj.custom as unknown[]).filter(
+          (entry): entry is LlmAgentSuggestion =>
+            !!entry && typeof entry === 'object' && !Array.isArray(entry),
+        )
+      : [],
     skipped: parseSkipped(obj.skipped),
     declined: parseSkipped(obj.declined),
     kept: parseSkipped(obj.kept),
@@ -894,7 +892,10 @@ function parseSkipped(raw: unknown): SkippedInventoryRow[] {
   return out;
 }
 
-export function parseLlmAgentOutputWithDiagnostic(raw: string): {
+export function parseLlmAgentOutputWithDiagnostic(
+  raw: string,
+  opts: ParseAgentBodyOpts = {},
+): {
   // `skipped`/`declined` are the rejection channels parseAgentBody already returns; naming
   // them here is what lets a typed caller read them at all.
   result: {
@@ -918,8 +919,10 @@ export function parseLlmAgentOutputWithDiagnostic(raw: string): {
   for (const candidate of [extractFencedJson(raw), greedy?.[1], lazy?.[1]]) {
     if (!candidate) continue;
     try {
-      const result = parseAgentBody(candidate);
-      return { result, diagnostic: null };
+      const result = parseAgentBody(JSON.parse(candidate), opts);
+      // A quoted fragment of another shape (`{"type":"module"}` in prose) must not hide the
+      // answer in a later fence: under strict shapes, keep looking.
+      if (result || !opts.rejectAllWrongShapes) return { result, diagnostic: null };
     } catch (strictErr) {
       const message = strictErr instanceof Error ? strictErr.message : String(strictErr);
       const pos = parseInt((message.match(/position (\d+)/) ?? [])[1] ?? '0', 10);
@@ -938,7 +941,7 @@ export function parseLlmAgentOutputWithDiagnostic(raw: string): {
     if (!candidate) continue;
     try {
       const repaired = jsonrepair(candidate);
-      const result = parseAgentBody(repaired, { rejectAllWrongShapes: true });
+      const result = parseAgentBody(JSON.parse(repaired), { rejectAllWrongShapes: true });
       if (result) {
         lastError = lastError ? { ...lastError, repaired: true } : null;
         return { result, diagnostic: lastError };
@@ -1115,22 +1118,13 @@ function readAgentReply(llmOutput: unknown) {
     llmOutput && typeof llmOutput === 'object' && 'result' in llmOutput
       ? llmOutput.result
       : llmOutput;
-  if (typeof extracted === 'string') {
-    const parsed = parseLlmAgentOutputWithDiagnostic(extracted);
-    // A reply with no JSON can fail without a diagnostic. The form and retry gate need the same verdict.
-    return { ...parsed, parseFailed: extracted.trim() !== '' && parsed.result === null };
-  }
-  const result = extracted as
-    | {
-        predefined: Record<string, boolean>;
-        custom: LlmAgentSuggestion[];
-        skipped?: SkippedInventoryRow[];
-        declined?: SkippedInventoryRow[];
-        kept?: SkippedInventoryRow[];
-      }
-    | null
-    | undefined;
-  return { result, diagnostic: null, parseFailed: false };
+  // A missing invocation is a scan-only run. Even a blank reply from a CLI used an attempt.
+  const opts = { rejectAllWrongShapes: true };
+  const parsed =
+    typeof extracted === 'string'
+      ? parseLlmAgentOutputWithDiagnostic(extracted, opts)
+      : { result: parseAgentBody(extracted, opts), diagnostic: null };
+  return { ...parsed, parseFailed: llmOutput != null && parsed.result === null };
 }
 
 function enrichCandidates(
@@ -1403,6 +1397,8 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
           ? 'agent-discovery: strict JSON.parse failed but jsonrepair salvaged the suggestions'
           : 'agent-discovery: LLM output failed JSON.parse and jsonrepair could not recover',
       );
+    } else if (parseFailed) {
+      ctx.logger.warn({ repaired: false }, 'agent-discovery: no readable suggestions in the reply');
     }
 
     // Pre-selected whatever the model says, because workflow steps name them directly
@@ -1469,7 +1465,8 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
 
   async apply(ctx, args): Promise<AgentDiscoveryApply> {
     const detected = args.detected as AgentDiscoveryDetect;
-    const enriched = enrichCandidates(detected, readAgentReply(args.llmOutput).result);
+    const { result } = readAgentReply(args.llmOutput);
+    const enriched = enrichCandidates(detected, result);
 
     // Strip transient fields
     delete (detected as unknown as Record<string, unknown>).__fileTree;
@@ -1485,7 +1482,7 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
       {
         acceptedCount: acceptedList.length,
         declinedCount: declinedList.length,
-        llmEnriched: args.llmOutput != null,
+        llmEnriched: result !== null,
       },
       'agent discovery apply complete',
     );

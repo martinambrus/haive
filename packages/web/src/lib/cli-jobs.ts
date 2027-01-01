@@ -25,6 +25,10 @@ export function signOutSummary(result: SignOutResult): string {
     return 'Sign-out result is no longer available. Check the account status before trying again.';
   if (result.superseded)
     return 'Sign-out skipped because you signed in again. Your current login was kept.';
+  if (!result.ok && result.failed.length === 0)
+    return result.reason === 'provider_not_found'
+      ? 'Sign-out failed. Provider not found.'
+      : 'Sign-out failed. Check the account status before trying again.';
   if (!result.ok)
     return `Failed: ${result.failed.map((f) => `${f.name} (${f.stderr})`).join('; ')}. The saved login tokens and the recorded login status were left as they were; try again once that is resolved.`;
   if (result.removed.length > 0) return `Removed: ${result.removed.join(', ')}`;

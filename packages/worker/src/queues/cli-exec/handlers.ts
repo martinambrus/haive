@@ -2004,10 +2004,8 @@ async function runSignOutJob(
     provider = await db.query.cliProviders.findFirst({
       where: eq(schema.cliProviders.id, payload.providerId),
     });
-    if (!provider) return { ok: false, removed: [], failed: [] };
-    if (provider.userId !== payload.userId) {
-      return { ok: false, removed: [], failed: [] };
-    }
+    if (!provider || provider.userId !== payload.userId)
+      return { ok: false, reason: 'provider_not_found', removed: [], failed: [] };
 
     lockedScope = cliAuthScope(provider);
     release = await tryCliAuthLock(db, lockedScope);
@@ -2067,7 +2065,7 @@ async function runSignOutJob(
       where: eq(schema.cliProviders.id, payload.providerId),
     });
     if (!provider || provider.userId !== payload.userId)
-      return { ok: false, removed: [], failed: [] };
+      return { ok: false, reason: 'provider_not_found', removed: [], failed: [] };
     // A settings change between the read above and the lock moved the row to another scope:
     // retry under that scope's lock rather than remove its volumes under this one.
     if (cliAuthScope(provider) !== lockedScope) {

@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { schema } from '@haive/database';
-import { logger } from '@haive/shared';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
 import {
   PROJECT_STATE_ANSWERS,
   conflictBody,
@@ -150,7 +150,10 @@ projectStateConflictRoutes.post(
     try {
       result = await resolveProjectStateConflict({ repositoryId, userId, conflictId, answer });
     } catch (err) {
-      logger.warn({ err, repositoryId, conflictId }, 'project state conflict answer failed');
+      logger.warn(
+        { repositoryId, conflictId, cause: safeErrorDetails(err) },
+        'project state conflict answer failed',
+      );
       throw new HttpError(
         502,
         'Could not confirm the answer was applied. Reload to see where it stands, then answer again if it is still asked.',

@@ -78,9 +78,17 @@ describe('06_5 agent discovery form after pre-form retries', () => {
   const detected = { candidates: [], framework: null, language: null };
   const llm = agentDiscoveryStep.llm!;
 
-  it.each(['plain', 'fenced'])('explains an unreadable %s reply after the last attempt', (kind) => {
-    const output = randomBytes(8).toString('hex');
-    const reply = kind === 'plain' ? output : { result: '```json\n!' + output + '\n```' };
+  const output = randomBytes(8).toString('hex');
+  it.each([
+    ['plain', output],
+    ['fenced', { result: '```json\n!' + output + '\n```' }],
+    ['empty', ''],
+    ['blank wrapper', { result: '  \n' }],
+    ['wrong object', { error: output }],
+    ['wrong raw JSON', JSON.stringify({ error: output })],
+    ['wrong fields', { predefined: output, custom: {} }],
+    ['array', [output]],
+  ] as const)('explains an unreadable %s reply after the last attempt', (_kind, reply) => {
     expect(llm.shouldRetryPreForm!(reply)).toBe(true);
     const warn = vi.fn();
     const form = agentDiscoveryStep.form!({ logger: { warn } } as never, detected, reply)!;
@@ -90,10 +98,36 @@ describe('06_5 agent discovery form after pre-form retries', () => {
     expect(form.description).toContain('Retry');
     expect(form.description).toContain('continue without');
     expect(form.description).not.toContain('recommended by AI');
+    expect(warn).toHaveBeenCalledOnce();
     expect(JSON.stringify([form, warn.mock.calls])).not.toContain(output);
   });
 
-  it.each([undefined, '', '{"predefined":{},"custom":[]}', agentCorruptBody])(
+  it.each([
+    [output, false],
+    [{ error: output }, false],
+    [null, false],
+    [{ predefined: { reviewer: true } }, true],
+    [agentCorruptBody, true],
+  ] as const)(
+    'reports enrichment only for readable suggestions (#%#)',
+    async (llmOutput, llmEnriched) => {
+      const info = vi.fn();
+      const result = await agentDiscoveryStep.apply({ logger: { info } } as never, {
+        detected: { ...detected },
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+        llmOutput,
+      });
+      expect(info).toHaveBeenCalledWith(
+        expect.objectContaining({ llmEnriched }),
+        expect.any(String),
+      );
+      expect(JSON.stringify([result, info.mock.calls])).not.toContain(output);
+    },
+  );
+
+  it.each([undefined, null, { custom: [] }, '{"predefined":{},"custom":[]}', agentCorruptBody])(
     'does not report exhausted retries for missing, valid or repaired replies (#%#)',
     (reply) => {
       expect(llm.shouldRetryPreForm!(reply)).toBe(false);
@@ -116,6 +150,19 @@ describe('parseLlmAgentOutputWithDiagnostic — jsonrepair salvage', () => {
     expect(diagnostic?.parseError).toMatch(
       /Expected '?,'? or '?\]'?|Unterminated string|position \d+/,
     );
+  });
+
+  it('reads the fenced answer after a wrong-shape JSON fragment in the prose', () => {
+    const reply =
+      'The package sets {"type":"module"} already.\n```\n{"predefined":{"a":true},"custom":[]}\n```';
+    const { result } = parseLlmAgentOutputWithDiagnostic(reply, { rejectAllWrongShapes: true });
+    expect(result?.predefined).toEqual({ a: true });
+  });
+
+  it('drops custom entries that are not objects', () => {
+    const reply = '```json\n{"predefined":{},"custom":[null,"x",{"id":"y","label":"Y"}]}\n```';
+    const { result } = parseLlmAgentOutputWithDiagnostic(reply, { rejectAllWrongShapes: true });
+    expect(result?.custom).toEqual([{ id: 'y', label: 'Y' }]);
   });
 
   it('clean body returns no diagnostic', () => {
