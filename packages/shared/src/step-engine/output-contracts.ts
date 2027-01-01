@@ -354,6 +354,7 @@ const codeReviewOutputSchema = z
 const codeAuditOutputSchema = z
   .object({
     audited: z.boolean(),
+    incomplete: z.boolean().optional(),
     findings: z.array(
       z
         .object({

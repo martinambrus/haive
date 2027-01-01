@@ -151,6 +151,9 @@ function outcome(
   if (failedResult(step, output)) {
     return { message: 'Verification found failing checks.', tone: 'warning' };
   }
+  if (output.audited === true && output.incomplete === true) {
+    return { message: 'Audit incomplete. The report could not be read.', tone: 'warning' };
+  }
   if (
     output.reviewIncomplete === true ||
     output.qaIncomplete === true ||
@@ -245,7 +248,7 @@ function outcome(
       tone: narrowed ? 'warning' : 'success',
     };
   }
-  // The audit producer also records audited:true for unparseable reports.
+  // Older audit rows cannot distinguish an unreadable report from a readable empty one.
   if (output.audited === true)
     return { message: 'The audit recorded no findings.', tone: 'neutral' };
   if (output.reviewed === true) {

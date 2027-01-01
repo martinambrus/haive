@@ -2337,6 +2337,33 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
+  it.each([
+    { incomplete: true, truncated: false },
+    { incomplete: true, truncated: true },
+    { incomplete: false, truncated: false },
+  ])('audit readability at gate 2 with %j', async ({ incomplete, truncated }) => {
+    const coverage = { listed: 1, total: truncated ? 2 : 1, truncated };
+    const output = { audited: true, findings: [], coverage, ...(incomplete ? { incomplete } : {}) };
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+      if (selectorId(id) === STEP_ROLES.codeAudit) return { output, outputCompatible: true };
+      if (selectorId(id) === '08-phase-5-verify')
+        return { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } };
+      return null;
+    });
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
+    if (incomplete) {
+      expect(row?.statusLabel).toBe('INCOMPLETE');
+      expect(detected.codeAudit?.incomplete).toBe(true);
+    } else {
+      expect(row).toBeUndefined();
+    }
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({
+      default: incomplete ? 'reject' : 'approve',
+    });
+  });
+
   it.each(['08c-code-review', '08c2-code-audit'])(
     'shows malformed replacement %s as incomplete without a default approval',
     async (role) => {

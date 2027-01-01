@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { preReportGate } from '../_pre-report-gate.js';
 import { codeAuditStep } from './08c2-code-audit.js';
 
@@ -6,6 +6,29 @@ describe('08c2 change-set guard', () => {
   const detect = (implementationFiles: unknown) => ({
     spec: 'the spec',
     implementationFiles,
+  });
+
+  it.each([
+    ['prose only', 'Everything looks good.', true],
+    ['quoted JSON', '```json\n{"name":"example"}\n```', true],
+    ['empty report', '{"findings":[]}', false],
+    ['bypass', codeAuditStep.llm!.bypassStub!({} as never), false],
+  ] as const)('audit readability for %s', async (_case, llmOutput, incomplete) => {
+    const insert = vi.fn();
+    const output = await codeAuditStep.apply(
+      { round: 0, db: { insert } } as never,
+      {
+        detected: detect({ files: ['src/a.ts'], total: 1, truncated: false, scanError: null }),
+        llmOutput,
+      } as never,
+    );
+    expect(insert).not.toHaveBeenCalled();
+    expect(output).toEqual({
+      audited: true,
+      ...(incomplete ? { incomplete: true } : {}),
+      findings: [],
+      coverage: { listed: 1, total: 1, truncated: false },
+    });
   });
 
   it('refuses to build the audit prompt when no changed file is known', () => {

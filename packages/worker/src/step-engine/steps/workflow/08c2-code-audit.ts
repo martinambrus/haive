@@ -187,7 +187,8 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
   },
 
   async apply(ctx, args): Promise<CodeAuditApply> {
-    const findings = parseCodeAuditFindings(args.llmOutput ?? null);
+    const report = parseCodeAuditReport(args.llmOutput);
+    const findings = report ?? [];
     // Report-only step: nothing here blocks, so every finding records blocking:false.
     await recordReviewFindings(
       ctx,
@@ -208,6 +209,7 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
     );
     return {
       audited: true,
+      ...(report === null ? { incomplete: true } : {}),
       findings,
       coverage: fileCoverage(args.detected.implementationFiles),
     };

@@ -25,7 +25,11 @@ import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outpu
 import { readRole } from '../../read-role.js';
 import { isCappedCoverage } from '@haive/shared/review';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
-import { STEP_ROLES, type CodeReviewOutput } from '@haive/shared/step-outputs';
+import {
+  STEP_ROLES,
+  type CodeAuditOutput,
+  type CodeReviewOutput,
+} from '@haive/shared/step-outputs';
 import { loadFixTestRecords } from './_fix-test-store.js';
 import {
   fixTestEditsRow,
@@ -838,26 +842,18 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       role: STEP_ROLES.codeAudit,
     });
     const pc2 = (
-      phase8c2?.outputCompatible === false ? { audited: true, findings: [] } : phase8c2?.output
-    ) as {
-      audited?: boolean;
-      findings?: {
-        severity?: string;
-        path?: string;
-        lines?: string;
-        issue?: string;
-        fix?: string;
-      }[];
-      coverage?: CoverageOutput;
-    } | null;
+      phase8c2?.outputCompatible === false
+        ? { audited: true, incomplete: true, findings: [] }
+        : phase8c2?.output
+    ) as Partial<CodeAuditOutput> | null;
     let codeAudit: VerifyGateDetect['codeAudit'] = null;
     if (pc2?.audited) {
       codeAudit = {
-        ...(phase8c2?.outputCompatible === false ? { incomplete: true } : {}),
+        ...(pc2.incomplete === true ? { incomplete: true } : {}),
         findings: storedRecords(pc2.findings).map((f) =>
           `[${f.severity ?? '?'}] ${f.path ?? ''}${f.lines ? `:${f.lines}` : ''} ${f.issue ?? ''}${f.fix ? ` → ${f.fix}` : ''}`.trim(),
         ),
-        coverage: readCoverage(pc2.coverage),
+        coverage: readCoverage(pc2.coverage ?? undefined),
       };
     }
 
@@ -1522,8 +1518,8 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       });
     }
 
-    // Rendered when the audit found something OR when it was handed only part of the
-    // change: "no findings" over an unseen remainder is exactly the claim to disclose.
+    // An empty findings list can hide an unreadable report or an unseen part of the change.
+    // Disclose either gap even when the auditor reported no findings.
     const caCoverage = cAudit ? coverageNote(cAudit.coverage) : '';
     if (cAudit && (cAudit.findings.length > 0 || caCoverage || cAudit.incomplete)) {
       const body = [

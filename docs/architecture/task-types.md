@@ -390,7 +390,7 @@ list. See [Modules](modules.md#task-page-tabs) for the browser export and host c
 `STEP_ROLE_REGISTRY` is frozen host-owned metadata: role id, exact contract id/version,
 cardinality, authorship and canonical legacy producer. Schemas and validators stay private;
 modules supply references, never validators. The review/audit physical role ids remain aliases,
-and their schemas and v1/v2 decoding are unchanged. Only entries carrying an existing host policy
+and v1/v2 decoding is unchanged. Only entries carrying an existing host policy
 enter run-list replacement policy; a data port grants no routing or replacement authority.
 
 The spec ports are `haive.spec.draft@1` (04), `haive.spec.checked@1` (05), and
@@ -423,8 +423,12 @@ that failure never routes through `fixLoopOnError`. The runner resolves replacem
 A continuation throw, parked form or skipped step has no new successful output to validate.
 The current shouldRun skip writes status and end time without writing output. Recovered done
 rows and all stored readers retain their existing behavior; historical rows are neither
-validated as new writes nor migrated. Audit parsing stays report-only, including its current
-empty-findings fallback for unreadable replies.
+validated as new writes nor migrated. The broad code audit (08c2) stays report-only.
+If the reply has no readable findings list, 08c2 records `audited: true`, `incomplete: true`
+and `findings: []`. Gate 2 shows INCOMPLETE and defaults to Reject even with full file
+coverage. Task history warns that the report could not be read. The `incomplete` boolean
+is optional in `haive.code-audit@1`. A readable empty list, including the bypass stub,
+leaves it absent.
 
 ## Discovery and requirements data roles
 
