@@ -1,3 +1,4 @@
+import { logger } from '@haive/shared';
 import { createHash } from 'node:crypto';
 import { EgressRefusal } from './egress-refusal.js';
 import { bounded, makeInflight, makeStop, teardownEntries, type Inflight } from './egress-scope.js';
@@ -9,10 +10,11 @@ import {
   type ResourceJournal,
 } from './resource-owner.js';
 
-// Only the measured agy --version format is admitted. Add other CLIs after capturing their output.
+/** VOLATILE per agy release: measured numeric agy --version format; re-measure after a bump. */
 export const AGY_VERSION_OUTPUT = /^([0-9]+\.[0-9]+\.[0-9]+)\n$/;
 export const CLI_VERSION_PROBE_BYTES = 256;
-export const CLI_VERSION_PROBE_MS = 5_000;
+// Five offline create/start measurements peaked at 734 ms (848 ms including removal); >3x total.
+export const CLI_VERSION_PROBE_MS = 3_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
 const PROBES = {
@@ -23,7 +25,22 @@ const PROBES = {
   },
 };
 
+export type CliVersionProbeFailure =
+  | 'invalid_input'
+  | 'create_failed'
+  | 'start_failed'
+  | 'timeout'
+  | 'cancelled'
+  | 'non_zero_exit'
+  | 'oversized'
+  | 'format_mismatch'
+  | 'cleanup_unverified';
+
 export interface CliVersionProbeEvidence {
+  failure: CliVersionProbeFailure | null;
+  outputBytes: number;
+  /** Includes reservation, Docker execution and teardown. */
+  durationMs: number;
   cli: string;
   executable: string;
   image: string;
@@ -52,7 +69,11 @@ export function hasCliVersionProbe(cli: string): boolean {
 export async function probeCliVersion(input: Input): Promise<CliVersionProbeEvidence | null> {
   if (!hasCliVersionProbe(input.cli)) return null;
   const probe = PROBES[input.cli as keyof typeof PROBES];
+  const started = performance.now();
   const evidence: CliVersionProbeEvidence = {
+    failure: null,
+    outputBytes: 0,
+    durationMs: 0,
     cli: input.cli,
     executable: typeof input.executable === 'string' ? input.executable : '',
     image: input.image,
@@ -60,12 +81,29 @@ export async function probeCliVersion(input: Input): Promise<CliVersionProbeEvid
     exitCode: null,
     outputSha256: null,
   };
+  const finish = (): CliVersionProbeEvidence => {
+    evidence.durationMs = Math.max(0, performance.now() - started);
+    if (evidence.failure) {
+      logger.warn(
+        {
+          cli: input.cli,
+          failure: evidence.failure,
+          outputSha256: evidence.outputSha256,
+          outputBytes: evidence.outputBytes,
+        },
+        'Benchmark CLI version probe failed',
+      );
+    }
+    return evidence;
+  };
   if (
     !IMAGE_ID.test(input.image) ||
     !probe.executables.includes(evidence.executable) ||
     input.signal?.aborted
-  )
-    return evidence;
+  ) {
+    evidence.failure = input.signal?.aborted ? 'cancelled' : 'invalid_input';
+    return finish();
+  }
   const timeoutMs = input.limits?.timeoutMs ?? CLI_VERSION_PROBE_MS;
   const maxOutputBytes = input.limits?.maxOutputBytes ?? CLI_VERSION_PROBE_BYTES;
   const stop = makeStop();
@@ -78,6 +116,7 @@ export async function probeCliVersion(input: Input): Promise<CliVersionProbeEvid
   input.signal?.addEventListener('abort', onAbort, { once: true });
   const docker = bounded(input.docker, timeoutMs, stop, inflight);
   let name: string | undefined;
+  let phase: 'create_failed' | 'start_failed' = 'create_failed';
   try {
     const reserving = input.containers.reserve('version-probe');
     inflight.track(reserving);
@@ -120,28 +159,32 @@ export async function probeCliVersion(input: Input): Promise<CliVersionProbeEvid
       created.timedOut ||
       created.outputLimited ||
       !CONTAINER_ID.test(id)
-    )
-      return evidence;
-    input.containers.created(name, id);
-    const result = await docker(['start', '-a', id], { maxOutputBytes });
-    evidence.exitCode = result.exitCode;
-    const stdout = Buffer.from(result.stdout);
-    evidence.outputSha256 = createHash('sha256')
-      .update(stdout.subarray(0, maxOutputBytes))
-      .digest('hex');
-    if (
-      result.exitCode === 0 &&
-      !result.timedOut &&
-      !result.outputLimited &&
-      !stop.reason() &&
-      !input.signal?.aborted &&
-      stdout.length <= maxOutputBytes
     ) {
-      const parsed = probe.format.exec(result.stdout);
-      evidence.version = parsed?.[0] === result.stdout ? parsed[1]! : null;
+      evidence.failure = created.timedOut ? 'timeout' : 'create_failed';
+    } else {
+      input.containers.created(name, id);
+      phase = 'start_failed';
+      const result = await docker(['start', '-a', id], { maxOutputBytes });
+      evidence.exitCode = result.exitCode;
+      const stdout = Buffer.from(result.stdout);
+      evidence.outputBytes = stdout.length;
+      evidence.outputSha256 = createHash('sha256')
+        .update(stdout.subarray(0, maxOutputBytes))
+        .digest('hex');
+      if (input.signal?.aborted) evidence.failure = 'cancelled';
+      else if (result.timedOut || stop.reason()) evidence.failure = 'timeout';
+      else if (result.outputLimited || stdout.length > maxOutputBytes)
+        evidence.failure = 'oversized';
+      else if (result.exitCode !== 0) evidence.failure = 'non_zero_exit';
+      else {
+        const parsed = probe.format.exec(result.stdout);
+        evidence.version = parsed?.[0] === result.stdout ? parsed[1]! : null;
+        if (evidence.version === null) evidence.failure = 'format_mismatch';
+      }
     }
   } catch {
     evidence.version = null;
+    evidence.failure = input.signal?.aborted ? 'cancelled' : stop.reason() ? 'timeout' : phase;
   } finally {
     clearTimeout(timer);
     input.signal?.removeEventListener('abort', onAbort);
@@ -153,9 +196,16 @@ export async function probeCliVersion(input: Input): Promise<CliVersionProbeEvid
       input.cleanup,
       inflight,
     );
-    if (cleanup.status !== 'verified-absent' || input.signal?.aborted) evidence.version = null;
+    if (cleanup.status !== 'verified-absent') {
+      // A valid binary version cannot certify a probe whose owned resource is still unverified.
+      evidence.failure = 'cleanup_unverified';
+      evidence.version = null;
+    } else if (input.signal?.aborted) {
+      evidence.failure = 'cancelled';
+      evidence.version = null;
+    }
   }
-  return evidence;
+  return finish();
 }
 
 export function observedVersionWithProbe(

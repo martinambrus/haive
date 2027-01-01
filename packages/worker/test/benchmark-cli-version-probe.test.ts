@@ -1,3 +1,4 @@
+import { logger } from '@haive/shared';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -95,7 +96,7 @@ describe('offline contestant CLI version', () => {
     expect(await probeCliVersion({ ...w.input, cli })).toBeNull();
     expect(w.fake.calls).toEqual([]);
   });
-  it.each(['', 'version 1.5.32\n', '1.5.32\nextra', '1.5.32\n\n', 'x'.repeat(33)])(
+  it.each(['', 'version 1.5.32\n', '1.5.32\nextra', '1.5.32\n\n', '1'.repeat(30) + '.5.32\n'])(
     'refuses missing, malformed or oversized stdout %j',
     async (stdout) => {
       const w = world();
@@ -121,6 +122,14 @@ describe('offline contestant CLI version', () => {
     };
     const ev = await probeCliVersion({ ...w.input, signal: controller.signal });
     expect(ev?.version).toBeNull();
+    expect(ev).toMatchObject({
+      failure: {
+        nonzero: 'non_zero_exit',
+        timeout: 'timeout',
+        overflow: 'oversized',
+        cancelled: 'cancelled',
+      }[kind],
+    });
     expect(w.fake.isEmpty()).toBe(true);
   });
   it.each(['create', 'start'])('bounds a hanging %s and cleans a late completion', async (verb) => {
@@ -150,8 +159,36 @@ describe('offline contestant CLI version', () => {
     );
     expect(observedVersionWithProbe(stdout, ev, image)).toBe('2.1.0');
   });
+  it.each(['create', 'start', 'format'])(
+    'records %s failure and warns exactly once without output bytes',
+    async (kind) => {
+      const w = world();
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+      if (kind === 'format') w.fake.attach = () => ({ stdout: 'private-output' });
+      else w.fake.hooks.push({ match: (a) => a[0] === kind, action: 'fail' });
+      try {
+        const ev = await probeCliVersion(w.input);
+        expect(ev).toMatchObject({
+          failure: { create: 'create_failed', start: 'non_zero_exit', format: 'format_mismatch' }[
+            kind
+          ],
+          version: null,
+        });
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]![0]).toMatchObject({
+          failure: ev!.failure,
+          outputSha256: ev!.outputSha256,
+          outputBytes: ev!.outputBytes,
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private-output');
+        expect(ev!.durationMs).toBeGreaterThanOrEqual(0);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
   it('pins the production bounds', () => {
-    expect(CLI_VERSION_PROBE_MS).toBe(5_000);
+    expect(CLI_VERSION_PROBE_MS).toBe(3_000);
     expect(CLI_VERSION_PROBE_BYTES).toBe(256);
   });
   it.each(['image-tag', 'unmeasured-command'])(
@@ -181,6 +218,7 @@ describe('offline contestant CLI version', () => {
     w.fake.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail' });
     const ev = await probeCliVersion(w.input);
     expect(ev?.version).toBeNull();
+    expect(ev).toMatchObject({ failure: 'cleanup_unverified' });
     expect(w.journal.entries().some((e) => e.status !== 'removed')).toBe(true);
     w.fake.hooks.length = 0;
     for (const c of [...w.fake.containers]) await w.fake.port(['rm', '-f', '-v', c.id]);
