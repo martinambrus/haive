@@ -396,11 +396,16 @@ describe('removeTaskWorktree and submodule history', () => {
   it('leaves a user lock alone during a sweep and a removal', async () => {
     const { root, wt } = await setupRepoWithWorktree();
     try {
-      await git(root, ['worktree', 'lock', '--reason', 'user', wt]);
+      const sentinel = 'private submodule_history sentinel';
+      await git(root, ['worktree', 'lock', '--reason', sentinel, wt]);
       await rm(path.join(wt, '.git'));
       await pruneWorktreesBeforeAdd(root);
-      expect((await removeWorktreeDir(root, wt)).removed).toBe(false);
-      expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain('locked user');
+      const result = await removeWorktreeDir(root, wt);
+      expect(result).toMatchObject({ removed: false, cause: 'locked' });
+      expect(result.error).toContain("git worktree unlock '" + wt + "'");
+      expect.soft(result.error).not.toContain(sentinel);
+      expect(JSON.stringify(result)).not.toContain(sentinel);
+      expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain('locked ' + sentinel);
       expect(await exists(wt)).toBe(true);
     } finally {
       await rm(root, { recursive: true, force: true });

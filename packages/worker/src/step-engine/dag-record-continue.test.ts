@@ -1321,7 +1321,8 @@ describe('DAG branches shadowed by tags', () => {
   it('records a foreign lock and its remedy on cancel', async () => {
     const h = await startCoders();
     const dir = integrationFixture.path;
-    await git('worktree', 'lock', '--reason', 'user', dir);
+    const sentinel = 'private lock sentinel';
+    await git('worktree', 'lock', '--reason', sentinel, dir);
     const fake = await taskFor(h.rows, 'running', h.events);
     expect(fake.rows(schema.taskEvents)).toContainEqual(
       expect.objectContaining({
@@ -1329,7 +1330,6 @@ describe('DAG branches shadowed by tags', () => {
         payload: expect.objectContaining({
           taskEndReason: 'cancelled',
           reason: 'locked',
-          lockReason: 'user',
           message: expect.stringContaining("git worktree unlock '" + dir + "'"),
           worktreePath: dir,
           removed: false,
@@ -1337,7 +1337,8 @@ describe('DAG branches shadowed by tags', () => {
         }),
       }),
     );
-    expect(await git('worktree', 'list', '--porcelain')).toContain('locked user');
+    expect(JSON.stringify(fake.rows(schema.taskEvents))).not.toContain(sentinel);
+    expect(await git('worktree', 'list', '--porcelain')).toContain('locked ' + sentinel);
   });
 
   it('records the integration checkout kept for submodule history on cancel', async () => {

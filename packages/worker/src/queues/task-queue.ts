@@ -1483,7 +1483,7 @@ async function releaseIntegrationWorktree(
       } else if (wt.cause === 'submodule_history' || wt.cause === 'locked') {
         await appendEvent(db, taskId, null, 'worktree.cleanup_deferred', {
           reason: wt.cause,
-          ...(wt.cause === 'locked' ? { lockReason: wt.lockReason, message: wt.error } : {}),
+          ...(wt.cause === 'locked' ? { message: wt.error } : {}),
           taskEndReason: reason,
           worktreePath: wt.worktreePath,
           branch: wt.branch,

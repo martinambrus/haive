@@ -4,7 +4,7 @@ import { schema, type Database } from '@haive/database';
 import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { lstatNoFollow, removeNoFollow, type FileIdentity } from '@haive/shared/fs-safe';
 import { shellQuote } from '../sandbox/shell-quote.js';
-import { code, codeLine } from '../step-engine/markdown-literal.js';
+import { code } from '../step-engine/markdown-literal.js';
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
 import {
@@ -24,7 +24,6 @@ export interface WorktreeRemovalResult {
   method: 'git' | 'rmdir' | null;
   error?: string;
   cause?: 'submodule_history' | 'locked';
-  lockReason?: string;
   details?: ReturnType<typeof safeErrorDetails>;
 }
 
@@ -213,14 +212,14 @@ export async function removeWorktreeDir(
           error: 'The worktree is locked to preserve submodule history.',
         };
       if (lock !== undefined) {
+        // Git can follow a symlink when reading the lock reason, so never display it.
         const unlock = code('git worktree unlock ' + shellQuote(worktreePath));
         return {
           removed: false,
           worktreePath,
           method: null,
           cause: 'locked',
-          lockReason: lock,
-          error: `The worktree is locked${lock ? ' (' + codeLine(lock) + ')' : ''}. If the lock is no longer needed, run ${unlock} from the repository root.`,
+          error: `The worktree is locked. If the lock is no longer needed, run ${unlock} from the repository root.`,
         };
       }
       // A CLI agent can repoint the gitfile at a container-side path, which leaves git unable to
