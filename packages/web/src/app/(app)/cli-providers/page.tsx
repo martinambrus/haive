@@ -45,6 +45,7 @@ import { usePageTitle } from '@/lib/use-page-title';
 import {
   CLI_LOGIN_PROVIDERS,
   authStatusLabel,
+  checksApiKey,
   cliLoginOffered,
   loginPromptForTest,
   type ProviderAuth,
@@ -393,11 +394,6 @@ export default function CliProvidersPage() {
         [p.id]: { busy: true, phase, message: null, error: null },
       }));
     setPhase('queued');
-    setTestStates((s) => {
-      const next = { ...s };
-      delete next[p.id];
-      return next;
-    });
     const controller = new AbortController();
     signOutControllers.current.add(controller);
     try {
@@ -412,17 +408,19 @@ export default function CliProvidersPage() {
           error: informational ? null : summary,
         },
       }));
-      if (informational) {
-        // A cached successful Test would hide Log in after the shared login is gone.
+      if (result.ok && !result.superseded && !result.outcomeUnknown) {
+        // A cached login Test can hide Log in after sign-out. Key Tests remain valid.
         setTestStates((s) => {
           const next = { ...s };
           for (const row of providers ?? []) {
-            if (sharesLoginSet(p, row) && !next[row.id]?.testing) delete next[row.id];
+            if (sharesLoginSet(p, row) && !checksApiKey(row) && !next[row.id]?.testing) {
+              delete next[row.id];
+            }
           }
           return next;
         });
-        await load();
       }
+      if (informational) await load();
     } catch (err) {
       if (controller.signal.aborted) return;
       setSignOutStates((s) => ({

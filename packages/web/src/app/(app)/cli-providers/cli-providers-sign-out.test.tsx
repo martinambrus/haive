@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
-import { buttons, createRenderer, fire } from '../../../../test/render-tree';
+import { buttons, createRenderer, fire, textOf } from '../../../../test/render-tree';
 import CliProvidersPage from './page';
 
 vi.mock('react', async (original) => ({
@@ -181,5 +181,73 @@ it.each(['unknown', 'ok'])(
     // Signing out via B also invalidates A's cached successful Test.
     expect(buttons(view.tree(), /^sign out$/i)).toHaveLength(0);
     expect(buttons(view.tree(), /^log in$/i)).toHaveLength(2);
+  },
+);
+
+it.each(['completed', 'superseded', 'outcomeUnknown'])(
+  'keeps independent Test failures and clears only a confirmed sign-out (%s)',
+  async (outcome) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('confirm', () => true);
+    const shared = {
+      userId: 'u',
+      name: 'codex',
+      enabled: true,
+      authMode: 'api_key',
+      isolateAuth: false,
+      cliArgs: [],
+    };
+    const providers = [
+      { ...shared, id: 'a', label: 'Login', authStatus: 'ok', envVars: {} },
+      {
+        ...shared,
+        id: 'b',
+        label: 'Gateway',
+        authStatus: 'auth_denied',
+        envVars: { OPENAI_BASE_URL: 'https://gateway.test' },
+      },
+    ];
+    h.post.mockResolvedValue({ jobId: '7' });
+    h.get.mockImplementation(async (path: string) => {
+      if (path === '/cli-providers') return { providers };
+      if (path === '/cli-providers/catalog') return { providers: [] };
+      if (path === '/usage-window') return { snapshots: [] };
+      if (path.includes('/test/')) {
+        const cli = path.includes('/a/')
+          ? { ok: true, authStatus: 'ok', detail: 'Login verified' }
+          : { ok: false, authStatus: 'auth_denied', error: 'Gateway rejected the key' };
+        return { status: 'done', result: { ok: cli.ok, cli } };
+      }
+      if (path.includes('/sign-out/')) {
+        if (outcome === 'completed') for (const row of providers) row.authStatus = 'unknown';
+        return {
+          status: 'done',
+          result: {
+            ok: outcome !== 'outcomeUnknown',
+            superseded: outcome === 'superseded',
+            outcomeUnknown: outcome === 'outcomeUnknown',
+            removed: [],
+            failed: [],
+          },
+        };
+      }
+      throw new Error(path);
+    });
+    const view = createRenderer(() => createElement(CliProvidersPage));
+    const flush = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      view.draw();
+    };
+    await flush();
+    for (const i of [0, 1]) {
+      fire.click(buttons(view.tree(), /^test$/i)[i]!);
+      await flush();
+    }
+    expect(textOf(view.tree())).toContain('Login verified');
+    expect(textOf(view.tree())).toContain('Gateway rejected the key');
+    fire.click(buttons(view.tree(), /^sign out$/i)[0]!);
+    await flush();
+    expect(textOf(view.tree()).includes('Login verified')).toBe(outcome !== 'completed');
+    expect(textOf(view.tree())).toContain('Gateway rejected the key');
   },
 );
