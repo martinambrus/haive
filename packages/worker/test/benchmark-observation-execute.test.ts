@@ -308,6 +308,8 @@ const lookupPrices =
     chooseLivePrice(rows, gate);
 
 interface Over {
+  transport?: string;
+  versionStdout?: string;
   startStores?: ObservationPortOptions['startStores'];
   prepared?: (p: PreparedContestant) => PreparedContestant;
   priceLookup?: ObservationPortOptions['priceLookup'];
@@ -328,14 +330,23 @@ function world(over: Over = {}) {
   const root = tempDir('bench-exec-');
   const fake = new FakeEgressDocker();
   fake.addImage(GATEWAY);
-  fake.logsOf = () => ({ stdout: GOOD_LOG });
+  fake.logsOf = () => ({
+    stdout: GOOD_LOG.replace(
+      HOST,
+      egressProfile(over.transport ?? 'claude-code').domains.find((d) => !d.startsWith('*'))!,
+    ),
+  });
+  fake.attach = () => ({ stdout: over.versionStdout ?? '1.5.32\n' });
   const docker: ObservationPortOptions['docker'] = (args, o) => fake.port(args, o);
   const probe: ProbeRunner = async (run) => ({
     stdout: run.checks.map((c: ProbeCheck) => `${c.id}\t${outcomeOf(c)}`).join('\n') + '\n',
   });
   const cohort = makeCohort(makePack()) as Record<string, any>;
   cohort.images.agent = SANDBOX;
-  cohort.transport.egressHash = allowlistIdentity(PROFILE, GATEWAY).hash;
+  cohort.transport.egressHash = allowlistIdentity(
+    egressProfile(over.transport ?? 'claude-code'),
+    GATEWAY,
+  ).hash;
   const limits = over.limits ?? LIMITS;
   cohort.implementation.limitsHash = limitsIdentity(limits).hash;
   const experiment = { id: randomUUID(), cohort } as unknown as ExperimentRow;
@@ -387,7 +398,7 @@ function world(over: Over = {}) {
   const options: ObservationPortOptions = {
     artifactRoot: root,
     liveInstallId: 'live_a',
-    transport: 'claude-code',
+    transport: over.transport ?? 'claude-code',
     docker,
     broker: broker as never,
     gatewayImageId: GATEWAY,
@@ -438,6 +449,7 @@ function world(over: Over = {}) {
     port,
     child,
     finishArg,
+    options,
   };
 }
 type World = ReturnType<typeof world>;
@@ -1824,4 +1836,121 @@ it('T871-1 includes a private-store container whose scope removal is unverified'
   expect(isolation.containers.removed).not.toContain(storeId);
   w.fake.hooks.length = 0;
   await w.fake.port(['rm', '-f', '-v', storeId]);
+});
+
+describe('contestant version probe integration', () => {
+  function agy(stdout = '1.5.32\n') {
+    const w = world({
+      transport: 'antigravity',
+      versionStdout: stdout,
+      prepared: (p) => ({ ...p, spec: { command: 'agy', args: [], env: {} } }),
+    });
+    w.child.impl = async (frame, ctx) => {
+      const o = repOutcome().outcome;
+      o.evidence!.raw = {
+        frames: [{ stream: 'stdout', bytes: Buffer.from('answer') }],
+        retainedBytes: 6,
+        observedBytes: 6,
+        complete: true,
+      };
+      return executedFrame(ctx.scopeDir, frame.names, { outcome: o });
+    };
+    return w;
+  }
+  function versionExclusions(observed: ObservationEvidence) {
+    return settle({
+      ...observed,
+      dispatchedAt: new Date(0).toISOString(),
+      endedAt: new Date(1).toISOString(),
+      durationMs: 1,
+      controllerLost: false,
+      cancelRequested: false,
+      requested: { model: MODEL, version: '1.5.32', effort: 'high' },
+      secretRefused: false,
+      artifact: { ref: null, preApplyHash: null, postApplyHash: null },
+      touchedTests: [],
+      postModelFailure: null,
+    }).exclusions.filter((e) => e === 'environment_unverifiable' || e === 'version_mismatch');
+  }
+  it.each([
+    ['matching', '1.5.32\n', []],
+    ['different', '1.5.33\n', ['version_mismatch']],
+    ['missing', '', ['environment_unverifiable']],
+    ['malformed', 'version 1.5.32\n', ['environment_unverifiable']],
+    ['oversized', 'x'.repeat(257), ['environment_unverifiable']],
+  ] as const)('%s probe retains version settlement', async (_label, stdout, expected) => {
+    const w = agy(stdout);
+    const observed = await run(w);
+    expect(versionExclusions(observed)).toEqual(expected);
+    expect(w.child.calls[0]!.frame.image).toBe(SANDBOX);
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it.each(['nonzero', 'timeout', 'overflow'])('%s probe remains unverifiable', async (kind) => {
+    const w = agy();
+    w.fake.rewrite = (a, r) =>
+      a[0] !== 'start' || !a.includes('-a')
+        ? r
+        : {
+            ...r,
+            exitCode: kind === 'nonzero' ? 1 : r.exitCode,
+            timedOut: kind === 'timeout',
+            outputLimited: kind === 'overflow',
+          };
+    const observed = await run(w);
+    expect(versionExclusions(observed)).toEqual(['environment_unverifiable']);
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it('holds a measured agy version in the proof and publishes it with the executed image', async () => {
+    const w = agy();
+    const proof = await proven(w);
+    try {
+      expect(w.fake.calls.some((a) => a[0] === 'create' && a.includes('--version'))).toBe(true);
+      const ev = await drive(w.port.execute(w.req, { proof }));
+      expect(ev.observedCliVersion).toBe('1.5.32');
+      expect(ev.evidenceJson.cliVersionProbe).toMatchObject({
+        version: '1.5.32',
+        image: SANDBOX,
+        exitCode: 0,
+        outputSha256: createHash('sha256').update('1.5.32\n').digest('hex'),
+      });
+      expect(w.child.calls[0]!.frame.image).toBe(SANDBOX);
+    } finally {
+      await drive(proof.release());
+    }
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it('dispatches the proven image even if the caller changes its option after proof', async () => {
+    const w = agy();
+    const proof = await proven(w);
+    try {
+      w.options.sandboxImage = `sha256:${'b'.repeat(64)}`;
+      const observed = await drive(w.port.execute(w.req, { proof }));
+      expect(w.child.calls[0]!.frame.image).toBe(SANDBOX);
+      expect(observed.observedCliVersion).toBe('1.5.32');
+      expect(observed.evidenceJson.cliVersionProbe).toMatchObject({ image: SANDBOX });
+    } finally {
+      await drive(proof.release());
+    }
+    expect(w.fake.isEmpty()).toBe(true);
+  });
+  it.each(['claude-code', 'codex-exec', 'codex-app-server'])(
+    '%s follows its existing path without a probe',
+    async (transport) => {
+      const w = world({
+        transport,
+        prepared: (p) => ({
+          ...p,
+          spec: {
+            ...p.spec,
+            ...(transport === 'codex-app-server' ? { outputFormat: 'codex-app-server' } : {}),
+          },
+        }),
+      });
+      const observed = await run(w);
+      expect(observed.observedCliVersion).toBe('2.1.0');
+      expect(observed.evidenceJson).not.toHaveProperty('cliVersionProbe');
+      expect(w.fake.calls.some((a) => a.includes('--version'))).toBe(false);
+      expect(w.fake.isEmpty()).toBe(true);
+    },
+  );
 });

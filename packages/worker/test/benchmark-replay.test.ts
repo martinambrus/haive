@@ -40,6 +40,10 @@ vi.mock('../src/queues/cli-exec/exec-core.js', () => {
   execCoreCalls.n++;
   throw new Error('exec-core must never load');
 });
+vi.mock('../src/benchmark/cli-version-probe.js', () => {
+  execCoreCalls.n++;
+  throw new Error('version probe must never load during replay');
+});
 vi.mock('../src/benchmark/credential-broker.js', () => {
   execCoreCalls.n++;
   throw new Error('credential-broker must never load');
@@ -524,15 +528,19 @@ describe('replay: zero calls', () => {
     visit(sf);
     expect(specs.length).toBeGreaterThan(3);
     const forbidden =
-      /exec-core|invocation-kernel|cli-adapters|credential-broker|\/sandbox\/|dispatcher|\/queues\/|step-engine|orchestrator|capture-inventory|(^|\/)(capture|payloads|prepare-unit|preparation-payload)\.js$|^postgres$|^ioredis$|^bullmq$|^drizzle|@haive\/database|node:child_process|\/db\//;
+      /cli-version-probe|exec-core|invocation-kernel|cli-adapters|credential-broker|\/sandbox\/|dispatcher|\/queues\/|step-engine|orchestrator|capture-inventory|(^|\/)(capture|payloads|prepare-unit|preparation-payload)\.js$|^postgres$|^ioredis$|^bullmq$|^drizzle|@haive\/database|node:child_process|\/db\//;
     expect(specs.filter((s) => forbidden.test(s))).toEqual([]);
   });
   it('negative: the scan would catch a forbidden specifier', () => {
     expect(/exec-core|credential-broker/.test('../queues/cli-exec/exec-core.js')).toBe(true);
   });
-  it('a whole replay never loads the mocked exec-core or credential-broker', async () => {
+  it('a whole replay never loads execution, credentials or version probes', async () => {
     const w = await world({ post: true });
+    const row = await w.deps.store.getRun(w.runId);
+    row!.result!.exclusions = ['environment_unverifiable'];
+    const finalized = structuredClone(row!.result);
     await w.run();
+    expect((await w.deps.store.getRun(w.runId))!.result).toEqual(finalized);
     expect(execCoreCalls.n).toBe(0);
     expect(w.judge).not.toHaveBeenCalled();
   });

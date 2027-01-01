@@ -1,3 +1,4 @@
+import { observedVersionWithProbe } from '../src/benchmark/cli-version-probe.js';
 import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { CliTokenUsage, LivePriceRow } from '@haive/shared';
@@ -915,4 +916,27 @@ describe('fix round 2 (A1) outputRefused', () => {
   it('an absent flag changes nothing', () => {
     expect(settle(ev({ outputRefused: false }))).toEqual(settle(ev()));
   });
+});
+
+describe('probed Antigravity settlement', () => {
+  it.each(['1.5.32', '1.5.33', null])(
+    'preserves fail-closed version settlement for %s',
+    (version) => {
+      const image = `sha256:${'a'.repeat(64)}`;
+      const measured = {
+        cli: 'antigravity',
+        executable: 'agy',
+        image,
+        version,
+        exitCode: 0,
+        outputSha256: 'a'.repeat(64),
+      };
+      const observedCliVersion = observedVersionWithProbe(Buffer.alloc(0), measured, image);
+      const result = settle(
+        ev({ requested: { model: MODEL, version: '1.5.32', effort: 'high' }, observedCliVersion }),
+      );
+      expect(result.exclusions.includes('environment_unverifiable')).toBe(version === null);
+      expect(result.exclusions.includes('version_mismatch')).toBe(version === '1.5.33');
+    },
+  );
 });

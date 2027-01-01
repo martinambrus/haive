@@ -44,7 +44,12 @@ import {
   type ObservationLimits,
 } from './observation-limits.js';
 import { parseOutcomeDocument } from './observation-outcome.js';
-import { observedCliVersionOf } from './observed-cli-version.js';
+import {
+  hasCliVersionProbe,
+  probeCliVersion,
+  observedVersionWithProbe,
+  type CliVersionProbeEvidence,
+} from './cli-version-probe.js';
 import {
   buildOwnedSandboxResources,
   resourcesProofDetail,
@@ -223,6 +228,8 @@ export interface ObservationPortOptions {
 
 /** What `execute` reads from a held proof. */
 interface ProofState {
+  image: string;
+  cliVersionProbe: CliVersionProbeEvidence | null;
   scope: ObservationScope;
   names: { cli: string; helpers: string[] };
   repoPath: string;
@@ -354,6 +361,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     { signal }: { signal?: AbortSignal } = {},
   ): Promise<{ ok: true; proof: ObservationProof } | { ok: false; code: ProofRefusalDetail }> {
     const run = req.run;
+    const image = opts.sandboxImage;
     if (run === null) throw new Error('prove_needs_a_reserved_run');
     const refusal = (code: ProofRefusalDetail) => ({ ok: false, code }) as const;
 
@@ -624,7 +632,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
               containers: scope.containers,
               proven,
               profile,
-              image: opts.sandboxImage,
+              image,
               scopeDir: scope.dir,
               liveInstallId: opts.liveInstallId,
               caps: opts.limits.caps,
@@ -651,7 +659,26 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         } catch {
           throw new Refused('limits_mismatch');
         }
-        if (cohort.data.images.agent !== opts.sandboxImage) throw new Refused('image_mismatch');
+        if (cohort.data.images.agent !== image) throw new Refused('image_mismatch');
+        const cliVersionProbe = hasCliVersionProbe(profile.adapter)
+          ? await stage(
+              'prepare_failed',
+              () =>
+                probeCliVersion({
+                  cli: profile.adapter,
+                  executable: prepared.spec.command,
+                  image,
+                  docker: opts.docker,
+                  journal: scope.journal,
+                  containers: scope.containers,
+                  signal: controller.signal,
+                  cleanup: opts.callLimits?.cleanup,
+                  inflight,
+                }),
+              undefined,
+              true,
+            )
+          : null;
         clearTimeout(timer);
 
         // The lease is the last thing taken: nothing above can fail after it.
@@ -690,6 +717,8 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         }
 
         state = {
+          image,
+          cliVersionProbe,
           scope,
           names,
           repoPath: restore.path,
@@ -806,7 +835,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
       kind: CHILD_RUN_KIND,
       projectSettingsPolicy: 'benchmark-managed',
       spec,
-      image: opts.sandboxImage,
+      image: state.image,
       names: { cli: state.names.cli, helpers: [...state.names.helpers] },
       leaseEnv: { ...lease.delivery().env },
       leaseSeal: lease.sealValues(),
@@ -965,7 +994,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         hostAddress: fact.hostAddress,
         allowlistHash: fact.allowlistHash,
       },
-      image: opts.sandboxImage,
+      image: state.image,
       ...(state.retrieval ? { retrieval: { image: opts.retrievalImageId } } : {}),
       limitsHash,
       helperCount: state.names.helpers.length,
@@ -984,7 +1013,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
     const evidence: ObservationEvidence = {
       durationMs,
       outcome,
-      observedCliVersion: observedCliVersionOf(stdout),
+      observedCliVersion: observedVersionWithProbe(stdout, state.cliVersionProbe, frame.image),
       effortDecision: prepared.effortDecision,
       prompts: prepared.prompts,
       delivery: prepared.delivery,
@@ -997,6 +1026,7 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
         exitCode: executed.exitCode,
         termination: executed.termination,
         rawComplete: executed.rawComplete,
+        ...(state.cliVersionProbe ? { cliVersionProbe: state.cliVersionProbe } : {}),
         files: {
           rawSha256: executed.files.raw.sha256,
           outcomeSha256: executed.files.outcome.sha256,

@@ -1306,6 +1306,26 @@ The seams the real observation composes, none of them composed yet (board T867, 
 
 Proof before the stamp. An observation port may implement the optional `prove(req)`. `runSlot` calls it after the reservation and the `after_reserve` hook and the first abort check, before the dispatch stamp. It builds and measures the isolated scope and takes the credential lease, and returns `{ ok: true, proof }` or `{ ok: false, code }` with one of `PROOF_REFUSAL_DETAILS` (`network_create_failed`, `network_not_isolated`, `host_reachable`, `member_set_mismatch`, `egress_mismatch`, `proxy_env_mismatch`, `image_mismatch`, `store_unreachable`, `lease_unavailable`, `reservation_exhausted`, `limits_mismatch`, `prepare_failed`). A refusal returns the run refusal `proof_refused` (it joins `STOPPING`, so `runSlots` stops its lanes) with the detail, and the run stays reserved and unstamped: it is never `cancelUnsent`, because one docker flake would otherwise permanently hole an approved matrix. `classifyExisting` resumes it on the next run (it has `dispatchedAt === null`) and `cancelExperiment` settles it cancelled `{0,0}` like any unsent run. The handle `prove` returns (`ObservationProof.release()`, idempotent, a correct port never rejects) is released on every exit between `prove` and `execute` (a second abort check that still goes to `cancelUnsent`, a lost claim, a closed experiment, any throw) and once more after `execute` returns; `execute` receives it as `opts.proof`. A rejecting `release` is swallowed and never changes the run's result. A `prove` that throws propagates out of `runSlot` like a throwing `preflight` (the run stays reserved and unstamped and resumes), so `prove` itself must tear down whatever it built before it throws. A port without `prove` sees exactly the calls it saw before.
 
+Contestant CLI version. `cli-version-probe.ts` probes Antigravity only during the observation's
+`prove`, after the cohort image check and before taking credentials or stamping dispatch. It uses
+the prepared `agy` executable in the exact agent image ID, as root with an empty tmpfs HOME,
+`--network none`, no mounts and no credentials. The measured `agy --version` output in
+`haive-cli-sandbox:antigravity-installer-8dfd14e5f498f949` was `1.5.32` followed by one newline,
+exit 0; the registry admits only that numeric three-part format. Output is capped at 256 bytes
+and the probe has a five-second deadline. Its container is journalled in the observation scope
+and torn down before returning; late Docker operations remain tracked for cleanup.
+The run's evidence member records CLI, executable, image ID, validated version, exit status and
+a digest of the bounded stdout. The measurement supplies `observedCliVersion` only when the
+stream supplies none and the evidence image equals the dispatched image. The held proof pins
+that image for dispatch even if the caller changes its options later. Missing, malformed,
+oversized, failed, timed-out, cancelled or cleanup-unverified measurements supply no version:
+settlement still excludes a version-pinned run as `environment_unverifiable`, and a differing
+measured version is `version_mismatch`. Claude-family stream versions and Codex app-server
+versions keep their existing paths, with no probe. Gemini, Grok, Amp and Codex exec remain gaps;
+they have no probe entry without measured output. Judge observation version sources are unchanged.
+Replay neither loads the probe nor re-settles a finalized result; it only appends grades from
+retained artifacts, so this measurement cannot repair historical missing evidence.
+
 Bundle members. `ObservationEvidence` carries optional `verifier`, `verifierEvidence` and `isolation` buffers; `bundleMembers` publishes each present one as an `application/json` member (`RUN_MEMBER.verifier`, `RUN_MEMBER.verifierEvidence`, new `RUN_MEMBER.isolation`, the measured facts of the proven scope), honouring `incomplete` like the other members. `replay.ts` already reads the first two (`artifact_incomplete`, and `artifact_corrupt` when `recordSha256` is not the verifier bytes' hash); nothing reads `isolation` yet.
 
 Production Docker port. `createDockerPort(options)` (`docker-port.ts`) is the one production `DockerPort`. The factory calls `assertDockerSelection(env, contextShow)` and throws `docker_context_named` for a named context, host or config directory; `contextShow` (the output of `docker context show`) is passed in by the composition, because the factory runs no docker itself, so a config-file context is caught only when it is. The child gets `PATH` and `LANG` and nothing else (`spawnAndCollect`'s new per-command `commandEnv`, which replaces `process.env`; the per-call `env`, the only way a secret travels, is merged on top). Every call refuses an argv whose first element is missing, empty or an option (`-H`, `--host` and `--context` would redirect the client). The result carries `outputLimited` (from the runner's structured `overflow` lifecycle event, never its message text) and, after a `docker run` that exited 125 to 127 with a `--name`, `started: true` when the finished container's own State shows it started and stopped with that exit code (one `docker inspect` of the name, so the container must still exist and verification runs without `--rm`; absent means unknown, never "not started").
@@ -1893,15 +1913,16 @@ check 10 s, the lease acquire 120 s, the lease finish and each local release ste
   (`observation-outcome.ts`, the inverse of the executor's `outcomeDocument`) rebuilds the settled outcome. It checks every
   field settlement, `judge-evidence.ts` and `run.ts` read, by type and allowed value, and refuses an unknown key at the top,
   in `evidence` or in `evidence.raw`, so a malformed child document is `outcome_invalid` and never reaches settlement.
-- Evidence. `outcome`, `observedCliVersion` (`observedCliVersionOf` over the child's stdout frames only, re-sliced from its digest-checked `raw.bin` by `parseOutcomeDocument`, so a stderr line can neither break nor supply the version; the
-  parser in `observed-cli-version.ts` that the judge port shares; G3 prereq E: until 2026-12-20 the contestant path always
-  recorded null, so settlement excluded every version-pinned contestant run as `environment_unverifiable`. Only the claude
-  family's stream carries `claude_code_version`: a pinned gemini, antigravity or `codex exec` contestant still records null
-  and is excluded, and a codex app-server run is covered by `codexAppServer.binaryVersion`), effort, prompts and delivery from `prepared`; `provider {name, authMode, cacheTtl, chosen}` with
+- Evidence. `outcome`, `observedCliVersion` (the first valid source among the stdout stream's
+  `observedCliVersionOf` and the proof's image-bound Antigravity measurement; see "Contestant CLI
+  version" above). Stdout frames are re-sliced from the child's digest-checked `raw.bin` by
+  `parseOutcomeDocument`, so stderr cannot supply a stream version. Only Claude-family streams
+  carry `claude_code_version`; Gemini and `codex exec` still lack a version source, while Codex
+  app-server supplies `codexAppServer.binaryVersion`. Effort, prompts and delivery come from `prepared`; `provider {name, authMode, cacheTtl, chosen}` with
   `cacheTtl` from the contestant's provider (not global config) and `chosen = benchmarkPrice(priceLookup(name, benchmarkModelKey(served, requested, provider)))`
   (a failing or hanging lookup, bounded by the check deadline, prices nothing, and without `priceLookup` nothing is priced;
   production's lookup is the run runtime's approved snapshot, `pricing.chosen`); `evidenceJson` (status, exit code,
-  termination, raw completeness, the two sha256 digests, the limits hash); `isolation` (canonical JSON: gateway network facts
+  termination, raw completeness, the two sha256 digests, the limits hash, and the optional CLI version probe evidence); `isolation` (canonical JSON: gateway network facts
   and allowlist hash, image, limits hash, helper count, mount kinds and targets, created and removed container ids; no host
   path, volume name or lease value). Since T871 the container ids are every container the scope journalled (cli, helpers,
   gateway, retrieval, private stores), from the journal snapshot taken after `work` and before the scope cleanup; removed means

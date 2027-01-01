@@ -27,7 +27,7 @@ export type OwnerIdentity = OwnerIdentityLike;
 /** A secret goes through `env` (merged over the port's own command env), never argv. */
 export type DockerPort = (
   args: string[],
-  opts?: { timeoutMs?: number; env?: Readonly<Record<string, string>> },
+  opts?: { timeoutMs?: number; maxOutputBytes?: number; env?: Readonly<Record<string, string>> },
 ) => Promise<{
   exitCode: number | null;
   stdout: string;

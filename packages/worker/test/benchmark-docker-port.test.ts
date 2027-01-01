@@ -295,3 +295,19 @@ describe('P5 started is read from the finished container', () => {
     expect(out.started).toBeUndefined();
   });
 });
+
+describe('per-call output cap', () => {
+  it('honours a smaller probe cap without allowing a caller to raise the port cap', async () => {
+    const collect = vi.fn<typeof spawnAndCollect>(async () => ({
+      durationMs: 0,
+      exitCode: 0,
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+    }));
+    const port = createDockerPort({ env: {}, collect, maxOutputBytes: 32 });
+    await port(['start', '-a', 'probe'], { maxOutputBytes: 8 });
+    await port(['start', '-a', 'probe'], { maxOutputBytes: 64 });
+    expect(collect.mock.calls.map(([, , options]) => options?.maxOutputBytes)).toEqual([8, 32]);
+  });
+});
