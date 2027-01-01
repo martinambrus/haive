@@ -777,8 +777,8 @@ describe('partial DAG claim batches', () => {
       // Dying inside the merge status write loses it, so the next pass asks git about B again.
       expect(vi.mocked(openMerge).mock.calls.map((call) => call[1])).toEqual(
         boundary === 'merge'
-          ? ['feature--B', 'feature--B', 'feature--C']
-          : ['feature--B', 'feature--C'],
+          ? ['refs/heads/feature--B', 'refs/heads/feature--B', 'refs/heads/feature--C']
+          : ['refs/heads/feature--B', 'refs/heads/feature--C'],
       );
     });
   it('dispatches and ingests only free coders before the claim handoff', async () => {

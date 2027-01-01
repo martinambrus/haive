@@ -100,6 +100,7 @@ import {
   openMerge,
   recordFixerLeftovers,
   relocateFixerChanges,
+  revParse,
   unmergedPaths,
   type FixBaseline,
   type FixBaselineUnavailable,
@@ -186,6 +187,7 @@ import {
   assertWorktreePathAvailable,
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
+  worktreesHoldingBranch,
 } from '../repo/git-workspace.js';
 import { code } from './markdown-literal.js';
 
@@ -294,6 +296,36 @@ export function issuePaths(ctx: StepContext, integration: IntegrationWorktree, i
   };
 }
 
+// Issue rows store short branch names. A revision with that spelling can resolve to a tag.
+function branchRef(name: string): string {
+  return `refs/heads/${name}`;
+}
+
+// A full revision in worktree add leaves HEAD detached. Switch requires a branch
+// and --no-guess prevents it from creating one from a remote if the local ref vanished.
+async function attachIssueBranch(dir: string, branch: string): Promise<void> {
+  const result = await gitRun(dir, ['switch', '--no-guess', '--', branch]);
+  if (result.code !== 0)
+    throw new Error(
+      `Could not attach the DAG worktree to ${branch} (git switch exit ${result.code}). Check git worktree list, then retry.`,
+    );
+}
+
+// A worker can stop between add and switch. Resume only at that exact branch tip,
+// so recovery cannot switch away from someone else's checkout or detached commits.
+async function checkIssueBranch(repo: string, dir: string, branch: string): Promise<void> {
+  const head = await gitRun(dir, ['symbolic-ref', '-q', 'HEAD']);
+  const ref = branchRef(branch);
+  if (head.code === 0 && head.stdout.trim() === ref) return;
+  if (head.code === 1 && (await isWorktreeRegistered(repo, dir))) {
+    const tip = await revParse(dir, ref);
+    if (tip && tip === (await revParse(dir, 'HEAD'))) return attachIssueBranch(dir, branch);
+  }
+  throw new Error(
+    `Cannot confirm the DAG worktree is on ${branch}. Check git worktree list, preserve any local work and retry.`,
+  );
+}
+
 async function createIssueWorktree(
   ctx: StepContext,
   integration: IntegrationWorktree,
@@ -302,18 +334,23 @@ async function createIssueWorktree(
 ): Promise<void> {
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
   await pruneWorktreesBeforeAdd(ctx.repoPath);
-  if (!(await isWorktreeRegistered(ctx.repoPath, worktreePath))) {
+  if (await isWorktreeRegistered(ctx.repoPath, worktreePath)) {
+    await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
+  } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
-    const branchExists = await gitRun(ctx.repoPath, [
-      'show-ref',
-      '--verify',
-      '--quiet',
-      `refs/heads/${branchName}`,
-    ]);
+    const ref = branchRef(branchName);
+    const exists = await gitRun(ctx.repoPath, ['show-ref', '--verify', '--quiet', ref]);
+    if (exists.code !== 0 && exists.code !== 1)
+      throw new Error(`Cannot check DAG branch ${branchName} (git show-ref exit ${exists.code}).`);
+    // A detached add would otherwise populate a directory before switch refuses the holder.
+    if (exists.code === 0 && (await worktreesHoldingBranch(ctx.repoPath, ref)).length)
+      throw new Error(
+        `DAG branch ${branchName} is already checked out. Check git worktree list, then retry.`,
+      );
     const addArgs =
-      branchExists.code === 0
-        ? ['worktree', 'add', worktreePath, branchName]
-        : ['worktree', 'add', '-b', branchName, worktreePath, integration.branch];
+      exists.code === 0
+        ? ['worktree', 'add', '--detach', worktreePath, ref]
+        : ['worktree', 'add', '-b', branchName, worktreePath, branchRef(integration.branch)];
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
       throw withToolOutput(
@@ -323,6 +360,7 @@ async function createIssueWorktree(
         ),
       );
     }
+    if (exists.code === 0) await attachIssueBranch(worktreePath, branchName);
   }
   // Always check reused worktrees too: retry/recovery can encounter one created
   // by an older worker and left root-owned.
@@ -665,7 +703,8 @@ async function commitIssueWork(
 async function issueBranchHasChanges(ctx: StepContext, issue: DagIssueRow): Promise<boolean> {
   if (!issue.branchName) return false;
 
-  const subject = await gitRun(ctx.repoPath, ['show', '-s', '--format=%s', issue.branchName]);
+  const ref = branchRef(issue.branchName);
+  const subject = await gitRun(ctx.repoPath, ['show', '-s', '--format=%s', ref]);
   if (subject.code !== 0) {
     throw new ToolOutputError(
       `failed to inspect DAG branch ${issue.branchName}: ${subject.stderr || subject.stdout}`,
@@ -673,13 +712,7 @@ async function issueBranchHasChanges(ctx: StepContext, issue: DagIssueRow): Prom
   }
   if (!subject.stdout.trim().startsWith(`${issue.issueKey}:`)) return false;
 
-  const diff = await gitRun(ctx.repoPath, [
-    'diff-tree',
-    '--quiet',
-    `${issue.branchName}^`,
-    issue.branchName,
-    '--',
-  ]);
+  const diff = await gitRun(ctx.repoPath, ['diff-tree', '--quiet', `${ref}^`, ref, '--']);
   if (diff.code === 0) return false;
   if (diff.code === 1) return true;
   throw new ToolOutputError(
@@ -862,7 +895,12 @@ export async function landedIssueHead(
       `Could not prove landed DAG issue ${issueKey} (${branch}). Restore the intended issue branch tip or finish a two-parent merge of that branch in the integration checkout (if the integration branch was fast-forwarded onto it, move it back first and merge with --no-ff), then choose Retry. Receipt search is limited to ${limits.maxMerges} merges and ${limits.timeoutMs / 1000} seconds per Git read.`,
     );
   const io = { timeout: limits.timeoutMs, maxBuffer: limits.maxBytes };
-  const target = await gitRun(dir, ['rev-parse', '--verify', `${branch}^{commit}`], undefined, io);
+  const target = await gitRun(
+    dir,
+    ['rev-parse', '--verify', `${branchRef(branch)}^{commit}`],
+    undefined,
+    io,
+  );
   const tip = target.stdout.trim();
   const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
   if (target.code !== 0 || !oid.test(tip)) throw refusal();
@@ -887,6 +925,15 @@ export async function landedIssueHead(
     if (parts.length === 3 && parts.every((p) => oid.test(p)) && parts[2] === tip) return parts[0]!;
   }
   throw refusal();
+}
+
+function openIssueMerge(m: MergeArgs, branch: string) {
+  return openMerge(
+    m.integration.path,
+    branchRef(branch),
+    ['-m', `Merge branch '${branch}' into ${m.integration.branch}`],
+    m.gitEnv,
+  );
 }
 
 /** Recreate the live conflict for `target` and dispatch one merge-fix agent into
@@ -916,7 +963,7 @@ async function startConflictFix(
   }
   if (staleOpen) await noteStaleMergeAborted(m, staleOpen);
   await putBackIssueProjections(m, target);
-  const opened = await openMerge(m.integration.path, target.branchName!, ['--no-edit'], m.gitEnv);
+  const opened = await openIssueMerge(m, target.branchName!);
   if (opened.kind === 'refused') {
     await clearAiFix(m.db, m.current.id);
     return haltRefused(m, target.branchName!, opened.detail);
@@ -1189,7 +1236,7 @@ async function runLevelMerge(
       // fixer that finished cleanly, since one that crashed may have left a partial edit.
       const committed =
         runFinishedCleanly(inv) &&
-        (await completeMergeHostSide(integration.path, gitEnv, target.branchName!));
+        (await completeMergeHostSide(integration.path, gitEnv, branchRef(target.branchName!)));
       if (committed) {
         await ownedDagWrite(db, m.current.id, async (tx) =>
           tx
@@ -1239,14 +1286,15 @@ async function runLevelMerge(
   // 3. Merge pass: merge still-pending branches (mergeStatus null) in order.
   for (const issue of mergeable) {
     if (issue.mergeStatus !== null) continue; // clean | resolved | conflict already decided
+    const ref = branchRef(issue.branchName!);
     const wasOpen = await peekOpenMerge(integration.path);
-    const ours = wasOpen !== null && (await mergeOpenFor(integration.path, issue.branchName!));
+    const ours = wasOpen !== null && (await mergeOpenFor(integration.path, ref));
     // Even a merge of this same branch may be a cancelled task's, with its fixer's edits in the tree.
     const held = wasOpen
       ? await relocateLeftOpenFixers(db, m.params.taskId, integration.path, wasOpen)
       : null;
     if (held) return haltMerge(m, `Merge halted on ${issue.branchName!}. ${held}`);
-    const cleared = await abortOtherMerge(integration.path, issue.branchName!);
+    const cleared = await abortOtherMerge(integration.path, ref);
     if (!cleared.ok) return haltUnaborted(m, issue.branchName!, cleared);
     if (wasOpen && !ours) await noteStaleMergeAborted(m, wasOpen);
     if (ours) {
@@ -1255,7 +1303,7 @@ async function runLevelMerge(
       await noteStaleMergeAborted(m, wasOpen!);
     }
     await putBackIssueProjections(m, issue);
-    const opened = await openMerge(integration.path, issue.branchName!, ['--no-edit'], gitEnv);
+    const opened = await openIssueMerge(m, issue.branchName!);
     if (opened.kind === 'refused') return haltRefused(m, issue.branchName!, opened.detail);
     if (opened.kind === 'merged') {
       await ownedDagWrite(db, m.current.id, async (tx) =>
@@ -3781,11 +3829,11 @@ export async function resolveDagPhase(
         // A reopened issue keeps its worktree path while the directory can be gone (removed by
         // hand, say): recreate it rather than send the coder into nothing.
         const own = issuePaths(ctx, integration, issue.issueKey);
-        if (
-          issue.worktreePath === own.worktreePath &&
-          !(await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath)))
-        )
-          await createIssueWorktree(ctx, integration, own.worktreePath, own.branchName);
+        if (issue.worktreePath === own.worktreePath) {
+          if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath)))
+            await checkIssueBranch(ctx.repoPath, own.worktreePath, own.branchName);
+          else await createIssueWorktree(ctx, integration, own.worktreePath, own.branchName);
+        }
         const issueSpec = await issueSpecText(specView, issue);
         // This path bypasses resolveLlmPhase's augmentation chain entirely, so the attachments
         // notice, the ledger, the learned guidance and the terseness directive are applied here
