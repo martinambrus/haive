@@ -18,13 +18,21 @@ const FRESH_DOCKERFILE = 'FROM ubuntu:24.04\nRUN echo ddev\n';
 /** Stands in for the env template row `findEnvTemplateByHash` resolves the reused
  *  Dockerfile bytes PLUS this task's declared deps to. `null` = no template is keyed
  *  on that pair, i.e. the reused text no longer speaks for this environment. */
-function makeCtx(sourceRow: { id: string } | null): {
+function makeCtx(
+  sourceRow: {
+    id: string;
+    generatedDockerfile?: string;
+    declaredDeps?: object;
+    baseImage?: string;
+  } | null,
+): {
   ctx: StepContext;
   infos: unknown[];
 } {
   const infos: unknown[] = [];
   const db = {
     query: {
+      tasks: { findFirst: async () => ({ envTemplateId: sourceRow?.id }) },
       envTemplates: { findFirst: vi.fn(async () => sourceRow ?? undefined) },
     },
   } as unknown as Database;
@@ -46,6 +54,42 @@ function detect(declaredDeps: unknown): GenerateDockerfileDetect {
 }
 
 const reconcile = generateDockerfileStep.reconcileReusedFormValues!;
+
+describe('02 saved PHP Dockerfiles', () => {
+  const declaredDeps = {
+    runtimes: ['php'],
+    versions: { php: '7.4' },
+    database: { kind: 'postgres' },
+  };
+  const old = 'FROM ubuntu:24.04\nRUN apt-get install -y php7.4-cli php7.4-xml php8.3-pgsql';
+  function saved(generatedDockerfile: string) {
+    return makeCtx({ id: 'tpl-old', generatedDockerfile, declaredDeps, baseImage: 'ubuntu:24.04' })
+      .ctx;
+  }
+
+  it('regenerates a saved apt body missing the matching PHP driver', async () => {
+    const detected = await generateDockerfileStep.detect!(saved(old));
+    expect(detected.currentDockerfile).toContain('php7.4-pgsql');
+  });
+
+  it('rejects the same stale body on replay even when its hash still matches', async () => {
+    const ctx = saved(old);
+    const fresh = await generateDockerfileStep.detect!(saved(''));
+    const out = await reconcile(ctx, fresh, { dockerfile: old });
+    expect(out.dockerfile).toBe(fresh.currentDockerfile);
+    expect(out.dockerfile).toContain('php7.4-pgsql');
+  });
+
+  it.each([
+    'FROM php:7.4-cli\nRUN docker-php-ext-install pdo_pgsql',
+    'FROM ubuntu:24.04\nRUN apt-get install -y php7.4-cli php7.4-pgsql\nRUN echo custom',
+  ])('keeps a hand edit on detect and replay: %s', async (dockerfile) => {
+    const ctx = saved(dockerfile);
+    expect((await generateDockerfileStep.detect!(ctx)).currentDockerfile).toBe(dockerfile);
+    const out = await reconcile(ctx, detect(declaredDeps), { dockerfile });
+    expect(out.dockerfile).toBe(dockerfile);
+  });
+});
 
 describe('02-generate-dockerfile reconcileReusedFormValues', () => {
   it('drops a reused Dockerfile that no template carries under these deps', async () => {

@@ -417,7 +417,11 @@ describe('PHP database verification', () => {
     ['sqlite', 'pdo_sqlite'],
   ])('requires the exact PDO module for %s when PHP is selected', async (kind, driver) => {
     const missing = verify(kind, `PDO\n${driver}_extra\n`);
-    await expect(missing.result).rejects.toThrow(driver);
+    await expect(missing.result).rejects.toThrow(
+      'Required PHP module ' +
+        driver +
+        ' is missing. Please retry the Dockerfile step to regenerate it, or add the package',
+    );
     expect(missing.updates).toEqual([]);
 
     const present = verify(kind, `[PHP Modules]\r\nPDO\r\n${driver.toUpperCase()}\r\n`);

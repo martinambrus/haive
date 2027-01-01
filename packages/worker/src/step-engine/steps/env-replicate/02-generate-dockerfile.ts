@@ -78,15 +78,14 @@ export const generateDockerfileStep: StepDefinition<
     const declaredDeps = (row.declaredDeps ?? {}) as Record<string, unknown>;
     assertDependencyTokens(declaredDeps);
     assertKnownLspInstallContract(declaredDeps);
-    // Reuse a previously-saved Dockerfile, EXCEPT when it still targets a PHP
-    // version no apt repo can install (the pre-fix php<5.6 output). Such a
-    // Dockerfile can never build, so re-render from declared deps — which now
-    // floors PHP to 5.6 — so the step self-heals on retry instead of the user
-    // having to hand-edit it. A re-rendered Dockerfile is buildable, so this
-    // does not loop. The same goes for one that enables a corepack Node no longer ships.
+    // Retry repairs old generator output that cannot build or pass verification.
+    // Preserve hand edits when the saved body is still usable.
     const saved = row.generatedDockerfile;
     const dockerfile =
-      saved && !dockerfileTargetsUnbuildablePhp(saved) && !dockerfileEnablesMissingCorepack(saved)
+      saved &&
+      !dockerfileTargetsUnbuildablePhp(saved) &&
+      !dockerfileEnablesMissingCorepack(saved) &&
+      !dockerfileMissingPhpDriver(saved, declaredDeps)
         ? saved
         : renderDockerfile(row.baseImage, declaredDeps);
     return {
@@ -106,14 +105,13 @@ export const generateDockerfileStep: StepDefinition<
    *  reads declaredDeps (01c-ddev-env, 01a-app-boot, 01d-browser-access) then sees the old
    *  environment.
    *
-   *  Resolve it structurally rather than by inspecting the Dockerfile text: the reused
-   *  bytes identify the template they were saved on, so compare that template's declared
-   *  deps with this task's. Equal deps means the difference is a hand-edit worth keeping.
-   *  Different deps means the text can no longer speak for this environment — drop it and
-   *  take the freshly rendered Dockerfile detect() built from the current deps. */
+   *  Compare the reused bytes and current deps against the stored hash. Even an
+   *  exact match can predate PHP driver installation, so check that before reuse. */
   async reconcileReusedFormValues(ctx, detected, reused) {
     const dockerfile = String(reused.dockerfile ?? '').trim();
     if (!dockerfile) return reused;
+    if (dockerfileMissingPhpDriver(dockerfile, detected.declaredDeps))
+      return { ...reused, dockerfile: detected.currentDockerfile };
     // A row keyed on (these bytes, THIS task's deps) means the reused text still
     // speaks for this environment, so the difference is a hand-edit worth keeping.
     const source = await findEnvTemplateByHash(
@@ -982,6 +980,17 @@ function clampPhpToInstallable(version: string): string {
   if (!Number.isFinite(major)) return version;
   const belowFloor = major < 5 || (major === 5 && (!Number.isFinite(minor) || minor < 6));
   return belowFloor ? '5.6' : version;
+}
+
+// Match the version installed by the saved apt body. A hand-written FROM php:
+// image can install the module with docker-php-ext-install instead.
+function dockerfileMissingPhpDriver(dockerfile: string, deps: DeclaredDepsShape): boolean {
+  if (deps.containerTool === 'ddev' || !deps.runtimes?.includes('php')) return false;
+  const driver = phpDatabaseDriver(deps.database?.kind);
+  if (!driver || /^\s*FROM\s+php:/im.test(dockerfile)) return false;
+  const body = dockerfile.replace(/#.*/g, '');
+  const php = body.match(/\b(php\d+(?:\.\d+)?)-cli\b/)?.[1];
+  return !!php && !body.split(/[^\w.+-]+/).includes(`${php}-${driver.packageSuffix}`);
 }
 
 // True when a Dockerfile asks apt to install a PHP package below the 5.6 floor

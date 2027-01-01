@@ -2616,12 +2616,11 @@ database. `require-dev` is outside this detector's scope. No extra manifest read
 or general extension detector is added. DDEV still owns its PHP and database;
 its Dockerfile and declared-dependency identity are unchanged.
 
-Deployment does not rewrite saved Dockerfiles, mark existing PHP templates stale,
-or force a rebuild. `envTemplateHash` hashes saved Dockerfile text plus canonical
-declared deps, rather than generator source. Rendering the corrected Dockerfile
-changes that hash, but a saved Dockerfile and matching prior-task form text remain
-reusable when their declared deps match. Rebuilding an old saved body alone will
-still build the old body. To update one, submit the corrected Dockerfile and
+Step 02 regenerates saved and replayed apt PHP Dockerfiles that lack the
+declared database's driver for the installed PHP version. A hand-written
+`FROM php:` image can supply its own extensions. Step 04 checks the PDO module
+with `php -m`. Rebuilding in 03 alone reuses the saved text. If the driver is
+missing, retry 02 to regenerate the Dockerfile or add the package, then
 rebuild it. A new Composer-driver key discovered on dependency declaration takes
 the existing changed-deps path: invalidate the old body/image, or fork the row
 when other live tasks share it, then regenerate and build. There is no schema or

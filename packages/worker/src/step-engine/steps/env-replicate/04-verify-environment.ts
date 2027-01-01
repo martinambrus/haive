@@ -300,7 +300,10 @@ export function createVerifyEnvironmentStep(
           const loaded = modules.stdout
             .split('\n')
             .some((line) => line.trim().toLowerCase() === check.requiredPhpModule);
-          if (!loaded) throw new Error(`Required PHP module ${check.requiredPhpModule} is missing`);
+          if (!loaded)
+            throw new Error(
+              `Required PHP module ${check.requiredPhpModule} is missing. Please retry the Dockerfile step to regenerate it, or add the package.`,
+            );
         }
         const passed = result.exitCode === 0;
         reports.push({
