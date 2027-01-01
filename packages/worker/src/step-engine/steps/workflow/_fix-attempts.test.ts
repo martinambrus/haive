@@ -191,6 +191,18 @@ describe('host scoring', () => {
       scoreAttempt(attempt(), { raised: [other], completed: [], returningChecks: [] }).unpredicted,
     ).toEqual([other]);
   });
+  it('a validator that dropped a textless issue cannot clear other targets', () => {
+    expect(
+      completedTargets([
+        {
+          stepId: '07b-phase-4-validate',
+          status: 'done',
+          output: { verdict: 'ISSUES_FOUND', incomplete: true },
+        },
+      ]),
+    ).toEqual([]);
+  });
+
   it('a validator given a capped change list completes nothing', () => {
     const validated = (coverage: Record<string, unknown>) =>
       completedTargets([

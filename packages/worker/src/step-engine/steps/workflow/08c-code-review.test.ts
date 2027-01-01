@@ -819,6 +819,33 @@ describe('08c final reviewer reports', () => {
   const secure = '{"verdict":"SECURE","findings":[]}';
   const invalid = '\n{"findings":[{"severity":"high"}]}';
 
+  it.each([
+    ['peer-reviewer', 'APPROVE', 'DISCUSS'],
+    ['security-code-reviewer', 'SECURE', 'NEEDS_FIXES'],
+    ['operational-reviewer', 'APPROVE', 'DISCUSS'],
+  ] as const)(
+    'keeps a critical finding beside a textless entry from %s',
+    async (id, verdict, held) => {
+      const critical = { severity: 'critical', path: 'src/a.ts', issue: 'lost update' };
+      const raw = peerReply({ verdict, findings: [critical, { severity: 'low', path: 'a.ts' }] });
+      const out = await runReview(
+        [...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]), mining(id, raw)],
+        true,
+      );
+      expect(out).toMatchObject({ reviewIncomplete: true, partialReviewers: [id], blocking: true });
+      const seat =
+        id === 'peer-reviewer'
+          ? out.peer
+          : id === 'security-code-reviewer'
+            ? out.security
+            : out.extraLenses[0];
+      expect(seat).toMatchObject({
+        verdict: held,
+        findings: [critical, { issue: expect.stringContaining('partial report') }],
+      });
+    },
+  );
+
   it.each([parsePeerReview, parseSecurityReview, parseReviewLens])(
     'rejects a blank issue in a complete or cut review (%#)',
     (parse) => {

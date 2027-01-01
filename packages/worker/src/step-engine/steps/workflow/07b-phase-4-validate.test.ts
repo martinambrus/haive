@@ -55,6 +55,8 @@ import {
   collectImplementationFiles,
   isDocsOnlyChange,
 } from './_impl-changes.js';
+import { CHECK_RESULT_ROLES } from '@haive/shared/step-outputs';
+import { canonicalCheckResult } from '../../check-result-output.js';
 import { houseRuleShortIds } from '@haive/shared/global-kb';
 import { ALL_REVIEW_DIMENSION_IDS } from '@haive/shared/review';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
@@ -1363,6 +1365,38 @@ describe('phase4ValidateStep.apply: house rule fields', () => {
     expect(out.ruleConflicts).toEqual([]);
   });
 
+  it.each(['ISSUES_FOUND', 'VALID'])(
+    'keeps a critical issue beside a textless entry in a complete %s report',
+    async (verdict) => {
+      const critical = { severity: 'critical', file: 'src/a.ts', description: 'missing guard' };
+      const raw = reply({ verdict, issues: [critical, { severity: 'low', description: ' ' }] });
+      const ctx = ruleWorld({}).ctx;
+      const out = await runApply(ctx, raw);
+      expect(out).toMatchObject({
+        source: 'validator',
+        verdict: 'ISSUES_FOUND',
+        issues: [critical],
+        incomplete: true,
+      });
+      expect(canonicalCheckResult(CHECK_RESULT_ROLES.validation, out, {})).toMatchObject({
+        resultStatus: 'incomplete',
+      });
+      expect(await continues(out)).toBe(true);
+      expect(phase4ValidateStep.fixLoop!.evaluate(out)?.diagnosis).toContain(critical.description);
+      const fixed = await runApply(ctx, {}, { iteration: 1, previous: [passRecord(0, raw, out)] });
+      expect(fixed).toMatchObject({ source: 'fixer', incomplete: true });
+    },
+  );
+
+  it('holds a VALID report with only textless issues without starting a fix round', async () => {
+    const out = await runApply(ruleWorld({}).ctx, reply({ verdict: 'VALID', issues: [{}] }));
+    expect(canonicalCheckResult(CHECK_RESULT_ROLES.validation, out, {})).toMatchObject({
+      resultStatus: 'incomplete',
+      issues: [],
+    });
+    expect(await continues(out)).toBe(false);
+  });
+
   it('keeps a cut ISSUES_FOUND on the validator and repair paths', async () => {
     const start =
       '{"verdict":"ISSUES_FOUND","issues":[{"severity":"critical","file":"src/a.ts","description":"missing guard"}';
@@ -1393,7 +1427,10 @@ describe('phase4ValidateStep.apply: house rule fields', () => {
     expect(fixerPromptAfter([passRecord(0, raw, out)])).toContain('missing guard');
     expect(phase4ValidateStep.fixLoop!.evaluate(out)?.diagnosis).toContain('missing guard');
     expect(parseValidatorOutput(raw)).toMatchObject({ verdict: 'ISSUES_FOUND' });
-    expect(parseValidatorOutput(raw + '}]}')).toBeNull();
+    expect(parseValidatorOutput(raw + '}]}')).toMatchObject({
+      incomplete: true,
+      issues: [{ description: 'missing guard' }],
+    });
   });
 
   it('keeps rule escalation and ownership checks on every valid issue in a cut list', async () => {

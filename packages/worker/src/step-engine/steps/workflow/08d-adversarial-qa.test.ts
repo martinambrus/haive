@@ -177,6 +177,35 @@ describe('adversarialQaStep.apply de-silence', () => {
     },
   );
 
+  it.each(['impact', 'description', 'title'])(
+    'keeps a critical finding with %s beside a textless entry',
+    async (field) => {
+      const raw = JSON.stringify({
+        verdict: 'FAIL',
+        findings: [
+          { severity: 'critical', category: 'auth', [field]: 'missing guard' },
+          { severity: 'low', location: 'a.ts:1' },
+        ],
+      });
+      const out = await adversarialQaStep.apply(fakeCtx, {
+        detected: { level: 'poc', verifyEnabled: false },
+        agentMiningResults: [mining('edge-case-breaker', raw)],
+        isFinalMiningAttempt: true,
+      } as never);
+      expect(out).toMatchObject({
+        qaIncomplete: true,
+        blocking: true,
+        findings: [{ severity: 'critical', impact: 'missing guard' }, { category: 'qa-gap' }],
+      });
+    },
+  );
+
+  it('accepts a critical description without a category', () => {
+    expect(
+      parseAdversaryOutput({ findings: [{ severity: 'critical', description: 'data loss' }] }),
+    ).toMatchObject([{ severity: 'critical', impact: 'data loss' }]);
+  });
+
   it('keeps explicit issue text for the gate and the ledger', () => {
     expect(
       parseAdversaryOutput({ findings: [{ severity: 'high', issue: 'lost update' }] }),

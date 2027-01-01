@@ -35,6 +35,7 @@ export function canonicalCheckResult(
       o.verdict === 'VALID' &&
       ((Array.isArray(o.issues) && o.issues.length > 0) || failedDimensions(o).length > 0);
     const incomplete =
+      o.incomplete === true ||
       contradictory ||
       exhaustedBudget ||
       o.verdict === 'UNPARSEABLE' ||

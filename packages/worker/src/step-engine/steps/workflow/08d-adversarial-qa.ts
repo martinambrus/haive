@@ -232,13 +232,17 @@ const adversaryOutputSchema = z.object({
           poc: z.string().optional(),
           impact: z.string().optional(),
           issue: z.unknown().optional(),
+          description: z.unknown().optional(),
+          title: z.unknown().optional(),
           fix: z.string().optional(),
         })
         // The ledger and gate describe a finding by its impact or category.
         // Keep explicit issue text from agents using the peer review vocabulary.
-        .transform(({ issue, ...finding }) => {
+        .transform(({ issue, description, title, ...finding }) => {
           if (finding.impact?.trim()) return finding;
-          const impact = typeof issue === 'string' && issue.trim() ? issue : undefined;
+          const impact = [issue, description, title].find(
+            (value): value is string => typeof value === 'string' && !!value.trim(),
+          );
           return { ...finding, impact };
         })
         .refine((finding) => !!(finding.impact ?? finding.category)?.trim()),
@@ -257,11 +261,15 @@ export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null 
 }
 
 export function parseAdversaryReport(raw: unknown) {
-  return parseReviewJson(raw, (candidate, cut) => {
-    const parsed = (cut ? cutAdversaryOutputSchema : adversaryOutputSchema).safeParse(candidate);
-    if (!parsed.success) return null;
-    return { findings: parsed.data.findings, incomplete: cut };
-  });
+  return parseReviewJson(
+    raw,
+    (candidate, cut, incomplete) => {
+      const parsed = (cut ? cutAdversaryOutputSchema : adversaryOutputSchema).safeParse(candidate);
+      if (!parsed.success) return null;
+      return { findings: parsed.data.findings, incomplete };
+    },
+    ['impact', 'issue', 'description', 'title', 'category'],
+  );
 }
 
 /* --------------------------------------------------------------------------- */

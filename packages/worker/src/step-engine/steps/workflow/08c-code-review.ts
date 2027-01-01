@@ -268,13 +268,15 @@ export function parsePeerReview(raw: unknown): {
   checks: PeerCheck[];
   ruleConflicts: RuleConflict[];
 } | null {
-  return parseReviewJson(raw, (candidate, cut) => {
+  return parseReviewJson(raw, (candidate, cut, incomplete) => {
     const parsed = (cut ? cutPeerSchema : peerSchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
-      ...(cut ? { incomplete: true as const } : {}),
+      ...(incomplete ? { incomplete: true as const } : {}),
       verdict:
-        cut && parsed.data.verdict === 'APPROVE' ? 'DISCUSS' : (parsed.data.verdict ?? 'DISCUSS'),
+        incomplete && parsed.data.verdict === 'APPROVE'
+          ? 'DISCUSS'
+          : (parsed.data.verdict ?? 'DISCUSS'),
       findings: parsed.data.findings,
       positives: parsed.data.positives,
       checks: parsed.data.checks,
@@ -287,13 +289,13 @@ export function parsePeerReview(raw: unknown): {
 export function parseSecurityReview(
   raw: unknown,
 ): { incomplete?: true; verdict: string; findings: SecurityFinding[] } | null {
-  return parseReviewJson(raw, (candidate, cut) => {
+  return parseReviewJson(raw, (candidate, cut, incomplete) => {
     const parsed = (cut ? cutSecuritySchema : securitySchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
-      ...(cut ? { incomplete: true as const } : {}),
+      ...(incomplete ? { incomplete: true as const } : {}),
       verdict:
-        cut && parsed.data.verdict === 'SECURE'
+        incomplete && parsed.data.verdict === 'SECURE'
           ? 'NEEDS_FIXES'
           : (parsed.data.verdict ?? 'NEEDS_FIXES'),
       findings: parsed.data.findings,
@@ -305,13 +307,15 @@ export function parseSecurityReview(
 export function parseReviewLens(
   raw: unknown,
 ): { incomplete?: true; verdict: string; findings: PeerFinding[] } | null {
-  return parseReviewJson(raw, (candidate, cut) => {
+  return parseReviewJson(raw, (candidate, cut, incomplete) => {
     const parsed = (cut ? cutReviewLensSchema : reviewLensSchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
-      ...(cut ? { incomplete: true as const } : {}),
+      ...(incomplete ? { incomplete: true as const } : {}),
       verdict:
-        cut && parsed.data.verdict === 'APPROVE' ? 'DISCUSS' : (parsed.data.verdict ?? 'DISCUSS'),
+        incomplete && parsed.data.verdict === 'APPROVE'
+          ? 'DISCUSS'
+          : (parsed.data.verdict ?? 'DISCUSS'),
       findings: parsed.data.findings,
     };
   });

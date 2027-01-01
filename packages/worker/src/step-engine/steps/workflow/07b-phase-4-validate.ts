@@ -20,7 +20,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { briefFromTaskMeta, hydrateTaskBrief, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
-import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
+import { cutList, filterFindingText, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { QA_LENS_NUMBERED } from '../_qa-lenses.js';
 import { SCOPE_FENCE_DOC_REPORT_ONLY, SCOPE_FENCE_REPORT_ONLY } from '../_scope-fence.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
@@ -171,6 +171,8 @@ interface DimensionResult {
 }
 
 interface ValidateApply {
+  /** A finding was dropped, so the remaining issues cannot establish a clean pass. */
+  incomplete?: true;
   /** The deliverables this validator saw; a fixer carries its preceding validator stamp. */
   validationSnapshot?: ValidationSnapshot | null;
   /** A local fixer changed DDEV inputs; return through reconciliation before another validator. */
@@ -277,12 +279,20 @@ function validatorVerdict(report: ReturnType<typeof selectCheckReport>): {
   issues: ValidationIssue[];
   dimensions: DimensionResult[];
   ruleConflicts: RuleConflict[];
+  incomplete?: true;
 } | null {
-  if (report?.cut && report.candidate.verdict !== 'ISSUES_FOUND') return null;
-  let parsed = validatorOutputSchema.safeParse(report?.candidate);
-  if (!parsed.success && report?.cut) parsed = cutValidatorOutputSchema.safeParse(report.candidate);
+  if (!report || (report.cut && report.candidate.verdict !== 'ISSUES_FOUND')) return null;
+  const filtered = report.cut
+    ? { candidate: report.candidate, incomplete: false }
+    : filterFindingText(report.candidate, 'issues', ['description']);
+  if (!filtered) return null;
+  let parsed = validatorOutputSchema.safeParse(filtered.candidate);
+  if (!parsed.success && report.cut) parsed = cutValidatorOutputSchema.safeParse(report.candidate);
   if (!parsed.success) return null;
   const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;
+  // A partial list cannot support VALID, even when the validator claimed it.
+  if (filtered.incomplete)
+    return { ...rest, verdict: 'ISSUES_FOUND', ruleConflicts, incomplete: true };
   return { ...rest, ruleConflicts };
 }
 
@@ -1099,6 +1109,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
             true;
       return {
         ...(runtimeChanged ? { runtimeChanged: true as const } : {}),
+        ...(prior?.incomplete ? { incomplete: true as const } : {}),
         verdict: prior?.verdict ?? 'ISSUES_FOUND',
         summary: prior?.summary ?? '',
         issues: prior?.issues ?? [],
@@ -1210,6 +1221,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       const unread = args.llmInvocationId && fingerprint === null && (await hasTaskWorktree(ctx));
       return {
         validationSnapshot,
+        ...(parsed.incomplete ? { incomplete: true as const } : {}),
         verdict,
         summary: parsed.summary,
         issues,
