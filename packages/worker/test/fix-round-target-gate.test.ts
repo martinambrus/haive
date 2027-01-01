@@ -554,6 +554,19 @@ describe.each<Gate>(['cap', 'oscillation'])('the %s gate, legacy parity', (gate)
 });
 
 describe.each<Gate>(['cap', 'oscillation'])('the %s gate, pinned custom target', (gate) => {
+  it.each([
+    [CUSTOM, 'Repair the catalog'],
+    ['module.fix-demo.absent', 'the fix step'],
+  ])('describes the target of %s in the instruction field', async (stepId, target) => {
+    withSteps(false, true);
+    await raiseGate(gate, pin(stepId));
+    const patch = h.state.stepPatches.find((p) => p.status === 'waiting_form');
+    const form = patch?.formSchema as FormSchema;
+    const field = form.fields.find((f) => f.id === 'fixLoopInstruction');
+    expect(field?.description).toContain(target);
+    expect(field?.description).not.toContain('implementation agent');
+  });
+
   it('names the pinned step in the CLI field', async () => {
     withSteps(false, true);
     await raiseGate(gate, pin(CUSTOM));

@@ -56,16 +56,17 @@ export const FIX_LOOP_INSTRUCTION_FIELD = 'fixLoopInstruction';
 export const FIX_LOOP_GATE_SOURCE = 'fix-loop-gate';
 
 /** Field shared by both escalation gates. Shown only for Continue — Accept skips the
- *  implementation step entirely and Abort fails the task, so the text would be dead input. */
-function instructionField(): FormSchema['fields'][number] {
+ *  fix target entirely and Abort fails the task, so the text would be dead input. */
+function instructionField(targetTitle?: string): FormSchema['fields'][number] {
+  const target = targetTitle ? `“${targetTitle}”` : 'the fix step';
   return {
     type: 'textarea',
     id: FIX_LOOP_INSTRUCTION_FIELD,
     label: 'Instructions for the next fix round (optional)',
     description:
-      'Tell the implementation agent what to do — e.g. which of the two constraints is actually ' +
-      'right, or a fact the loop keeps getting wrong. This is passed as an authoritative ' +
-      'directive and is honored by later rounds too. Leave blank to retry unchanged.',
+      `Tell the agent running ${target} what to do. For example, say which constraint takes ` +
+      'priority or correct a fact the loop keeps getting wrong. Your instructions take precedence ' +
+      'and apply to later rounds too. Leave blank to retry unchanged.',
     rows: 4,
     visibleWhen: { field: FIX_LOOP_ACTION_FIELD, equals: 'continue' },
   };
@@ -118,7 +119,7 @@ export function buildFixLoopEscalationSchema(
         ],
         default: 'continue',
       },
-      instructionField(),
+      instructionField(cliOptions?.targetTitle),
       fixRoundCliField(cliOptions),
     ],
     submitLabel: 'Apply decision',
@@ -173,7 +174,7 @@ export function buildOscillationEscalationSchema(
         ],
         default: 'continue',
       },
-      instructionField(),
+      instructionField(cliOptions?.targetTitle),
       fixRoundCliField(cliOptions),
     ],
     submitLabel: 'Apply decision',
