@@ -11,6 +11,10 @@ vi.mock('../src/lib/plan-mirror.js', () => ({
 }));
 vi.mock('../src/lib/spawn-plan-task.js', () => ({ spawnPlanTask: vi.fn(async () => 'spawned') }));
 vi.mock('../src/lib/task-start.js', () => ({ enqueueStart: vi.fn() }));
+vi.mock('@haive/shared/plan', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@haive/shared/plan')>()),
+  applyPlanPatch: vi.fn(async () => ({ deleted: [NODE] })),
+}));
 vi.mock('../src/middleware/auth.js', () => ({
   requireAuth: async (c: { set: (key: string, value: string) => void }, next: () => unknown) => {
     c.set('userId', USER);
@@ -21,12 +25,14 @@ vi.mock('../src/middleware/auth.js', () => ({
 }));
 
 import { Hono } from 'hono';
+import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { configService } from '@haive/shared';
+import { applyPlanPatch } from '@haive/shared/plan';
 import { spawnPlanTask } from '../src/lib/spawn-plan-task.js';
 import { enqueueStart } from '../src/lib/task-start.js';
-import { savePlanMirror } from '../src/lib/plan-mirror.js';
+import { enqueuePlanMirrorRefresh, savePlanMirror } from '../src/lib/plan-mirror.js';
 import { planRoutes } from '../src/routes/plan.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
@@ -231,7 +237,7 @@ describe.each(OPTIONAL_ACTIONS)('optional plan body: $path', ({ path, field, val
   });
 });
 
-describe('task-local sequence context experiment', () => {
+describe('ordering a plan', () => {
   function fixture() {
     const fake = setup();
     fake.insert(schema.planNodes, {
@@ -252,6 +258,45 @@ describe('task-local sequence context experiment', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
+  it('refuses Order if deletion committed while it waited for the task key', async () => {
+    const fake = fixture();
+    fake.hooks.beforeLock = async (key) => {
+      if (key === `onboarding-upgrade:${REPO}`) {
+        await fake.db.delete(schema.planNodes).where(eq(schema.planNodes.id, NODE));
+      }
+    };
+    const res = await send({});
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'This repository has no plan to order yet' });
+    expect(spawnPlanTask).not.toHaveBeenCalled();
+    expect(enqueueStart).not.toHaveBeenCalled();
+  });
+
+  it('refuses deletion if Order committed after the initial task check', async () => {
+    const fake = fixture();
+    fake.patch(schema.repositories, REPO, { status: 'ready' });
+    const task = {
+      id: '00000000-0000-4000-8000-0000000000f2',
+      type: 'plan_sequence',
+      title: 'Order plan',
+    };
+    // Let Order commit just before the checkout claim becomes visible to START.
+    fake.hooks.beforeUpdate = (table) => {
+      if (table !== schema.repositories) return;
+      fake.hooks.beforeUpdate = null;
+      fake.insert(schema.tasks, { ...task, repositoryId: REPO, status: 'queued' });
+    };
+    const res = await app.request(`/${REPO}/plan`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ confirm: REPO }),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: 'plan_tasks_open', tasks: [task] });
+    expect(applyPlanPatch).not.toHaveBeenCalled();
+    expect(enqueuePlanMirrorRefresh).not.toHaveBeenCalled();
+  });
+
   it('returns the same task on a second ordering POST until the first finishes', async () => {
     const fake = fixture();
     const id = '00000000-0000-4000-8000-0000000000f2';

@@ -72,6 +72,7 @@ import {
   loadPlanNode,
   loadPlanNodes,
   loadPlanSkeletons,
+  type DbOrTx,
   type SequenceProgress,
   loadPlanTouchedTasks,
   lockPlanMerge,
@@ -83,7 +84,11 @@ import { getDb } from '../db.js';
 import { appendPlanAnswer, humanPlanAction } from '@haive/shared/plan-resolution';
 import { resolveRepoRoot } from './repos.js';
 import { readOptionalJsonObject } from '../lib/json-object.js';
-import { PLAN_DELETE_BLOCKING_TYPES, planDeleteRefusal } from '../lib/plan-delete-refusal.js';
+import {
+  PLAN_DELETE_BLOCKING_TYPES,
+  planDeleteRefusal,
+  type PlanDeleteRefusal,
+} from '../lib/plan-delete-refusal.js';
 import { requireAuth } from '../middleware/auth.js';
 import { admitNewWork, requireNewWorkAllowed } from '../middleware/maintenance.js';
 import { HttpError, type AppEnv } from '../context.js';
@@ -1104,25 +1109,23 @@ planRoutes.delete('/:id/plan', async (c) => {
   const { userId, repositoryId, repo } = await requireOwnedRepo(c);
   const db = getDb();
 
-  const openTasks = await db
-    .select({ id: schema.tasks.id, title: schema.tasks.title, type: schema.tasks.type })
-    .from(schema.tasks)
-    .where(
-      and(
-        eq(schema.tasks.repositoryId, repositoryId),
-        inArray(schema.tasks.type, [...PLAN_DELETE_BLOCKING_TYPES]),
-        notInArray(schema.tasks.status, ['completed', 'failed', 'cancelled']),
-      ),
-    );
+  const loadOpenTasks = (reader: DbOrTx) =>
+    reader
+      .select({ id: schema.tasks.id, title: schema.tasks.title, type: schema.tasks.type })
+      .from(schema.tasks)
+      .where(
+        and(
+          eq(schema.tasks.repositoryId, repositoryId),
+          inArray(schema.tasks.type, [...PLAN_DELETE_BLOCKING_TYPES]),
+          notInArray(schema.tasks.status, ['completed', 'failed', 'cancelled']),
+        ),
+      );
 
+  const openTasks = await loadOpenTasks(db);
   const body = await readOptionalJsonObject(c.req);
-  const refusal = planDeleteRefusal({
-    confirm: body.confirm,
-    repoName: repo.name,
-    openTasks,
-  });
-  if (refusal) {
-    return c.json(
+  const confirmation = { confirm: body.confirm, repoName: repo.name };
+  const refuse = (refusal: PlanDeleteRefusal) =>
+    c.json(
       {
         error: refusal.message,
         code: refusal.code,
@@ -1130,23 +1133,40 @@ planRoutes.delete('/:id/plan', async (c) => {
       },
       refusal.status,
     );
-  }
+  const refusal = planDeleteRefusal({ ...confirmation, openTasks });
+  if (refusal) return refuse(refusal);
 
   const root = await findPlanRoot(db, repositoryId);
   if (!root) return c.json({ deletedNodes: 0, mirrorRemoved: true });
 
   return withAdmittedCheckoutMutation(db, repositoryId, userId, async (owner) => {
-    // Through applyPlanPatch like every other write; the subtree goes by the
-    // parent_id cascade. No expectedVersion: the user is deleting the whole
-    // plan, so a concurrent edit to one node does not change their intent, and a
-    // CAS race is retried boundedly against that same root, never a replacement plan.
-    const result = await retryPlanConflict(() =>
-      applyPlanPatch(
-        db,
-        { ops: [{ op: 'delete', nodeRef: root.id }] },
-        { repositoryId, origin: 'user' },
-      ),
-    ).catch(planError);
+    const result = await db
+      .transaction(async (tx) => {
+        // A task can commit while the caller is still sending the confirmation.
+        // Hold the creators' key from the decisive check through the delete commit.
+        await boundedLockWait(
+          tx,
+          () => lockRepositoryTasksKey(tx, repositoryId),
+          TASK_START_LOCK_TIMEOUT_MS,
+        );
+        const refusal = planDeleteRefusal({ ...confirmation, openTasks: await loadOpenTasks(tx) });
+        if (refusal) return { refusal };
+
+        // Through applyPlanPatch like every other write; the subtree goes by the
+        // parent_id cascade. No expectedVersion: the user is deleting the whole
+        // plan, so a concurrent edit to one node does not change their intent, and a
+        // CAS race is retried boundedly against that same root, never a replacement plan.
+        // Each attempt rolls back only its savepoint on conflict, retaining the task key.
+        return retryPlanConflict(() =>
+          applyPlanPatch(
+            tx,
+            { ops: [{ op: 'delete', nodeRef: root.id }] },
+            { repositoryId, origin: 'user' },
+          ),
+        );
+      })
+      .catch(planError);
+    if ('refusal' in result) return refuse(result.refusal);
     await enqueuePlanMirrorRefresh(repositoryId, userId);
 
     // Mirror second: the database is the source of truth and these files are
@@ -1410,8 +1430,12 @@ planRoutes.post('/:id/plan/sequence', requireNewWorkAllowed, async (c) => {
   if ((body.contextArm !== undefined || body.singleWave) && c.get('userRole') !== 'admin') {
     throw new HttpError(403, 'Admin access required for sequence context experiments');
   }
-  const root = await findPlanRoot(getDb(), repositoryId);
-  if (!root) throw new HttpError(409, 'This repository has no plan to order yet');
+  const requirePlan = async (reader: DbOrTx) => {
+    if (!(await findPlanRoot(reader, repositoryId))) {
+      throw new HttpError(409, 'This repository has no plan to order yet');
+    }
+  };
+  await requirePlan(getDb());
   const cliProviderId = await resolveProvider(userId, repositoryId, body.cliProviderId);
   const { taskId, created } = await getDb().transaction(async (tx) => {
     await admitNewWork(tx);
@@ -1422,6 +1446,8 @@ planRoutes.post('/:id/plan/sequence', requireNewWorkAllowed, async (c) => {
       () => lockRepositoryTasksKey(tx, repositoryId),
       TASK_START_LOCK_TIMEOUT_MS,
     );
+    // A whole-plan delete may have committed while Order waited for this key.
+    await requirePlan(tx);
     const existing = await findOpenPlanSequence(repositoryId, tx);
     if (existing) return { taskId: existing.id, created: false };
     const spawned = await spawnPlanTask({

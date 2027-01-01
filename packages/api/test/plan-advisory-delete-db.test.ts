@@ -1,3 +1,6 @@
+import { mkdtemp, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,7 +28,7 @@ vi.mock('../src/queues.js', () => {
       h.queued.push({ name, payload });
     },
   });
-  return { getTaskQueue: queue, getRepoQueue: queue };
+  return { getTaskQueue: queue, getRepoQueue: queue, getPlanMirrorQueue: queue };
 });
 vi.mock('../src/lib/sandbox-kill.js', () => ({
   killTaskSandboxes: async () => ({ killed: 0, killConfirmed: true }),
@@ -111,15 +114,17 @@ const backendPid = async (tx: Tx): Promise<number> => {
 // A repository delete locks the repository row and then cascades into its plan nodes. A plan advisory
 // click locks a plan node and then inserts a task, whose foreign key check needs the repository row.
 // Opposite orders deadlock unless both queue on the repository's task-creation key before either row.
-describe.skipIf(!url)('a repository delete beside a plan advisory click, on Postgres', () => {
+describe.skipIf(!url)('plan task creation and deletion on Postgres', () => {
   let db: Database;
   let gate: Database;
   let observer: Database;
   let repositoryId: string;
+  let checkout: string;
   let releaseGate: (() => void) | undefined;
   let requests: Promise<unknown>[] = [];
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    checkout = await mkdtemp(join(tmpdir(), 'plan-advisory-delete-'));
     db = createDatabase(url as string);
     gate = createDatabase(url as string);
     observer = createDatabase(url as string);
@@ -128,6 +133,7 @@ describe.skipIf(!url)('a repository delete beside a plan advisory click, on Post
 
   afterAll(async () => {
     await Promise.all([db, gate, observer].map((handle) => handle.$client.end({ timeout: 5 })));
+    await rmdir(checkout);
   });
 
   const reset = async () => {
@@ -201,6 +207,11 @@ describe.skipIf(!url)('a repository delete beside a plan advisory click, on Post
     return { done, state };
   };
   const deleteRepository = () => send('repository delete', 'DELETE', `/repos/${repositoryId}`);
+  const deletePlan = () =>
+    send('plan delete', 'DELETE', `/repositories/${repositoryId}/plan`, {
+      confirm: 'plan advisory delete',
+    });
+  const order = () => send('order', 'POST', `/repositories/${repositoryId}/plan/sequence`, {});
   const clickAdvisory = () =>
     send(
       'plan advisory click',
@@ -364,7 +375,6 @@ describe.skipIf(!url)('a repository delete beside a plan advisory click, on Post
   it('serializes overlapping ordering POSTs and queues just one START', async () => {
     // Hold the first insert at its repository foreign key until the second request is waiting too.
     const held = await holdRepositoryRow();
-    const order = () => send('order', 'POST', `/repositories/${repositoryId}/plan/sequence`, {});
     const first = order();
     let second: InFlight;
     try {
@@ -389,6 +399,69 @@ describe.skipIf(!url)('a repository delete beside a plan advisory click, on Post
     }
     expect(startedTasks()).toEqual([tasks[0]!.id]);
     expect(thrown).toEqual([]);
+  }, 30_000);
+
+  it('keeps the plan when Order commits after the delete precheck', async () => {
+    const { deletion, ordering } = await gate.transaction(async (tx) => {
+      // Block the checkout claim UPDATE after the first task read. SHARE still permits
+      // the foreign key check on the task insert, so Order can commit before the claim.
+      await tx.execute(sql`lock table ${schema.repositories} in share mode`);
+      const pid = await backendPid(tx);
+      const deletion = deletePlan();
+      const waiting = await untilBlocked([pid], deletion);
+      if (waiting === 'answered') throw new Error('The plan delete did not wait for the claim.');
+      expect(waiting.event).toBe('relation');
+      const ordering = order();
+      expect(await untilBlocked([pid], ordering, waiting.pid)).toBe('answered');
+      return { deletion, ordering };
+    });
+
+    const tasks = await userTasks();
+    expect(tasks).toMatchObject([{ type: 'plan_sequence', status: 'queued', repositoryId }]);
+    const taskId = tasks[0]!.id;
+    expect(await ordering.done).toMatchObject({
+      ok: true,
+      value: { status: 201, body: { taskId } },
+    });
+    expect(await deletion.done).toMatchObject({
+      ok: true,
+      value: {
+        status: 409,
+        body: { code: 'plan_tasks_open', tasks: [{ id: taskId, type: 'plan_sequence' }] },
+      },
+    });
+    expect(await nodeExists()).toBe(true);
+    expect(startedTasks()).toEqual([taskId]);
+  }, 30_000);
+
+  it('refuses Order waiting behind a plan delete even when the delete retries a CAS conflict', async () => {
+    await observer
+      .update(schema.repositories)
+      .set({ localPath: checkout })
+      .where(eq(schema.repositories.id, repositoryId));
+    const { deletion, ordering } = await gate.transaction(async (tx) => {
+      // The delete reads version 1, then waits on this uncommitted edit. Committing
+      // version 2 forces a savepoint rollback while Order waits on the outer task key.
+      await tx.update(schema.planNodes).set({ version: 2 }).where(eq(schema.planNodes.id, NODE));
+      const deletion = deletePlan();
+      const waiting = await untilBlocked([await backendPid(tx)], deletion);
+      if (waiting === 'answered') throw new Error('The plan delete did not wait for the edit.');
+      const ordering = order();
+      expect(await untilBlocked([waiting.pid], ordering)).toMatchObject({ event: 'advisory' });
+      return { deletion, ordering };
+    });
+
+    expect(await deletion.done).toMatchObject({
+      ok: true,
+      value: { status: 200, body: { deletedNodes: 1, mirrorRemoved: true } },
+    });
+    expect(await ordering.done).toMatchObject({
+      ok: true,
+      value: { status: 409, body: { error: 'This repository has no plan to order yet' } },
+    });
+    expect(await nodeExists()).toBe(false);
+    expect(await userTasks()).toEqual([]);
+    expect(startedTasks()).toEqual([]);
   }, 30_000);
 
   it('queues one advisory task for a click on a plan node of a repository that exists', async () => {

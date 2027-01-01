@@ -211,6 +211,12 @@ START claim. Only the creator enqueues START after commit. A second request retu
 open task's id and leaves its provider and experiment settings intact. The Order button
 stays disabled through navigation, but only the request extends attention.
 
+Whole-plan deletion takes the same task key after checkout admission. It checks open
+plan tasks again under the key and returns `plan_tasks_open` if a creator won. Each
+delete attempt uses a savepoint so a version conflict can retry against the original
+root without releasing the key. If deletion wins, Order rechecks the root under the
+key before reusing or creating a task and answers 409 when the plan is gone.
+
 **Sequence context pilot (opt-in per task).** Parity remains the default, with byte-identical
 prompts. An administrator can select `contextArm: 'parity' | 'role-sized'` on `POST
 /repositories/:id/plan/sequence`; an explicit selection from a non-admin is refused. The
