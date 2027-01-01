@@ -1782,6 +1782,29 @@ describe('review URL controls', () => {
   );
 });
 
+it('stores and audits trimmed Ollama settings for an admin', async () => {
+  const ollamaUrl = 'http://embed.example:11434';
+  const embedModel = 'nomic-embed-text';
+  const res = await put({ ollamaUrl: ` ${ollamaUrl} `, embedModel: ` ${embedModel}\n` });
+  expect(res.status).toBe(200);
+  expect(written()).toContainEqual([CONFIG_KEYS.GLOBAL_KB_OLLAMA_URL, ollamaUrl]);
+  expect(written()).toContainEqual([CONFIG_KEYS.GLOBAL_KB_EMBED_MODEL, embedModel]);
+  expect(h.audits[0]?.row).toMatchObject({ metadata: { to: { ollamaUrl, embedModel } } });
+});
+
+it('probes the same trimmed settings an admin would save', async () => {
+  const res = await send('POST', '/global-kb/test-ollama', {
+    ollamaUrl: ' http://embed.example:11434 ',
+    model: ' nomic-embed-text ',
+    dimensions: 2,
+  });
+  expect(res.status).toBe(200);
+  expect(h.embed.mock.calls[0]?.slice(0, 2)).toEqual([
+    'http://embed.example:11434',
+    'nomic-embed-text',
+  ]);
+});
+
 it('fix2 L2 trims a formatting-only URL write without flagging a hidden change', async () => {
   h.rawConfig.set(CONFIG_KEYS.GLOBAL_KB_OLLAMA_URL, 'http://embed.example:11434/');
   expect((await put({ ollamaUrl: '  http://embed.example:11434  ' })).status).toBe(200);

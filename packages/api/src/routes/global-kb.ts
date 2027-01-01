@@ -320,8 +320,8 @@ const configSchema = z
     digestEnabled: z.boolean().optional(),
     mode: z.enum(['internal', 'external']).optional(),
     namespace: z.string().min(1).max(120).optional(),
-    ollamaUrl: z.string().optional(),
-    embedModel: z.string().optional(),
+    ollamaUrl: z.string().trim().optional(),
+    embedModel: z.string().trim().optional(),
     embedDimensions: z.number().int().positive().max(8192).optional(),
     archiveRetentionDays: z.number().int().min(0).max(3650).optional(),
     connectionString: z.string().optional(),
@@ -530,7 +530,6 @@ async function putConfig(c: Context<AppEnv>) {
   const saved = await resolveGlobalKbSettings();
   // Blank keeps the stored URL. A redaction keeps it only at the same visible destination.
   if (d.ollamaUrl !== undefined) {
-    d.ollamaUrl = d.ollamaUrl.trim();
     if (!d.ollamaUrl) delete d.ollamaUrl;
     else if (isOllamaUrlRedaction(d.ollamaUrl)) {
       if (!ollamaUrlRedactionMatches(d.ollamaUrl, saved.ollamaUrl || IN_STACK_OLLAMA_URL)) {
@@ -567,7 +566,7 @@ async function putConfig(c: Context<AppEnv>) {
       ollamaUrl:
         d.ollamaUrl !== undefined &&
         // GET canonicalizes ordinary origins too (case, default port, root slash).
-        d.ollamaUrl.trim() !== displayOllamaUrl(saved.ollamaUrl) &&
+        d.ollamaUrl !== displayOllamaUrl(saved.ollamaUrl) &&
         orDefault(d.ollamaUrl, IN_STACK_OLLAMA_URL) !==
           orDefault(saved.ollamaUrl, IN_STACK_OLLAMA_URL),
       embedModel:
@@ -749,8 +748,8 @@ async function putConfig(c: Context<AppEnv>) {
 // works with the settings tested (entered by an admin, stored for anyone else). ---
 const testOllamaSchema = z
   .object({
-    ollamaUrl: z.string().min(1),
-    model: z.string().min(1),
+    ollamaUrl: z.string().trim().min(1),
+    model: z.string().trim().min(1),
     dimensions: z.number().int().positive().max(8192),
   })
   .strict();
@@ -763,7 +762,6 @@ globalKbRoutes.post('/test-ollama', async (c) => {
     const parsed = testOllamaSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, 'invalid test request', 'invalid_body');
     input = parsed.data;
-    input.ollamaUrl = input.ollamaUrl.trim();
     if (isOllamaUrlRedaction(input.ollamaUrl)) {
       const saved = await resolveGlobalKbSettings();
       if (!ollamaUrlRedactionMatches(input.ollamaUrl, saved.ollamaUrl || IN_STACK_OLLAMA_URL)) {

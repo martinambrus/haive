@@ -5,7 +5,12 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { CONFIG_KEYS, ConfigService, configService } from '../src/config/config.service.js';
 import { SECRET_KEYS, SecretsService, secretsService } from '../src/config/secrets.service.js';
 import { encrypt, generateEncryptionKey } from '../src/crypto/index.js';
-import { resolveGlobalKbConnection, resolveGlobalKbSettings } from '../src/global-kb/connection.js';
+import { IN_STACK_OLLAMA_URL } from '../src/constants/index.js';
+import {
+  DEFAULT_EMBED_MODEL,
+  resolveGlobalKbConnection,
+  resolveGlobalKbSettings,
+} from '../src/global-kb/connection.js';
 
 const CONNECTION_STRING = 'postgres://kb.example/old';
 const CACHED_SETTINGS = [
@@ -75,10 +80,31 @@ beforeEach(() => {
   secretsService.clearCache();
   otherSecrets.clearCache();
   redisValues.set(CONFIG_KEYS.GLOBAL_KB_MODE, 'external');
+  redisValues.delete(CONFIG_KEYS.GLOBAL_KB_OLLAMA_URL);
+  redisValues.delete(CONFIG_KEYS.GLOBAL_KB_EMBED_MODEL);
   storedSecret = encrypt(CONNECTION_STRING, encryptionKey);
   beforeSecretRead = null;
   redisReads.clear();
 });
+
+it.each([
+  [
+    ' http://embed.example:11434 ',
+    ' nomic-embed-text\n',
+    'http://embed.example:11434',
+    'nomic-embed-text',
+  ],
+  ['  ', '\t', IN_STACK_OLLAMA_URL, DEFAULT_EMBED_MODEL],
+])(
+  'trims legacy Ollama settings before applying defaults for %j',
+  async (url, model, ollamaUrl, embedModel) => {
+    redisValues.set(CONFIG_KEYS.GLOBAL_KB_OLLAMA_URL, url);
+    redisValues.set(CONFIG_KEYS.GLOBAL_KB_EMBED_MODEL, model);
+    expect(await resolveGlobalKbSettings()).toMatchObject({ ollamaUrl, embedModel });
+    expect(redisValues.get(CONFIG_KEYS.GLOBAL_KB_OLLAMA_URL)).toBe(url);
+    expect(redisValues.get(CONFIG_KEYS.GLOBAL_KB_EMBED_MODEL)).toBe(model);
+  },
+);
 
 describe('resolveGlobalKbSettings in a process whose caches are warm', () => {
   it('reports a store switch and a removed connection string from another process at once', async () => {
