@@ -14,17 +14,9 @@ export interface PlanDeleteRefusal {
 }
 
 /**
- * Whether a plan delete may proceed, and why not when it may not.
- *
- * A pure decision so both guards can be tested without standing up the route.
- * Deleting a plan destroys every node, edge, code link and chat transcript
- * attached to it, and the only undo is a committed `.haive-data/plan.json` plus
- * a re-clone — so the guards are the feature, not decoration around it.
- */
-/**
- * Open tasks of these types can still write the plan, so a delete waits for them.
- * An ordering pass counts: finishing after the delete, it writes its order into a
- * plan that is gone, and a rebuilt plan would be handed that stale pass.
+ * Open tasks of these types can still act on the plan, so a delete waits for them.
+ * An ordering pass counts: it keeps billing after the delete, and a rebuilt plan
+ * would be handed that stale pass instead of a fresh one.
  */
 export const PLAN_DELETE_BLOCKING_TYPES = [
   'plan_build',
@@ -33,6 +25,14 @@ export const PLAN_DELETE_BLOCKING_TYPES = [
   'plan_sequence',
 ] as const;
 
+/**
+ * Whether a plan delete may proceed, and why not when it may not.
+ *
+ * A pure decision so both guards can be tested without standing up the route.
+ * Deleting a plan destroys every node, edge, code link and chat transcript
+ * attached to it, and the only undo is a committed `.haive-data/plan.json` plus
+ * a re-clone — so the guards are the feature, not decoration around it.
+ */
 export function planDeleteRefusal(args: {
   /** What the caller typed. */
   confirm: unknown;
@@ -49,8 +49,8 @@ export function planDeleteRefusal(args: {
       code: 'plan_tasks_open',
       message:
         args.openTasks.length === 1
-          ? 'A plan task is still running against this plan. Cancel it first — a plan task finishing after the delete would write into a plan that no longer exists.'
-          : `${args.openTasks.length} plan tasks are still running against this plan. Cancel them first — a plan task finishing after the delete would write into a plan that no longer exists.`,
+          ? 'A plan task is still running against this plan. Cancel it first — a plan task still running after the delete would keep acting on a plan that no longer exists.'
+          : `${args.openTasks.length} plan tasks are still running against this plan. Cancel them first — a plan task still running after the delete would keep acting on a plan that no longer exists.`,
       tasks: args.openTasks,
     };
   }

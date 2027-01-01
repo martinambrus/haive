@@ -40,7 +40,7 @@ two it is.
 `packages/api/src/routes/plan.ts`
 
 1. **Refuse while something is writing.** 409 when the repo has an open
-   `plan_build` / `plan_chat` / `advisory` task (status not in
+   `plan_build` / `plan_chat` / `advisory` / `plan_sequence` task (status not in
    completed/failed/cancelled — the `notInArray` shape already used at
    `repos.ts:124`). The response names those tasks so the UI can link them. A
    builder wave landing after the wipe would re-create a partial plan out of
