@@ -297,12 +297,13 @@ function buildProviderFatalMessage(
   );
   if (fatalClass === 'auth') {
     const accountHint = accountActionHintFromStreamErrorCode(streamErrorCode);
-    // Ollama also uses key mode for local daemons with no key.
-    if (keyHint && providerName !== 'ollama') {
-      return `${PROVIDER_FATAL_HEADLINES.auth} — ${accountHint ?? keyHint}, then retry this step.${detail}`;
-    }
-    const override = providerName ? PROVIDER_AUTH_HINT_OVERRIDES[providerName] : null;
     const apiKeyName = providerName ? PROVIDER_API_KEY_HINTS[providerName] : null;
+    // Keep the named secret for key-only providers. Ollama also uses key mode
+    // for local daemons with no key.
+    const override =
+      keyHint && !apiKeyName && providerName !== 'ollama'
+        ? keyHint
+        : providerName && PROVIDER_AUTH_HINT_OVERRIDES[providerName];
     const loginCmd = providerName ? PROVIDER_LOGIN_HINTS[providerName] : null;
     const hint = accountHint
       ? `${accountHint}, then retry this step`

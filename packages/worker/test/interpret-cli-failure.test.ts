@@ -84,11 +84,17 @@ describe('interpretCliFailure', () => {
     const held = outcome({ streamFailureClass: 'auth', streamErrorCode: 'account_on_hold' });
     expect(interpretCliFailure(held, 'claude-code', 'api_key')).toContain('account action');
     const failed = outcome({ streamFailureClass: 'auth' });
-    for (const name of ['claude-code', 'codex', 'grok']) {
-      expect(interpretCliFailure(failed, name, 'subscription')).toBe(
-        interpretCliFailure(failed, name),
-      );
-    }
+    expect(interpretCliFailure(failed, 'claude-code', 'subscription')).toBe(
+      'CLI authentication failed — log in to claude-code from the Haive providers page (Test connection then Log in) and then retry this step.',
+    );
+    expect(interpretCliFailure(failed, 'codex', 'subscription')).toBe(
+      'CLI authentication failed — run `codex login` in your terminal and then retry this step.',
+    );
+    expect(interpretCliFailure(failed, 'grok', 'subscription')).toBe(
+      "CLI authentication failed — check this provider's credentials (the `XAI_API_KEY` secret, or sign in from the Haive " +
+        'providers page) and confirm the xAI account still has credits — grok reports an exhausted ' +
+        'or rejected key with the same "Not signed in" message it uses for no login, then retry this step.',
+    );
   });
 
   it('detects 401 in raw stdout and points claude-code at the Haive providers page', () => {
@@ -203,7 +209,7 @@ describe('interpretCliFailure', () => {
 
   it('points gemini at the GEMINI_API_KEY secret instead of a CLI login', () => {
     const result = outcome({ rawOutput: 'Unauthorized 401' });
-    const msg = interpretCliFailure(result, 'gemini');
+    const msg = interpretCliFailure(result, 'gemini', 'api_key');
     expect(msg).toMatch(/CLI authentication failed/);
     expect(msg).toMatch(/GEMINI_API_KEY/);
     expect(msg).not.toMatch(/gemini auth login/);
