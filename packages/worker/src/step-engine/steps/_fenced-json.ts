@@ -189,6 +189,8 @@ function parseCandidate(slice: string): JsonCandidate | null {
 
 /** Unbalanced objects after an accepted report that an agent report reader checks. */
 export const MAX_UNBALANCED_CHECKS = 8;
+/** Longest tail from an unbalanced object that an agent report reader repairs. */
+export const MAX_UNBALANCED_TAIL = 64 * 1024;
 
 /**
  * Parse the LAST JSON object in `text` that the CALLER accepts — not merely the first
@@ -227,12 +229,14 @@ export function parseJsonLooseValidated<T>(
   };
   // An unbalanced object counts as a report when it cannot be repaired, when its
   // repair glues it to the values after it (an array, since it starts with `{`), or
-  // when its repair passes the guard. Each check repairs the whole remaining tail, so
-  // past MAX_UNBALANCED_CHECKS the reply is unreadable rather than parsed in
-  // quadratic time on the worker's thread.
+  // when its repair passes the guard. Each check repairs the whole remaining tail,
+  // and one repair can grow faster than the tail, so past MAX_UNBALANCED_CHECKS
+  // checks, or a tail over MAX_UNBALANCED_TAIL characters, the reply is unreadable.
   let checks = 0;
   const readsAsReport = (start: number) => {
-    if (++checks > MAX_UNBALANCED_CHECKS) return true;
+    if (++checks > MAX_UNBALANCED_CHECKS || text.length - start > MAX_UNBALANCED_TAIL) {
+      return true;
+    }
     const recovered = repairCandidates([], text.slice(start));
     return !recovered || Array.isArray(recovered.value) || accept(recovered.value, true) !== null;
   };
