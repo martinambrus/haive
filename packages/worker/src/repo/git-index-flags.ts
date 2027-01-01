@@ -56,7 +56,8 @@ export class GitPreviewHiddenEntriesError extends GitPreviewIndexError {
   ) {
     const shown = paths.slice(0, limit);
     const more = paths.length - shown.length;
-    const files = shown.map(argument).join(' ');
+    // The commands carry every path, quoted, so nobody copies raw repository names into a shell.
+    const files = paths.map(argument).join(' ');
     super(
       [
         'Cannot preview or commit these paths. Git keeps their staged contents because they are marked assume-unchanged or skip-worktree.',
@@ -68,13 +69,7 @@ export class GitPreviewHiddenEntriesError extends GitPreviewIndexError {
               'In the repository Terminal, run both commands from the repository root to clear the flags.',
               code(git + ' update-index --no-assume-unchanged -- ' + files),
               code(git + ' update-index --no-skip-worktree -- ' + files),
-              ...(more
-                ? [
-                    'This command lists all flagged paths in this worktree, including unrelated ones.',
-                    code(git + " ls-files -v | grep '^[hSs]'"),
-                    'Add the remaining affected paths to both commands above. Leave unrelated flags alone.',
-                  ]
-                : []),
+              ...(more ? ['Both commands include the paths not listed above.'] : []),
             ]
           : [
               'Could not locate the worktree index. Check the linked worktree in the repository Terminal before retrying.',

@@ -230,17 +230,20 @@ it('retains the failed staged-path read diagnosis at submit', async () => {
   );
 });
 
-it('limits hidden path copy including the repair commands and counts the rest', () => {
-  const paths = Array.from({ length: 10 }, (_, i) => 'path-' + i);
+it('limits the listed paths but repairs every hidden path in the commands', () => {
+  const paths = [...Array.from({ length: 9 }, (_, i) => 'path-' + i), 'a b;$(id).txt'];
   const error = new GitPreviewHiddenEntriesError(paths);
   expect(error.paths).toEqual(paths);
-  expect(error.message).toContain('path-7');
-  expect(error.message).not.toContain('path-8');
-  expect(error.message).toContain('and 2 more');
-  expect(error.message).toContain("git ls-files -v | grep '^[hSs]'");
+  const listed = error.message.split('\n').filter((line) => line.startsWith('- '));
+  expect(listed).toHaveLength(9);
+  expect(listed.at(-1)).toBe('- and 2 more');
+  const quoted = paths.slice(0, 9).join(' ') + " 'a b;$(id).txt'";
+  expect(error.message).toContain('git update-index --no-assume-unchanged -- ' + quoted);
+  expect(error.message).toContain('git update-index --no-skip-worktree -- ' + quoted);
+  expect(error.message).not.toContain('ls-files');
   const git = 'git --git-dir=.git/worktrees/topic1 --work-tree=.haive/worktrees/topic';
   expect(new GitPreviewHiddenEntriesError(paths, git).message).toContain(
-    git + " ls-files -v | grep '^[hSs]'",
+    git + ' update-index --no-skip-worktree -- ' + quoted,
   );
 });
 
