@@ -1107,11 +1107,18 @@ async function ensureDdevRegistryCacheUnlocked(): Promise<boolean> {
         }).catch((err) => {
           connectError = safeErrorDetails(err);
         });
-        if (!(await attached())) {
+        const warnConnect = () =>
           log.warn(
             { sandboxNetwork, ...(connectError ? { cause: connectError } : {}) },
             'ddev registry cache network connect failed',
           );
+        const confirmed = await attached().catch((err: unknown) => {
+          // Keep the connect failure when the re-inspect itself fails.
+          if (connectError) warnConnect();
+          throw err;
+        });
+        if (!confirmed) {
+          warnConnect();
           return false;
         }
       }

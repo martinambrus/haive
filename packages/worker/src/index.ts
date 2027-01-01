@@ -260,7 +260,7 @@ async function main(): Promise<void> {
   // Pre-warm the shared DDEV registry pull-through cache so a repo's DDEV base images
   // are pulled from Docker Hub once and served locally to every later task (the
   // per-task runner's nested image store is dropped at teardown). Flag-gated +
-  // non-blocking; a DDEV task racing a cold boot just pulls direct that one run.
+  // non-blocking; a DDEV task racing a cold boot shares this attempt and its result.
   void (async () => {
     if (await configService.getBoolean(CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED, true)) {
       await ensureDdevRegistryCache();
