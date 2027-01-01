@@ -119,17 +119,35 @@ export class UnusableWorktreeError extends Error {
   }
 }
 
+async function worktreeRegistration(repoPath: string, worktreePath: string) {
+  const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
+  if (list.code !== 0) throw worktreeListError(repoPath, list);
+  return list.stdout.split('\0\0').find((row) => row.startsWith(`worktree ${worktreePath}\0`));
+}
+
+/** A partial removal can lose the gitfile and then its registration to a sibling's prune.
+ * Only the caller with independent directory identity evidence may finish that removal. */
+export async function canFinishWorktreeRemoval(
+  repoPath: string,
+  worktreePath: string,
+  branchRef: string,
+) {
+  const record = await worktreeRegistration(repoPath, worktreePath);
+  if (!record) return true;
+  const fields = record.split('\0');
+  return (
+    fields.includes('branch ' + branchRef) &&
+    !fields.some((field) => field === 'locked' || field.startsWith('locked '))
+  );
+}
+
 /** True for a reusable linked checkout. A locked or incomplete registration
  *  and a failed listing must throw, since false authorizes moving the path aside. */
 export async function isWorktreeRegistered(
   repoPath: string,
   worktreePath: string,
 ): Promise<boolean> {
-  const list = await gitRun(repoPath, ['worktree', 'list', '--porcelain', '-z']);
-  if (list.code !== 0) throw worktreeListError(repoPath, list);
-  const record = list.stdout
-    .split('\0\0')
-    .find((row) => row.startsWith(`worktree ${worktreePath}\0`));
+  const record = await worktreeRegistration(repoPath, worktreePath);
   if (!record) return false;
 
   // Git registers the checkout before populating it. A kill can leave the

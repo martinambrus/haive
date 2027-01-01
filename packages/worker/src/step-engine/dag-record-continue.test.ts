@@ -8,7 +8,7 @@ vi.mock('./steps/workflow/_fix-attempts.js', async (original) => ({
 }));
 import { resetStepAndDownstream } from '../queues/_step-reset.js';
 import { advanceStep } from './step-runner.js';
-import { cp, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { cp, rename, mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -1300,6 +1300,28 @@ describe('DAG branches shadowed by tags', () => {
         })),
       );
     expect(await readFile(path.join(dir, 'personal'), 'utf8')).toBe('keep');
+  });
+
+  it('finishes interrupted removal with a missing gitfile or a stale registration and spares a replacement', async () => {
+    const h = await startCoders();
+    const [gone, partial, replaced] = h.rows.map((r) => String(r.worktreePath)) as [
+      string,
+      string,
+      string,
+    ];
+    await rm(path.join(partial, '.git'));
+    await rm(gone, { recursive: true });
+    await rename(replaced, replaced + '-old');
+    await mkdir(replaced);
+    await writeFile(path.join(replaced, 'personal'), 'keep');
+    expect(await git('worktree', 'list', '--porcelain')).toContain(gone);
+    await taskFor(h.rows, 'running', h.events);
+    expect.soft(await git('branch', '--list', 'feature--A', 'feature--B')).toBe('');
+    const list = await git('worktree', 'list', '--porcelain');
+    expect.soft(list).not.toContain(gone);
+    expect.soft(list).not.toContain(partial);
+    expect(await readFile(path.join(replaced, 'personal'), 'utf8')).toBe('keep');
+    await expect(readFile(path.join(partial, 'earlier'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {

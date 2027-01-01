@@ -383,13 +383,13 @@ async function createIssueWorktree(
         ),
       );
     }
-    // Once level cleanup removes the directory, intent alone cannot prove that -b succeeded.
-    if (payload.createBranch)
-      await pass.db.insert(schema.taskEvents).values({
-        taskId: ctx.taskId,
-        eventType: 'dag_issue.branch_created',
-        payload,
-      });
+    // An interrupted removal may leave no gitfile or directory to corroborate intent.
+    // Record a successful add before any further setup can fail.
+    await pass.db.insert(schema.taskEvents).values({
+      taskId: ctx.taskId,
+      eventType: 'dag_issue.worktree_created',
+      payload,
+    });
   }
   // Always check reused worktrees too: retry/recovery can encounter one created
   // by an older worker and left root-owned.

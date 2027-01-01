@@ -4,8 +4,13 @@ import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { loadRepositoryRoot } from './task-worktree.js';
 import { gitRun } from './git-exec.js';
-import { isWorktreeRegistered, worktreesHoldingBranch } from './git-workspace.js';
-import { readUncommittedChanges, worktreeGone } from './worktree-changes.js';
+import {
+  canFinishWorktreeRemoval,
+  isWorktreeRegistered,
+  worktreesHoldingBranch,
+  pruneWorktreesBeforeAdd,
+} from './git-workspace.js';
+import { readUncommittedChanges } from './worktree-changes.js';
 import { otherTasksAtPath } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR, worktreeDirName } from './worktree-paths.js';
 import { deleteMergedBranch, removeWorktreeDir } from './worktree-remove.js';
@@ -73,14 +78,9 @@ async function releaseIssue(
   if (!root || !integration || !branch || branch !== `${integration}--${issue.issueKey}`)
     return kept('unconfirmed_owner');
   const expectedPath = `${root}/${WORKTREE_SUBDIR}/${worktreeDirName(branch)}`;
-  if (
-    worktreePath &&
-    (splitWorktreePath(worktreePath)?.anchor !== root || worktreePath !== expectedPath)
-  )
+  const split = worktreePath && splitWorktreePath(worktreePath);
+  if (!split || split.anchor !== root || worktreePath !== expectedPath)
     return kept('unexpected_path');
-  const gone = !worktreePath || (await worktreeGone(worktreePath));
-  // Normally the level removed its own directory. Step 12 owns the branch decision on completion.
-  if (gone && reason === 'completed') return;
   const intents = prior.filter(
     ({ eventType, payload }) =>
       eventType === 'dag_issue.worktree_create' &&
@@ -90,35 +90,51 @@ async function releaseIssue(
   // Older tasks could adopt a checkout without recording it. A published path alone
   // therefore grants no authority over either the directory or the branch.
   if (!intents.length) return kept('unconfirmed_owner');
-  let ownsBranch = prior.some(
-    (e) => e.eventType === 'dag_issue.branch_created' && e.payload?.worktreePath === expectedPath,
+  const created = prior.filter(
+    ({ eventType, payload }) =>
+      eventType === 'dag_issue.worktree_created' &&
+      payload?.worktreePath === expectedPath &&
+      payload.issueKey === issue.issueKey,
   );
+  let ownsBranch = created.some(({ payload }) => payload?.createBranch === true);
 
   // A later task can adopt the path after cancellation commits but before teardown runs.
   if (await sharedPath(db, taskId, expectedPath)) return kept('shared');
 
-  if (worktreePath && !gone) {
-    const dir = await lstatNoFollow(root, splitWorktreePath(worktreePath)!.rel, {
-      strict: true,
-      bigint: true,
-    });
-    if (dir?.kind !== 'directory') return kept('checkout_changed');
-    const intent = intents.find(
-      ({ payload }) =>
-        payload?.dev === String(dir.stats.dev) &&
-        payload.ino === String(dir.stats.ino) &&
-        payload.birthtimeNs === String(dir.stats.birthtimeNs),
-    );
+  const dir = await lstatNoFollow(root, split.rel, { strict: true, bigint: true });
+  if (!dir) {
+    // A crash between the last rmdir and prune leaves the branch checked out in Git.
+    if (reason === 'completed') return;
+    await pruneWorktreesBeforeAdd(root);
+  } else {
+    if (dir.kind !== 'directory') return kept('checkout_changed');
+    const sameDirectory = ({ payload }: Event) =>
+      payload?.dev === String(dir.stats.dev) &&
+      payload.ino === String(dir.stats.ino) &&
+      payload.birthtimeNs === String(dir.stats.birthtimeNs);
+    const intent = intents.find(sameDirectory);
     if (!intent) return kept('checkout_changed');
-    ownsBranch ||= intent.payload?.createBranch === true;
-    if (
+
+    const ref = `refs/heads/${branch}`;
+    const missingGitfile = !(await lstatNoFollow(root, `${split.rel}/.git`, { strict: true }));
+    if (missingGitfile) {
+      // Completion cannot verify cleanliness without the gitfile. Cancel may discard
+      // edits, but only in the same directory and with no conflicting registration.
+      if (
+        reason !== 'cancelled' ||
+        !created.some(sameDirectory) ||
+        !(await canFinishWorktreeRemoval(root, worktreePath, ref))
+      )
+        return kept('checkout_changed');
+    } else if (
       !(await isWorktreeRegistered(root, worktreePath)) ||
-      !(await worktreesHoldingBranch(root, `refs/heads/${branch}`)).includes(worktreePath)
+      !(await worktreesHoldingBranch(root, ref)).includes(worktreePath)
     )
       return kept('checkout_changed');
     if (reason === 'completed' && (await readUncommittedChanges(worktreePath, 0))?.count !== 0)
       return kept('dirty_or_unreadable');
-    const removal = await removeWorktreeDir(root, worktreePath);
+    if (!missingGitfile) ownsBranch ||= intent.payload?.createBranch === true;
+    const removal = await removeWorktreeDir(root, worktreePath, dir.stats);
     if (!removal.removed) return kept('removal_failed');
   }
   if (!ownsBranch) return { removed: true, branchDeleted: false, cause: 'pre_existing_branch' };
@@ -146,7 +162,7 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
       eq(schema.taskEvents.taskId, taskId),
       inArray(schema.taskEvents.eventType, [
         'dag_issue.worktree_create',
-        'dag_issue.branch_created',
+        'dag_issue.worktree_created',
         'dag_issue.worktree_cleanup',
       ]),
     ),

@@ -2,7 +2,7 @@ import { assertWorktreeRestored, keptForSharer } from './worktree-restore.js';
 import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
-import { lstatNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, removeNoFollow, type FileIdentity } from '@haive/shared/fs-safe';
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
 import { gitExec } from './git-exec.js';
@@ -154,6 +154,7 @@ export async function deleteMergedBranch(repoRoot: string, branch: string): Prom
 export async function removeWorktreeDir(
   repoRoot: string | null,
   worktreePath: string,
+  expectedDirectory?: FileIdentity,
 ): Promise<WorktreeRemovalResult> {
   const split = splitWorktreePath(worktreePath);
   if (!split) {
@@ -178,9 +179,17 @@ export async function removeWorktreeDir(
   try {
     // The return value is deliberately ignored: absence is the desired END STATE, so a worktree that
     // was already gone is a success. Steps 12 and 13 both treat `removed: false` as loud failure.
-    await removeNoFollow(split.anchor, split.rel, { recursive: true, repairPermissions: true });
+    await removeNoFollow(split.anchor, split.rel, {
+      recursive: true,
+      repairPermissions: true,
+      expectedDirectory,
+    });
     if (repoRoot) {
-      await gitExec(['-C', repoRoot, 'worktree', 'prune']).catch(() => undefined);
+      // A DAG cleanup retries a failed prune before judging the branch. Ordinary task
+      // cleanup still tolerates a missing parent repository.
+      const prune = gitExec(['-C', repoRoot, 'worktree', 'prune']);
+      if (expectedDirectory) await prune;
+      else await prune.catch(() => undefined);
     }
     // Only ever 'rmdir' now; the 'git' variant stays in the type because step outputs written before
     // this change carry it and are replayed.
