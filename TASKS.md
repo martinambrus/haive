@@ -2086,6 +2086,12 @@ status: DONE, MERGED 2027-01-01T02:05:56Z as #1946 (`a4c519cfe`; install: web on
 
 PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/looks-like-markdown.ts` ~:16-24) decides the line-break policy of every `MarkdownView` body, and its inline-code and bold tests (``/`[^`\n]+`/`` and `/\*\*[^\n]+?\*\*/`) also match backslash-escaped delimiters. A body whose producer escaped repository text (the T957 triage form does, and any step that escapes before display) is then treated as Markdown: the soft-break plugin is skipped and a multi-line check or note reflows to one line. Fix direction: ignore a delimiter preceded by an odd run of backslashes, with a test for an escaped body that keeps its newlines and one for a real code span that still reflows. Callers: `markdown-view.tsx`~:147,`plan-detail-panel.tsx`~:665,`settings/global-kb/page.tsx` ~:2538.
 
+### T1038 · fix · FNF[T1036]: producer-step agent reports can still fall back to an earlier draft
+
+status: open · filed: 2027-01-01T06:05Z by TASKS_02@ACTIVIT21 · found: T1037 fix round 1 (Codex), listed by reading · kind: fix · priority: P3
+
+PRE-EXISTING, minor (none of these decides an approval). T1037 makes the reviewers (07b validator, 08a tester, 08c reviewers and refuter, 08d adversaries and verifier, 04a, 08c2) judge the final report an agent wrote, through a shared selection helper in `_agent-json.ts`. These producer parsers still validate inside the `parseAgentJson` callback, so a shaped but invalid final report lets an earlier draft stand: `05-phase-0b5-spec-quality.ts` ~:188 (scope questions), `07a-code-simplify.ts` ~:89, ~:105 (simplifier and fixup), `07b-phase-4-validate.ts` ~:279 (fixer), `08a-browser-verify.ts` ~:339 (fixer), `08b-test-management.ts` ~:150. Fix direction: move each onto the T1037 helper, keeping each step's existing unreadable path. Not ours: `packages/worker/src/benchmark/native-replay.ts` ~:35 selects the last schema-valid peer candidate the same way (benchmark code is out of bounds for TASKS_02; its replay has its own parser-version pin).
+
 ### T1037 · fix · FNF[T1036]: a later unusable reviewer report can fall back to a clean earlier draft (+6)
 
 status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 05:42Z · filed: 2027-01-01T05:24Z by TASKS_02@ACTIVIT21 · found: T1036 reviews 3-5 (Sonnet high) and Greptile on #1951, each checked in the code by the reviewer · kind: fix · priority: P2
