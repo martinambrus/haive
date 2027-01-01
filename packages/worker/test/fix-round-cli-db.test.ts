@@ -504,8 +504,16 @@ describe.skipIf(!url)('next-round CLI transaction on Postgres', () => {
         })
         .returning();
       try {
-        const { id, gate } = await parked(REVIEW, LOOP, { status: 'waiting_user' });
-        const values = { fixLoopAction: 'continue', fixRoundCliProviderId: picked!.id };
+        const { id, gate } = await parked(REVIEW, LOOP, {
+          status: 'waiting_user',
+          completedAt: new Date(),
+          errorMessage: 'prior failure',
+        });
+        const values = {
+          fixLoopAction: 'continue',
+          fixLoopInstruction: '  Preserve the session.  ',
+          fixRoundCliProviderId: picked!.id,
+        };
         await db
           .update(schema.taskSteps)
           .set({
@@ -530,6 +538,12 @@ describe.skipIf(!url)('next-round CLI transaction on Postgres', () => {
         const row = await stepRow(gate.id);
         expect(row).toMatchObject({ formValues: null, waitingStartedAt: expect.any(Date) });
         expect(row.formSchema).toMatchObject({
+          fields: expect.arrayContaining([
+            expect.objectContaining({
+              id: 'fixLoopInstruction',
+              initialValue: values.fixLoopInstruction,
+            }),
+          ]),
           infoSections: expect.arrayContaining([
             {
               title: 'CLI choice could not be applied',
@@ -542,6 +556,7 @@ describe.skipIf(!url)('next-round CLI transaction on Postgres', () => {
           status: 'waiting_user',
           currentStepId: REVIEW,
           currentRound: 0,
+          completedAt: null,
           errorMessage: null,
         });
         expect(
@@ -565,6 +580,39 @@ describe.skipIf(!url)('next-round CLI transaction on Postgres', () => {
       }
     },
   );
+
+  it('leaves the saved answer intact when the refused choice loses the park epoch', async () => {
+    const { id, gate } = await parked(REVIEW, LOOP, { orchestrationEpoch: 4 });
+    const values = {
+      fixLoopAction: 'continue',
+      fixLoopInstruction: 'Keep the original answer.',
+      fixRoundCliProviderId: '00000000-0000-4000-8000-000000000001',
+    };
+    const [answered] = await db
+      .update(schema.taskSteps)
+      .set({
+        formSchema: buildFixLoopEscalationSchema(REVIEW, 'defect', 0),
+        formValues: values,
+      })
+      .where(eq(schema.taskSteps.id, gate.id))
+      .returning();
+    // With no next-round row to reset, the park itself must refuse epoch 3.
+    await resolveFixLoopGate(
+      db,
+      ctxFor(id, LOOP),
+      answered!,
+      'continue',
+      0,
+      values.fixLoopInstruction,
+      values.fixRoundCliProviderId,
+    );
+    expect(await stepRow(gate.id)).toEqual(answered);
+    expect(await db.query.tasks.findFirst({ where: eq(schema.tasks.id, id) })).toMatchObject({
+      status: 'running',
+      orchestrationEpoch: 4,
+    });
+    await expectParked(id, gate);
+  });
 
   it.each(['disabled', 'locked'] as const)(
     'reopens the gate when the choice becomes %s after loadRoundProvider',

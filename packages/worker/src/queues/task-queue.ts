@@ -3659,7 +3659,13 @@ export async function resolveFixLoopGate(
             waitingStartedAt: new Date(),
             formSchema: {
               ...form,
-              fields: form.fields.map((f) => (f.id === FIX_ROUND_CLI_FIELD ? field : f)),
+              fields: form.fields.map((f) => {
+                if (f.id === FIX_ROUND_CLI_FIELD) return field;
+                // Prefill only the editor so clearing the text on resubmit stays authoritative.
+                if (f.id === FIX_LOOP_INSTRUCTION_FIELD && f.type === 'textarea')
+                  return { ...f, initialValue: instruction };
+                return f;
+              }),
               infoSections: [
                 {
                   title,
@@ -3675,6 +3681,8 @@ export async function resolveFixLoopGate(
             .update(schema.tasks)
             .set({
               status: 'waiting_user',
+              completedAt: null,
+              errorMessage: null,
               updatedAt: new Date(),
             })
             .where(taskWriteTarget(ctx.taskId, fence))

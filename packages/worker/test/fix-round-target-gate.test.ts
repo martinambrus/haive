@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { configService } from '@haive/shared';
+import { configService, type FormSchema } from '@haive/shared';
 import {
   handleResult,
   resolveFixLoopGate,
@@ -325,13 +325,15 @@ const db = {
     },
   }),
   execute: async () => undefined,
-  // A throw rolls back the hints the transaction wrote.
+  // A refused savepoint or an overtaken park must discard its step writes.
   transaction: async (fn: (tx: unknown) => unknown) => {
     const written = h.state.hints.length;
+    const steps = h.state.stepPatches.length;
     try {
       return await fn(db);
     } catch (err) {
       h.state.hints.length = written;
+      h.state.stepPatches.length = steps;
       throw err;
     }
   },
@@ -464,6 +466,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  h.state.taskEpoch = 5;
   h.state.readsAnswer = false;
   h.state.maxFixRounds = undefined;
   h.state.landedTaskPatches = [];
@@ -682,5 +685,76 @@ describe('Continue with a CLI pick, pinned custom target', () => {
     );
     expect(h.state.choiceInserts).toEqual([]);
     expect(h.state.choiceDeletes).toEqual([['task-1', CUSTOM, 'fix:2:default']]);
+  });
+});
+
+describe('a refused round CLI choice', () => {
+  const instruction = '  Keep the cache.\nFix the key only.  ';
+  const gate = {
+    ...GATE,
+    formSchema: {
+      fields: [
+        { type: 'textarea', id: 'fixLoopInstruction', initialValue: 'earlier guidance' },
+        { type: 'select', id: FIX_ROUND_CLI_FIELD },
+      ],
+    },
+  };
+  const submit = (text: string) => {
+    withSteps(true, true);
+    h.state.readsAnswer = true;
+    return resolveFixLoopGate(
+      db as never,
+      ctx(pin(CUSTOM)) as never,
+      gate as never,
+      'continue',
+      1,
+      text,
+      'unavailable',
+    );
+  };
+
+  it.each([instruction, ''])(
+    'prefills the exact submitted text on a fresh unanswered park (%#)',
+    async (text) => {
+      await submit(text);
+      expect(h.state.stepPatches).toHaveLength(1);
+      const patch = h.state.stepPatches[0]!;
+      expect(patch).toMatchObject({
+        status: 'waiting_form',
+        waitingStartedAt: expect.any(Date),
+        endedAt: null,
+        formValues: null,
+      });
+      const form = patch.formSchema as FormSchema;
+      expect(form.fields.find((f) => f.id === 'fixLoopInstruction')).toEqual({
+        type: 'textarea',
+        id: 'fixLoopInstruction',
+        initialValue: text,
+      });
+      expect(parkedOptions()).toEqual(['same', PICKED]);
+      expect(h.state.events).toEqual([]);
+      expect(h.state.add).not.toHaveBeenCalled();
+    },
+  );
+
+  it('clears stale failure and completion fields in the waiting task write', async () => {
+    await submit(instruction);
+    expect(h.state.landedTaskPatches).toMatchObject([
+      { status: 'waiting_user', completedAt: null, errorMessage: null },
+    ]);
+  });
+
+  it('rolls back the entire park when takeover wins during provider validation', async () => {
+    vi.spyOn(db.query.cliProviders, 'findFirst').mockImplementationOnce(async () => {
+      h.state.taskEpoch++;
+      return undefined;
+    });
+    await submit(instruction);
+    expect(h.state.taskWrites).toEqual([{ epochs: [5], landed: false }]);
+    expect(h.state.stepPatches).toEqual([]);
+    expect(h.state.landedTaskPatches).toEqual([]);
+    expect(h.state.events).toEqual([]);
+    expect(h.state.choiceInserts).toEqual([]);
+    expect(h.state.add).not.toHaveBeenCalled();
   });
 });
