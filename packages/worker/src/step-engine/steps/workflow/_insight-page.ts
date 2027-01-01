@@ -47,6 +47,7 @@ export async function changeInsightPage(
   ctx: StepContext,
   detected: { insightPage?: number; insightTotal?: number; insightPageSize?: number },
   values: unknown,
+  onChanged?: () => Promise<never>,
 ): Promise<void> {
   if (!isInsightPageChange(detected, values)) return;
   const offset = Number((values as { insightPage: unknown }).insightPage);
@@ -93,6 +94,7 @@ export async function changeInsightPage(
       payload: { generation: source.rerunGeneration, offset },
     });
   });
+  if (onChanged) return onChanged();
   throw new ReopenStepFormError('Insight page changed. Review this page before continuing.', {
     notice: true,
   });

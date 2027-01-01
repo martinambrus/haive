@@ -2847,7 +2847,7 @@ async function heldPreFormContinuation(
   db: Database,
   step: StepDefinition,
   row: TaskStepRow,
-): Promise<{ notice?: string; decisionForm?: true } | null> {
+): Promise<{ notice?: string; decisionForm?: true; commitMessageDraft?: string } | null> {
   if (!(
     step.detect &&
     step.form &&
@@ -2872,12 +2872,21 @@ async function heldPreFormContinuation(
     columns: { payload: true },
   });
   const optIn = event?.payload as
-    | { version?: unknown; rerunGeneration?: unknown; notice?: unknown; decisionForm?: unknown }
+    | {
+        version?: unknown;
+        rerunGeneration?: unknown;
+        notice?: unknown;
+        decisionForm?: unknown;
+        commitMessageDraft?: unknown;
+      }
     | undefined;
   if (optIn?.version !== 1 || optIn.rerunGeneration !== row.rerunGeneration) return null;
   if (optIn.decisionForm === true && !step.llm?.allowPreFormDecisionFallback)
     throw new Error('Held decision form requires llm.allowPreFormDecisionFallback');
   return {
+    ...(row.stepId === '10-gate-3-commit' && typeof optIn.commitMessageDraft === 'string'
+      ? { commitMessageDraft: optIn.commitMessageDraft }
+      : {}),
     ...(optIn.decisionForm === true ? { decisionForm: true as const } : {}),
     notice:
       typeof optIn.notice === 'string'
@@ -3044,6 +3053,9 @@ async function writePreFormCheckpoint(
     .where(continuationTaskTarget(ctx, held.stepId))
     .returning({ id: schema.tasks.id });
   if (!task.length) throw new StepSupersededError(ctx.taskStepId);
+  // Only keep the editable draft across generation of a fresh preview. The commit
+  // decision and insight selections must never answer the reopened form.
+  const draft = held.stepId === '10-gate-3-commit' ? held.formValues?.commitMessage : undefined;
   await tx.insert(schema.taskEvents).values({
     taskId: ctx.taskId,
     taskStepId: ctx.taskStepId,
@@ -3052,6 +3064,7 @@ async function writePreFormCheckpoint(
       version: 1,
       rerunGeneration: ctx.rerunGeneration,
       ...(decisionForm ? { decisionForm: true } : {}),
+      ...(typeof draft === 'string' && draft.trim() ? { commitMessageDraft: draft } : {}),
       ...(notice ? { notice: notice.slice(0, REOPEN_FORM_NOTICE_MAX_LENGTH) } : {}),
     },
   });
@@ -4967,6 +4980,14 @@ async function advanceStepWithinNonce(
         if (persistedSchema && stepPreAnswer) {
           persistedSchema = overlayPreAnswerDefaults(persistedSchema, stepPreAnswer);
         }
+        if (persistedSchema && heldAtStart?.commitMessageDraft) {
+          const field = persistedSchema.fields.find((f) => f.id === 'commitMessage');
+          if (field?.type === 'textarea') {
+            field.default = heldAtStart.commitMessageDraft;
+            field.description =
+              'Your draft was kept. Review it against the refreshed changes before committing.';
+          }
+        }
         if (persistedSchema && meta.id === '12-worktree-cleanup' && current.pauseFormOnRetry) {
           // A Retry must park with the latest choices even when a task preset disagrees.
           const prior = (await cleanupRetryEvent(db, current))?.defaults;
@@ -5445,6 +5466,8 @@ async function advanceStepWithinNonce(
                 applyArgs.llmInvocationId ?? null,
                 reopenFormNotice(applyErr),
               );
+              if (meta.id === '10-gate-3-commit')
+                heldAtStart = await heldPreFormContinuation(db, stepDef, current);
               reenteredPreForm = true;
               reopenNotice = reopenFormNotice(applyErr);
               return runPipeline();

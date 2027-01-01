@@ -10,6 +10,7 @@ import * as batches from './_insight-batch.js';
 import * as auto from './_insight-auto.js';
 import * as sites from './_similar-sites.js';
 import * as rules from './_gate-house-rules.js';
+import * as stamps from './_verification-stamps.js';
 import * as pages from './_insight-page.js';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -158,6 +159,64 @@ describe('PR5 gate-3 insight controls', () => {
     ).toEqual({ committed: false, commitSha: null, message: 'commit skipped' });
   });
 });
+it('keeps picks on a refused preview and routes them to triage', async () => {
+  const intent = vi
+    .spyOn(batches, 'ensureInsightIntent')
+    .mockResolvedValue({ batchId: 'batch' } as never);
+  const out = await gate3CommitStep.apply(ctx, {
+    detected: { ...detected, commitPreviewError: 'Hidden entry' },
+    formValues: { commit: false, selectedInsights: ['nit'] },
+  } as never);
+  expect(intent).toHaveBeenCalledWith(ctx, [item('nit')], 'gate3');
+  expect(out).toMatchObject({
+    committed: false,
+    continuation: { batchId: 'batch', mode: 'gate3' },
+  });
+});
+
+it('records a page flip on a refused preview and reruns pre-form generation', async () => {
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+  });
+  const context = {
+    ...ctx,
+    taskId: '00000000-0000-4000-8000-0000000000b1',
+    taskStepId: '00000000-0000-4000-8000-0000000000c1',
+    userId: '00000000-0000-4000-8000-0000000000a1',
+    db: fake.db as unknown as StepContext['db'],
+  };
+  fake.insert(schema.tasks, {
+    id: context.taskId,
+    userId: context.userId,
+    deadAt: null,
+    status: 'running',
+  });
+  fake.insert(schema.taskSteps, {
+    id: context.taskStepId,
+    taskId: context.taskId,
+    rerunGeneration: 0,
+    status: 'running',
+  });
+  const intent = vi.spyOn(batches, 'ensureInsightIntent');
+  const stamp = vi.spyOn(stamps, 'recordGate3Tree').mockResolvedValue(undefined);
+  await expect(
+    gate3CommitStep.apply(context, {
+      detected: {
+        ...detected,
+        commitPreviewError: 'Hidden entry',
+        insightTotal: 4,
+        insightPageSize: 2,
+      },
+      formValues: { insightPage: '2', selectedInsights: ['nit'], commit: true },
+    } as never),
+  ).rejects.toMatchObject({ name: 'ReopenStepFormError', rerunPreForm: true });
+  expect(await pages.insightPageOffset(context)).toBe(2);
+  expect(stamp).toHaveBeenCalledWith(context, 'refused', expect.any(Function));
+  expect(intent).not.toHaveBeenCalled();
+});
+
 it('all pages are reachable without an edit and omissions are explicit', async () => {
   const form = await gate3CommitStep.form!(
     ctx,

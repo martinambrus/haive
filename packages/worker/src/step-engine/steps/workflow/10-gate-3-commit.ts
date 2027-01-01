@@ -929,13 +929,13 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       };
     }
     // A refused form never authorized a commit or a skip, even if the index was repaired.
-    if (args.detected.commitPreviewError) {
+    const refreshRefusedPreview = async (): Promise<never> => {
       await stampSubmit('refused');
       throw new ReopenStepFormError(
         'Nothing was committed. Review the refreshed preview before deciding whether to commit.',
         { notice: true, rerunPreForm: true },
       );
-    }
+    };
     const summary = args.detected.insightSummary?.totals.identities
       ? {
           insightSummary: args.detected.insightSummary,
@@ -946,7 +946,12 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
               : ''),
         }
       : {};
-    await changeInsightPage(ctx, args.detected, args.formValues);
+    await changeInsightPage(
+      ctx,
+      args.detected,
+      args.formValues,
+      args.detected.commitPreviewError ? refreshRefusedPreview : undefined,
+    );
     const offered = selectOfferedInsights(args.detected.insightChoices ?? [], args.formValues);
     if (offered.length) {
       if (!(await gate3InsightPicksAvailable(ctx)))
@@ -978,6 +983,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         },
       };
     }
+    if (args.detected.commitPreviewError) return refreshRefusedPreview();
     const values = args.formValues as {
       commit?: boolean;
       commitMessage?: string;

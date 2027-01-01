@@ -4193,46 +4193,60 @@ describe('approved apply pre-form continuation', () => {
     return { state, def, enqueue, advance, providers };
   }
 
-  it('generates the skipped Gate 3 message before parking a repaired preview', async () => {
-    const h = fixture();
-    vi.spyOn(verificationStamps, 'recordGate3Tree').mockResolvedValue(undefined);
-    const stepId = gate3CommitStep.metadata.id;
-    const refreshed = {
-      hasGit: true,
-      workspacePath: '/tmp',
-      dirtyFiles: 1,
-      diffSummary: 'a.txt | 1 +',
-      diffArtifactPath: null,
-      changedFileCount: 1,
-      diffArtifactTruncated: false,
-    };
-    const refused = { ...refreshed, commitPreviewError: 'Hidden index entry' };
-    Object.assign(h.def, gate3CommitStep, { detect: vi.fn(async () => refreshed) });
-    Object.assign(h.state.taskRow!, { currentStepId: stepId });
-    Object.assign(h.state.taskStepRow, {
-      stepId,
-      detectOutput: refused,
-      formSchema: gate3CommitStep.form!({} as StepContext, refused),
-      formValues: null,
-    });
-    h.state.invocation = undefined;
-    h.state.invocations = [];
-    expect(await h.advance({ commit: false, commitMessage: '' })).toMatchObject({
-      status: 'waiting_cli',
-    });
-    expect(h.enqueue).toHaveBeenCalledOnce();
-    Object.assign(h.state.invocation!, {
-      endedAt: new Date(),
-      exitCode: 0,
-      rawOutput: JSON.stringify({ commitMessage: 'fix: restore a' }),
-    });
-    const result = await h.advance();
-    expect(result.status).toBe('waiting_form');
-    if (result.status !== 'waiting_form') throw new Error('expected fresh form');
-    expect(result.formSchema.fields).toContainEqual(
-      expect.objectContaining({ id: 'commitMessage', default: 'fix: restore a' }),
-    );
-  });
+  it.each([
+    { draft: '', repaired: true },
+    { draft: 'fix: keep my draft', repaired: true },
+    { draft: 'fix: keep my draft', repaired: false },
+  ])(
+    'parks Gate 3 with the draft or a generated message after refusal %j',
+    async ({ draft, repaired }) => {
+      const h = fixture();
+      vi.spyOn(verificationStamps, 'recordGate3Tree').mockResolvedValue(undefined);
+      const stepId = gate3CommitStep.metadata.id;
+      const refreshed = {
+        hasGit: true,
+        workspacePath: '/tmp',
+        dirtyFiles: 1,
+        diffSummary: 'a.txt | 1 +',
+        diffArtifactPath: null,
+        changedFileCount: 1,
+        diffArtifactTruncated: false,
+      };
+      const refused = { ...refreshed, commitPreviewError: 'Hidden index entry' };
+      Object.assign(h.def, gate3CommitStep, {
+        detect: vi.fn(async () => (repaired ? refreshed : refused)),
+      });
+      Object.assign(h.state.taskRow!, { currentStepId: stepId });
+      Object.assign(h.state.taskStepRow, {
+        stepId,
+        detectOutput: refused,
+        formSchema: gate3CommitStep.form!({} as StepContext, refused),
+        formValues: null,
+      });
+      h.state.invocation = undefined;
+      h.state.invocations = [];
+      let result = await h.advance({ commit: false, commitMessage: draft });
+      if (repaired) {
+        expect(result.status).toBe('waiting_cli');
+        expect(h.enqueue).toHaveBeenCalledOnce();
+        Object.assign(h.state.invocation!, {
+          endedAt: new Date(),
+          exitCode: 0,
+          rawOutput: JSON.stringify({ commitMessage: 'fix: restore a' }),
+        });
+        result = await h.advance();
+      } else expect(h.enqueue).not.toHaveBeenCalled();
+      expect(result.status).toBe('waiting_form');
+      if (result.status !== 'waiting_form') throw new Error('expected fresh form');
+      expect(result.row.formValues).toBeNull();
+      expect(result.formSchema.fields).toContainEqual(
+        expect.objectContaining({ id: 'commit', default: repaired }),
+      );
+      expect(result.formSchema.fields).toContainEqual(
+        expect.objectContaining({ id: 'commitMessage', default: draft || 'fix: restore a' }),
+      );
+    },
+  );
 
   function decisionFixture() {
     const h = fixture();
