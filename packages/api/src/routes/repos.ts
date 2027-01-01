@@ -1955,11 +1955,13 @@ const ONBOARDING_SWEEP_DIR = '.claude';
 const ONBOARDING_SETTINGS_FILES = RTK_SETTINGS_PATHS;
 
 /** Kept by a sweep although it sits in a directory Haive otherwise owns: `mcp_settings.json` is
- *  created once and never rewritten (`isUserOwnedAfterWrite`), and a `*-legacy` directory holds
- *  the agent definitions the user already had, which 07 moved aside rather than deleting. */
+ *  created once and never rewritten (`isUserOwnedAfterWrite`). The sweep preserves every
+ *  `*-legacy` entry because the quarantine directories hold agents and skills moved aside. */
 function keptSweepReason(name: string): string | null {
   if (name === 'mcp_settings.json') return 'user-owned after its first write';
-  if (name.endsWith('-legacy')) return 'quarantined agents you had before onboarding';
+  if (name === 'agents-legacy') return 'quarantined agents you had before onboarding';
+  if (name === 'skills-legacy') return 'quarantined skills you had before onboarding';
+  if (name.endsWith('-legacy')) return 'kept because the name ends in -legacy';
   return null;
 }
 

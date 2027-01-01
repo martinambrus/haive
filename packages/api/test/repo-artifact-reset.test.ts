@@ -1763,6 +1763,26 @@ describe('resetOnboardingArtifacts', () => {
     expect(await exists(root, '.claude/workflow-config.json')).toBe(true);
   });
 
+  it('labels each kept quarantine by its directory name', async () => {
+    const root = await repo('reset-quarantines-');
+    const labels = [
+      ['agents-legacy', 'quarantined agents you had before onboarding'],
+      ['skills-legacy', 'quarantined skills you had before onboarding'],
+      ['other-legacy', 'kept because the name ends in -legacy'],
+    ] as const;
+    for (const [name] of labels) {
+      await mkdir(path.join(root, '.claude', name), { recursive: true });
+    }
+
+    const { skipped } = await resetOnboardingArtifacts(root, provenance());
+
+    for (const [name, reason] of labels) {
+      const rel = `.claude/${name}`;
+      expect(skipped).toContainEqual({ path: rel, reason });
+      expect(await exists(root, rel)).toBe(true);
+    }
+  });
+
   it('keeps the quarantine and mcp_settings.json, and says so', async () => {
     const root = await repo('reset-keep-');
     await installArtifacts(root);
