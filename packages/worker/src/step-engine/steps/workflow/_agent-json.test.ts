@@ -247,7 +247,7 @@ describe('final workflow reports', () => {
   it('08b keeps the tests named before a cut test list', () => {
     const parsed = parseTesterOutput('{"tests_created":["a.spec.ts"]}\n{"tests_created":[');
     expect(parsed.testsCreated).toEqual(['a.spec.ts']);
-    expect(parsed.incomplete).toBeUndefined();
+    expect(parsed.incomplete).toBe(true);
   });
 
   it('07a cannot verify a cut fixup after a draft', () => {

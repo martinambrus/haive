@@ -46,7 +46,7 @@ import {
   safeKey,
   safeTitle,
 } from '../_untrusted-repo.js';
-import { parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { parseReviewJson, selectCheckReport } from './_agent-json.js';
 import {
   taskChangeFingerprint,
   hasTaskWorktree,
@@ -632,7 +632,9 @@ const refutationSchema = z.object({
 /** A finding is dismissed only when the refuter says so AND cites a file:line for why.
  *  Anything else — no verdict, no citation, unreadable output — leaves it standing. */
 export function isRefuted(raw: unknown): boolean {
-  const parsed = refutationSchema.safeParse(selectAgentReport(raw, ['refuted']));
+  const report = selectCheckReport(raw, ['refuted']);
+  if (!report || report.cut) return false;
+  const parsed = refutationSchema.safeParse(report.candidate);
   if (!parsed.success || !parsed.data.refuted) return false;
   // `evidence` only, never `reason`: a refuter that merely restates the finding's own
   // location in its prose has cited nothing it read.

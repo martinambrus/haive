@@ -593,6 +593,30 @@ describe('08d PoC verification', () => {
   describe('verifyVerdicts', () => {
     const draft = verdictJson(list({ reproduced: false, observation: observed })) + '\n';
 
+    it('counts reproduction but never non-reproduction from a cut verifier', () => {
+      const start = JSON.stringify({
+        verdicts: [
+          { finding: 1, reproduced: false, observation: observed },
+          { finding: 2, reproduced: true },
+          { finding: 3, reproduced: 'could_not_test' },
+        ],
+      }).slice(0, -2);
+      expect(verifyVerdicts(start)).toEqual(
+        new Map([
+          [2, 'reproduced'],
+          [3, 'could_not_test'],
+        ]),
+      );
+      expect(one(start + ']}')).toBe('not_reproduced');
+      expect(one(start + '],}')).toBe('not_reproduced');
+    });
+
+    it('keeps a reproduction before an unfinished verifier entry', () => {
+      expect(one('{"verdicts":[{"finding":1,"reproduced":true},{"finding":2,"reproduced":')).toBe(
+        'reproduced',
+      );
+    });
+
     it('returns no votes on an invalid final report after a non-reproduction draft', () => {
       expect(verifyVerdicts(draft + verdictJson(list({ reproduced: 'true' }))).size).toBe(0);
     });

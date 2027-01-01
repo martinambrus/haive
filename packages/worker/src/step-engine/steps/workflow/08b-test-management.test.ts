@@ -43,6 +43,16 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 describe('parseTesterOutput', () => {
   const draft = '{"tests_created":["a.test.ts"]}\n';
 
+  it.each([
+    ['', []],
+    ['"a.test.ts"', ['a.test.ts']],
+  ] as const)('keeps available paths and marks a cut test list incomplete (%#)', (tail, paths) => {
+    const start = '{"tests_created":[' + tail;
+    expect(parseTesterOutput(start)).toMatchObject({ testsCreated: paths, incomplete: true });
+    expect(parseTesterOutput(start + ']}').incomplete).toBeUndefined();
+    expect(parseTesterOutput(start + '],}').incomplete).toBeUndefined();
+  });
+
   it('discards draft changes after an invalid final report', () => {
     expect(parseTesterOutput(draft + '{"tests_deleted":[42]}')).toEqual({
       incomplete: true,

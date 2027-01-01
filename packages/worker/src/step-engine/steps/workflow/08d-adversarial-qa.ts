@@ -37,7 +37,7 @@ import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_LINES, fencedDebtBlock, safeKey, safeTitle } from '../_untrusted-repo.js';
 import { appAuthPromptLines, type AppLoginOutcome } from './_app-auth.js';
-import { parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { parseReviewJson, selectCheckReport } from './_agent-json.js';
 import {
   assertReviewableChange,
   changedFilesBlock,
@@ -540,8 +540,23 @@ export function verifyVerdicts(raw: unknown): Map<number, Verdict> {
   // candidates carrying `verdict` or `findings` — a reviewer's report shape — and a
   // verifier emits neither, so it would reject every valid verdict. Same reason 08c's
   // isRefuted gates on `refuted` itself.
-  const parsed = verifySchema.safeParse(selectAgentReport(raw, ['verdicts']));
+  const report = selectCheckReport(raw, ['verdicts']);
   const out = new Map<number, Verdict>();
+  if (report?.cut) {
+    // A cut observation can lose a qualification. Keep reproductions even
+    // when the unfinished last entry would invalidate the whole panel.
+    if (Array.isArray(report.candidate.verdicts)) {
+      for (const entry of report.candidate.verdicts) {
+        const vote = verdictSchema.safeParse(entry);
+        if (!vote.success) continue;
+        const { finding, reproduced } = vote.data;
+        if (reproduced === true) out.set(finding, 'reproduced');
+        else if (reproduced === 'could_not_test' && !out.has(finding)) out.set(finding, reproduced);
+      }
+    }
+    return out;
+  }
+  const parsed = verifySchema.safeParse(report?.candidate);
   if (!parsed.success) return out;
   for (const v of parsed.data.verdicts) {
     // First verdict for a position wins. A verifier that answers twice for one finding has

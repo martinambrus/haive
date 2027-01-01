@@ -1751,6 +1751,13 @@ describe('scope fence', () => {
 });
 
 describe('isRefuted', () => {
+  it('does not dismiss a finding on a cut refutation even after a citation', () => {
+    const start = '{"refuted":true,"evidence":"src/a.ts:12 guards this but';
+    expect(isRefuted(start)).toBe(false);
+    expect(isRefuted(start + '"}')).toBe(true);
+    expect(isRefuted(start + '",}')).toBe(true);
+  });
+
   const draft = '{"refuted":true,"evidence":"src/a.ts:42"}\n';
 
   it('keeps the finding on an invalid final report after a cited draft', () => {
