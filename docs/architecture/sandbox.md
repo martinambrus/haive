@@ -1305,8 +1305,9 @@ a later connection reads eligibility again. Login containers use a separate life
 
 A disable that lands while a shell is still opening (its container ensure can build an image)
 finds no session to close. The worker therefore reads the provider again once the session is
-registered, after the container's reaper registry entry is written, so a refused container is
-still removed by the idle reaper after the grace. It refuses the open if the provider is
+registered. It writes the container's reaper entry immediately after ensure, before the next
+checkout check or PTY attach, so the idle reaper can remove it after the grace even if setup
+fails. It refuses the open if the provider is
 disabled, and fails it if any close already removed the session; it never subscribes a removed
 session's channels. Only the provider-disabled refusal carries `closeCode` 4425, so the api
 closes that socket as it closes a live revocation; every other failed open closes with 1011.

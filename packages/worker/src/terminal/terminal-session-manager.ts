@@ -564,6 +564,31 @@ export class TerminalSessionManager {
         );
     }
     const ensured = await pending.result;
+
+    // Give the idle reaper ownership before the checkout recheck or any attachment can fail.
+    // Registry entry: worker writes container metadata only (HSETNX-style for
+    // startedAt so reuses don't overwrite). API alone owns `refcount` via
+    // HINCRBY +/-1 on WS attach/detach, and updates `lastSeenAt` on detach
+    // so the reaper's idle clock starts when the last tab disconnects. The
+    // worker does NOT touch refcount because openSession is called per-WS
+    // and overwriting would clobber sibling tab counts.
+    const now = Date.now();
+    await this.redis.hset(ensureKey, {
+      containerName: ensured.containerName,
+      shell: ensured.shell,
+      ...(ensured.gitCredMintedAt === undefined
+        ? {}
+        : {
+            scope,
+            scopeId,
+            userId: req.userId,
+            gitCredMintedAt: String(ensured.gitCredMintedAt),
+          }),
+    });
+    await this.redis.hsetnx(ensureKey, 'startedAt', String(now));
+    await this.redis.hsetnx(ensureKey, 'lastSeenAt', String(now));
+    await this.redis.hsetnx(ensureKey, 'refcount', '0');
+
     await checkCheckout();
 
     // Each WS gets its own PTY exec, but the exec attaches to a single
@@ -690,30 +715,6 @@ export class TerminalSessionManager {
     });
 
     try {
-      // Registry entry: worker writes container metadata only (HSETNX-style for
-      // startedAt so reuses don't overwrite). API alone owns `refcount` via
-      // HINCRBY +/-1 on WS attach/detach, and updates `lastSeenAt` on detach
-      // so the reaper's idle clock starts when the last tab disconnects. The
-      // worker does NOT touch refcount because openSession is called per-WS
-      // and overwriting would clobber sibling tab counts.
-      const key = ensureKey;
-      const now = Date.now();
-      await this.redis.hset(key, {
-        containerName: ensured.containerName,
-        shell: ensured.shell,
-        ...(ensured.gitCredMintedAt === undefined
-          ? {}
-          : {
-              scope,
-              scopeId,
-              userId: req.userId,
-              gitCredMintedAt: String(ensured.gitCredMintedAt),
-            }),
-      });
-      await this.redis.hsetnx(key, 'startedAt', String(now));
-      await this.redis.hsetnx(key, 'lastSeenAt', String(now));
-      await this.redis.hsetnx(key, 'refcount', '0');
-
       // A close-provider handled while the ensure above ran (it may build an image) found no
       // session to close. The session is registered now, so a later close finds it; this read
       // catches an earlier one, since the api publishes only after its commit. The registry

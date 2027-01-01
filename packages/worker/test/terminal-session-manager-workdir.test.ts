@@ -518,7 +518,23 @@ describe('restart shell', () => {
   });
 });
 
-describe('an open that fails after it added its session', () => {
+it('registers a fresh shell for idle cleanup even when tmux start fails', async () => {
+  const h = harness(null);
+  const { redis } = h.mgr as unknown as { redis: { hset: Mock; hsetnx: Mock } };
+  const gate = Promise.withResolvers<void>();
+  h.attachGates.push(gate.promise);
+  const pending = expect(h.openRepo()).rejects.toThrow('start failed');
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(h.attachGates).toHaveLength(0);
+  gate.reject(new Error('start failed'));
+  await pending;
+  const key = 'terminal:session:user-1:repo:repo-1:prov-1';
+  expect(redis.hset).toHaveBeenCalledWith(key, { containerName: 'haive-shell-1', shell: 'bash' });
+  expect(redis.hsetnx).toHaveBeenCalledWith(key, 'lastSeenAt', expect.any(String));
+  expect(redis.hsetnx).toHaveBeenCalledWith(key, 'refcount', '0');
+});
+
+describe('terminal open failure cleanup', () => {
   const internals = (h: Harness) =>
     h.mgr as unknown as {
       sessions: Map<string, unknown>;
@@ -528,7 +544,7 @@ describe('an open that fails after it added its session', () => {
     };
 
   it.each(['subscribe', 'hset'] as const)(
-    'drops that session and ends its shell when the %s after the attach fails',
+    'leaves no session when %s fails during open',
     async (failing) => {
       const h = harness(ROOT);
       const mgr = internals(h);
@@ -538,8 +554,8 @@ describe('an open that fails after it added its session', () => {
       await expect(h.openTask()).rejects.toThrow('Connection is closed.');
 
       expect(mgr.sessions.size).toBe(0);
-      expect(h.attaches).toHaveLength(1);
-      expect(h.attaches[0]!.destroyed).toBe(true);
+      if (failing === 'hset') expect(h.attaches).toHaveLength(0);
+      else expect(h.attaches[0]!.destroyed).toBe(true);
     },
   );
 
@@ -573,7 +589,7 @@ describe('an open that fails after it added its session', () => {
     ]);
     expect(sessionsAtReply).toBe(0);
     expect(mgr.sessions.size).toBe(0);
-    expect(h.attaches[0]!.destroyed).toBe(true);
+    expect(h.attaches).toHaveLength(0);
   });
 
   it('keeps the session and the shell of an open that succeeds', async () => {
@@ -856,6 +872,11 @@ it('drains a Terminal open started before cloning before stopping detached conta
   resume();
   await refused;
   (await suspension)();
+  const { redis } = h.mgr as unknown as { redis: { hset: Mock } };
+  expect(redis.hset).toHaveBeenCalledWith(
+    expect.any(String),
+    expect.objectContaining({ containerName: 'haive-shell-late' }),
+  );
   expect(stop).toHaveBeenCalledOnce();
   expect(h.attaches).toHaveLength(0);
 });
