@@ -723,7 +723,7 @@ write adds owner-approved acceptance users. General availability waits for owner
 
 The catalog always returns metadata, including actor-specific `createAvailable`; only the create
 cards are filtered. A gated direct create URL refuses, while existing-row detail/edit retains
-metadata. The API gates create, clone-to-new and provider selection against the authenticated
+metadata. The API gates create, clone-to-new, explicit image rebuilds, image-changing edits and provider selection against the authenticated
 owner before writes or enqueueing. Dispatch rechecks persisted task/provider ownership before
 snapshot preparation, and queue pickup rechecks the persisted invocation's provider before runtime
 preparation. An unavailable implicit candidate is excluded; an explicit choice refuses.

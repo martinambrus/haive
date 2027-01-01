@@ -1066,6 +1066,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
     await assertOllamaSaveAllowed(c.get('userRole'), candidate);
   const provisioningModel =
     (modelInputsChanged || retryModel) && shouldProvisionOllamaModel(candidate);
+  if (imageInputsChanged) await assertMuseCodeAvailable(existing.name, userId);
   const startsJob = imageInputsChanged || provisioningModel;
   if (startsJob) {
     await assertNewWorkAllowed();
@@ -1350,9 +1351,10 @@ cliProviderRoutes.post('/:id/sandbox-image/build', requireNewWorkAllowed, async 
   const db = getDb();
   const provider = await db.query.cliProviders.findFirst({
     where: and(eq(schema.cliProviders.id, id), eq(schema.cliProviders.userId, userId)),
-    columns: { id: true },
+    columns: { id: true, name: true },
   });
   if (!provider) throw new HttpError(404, 'CLI provider not found');
+  await assertMuseCodeAvailable(provider.name, userId);
 
   const attemptId = randomUUID();
   await db.transaction(async (tx) => {

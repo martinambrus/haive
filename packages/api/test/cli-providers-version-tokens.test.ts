@@ -23,7 +23,7 @@ import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { CLI_EXEC_JOB_NAMES, configService, DEFAULT_AGENT_RULES } from '@haive/shared';
+import { CLI_EXEC_JOB_NAMES, CONFIG_KEYS, configService, DEFAULT_AGENT_RULES } from '@haive/shared';
 import { cliProviderRoutes } from '../src/routes/cli-providers.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
@@ -158,5 +158,61 @@ describe('CLI provider version writes', () => {
       versions: ['1.2.3'],
       latestVersion: null,
     });
+  });
+});
+
+describe('Muse Code existing-row image admission', () => {
+  beforeEach(() => {
+    vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+      key === CONFIG_KEYS.MUSE_CODE_ENABLED
+        ? 'false'
+        : key === CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS
+          ? '[]'
+          : 'normal',
+    );
+  });
+
+  it.each(['rebuild', 'patch'])('refuses gated %s before writes or enqueue', async (action) => {
+    const fake = setup({ name: 'muse-code', model: null, cliVersion: null });
+    const before = fake.rows(schema.cliProviders);
+    const response =
+      action === 'rebuild'
+        ? await app.request(`/${PROVIDER}/sandbox-image/build`, { method: 'POST' })
+        : await patch({ sandboxDockerfileExtra: 'RUN true' });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({
+      code: 'muse_code_unavailable',
+      error: 'Muse Code is not available for this account',
+    });
+    expect(h.add).not.toHaveBeenCalled();
+    expect(fake.rows(schema.cliProviders)).toEqual(before);
+  });
+
+  it.each(['rebuild', 'patch'])('admits enabled Muse Code %s', async (action) => {
+    setup({ name: 'muse-code', model: null, cliVersion: null });
+    vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+      key === CONFIG_KEYS.MUSE_CODE_ENABLED
+        ? 'true'
+        : key === CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS
+          ? '[]'
+          : 'normal',
+    );
+    const response =
+      action === 'rebuild'
+        ? await app.request(`/${PROVIDER}/sandbox-image/build`, { method: 'POST' })
+        : await patch({ sandboxDockerfileExtra: 'RUN true' });
+    expect(response.status).toBe(action === 'rebuild' ? 202 : 200);
+    expect(h.add).toHaveBeenCalledWith(
+      CLI_EXEC_JOB_NAMES.BUILD_SANDBOX_IMAGE,
+      expect.objectContaining({ providerId: PROVIDER }),
+      expect.anything(),
+    );
+  });
+
+  it('allows a gated provider metadata edit that starts no build', async () => {
+    const fake = setup({ name: 'muse-code', model: null, cliVersion: null });
+    expect((await patch({ label: 'renamed' })).status).toBe(200);
+    expect(fake.rows(schema.cliProviders)[0]?.label).toBe('renamed');
+    expect(h.add).not.toHaveBeenCalled();
   });
 });
