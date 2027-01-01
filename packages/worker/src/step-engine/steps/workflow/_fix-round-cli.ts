@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
-import { CLI_DISPATCH_STEP_IDS } from '@haive/shared';
+import { CLI_DISPATCH_STEP_IDS, canUseMuseCode, configService } from '@haive/shared';
 import {
   checkTaskComposedLspProvider,
   ComposedLspProviderDisabledError,
@@ -45,11 +45,11 @@ export function fixRoundRefusalBody(err: FixRoundCliUnavailable): string {
 /** Use the real dispatcher's capability and command-build checks, with one candidate so
  * an incompatible explicit pick cannot accidentally pass by falling back to another CLI.
  * requiresCli is deliberately irrelevant: 07 has an optional CLI phase and sets it false. */
-export function eligibleFixRoundProviders(
+export async function eligibleFixRoundProviders(
   userId: string,
   providers: CliProviderRecord[],
   target: StepDefinition | undefined,
-): CliProviderRecord[] {
+): Promise<CliProviderRecord[]> {
   if (
     !target?.llm ||
     !(
@@ -58,7 +58,11 @@ export function eligibleFixRoundProviders(
     )
   )
     return [];
+  const museAllowed =
+    !providers.some((p) => p.name === 'muse-code') ||
+    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
   return providers.filter((provider) => {
+    if (provider.name === 'muse-code' && !museAllowed) return false;
     if (provider.userId !== userId || !provider.enabled) return false;
     try {
       return (
@@ -90,7 +94,7 @@ export async function fixRoundOptionProviders(
   providers: CliProviderRecord[],
   target: StepDefinition | undefined,
 ): Promise<CliProviderRecord[]> {
-  const eligible = eligibleFixRoundProviders(userId, providers, target);
+  const eligible = await eligibleFixRoundProviders(userId, providers, target);
   const allowed: CliProviderRecord[] = [];
   for (const provider of eligible) {
     const lock = await checkTaskComposedLspProvider(db, {
@@ -179,7 +183,7 @@ export async function recordFixRoundCliChoice(
     return;
   }
   const provider = await loadRoundProvider(db, userId, providerId);
-  if (eligibleFixRoundProviders(userId, [provider], target).length === 0)
+  if ((await eligibleFixRoundProviders(userId, [provider], target)).length === 0)
     throw new FixRoundCliUnavailable(
       `Next fix round CLI "${provider.label}" cannot run ${target.metadata.id}; choose another CLI.`,
     );
