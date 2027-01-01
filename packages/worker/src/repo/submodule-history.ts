@@ -1,7 +1,7 @@
 import { relative } from 'node:path';
 import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { gitExec, gitRun } from './git-exec.js';
-import { protectPrunableWorktrees } from './git-workspace.js';
+import { hasWorktreeRegistration, protectPrunableWorktrees } from './git-workspace.js';
 import { indexedHistory, unretainedAdminHistory } from './submodule-admin.js';
 
 /** Removing a worktree also drops its submodule admin dirs, including every ref, stash
@@ -32,8 +32,8 @@ export async function unretainedSubmoduleHistory(
   );
 }
 
-/** {@link unretainedSubmoduleHistory} as a task-end removal asks it: tags retain, a missing
- *  gitfile leaves the registration as the only evidence, and a failed read never throws. */
+/** Task-end removal counts tags as retention and checks the registered index
+ *  when the gitfile is missing. A failed read never throws. */
 export async function submoduleHistoryAtRisk(
   anchor: string,
   worktreePath: string,
@@ -42,9 +42,14 @@ export async function submoduleHistoryAtRisk(
     const rel = relative(anchor, worktreePath);
     if (!(await lstatNoFollow(anchor, '.git', { strict: true }))) return null;
     const gitfile = await lstatNoFollow(anchor, `${rel}/.git`, { strict: true });
-    if (!gitfile) return await protectPrunableWorktrees(anchor, worktreePath);
+    if (!gitfile) {
+      const risk = await protectPrunableWorktrees(anchor, worktreePath);
+      if (risk || !(await lstatNoFollow(anchor, rel, { strict: true }))) return risk;
+      // After a prune, the parent index can still identify submodules stored in the tree.
+      if (await hasWorktreeRegistration(anchor, worktreePath)) return null;
+    }
     // A gitfile an agent repointed would read as unreadable; removal repairs it the same way.
-    if (gitfile.kind === 'file')
+    if (gitfile?.kind === 'file')
       await gitExec(['-C', anchor, 'worktree', 'repair', worktreePath]).catch(() => undefined);
     return await unretainedSubmoduleHistory(anchor, worktreePath, { tagsRetain: true });
   } catch {

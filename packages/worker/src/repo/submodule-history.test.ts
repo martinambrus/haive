@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { gitTemplate } from '../../test/support/git-template.js';
 import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
-import { unretainedSubmoduleHistory } from './submodule-history.js';
+import { submoduleHistoryAtRisk, unretainedSubmoduleHistory } from './submodule-history.js';
 
 const exec = promisify(execFile);
 const GIT_ENV = {
@@ -51,4 +51,20 @@ describe('unretainedSubmoduleHistory', () => {
       'not reachable from its remote-tracking refs',
     );
   });
+});
+
+it('checks parent gitlinks in a gitfile-less tree without a registration', async () => {
+  const { dir: root } = await gitTemplate(async (repo) => {
+    await git(repo, 'init', '-q', '-b', 'main');
+  }).copy();
+  const tree = path.join(root, '.haive/worktrees/task');
+  const child = path.join(tree, 'mod');
+  await git(root, 'init', '-q', '-b', 'main', child);
+  await git(child, 'remote', 'add', 'origin', root);
+  await git(child, 'commit', '--allow-empty', '-qm', 'local only');
+  const sha = (await git(child, 'rev-parse', 'HEAD')).trim();
+  await git(root, 'update-index', '--add', '--cacheinfo', '160000', sha, 'mod');
+  expect(await submoduleHistoryAtRisk(root, tree)).toContain(
+    'not reachable from its remote-tracking refs',
+  );
 });

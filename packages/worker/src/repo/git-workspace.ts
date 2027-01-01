@@ -200,6 +200,10 @@ async function worktreeRegistration(repoPath: string, worktreePath: string) {
   );
 }
 
+export async function hasWorktreeRegistration(root: string, checkout: string): Promise<boolean> {
+  return (await worktreeRegistration(root, checkout)) !== undefined;
+}
+
 export async function worktreeLockReason(root: string, checkout: string) {
   const record = await worktreeRegistration(root, checkout);
   return record ? lockField(record)?.slice('locked '.length) : undefined;
