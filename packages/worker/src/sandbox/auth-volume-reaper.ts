@@ -74,8 +74,9 @@ function runDocker(args: string[], timeoutMs: number, strictListing = false): Pr
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn('docker', args);
-    } catch {
-      fail('spawn');
+    } catch (err) {
+      if (strictListing) fail('spawn');
+      else reject(err);
       return;
     }
     const timer = setTimeout(() => {

@@ -451,18 +451,20 @@ a failed credential write. Admission refuses when the source still holds that to
 login or a successfully persisted rotated token has a different fingerprint. When the vendor
 keeps the same refresh token, refresh clears the marker only after persisting success.
 Sync-back never promotes the marked token from a copy. The marker contains no credential
-bytes and is never logged. The volume writer sends file content through the helper's stdin
-(`stdinPrompt`), using `cat` into the temporary file and checking its exact byte count
-before chown 1000:1000, chmod 600 and rename; credential JSON never enters the helper
-command arguments. The whole-file MCP volume writer also delivers its configuration through
-stdin, checks the byte count in a temporary file, and renames only a complete write. Both
-writers remove the temporary file and fail on a length mismatch, preserving the live file. A received HTTP 4xx other than a rejected grant clears the fence
+bytes and is never logged. A received HTTP 4xx other than a rejected grant clears the fence
 only if it was not already set at this attempt's entry; a previous ambiguous grant stays fenced.
 Refresh checks that clearing its own fence succeeds. Network loss, timeouts, malformed success and 5xx remain
 possibly consumed and retain the fence. A failed same-token success clear is logged and its
 fenced token is retried on the next usage tick even when the new access token is not due for
 refresh. Only a possibly consumed grant therefore asks for re-login on immediate admission;
 a later successful background refresh can also resolve that hold.
+
+The volume writer sends file content through the helper's stdin
+(`stdinPrompt`), using `cat` into the temporary file and checking its exact byte count
+before chown 1000:1000, chmod 600 and rename; credential JSON never enters the helper
+command arguments. The whole-file MCP volume writer also delivers its configuration through
+stdin, checks the byte count in a temporary file, and renames only a complete write. Both
+writers remove the temporary file and fail on a length mismatch, preserving the live file.
 
 Rollback of fix 9 restores uncapped retries and UUID archive retention. Removed older/partial
 archives cannot be restored by reverting code. No schema rollback is needed; keep fix 7's

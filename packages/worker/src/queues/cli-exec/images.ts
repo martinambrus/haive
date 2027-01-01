@@ -1,3 +1,4 @@
+import { AuthVolumeListingError } from '../../sandbox/auth-volume-reaper.js';
 import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
 import {
@@ -351,7 +352,12 @@ export async function probeCliPath(
   if (refused || result.authStatus !== 'auth_expired') return result;
   const inconclusive = (reason: 'busy' | 'held' | 'failed', err: unknown = new Error(reason)) => {
     log.warn(
-      { providerId: provider.id, reason, err: safeErrorDetails(err) },
+      {
+        providerId: provider.id,
+        reason,
+        err: safeErrorDetails(err),
+        listingReason: err instanceof AuthVolumeListingError ? err.reason : undefined,
+      },
       'Grok Test renewal inconclusive',
     );
     return {

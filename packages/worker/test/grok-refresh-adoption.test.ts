@@ -42,7 +42,10 @@ vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
   tryCliAuthLock: locks.acquire,
 }));
-vi.mock('../src/sandbox/auth-volume-reaper.js', () => ({ listTaskAuthVolumes: listing.list }));
+vi.mock('../src/sandbox/auth-volume-reaper.js', async (original) => ({
+  ...(await original<typeof import('../src/sandbox/auth-volume-reaper.js')>()),
+  listTaskAuthVolumes: listing.list,
+}));
 vi.mock('../src/sandbox/sandbox-core-image.js', () => ({ ensureSandboxCoreImage: async () => {} }));
 
 vi.mock('../src/sandbox/codex-credentials.js', async (original) => ({
@@ -215,7 +218,7 @@ function fixture(expired = true) {
       if (
         failFenceClear &&
         script.includes('haive-grok-refresh.haive-tmp') &&
-        script.includes("printf '%s' 'none'")
+        opts.stdinPrompt === 'none'
       )
         return { exitCode: 1, stdout: '', stderr: '', durationMs: 0, timedOut: false };
       if (failFenceWrite && script.includes('haive-grok-refresh.haive-tmp'))
@@ -228,6 +231,7 @@ function fixture(expired = true) {
         script = script.replaceAll(mount.target, dir);
       }
       const result = spawnSync(opts.cmd[0]!, ['-c', script], {
+        input: opts.stdinPrompt,
         encoding: 'utf8',
         timeout: 500,
         env: { PATH: `${root}/bin:${dirname(process.execPath)}:/usr/bin:/bin` },

@@ -38,9 +38,13 @@ vi.mock('../../usage-window/token-source.js', () => ({
   },
   writeVolumeFile: (...args: unknown[]) => f.write(...args),
 }));
-vi.mock('../../sandbox/auth-volume-reaper.js', () => ({
+vi.mock('../../sandbox/auth-volume-reaper.js', async (original) => ({
+  ...(await original<typeof import('../../sandbox/auth-volume-reaper.js')>()),
   listTaskAuthVolumes: async () => {
-    if (f.listFailure) throw new Error('listing failed');
+    if (f.listFailure) {
+      const { AuthVolumeListingError } = await import('../../sandbox/auth-volume-reaper.js');
+      throw new AuthVolumeListingError('exit');
+    }
     return f.liveCopy ? ['haive_cli_auth_task_dd682d32fe60_grok_0'] : [];
   },
 }));
@@ -323,4 +327,14 @@ it('a failed task-volume listing makes renewal inconclusive without storing auth
   expect(f.set).not.toHaveBeenCalled();
   expect(f.release).toHaveBeenCalledOnce();
   expect(f.spawn).toHaveBeenCalledTimes(2);
+});
+
+it('logs the fixed listing failure reason for inconclusive Test renewal', async () => {
+  failFirstProbe();
+  f.listFailure = true;
+  await probe();
+  expect(f.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ listingReason: 'exit', reason: 'failed' }),
+    'Grok Test renewal inconclusive',
+  );
 });

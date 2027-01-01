@@ -5,6 +5,7 @@ const authLock = vi.hoisted(() => ({
     { assertHeld: vi.fn(async () => {}) },
   ),
   debug: vi.fn(),
+  warn: vi.fn(),
 }));
 vi.mock('@haive/shared', async (original) => {
   const actual = await original<typeof import('@haive/shared')>();
@@ -14,7 +15,10 @@ vi.mock('@haive/shared', async (original) => {
       ...actual.logger,
       child(bindings: Record<string, unknown>) {
         const child = actual.logger.child(bindings);
-        if (bindings.module === 'credential-refresh') child.debug = authLock.debug;
+        if (bindings.module === 'credential-refresh') {
+          child.debug = authLock.debug;
+          child.warn = authLock.warn;
+        }
         return child;
       },
     },
@@ -44,7 +48,10 @@ vi.mock('node:child_process', async (original) => ({
   spawn: vi.fn(),
 }));
 vi.mock('./token-source.js', () => ({ readVolumeFile: vi.fn(), writeVolumeFile: vi.fn() }));
-vi.mock('../sandbox/auth-volume-reaper.js', () => ({ listTaskAuthVolumes: vi.fn() }));
+vi.mock('../sandbox/auth-volume-reaper.js', async (original) => ({
+  ...(await original<typeof import('../sandbox/auth-volume-reaper.js')>()),
+  listTaskAuthVolumes: vi.fn(),
+}));
 import { taskVolumesHoldProvider } from './credential-refresh.js';
 
 // Unknown-source live copies conservatively hold their CLI. Known source labels
@@ -175,6 +182,10 @@ describe('Grok refresh suppression and retry', () => {
       '--filter',
       'name=haive_cli_auth_task_',
     ]);
+    expect(authLock.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ listingReason: 'exit' }),
+      'grok credential refresh failed; leaving the stored login as-is',
+    );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(readVolumeFile).not.toHaveBeenCalled();
     expect(writeVolumeFile).not.toHaveBeenCalled();

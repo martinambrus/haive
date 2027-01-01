@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import { spawn } from 'node:child_process';
-import { listTaskAuthVolumes } from './auth-volume-reaper.js';
+import type { Database } from '@haive/database';
+import { listTaskAuthVolumes, reapOrphanedAuthVolumes } from './auth-volume-reaper.js';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 vi.mock('./task-auth-volume.js', () => ({}));
@@ -49,4 +50,12 @@ it('returns names only after a successful complete listing', async () => {
   child.stdout.emit('data', Buffer.from('one\ntwo\n'));
   child.emit('close', 0, null);
   await expect(listing).resolves.toEqual(['one', 'two']);
+});
+
+it('preserves rejection of a synchronous spawn throw on the best-effort boot path', async () => {
+  const failure = new Error('fixture spawn failure');
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    throw failure;
+  });
+  await expect(reapOrphanedAuthVolumes({} as Database)).rejects.toBe(failure);
 });

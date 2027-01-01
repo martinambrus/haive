@@ -399,7 +399,10 @@ describe('auth-volume-reaper runDocker', () => {
 
   it('W7b clears the timer when the listing cannot spawn', async () => {
     script = () => ({ error: true });
-    await expect(listTaskAuthVolumes()).resolves.toEqual([]);
+    await expect(listTaskAuthVolumes()).rejects.toMatchObject({
+      name: 'AuthVolumeListingError',
+      reason: 'spawn',
+    });
     await expectNoTimerLeft();
   });
 });
