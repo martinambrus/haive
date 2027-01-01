@@ -43,6 +43,7 @@ import {
   gitPreviewWasCommitted,
   commitGitPreview,
   assertGitPreviewBranch,
+  gitPreviewBranchMatches,
   RUN_APP_PATHSPECS,
   type GitPreview,
 } from '../../../repo/git-preview.js';
@@ -579,18 +580,30 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
               columns: { credentialsSecretId: true, remoteUrl: true },
             })
           : null;
-        if (values.commit && detected.commitPreview)
-          await assertGitPreviewBranch(workspace, detected.commitPreview, !nothing);
-        await pushBranch({
-          cwd: workspace,
-          branch: pushTo,
-          setUpstream: true,
-          credentialId: repo?.credentialsSecretId ?? undefined,
-          remoteUrl: repo?.remoteUrl,
-          db: ctx.db,
-          userId: ctx.userId,
-        });
-        pushed = true;
+        if (
+          values.commit &&
+          detected.commitPreview &&
+          !(await gitPreviewBranchMatches(workspace, detected.commitPreview, !nothing))
+        ) {
+          // The session finishes here, so there is no Retry and any put-back has already run.
+          const landed = nothing
+            ? ''
+            : `The reviewed commit landed on ${detected.commitPreview.ref}. `;
+          const checked = detected.baseBranch ? ' after projection put-back' : '';
+          pushNote = ` (${landed}The checked-out branch changed. The push was skipped${checked}.)`;
+          ctx.logger.warn({ taskId: ctx.taskId }, 'run-app-ready: branch changed before push');
+        } else {
+          await pushBranch({
+            cwd: workspace,
+            branch: pushTo,
+            setUpstream: true,
+            credentialId: repo?.credentialsSecretId ?? undefined,
+            remoteUrl: repo?.remoteUrl,
+            db: ctx.db,
+            userId: ctx.userId,
+          });
+          pushed = true;
+        }
       } catch (err) {
         pushNote = ` (push failed: ${safeErrorMessage(err)})`;
         ctx.logger.warn(

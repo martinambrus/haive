@@ -369,23 +369,28 @@ it.each(['put-back', 'push'] as const)(
         return [];
       });
     }
-    let note = '';
-    try {
-      note = (
-        await runAppReadyStep.apply(ctx, {
-          detected,
-          formValues: { commit: true, push: true },
-          iteration: 0,
-          previousIterations: [],
-        })
-      ).message;
-    } catch (error) {
-      note = (error as Error).message;
+    const result = runAppReadyStep.apply(ctx, {
+      detected,
+      formValues: { commit: true, push: true },
+      iteration: 0,
+      previousIterations: [],
+    });
+    if (seam === 'put-back') {
+      await expect(result).rejects.toThrow(
+        /landed on refs\/heads\/main.*put-back.*stopped.*retry/i,
+      );
+    } else {
+      const outcome = await result;
+      expect(outcome).toMatchObject({ finished: true, committed: true, pushed: false });
+      expect(outcome.message).toMatch(
+        /landed on refs\/heads\/main.*branch changed.*after.*put-back/i,
+      );
+      expect(outcome.message).toMatch(/not pushed|push was skipped/i);
+      expect(outcome.message).not.toMatch(/retry|stopped/i);
     }
     expect(index).not.toBe('');
     expect(push).not.toHaveBeenCalled();
     expect(putBack).toHaveBeenCalledTimes(seam === 'put-back' ? 0 : 1);
-    expect(note).toMatch(/landed on refs\/heads\/main.*branch/s);
     expect(await git(repo, ['rev-parse', 'main'])).toBe(head);
     expect(await git(repo, ['rev-parse', 'other'])).toBe(head);
     expect(await git(repo, ['ls-files', '-s'])).toBe(index);

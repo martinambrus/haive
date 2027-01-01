@@ -139,23 +139,30 @@ export async function gitPreviewWasCommitted(
 const BRANCH_CHANGED =
   'The branch changed since the commit preview. Reopen it and review the current edits before committing.';
 
+export async function gitPreviewBranchMatches(
+  cwd: string,
+  preview: GitPreview,
+  committed: boolean,
+): Promise<boolean> {
+  const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
+  if (symbolic.code === 0) return symbolic.stdout.trim() === preview.ref;
+  // A detached preview (ref 'HEAD') stays valid while HEAD is still detached; the ref CAS
+  // on HEAD then catches a detached move to another commit.
+  if (symbolic.code === 1) return preview.ref === 'HEAD';
+  const landed = committed ? `The reviewed commit landed on ${preview.ref}, but ` : '';
+  throw new Error(`${landed}the checkout branch could not be read for the commit preview.`);
+}
+
 /** Every checkout write must still belong to the preview's named branch, including on Retry. */
 export async function assertGitPreviewBranch(
   cwd: string,
   preview: GitPreview,
   committed = false,
 ): Promise<void> {
-  const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
-  const landed = committed ? `The reviewed commit landed on ${preview.ref}, but ` : '';
-  if (symbolic.code !== 0 && symbolic.code !== 1)
-    throw new Error(`${landed}the checkout branch could not be read for the commit preview.`);
-  if (symbolic.code === 0 && symbolic.stdout.trim() === preview.ref) return;
-  // A detached preview (ref 'HEAD') stays valid while HEAD is still detached; the ref CAS
-  // on HEAD then catches a detached move to another commit.
-  if (symbolic.code === 1 && preview.ref === 'HEAD') return;
+  if (await gitPreviewBranchMatches(cwd, preview, committed)) return;
   throw new Error(
     committed
-      ? `${landed}the checked-out branch changed. Further index updates, projection put-back and push are stopped; return to that branch before retrying.`
+      ? `The reviewed commit landed on ${preview.ref}, but the checked-out branch changed. Further index updates, projection put-back and push are stopped; return to that branch before retrying.`
       : BRANCH_CHANGED,
   );
 }
