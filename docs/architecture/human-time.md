@@ -109,7 +109,8 @@ clears its entry on unmount, and the callbacks are optional for components reuse
   work is running, and the page adds no task-status fetch.
 - The selected node reports its linked implementation tasks and its separate `advisoryTask`
   only when their status is `queued` or `running` and they carry neither `pausedAt` nor
-  `deadAt` (the advisory payload has no dead flag). Both node payloads carry `pausedAt`
+  `deadAt` (the advisory payload has no dead flag, so a dead advisory task is judged by status
+  alone). Both node payloads carry `pausedAt`
   because a pause leaves the previous status in place.
 - Plan chat reports a send or live working turn. Merge reports its start request, answer
   submission or live working turn. Neither counts a paused or dead task or a parked form

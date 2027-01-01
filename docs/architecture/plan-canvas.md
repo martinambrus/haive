@@ -204,7 +204,7 @@ from 148,443 to 106,629 characters on a 7,983-node plan (870 agents) and from 11
 the budget. Of the 9,312 `depends_on` ops sequence agents ever wrote, 9,288 joined two nodes of the
 agent's own section and 24 were malformed, so the bounded view cuts no link an agent made.
 
-**One open ordering pass per repository.** The overview and `POST /plan/sequence` use the
+**The sequence POST starts no second open pass.** The overview and `POST /plan/sequence` use the
 same open `plan_sequence` lookup. The POST takes the repository task-creation key under
 the new-work fence before checking, then holds it through task creation and the queued
 START claim. Only the creator enqueues START after commit. A second request returns the
