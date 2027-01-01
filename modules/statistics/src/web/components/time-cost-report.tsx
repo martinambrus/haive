@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { formatCost } from '@haive/web-kit/format-cost';
 import { formatDuration } from '@haive/web-kit/format-duration';
 import type { HostMarkdownView } from '@haive/web-kit/host';
+import { NO_PROVIDER_LABEL } from '@haive/shared/constants';
 import { TIME_CATEGORIES, type TimeCategory } from '@haive/shared/timing';
 import type { TestExecution, summarizeTestChecks } from '@haive/shared/stats';
 import type { StatsTimeCost } from '../api.js';
@@ -257,7 +258,7 @@ export function TimeCostReport({
               `reported prices still count. ${report.excludedLegacyInvocations} legacy runs without step ` +
               'attribution are excluded from costs and agent-hours, matching task provider cards. ' +
               `${t.unattributedInvocations} included runs could not be assigned to a category and appear ` +
-              'in Other. Task cards show costs from removed providers in one “Deleted provider” row.',
+              `in Other. Task cards include costs from removed providers in the “${NO_PROVIDER_LABEL}” row.`,
             `Display currency: ${report.costDisplay.currency}, at the window-end rate` +
               (report.costDisplay.rateDate ? ` dated ${report.costDisplay.rateDate}` : '') +
               (report.costDisplay.approximate ? ' (approximate)' : '') +

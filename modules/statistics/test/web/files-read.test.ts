@@ -255,7 +255,7 @@ describe('Files read: populated report', () => {
     expect(text(render(partial))).toContain('counts are floors');
     const copy = text(render(report()));
     expect(copy).toContain('claude');
-    expect(copy).toContain('no provider');
+    expect(copy).toContain('No provider (deleted or never dispatched)');
   });
 
   it('lists the buckets only when non-empty', () => {

@@ -1,3 +1,4 @@
+import { NO_PROVIDER_LABEL } from '@haive/shared/constants';
 import { formatTokens } from '@haive/web-kit/format-tokens';
 import type { HostMarkdownView } from '@haive/web-kit/host';
 import { Card, CardDescription, CardHeader, CardTitle } from '@haive/web-kit/ui';
@@ -232,7 +233,9 @@ export function FilesReadSection({
               <tbody>
                 {c.byProvider.map((p) => (
                   <tr key={p.provider ?? '\u0000none'}>
-                    <td className="px-1 py-2 text-neutral-200">{p.provider ?? 'no provider'}</td>
+                    <td className="px-1 py-2 text-neutral-200">
+                      {p.provider ?? NO_PROVIDER_LABEL}
+                    </td>
                     <td className="px-1 py-2 font-mono">{formatCount(p.total)}</td>
                     <td className="px-1 py-2 font-mono">{formatCount(p.observable)}</td>
                     <td className="px-1 py-2 font-mono">{formatCount(p.weighted)}</td>

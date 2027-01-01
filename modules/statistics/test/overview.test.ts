@@ -185,7 +185,7 @@ describe('statistics overview page', () => {
     const { spend, tokens } = await get(buildApp(), '/m/statistics/summary');
     expect(spend.byProvider).toMatchObject([
       {
-        provider: 'Deleted provider',
+        provider: 'No provider (deleted or never dispatched)',
         costUsd: spend.realUsd,
         notionalCostUsd: spend.notionalUsd,
         invocations: spend.invocations,

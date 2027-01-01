@@ -43,7 +43,7 @@ it('keeps deleted-provider snapshots in both spend totals even without token cou
   expect(rows).toHaveLength(2);
   expect(rows[0]).toMatchObject({ provider: 'claude-code', costBasis: 'metered' });
   expect(rows[1]).toMatchObject({
-    provider: 'Deleted provider',
+    provider: 'No provider (deleted or never dispatched)',
     costBasis: 'unknown',
     costSource: 'mixed',
     outputTokens: null,
@@ -59,11 +59,40 @@ it('keeps deleted-provider snapshots in both spend totals even without token cou
 it('keeps the task card tier inventory separate from deleted-provider spend', () => {
   expect(buildProviderBreakdown([deleted], true)).toMatchObject([
     {
-      provider: 'Deleted provider',
+      provider: 'No provider (deleted or never dispatched)',
       unknownTierCount: 1,
       unknownTierCosts: deleted.unknownTierCosts,
       costUsd: 1.25,
       notionalCostUsd: 4,
+    },
+  ]);
+});
+
+it('keeps a failed summary enqueue without claiming its provider was deleted', () => {
+  // A summary that failed before dispatch has one invocation and no usage or snapshot.
+  const marker = {
+    provider: null,
+    authMode: null,
+    invocations: 1,
+    inputTokens: 0,
+    outputTokens: null,
+    outputUnknownRuns: 0,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    costUsd: 0,
+    notionalCostUsd: 0,
+    costSources: [],
+    unpricedInvocations: 0,
+  };
+  expect(buildProviderBreakdown([marker], true)).toMatchObject([
+    {
+      provider: 'No provider (deleted or never dispatched)',
+      costBasis: 'unknown',
+      invocations: 1,
+      outputTokens: null,
+      outputUnknownRuns: 0,
+      costUsd: 0,
+      notionalCostUsd: 0,
     },
   ]);
 });

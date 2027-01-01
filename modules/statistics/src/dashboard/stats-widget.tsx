@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
+import { NO_PROVIDER_LABEL } from '@haive/shared/constants';
 import type { ModuleDashboardWidgetProps } from '@haive/web-kit/host';
 import { Card, CardDescription, CardHeader, CardTitle, LinkButton } from '@haive/web-kit/ui';
 import { formatDuration } from '@haive/web-kit/format-duration';
@@ -109,6 +110,9 @@ export function StatsWidget({ moduleId, api }: ModuleDashboardWidgetProps) {
     };
   }, []);
 
+  const providers = new Set(summary?.spend.byProvider.map((row) => row.provider));
+  const hasMissingProvider = providers.delete(NO_PROVIDER_LABEL);
+  const providerCount = `${providers.size} provider${providers.size === 1 ? '' : 's'}`;
   const cd = summary?.costDisplay ?? null;
   const money = (usd: number) => (cd ? formatCost(usd, cd) : `$${usd.toFixed(2)}`);
 
@@ -232,7 +236,9 @@ export function StatsWidget({ moduleId, api }: ModuleDashboardWidgetProps) {
                 <StatTile
                   label="Invocations"
                   value={formatCount(summary.spend.invocations)}
-                  hint={`${summary.spend.byProvider.length} provider${summary.spend.byProvider.length === 1 ? '' : 's'}`}
+                  hint={
+                    hasMissingProvider ? `${providerCount} · ${NO_PROVIDER_LABEL}` : providerCount
+                  }
                 />
               </div>
               <div className="mt-6">

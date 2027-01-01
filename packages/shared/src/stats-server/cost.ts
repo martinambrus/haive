@@ -1,5 +1,6 @@
 import { and, desc, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
+import { NO_PROVIDER_LABEL } from '../constants/index.js';
 import { outputTokensSumSql, outputUnknownRunsSql, tokenSumSql } from './output-tokens.js';
 import { COST_METERED_PROVIDERS, resolveCostBasis } from '../cli-providers/catalog.js';
 import type { AuthMode, CliProviderName } from '../types/index.js';
@@ -103,13 +104,12 @@ export function notionalCostRowSql() {
 }
 
 export const UNKNOWN_TIER_COST_LIMIT = 50;
-export const DELETED_PROVIDER_LABEL = 'Deleted provider';
 
 export interface TaskProviderUsage {
-  /** The CLI name or DELETED_PROVIDER_LABEL when the provider was removed. */
+  /** The CLI name or NO_PROVIDER_LABEL when the invocation has no provider link. */
   provider: string;
   /** CliProviderMetadata.costBasis is 'metered', 'subscription', 'local' or 'estimate'.
-   *  It is 'unknown' after deletion. */
+   *  It is 'unknown' without a provider link. */
   costBasis: string;
   invocations: number;
   inputTokens: number;
@@ -333,8 +333,8 @@ export function buildProviderBreakdown(
 ): TaskProviderUsage[] {
   const out: TaskProviderUsage[] = [];
   for (const row of rows) {
-    // Deletion nulls the provider link. SQL groups those runs together and their
-    // snapshots still establish spend even though the catalog identity is gone.
+    // SQL groups deleted providers with summaries that failed before dispatch.
+    // Retained snapshots still establish spend even though the catalog identity is gone.
     const basis =
       row.provider === null
         ? 'unknown'
@@ -344,7 +344,7 @@ export function buildProviderBreakdown(
     const invocations = Number(row.invocations) || 0;
     if (inputTokens === 0 && (outputTokens ?? 0) === 0 && invocations === 0) continue;
     out.push({
-      provider: row.provider ?? DELETED_PROVIDER_LABEL,
+      provider: row.provider ?? NO_PROVIDER_LABEL,
       costBasis: basis,
       invocations,
       inputTokens,

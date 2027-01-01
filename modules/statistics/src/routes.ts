@@ -16,6 +16,7 @@ import {
 import type { SQL } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { CONFIG_KEYS, configService, isDisplayCurrency, logger } from '@haive/shared';
+import { NO_PROVIDER_LABEL } from '@haive/shared/constants';
 import { computeTaskTiming } from '@haive/shared/timing';
 import {
   buildEstimationAccuracy,
@@ -57,7 +58,6 @@ import {
   type ModuleRouteContext,
 } from '@haive/shared/module-host';
 import {
-  DELETED_PROVIDER_LABEL,
   outputTokensSumSql,
   outputUnknownRowSql,
   outputUnknownRunsSql,
@@ -874,7 +874,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         wallMs: row.endedAt ? row.endedAt.getTime() - row.startedAt.getTime() : null,
         apiMs: row.apiMs,
       });
-      const provider = row.provider ?? DELETED_PROVIDER_LABEL;
+      const provider = row.provider ?? NO_PROVIDER_LABEL;
       const t = d.tokensByProvider.get(provider) ?? {
         inputTokens: 0,
         outputTokens: null as number | null,
@@ -1285,7 +1285,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
     for (const r of tokenRows) {
       const list = rawByStep.get(r.stepId);
       const raw = toRawTotals({
-        provider: r.provider ?? DELETED_PROVIDER_LABEL,
+        provider: r.provider ?? NO_PROVIDER_LABEL,
         inputTokens: Number(r.inputTokens) || 0,
         outputTokens: r.outputTokens === null ? null : Number(r.outputTokens),
         outputUnknownRuns: Number(r.outputUnknownRuns) || 0,
@@ -1768,7 +1768,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         ),
       },
       fatalClasses: fatalRows.map((r) => ({
-        provider: r.provider ?? 'unknown',
+        provider: r.provider ?? NO_PROVIDER_LABEL,
         fatalClass: r.fatalClass ?? 'unknown',
         count: Number(r.n) || 0,
       })),
