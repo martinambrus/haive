@@ -1165,13 +1165,15 @@ including linked-worktree merges, through its validated alternate. Git's accepte
 borrowed-object mtime freshening still applies. Source refs and current worktree bytes
 are not used to reconstruct a receipt.
 
-The executor writes integration HEAD in the same owned transaction as each successful
-merge status. An unreadable HEAD fails the write. A replay after the merge commit and
-before hand-back records that existing HEAD, retaining its original first parent.
-A new merge records its new HEAD. Since `--no-ff` can report success for an
-already-incorporated ref, the write also requires that HEAD's second parent equal
-the issue branch tip; an unrelated integration tip refuses instead of recording
-another issue's delta. The shared issue failure reset clears the receipt
+The executor records the nearest merge on integration HEAD's first-parent chain whose
+second parent equals the issue branch tip, in the same owned transaction as each
+successful merge status. Normal landings record HEAD; Retry after a hand merge, a
+second hand merge or a commit on top records the original lower merge and its original
+first parent. Two Git reads are used: the branch tip and a first-parent merge listing
+of `<tip>..HEAD` (nearest first, at most 1000 merges, 1 MiB output and 5 s per read).
+An unreadable tip/history or absent matching merge fails the write, naming the issue,
+branch and recovery action. No partial or unrelated receipt is recorded.
+The shared issue failure reset clears the receipt
 along with merge status and timestamp. Applied migration 0271 must never be edited or
 removed; code rollback leaves the nullable column unused, with a later roll-forward
 migration available to drop it.

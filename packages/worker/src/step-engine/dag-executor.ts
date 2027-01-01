@@ -842,22 +842,32 @@ async function putBackIssueProjections(m: MergeArgs, issue: DagIssueRow): Promis
   );
 }
 
-/** Read after Git commits, inside the success transaction. A failed read cannot leave
- * a successful row without its receipt. Re-entry after hand-back uses the existing HEAD. */
-async function landedIssueHead(dir: string, branch: string): Promise<string> {
-  const result = await gitRun(dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
-  const head = result.stdout.trim();
-  if (result.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head))
-    throw new Error('Could not read the landed DAG issue commit.');
-  // --no-ff still succeeds without a commit for an incorporated branch. Accept a
-  // replay only while HEAD is that issue's merge, never another issue's later tip.
-  const [parent, target] = await Promise.all([
-    gitRun(dir, ['rev-parse', '--verify', `${head}^2`]),
-    gitRun(dir, ['rev-parse', '--verify', `${branch}^{commit}`]),
-  ]);
-  if (parent.code !== 0 || target.code !== 0 || parent.stdout.trim() !== target.stdout.trim())
-    throw new Error('DAG issue landing is not proven by the integration merge tip.');
-  return head;
+/** Read after Git commits, inside the success transaction. Two bounded reads also
+ * cover hand merges and commits made on top before Retry. Never invent a receipt. */
+async function landedIssueHead(dir: string, branch: string, issueKey: string): Promise<string> {
+  const refusal = () =>
+    new Error(
+      `Could not prove landed DAG issue ${issueKey} (${branch}). Restore the intended issue branch tip or finish a two-parent merge of that branch in the integration checkout, then choose Retry. Receipt search is limited to 1000 merges and 5 seconds per Git read.`,
+    );
+  const io = { timeout: 5000, maxBuffer: 1024 * 1024 };
+  const target = await gitRun(dir, ['rev-parse', '--verify', `${branch}^{commit}`], undefined, io);
+  const tip = target.stdout.trim();
+  const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+  if (target.code !== 0 || !oid.test(tip)) throw refusal();
+  // Nearest first on the integration first-parent chain. Exclude issue history;
+  // a no-op --no-ff merge may leave a later hand merge or ordinary commit at HEAD.
+  const history = await gitRun(
+    dir,
+    ['rev-list', '--first-parent', '--merges', '--parents', '--max-count=1000', `${tip}..HEAD`],
+    undefined,
+    io,
+  );
+  if (history.code !== 0) throw refusal();
+  for (const line of history.stdout.trim().split('\n')) {
+    const parts = line.split(' ');
+    if (parts.length === 3 && parts.every((p) => oid.test(p)) && parts[2] === tip) return parts[0]!;
+  }
+  throw refusal();
 }
 
 /** Recreate the live conflict for `target` and dispatch one merge-fix agent into
@@ -900,7 +910,11 @@ async function startConflictFix(
         .update(schema.taskDagIssues)
         .set({
           mergeStatus: 'clean',
-          mergeCommit: await landedIssueHead(m.integration.path, target.branchName!),
+          mergeCommit: await landedIssueHead(
+            m.integration.path,
+            target.branchName!,
+            target.issueKey,
+          ),
           mergedAt: new Date(),
           updatedAt: new Date(),
         })
@@ -1163,7 +1177,11 @@ async function runLevelMerge(
             .update(schema.taskDagIssues)
             .set({
               mergeStatus: 'resolved',
-              mergeCommit: await landedIssueHead(integration.path, target.branchName!),
+              mergeCommit: await landedIssueHead(
+                integration.path,
+                target.branchName!,
+                target.issueKey,
+              ),
               mergedAt: new Date(),
               updatedAt: new Date(),
             })
@@ -1226,7 +1244,7 @@ async function runLevelMerge(
           .update(schema.taskDagIssues)
           .set({
             mergeStatus: 'clean',
-            mergeCommit: await landedIssueHead(integration.path, issue.branchName!),
+            mergeCommit: await landedIssueHead(integration.path, issue.branchName!, issue.issueKey),
             mergedAt: new Date(),
             updatedAt: new Date(),
           })

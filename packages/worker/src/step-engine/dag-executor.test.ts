@@ -1385,7 +1385,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     return dir;
   }
 
-  it.each([false, true, 'replay', 'moved-replay', 'head-refused'])(
+  it.each([false, true, 'replay', 'moved-replay', 'two-hand-merges', 'head-refused'])(
     'puts back issue projections before a level merge (retry=%s), without a fixer',
     async (retry) => {
       const integrationDir = await mkdtemp(path.join(tmpdir(), 'dag-projection-'));
@@ -1407,12 +1407,24 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
         const preIssueHead = (
           await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
         ).stdout.trim();
-        if (retry === 'replay' || retry === 'moved-replay') {
+        let landedMerge: string | undefined;
+        if (['replay', 'moved-replay', 'two-hand-merges'].includes(String(retry))) {
           await git(integrationDir, ['checkout', 'main--ISSUE-1']);
           await writeFile(projection, 'original plan\n');
           await git(integrationDir, ['commit', '-am', 'ISSUE-1: restore projections']);
           await git(integrationDir, ['checkout', 'main']);
           await git(integrationDir, ['merge', '--no-ff', '--no-edit', 'main--ISSUE-1']);
+          landedMerge = (
+            await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
+          ).stdout.trim();
+          if (retry === 'two-hand-merges') {
+            await git(integrationDir, ['checkout', '-b', 'second-hand-issue', preIssueHead]);
+            await writeFile(path.join(integrationDir, 'second.txt'), 'second issue\n');
+            await git(integrationDir, ['add', 'second.txt']);
+            await git(integrationDir, ['commit', '-m', 'second issue']);
+            await git(integrationDir, ['checkout', 'main']);
+            await git(integrationDir, ['merge', '--no-ff', '--no-edit', 'second-hand-issue']);
+          }
           if (retry === 'moved-replay') {
             await writeFile(path.join(integrationDir, 'later.txt'), 'later unrelated work\n');
             await git(integrationDir, ['add', 'later.txt']);
@@ -1432,7 +1444,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
             ? vi
                 .spyOn(hostGit, 'gitRun')
                 .mockImplementation(async (...args) =>
-                  args[1].includes('HEAD^{commit}')
+                  args[1].includes('rev-list')
                     ? { code: 128, stdout: '', stderr: 'read refused' }
                     : realGitRun(...args),
                 )
@@ -1462,16 +1474,11 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
             deps: { enqueueCliInvocation: async () => {} },
           } as never,
         );
-        if (retry === 'moved-replay') {
-          await expect(pending).rejects.toThrow('DAG issue landing is not proven');
-          expect(
-            h.issueUpdates.some((p) => p.mergeStatus === 'clean' || p.mergeStatus === 'resolved'),
-          ).toBe(false);
-          return;
-        }
         if (headProbe) {
           try {
-            await expect(pending).rejects.toThrow('Could not read the landed DAG issue commit');
+            await expect(pending).rejects.toThrow(
+              'Could not prove landed DAG issue ISSUE-1 (main--ISSUE-1)',
+            );
             expect(
               h.issueUpdates.some((p) => p.mergeStatus === 'clean' || p.mergeStatus === 'resolved'),
             ).toBe(false);
@@ -1480,6 +1487,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
           }
           return;
         }
+        await expect(pending).resolves.toMatchObject({ resolved: true });
         const result = await pending;
         expect(result.resolved).toBe(true);
         expect(h.getIssueMergeStatus()).toBe('clean');
@@ -1487,13 +1495,15 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
           await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
         ).stdout.trim();
         expect(h.issueUpdates).toContainEqual(
-          expect.objectContaining({ mergeStatus: 'clean', mergeCommit: head }),
+          expect.objectContaining({ mergeStatus: 'clean', mergeCommit: landedMerge ?? head }),
         );
         expect(
-          (await exec('git', ['rev-parse', `${head}^1`], { cwd: integrationDir })).stdout.trim(),
+          (
+            await exec('git', ['rev-parse', `${landedMerge ?? head}^1`], { cwd: integrationDir })
+          ).stdout.trim(),
         ).toBe(preIssueHead);
         expect(h.invocationInserts).toEqual([]);
-        if (retry !== 'replay')
+        if (!landedMerge)
           expect(h.events).toContainEqual(
             expect.objectContaining({ eventType: 'branch.projections_put_back' }),
           );
