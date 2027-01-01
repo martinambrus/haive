@@ -604,6 +604,12 @@ export class CredentialBroker {
             return this.#block(ref, lock, 'carry_unverified', homes);
         }
       }
+      if (present.has(AGY_UNIFIED) !== present.has(AGY_SESSION)) {
+        logger.warn(
+          { ref, presentNames: names.filter((name) => present.has(name)) },
+          'incomplete Antigravity home pair skipped during carry',
+        );
+      }
       for (const name of names) {
         // A prior rename or independent source update decides this name only.
         // Recovery must still consider every remaining name.

@@ -1940,11 +1940,16 @@ describe('Antigravity carry review controls', () => {
   it.each(['missing-token', 'missing-session'])(
     'does not write a %s partial pair or delete source names',
     async (mode) => {
-      const { w, lease, home, source } = await setup('pair');
+      const { w, ref, lease, home, source } = await setup('pair');
       const original = w.fake.data(source, unified);
       w.fake.write(home, unified, hex(24));
       w.fake.vols.get(home)!.files.delete(mode === 'missing-token' ? unified : session);
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
       expect(await w.broker.finish(lease)).toEqual({ ok: true, carried: false, generation: 0 });
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        { ref, presentNames: [mode === 'missing-token' ? session : unified] },
+        'incomplete Antigravity home pair skipped during carry',
+      );
       expect(w.fake.data(source, unified) === original).toBe(true);
       expect(w.fake.data(source, session)).toBe('');
     },
