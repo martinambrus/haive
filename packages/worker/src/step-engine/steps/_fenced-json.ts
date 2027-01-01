@@ -23,23 +23,36 @@ import { jsonrepair } from 'jsonrepair';
  * always balanced within a valid JSON value, so it can be skipped.
  */
 export function findBalancedEnd(text: string, openIdx: number): number {
+  return scanBalancedEnd(text, openIdx, false);
+}
+
+// Only cut detection tolerates the extra syntax that jsonrepair can read.
+// Using it for candidate selection could change which report wins in replay.
+function scanBalancedEnd(text: string, openIdx: number, tolerant: boolean): number {
   const open = text[openIdx];
   const close = open === '[' ? ']' : '}';
   let depth = 0;
-  let inString = false;
-  let escape = false;
+  let quote = '';
   for (let i = openIdx; i < text.length; i++) {
     const c = text[i];
-    if (escape) {
-      escape = false;
+    if (quote) {
+      if (c === '\\') i++;
+      else if (c === quote) quote = '';
       continue;
     }
-    if (inString) {
-      if (c === '\\') escape = true;
-      else if (c === '"') inString = false;
-      continue;
+    if (tolerant && c === '/') {
+      if (text[i + 1] === '/') {
+        while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i++;
+        continue;
+      }
+      if (text[i + 1] === '*') {
+        const end = text.indexOf('*/', i + 2);
+        if (end < 0) return -1;
+        i = end + 1;
+        continue;
+      }
     }
-    if (c === '"') inString = true;
+    if (c === '"' || (tolerant && c === "'")) quote = c;
     else if (c === open) depth++;
     else if (c === close) {
       depth--;
@@ -275,9 +288,16 @@ export function parseJsonLooseValidated<T>(
   // Only report readers ask whether repair supplied the closing bracket. Check the
   // winning slice, since an earlier example can have different balance.
   if (options?.agentReport && loose.repairedFrom) {
-    const open = loose.repairedFrom.search(/[{\[]/);
-    if (open >= 0 && findBalancedEnd(loose.repairedFrom, open) < 0)
+    const slice = loose.repairedFrom;
+    const open = slice.search(/[{\[]/);
+    if (
+      open >= 0 &&
+      findBalancedEnd(slice, open) < 0 &&
+      findBalancedEnd(escapeInnerQuotes(slice.slice(open)), 0) < 0 &&
+      scanBalancedEnd(slice, open, true) < 0
+    ) {
       return accept(loose.value, true, true);
+    }
   }
   return accept(loose.value, loose.repaired);
 }

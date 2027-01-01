@@ -219,6 +219,13 @@ describe('final workflow reports', () => {
     expect(parseValidatorOutput(`${blocking}\n{"verdict":"VALID","issues":[`)).toBeNull();
   });
 
+  it('08a accepts a balanced pass with an unescaped inch mark', () => {
+    expect(
+      parseBrowserTestOutput('{"passed":true,"failures":[],"notes":"the 12" banner renders"}')
+        ?.passed,
+    ).toBe(true);
+  });
+
   it('08a rejects a cut pass after a failure', () => {
     expect(parseBrowserTestOutput('{"passed":false}\n{"passed":true,')).toBeNull();
   });

@@ -217,6 +217,13 @@ describe('agent report selection', () => {
     ['{"verdict":"APPROVE","findings":[', true],
     ['```json\n{"verdict":"APPROVE","findings":[\n```', true],
     ['{"verdict":"APPROVE",}', false],
+    [`{'verdict':'APPROVE','findings':[],'note':'a 12" pipe'}`, false],
+    ['{"verdict":"APPROVE","findings":[],"note":"a 12" pipe"}', false],
+    ['```json\n{"verdict":"APPROVE","findings":[],"note":"a 12" pipe"}\n```', false],
+    ['{"verdict":"APPROVE","summary":"the "{" char","findings":[]}', false],
+    ['{"verdict":"APPROVE" /* covers { */,"findings":[]}', false],
+    ['{"verdict":"APPROVE", // covers {\n"findings":[]}', false],
+    ['{"verdict":"APPROVE","note":"don\'t close } yet","findings":[', true],
     ["{'verdict':'APPROVE'}", false],
     [draft, false],
   ] as const)('distinguishes an unclosed repair from a balanced candidate (%#)', (text, cut) => {
