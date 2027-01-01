@@ -243,7 +243,9 @@ export function parseJsonLooseValidated<T>(
     if (++checks > maxChecks || text.length - start > maxTail) {
       return true;
     }
-    const recovered = repairCandidates([], text.slice(start));
+    // Escaping quotes can anchor recovery on a later config fence and leave a clean
+    // draft standing. Only a direct repair of this tail can rule out a report.
+    const recovered = parseCandidate(text.slice(start));
     return !recovered || Array.isArray(recovered.value) || accept(recovered.value, true) !== null;
   };
   let last: T | null = null;

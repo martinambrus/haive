@@ -130,7 +130,7 @@ describe('native parsers as the replay parser port', () => {
     ];
     const digest = sha256(canonicalJson(corpus.map(([f, a]) => parseNativeAnswer(f, a))));
     // Bump this constant TOGETHER with NATIVE_PARSER_BUILD on any parse-behaviour change.
-    expect(NATIVE_PARSER_BUILD).toBe('native-parsers-v2');
+    expect(NATIVE_PARSER_BUILD).toBe('native-parsers-v3');
     expect(digest).toBe('4a712fce4a76483051c556ca64b6b10b95f1b7b60b704e866234d2e920742d5d');
   });
 

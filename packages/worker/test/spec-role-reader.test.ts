@@ -325,6 +325,23 @@ describe('converted stage consumers use their original fallback operators', () =
     expect(/review.*could not be read/i.test(summary!.body)).toBe(decision === 'reject');
   });
 
+  it.each([SPEC_ROLES.checked, SPEC_ROLES.resolved])(
+    'gate 1 defaults to Reject and explains a cut correction from %s',
+    async (role) => {
+      const { ctx, put } = fixture();
+      put(role, { spec: 'unchanged', incomplete: true });
+      const form = gate1SpecApprovalStep.form!(ctx, await gate1SpecApprovalStep.detect!(ctx))!;
+      expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+        default: 'reject',
+      });
+      const summary = form.infoSections?.find(
+        (section) => section.title === 'Specification summary',
+      );
+      expect(summary!.body).toMatch(/incomplete correction/i);
+      expect(summary!.body).toMatch(/scope questions/i);
+    },
+  );
+
   it('gate 1 holds a cut revision request after a correction', async () => {
     const { ctx, put, fake } = fixture();
     const corrected = {

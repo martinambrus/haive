@@ -25,6 +25,7 @@ interface SpecGateDetect {
    *  paragraphs are present. */
   specSummary: string;
   reviewIncomplete?: true;
+  correctionIncomplete?: true;
   qualityScore: number | null;
   qualityVerdict: string | null;
   qualityFindings: string[];
@@ -115,6 +116,7 @@ interface QualityFinding {
 }
 
 interface SpecQualityOutput {
+  source?: string;
   verdict?: string;
   score?: number;
   findings?: QualityFinding[];
@@ -238,6 +240,12 @@ function buildSummarySection(detected: SpecGateDetect): string {
     }
   }
   lines.push('## Quality review');
+  if (detected.correctionIncomplete) {
+    lines.push(
+      '> ⚠️ **Incomplete correction** — the corrector’s reply could not be read in full. The previous spec was kept. Scope questions may be missing. Reject to request another pass.',
+      '',
+    );
+  }
   if (detected.reviewIncomplete) {
     lines.push(
       '> ⚠️ **Incomplete review** — the last spec quality review could not be read in full. Reject to request another review.',
@@ -345,6 +353,9 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
     // A final correction carries the preceding assessment forward, even when it was a stub.
     const review = latestReview(iterations);
     const reviewIncomplete = review?.source === 'stub' || review?.incomplete === true;
+    const correctionIncomplete =
+      resolvedOutput.incomplete === true ||
+      (qualityOutput.incomplete === true && iterations.at(-1)?.applyOutput?.source !== 'review');
     const exhaustedBudget = iterations.some((entry) => entry.exhaustedBudget === true);
     const [task] = await ctx.db
       .select({ repositoryId: schema.tasks.repositoryId })
@@ -363,6 +374,7 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
       specBody,
       specSummary: buildSpecSummary(specBody),
       ...(reviewIncomplete ? { reviewIncomplete: true } : {}),
+      ...(correctionIncomplete ? { correctionIncomplete: true } : {}),
       qualityScore:
         !reviewIncomplete && typeof qualityOutput.score === 'number' ? qualityOutput.score : null,
       qualityVerdict: typeof qualityOutput.verdict === 'string' ? qualityOutput.verdict : null,
@@ -442,7 +454,10 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
                 { value: 'approve', label: 'Approve — proceed to implementation' },
                 { value: 'reject', label: 'Reject — request changes and re-draft' },
               ],
-          default: needsClarification || detected.reviewIncomplete ? 'reject' : 'approve',
+          default:
+            needsClarification || detected.reviewIncomplete || detected.correctionIncomplete
+              ? 'reject'
+              : 'approve',
           required: true,
         },
         {

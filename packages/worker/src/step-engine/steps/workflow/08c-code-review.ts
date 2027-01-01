@@ -246,13 +246,16 @@ const reviewLensSchema = z.object({
 });
 
 const cutPeerSchema = peerSchema.extend({
+  verdict: peerSchema.shape.verdict.catch(undefined),
   findings: cutFindings(peerSchema.shape.findings.unwrap().element),
   positives: cutList(z.string()).default([]),
 });
 const cutSecuritySchema = securitySchema.extend({
+  verdict: securitySchema.shape.verdict.catch(undefined),
   findings: cutFindings(securitySchema.shape.findings.unwrap().element),
 });
 const cutReviewLensSchema = reviewLensSchema.extend({
+  verdict: reviewLensSchema.shape.verdict.catch(undefined),
   findings: cutFindings(reviewLensSchema.shape.findings.unwrap().element),
 });
 

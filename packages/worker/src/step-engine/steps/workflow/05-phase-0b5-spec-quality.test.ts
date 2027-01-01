@@ -5,6 +5,7 @@ import { preReportGate } from '../_pre-report-gate.js';
 import {
   phase0b5SpecQualityStep,
   resolveReviewResult,
+  parseCorrectorOutput,
   parseScopeQuestions,
   parseSpecQualityOutput,
   type SpecQualityApply,
@@ -26,6 +27,91 @@ describe('spec correction scope boundary', () => {
 
   it('keeps the questions when a supplementary block follows', () => {
     expect(parseScopeQuestions(draft + '{"accepted":["a"]}')).toEqual(['Draft?']);
+  });
+
+  describe.each(['bare', 'fenced'])('%s corrector reports', (format) => {
+    const block = (json: string) =>
+      format === 'bare' ? json : ['```json', json, '```'].join('\n');
+    const amendedSpec = 'FULL SPEC';
+    const scopeQuestions = ['Remove module X?'];
+    const report = { amendedSpec, scopeQuestions };
+
+    it.each([report, { amendedSpec }, { scopeQuestions }])(
+      'prefers the correction over trailing dispositions (%#)',
+      (correction) => {
+        const raw =
+          block(JSON.stringify(correction)) + '\n' + block('{"accepted":["a"],"rejected":[]}');
+        expect(parseCorrectorOutput(raw)).toEqual({
+          amendedSpec: null,
+          scopeQuestions: [],
+          ...correction,
+        });
+      },
+    );
+
+    it('holds the amendment when a trailing disposition pair is cut', () => {
+      const raw = block(JSON.stringify(report)) + '\n' + block('{"accepted":["a"],"rejected":[');
+      expect(parseCorrectorOutput(raw)).toEqual({
+        amendedSpec: null,
+        scopeQuestions,
+        incomplete: true,
+      });
+    });
+
+    it('applies the amendment when the tail ends before rejected', () => {
+      const raw = block(JSON.stringify(report)) + '\n' + block('{"accepted":["a"');
+      expect(parseCorrectorOutput(raw)).toEqual(report);
+    });
+  });
+
+  it.each([
+    '{"accepted":[],"rejected":[',
+    '{"accepted":[],"rejected":false}',
+    '{"amendedSpec":"Original with a cut',
+    '{"amendedSpec":"Revised","scopeQuestions":[',
+    '{"amendedSpec":"Draft"}\n{"amendedSpec":"Revised',
+    draft + '{"amendedSpec":"Revised',
+  ])(
+    'keeps the previous spec and stops on a cut or unreadable correction (%#)',
+    async (llmOutput) => {
+      const out = await phase0b5SpecQualityStep.apply(ctx, {
+        detected: { spec: 'Original' },
+        iteration: 1,
+        previousIterations: [],
+        formValues: {},
+        llmOutput,
+      } as never);
+      expect(out).toMatchObject({ spec: 'Original', incomplete: true });
+      if (llmOutput.startsWith(draft)) expect(out.scopeQuestions).toEqual(['Draft?']);
+      expect(
+        await phase0b5SpecQualityStep.loop!.shouldContinue({
+          ctx,
+          applyOutput: out,
+          iteration: 1,
+          previousIterations: [],
+        } as never),
+      ).toBe(false);
+    },
+  );
+
+  it('reads complete dispositions without an amendment and continues review', async () => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+      llmOutput: '{"accepted":[],"rejected":[{"finding":"a","reason":"already covered"}]}',
+    } as never);
+    expect(out).toMatchObject({ spec: 'Original', source: 'correct' });
+    expect(out.incomplete).toBeUndefined();
+    expect(
+      await phase0b5SpecQualityStep.loop!.shouldContinue({
+        ctx,
+        applyOutput: out,
+        iteration: 1,
+        previousIterations: [],
+      } as never),
+    ).toBe(true);
   });
 
   it('applies the final amendment when only the draft includes scopeQuestions', async () => {

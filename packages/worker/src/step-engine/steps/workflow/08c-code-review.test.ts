@@ -888,6 +888,20 @@ describe('08c final reviewer reports', () => {
     },
   );
 
+  it.each([
+    [parsePeerReview, 'REQ', 'DISCUSS'],
+    [parseSecurityReview, 'VUL', 'NEEDS_FIXES'],
+    [parseReviewLens, 'REQ', 'DISCUSS'],
+  ] as const)('keeps the finding before a partial verdict (%#)', (parse, prefix, verdict) => {
+    const raw = '{"findings":[{"severity":"high","issue":"lost update"}],"verdict":"' + prefix;
+    expect(parse(raw)).toMatchObject({
+      incomplete: true,
+      verdict,
+      findings: [{ severity: 'high', issue: 'lost update' }],
+    });
+    expect(parse(raw + '"}')).toBeNull();
+  });
+
   it('keeps blocking findings from a cut report and marks the review incomplete', async () => {
     const out = await runReview(
       [

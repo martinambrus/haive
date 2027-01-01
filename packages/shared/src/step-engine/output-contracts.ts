@@ -425,6 +425,7 @@ const specCheckedOutputSchema = z
     score: z.number().optional(),
     findings: z.array(specFindingSchema).optional(),
     scopeQuestions: z.array(z.string()).optional(),
+    incomplete: z.boolean().optional(),
     amendmentDiscarded: z
       .object({
         amendedLength: z.number().optional(),
@@ -436,7 +437,11 @@ const specCheckedOutputSchema = z
   })
   .passthrough();
 const specResolvedOutputSchema = z
-  .object({ spec: z.string(), scopeQuestions: z.array(z.string()).optional() })
+  .object({
+    spec: z.string(),
+    scopeQuestions: z.array(z.string()).optional(),
+    incomplete: z.boolean().optional(),
+  })
   .passthrough();
 export type SpecDraftOutput = ContractShape<z.infer<typeof specDraftOutputSchema>>;
 export type SpecCheckedOutput = ContractShape<z.infer<typeof specCheckedOutputSchema>>;

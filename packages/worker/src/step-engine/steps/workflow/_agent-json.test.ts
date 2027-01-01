@@ -154,6 +154,39 @@ describe('final workflow reports', () => {
   const cut = '{"verdict":"REQUEST_CHANGES","findings":[{"path":"a.ts","issue":"x"';
   const review = (text: string) => parseReviewJson(text, (value) => value);
 
+  const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"lost update"}]}';
+  it.each([
+    '```\n' + final + '\n```',
+    '```jsonc\n' + final + '\n```',
+    '```json5\n' + final + '\n```',
+    '`' + final + '`',
+    '```json ' + final + '```',
+    '    ```json\n    ' + final + '\n    ```',
+    '```json' + final + '\n```',
+    '```{.json}\n' + final + '\n```',
+    '```\n```json\n' + final + '\n```',
+    'See `example. Final report ' + final + ' ends here`.',
+  ])('reads the final review alone and after an approval draft (%#)', (answer) => {
+    expect.soft(review(draft + '\n' + answer)).toEqual(JSON.parse(final));
+    expect(review(answer)).toEqual(JSON.parse(final));
+  });
+
+  it('reads the final review after a draft fence opened mid-line', () => {
+    const text = ['My first pass: ```json', draft, '```', '```json', final, '```'].join('\n');
+    expect(review(text)).toEqual(JSON.parse(final));
+  });
+
+  it('never applies a JSON draft when the final correction is cut inside a plain fence', () => {
+    const text = [
+      '```json',
+      '{"amendedSpec":"Draft"}',
+      '```',
+      '```',
+      '{"amendedSpec":"Final","scopeQuestions":["Proceed?",',
+    ].join('\n');
+    expect(parseCorrectorOutput(text)).toMatchObject({ amendedSpec: null, incomplete: true });
+  });
+
   it('rejects a cut final review while preserving the default used by replay', () => {
     const text = [draft, cut].join('\n');
     expect(parseAgentJson(text, (value) => value)).toEqual(JSON.parse(draft));
@@ -232,7 +265,11 @@ describe('final workflow reports', () => {
 
   it('05 and 05a keep the scope question before a cut correction', () => {
     const text = '{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial';
-    expect(parseCorrectorOutput(text)).toEqual({ amendedSpec: null, scopeQuestions: ['Which?'] });
+    expect(parseCorrectorOutput(text)).toEqual({
+      amendedSpec: null,
+      scopeQuestions: ['Which?'],
+      incomplete: true,
+    });
     expect(parseScopeQuestions(text)).toEqual(['Which?']);
   });
 

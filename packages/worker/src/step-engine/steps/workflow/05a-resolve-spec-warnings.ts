@@ -55,6 +55,7 @@ interface ResolveWarningsDetect {
 }
 
 interface ResolveWarningsApply {
+  incomplete?: true;
   scopeQuestions?: string[];
   /** Final spec body after this checkpoint — passed to gate 1 + implementation. */
   spec: string;
@@ -313,6 +314,7 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
         const scopeQuestions = fixed?.scopeQuestions ?? [];
         return {
           spec: scopeQuestions.length ? detected.spec : decision.spec,
+          ...(!fixed || fixed.incomplete ? { incomplete: true } : {}),
           action,
           ...(scopeQuestions.length ? { scopeQuestions } : {}),
         };
