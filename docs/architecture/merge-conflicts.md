@@ -614,7 +614,8 @@ that only a remote tag reaches is refused too, since tags are not remote-trackin
 refs; the refusal is permanent but loses nothing. Reflog-only commits (older stash
 entries, dropped stashes) are not covered. After walking the index, cleanup checks
 the remaining repositories under the worktree's administrative `modules/` directory,
-including deinitialized submodules and those removed from the index.
+including deinitialized submodules and those removed from the index, and the same under
+the `.git/modules/` of every child repository that keeps its own `.git` directory.
 Unreadable history or an unretained commit refuses before removal (and restores an
 already staged tree). This matters because pruning
 removes the worktree's entire administrative directory, including submodule refs,

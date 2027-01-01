@@ -73,7 +73,7 @@ it("ignores the root checkout's submodules for a gitfile-less tree without a reg
   const { dir: root } = await gitTemplate(async (repo) => {
     await git(repo, 'init', '-q', '-b', 'main');
   }).copy();
-  const remote = path.join(root, '..', `${path.basename(root)}-remote`);
+  const remote = path.join(root, '.remotes', 'mod');
   await git(root, 'init', '-q', '-b', 'main', remote);
   await git(remote, 'commit', '--allow-empty', '-qm', 'base');
   await git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', remote, 'mod');
@@ -90,7 +90,7 @@ it('checks a deinitialized submodule inside an unabsorbed child repository', asy
   const { dir: root } = await gitTemplate(async (repo) => {
     await git(repo, 'init', '-q', '-b', 'main');
   }).copy();
-  const remotes = path.join(root, '..', `${path.basename(root)}-remotes`);
+  const remotes = path.join(root, '.remotes');
   const childRemote = path.join(remotes, 'child');
   const nestedRemote = path.join(remotes, 'nested');
   for (const remote of [childRemote, nestedRemote]) {
