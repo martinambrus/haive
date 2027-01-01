@@ -330,9 +330,10 @@ export function createStepHostServices(
       return hostCall(ctx, dagIssueMerges);
     },
     readDagIssueMergeTreeDiff(input) {
-      const startedAt = Date.now();
       const captured = { ...input };
       return scanRead(async (w, source) => {
+        // Start after the scratch lock, as scanRead does; still before the receipt lookup.
+        const startedAt = Date.now();
         const { workspace, base, target, timeoutMs } = await dagMergeRange(
           w,
           source.signal!,
@@ -344,12 +345,13 @@ export function createStepHostServices(
       }, 'diff');
     },
     readDagIssueMergeLineDiff(input) {
-      const startedAt = Date.now();
       const captured = {
         ...input,
         paths: Array.isArray(input.paths) ? [...input.paths] : input.paths,
       };
       return scanRead(async (w, source) => {
+        // Start after the scratch lock, as scanRead does; still before the receipt lookup.
+        const startedAt = Date.now();
         const { workspace, base, target, timeoutMs } = await dagMergeRange(
           w,
           source.signal!,
