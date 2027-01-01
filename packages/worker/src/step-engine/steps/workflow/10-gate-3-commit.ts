@@ -595,7 +595,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         `git status failed in ${workspacePath}: ${status.stderr.trim() || status.stdout.trim()}`,
       );
     }
-    const dirtyFiles = parsePorcelainZ(status.stdout).length;
+    const entries = parsePorcelainZ(status.stdout);
+    const dirtyFiles = entries.length;
+    const previewedPaths = commitPaths(entries);
     const excludedRepositories = await unbornRepositories(workspacePath, status.stdout);
     let orphanGitlinks: string[] | undefined;
     try {
@@ -620,7 +622,6 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     let changedFileCount = 0;
     let diffArtifactTruncated = false;
     let commitPreviewError: string | undefined;
-    let previewedPaths: string[] | undefined;
     let messageContext: string | undefined;
     let policy: SecretMaskPolicy | null = null;
     try {
@@ -633,7 +634,6 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       try {
         const res = await buildCommitDiffArtifact(workspacePath, gitRun);
         diffArtifactPath = res.artifactPath;
-        previewedPaths = commitPaths(res.artifact.files);
         changedFileCount = res.changedFileCount;
         diffArtifactTruncated = res.truncated;
         try {

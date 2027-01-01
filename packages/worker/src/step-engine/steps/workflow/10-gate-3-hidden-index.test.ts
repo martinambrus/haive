@@ -8,7 +8,7 @@ import * as gitExec from '../../../repo/git-exec.js';
 import { GitPreviewHiddenEntriesError } from '../../../repo/git-preview.js';
 import { ReopenStepFormError } from '../../step-definition.js';
 import { gate3CommitStep } from './10-gate-3-commit.js';
-import { buildCommitDiffArtifact } from './_commit-diff.js';
+import * as diff from './_commit-diff.js';
 
 const template = gitTemplate(async (repo) => {
   await git(repo, ['init', '-q', '-b', 'main']);
@@ -44,7 +44,7 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     const ctx = gateContext(dir);
     await writeFileNoFollow(dir, '.haive/gate3-diff.json', '{}', { createParents: true });
     await git(dir, ['update-index', flag, '--', 'a.txt']);
-    await expect(buildCommitDiffArtifact(dir, gitExec.gitRun)).rejects.toBeInstanceOf(
+    await expect(diff.buildCommitDiffArtifact(dir, gitExec.gitRun)).rejects.toBeInstanceOf(
       GitPreviewHiddenEntriesError,
     );
     expect(await readFileNoFollow(dir, '.haive/gate3-diff.json')).toBeNull();
@@ -237,3 +237,48 @@ it('limits hidden path copy including the repair commands and counts the rest', 
   expect(error.message).not.toContain('path-8');
   expect(error.message).toContain('and 2 more');
 });
+
+it.each(['capped', 'failed'])(
+  'keeps every status path when the diff artifact is %s',
+  async (kind) => {
+    const { dir } = await template.copy();
+    const build = vi.spyOn(diff, 'buildCommitDiffArtifact');
+    if (kind === 'failed') build.mockRejectedValueOnce(new Error('artifact unavailable'));
+    else {
+      // Simulate a one-file viewer limit, leaving the unstaged edit outside the artifact.
+      build.mockResolvedValueOnce({
+        artifactPath: dir + '/.haive/gate3-diff.json',
+        changedFileCount: 2,
+        truncated: true,
+        artifact: {
+          headSha: null,
+          fileCount: 2,
+          truncated: true,
+          files: [
+            {
+              path: 'other',
+              status: 'added',
+              binary: false,
+              truncated: false,
+              oldContent: '',
+              newContent: 'unstaged',
+            },
+          ],
+        },
+      });
+    }
+    await git(dir, ['restore', '--staged', 'a.txt']);
+    const ctx = gateContext(dir);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(build).toHaveBeenCalledOnce();
+    expect(detected.commitPreviewError).toBeUndefined();
+    expect(detected.previewedPaths).toEqual(['a.txt', 'other']);
+    await git(dir, ['update-index', '--assume-unchanged', 'a.txt']);
+    await expect(
+      gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit: true, commitMessage: 'test: edit' },
+      } as never),
+    ).rejects.toBeInstanceOf(GitPreviewHiddenEntriesError);
+  },
+);
