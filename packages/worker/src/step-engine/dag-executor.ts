@@ -4547,7 +4547,8 @@ export async function resolveDagPhase(
           .where(eq(schema.taskDagLevels.id, curLevel.id)),
       );
     // Only now, with the level closed or the batch settled: a refused pass removes nothing, and a
-    // Retry that reopens a settled issue already expects its worktree gone (dag-reset.ts).
+    // Retry that reopens a settled issue drops its path (dag-reset.ts); a checkout level cleanup
+    // kept is adopted again.
     await cleanupLevelWorktrees(db, ctx.taskId, ctx.repoPath, integration.branch, issues);
 
     // Also after a partial batch: its work is in the tree while the level stays open.

@@ -791,7 +791,8 @@ either reaches the next pass as a stalled review instead of the reply it carries
 step's learned timeout (evidence meant to outlive a Retry) and writes to a pass's own runs
 remain unfenced. The executor removes level worktrees only after checkpointing (a claim batch's after it settles, where `dag-reset.ts`
 already drops the path of a settled issue it reopens), so a refused pass removes nothing; the pass that
-finds every level checkpointed removes what a pass that died in between left.
+finds every level checkpointed removes what a pass that died in between left. Level cleanup removes
+only checkouts this task created; one it keeps is adopted again if a Retry reopens its issue.
 The `waiting_cli` hand-off runs outside any pass, so it parks in
 one transaction: the row (`lockOwnedStep`), then the task under the job's epoch, then the row's write,
 and a reopen lands either before the park, which then writes nothing, or after it.
