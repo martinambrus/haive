@@ -121,6 +121,9 @@ function makeMockDb(state: MockState): Database {
           onConflictDoUpdate: async (_opts: unknown) => {
             state.inserts.push({ table: tableName, row: v });
           },
+          onConflictDoNothing: async () => {
+            state.inserts.push({ table: tableName, row: v });
+          },
           // Awaiting the builder itself (an insert that wants no rows back) has to record
           // too, or a write made that way is invisible to every assertion here.
           then: (onOk: (r: unknown) => unknown, onErr?: (e: unknown) => unknown) => {
