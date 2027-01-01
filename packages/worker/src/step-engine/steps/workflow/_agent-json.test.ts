@@ -168,4 +168,20 @@ describe('final workflow reports', () => {
       parseTesterOutput('{"tests_created":[]}\n{"tests_created":["a.spec.ts"').testsCreated,
     ).toEqual(['a.spec.ts']);
   });
+
+  it.each([
+    '{verdict: "REQUEST_CHANGES", findings: []}',
+    "{'verdict': 'REQUEST_CHANGES', 'findings': []}",
+  ])('selects %s after the draft and ignores trailing prose', (final) => {
+    const text = [draft, final, 'src/{a,b}.ts and ${x}'].join('\n');
+    expect(parseAgentJson(text, (value) => value)).toEqual(JSON.parse(draft));
+    expect(review(text)).toEqual({ verdict: 'REQUEST_CHANGES', findings: [] });
+  });
+
+  it('keeps braces inside single-quoted findings within the report', () => {
+    const final = "{'verdict':'REQUEST_CHANGES','findings':[{'issue':'extra } here'}]}";
+    expect(review([draft, final].join('\n'))).toMatchObject({
+      findings: [{ issue: 'extra } here' }],
+    });
+  });
 });
