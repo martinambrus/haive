@@ -1099,17 +1099,21 @@ async function ensureDdevRegistryCacheUnlocked(): Promise<boolean> {
         );
       };
       if (!(await attached())) {
-        // A concurrent ensure may attach it first. Inspect after either connect outcome
+        // Another process may attach it first. Inspect after either connect outcome
         // rather than depend on Docker's transient "already connected" diagnostic.
+        let connectError: ReturnType<typeof safeErrorDetails> | undefined;
         await exec('docker', ['network', 'connect', sandboxNetwork, DDEV_REGISTRY_CONTAINER], {
           timeout: 15_000,
         }).catch((err) => {
+          connectError = safeErrorDetails(err);
+        });
+        if (!(await attached())) {
           log.warn(
-            { cause: safeErrorDetails(err), sandboxNetwork },
+            { sandboxNetwork, ...(connectError ? { cause: connectError } : {}) },
             'ddev registry cache network connect failed',
           );
-        });
-        if (!(await attached())) return false;
+          return false;
+        }
       }
     }
     registryCacheReady = true;

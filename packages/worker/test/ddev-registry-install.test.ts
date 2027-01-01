@@ -11,7 +11,10 @@ beforeEach(() => {
   vi.resetModules();
   h.exec.mockReset().mockResolvedValue({ stdout: '', stderr: '' });
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 it.each(['haive', 'tib_second'])('labels the registry cache for install %s', async (install) => {
   vi.stubEnv('HAIVE_INSTALL_ID', install);
@@ -110,3 +113,46 @@ it.each([false, true])('shares a concurrent registry creation (fail=%s)', async 
   expect(await ensureDdevRegistryCache()).toBe(true);
   expect(h.exec.mock.calls.filter(([, args]) => args[0] === 'run')).toHaveLength(fail ? 1 : 0);
 });
+
+it.each([
+  { connectFails: true, attached: true },
+  { connectFails: false, attached: false },
+  { connectFails: true, attached: false },
+])(
+  'logs only unconfirmed attachment ($connectFails, $attached)',
+  async ({ connectFails, attached }) => {
+    vi.stubEnv('SANDBOX_NETWORK', 'sandbox-test');
+    const { logger } = await import('@haive/shared');
+    const child = logger.child.bind(logger);
+    const warn = vi.fn();
+    vi.spyOn(logger, 'child').mockImplementation((bindings, options) => {
+      const result = child(bindings, options);
+      if (bindings.module === 'ddev-runner') vi.spyOn(result, 'warn').mockImplementation(warn);
+      return result;
+    });
+    const error = Object.assign(new Error('connect failed with private detail'), { code: 'EFAIL' });
+    let connecting = false;
+    h.exec.mockImplementation(async (_bin: string, args: string[]) => {
+      if (args[0] === 'ps') return { stdout: 'running\n' };
+      if (args[0] === 'inspect')
+        return { stdout: JSON.stringify(connecting && attached ? { 'sandbox-test': {} } : {}) };
+      if (args[0] === 'network') {
+        connecting = true;
+        if (connectFails) throw error;
+      }
+      return { stdout: '', stderr: '' };
+    });
+    const { ensureDdevRegistryCache } = await import('../src/sandbox/ddev-runner.js');
+    expect(await ensureDdevRegistryCache()).toBe(attached);
+    if (attached) expect(warn).not.toHaveBeenCalled();
+    else {
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        connectFails
+          ? { sandboxNetwork: 'sandbox-test', cause: { name: 'Error', code: 'EFAIL' } }
+          : { sandboxNetwork: 'sandbox-test' },
+        'ddev registry cache network connect failed',
+      );
+    }
+  },
+);
