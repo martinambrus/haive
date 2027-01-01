@@ -1,3 +1,4 @@
+import { providerPrivateEnvNames } from '../../cli-adapters/private-env.js';
 import { AuthVolumeListingError } from '../../sandbox/auth-volume-reaper.js';
 import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
 import type { CliSpawner } from '../../cli-executor/index.js';
@@ -534,6 +535,7 @@ async function probeCliPathUnlocked(
           command: resolvedCommand,
           args: ['--version'],
           env: providerPlainEnv(provider),
+          privateEnvNames: providerPrivateEnvNames(providerPlainEnv(provider), {}),
         },
         { timeoutMs: 15_000, startRefusal },
       );
@@ -604,7 +606,7 @@ async function probeCliPathUnlocked(
           command: authSpec.command,
           args: authSpec.args,
           env: { ...authSpec.env, ...secrets },
-          privateEnvNames: Object.keys(secrets),
+          privateEnvNames: providerPrivateEnvNames(authSpec.env, secrets),
         },
         { timeoutMs: 25_000, startRefusal },
       );
