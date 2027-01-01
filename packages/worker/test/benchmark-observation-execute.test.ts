@@ -913,6 +913,15 @@ describe('E5 out files', () => {
     );
   });
 
+  it('round-trips synthetic Muse usage-label evidence', () => {
+    const { outcome, evidence } = repOutcome();
+    evidence.models = [{ channel: 'billed', model: 'usage-label', source: 'muse-code-jsonl' }];
+    const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
+    expect(parseOutcomeDocument(outcomeDocument(outcome, evidence), raw).evidence?.models).toEqual(
+      evidence.models,
+    );
+  });
+
   it('round-trips outcomeDocument through parseOutcomeDocument', () => {
     const { outcome, evidence } = repOutcome();
     const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
