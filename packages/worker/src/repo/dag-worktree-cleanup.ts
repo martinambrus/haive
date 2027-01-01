@@ -1,3 +1,4 @@
+import type { BigIntStats } from 'node:fs';
 import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
@@ -25,6 +26,32 @@ type Issue = Pick<
 >;
 
 type Event = Pick<typeof schema.taskEvents.$inferSelect, 'eventType' | 'payload'>;
+
+/** An intent alone can survive a failed add. Only a successful add could have
+ * dispatched a coder whose edits a retry should keep. */
+export async function taskCreatedDagWorktree(
+  db: Database,
+  taskId: string,
+  issue: Omit<Issue, 'id'>,
+  stats: BigIntStats,
+): Promise<boolean> {
+  const prior = (await worktreeHistory(db, taskId)).filter(
+    ({ payload }) => payload?.branch === issue.branchName,
+  );
+  // After removal a redelivery has no authority over a replacement with the same name.
+  if (prior.some(({ payload }) => payload?.removed === true)) return false;
+  const recorded = (type: string) =>
+    prior.some(
+      ({ eventType, payload }) =>
+        eventType === type &&
+        payload?.worktreePath === issue.worktreePath &&
+        payload.issueKey === issue.issueKey &&
+        payload.dev === String(stats.dev) &&
+        payload.ino === String(stats.ino) &&
+        payload.birthtimeNs === String(stats.birthtimeNs),
+    );
+  return recorded('dag_issue.worktree_create') && recorded('dag_issue.worktree_created');
+}
 
 async function sharedPath(db: Database, taskId: string, path: string): Promise<boolean> {
   const issues = await db.query.taskDagIssues.findMany({
