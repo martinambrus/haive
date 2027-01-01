@@ -2082,6 +2082,12 @@ PRE-EXISTING, consequential for any radio meant to stay unanswered. The web rend
 
 Leftover from the T1033 review (2027-01-01T10:01Z), PRE-EXISTING, minor, reachability not verified: a `select` whose value matches no option shows the first real option while the form state keeps the stale string (react-dom falls back past the disabled placeholder), `packages/web/src/components/form-renderer.tsx` ~:729; a stale saved value would be submitted unseen. Fix direction: render the placeholder when the value is not an option and treat it as unanswered.
 
+### T1045 · fix · Dependabot alerts 183-187: lockfile floors for minimatch, @grpc/grpc-js and @isaacs/nonrecursive-glob-match
+
+status: open, taken by TASKS_01 2027-01-01T10:02Z · filed 2027-01-01T10:02Z by TASKS_01 (seen in a board push notice; no task or PR covered them).
+
+Alerts 183-187 (opened 2026-12-30/31), all in `pnpm-lock.yaml`: minimatch 11.0.13 (184, 185, 186; patched 11.0.25, 11.0.14, 11.0.23), `@grpc/grpc-js` 1.14.5 (183, low; patched 1.14.6), `@isaacs/nonrecursive-glob-match` 1.1.0 (187; patched 1.1.11). Fix as for alerts 118, 179 and 181: raise the root `pnpm.overrides` floors (`minimatch` ^11.0.8 -> ^11.0.25, `@grpc/grpc-js` ^1.14.5 -> ^1.14.6, add `@isaacs/nonrecursive-glob-match` ^1.1.11), `pnpm install --lockfile-only`, CI. Alert 180 (pillow, Serena requirements) stays as the owner left it.
+
 ### T1034 · FNF[md-line-breaks] · escaped Markdown delimiters switch soft line breaks off
 
 status: DONE, MERGED 2027-01-01T02:05:56Z as #1946 (`a4c519cfe`; install: web only, the dev watcher reloads it) (Codex build, one fix round, two Sonnet reviews; a heading nested in a list item at 4+ spaces is no longer detected, accepted since a line regex cannot tell it from indented code) · filed 2026-12-31 by TASKS_01 from the T957 R14 review 3; checked in the code by TASKS_01.
