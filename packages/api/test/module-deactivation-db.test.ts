@@ -298,7 +298,10 @@ describe.skipIf(!url)('module deactivation on Postgres', () => {
 
       const unknown = await read('/m/ghost/x');
       expect(unknown.status).toBe(404);
-      expect(await read('/m/alpha/x')).toEqual(unknown);
+      expect(await read('/m/alpha/x')).toEqual({
+        ...unknown,
+        headers: { ...unknown.headers, 'cache-control': 'private, no-store' },
+      });
       expect(await read('/m/beta/x')).toMatchObject({ status: 200 });
 
       expect((await patchModule('alpha', true)).status).toBe(200);
@@ -333,7 +336,10 @@ describe.skipIf(!url)('module deactivation on Postgres', () => {
       h.role = 'admin';
       const unknown = await read('/m/ghost/x');
       expect(unknown.status).toBe(404);
-      expect(await read('/m/gamma/x')).toEqual(unknown);
+      expect(await read('/m/gamma/x')).toEqual({
+        ...unknown,
+        headers: { ...unknown.headers, 'cache-control': 'private, no-store' },
+      });
     });
 
     it('asks for a login before it reads the database', async () => {

@@ -208,6 +208,11 @@ export async function mountModules(
     const { manifest } = loaded[index]!;
     if (entry.routes) {
       const sub = new Hono<AppEnv>();
+      sub.use('*', async (c, next) => {
+        await next();
+        // Hono has finalized early returns and handled errors here, too.
+        if (!c.res.headers.has('Cache-Control')) c.header('Cache-Control', 'private, no-store');
+      });
       sub.use('*', requireAuth);
       if (manifest.apiRequiresAdmin === true) sub.use('*', requireAdmin);
       sub.use('*', async (c, next) => {
