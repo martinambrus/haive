@@ -18,12 +18,27 @@ import type {
 } from '../src/sandbox/docker-runner.js';
 import { fakeDockerRunner } from './fake-docker-runner.js';
 
-function makeStubCtx(): { ctx: StepContext; updates: Record<string, unknown>[] } {
+const envTemplateId = '33333333-3333-4333-8333-333333333333';
+
+function makeStubCtx(declaredDeps: Record<string, unknown> = {}): {
+  ctx: StepContext;
+  updates: Record<string, unknown>[];
+} {
   const updates: Record<string, unknown>[] = [];
-  const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    envTemplates: schema.envTemplates,
+  });
+  fake.insert(schema.envTemplates, {
+    id: '44444444-4444-4444-8444-444444444444',
+    declaredDeps: { database: { kind: 'postgres' } },
+  });
+  fake.insert(schema.envTemplates, { id: envTemplateId, declaredDeps });
   fake.insert(schema.tasks, { id: '11111111-2222-3333-4444-555555555555', status: 'running' });
   fake.insert(schema.taskSteps, { id: '22222222-2222-4222-8222-222222222222', status: 'running' });
   const db = {
+    query: fake.db.query,
     transaction: fake.db.transaction.bind(fake.db),
     update: () => ({
       set: (values: Record<string, unknown>) => ({
@@ -389,10 +404,17 @@ describe('PHP database verification', () => {
   function verify(
     kind: string,
     modules: string,
-    listingResult: Partial<DockerRunResult> = {},
-    versionExit = 0,
+    {
+      listingResult = {},
+      versionExit = 0,
+      declaredDeps = {},
+    }: {
+      listingResult?: Partial<DockerRunResult>;
+      versionExit?: number;
+      declaredDeps?: Record<string, unknown>;
+    } = {},
   ) {
-    const { ctx, updates } = makeStubCtx();
+    const { ctx, updates } = makeStubCtx(declaredDeps);
     const calls: string[][] = [];
     const step = createVerifyEnvironmentStep(
       fakeDockerRunner({
@@ -414,7 +436,7 @@ describe('PHP database verification', () => {
     const result = step.apply(ctx, {
       iteration: 0,
       previousIterations: [],
-      detected: { envTemplateId: 'env', imageRef: 'image', checks },
+      detected: { envTemplateId, imageRef: 'image', checks },
       formValues: { selectedChecks: ['php', 'bash'] },
     });
     return { calls, updates, result };
@@ -457,8 +479,10 @@ describe('PHP database verification', () => {
     'fails after the remaining checks even if a failed listing printed the driver: %j',
     async (failure) => {
       const { result, updates, calls } = verify('sqlite', 'pdo_sqlite', {
-        ...failure,
-        stderr: 'discarded prefix' + 'x'.repeat(2100) + failure.stderr,
+        listingResult: {
+          ...failure,
+          stderr: 'discarded prefix' + 'x'.repeat(2100) + failure.stderr,
+        },
       });
       await expect(result).rejects.toThrow('pdo_sqlite');
       const error = await result.catch((err: Error) => err);
@@ -479,7 +503,10 @@ describe('PHP database verification', () => {
   );
 
   it('fails a declared database when PHP itself is absent', async () => {
-    const { result, calls } = verify('mysql', '', { exitCode: 127 }, 127);
+    const { result, calls } = verify('mysql', '', {
+      listingResult: { exitCode: 127 },
+      versionExit: 127,
+    });
     await expect(result).rejects.toThrow('Could not verify required PHP module pdo_mysql');
     await expect(result).rejects.toThrow('php<version>-cli');
     await expect(result).rejects.toThrow('retry Verify environment (04)');
@@ -488,6 +515,30 @@ describe('PHP database verification', () => {
       ['php', '-m'],
       ['bash', '-c', 'echo ok'],
     ]);
+  });
+
+  it('checks the current template driver for a parked PHP check without a module', async () => {
+    const { calls, result, updates } = verify('none', 'PDO', {
+      declaredDeps: { runtimes: ['php'], database: { kind: 'mysql' } },
+    });
+    await expect(result).rejects.toThrow('Required PHP module pdo_mysql is missing');
+    expect(calls).toContainEqual(['php', '-m']);
+    expect(updates).toEqual([]);
+  });
+
+  it('leaves a parked PHP check without a module alone for DDEV', async () => {
+    const { calls, result } = verify('none', '', {
+      declaredDeps: { containerTool: 'ddev', database: { kind: 'mysql' } },
+    });
+    await expect(result).resolves.toMatchObject({ failed: 0 });
+    expect(calls).not.toContainEqual(['php', '-m']);
+  });
+
+  it('keeps the detected module when the template declares a different driver', async () => {
+    const { result } = verify('sqlite', 'pdo_sqlite', {
+      declaredDeps: { database: { kind: 'mysql' } },
+    });
+    await expect(result).resolves.toMatchObject({ failed: 0 });
   });
 
   it('needs only the PHP version when no database is declared', async () => {
@@ -530,7 +581,7 @@ describe('createVerifyEnvironmentStep.apply', () => {
       iteration: 0,
       previousIterations: [],
       detected: {
-        envTemplateId: 'env-9',
+        envTemplateId,
         imageRef: 'haive-env-foo:latest',
         checks,
       },

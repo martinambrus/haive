@@ -337,16 +337,27 @@ export function createVerifyEnvironmentStep(
           continue;
         }
         await runCheck(check);
+        let requiredModule = check.requiredPhpModule;
+        // Forms parked before the module probe saved only the PHP version check.
+        if (check.id === 'php' && requiredModule === undefined) {
+          const template = await ctx.db.query.envTemplates.findFirst({
+            where: eq(schema.envTemplates.id, args.detected.envTemplateId),
+            columns: { declaredDeps: true },
+          });
+          const deps = (template?.declaredDeps ?? {}) as DeclaredDepsShape;
+          if (deps.containerTool !== 'ddev')
+            requiredModule = phpDatabaseDriver(deps.database?.kind)?.module;
+        }
         // Probe the module even when the version check failed: a declared database without a
         // working PHP cannot have its driver, and the step must fail rather than end done.
-        if (check.requiredPhpModule) {
+        if (requiredModule) {
           await runCheck(
             {
               id: 'php-modules',
-              label: `PHP module ${check.requiredPhpModule}`,
+              label: `PHP module ${requiredModule}`,
               cmd: ['php', '-m'],
             },
-            check.requiredPhpModule,
+            requiredModule,
           );
         }
       }
