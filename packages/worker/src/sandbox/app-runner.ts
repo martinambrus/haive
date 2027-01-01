@@ -1,3 +1,4 @@
+import { buildDockerEnv } from './docker-env.js';
 import { ToolOutputError } from '../tool-output-error.js';
 import { replayName, REPLAY_LABEL, EXPIRES_LABEL } from './replay-identity.js';
 export { replayName };
@@ -643,8 +644,8 @@ async function isTaskDebugMode(taskId: string): Promise<boolean> {
 export async function appRunnerExec(
   handle: AppRunnerHandle,
   command: string,
-  /** See runnerExec: `env` becomes `docker exec -e`, for values that must stay out of
-   *  the command string. */
+  /** `env` uses `docker exec -e NAME`; values travel only in the Docker client
+   *  environment, merged over the parent. Docker-client environment names are refused. */
   opts: {
     timeoutMs?: number;
     env?: Record<string, string>;
@@ -652,7 +653,7 @@ export async function appRunnerExec(
     onAcquisitionError?: (err: unknown) => never;
   } = {},
 ): Promise<RunnerExecResult & { complete?: boolean }> {
-  const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+  const { args: envArgs, privateEnv } = buildDockerEnv(opts.env, Object.keys(opts.env ?? {}));
   return whileRunnerBusy(handle.container, async () => {
     const id = await taskRunnerId(handle);
     handle.signal?.throwIfAborted();
@@ -660,7 +661,12 @@ export async function appRunnerExec(
       const { stdout, stderr } = await exec(
         'docker',
         ['exec', ...envArgs, id, 'bash', '-lc', command],
-        { signal: handle.signal, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
+        {
+          env: { ...process.env, ...privateEnv },
+          signal: handle.signal,
+          timeout: opts.timeoutMs ?? 120_000,
+          maxBuffer: 10 * 1024 * 1024,
+        },
       );
       if (opts.smoke) return { ...smokeResult(0, stdout, stderr), complete: true };
       return { exitCode: 0, output: redactRunnerPipes(stdout, stderr), complete: true };

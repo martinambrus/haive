@@ -1,3 +1,4 @@
+import { buildDockerEnv } from './docker-env.js';
 import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import { redactRunnerPipes, redactRunnerText } from './runner-output.js';
 import { smokeResult, type RunnerExecResult } from './runtime-smoke.js';
@@ -5897,9 +5898,8 @@ async function runnerShellStreamingOnce(
 export async function runnerExec(
   handle: DdevRunnerHandle,
   command: string,
-  /** `env` reaches the container as `docker exec -e`, the same way provider secrets
-   *  already do (docker-runner.ts). Use it for anything that must not appear in the
-   *  command string, which is what a caller passing a credential needs. */
+  /** `env` uses `docker exec -e NAME`; values travel only in the Docker client
+   *  environment, merged over the parent. Docker-client environment names are refused. */
   opts: {
     timeoutMs?: number;
     signal?: AbortSignal;
@@ -5907,9 +5907,9 @@ export async function runnerExec(
     onAcquisitionError?: (err: unknown) => never;
   } = {},
 ): Promise<DdevCommandResult> {
-  const envArgs = Object.entries(opts.env ?? {}).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+  const { args: envArgs, privateEnv } = buildDockerEnv(opts.env, Object.keys(opts.env ?? {}));
   return whileRunnerBusy(handle.container, () =>
-    runnerExecOnce(handle, command, envArgs, opts),
+    runnerExecOnce(handle, command, envArgs, privateEnv, opts),
   ).catch(opts.onAcquisitionError ?? runnerWaitFailure);
 }
 
@@ -5917,6 +5917,7 @@ async function runnerExecOnce(
   handle: DdevRunnerHandle,
   command: string,
   envArgs: string[],
+  privateEnv: Record<string, string>,
   opts: { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<DdevCommandResult> {
   opts.signal?.throwIfAborted();
@@ -5925,7 +5926,12 @@ async function runnerExecOnce(
     const { stdout, stderr } = await exec(
       'docker',
       ['exec', '-u', 'ddev', ...envArgs, id, 'bash', '-lc', command],
-      { signal: opts.signal, timeout: opts.timeoutMs ?? 120_000, maxBuffer: 10 * 1024 * 1024 },
+      {
+        env: { ...process.env, ...privateEnv },
+        signal: opts.signal,
+        timeout: opts.timeoutMs ?? 120_000,
+        maxBuffer: 10 * 1024 * 1024,
+      },
     );
     opts.signal?.throwIfAborted();
     return { exitCode: 0, output: redactRunnerPipes(stdout, stderr) };
