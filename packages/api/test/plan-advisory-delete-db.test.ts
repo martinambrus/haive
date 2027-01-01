@@ -361,6 +361,36 @@ describe.skipIf(!url)('a repository delete beside a plan advisory click, on Post
     expect(startedTasks()).toEqual([]);
   }, 30_000);
 
+  it('serializes overlapping ordering POSTs and queues just one START', async () => {
+    // Hold the first insert at its repository foreign key until the second request is waiting too.
+    const held = await holdRepositoryRow();
+    const order = () => send('order', 'POST', `/repositories/${repositoryId}/plan/sequence`, {});
+    const first = order();
+    let second: InFlight;
+    try {
+      const waiting = await untilBlocked([held.pid], first);
+      if (waiting === 'answered') throw new Error('The first order did not wait for the gate.');
+      second = order();
+      const other = await untilBlocked([held.pid, waiting.pid], second, waiting.pid);
+      expect(other).toMatchObject({ event: 'advisory' });
+    } finally {
+      held.release();
+      releaseGate = undefined;
+    }
+    const results = await Promise.all([first.done, second.done]);
+    await held.done;
+    const tasks = await userTasks();
+    expect(tasks).toMatchObject([{ type: 'plan_sequence', status: 'queued', repositoryId }]);
+    for (const result of results) {
+      expect(result).toMatchObject({
+        ok: true,
+        value: { status: 201, body: { taskId: tasks[0]!.id } },
+      });
+    }
+    expect(startedTasks()).toEqual([tasks[0]!.id]);
+    expect(thrown).toEqual([]);
+  }, 30_000);
+
   it('queues one advisory task for a click on a plan node of a repository that exists', async () => {
     const clicked = await clickAdvisory().done;
 

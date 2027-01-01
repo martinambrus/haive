@@ -244,6 +244,7 @@ describe('task-local sequence context experiment', () => {
       status: 'todo',
       version: 1,
     });
+    return fake;
   }
   const send = (body: unknown) =>
     app.request(`/${REPO}/plan/sequence`, {
@@ -251,6 +252,39 @@ describe('task-local sequence context experiment', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     });
+  it('returns the same task on a second ordering POST until the first finishes', async () => {
+    const fake = fixture();
+    const id = '00000000-0000-4000-8000-0000000000f2';
+    vi.mocked(spawnPlanTask).mockImplementationOnce(async ({ repositoryId, type }) => {
+      fake.insert(schema.tasks, { id, repositoryId, type, status: 'queued' });
+      return id;
+    });
+    const first = await send({});
+    expect(first.status).toBe(201);
+    expect(await first.json()).toEqual({ taskId: id });
+    const second = await send({});
+    expect(second.ok).toBe(true);
+    expect(await second.json()).toEqual({ taskId: id });
+    expect(spawnPlanTask).toHaveBeenCalledTimes(1);
+    expect(enqueueStart).toHaveBeenCalledTimes(1);
+
+    fake.patch(schema.tasks, id, { status: 'completed' });
+    expect(await (await send({})).json()).toEqual({ taskId: 'spawned' });
+    expect(spawnPlanTask).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores open runs for a different repository or task type', async () => {
+    const fake = fixture();
+    fake.insert(schema.tasks, {
+      repositoryId: OTHER_REPO,
+      type: 'plan_sequence',
+      status: 'running',
+    });
+    fake.insert(schema.tasks, { repositoryId: REPO, type: 'plan_build', status: 'running' });
+    expect(await (await send({})).json()).toEqual({ taskId: 'spawned' });
+    expect(spawnPlanTask).toHaveBeenCalledOnce();
+  });
+
   it.each(['parity', 'role-sized'])(
     'refuses explicit %s from a non-admin before task creation',
     async (contextArm) => {

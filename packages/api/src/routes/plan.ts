@@ -230,6 +230,22 @@ const SEQUENCE_STEP_IDS = ['03-plan-sequence', '00-plan-sequence'] as const;
 /** A step id no row can carry. See `loadSequenceProgress`. */
 const NO_CURRENT_STEP = '';
 
+function findOpenPlanSequence(
+  repositoryId: string,
+  db: Pick<ReturnType<typeof getDb>, 'query'> = getDb(),
+) {
+  // An ordering pass already running is why the button must be gated: a second one
+  // would see the first's rows as not-yet-answered and re-ask the very same groups.
+  return db.query.tasks.findFirst({
+    where: and(
+      eq(schema.tasks.repositoryId, repositoryId),
+      eq(schema.tasks.type, 'plan_sequence'),
+      inArray(schema.tasks.status, [...OPEN_TASK_STATES]),
+    ),
+    columns: { id: true },
+  });
+}
+
 /**
  * How much of the plan still needs a reader to decide its build order.
  *
@@ -244,16 +260,7 @@ async function loadSequenceProgress(
   nodes: Parameters<typeof computeSequenceProgress>[0],
   edges: Parameters<typeof computeSequenceProgress>[1],
 ): Promise<SequenceProgress & { activeTaskId: string | null }> {
-  // An ordering pass already running is why the button must be gated: a second one
-  // would see the first's rows as not-yet-answered and re-ask the very same groups.
-  const active = await getDb().query.tasks.findFirst({
-    where: and(
-      eq(schema.tasks.repositoryId, repositoryId),
-      eq(schema.tasks.type, 'plan_sequence'),
-      inArray(schema.tasks.status, [...OPEN_TASK_STATES]),
-    ),
-    columns: { id: true },
-  });
+  const active = await findOpenPlanSequence(repositoryId);
   const rows = await getDb()
     .select({
       agentId: schema.taskStepAgentMinings.agentId,
@@ -1406,18 +1413,33 @@ planRoutes.post('/:id/plan/sequence', requireNewWorkAllowed, async (c) => {
   const root = await findPlanRoot(getDb(), repositoryId);
   if (!root) throw new HttpError(409, 'This repository has no plan to order yet');
   const cliProviderId = await resolveProvider(userId, repositoryId, body.cliProviderId);
-  const taskId = await spawnPlanTask({
-    userId,
-    repositoryId,
-    type: 'plan_sequence',
-    title: `Order plan: ${repo.name}`,
-    metadata: {
-      ...(body.contextArm ? { sequenceContextArm: body.contextArm } : {}),
-      ...(body.singleWave ? { sequenceSingleWave: true } : {}),
-    },
-    cliProviderId,
-    ignoreSavedStepClis: Boolean(body.cliProviderId),
+  const { taskId, created } = await getDb().transaction(async (tx) => {
+    await admitNewWork(tx);
+    // The overview can be stale in either tab. Hold the repository key from the
+    // open-task read through the commit that makes the new queued task visible.
+    await boundedLockWait(
+      tx,
+      () => lockRepositoryTasksKey(tx, repositoryId),
+      TASK_START_LOCK_TIMEOUT_MS,
+    );
+    const existing = await findOpenPlanSequence(repositoryId, tx);
+    if (existing) return { taskId: existing.id, created: false };
+    const spawned = await spawnPlanTask({
+      db: tx,
+      userId,
+      repositoryId,
+      type: 'plan_sequence',
+      title: `Order plan: ${repo.name}`,
+      metadata: {
+        ...(body.contextArm ? { sequenceContextArm: body.contextArm } : {}),
+        ...(body.singleWave ? { sequenceSingleWave: true } : {}),
+      },
+      cliProviderId,
+      ignoreSavedStepClis: Boolean(body.cliProviderId),
+    });
+    return { taskId: spawned, created: true };
   });
+  if (created) await enqueueStart(taskId, userId);
   return c.json({ taskId }, 201);
 });
 

@@ -15,7 +15,7 @@ vi.mock('react', async (original) => ({
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'repo-1' }),
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: net.push }),
 }));
 vi.mock('next/link', async () => {
   const { createElement } = await import('react');
@@ -65,6 +65,7 @@ const net = vi.hoisted(() => ({
   snapshotAction: vi.fn(),
   lastError: null as string | null,
   sequence: vi.fn(),
+  push: vi.fn(),
   merge: vi.fn(),
   startMerge: vi.fn(),
   discardScratch: vi.fn(),
@@ -143,6 +144,8 @@ beforeEach(() => {
   net.nodeCount = 1;
   net.originUrl = 'https://example.com/repo.git';
   net.ordering = null;
+  net.sequence.mockReset();
+  net.push.mockReset();
   net.active.mockClear();
   net.overview.mockClear();
   net.postPlan.mockClear();
@@ -553,6 +556,19 @@ it('reports ordering only while the page’s start request is in flight', async 
   resolve({ taskId: 'ordering-task' });
   await flush(view);
   expect(net.active.mock.lastCall?.[0].pending).toBe(false);
+  expect(net.push).toHaveBeenCalledWith('/tasks/ordering-task');
+  expect(isDisabled(buttons(view.tree(), /order the plan|starting/i)[0]!)).toBe(true);
+});
+
+it('allows another ordering attempt after a failed start', async () => {
+  net.sequence.mockRejectedValueOnce(new Error('Busy'));
+  const view = createRenderer(() => <PlanPage />);
+  await flush(view);
+  fire.click(buttons(view.tree(), /^order the plan$/i)[0]!);
+  await flush(view);
+  expect(isDisabled(buttons(view.tree(), /^order the plan$/i)[0]!)).toBe(false);
+  expect(net.active.mock.lastCall?.[0].pending).toBe(false);
+  expect(net.push).not.toHaveBeenCalled();
 });
 
 it.each([
