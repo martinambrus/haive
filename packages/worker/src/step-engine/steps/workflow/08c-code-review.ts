@@ -46,7 +46,13 @@ import {
   safeKey,
   safeTitle,
 } from '../_untrusted-repo.js';
-import { cutFindings, cutList, parseReviewJson, selectCheckReport } from './_agent-json.js';
+import {
+  cutFindings,
+  cutList,
+  hasAnyKey,
+  parseReviewJson,
+  selectCheckReport,
+} from './_agent-json.js';
 import {
   taskChangeFingerprint,
   hasTaskWorktree,
@@ -169,6 +175,18 @@ function parsePeerChecks(raw: unknown): PeerCheck[] {
   });
 }
 
+// Some reviewers use the QA vocabulary. Preserve their issue text before
+// the finding schema strips fields that the ledger does not store.
+function reviewFinding<T extends z.ZodRawShape>(shape: T) {
+  return z.preprocess((value) => {
+    if (!hasAnyKey(value, ['description', 'title'])) return value;
+    const issue = [value.issue, value.description, value.title].find(
+      (text) => typeof text === 'string' && text.trim(),
+    );
+    return { ...value, issue };
+  }, z.object(shape));
+}
+
 // Severity is coerced, not enum-validated: a repo's checked-in reviewer persona may
 // still specify a pre-ladder vocabulary, and a strict enum would fail the whole
 // finding rather than the one field. Unknown values land on the fallback.
@@ -177,7 +195,7 @@ const peerSchema = z.object({
   verdict: z.enum(['APPROVE', 'REQUEST_CHANGES', 'DISCUSS']).optional(),
   findings: z
     .array(
-      z.object({
+      reviewFinding({
         severity: z
           .unknown()
           .optional()
@@ -199,7 +217,7 @@ const securitySchema = z.object({
   verdict: z.enum(['SECURE', 'NEEDS_FIXES', 'VULNERABLE']).optional(),
   findings: z
     .array(
-      z.object({
+      reviewFinding({
         severity: z
           .unknown()
           .optional()
@@ -230,7 +248,7 @@ const reviewLensSchema = z.object({
   verdict: z.enum(['APPROVE', 'REQUEST_CHANGES', 'DISCUSS']).optional(),
   findings: z
     .array(
-      z.object({
+      reviewFinding({
         severity: z
           .unknown()
           .optional()
@@ -260,7 +278,10 @@ const cutReviewLensSchema = reviewLensSchema.extend({
 });
 
 /** Parse the peer-reviewer JSON; null when unparseable. */
-export function parsePeerReview(raw: unknown): {
+export function parsePeerReview(
+  raw: unknown,
+  isFinalAttempt = true,
+): {
   incomplete?: true;
   verdict: string;
   findings: PeerFinding[];
@@ -268,57 +289,71 @@ export function parsePeerReview(raw: unknown): {
   checks: PeerCheck[];
   ruleConflicts: RuleConflict[];
 } | null {
-  return parseReviewJson(raw, (candidate, cut, incomplete) => {
-    const parsed = (cut ? cutPeerSchema : peerSchema).safeParse(candidate);
-    if (!parsed.success) return null;
-    return {
-      ...(incomplete ? { incomplete: true as const } : {}),
-      verdict:
-        incomplete && parsed.data.verdict === 'APPROVE'
-          ? 'DISCUSS'
-          : (parsed.data.verdict ?? 'DISCUSS'),
-      findings: parsed.data.findings,
-      positives: parsed.data.positives,
-      checks: parsed.data.checks,
-      ruleConflicts: parsed.data.rule_conflicts,
-    };
-  });
+  return parseReviewJson(
+    raw,
+    (candidate, cut, incomplete) => {
+      const parsed = (cut ? cutPeerSchema : peerSchema).safeParse(candidate);
+      if (!parsed.success) return null;
+      return {
+        ...(incomplete ? { incomplete: true as const } : {}),
+        verdict:
+          incomplete && parsed.data.verdict === 'APPROVE'
+            ? 'DISCUSS'
+            : (parsed.data.verdict ?? 'DISCUSS'),
+        findings: parsed.data.findings,
+        positives: parsed.data.positives,
+        checks: parsed.data.checks,
+        ruleConflicts: parsed.data.rule_conflicts,
+      };
+    },
+    isFinalAttempt,
+  );
 }
 
 /** Parse the security-code-reviewer JSON; null when unparseable. */
 export function parseSecurityReview(
   raw: unknown,
+  isFinalAttempt = true,
 ): { incomplete?: true; verdict: string; findings: SecurityFinding[] } | null {
-  return parseReviewJson(raw, (candidate, cut, incomplete) => {
-    const parsed = (cut ? cutSecuritySchema : securitySchema).safeParse(candidate);
-    if (!parsed.success) return null;
-    return {
-      ...(incomplete ? { incomplete: true as const } : {}),
-      verdict:
-        incomplete && parsed.data.verdict === 'SECURE'
-          ? 'NEEDS_FIXES'
-          : (parsed.data.verdict ?? 'NEEDS_FIXES'),
-      findings: parsed.data.findings,
-    };
-  });
+  return parseReviewJson(
+    raw,
+    (candidate, cut, incomplete) => {
+      const parsed = (cut ? cutSecuritySchema : securitySchema).safeParse(candidate);
+      if (!parsed.success) return null;
+      return {
+        ...(incomplete ? { incomplete: true as const } : {}),
+        verdict:
+          incomplete && parsed.data.verdict === 'SECURE'
+            ? 'NEEDS_FIXES'
+            : (parsed.data.verdict ?? 'NEEDS_FIXES'),
+        findings: parsed.data.findings,
+      };
+    },
+    isFinalAttempt,
+  );
 }
 
 /** Parse one extra review-lens JSON; null when unparseable. */
 export function parseReviewLens(
   raw: unknown,
+  isFinalAttempt = true,
 ): { incomplete?: true; verdict: string; findings: PeerFinding[] } | null {
-  return parseReviewJson(raw, (candidate, cut, incomplete) => {
-    const parsed = (cut ? cutReviewLensSchema : reviewLensSchema).safeParse(candidate);
-    if (!parsed.success) return null;
-    return {
-      ...(incomplete ? { incomplete: true as const } : {}),
-      verdict:
-        incomplete && parsed.data.verdict === 'APPROVE'
-          ? 'DISCUSS'
-          : (parsed.data.verdict ?? 'DISCUSS'),
-      findings: parsed.data.findings,
-    };
-  });
+  return parseReviewJson(
+    raw,
+    (candidate, cut, incomplete) => {
+      const parsed = (cut ? cutReviewLensSchema : reviewLensSchema).safeParse(candidate);
+      if (!parsed.success) return null;
+      return {
+        ...(incomplete ? { incomplete: true as const } : {}),
+        verdict:
+          incomplete && parsed.data.verdict === 'APPROVE'
+            ? 'DISCUSS'
+            : (parsed.data.verdict ?? 'DISCUSS'),
+        findings: parsed.data.findings,
+      };
+    },
+    isFinalAttempt,
+  );
 }
 
 /** A review result is blocking when ANY reviewer raised a critical/high finding.
@@ -1490,8 +1525,8 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     const securityOutcome = miningOutcome(results, 'security-code-reviewer');
     const peerRaw = peerOutcome.kind === 'done' ? peerOutcome.raw : null;
     const securityRaw = securityOutcome.kind === 'done' ? securityOutcome.raw : null;
-    const peer = parsePeerReview(peerRaw);
-    const security = parseSecurityReview(securityRaw);
+    const peer = parsePeerReview(peerRaw, args.isFinalMiningAttempt);
+    const security = parseSecurityReview(securityRaw, args.isFinalMiningAttempt);
     const enabled = resolveReviewDimensions(args.detected.reviewDimensionIds).enabled;
     // Canonical ids on output; match either id or label without case, and ignore
     // disabled/unknown dimensions. The prompt and coverage use this same selection.
@@ -1601,7 +1636,8 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     for (const lens of REVIEW_LENSES) {
       const outcome = miningOutcome(results, lens.id);
       if (outcome.kind === 'absent') continue;
-      const parsed = outcome.kind === 'done' ? parseReviewLens(outcome.raw) : null;
+      const parsed =
+        outcome.kind === 'done' ? parseReviewLens(outcome.raw, args.isFinalMiningAttempt) : null;
       if (parsed == null) {
         const issue = incompleteReviewIssue(lens.title, outcome);
         unparsedLensIds.push(lens.id);

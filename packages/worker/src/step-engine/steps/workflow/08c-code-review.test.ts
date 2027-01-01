@@ -819,6 +819,68 @@ describe('08c final reviewer reports', () => {
   const secure = '{"verdict":"SECURE","findings":[]}';
   const invalid = '\n{"findings":[{"severity":"high"}]}';
 
+  it.each([false, true])(
+    'keeps critical descriptions and titles on final attempt %s',
+    async (final) => {
+      const critical = { severity: 'critical', path: 'a.ts', description: 'SQL injection' };
+      const nit = { severity: 'low', issue: 'nit' };
+      const raw = peerReply({ findings: [critical, nit] });
+      const title = JSON.stringify({
+        findings: [
+          { ...critical, description: undefined, issue: ' ', title: 'SQL injection' },
+          nit,
+        ],
+      });
+      const out = await runReview(
+        [
+          mining('peer-reviewer', raw),
+          mining('security-code-reviewer', title),
+          mining('operational-reviewer', raw),
+        ],
+        final,
+      );
+      expect(out).toMatchObject({ blocking: true, reviewIncomplete: false });
+      for (const seat of [out.peer, out.security, out.extraLenses[0]!]) {
+        expect(seat.findings).toMatchObject([
+          { severity: 'critical', path: 'a.ts', issue: 'SQL injection' },
+          nit,
+        ]);
+      }
+    },
+  );
+
+  it.each(['complete', 'cut'])(
+    're-rolls a %s security report missing the issue despite attack and fix',
+    async (kind) => {
+      const nit = { severity: 'low', issue: 'nit' };
+      const raw = JSON.stringify({
+        findings: [
+          {
+            severity: 'critical',
+            path: 'a.ts',
+            issue: '',
+            attack: 'SQL injection',
+            fix: 'bind parameters',
+          },
+          nit,
+        ],
+      });
+      const results = [
+        mining('peer-reviewer', clean),
+        mining('security-code-reviewer', kind === 'cut' ? raw.slice(0, -1) : raw),
+      ];
+      await expect(runReview(results, true)).resolves.toMatchObject({
+        reviewIncomplete: true,
+        blocking: false,
+        partialReviewers: ['security-code-reviewer'],
+        security: { findings: [nit, { issue: expect.stringContaining('partial report') }] },
+      });
+      await expect(runReview(results, false)).rejects.toMatchObject({
+        agentIds: ['security-code-reviewer'],
+      });
+    },
+  );
+
   it.each([
     ['peer-reviewer', 'APPROVE', 'DISCUSS'],
     ['security-code-reviewer', 'SECURE', 'NEEDS_FIXES'],
@@ -828,10 +890,12 @@ describe('08c final reviewer reports', () => {
     async (id, verdict, held) => {
       const critical = { severity: 'critical', path: 'src/a.ts', issue: 'lost update' };
       const raw = peerReply({ verdict, findings: [critical, { severity: 'low', path: 'a.ts' }] });
-      const out = await runReview(
-        [...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]), mining(id, raw)],
-        true,
-      );
+      const results = [
+        ...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]),
+        mining(id, raw),
+      ];
+      const out = await runReview(results, true);
+      await expect(runReview(results, false)).rejects.toMatchObject({ agentIds: [id] });
       expect(out).toMatchObject({ reviewIncomplete: true, partialReviewers: [id], blocking: true });
       const seat =
         id === 'peer-reviewer'

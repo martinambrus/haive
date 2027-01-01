@@ -260,7 +260,7 @@ export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null 
   return parseAdversaryReport(raw)?.findings ?? null;
 }
 
-export function parseAdversaryReport(raw: unknown) {
+export function parseAdversaryReport(raw: unknown, isFinalAttempt = true) {
   return parseReviewJson(
     raw,
     (candidate, cut, incomplete) => {
@@ -268,6 +268,7 @@ export function parseAdversaryReport(raw: unknown) {
       if (!parsed.success) return null;
       return { findings: parsed.data.findings, incomplete };
     },
+    isFinalAttempt,
     ['impact', 'issue', 'description', 'title', 'category'],
   );
 }
@@ -1176,7 +1177,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     }[] = [];
     for (const r of results) {
       const raw = r.status === 'done' ? (r.output ?? r.rawOutput) : null;
-      const parsed = raw == null ? null : parseAdversaryReport(raw);
+      const parsed = raw == null ? null : parseAdversaryReport(raw, args.isFinalMiningAttempt);
       if (parsed == null) {
         // The adversary reported nothing usable. Two causes, one consequence: it RAN and
         // emitted output the jsonrepair salvage could not read, or it was KILLED before it

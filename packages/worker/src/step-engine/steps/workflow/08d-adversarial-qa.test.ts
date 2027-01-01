@@ -177,6 +177,25 @@ describe('adversarialQaStep.apply de-silence', () => {
     },
   );
 
+  it.each(['complete', 'cut'])(
+    're-rolls a %s report with only location and PoC for a critical finding',
+    async (kind) => {
+      const nit = { severity: 'low', impact: 'nit' };
+      const raw = JSON.stringify({
+        findings: [{ severity: 'critical', location: 'a.ts:1', poc: 'reproduce' }, nit],
+      });
+      const results = [mining('edge-case-breaker', kind === 'cut' ? raw.slice(0, -1) : raw)];
+      await expect(runQa(results, true)).resolves.toMatchObject({
+        qaIncomplete: true,
+        blocking: false,
+        findings: [{ category: 'qa-gap' }, nit],
+      });
+      await expect(runQa(results, false)).rejects.toMatchObject({
+        agentIds: ['edge-case-breaker'],
+      });
+    },
+  );
+
   it.each(['impact', 'description', 'title'])(
     'keeps a critical finding with %s beside a textless entry',
     async (field) => {

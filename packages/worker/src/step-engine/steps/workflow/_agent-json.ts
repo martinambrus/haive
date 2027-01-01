@@ -139,17 +139,18 @@ export function selectReviewReport(raw: unknown) {
 export function parseReviewJson<T>(
   raw: unknown,
   accept: (candidate: Record<string, unknown>, cut: boolean, incomplete: boolean) => T | null,
-  textKeys: readonly string[] = ['issue'],
+  isFinalAttempt = true,
+  textKeys: readonly string[] = ['issue', 'description', 'title'],
 ): T | null {
   const report = selectReviewReport(raw);
   if (!report) return null;
   const { candidate, cut } = report;
-  if (!cut) {
-    const filtered = filterFindingText(candidate, 'findings', textKeys);
-    return filtered ? accept(filtered.candidate, false, filtered.incomplete) : null;
-  }
+  const filtered = filterFindingText(candidate, 'findings', textKeys);
+  // A dropped entry may have been the only blocker. Give the reviewer
+  // its remaining attempt before settling for the readable findings.
+  if (!filtered || (filtered.incomplete && !isFinalAttempt)) return null;
   // A cut reply can establish a finding, never its absence. Each reviewer
   // checks entries against its own schema before accepting the report.
-  if (!Array.isArray(candidate.findings) || !candidate.findings.length) return null;
-  return accept(candidate, true, true);
+  if (cut && (!Array.isArray(candidate.findings) || !candidate.findings.length)) return null;
+  return accept(filtered.candidate, cut, cut || filtered.incomplete);
 }

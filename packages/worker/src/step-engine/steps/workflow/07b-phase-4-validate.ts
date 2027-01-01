@@ -273,7 +273,10 @@ export function parseValidatorOutput(raw: unknown) {
   return validatorVerdict(selectCheckReport(raw, VALIDATOR_KEYS));
 }
 
-function validatorVerdict(report: ReturnType<typeof selectCheckReport>): {
+function validatorVerdict(
+  report: ReturnType<typeof selectCheckReport>,
+  isFinalAttempt = true,
+): {
   verdict: 'VALID' | 'ISSUES_FOUND';
   summary: string;
   issues: ValidationIssue[];
@@ -282,12 +285,11 @@ function validatorVerdict(report: ReturnType<typeof selectCheckReport>): {
   incomplete?: true;
 } | null {
   if (!report || (report.cut && report.candidate.verdict !== 'ISSUES_FOUND')) return null;
-  const filtered = report.cut
-    ? { candidate: report.candidate, incomplete: false }
-    : filterFindingText(report.candidate, 'issues', ['description']);
-  if (!filtered) return null;
+  const filtered = filterFindingText(report.candidate, 'issues', ['description']);
+  if (!filtered || (filtered.incomplete && !isFinalAttempt)) return null;
   let parsed = validatorOutputSchema.safeParse(filtered.candidate);
-  if (!parsed.success && report.cut) parsed = cutValidatorOutputSchema.safeParse(report.candidate);
+  if (!parsed.success && report.cut)
+    parsed = cutValidatorOutputSchema.safeParse(filtered.candidate);
   if (!parsed.success) return null;
   const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;
   // A partial list cannot support VALID, even when the validator claimed it.
@@ -1153,7 +1155,7 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       typeof args.llmOutput === 'string' ? args.llmOutput : JSON.stringify(args.llmOutput ?? '');
     const report = reply.length > REPORT_CAP ? excerptDiagnosis(reply, REPORT_CAP, false) : reply;
     const selected = selectCheckReport(args.llmOutput, VALIDATOR_KEYS);
-    const parsed = validatorVerdict(selected);
+    const parsed = validatorVerdict(selected, args.isFinalLlmAttempt);
     if (parsed) {
       const d = args.detected as ValidateDetect;
       const { files: given, scanFailed } = fixerFiles(previous);

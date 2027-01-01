@@ -1158,6 +1158,7 @@ const runApply = (
   llmOutput: unknown,
   opts: {
     iteration?: number;
+    isFinalLlmAttempt?: boolean;
     previous?: unknown[];
     invocationId?: string | null;
     implementationFiles?: unknown;
@@ -1172,6 +1173,7 @@ const runApply = (
     },
     formValues: {},
     iteration: opts.iteration ?? 0,
+    isFinalLlmAttempt: opts.isFinalLlmAttempt,
     previousIterations: opts.previous ?? [],
     llmOutput,
     llmInvocationId: opts.invocationId,
@@ -1364,6 +1366,27 @@ describe('phase4ValidateStep.apply: house rule fields', () => {
     expect(out.validatorInvocationId).toBeNull();
     expect(out.ruleConflicts).toEqual([]);
   });
+
+  it.each(['complete', 'cut'])(
+    'rejects a mixed %s report until the final validator attempt',
+    async (kind) => {
+      const nit = { severity: 'low', description: 'nit' };
+      const text = JSON.stringify({
+        verdict: 'ISSUES_FOUND',
+        issues: [{ severity: 'critical', file: 'a.ts' }, nit],
+      });
+      const raw = kind === 'cut' ? text.slice(0, -1) : text;
+      const ctx = ruleWorld({}).ctx;
+      await expect(runApply(ctx, raw, { isFinalLlmAttempt: true })).resolves.toMatchObject({
+        verdict: 'ISSUES_FOUND',
+        issues: [nit],
+        incomplete: true,
+      });
+      await expect(runApply(ctx, raw, { isFinalLlmAttempt: false })).resolves.toMatchObject({
+        verdict: 'UNPARSEABLE',
+      });
+    },
+  );
 
   it.each(['ISSUES_FOUND', 'VALID'])(
     'keeps a critical issue beside a textless entry in a complete %s report',
