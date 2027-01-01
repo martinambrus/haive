@@ -1079,12 +1079,15 @@ Remediation comes later.
 
 - A scan git service: a scratch repository, credentialed fetch, bounded deepen, diff, ancestry and ref
   checks (`originGitRun` and the credential helper are worker-only), with the issuer accepting that
-  repository. Diff targets and remediation need it.
+  repository. Diff targets and remediation need it. Its reads include the merge base of two named
+  refs, a commit's first parent and a ref peeled to its commit (R5b): the Branch and Commit targets
+  resolve through them, since the module never runs git.
 - A pre-dispatch refusal path for `dagExecute` (see `scan-remediate`).
 - A max option on the changed-range formatter, unless the module uses the host-plumbing
   `parseDiffHunks` (see Scan targets).
-- Module CI (owner, 2026-12-31): slice 1's local-CI route stands for remediation. Local CI runs on
-  each module PR head and a module PR merges on a local pass, until Actions run on the module repository.
+- Module CI (owner, 2026-12-31): slice 1's local-CI route stood for remediation until Actions ran on
+  the module repository again (2027-01-01). Module PRs now gate on Actions CI on their head; a local
+  run is a pre-check.
 
 **Additional acceptance gates.** Module routes scope all core findings/tasks by the authenticated
 owner's repository; possession of a finding id alone grants nothing. Ignore/lift operations carry
@@ -1101,7 +1104,7 @@ streamed with complete counts: a per-file cap alone does not bound a whole repos
 
 **H** = `packages/worker/src/`; **S** = `packages/shared/src/`; **M** = `external-modules/deep-analysis/src/`. Proposed filenames are indicative. Sizes include tests and documentation.
 
-A module unit lands after the host units it depends on. Units within each repository land in table order. All 37 units are built before remediation is switched on (owner, 2026-12-31: every target mode; the HEAD-only milestone was declined). Earlier live-check references share R30’s batch; call counts are not additive. A unit that names a consumer landing later ships the helper and its tests: R19 and R21 wire R7c's omission notices and R14b's reservations into the coder and fix dispatches, and R27a mounts R11's ignore views under its nav and pages.
+A module unit lands after the host units it depends on. Units within each repository land in table order. All 38 units are built before remediation is switched on (owner, 2026-12-31: every target mode; the HEAD-only milestone was declined). Earlier live-check references share R30’s batch; call counts are not additive. A unit that names a consumer landing later ships the helper and its tests: R19 and R21 wire R7c's omission notices and R14b's reservations into the coder and fix dispatches, and R27a mounts R11's ignore views under its nav and pages.
 
 | ID | Repo | Delivers | Main files | Depends on | Files; changed lines | Risk | Review | Real CLI check |
 |---|---|---|---|---|---|---|---|---|
@@ -1110,6 +1113,7 @@ A module unit lands after the host units it depends on. Units within each reposi
 | R3 | host | Validated refs, credentialed bounded fetch/deepen | `H/repo/scan-git-fetch.ts`, transport helpers | R2 | 4–6; 350–600 | permissions | xhigh | No |
 | R4 | host | Bound source-tip and ancestry reads | `H/repo/scan-git-ancestry.ts`, host services, `S/step/` | R3 | 4–6; 300–500 | concurrency | xhigh | No |
 | R5 | host | Scratch-backed snapshot issuance and bounded tree/diff reads | `H/repo/committed-snapshot.ts`, scan-git helpers, `S/step/` | R3–R4 | 4–7; 350–600 | permissions | xhigh | No |
+| R5b | host | Bounded merge-base, first-parent and peeled-ref reads for the Branch and Commit targets | `H/repo/scan-git-ancestry.ts`, host services, `S/step/` | R3–R4 | 4–9; 400–600 | permissions | xhigh | No |
 | R6 | host | Owned pre-dispatch DAG refusal, durable reason and replay | `S/step/index.ts`, DAG executor, runner | R1 | 5–7; 400–650 | recovery | xhigh | R30: refusal; 0 coders |
 | R7 | module | Owner-selected acceptance-check contract and legacy handling | `M/reply.ts`, `findings.ts`, prompt contract | — (owner, 2026-12-31: scan agents write the check; a person writes it for legacy and fallback findings) | 4–6; 350–500 | routine | high | R30: 1 analysis |
 | R7a | module | Durable logical-seat ledger, reservation identities and owned atomic claims | Module schema/migrations, `M/budget/ledger.ts` | — | 4–6; 300–500 | migration | xhigh | No |
@@ -1118,7 +1122,7 @@ A module unit lands after the host units it depends on. Units within each reposi
 | R8 | module | HEAD pinning and immutable target state; other target choices gated by R9c | `M/steps/scan-scope.ts`, target helpers | R3–R5, R7b | 4–6; 400–650 | recovery | xhigh | No |
 | R9a | module | Base snapshots and complete new/removed-line notes | `M/targets/`, snapshot/range adapters | R8 | 4–6; 350–550 | routine | xhigh | R30: 1 diff analysis |
 | R9b | module | Path-scope form/state, subtree finding selection and full-tree reference searches | `M/steps/scan-scope.ts`, target helpers, analysis/verification adapters | R8 | 4–6; 300–500 | routine | xhigh | R30: 1 subtree analysis |
-| R9c | module | Diff target forms/resolution, 100-file slices, scope dispositions and dimension rules | `M/targets/`, prompts, analysis/verification adapters | R9a, R9b | 4–6; 400–650 | routine | xhigh | R30: 2 diff analyses |
+| R9c | module | Diff target forms/resolution, 100-file slices, scope dispositions and dimension rules | `M/targets/`, prompts, analysis/verification adapters | R9a, R9b, R5b | 4–6; 400–650 | routine | xhigh | R30: 2 diff analyses |
 | R10 | module | Ignore schema, revision/audit records and replayable intents | Module schema, ignore store | — | 4–6; 350–550 | migration | xhigh | No |
 | R11 | module | Owner-scoped ignore list/lift routes and dashboard | `M/routes.ts`, `web/`, ignore service | R10 | 5–7; 400–650 | permissions | xhigh | No |
 | R12 | module | Exact/quorum ignore matching and material-change handling | `M/steps/scan-verify.ts`, ignore matcher | R10 | 4–6; 450–700 | recovery | xhigh | R30: 3–6 votes |
@@ -1154,7 +1158,7 @@ until R9a and R9c land; their live diff checks run only in the full-scope R30 ba
 
 | Measure | Full scope | HEAD-only milestone |
 |---|---|---|
-| Units | **37: 6 host, 31 module** | **35: 6 host, 29 module** |
+| Units | **38: 7 host, 31 module** | **35: 6 host, 29 module** |
 | Changed lines | **13,800–22,150** | **13,050–20,950** |
 | Working time | **20½–41 days** | **19½–39 days** |
 | Calendar planning range | **5–9 weeks** | **4–8 weeks** |

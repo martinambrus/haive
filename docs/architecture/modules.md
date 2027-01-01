@@ -1071,12 +1071,35 @@ shallow updates. The aggregate clock starts after acquiring that section. Listin
 deepen steps to depth 1001). Timeout refusals include the last depth reached. Cancellation
 kills the command but retains the section until child exit.
 
+The same task binding, scratch section and ancestry budget apply to
+`resolveMergeBase([a, b], refs)`. Each operand is a branch, a tag or a full lowercase
+commit SHA (40 or 64 hex digits). Named operands and optional supporting refs together
+supply the bounded history that must prove each SHA reachable. One fetch sequence
+returns both tips in request order, the proven base and the depth reached. A named
+tip carries its direct `oid` and peeled `commit`. A `kind: 'sha'` tip carries the
+input SHA in both fields. For a criss-cross,
+use the one best base Git selects with plain `merge-base a b` in that order.
+Keep the returned second tip and base together for the diff.
+
+Under the same bounds, `readFirstParent(commit, refs)` first proves the commit
+reachable from a named tip. It reads parent headers from the raw commit, marks
+merges and deepens until the first parent commit is available for snapshot and diff
+reads. Only a natural root returns `parent: null` and `root: true`, signalling an
+empty-tree base. A missing parent at the bound refuses with its oid and depth.
+
+With the 30-second tip budget, `resolveSourceRef(ref)` fetches a branch or tag at
+depth one. It returns the direct `oid` and the peeled `commit` from that fetch and
+refuses tags of trees or blobs. These three target reads use `ScanGitRead<T>` and
+are required on current hosts. Before resolving a target on an older worker, check
+`typeof ctx.host?.resolveSourceRef === 'function'` and likewise for each method the
+target needs. If a method is absent, fail clearly and request a worker upgrade.
+
 ### Scratch snapshots and bounded diffs
 
 `issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,
 `omissions`) for a commit already present in this task's scratch store. Objects reach
-scratch only through R3/R4 reads such as `isAncestor`; there is no direct fetch host
-service. That read must return before issuance: each call acquires its own non-reentrant
+scratch through `isAncestor` and the R5b reads `resolveSourceRef`, `resolveMergeBase`
+and `readFirstParent`. That read must return before issuance: each call acquires its own non-reentrant
 task section, and issuance never runs inside a scan callback. It returns the same
 `CommittedSnapshotRef` as HEAD issuance, with the same `SNAPSHOT_INVALID` refusal
 classes and inventory/materialization limits (256 MiB, 50,000 entries, 300 s).
@@ -1108,9 +1131,11 @@ commits must already be present, and no transport runs. Patches use `--unified=0
 empty tree; unexpected scratch `info/attributes` refuses the read. The live
 checkout's attributes and config are never read. Ready files include the raw patch,
 binary disclosure, all new-side `hunks` and old-side `removed` ranges, including
-zero-count anchors. Both sides use shared `parseDiffHunks`, without its presentation
+zero-count anchors for commit pairs. Both diff reads also accept the repository's
+empty-tree oid as the base for a root commit, in which case `removed` is empty.
+Both sides use shared `parseDiffHunks`, without its presentation
 layer's 20-range cap. A directory on either side returns `{path, status: 'not-a-file'}`;
-a path with no tree entry in either commit returns `{path, status: 'absent-in-both'}`;
+a path with no tree entry on either side returns `{path, status: 'absent-in-both'}`;
 gitlinks return their patches even without stored submodule commits, while missing blobs refuse. Other paths
 still return their results. File overflow returns `{path, status: 'too-large',
 bound: 'file_bytes', limit}` with no partial patch. Aggregate byte, path and time

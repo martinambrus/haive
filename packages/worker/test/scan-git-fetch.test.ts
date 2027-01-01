@@ -1157,3 +1157,426 @@ it.each(['fetch', 'merge-base'])(
     expect(run.mock.calls.some(([args]) => args.includes('ls-remote'))).toBe(false);
   },
 );
+
+it('R5b pins both fork tips and their base in one bounded fetch sequence', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const options = { ...binding(), refs: [branch(), branch('side')], deepenStep: 2 };
+    expect(await resolveMergeBase(w, options)).toEqual({
+      tips: [
+        { ...branch(), oid: commits[5], commit: commits[5] },
+        { ...branch('side'), oid: side, commit: side },
+      ],
+      base: commits[1],
+      depth: 5,
+    });
+    const fetches = spy.mock.calls.map(([args]) => args).filter((args) => args.includes('fetch'));
+    expect(fetches.map((args) => args[args.indexOf('fetch') + 1])).toEqual([
+      '--depth=1',
+      '--deepen=2',
+      '--deepen=2',
+    ]);
+    for (const args of fetches)
+      expect(args.slice(-2)).toEqual([
+        '+refs/heads/main:refs/scan/heads/main',
+        '+refs/heads/side:refs/scan/heads/side',
+      ]);
+  });
+});
+
+it('R5b pins a SHA and a branch in one named fetch sequence', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  const sha = commits[3]!;
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const options = { ...binding(), refs: [branch(), branch('side')], deepenStep: 2 };
+    expect(await resolveMergeBase(w, options, [sha, branch('side')])).toEqual({
+      tips: [
+        { kind: 'sha', oid: sha, commit: sha },
+        { ...branch('side'), oid: side, commit: side },
+      ],
+      base: commits[1],
+      depth: 5,
+    });
+    const fetches = spy.mock.calls.map(([args]) => args).filter((args) => args.includes('fetch'));
+    expect(fetches.map((args) => args[args.indexOf('fetch') + 1])).toEqual([
+      '--depth=1',
+      '--deepen=2',
+      '--deepen=2',
+    ]);
+    for (const args of fetches)
+      expect(args.slice(args.indexOf('--end-of-options') + 2)).toEqual([
+        '+refs/heads/main:refs/scan/heads/main',
+        '+refs/heads/side:refs/scan/heads/side',
+      ]);
+  });
+});
+
+it('R5b proves both SHA operands even when the borrowed store already has their base', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const options = { ...binding(), refs: [branch()], deepenStep: 1 };
+  const pair = [commits[4]!, commits[3]!] as const;
+  await use(async (w) => {
+    expect(await resolveMergeBase(w, options, pair)).toEqual({
+      tips: pair.map((oid) => ({ kind: 'sha', oid, commit: oid })),
+      base: pair[1],
+      depth: 3,
+    });
+    const side = git(binding().localPath, 'rev-parse', 'side');
+    await expect(resolveMergeBase(w, options, [pair[0], side])).rejects.toThrow(
+      `commit ${side} not reachable from named refs`,
+    );
+  });
+});
+
+it('R5b rejects abbreviated merge operands before Git', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn();
+  await expect(
+    resolveMergeBase({ run }, { ...binding(), refs: [branch()] }, [
+      branch(),
+      commits[2]!.slice(0, 8),
+    ]),
+  ).rejects.toThrow('invalid commit SHA');
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('R5b selects Git’s single merge base for a criss-cross and peels tag tips', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const source = binding().localPath;
+  const merge = (a: string, b: string) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      'HEAD^{tree}',
+      '-p',
+      a,
+      '-p',
+      b,
+      '-m',
+      'merge',
+    );
+  const left = merge('main', 'side');
+  const right = merge('side', 'main');
+  git(source, 'branch', 'left', left);
+  git(
+    source,
+    '-c',
+    'user.name=Fixture',
+    '-c',
+    'user.email=fixture@example.test',
+    'tag',
+    '-a',
+    'right',
+    right,
+    '-m',
+    'right',
+  );
+  expect(git(source, 'merge-base', '--all', left, right).split('\n')).toHaveLength(2);
+  const tag = { kind: 'tag' as const, name: 'right' };
+  const result = await use((w) =>
+    resolveMergeBase(w, { ...binding(), refs: [branch('left'), tag] }),
+  );
+  expect(result.base).toBe(git(source, 'merge-base', left, right));
+  expect(result.tips[1]).toEqual({ ...tag, oid: git(source, 'rev-parse', 'right'), commit: right });
+});
+
+it('R5b distinguishes an unreached fork from a misleading shallow base', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  misleadingMergeHistory();
+  await use(async (w) => {
+    const options = { ...binding(), maxDepth: 2 };
+    await expect(
+      resolveMergeBase(w, { ...options, refs: [branch(), branch('side')] }),
+    ).rejects.toThrow('depth 2: merge base not reachable');
+    await expect(
+      resolveMergeBase(w, { ...options, refs: [branch('left'), branch('right')] }),
+    ).rejects.toThrow('depth 2: merge base not proven across shallow history');
+  });
+});
+
+it('R5b names an unreadable shallow frontier object without leaking Git output', async () => {
+  misleadingMergeHistory();
+  await use(async (w) => {
+    const run = w.run.bind(w);
+    let missing: string | undefined;
+    vi.spyOn(w, 'run').mockImplementation((args, io) => {
+      if (args[0] === 'cat-file' && args[1] === 'commit') {
+        missing = args.at(-1);
+        return Promise.resolve({ code: 128, stdout: '', stderr: 'private' });
+      }
+      return run(args, io);
+    });
+    const result = await fetchScanRefs(w, {
+      ...binding(),
+      refs: [branch('left'), branch('right')],
+      until: { mergeBase: [0, 1] },
+      maxDepth: 2,
+    }).catch((e: Error) => e.message);
+    expect(missing).toMatch(/^[a-f0-9]{40}$/);
+    expect(result).toBe(
+      `Scan history refused missing object ${missing} at depth 2: not proven across shallow history`,
+    );
+  });
+});
+
+it('R5b refuses an exit-one diagnostic without an oid in complete history', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('--is-ancestor')) return { code: 1, stdout: '', stderr: 'private' };
+    const stdout = args.includes('--is-shallow-repository')
+      ? 'false'
+      : args[0] === 'rev-parse'
+        ? commits[5]!
+        : args.includes('-t')
+          ? 'commit'
+          : '';
+    return { code: 0, stdout, stderr: '' };
+  });
+  await expect(
+    isAncestor({ run }, { ...binding(), refs: [branch()] }, commits[3]!, commits[5]!),
+  ).rejects.toThrow(/^Scan history refused incomplete walk at depth 1$/);
+});
+
+it.each([true, false])(
+  'R5b treats exit one naming a missing parent as a failed ancestry walk (shallow %s)',
+  async (shallow) => {
+    const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+    const missing = commits[4]!;
+    let fetches = 0;
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+      if (args.includes('fetch')) fetches++;
+      if (args.includes('--is-ancestor') && fetches === 1)
+        return { code: 1, stdout: '', stderr: `private ${missing}` };
+      const stdout = args.includes('--is-shallow-repository')
+        ? String(shallow)
+        : args.includes('--count')
+          ? String(fetches)
+          : args[0] === 'rev-parse'
+            ? commits[5]!
+            : args.includes('-t')
+              ? 'commit'
+              : args.includes('--max-parents=0')
+                ? commits[0]!
+                : '';
+      return { code: 0, stdout, stderr: '' };
+    });
+    const result = isAncestor(
+      { run },
+      { ...binding(), refs: [branch()], maxDepth: 2 },
+      commits[3]!,
+      commits[5]!,
+    );
+    if (shallow) await expect(result).resolves.toMatchObject({ isAncestor: true, depth: 2 });
+    else
+      await expect(result).rejects.toThrow(
+        `Scan history refused missing object ${missing} at depth 1`,
+      );
+    expect(fetches).toBe(shallow ? 2 : 1);
+  },
+);
+
+it.each(['branch', 'tag'] as const)(
+  'R5b refuses a moved %s between deepen rounds',
+  async (kind) => {
+    const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+    let fetches = 0;
+    const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+      if (args.includes('fetch')) fetches++;
+      if (args[0] === 'merge-base') return { code: 1, stdout: '', stderr: '' };
+      const revision = args.at(-1)!;
+      const stdout = args.includes('--is-shallow-repository')
+        ? 'true'
+        : args.includes('--count')
+          ? '1'
+          : args[0] !== 'rev-parse'
+            ? ''
+            : revision === 'refs/scan/heads/main^{commit}'
+              ? commits[5]!
+              : kind === 'tag' && revision.endsWith('^{commit}')
+                ? commits[2]!
+                : commits[fetches]!;
+      return { code: 0, stdout, stderr: '' };
+    });
+    await expect(
+      resolveMergeBase(
+        { run },
+        { ...binding(), refs: [branch(), { kind, name: 'moving' }], maxDepth: 2 },
+      ),
+    ).rejects.toThrow('named ref moved at depth 2');
+  },
+);
+
+it('R5b refuses a missing merge-base object even when Git exits one', async () => {
+  const missing = commits[3]!;
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args[0] === 'merge-base')
+      return { code: 1, stdout: '', stderr: `error: Could not read ${missing}` };
+    const stdout = args.includes('--is-shallow-repository')
+      ? 'true'
+      : args.includes('--count')
+        ? '1'
+        : args[0] === 'rev-parse'
+          ? commits[5]!
+          : '';
+    return { code: 0, stdout, stderr: '' };
+  });
+  await expect(
+    fetchScanRefs(
+      { run },
+      { ...binding(), refs: [branch(), branch('side')], until: { mergeBase: [0, 1] }, maxDepth: 1 },
+    ),
+  ).rejects.toThrow(`missing object ${missing} at depth 1`);
+});
+
+it.each([2, 3])(
+  'R5b deepens through a named ref for a missing first parent with depth bound %i',
+  async (maxDepth) => {
+    const { readFirstParent } = await import('../src/repo/scan-git-ancestry.js');
+    const borrowed = path.join(root, 'borrowed');
+    git(root, 'clone', '--depth=1', `file://${binding().localPath}`, borrowed);
+    const target = commits[4]!;
+    const parent = commits[3]!;
+    const options = { ...binding(), repositoryRoot: borrowed, refs: [branch()], deepenStep: 1 };
+    await workspace.withScanGitWorkspace(
+      { userId: 'owner', taskId, repositoryRoot: borrowed },
+      async (w) => {
+        const spy = vi.spyOn(w, 'run');
+        const result = readFirstParent(w, { ...options, maxDepth }, target);
+        if (maxDepth === 2) {
+          await expect(result).rejects.toThrow(`missing object ${parent} at depth 2`);
+          return;
+        }
+        expect(await result).toEqual({
+          commit: target,
+          parent,
+          merge: false,
+          root: false,
+          depth: 3,
+        });
+        expect((await w.run(['cat-file', '-t', parent])).stdout.trim()).toBe('commit');
+        for (const [args] of spy.mock.calls.filter(([a]) => a.includes('fetch'))) {
+          expect(args.slice(args.indexOf('--end-of-options') + 2)).toEqual([
+            '+refs/heads/main:refs/scan/heads/main',
+          ]);
+          expect(args).not.toContain('--unshallow');
+        }
+      },
+    );
+  },
+);
+
+it('R5b keeps the first merge parent and ignores parent-looking message lines on a root', async () => {
+  const { readFirstParent } = await import('../src/repo/scan-git-ancestry.js');
+  const source = binding().localPath;
+  const node = (...args: string[]) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      'HEAD^{tree}',
+      '-m',
+      `parent ${commits[3]}`,
+      ...args,
+    );
+  const first = node();
+  const merge = node('-p', first, '-p', 'main');
+  git(source, 'branch', 'merged', merge);
+  await use(async (w) => {
+    const options = { ...binding(), refs: [branch('merged')], deepenStep: 1 };
+    expect(await readFirstParent(w, options, merge)).toMatchObject({
+      commit: merge,
+      parent: first,
+      merge: true,
+      root: false,
+    });
+    expect(await readFirstParent(w, options, first)).toMatchObject({
+      commit: first,
+      parent: null,
+      merge: false,
+      root: true,
+    });
+  });
+});
+
+it('R5b refuses an unreachable borrowed commit and invalid typed SHAs', async () => {
+  const { readFirstParent } = await import('../src/repo/scan-git-ancestry.js');
+  const options = { ...binding(), refs: [branch()] };
+  const run = vi.fn();
+  await expect(readFirstParent({ run }, options, '--bad')).rejects.toThrow('SHA');
+  expect(run).not.toHaveBeenCalled();
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  await expect(use((w) => readFirstParent(w, options, side))).rejects.toThrow(
+    `commit ${side} not reachable from named refs`,
+  );
+  await expect(
+    use((w) => readFirstParent(w, { ...options, maxDepth: 1 }, commits[3]!)),
+  ).rejects.toThrow(`depth 1: commit ${commits[3]} reachability not proven across shallow history`);
+});
+
+it('R5b preserves direct tag oids and peels commits from a single depth-one fetch per ref', async () => {
+  const { resolveSourceRef } = await import('../src/repo/scan-git-ancestry.js');
+  const source = binding().localPath;
+  const tag = (name: string) => ({ kind: 'tag' as const, name });
+  git(source, 'tag', 'light', commits[2]!);
+  const oid = git(source, 'rev-parse', 'release');
+  expect(oid).not.toBe(commits[2]);
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    expect(await resolveSourceRef(w, binding(), tag('release'))).toEqual({
+      ...tag('release'),
+      oid,
+      commit: commits[2],
+    });
+    expect(await resolveSourceRef(w, binding(), tag('light'))).toEqual({
+      ...tag('light'),
+      oid: commits[2],
+      commit: commits[2],
+    });
+    expect(await resolveSourceRef(w, binding(), branch('+topic'))).toEqual({
+      ...branch('+topic'),
+      oid: commits[3],
+      commit: commits[3],
+    });
+    const fetches = spy.mock.calls.filter(([args]) => args.includes('fetch'));
+    expect(fetches).toHaveLength(3);
+    for (const [args] of fetches) expect(args).toContain('--depth=1');
+    expect(spy.mock.calls.some(([args]) => args.includes('ls-remote'))).toBe(false);
+  });
+});
+
+it('R5b refuses option-shaped names before Git and tree and blob tags at commit peeling', async () => {
+  const { resolveSourceRef } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn();
+  await expect(resolveSourceRef({ run }, binding(), branch('--bad'))).rejects.toThrow('ref');
+  expect(run).not.toHaveBeenCalled();
+  const source = binding().localPath;
+  git(source, 'tag', 'blob', git(source, 'hash-object', '-w', '.git/HEAD'));
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    for (const name of ['tree', 'blob']) {
+      await expect(resolveSourceRef(w, binding(), { kind: 'tag', name })).rejects.toThrow(
+        'not a commit',
+      );
+    }
+    const revisions = spy.mock.calls
+      .filter(([args]) => args.includes('--verify'))
+      .map(([args]) => args.at(-1));
+    expect(revisions).toEqual(
+      ['tree', 'blob'].flatMap((name) => [
+        `refs/scan/tags/${name}`,
+        `${git(source, 'rev-parse', name)}^{commit}`,
+      ]),
+    );
+  });
+});

@@ -1,4 +1,14 @@
-import type { ScanSourceRef, ScanSourceRefs, ScanAncestry } from '@haive/shared/step';
+import type {
+  ScanRef,
+  ScanResolvedRef,
+  ScanSourceRef,
+  ScanSourceRefs,
+  ScanMergeBase,
+  ScanMergeOperand,
+  ScanMergeTip,
+  ScanFirstParent,
+  ScanAncestry,
+} from '@haive/shared/step';
 import {
   checkedRef,
   fetchScanRefs,
@@ -99,4 +109,62 @@ export async function isAncestor(
   });
   if (ancestry === undefined) throw new ScanGitRefusalError('Scan ancestry proof did not complete');
   return { ancestor, descendant, isAncestor: ancestry, depth };
+}
+
+function resolvedRef({
+  kind,
+  name,
+  oid,
+  sha,
+}: Awaited<ReturnType<typeof fetchScanRefs>>['tips'][number]): ScanResolvedRef {
+  return { kind, name, oid, commit: sha };
+}
+
+export async function resolveMergeBase(
+  workspace: ScanGitWorkspace,
+  options: ScanFetchOptions,
+  operands: readonly ScanMergeOperand[] = options.refs,
+): Promise<ScanMergeBase> {
+  if (operands.length !== 2) throw new ScanGitRefusalError('Scan merge base requires two operands');
+  const refs = [...options.refs];
+  // A named operand can also supply history for a SHA. Fetch its destination only once.
+  const select = (operand: ScanMergeOperand) => {
+    if (typeof operand === 'string') return operand;
+    const index = refs.findIndex((ref) => ref.kind === operand.kind && ref.name === operand.name);
+    return index < 0 ? refs.push(operand) - 1 : index;
+  };
+  const pair = [select(operands[0]!), select(operands[1]!)] as const;
+  const { tips, base, depth } = await fetchScanRefs(workspace, {
+    ...options,
+    refs,
+    until: { mergeBase: pair },
+  });
+  if (!base) throw new ScanGitRefusalError('Scan merge base proof did not complete');
+  const tip = (operand: number | string): ScanMergeTip =>
+    typeof operand === 'string'
+      ? { kind: 'sha', oid: operand, commit: operand }
+      : resolvedRef(tips[operand]!);
+  return { tips: [tip(pair[0]), tip(pair[1])], base, depth };
+}
+
+export async function readFirstParent(
+  workspace: ScanGitWorkspace,
+  options: ScanFetchOptions,
+  commit: string,
+): Promise<ScanFirstParent> {
+  const { depth, firstParent } = await fetchScanRefs(workspace, {
+    ...options,
+    until: { commit, firstParent: true },
+  });
+  if (!firstParent) throw new ScanGitRefusalError('Scan first parent read did not complete');
+  return { commit, ...firstParent, depth };
+}
+
+export async function resolveSourceRef(
+  workspace: ScanGitWorkspace,
+  options: ScanSourceOptions,
+  ref: ScanRef,
+): Promise<ScanResolvedRef> {
+  const { tips } = await fetchScanRefs(workspace, { ...options, refs: [ref] });
+  return resolvedRef(tips[0]!);
 }

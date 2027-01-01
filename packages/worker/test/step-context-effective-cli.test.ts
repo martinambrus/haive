@@ -14,7 +14,7 @@ const providers = [
 ];
 
 describe('the CLI a step context carries for a task', () => {
-  it('supplies exactly the fifteen host capabilities on a production context', async () => {
+  it('supplies exactly the eighteen host capabilities on a production context', async () => {
     const ctx = await realStepContext({ cliProviderId: null });
     expect(Object.keys(ctx.host ?? {}).sort()).toEqual([
       'assertStepOwnership',
@@ -27,10 +27,13 @@ describe('the CLI a step context carries for a task', () => {
       'loadPreviousStepOutput',
       'loadRoleOutput',
       'loadUnactedInsights',
+      'readFirstParent',
       'readReviewDiff',
       'readScanLineDiff',
       'readScanTreeDiff',
       'readSnapshotFile',
+      'resolveMergeBase',
+      'resolveSourceRef',
       'resolveSourceTip',
     ]);
   });

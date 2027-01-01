@@ -1,6 +1,13 @@
 import { withScanGitWorkspace, ScanGitRefusalError } from '../repo/scan-git-workspace.js';
 import { readScanTreeDiff, readScanLineDiff, SCAN_DIFF_LIMITS } from '../repo/scan-git-reads.js';
-import { listSourceRefs, resolveSourceTip, isAncestor } from '../repo/scan-git-ancestry.js';
+import {
+  readFirstParent,
+  resolveMergeBase,
+  listSourceRefs,
+  resolveSourceRef,
+  resolveSourceTip,
+  isAncestor,
+} from '../repo/scan-git-ancestry.js';
 import {
   SCAN_FETCH_TIMEOUT_MS,
   ScanGitTimeoutError,
@@ -8,7 +15,7 @@ import {
   SCAN_FETCH_DEEPEN_STEP,
   type ScanFetchOptions,
 } from '../repo/scan-git-fetch.js';
-import type { ScanGitRead } from '@haive/shared/step';
+import type { ScanGitRead, ScanRef } from '@haive/shared/step';
 import { loadModuleRoleOutput } from './module-role-read.js';
 import path from 'node:path';
 import { parseCommittedSnapshotRef } from '@haive/shared';
@@ -53,6 +60,10 @@ export class StepHostBindingError extends Error {
   }
 }
 
+function captureRef({ kind, name }: ScanRef): ScanRef {
+  return { kind, name };
+}
+
 export function createStepHostServices(
   context: StepContext,
   registry: Pick<StepRegistry, 'get'> = stepRegistry,
@@ -85,8 +96,7 @@ export function createStepHostServices(
       workspace: import('../repo/scan-git-workspace.js').ScanGitWorkspace,
       source: Omit<ScanFetchOptions, 'refs'>,
     ) => Promise<T>,
-    ancestry = false,
-    readBudget = SCAN_FETCH_TIMEOUT_MS,
+    read: 'ancestry' | 'merge-base' | 'first-parent' | 'source ref' | 'diff' | 'git' = 'git',
   ): Promise<ScanGitRead<T>> {
     return hostCall(ctx, async () => {
       const { task } = await verifyIdentity();
@@ -113,18 +123,21 @@ export function createStepHostServices(
             checkHostCancellation(ctx);
             // Start after acquisition: snapshot issuance can hold this section for 300 s.
             // Initial fetch plus 20 deepen steps: 21 command budgets (630 s).
-            const budget = ancestry
+            const history = read === 'ancestry' || read === 'merge-base' || read === 'first-parent';
+            const budget = history
               ? SCAN_FETCH_TIMEOUT_MS *
                 (1 + Math.ceil((SCAN_FETCH_MAX_DEPTH - 1) / SCAN_FETCH_DEEPEN_STEP))
-              : readBudget;
+              : read === 'diff'
+                ? SCAN_DIFF_LIMITS.timeoutMs
+                : SCAN_FETCH_TIMEOUT_MS;
             const clock = new AbortController();
             let depth = 0;
             const timeoutReason = () =>
-              ancestry
-                ? `Scan ancestry read timed out at depth ${depth}`
-                : readBudget !== SCAN_FETCH_TIMEOUT_MS
-                  ? `Scan diff exceeded time bound ${readBudget} ms`
-                  : 'Scan git read timed out';
+              read === 'diff'
+                ? `Scan diff exceeded time bound ${budget} ms`
+                : read === 'git'
+                  ? 'Scan git read timed out'
+                  : `Scan ${read} read timed out at depth ${depth}`;
             let expire!: () => void;
             const expired = new Promise<never>((_, reject) => {
               expire = () => reject(new ScanGitRefusalError(timeoutReason()));
@@ -250,8 +263,7 @@ export function createStepHostServices(
             },
             captured,
           ),
-        false,
-        SCAN_DIFF_LIMITS.timeoutMs,
+        'diff',
       );
     },
     readScanLineDiff(input) {
@@ -271,8 +283,7 @@ export function createStepHostServices(
             },
             captured,
           ),
-        false,
-        SCAN_DIFF_LIMITS.timeoutMs,
+        'diff',
       );
     },
     listSourceRefs() {
@@ -282,11 +293,32 @@ export function createStepHostServices(
       const name = branch;
       return scanRead((w, source) => resolveSourceTip(w, source, name));
     },
+    resolveSourceRef(ref) {
+      const captured = captureRef(ref);
+      return scanRead((w, source) => resolveSourceRef(w, source, captured), 'source ref');
+    },
+    resolveMergeBase(operands, refs = []) {
+      const pair = operands.map((operand) =>
+        typeof operand === 'string' ? operand : captureRef(operand),
+      );
+      const captured = refs.map(captureRef);
+      return scanRead(
+        (w, source) => resolveMergeBase(w, { ...source, refs: captured }, pair),
+        'merge-base',
+      );
+    },
+    readFirstParent(commit, refs) {
+      const captured = refs.map(captureRef);
+      return scanRead(
+        (w, source) => readFirstParent(w, { ...source, refs: captured }, commit),
+        'first-parent',
+      );
+    },
     isAncestor(ancestor, descendant, refs) {
-      const captured = refs.map((r) => ({ kind: r.kind, name: r.name }));
+      const captured = refs.map(captureRef);
       return scanRead(
         (w, source) => isAncestor(w, { ...source, refs: captured }, ancestor, descendant),
-        true,
+        'ancestry',
       );
     },
     loadFixLoopDiagnosis() {

@@ -25,6 +25,9 @@ vi.mock('../src/repo/scan-git-ancestry.js', () => ({
     name,
     oid: 'a'.repeat(40),
   })),
+  resolveMergeBase: vi.fn(),
+  readFirstParent: vi.fn(),
+  resolveSourceRef: vi.fn(),
   isAncestor: vi.fn(async (_w, _source, ancestor, descendant) => ({
     ancestor,
     descendant,
@@ -75,6 +78,75 @@ function setup() {
   } as unknown as StepContext;
   return { ctx, task, repo, controller, host: createStepHostServices(ctx) };
 }
+it('R5b captures both merge-base refs and returns a bounded refusal', async () => {
+  const refs = [
+    { kind: 'branch', name: 'main' },
+    { kind: 'tag', name: 'release' },
+  ] as const;
+  const first = { ...refs[0], name: 'main' };
+  vi.mocked(reads.resolveMergeBase).mockRejectedValueOnce(new ScanGitRefusalError('depth 2'));
+  const pending = setup().host.resolveMergeBase([first, refs[1]]);
+  first.name = 'changed';
+  expect(await pending).toEqual({ ok: false, reason: 'depth 2' });
+  expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]![2]).toEqual(refs);
+});
+
+it('R5b captures merge-base operands and supporting refs before ownership checks', async () => {
+  const ref = { kind: 'branch' as const, name: 'main' };
+  const other = { kind: 'branch' as const, name: 'side' };
+  const sha = 'a'.repeat(64);
+  vi.mocked(reads.resolveMergeBase).mockRejectedValueOnce(new ScanGitRefusalError('depth 1'));
+  const pending = setup().host.resolveMergeBase([sha, other], [ref]);
+  ref.name = other.name = 'changed';
+  await pending;
+  expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]!.slice(1)).toEqual([
+    expect.objectContaining({ refs: [{ kind: 'branch', name: 'main' }] }),
+    [sha, { kind: 'branch', name: 'side' }],
+  ]);
+});
+
+it('R5b binds first-parent reads to the captured refs and reports timeout depth', async () => {
+  const ref = { kind: 'branch' as const, name: 'main' };
+  const commit = 'a'.repeat(40);
+  vi.mocked(reads.readFirstParent).mockImplementationOnce(async (_w, options) => {
+    options.onDepth?.(51);
+    throw new ScanGitTimeoutError('Scan fetch timed out');
+  });
+  const pending = setup().host.readFirstParent(commit, [ref]);
+  ref.name = 'changed';
+  expect(await pending).toEqual({
+    ok: false,
+    reason: 'Scan first-parent read timed out at depth 51',
+  });
+  expect(vi.mocked(reads.readFirstParent).mock.calls[0]!.slice(1)).toEqual([
+    expect.objectContaining({ refs: [{ kind: 'branch', name: 'main' }] }),
+    commit,
+  ]);
+});
+
+it('R5b identifies a command timeout during source ref resolution', async () => {
+  vi.mocked(reads.resolveSourceRef).mockRejectedValueOnce(
+    new ScanGitTimeoutError('Scan fetch timed out'),
+  );
+  expect(await setup().host.resolveSourceRef({ kind: 'branch', name: 'main' })).toEqual({
+    ok: false,
+    reason: 'Scan source ref read timed out at depth 0',
+  });
+});
+
+it('R5b captures the source ref before awaiting ownership and keeps the peeled commit', async () => {
+  const ref = { kind: 'tag' as const, name: 'release' };
+  const value = { ...ref, oid: 'a'.repeat(40), commit: 'b'.repeat(40) };
+  vi.mocked(reads.resolveSourceRef).mockResolvedValueOnce(value);
+  const pending = setup().host.resolveSourceRef(ref);
+  ref.name = 'changed';
+  expect(await pending).toEqual({ ok: true, value });
+  expect(vi.mocked(reads.resolveSourceRef).mock.calls[0]![2]).toEqual({
+    kind: 'tag',
+    name: 'release',
+  });
+});
+
 it('binds all reads to the captured task and stored source, including credentials', async () => {
   const f = setup();
   f.ctx.taskId = randomUUID();
@@ -140,25 +212,36 @@ it('starts the aggregate clock only after scratch acquisition', async () => {
     vi.useRealTimers();
   }
 });
-it('gives ancestry 21 command budgets and reports timeout depth', async () => {
+it.each([
+  ['isAncestor', 'ancestry'],
+  ['resolveMergeBase', 'merge-base'],
+  ['readFirstParent', 'first-parent'],
+] as const)('gives %s 21 command budgets and reports timeout depth', async (method, label) => {
   vi.useFakeTimers();
-  vi.mocked(reads.isAncestor).mockImplementationOnce(async (_w, options) => {
-    options.onDepth?.(151);
-    return new Promise(() => {});
-  });
   try {
-    const pending = setup().host.isAncestor('a'.repeat(40), 'b'.repeat(40), [
-      { kind: 'branch', name: 'main' },
-    ]);
-    await vi.waitFor(() => expect(reads.isAncestor).toHaveBeenCalled());
+    vi.mocked(reads[method]).mockImplementationOnce(async (_w, options) => {
+      options.onDepth?.(151);
+      return new Promise<never>(() => {});
+    });
+    const { host } = setup();
+    const ref = { kind: 'branch', name: 'main' } as const;
+    const sha = 'a'.repeat(40);
+    const pending =
+      method === 'isAncestor'
+        ? host.isAncestor(sha, 'b'.repeat(40), [ref])
+        : method === 'resolveMergeBase'
+          ? host.resolveMergeBase([ref, ref])
+          : host.readFirstParent(sha, [ref]);
     const settled = vi.fn();
     void pending.then(settled);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads[method]).toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(629_999);
     expect(settled).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(600_000);
-    expect(await pending).toEqual({
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toHaveBeenCalledWith({
       ok: false,
-      reason: 'Scan ancestry read timed out at depth 151',
+      reason: `Scan ${label} read timed out at depth 151`,
     });
   } finally {
     vi.useRealTimers();
@@ -242,6 +325,7 @@ it('runs real diff reads through the owner-bound signal wrapper and rejects fore
   vi.mocked(diffReads.readScanLineDiff).mockImplementation(actual.readScanLineDiff);
   const run = vi.fn(async (args: string[], io?: { signal?: AbortSignal }) => {
     expect(io?.signal).toBeInstanceOf(AbortSignal);
+    if (args.includes('hash-object')) return { code: 0, stderr: '', stdout: 'c'.repeat(40) };
     return { code: 0, stderr: '', stdout: args.includes('cat-file') ? 'commit\n' : 'M\0text\0' };
   });
   vi.mocked(withScanGitWorkspace).mockImplementation(async (_o, use) => use({ run }));

@@ -174,6 +174,46 @@ it('lists plain added, modified, deleted paths and refuses complete-list bounds'
     'bound',
   );
 });
+const emptyTree = () =>
+  execFileSync('git', ['hash-object', '-t', 'tree', '--stdin'], {
+    cwd: template,
+    input: '',
+    encoding: 'utf8',
+  }).trim();
+
+it('diffs every path and line of a root commit against the empty tree', async () => {
+  const empty = emptyTree();
+  const input = { base: empty, target: base };
+  const paths = ['gone', 'nested/file', 'text'];
+  await use(async (w) => {
+    expect(await readScanTreeDiff(w, input)).toEqual(
+      paths.map((path) => ({ path, status: 'added' })),
+    );
+    expect(await readScanLineDiff(w, { ...input, paths })).toMatchObject(
+      paths.map((path) => ({
+        path,
+        status: 'ready',
+        hunks: [{ start: 1, count: path === 'text' ? 100 : 1 }],
+        removed: [],
+      })),
+    );
+  });
+});
+
+it('refuses other tree bases and even the empty tree as a target', async () => {
+  const empty = emptyTree();
+  const tree = git(template, 'rev-parse', `${base}^{tree}`);
+  await use(async (w) => {
+    for (const input of [
+      { base: tree, target },
+      { base, target: empty },
+    ]) {
+      await expect(readScanTreeDiff(w, input)).rejects.toThrow('commit');
+      await expect(readScanLineDiff(w, { ...input, paths: ['text'] })).rejects.toThrow('commit');
+    }
+  });
+});
+
 it('ignores binary attributes, retains >20 new/removed ranges and names per-file/total limits', async () => {
   const scan = path.join(root, scope.userId, '_scratch', scope.taskId, 'scan.git');
   git(scan, 'update-ref', 'HEAD', target);

@@ -1063,6 +1063,25 @@ export interface ScanRef {
 export interface ScanSourceRef extends ScanRef {
   oid: string;
 }
+export interface ScanResolvedRef extends ScanSourceRef {
+  /** The direct oid can name a tag object. This oid always names its peeled commit. */
+  commit: string;
+}
+export type ScanMergeOperand = ScanRef | string;
+export type ScanMergeTip = ScanResolvedRef | { kind: 'sha'; oid: string; commit: string };
+export interface ScanMergeBase {
+  /** Tips follow caller order. A SHA is its own direct oid and commit. */
+  tips: [ScanMergeTip, ScanMergeTip];
+  base: string;
+  depth: number;
+}
+export interface ScanFirstParent {
+  commit: string;
+  parent: string | null;
+  root: boolean;
+  merge: boolean;
+  depth: number;
+}
 export interface ScanAncestry {
   ancestor: string;
   descendant: string;
@@ -1078,6 +1097,7 @@ export interface ScanSourceRefs {
 }
 
 export interface ScanDiffInput {
+  /** A commit oid or the repository's empty-tree oid for a root diff. The target must be a commit. */
   base: string;
   target: string;
   timeoutMs?: number;
@@ -1114,19 +1134,30 @@ export interface ScanSnapshot {
 }
 
 export interface StepHostServices {
-  /** Commit already present in this task's scan store through R3/R4 reads such as isAncestor.
-   * No direct fetch service is exposed; call after the read returns. HEAD refs keep the original reader.
+  /** Call after isAncestor, resolveSourceRef, resolveMergeBase or readFirstParent has brought
+   * the commit into this task's scan store. HEAD refs keep the original reader.
    * Throws the same SNAPSHOT_INVALID refusals as issueHeadSnapshot. */
   issueScanSnapshot(commitOid: string): Promise<ScanSnapshot>;
   /** Complete plain-path changes, rename detection disabled. Named bound refusals, no partial list. */
   readScanTreeDiff(input: ScanTreeDiffInput): Promise<ScanGitRead<ScanTreeChange[]>>;
   /** Raw bounded patches and uncapped +/- hunks. Per-path not-a-file, absent-in-both and
    * too-large statuses are explicit; aggregate overflow refuses. Absence means no tree entry
-   * in either commit; gitlinks retain patches without local commits, and missing blobs refuse. */
+   * on either side. Gitlinks retain patches without local commits, and missing blobs refuse. */
   readScanLineDiff(input: ScanLineDiffInput): Promise<ScanGitRead<ScanLineDiff[]>>;
   /** Task-bound source reads. Refusals leave ref picker fields available for free text. */
   listSourceRefs(): Promise<ScanGitRead<ScanSourceRefs>>;
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
+  /** Fetch a branch or tag at depth one. A tag that does not peel to a commit is refused. */
+  resolveSourceRef(ref: ScanRef): Promise<ScanGitRead<ScanResolvedRef>>;
+  /** One bounded fetch pins both tips and Git's single merge-base choice together.
+   * Each full commit SHA must be reachable from a named operand or a supporting ref. */
+  resolveMergeBase(
+    operands: readonly [ScanMergeOperand, ScanMergeOperand],
+    refs?: readonly ScanRef[],
+  ): Promise<ScanGitRead<ScanMergeBase>>;
+  /** The commit must be reachable through the named refs. A null parent means a natural
+   * root (diff against the empty tree). Otherwise the first parent is available in scratch. */
+  readFirstParent(commit: string, refs: readonly ScanRef[]): Promise<ScanGitRead<ScanFirstParent>>;
   /** Named refs supply bounded history; oids are immutable operands, never re-resolved names. */
   isAncestor(
     ancestor: string,
