@@ -34,7 +34,6 @@ import {
   CLI_PROVIDER_CATALOG,
 } from '@haive/shared';
 import { agentFilePath } from '@haive/shared/project-state';
-import { cliAdapterRegistry } from '../../../cli-adapters/registry.js';
 import type { CliProviderName } from '../../../cli-adapters/types.js';
 import { mcpSettingsFileContent } from '../../../sandbox/mcp-config.js';
 import { readAgentRulesOverrideRaw } from '../../_agent-rules-override.js';
@@ -642,7 +641,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
 
     const rulesFiles = new Set<string>();
     for (const p of cliProviders) {
-      const adapter = cliAdapterRegistry.get(p.name);
+      const adapter = CLI_PROVIDER_CATALOG[p.name];
       rulesFiles.add(adapter.rulesFile);
       if (adapter.rulesFileMode === 'import') {
         rulesFiles.add(adapter.rulesFile);
@@ -1152,7 +1151,7 @@ export const generateFilesStep: StepDefinition<GenerateFilesDetect, GenerateFile
       : null;
     const rulesPlan = planRulesFiles(
       detected.cliProviders.map((p) => {
-        const adapter = cliAdapterRegistry.get(p.name);
+        const adapter = CLI_PROVIDER_CATALOG[p.name];
         return { rulesFile: adapter.rulesFile, rulesFileMode: adapter.rulesFileMode };
       }),
       agentRulesOverride,

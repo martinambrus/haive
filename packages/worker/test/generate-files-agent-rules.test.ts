@@ -103,6 +103,15 @@ const regionOnDisk = async (): Promise<string | null> =>
   );
 
 describe('generateFilesStep.apply — the rules region', () => {
+  it('writes native AGENTS.md rules for an enabled Muse Code row without an adapter', async () => {
+    const out = await apply(
+      ctx(rulesOverrideDb('- native rule').db),
+      detect([{ name: 'muse-code' }]),
+    );
+    expect(await regionOnDisk()).toContain('- native rule');
+    expect(out.agentRulesOverride).toBe('- native rule');
+  });
+
   it('writes the override the repository holds, and returns it', async () => {
     const out = await apply(
       ctx(rulesOverrideDb('- the repository rule').db),

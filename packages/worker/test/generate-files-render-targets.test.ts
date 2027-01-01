@@ -107,6 +107,12 @@ const GROK = (lsp: boolean) => target('.grok/agents', 'markdown', lsp);
 const ANTIGRAVITY = (lsp: boolean) => target('.agents/agents', 'markdown', lsp);
 
 describe('07 detect: agent targets and enabled providers', () => {
+  it('retains the native rules metadata for an enabled Muse Code row without an adapter', async () => {
+    const out = await derive(on('muse-code'), null);
+    expect(out.enabledCliProviders).toEqual(listed('muse-code'));
+    expect(out.agentTargets).toEqual([]);
+  });
+
   it('gives the providers that share an agents directory one target, and lists each of them', async () => {
     const two = await derive(on('claude-code', 'zai'), LANGUAGES);
     expect(two.agentTargets).toEqual([CLAUDE(true)]);
