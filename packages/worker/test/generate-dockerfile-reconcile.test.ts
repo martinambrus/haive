@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import type { FormValues } from '@haive/shared';
-import { generateDockerfileStep } from '../src/step-engine/steps/env-replicate/02-generate-dockerfile.js';
+import {
+  generateDockerfileStep,
+  renderDockerfile,
+} from '../src/step-engine/steps/env-replicate/02-generate-dockerfile.js';
 import type { GenerateDockerfileDetect } from '../src/step-engine/steps/env-replicate/02-generate-dockerfile.js';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 
@@ -94,6 +97,35 @@ describe('02 saved PHP Dockerfiles', () => {
       '',
     ].join('\r\n');
     await checkBoth(body, body.replace('php7.4-cli', 'php7.4-cli php7.4-pgsql'));
+  });
+
+  it('leaves a PHP image with its own extension installer alone', async () => {
+    const body =
+      'FROM php:7.4-cli\nRUN apt install php7.4-cli\nRUN docker-php-ext-install pdo_pgsql';
+    await checkBoth(body, body);
+  });
+
+  it('leaves an apt PHP body alone when no database is declared', async () => {
+    await checkBoth(old, old, { runtimes: ['php'], versions: { php: '7.4' } });
+  });
+
+  it('keeps the extra RUN in a hand-edited apt body and adds only the driver', async () => {
+    const body = old + '\nRUN echo custom > /etc/custom\n';
+    await checkBoth(body, body.replace('php7.4-cli', 'php7.4-cli php7.4-pgsql'));
+  });
+
+  it('uses the declared PHP version even when extraPackages installs another CLI first', async () => {
+    const deps = { ...declaredDeps, versions: { php: '8.3' }, extraPackages: ['php8.1-cli'] };
+    const body = renderDockerfile('ubuntu:24.04', deps);
+    expect(body).toMatch(/php8\.1-cli[\s\S]*php8\.3-cli.*php8\.3-pgsql/);
+    expect(await checkBoth(body, body, deps)).toEqual([]);
+    const stale = body.replace(' php8.3-pgsql', '');
+    await checkBoth(stale, stale.replace('php8.3-cli', 'php8.3-cli php8.3-pgsql'), deps);
+  });
+
+  it('accepts an unversioned driver installed separately', async () => {
+    const body = old + '\nRUN apt install php-pgsql';
+    await checkBoth(body, body);
   });
 
   it.each([
