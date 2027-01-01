@@ -1,3 +1,4 @@
+import { assertMuseCodeDispatchAvailable } from './muse-code-availability.js';
 import { lspProviderIdentity } from '../lsp/composed-evidence.js';
 import {
   composedLspAllowedSet,
@@ -424,6 +425,19 @@ export async function resolveTaskDispatch(
   cache?: SnapshotDispatchCache,
   personaBudget = MAX_PERSONA_BODY_BYTES,
 ): Promise<DispatchPlan> {
+  const availableProviders: CliProviderRecord[] = [];
+  for (const provider of req.providers) {
+    if (provider.name === 'muse-code') {
+      try {
+        await assertMuseCodeDispatchAvailable(db, taskId, provider.id);
+      } catch (err) {
+        if (provider.id === req.preferredProviderId) throw err;
+        continue;
+      }
+    }
+    availableProviders.push(provider);
+  }
+  req = { ...req, providers: availableProviders };
   const snapshots = await resolveTaskCommittedSnapshots(db, taskId, req, undefined, cache);
   const clamped = snapshots
     ? {

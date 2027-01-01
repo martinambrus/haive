@@ -89,6 +89,7 @@ const ENABLED = {
   antigravity: { name: 'antigravity', rulesFile: 'AGENTS.md', rulesFileMode: 'native' },
   ollama: { name: 'ollama', rulesFile: 'CLAUDE.md', rulesFileMode: 'import' },
   muse: { name: 'muse', rulesFile: 'CLAUDE.md', rulesFileMode: 'import' },
+  'muse-code': { name: 'muse-code', rulesFile: 'AGENTS.md', rulesFileMode: 'native' },
   grok: { name: 'grok', rulesFile: 'AGENTS.md', rulesFileMode: 'native' },
   openrouter: { name: 'openrouter', rulesFile: 'CLAUDE.md', rulesFileMode: 'import' },
 } as const satisfies Record<CliProviderName, object>;

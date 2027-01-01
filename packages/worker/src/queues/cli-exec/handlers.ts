@@ -1,3 +1,4 @@
+import { assertMuseCodeDispatchAvailable } from '../../orchestrator/muse-code-availability.js';
 import { toolFailureDetails } from '../../tool-output-error.js';
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
@@ -444,6 +445,9 @@ async function admitCliExecJob(
 ): Promise<ExecutionOutcome | void> {
   const before = await readCliInvocation(db, payload.invocationId);
   if (!before?.row) return before?.outcome;
+  if (before.row.cliProvider?.name === 'muse-code') {
+    await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
+  }
   // Checked before the fence too, so a dead task never holds a slot through an hour's wait.
   if (await endedForDeadTask(db, before.row)) return;
 

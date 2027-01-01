@@ -64,7 +64,9 @@ describe('approved runtime plan', () => {
     const runtime = runtimeDocumentSchema.parse(s.runtime);
     runtime.transport = transport;
     if (transport === 'gemini') runtime.limits.helperCount = 1;
-    const cli = egressProfile(transport).adapter as CliProviderName;
+    const cli = runtimeDocumentSchema.shape.contestant.shape.provider.shape.name.parse(
+      egressProfile(transport).adapter,
+    );
     runtime.contestant.provider.name = cli;
     runtime.contestant.transportPolicy.mcp = 'inherit';
     runtime.contestant.transportPolicy.nativeWebDenied = false;
