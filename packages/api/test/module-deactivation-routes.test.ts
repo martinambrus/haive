@@ -230,6 +230,15 @@ describe('/m/<id> Cache-Control', () => {
     expect(res.headers['cache-control']).toBe('private, max-age=60');
   });
 });
+describe('mountModules on an app that has served a request', () => {
+  it('adds nothing for a call without route modules', async () => {
+    const app = new Hono<AppEnv>().get('/ping', (c) => c.text('ok'));
+    expect((await app.request('/ping')).status).toBe(200);
+    await expect(mountModules(app, [], { db: {} as Database })).resolves.toEqual([]);
+    expect((await app.request('/m/alpha/x')).headers.get('Cache-Control')).toBeNull();
+  });
+});
+
 describe('/m/<id> for a deactivated module', () => {
   it.each(['admin', 'user'])(
     'role %s: checks admin authorization before hiding a deactivated module',
