@@ -15,7 +15,7 @@ custom prompt step whose capabilities include `file_write`) sends the task back 
 when it succeeds and the final change differs from 07b's stored snapshot
 (`queues/validation-recheck.ts`). This is not a fix round: fresh 07c and 07b rows run at the next
 round, and the return address is recorded in a `validation.recheck_requested` event, so a restart
-or Retry resumes after the late step. A validation fixer that changed `.ddev/`, or a 07b whose
+or Retry resumes after the late step. A validation fixer that changed the root `.ddev/` tree, or a 07b whose
 snapshot could not be read, hands off to 07c and then 07b the same way. Those hand-offs are bounded
 per task by `maxFixRounds`; at the bound, or when the run list has no 07c before 07b, ordinary
 verdict routing applies, with its cap, oscillation guard and escalation. A final snapshot that
