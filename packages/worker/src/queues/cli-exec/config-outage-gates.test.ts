@@ -307,6 +307,39 @@ describe('unreadable budget hold episodes', () => {
     expect(budgetEvents.size).toBe(2);
     expect(moveToDelayed).toHaveBeenCalledTimes(4);
   });
+  it('records a second episode after a Codex login wait rewrites job data', async () => {
+    const reserve = await import('./agent-reserve.js');
+    vi.spyOn(reserve, 'markWaiting').mockResolvedValue(undefined);
+    const credentials = await import('../../sandbox/codex-credentials.js');
+    const runners = await import('../../sandbox/runner-activity.js');
+    vi.spyOn(credentials, 'codexLoginWait').mockResolvedValue('checking');
+    vi.spyOn(runners, 'whileTaskRunnersBusy').mockImplementation(async (_taskId, run) => run());
+    const queued = durableJob();
+    budgetUnreadable = true;
+    await held(queued);
+    const firstId = queued.data.budgetUnreadableEventId;
+    expect(budgetEvents.size).toBe(1);
+
+    budgetUnreadable = false;
+    findInvocation.mockResolvedValue({
+      id: 'inv-7',
+      taskId: 't',
+      task: { status: 'running' },
+      cliProvider: { name: 'codex', id: 'provider', userId: 'owner' },
+    });
+    await held(queued);
+    expect(queued.updateData).toHaveBeenCalledWith({ taskId: 't', invocationId: 'inv-7' });
+    expect(queued.data.codexLoginDeferredAt).toEqual(expect.any(Number));
+    expect(findInvocation).toHaveBeenCalledTimes(2);
+
+    budgetUnreadable = true;
+    await held(queued);
+    await held(queued);
+    expect(budgetEvents.size).toBe(2);
+    expect(queued.data.budgetUnreadableEventId).not.toBe(firstId);
+    expect(moveToDelayed).toHaveBeenCalledTimes(4);
+    expect(findInvocation).toHaveBeenCalledTimes(2);
+  });
   it('still defers and retries observation when the event store fails', async () => {
     budgetUnreadable = true;
     eventWriteFails = true;
