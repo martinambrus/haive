@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "schema", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "muse schema — export the MSP wire schema embedded in this binary\n\nUsage: muse schema generate-json-schema --out DIR [--experimental]\n       muse schema generate-ts --out DIR [--experimental]\n\nBoth exports are offline and instant: the bundles are precomputed at build\ntime, so the output is exact for this binary. The error table describes every\nerror this binary can emit, and the method index describes every served\nmethod except the members of the parity gate's owned deferral register\n(`register_names` in bundle_surface_parity.rs; #33065); the exported methods\ntable plus that register is the authoritative list, and the parity gate\nkeeps the index exact in both directions.\n\nOptions:\n      --out DIR       Directory to write the export into (created if absent)\n      --experimental  Export the experimental surface instead of the stable one\n  -h, --help          Print this help\n",
+  "stderr": "",
+  "error": null
+}

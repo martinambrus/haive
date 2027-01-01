@@ -1,0 +1,46 @@
+{
+  "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=manifest.json",
+  "finalUrl": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=manifest.json",
+  "body": {
+    "version": "1.5.5-R11585.1",
+    "checksum_algorithm": "sha256",
+    "artifacts": {
+      "x86_macos": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-macos",
+        "checksum": "090887eea7ddd74cad650fb4974d35492e21fcb2daabfda57f93570dcdfec41e",
+        "size": 603233152
+      },
+      "aarch64_macos": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-macos",
+        "checksum": "5912277c370f588216b182d2df9b747cf0cfe019cb68d4b3ea5b4a4642bde272",
+        "size": 574962384
+      },
+      "x86_linux": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux",
+        "checksum": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af",
+        "size": 562870904
+      },
+      "aarch64_linux": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-linux",
+        "checksum": "ca1f71034563d1542d8a0d3a78cf1f2ecc1aa9342fa2976de66de3f04e102a13",
+        "size": 501273992
+      },
+      "universal_macos_pkg": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse.pkg",
+        "checksum": "229f0a4b48bf298057e3138281542af6a4dd48694562b832bcb9b2910b073d8d",
+        "size": 455951337
+      },
+      "x86_windows": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-windows.exe",
+        "checksum": "99312f8592c9cc94ff487e289b81b4828487a3832cbc926ccb214e3dec9445a4",
+        "size": 424959224
+      },
+      "aarch64_windows": {
+        "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-aarch64-windows.exe",
+        "checksum": "6bb607ab39453283252582034f504776dbd9116da3563954b7ce68f1aedf8019",
+        "size": 391575800
+      }
+    },
+    "msp_schema_fingerprint": "sha256:3021e84b1e324a9e5b68e24ad3434460aaee7c2c767f0bfe8fc862901f4b54d1"
+  }
+}

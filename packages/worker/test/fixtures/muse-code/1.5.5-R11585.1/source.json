@@ -1,0 +1,146 @@
+{
+  "synthetic": false,
+  "capturedAt": "2027-01-01T18:28:09.889Z",
+  "platform": "linux",
+  "architecture": "x64",
+  "installerUrl": "https://dev.meta.ai/install.sh",
+  "installerFinalUrl": "https://dev.meta.ai/install.sh",
+  "payloadName": "muse-bin-1.5.5-R11585.1",
+  "hashes": {
+    "installer": "5196d820127a241211c96cf38f0b2e30cff8506a82e9da9508cd5f826632a0ca",
+    "launcher": "ffb95b823e2a71f49ce98f9ddcb7cd7c731b77615aae9f5f253819c69453079f",
+    "payload": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af"
+  },
+  "downloadReferences": ["https://auth.meta.com", "https://api.meta.ai/muse-launcher.sh"],
+  "releaseInfo": {
+    "channel": "muse-stable",
+    "version": "1.5.5-R11585.1",
+    "manifest_url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=manifest.json",
+    "urgency": "none",
+    "notification_text": "",
+    "state": "public",
+    "min_version": null
+  },
+  "downloadHosts": ["dev.meta.ai", "api.meta.ai", "lookaside.facebook.com"],
+  "selectedArtifact": {
+    "url": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux",
+    "checksum": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af",
+    "size": 562870904
+  },
+  "production": "probe-muse-code.sh; JSON records contain exact argv, stdout, stderr, status; inventories from stat; hashes from raw bytes; no credentials; help online, offline checks after bridge disconnect",
+  "payloadHashAfterOffline": "cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af",
+  "version": "Muse Code 1.5.5 (1.5.5-R11585.1)",
+  "files": {
+    "download-manifest.json": {
+      "sha256": "cdcd2783103fe167f4412fe9c25b98564588f6313e639d3051a3a9596fc2c95a",
+      "synthetic": false,
+      "producedBy": "HTTP release manifest response; url, finalUrl and parsed body"
+    },
+    "exec.json": {
+      "sha256": "57cff0e1664884e517e4163298016004454431877cd095dd4c34118c2b2796eb",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "help.json": {
+      "sha256": "8e9e87e1350a6b1b4e5a4e37a2aaaa5f8f9d5c89da991602a7aafc7651e20c94",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "home-after-help.json": {
+      "sha256": "73335be9573d801127b3a04183ceede427a3f21deb4a71d25c630ac173197cfa",
+      "synthetic": false,
+      "producedBy": "recursive HOME file stat inventory"
+    },
+    "home-after-offline.json": {
+      "sha256": "60ecd5787c472eadac0b89aea9d3816774270647d0b5a20807bb2d3e6d2d36b5",
+      "synthetic": false,
+      "producedBy": "recursive HOME file stat inventory"
+    },
+    "home-before-help.json": {
+      "sha256": "cf1f835a75231d2e8f62581499793e4c18552edb749f2e2cca239978ee55a62c",
+      "synthetic": false,
+      "producedBy": "recursive HOME file stat inventory"
+    },
+    "home-empty.json": {
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570",
+      "synthetic": false,
+      "producedBy": "recursive HOME file stat inventory"
+    },
+    "install.json": {
+      "sha256": "493177b140704d5745ed11bf6950029230d7e6287555759cdf36361ef0227702",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "login.json": {
+      "sha256": "10919bf109169a8544b4a77646a7342d53e1ad1c2d109cbe9bfca4c1fad709a9",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "mcp-add.json": {
+      "sha256": "cc73bf1cc3b79b68de7afa1e993186f184376db0bcbb63ba7f49e43f991c65b5",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "mcp-list.json": {
+      "sha256": "0d878674b3f13b4c7b0b463a889b79200b74270fdf236149f59d99a7f1e30e17",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "mcp.json": {
+      "sha256": "f2b5f41d895edcbe0910c79623bfb3037910af7c499b13aa9025510e3655a959",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "offline-network.json": {
+      "sha256": "c87a46ae5bbdb000d04b1702d0a4635bf9db6d936f48d0c3601669059079159f",
+      "synthetic": false,
+      "producedBy": "/proc/net/route after Docker disconnect"
+    },
+    "offline.json": {
+      "sha256": "103e3c096be3280dcc92e12e77fc2e5a84e4f185288fe41a574726b38de503a5",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "schema-export-files.json": {
+      "sha256": "707371e2c19cbe23a91ee80c11f522d10978b633febbb377d395a633dd9a04b3",
+      "synthetic": false,
+      "producedBy": "recursive schema export file paths and raw-byte SHA256"
+    },
+    "schema.json": {
+      "sha256": "015a23eccbd8a2c9a327c01fb9ff761190d1ea541bdfe148f3eaa4a137e4ad3d",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "set-help.json": {
+      "sha256": "1bd76622ff423854b8ac2bebfb8bc4cb07dbb716de6a662f4e51a062f84b99d1",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "skills-disable.json": {
+      "sha256": "8b828bc7856dce721f4efd1c235acfcfc21c9b9b64fe00d12f25c5f302f820a2",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "skills-list.json": {
+      "sha256": "c7b12cadba8d367ca6e5ff044e46331cc9e0473f0166cc6b02e077ffeefa7c9f",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "usage.json": {
+      "sha256": "e377059c076509d69bfbbf4a5c39729a57599a1496086e7cc485452abda343ef",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "version-json.json": {
+      "sha256": "a57bbaa238d89201ef5e7eb07e8cabb85dc2668e23eaf9cd0212ab03a362a4c3",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    },
+    "version.json": {
+      "sha256": "48f4df306a72e87c0e2a4c833a8511fe2e355e0ff5d43854b4162a3f6425f936",
+      "synthetic": false,
+      "producedBy": "captured subprocess record; see command field(s)"
+    }
+  },
+  "formatting": "format-muse-code-fixtures.mjs: Prettier --write records, regenerate SHA256 from formatted bytes, Prettier --write source.json"
+}

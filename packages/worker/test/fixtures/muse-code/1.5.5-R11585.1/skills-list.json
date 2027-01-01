@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "skills", "list", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "usage: muse skills list [--source all|user|project|built-in|plugin] [--enabled-only] [--workspace <path>] [--trust-workspace] [--json]\n",
+  "stderr": "",
+  "error": null
+}

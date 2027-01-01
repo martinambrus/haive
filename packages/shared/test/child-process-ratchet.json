@@ -5,6 +5,8 @@
   "packages/updater/src/docker.ts": 1,
   "packages/worker/scripts/backfill-task-changed-paths.ts": 1,
   "packages/worker/scripts/check-cli-arch.ts": 1,
+  "packages/worker/scripts/format-muse-code-fixtures.mjs": 1,
+  "packages/worker/scripts/muse-code-capture.mjs": 1,
   "packages/worker/src/benchmark/startup-precheck.ts": 1,
   "packages/worker/src/cli-adapters/base-adapter.ts": 1,
   "packages/worker/src/cli-executor/runner.ts": 1,

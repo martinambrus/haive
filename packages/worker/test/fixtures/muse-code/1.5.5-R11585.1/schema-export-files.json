@@ -1,0 +1,10 @@
+[
+  {
+    "path": "manifest.json",
+    "sha256": "69d11dd07d318b1256f7870df9cb0b5b252c75a3d05b5a487a7f0584a2bd1f94"
+  },
+  {
+    "path": "msp.schema.json",
+    "sha256": "505923a36cdfbeff1c6c5eafd27f99ebbf94a91664408021bf927f2908d905f5"
+  }
+]
