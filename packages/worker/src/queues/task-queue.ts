@@ -5642,12 +5642,19 @@ async function handleCleanupRepoResources(
   payload: RepoResourceCleanupPayload,
 ): Promise<void> {
   let firstProbeError: RunnerProbeError | undefined;
-  let repoVolumeRemoved = true;
+  let editorCleanupFailed = false;
   async function cleanupEditor(taskId?: string): Promise<void> {
     const { repositoryId } = payload;
     try {
-      if (taskId !== undefined) await killTaskIdeContainers(taskId, db);
-      else repoVolumeRemoved = await killRepoIdeRunner(repositoryId);
+      if (taskId !== undefined) {
+        await killTaskIdeContainers(taskId, db, {
+          onVolumeFailure: () => {
+            editorCleanupFailed = true;
+          },
+        });
+      } else if (!(await killRepoIdeRunner(repositoryId))) {
+        editorCleanupFailed = true;
+      }
     } catch (err) {
       logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor teardown failed');
       if (err instanceof RunnerProbeError) {
@@ -5745,9 +5752,9 @@ async function handleCleanupRepoResources(
     await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
     throw firstProbeError;
   }
-  // The runner was checked, so the session can go. Keep the cleanup row for
-  // redriveRepoCleanups without refunding a completed removal attempt.
-  if (!repoVolumeRemoved) return;
+  // Keep the row for redriveRepoCleanups without refunding the attempt.
+  // A later editor's success cannot clear an earlier failure.
+  if (editorCleanupFailed) return;
 
   logger.info(
     {

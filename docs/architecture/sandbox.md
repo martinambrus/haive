@@ -899,6 +899,9 @@ Repository deletion tears down each captured task editor, including those kept a
 The task rows survive with a null repository id, so the same prefix check still applies. If the
 task row itself is gone, an unlabelled legacy volume stays. An unreadable editor listing keeps
 the session and repository cleanup row and refunds the sweep attempt for retry.
+A failed task volume removal or legacy ownership lookup keeps the cleanup row under the
+same attempt cap as a failed repository volume removal. A successful lookup that cannot
+establish ownership leaves the legacy volume alone without requesting a retry.
 
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor

@@ -287,11 +287,31 @@ it('logs only termination details for container and volume removal failures', as
   });
 });
 
+it.each(['full', 'legacy', 'legacy inspection', 'rejection'])(
+  'reports a %s volume failure for repository cleanup',
+  async (failure) => {
+    h.volumes.set(legacy, task);
+    const onVolumeFailure = vi.fn();
+    if (failure === 'legacy inspection') h.label.mockRejectedValueOnce(new Error('inspect failed'));
+    else if (failure === 'rejection')
+      h.remove.mockRejectedValueOnce(new Error('daemon unavailable'));
+    else {
+      if (failure === 'legacy') h.remove.mockResolvedValueOnce({ ok: true, stderr: '' });
+      h.remove.mockResolvedValueOnce({ ok: false, stderr: 'volume is in use' });
+    }
+    await killTaskIdeContainers(task, db, { onVolumeFailure });
+    expect(onVolumeFailure).toHaveBeenCalledOnce();
+    if (failure !== 'legacy inspection') expect(h.remove).toHaveBeenCalledWith(legacy);
+  },
+);
+
 it('does not warn when the full-ID volume was already removed', async () => {
   h.remove.mockResolvedValueOnce({
     ok: false,
     stderr: `Error response from daemon: no such volume: ${full}`,
   });
-  await killTaskIdeContainers(task, db);
+  const onVolumeFailure = vi.fn();
+  await killTaskIdeContainers(task, db, { onVolumeFailure });
+  expect(onVolumeFailure).not.toHaveBeenCalled();
   expect(h.warn).not.toHaveBeenCalled();
 });
