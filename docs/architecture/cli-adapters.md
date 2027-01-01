@@ -728,13 +728,19 @@ owner before writes or enqueueing. Dispatch rechecks persisted task/provider own
 snapshot preparation, and queue pickup rechecks the persisted invocation's provider before runtime
 preparation. An unavailable implicit candidate is excluded; an explicit choice refuses.
 Existing providers take their normal dispatch path. An allowed explicit pick with no registered
-adapter returns a skip plan before snapshot preparation; an implicit candidate without an
+adapter returns a skip plan before snapshot preparation (after honoring the composed-LSP
+lock's saved-pick skip); an implicit candidate without an
 adapter is excluded. Onboarding step 07 reads rules-file metadata from the catalog, so a
 native-only account still gets AGENTS.md without an execution adapter. Repair options, implicit
 plan defaults and saved questioner/default preselection use the same fresh owner gate. A stale
 repair submission rechecks the gate before saving its choice. Queue admission records a gate
-refusal as a terminal CLI failure and resumes the step without retrying; dead-task cancellation
-wins before that check. Malformed stored acceptance lists read as an empty, repairable list in
+refusal (`MuseCodeUnavailableError`) as a terminal CLI failure and resumes the step without
+retrying for an unstarted invocation. A started redelivery throws the refusal, like a runner
+refusal, so its queue job fails instead of completing without an outcome. Other admission errors
+rethrow for queue retry; dead-task cancellation wins before that check. Remembered task and recap
+choices return a null provider ID when gated. Fix-round options and submissions use the same gate,
+even when an adapter is registered. Persona attribution names no fallback for an explicit pick
+without an adapter. Malformed stored acceptance lists read as an empty, repairable list in
 the admin editor; writes still validate the UUID array.
 
 `defaultCliArgs: ['--contributor-mode', 'off']` is new-row metadata, persisted in
