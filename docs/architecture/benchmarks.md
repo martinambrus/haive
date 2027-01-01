@@ -1312,14 +1312,24 @@ the prepared `agy` executable in the exact agent image ID, as root with an empty
 `--network none`, no mounts and no credentials. The measured `agy --version` output in
 `haive-cli-sandbox:antigravity-installer-8dfd14e5f498f949` was `1.5.32` followed by one newline,
 exit 0; the registry admits only that numeric three-part format. Output is capped at 256 bytes
-and the probe has a five-second deadline. Its container is journalled in the observation scope
-and torn down before returning; late Docker operations remain tracked for cleanup.
+and the probe has a three-second deadline. Five sequential offline create/start measurements in
+that image took 711.802, 733.363, 708.457, 729.909 and 702.560 ms; including removal the
+slowest was 847.380 ms. The deadline is over three times that slowest total, with teardown
+separately bounded. Evidence records the duration including reservation, execution and teardown.
+Its container is journalled in the observation scope and torn down before returning; late Docker operations remain tracked for cleanup.
 The run's evidence member records CLI, executable, image ID, validated version, exit status and
-a digest of the bounded stdout. The measurement supplies `observedCliVersion` only when the
-stream supplies none and the evidence image equals the dispatched image. The held proof pins
+a digest of the bounded stdout, observed stdout length, duration and a nullable failure enum:
+`invalid_input`, `create_failed`, `start_failed`, `timeout`, `cancelled`, `non_zero_exit`,
+`oversized`, `format_mismatch` or `cleanup_unverified`. Each failed probe emits one pino warning
+with the failure, digest and length, never output bytes. Unverified cleanup discards even a valid
+version and records `cleanup_unverified`, because resource ownership remains unproven.
+The measurement supplies `observedCliVersion` only when the stream supplies none and the evidence image equals the dispatched image. The held proof pins
 that image for dispatch even if the caller changes its options later. Missing, malformed,
 oversized, failed, timed-out, cancelled or cleanup-unverified measurements supply no version:
-settlement still excludes a version-pinned run as `environment_unverifiable`, and a differing
+a version-pinned observation is refused with `prepare_failed` during prove before the lease or
+dispatch stamp, leaving the reservation unstamped and resumable. An unpinned observation continues.
+Cancellation or the prove deadline during the probe also returns `prepare_failed`. Settlement
+remains fail-closed (`environment_unverifiable` when pinned version evidence is absent), and a differing
 measured version is `version_mismatch`. Claude-family stream versions and Codex app-server
 versions keep their existing paths, with no probe. Gemini, Grok, Amp and Codex exec remain gaps;
 they have no probe entry without measured output. Judge observation version sources are unchanged.

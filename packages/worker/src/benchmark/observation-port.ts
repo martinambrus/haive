@@ -679,6 +679,14 @@ export function createObservationPort(opts: ObservationPortOptions): Observation
               true,
             )
           : null;
+        if (cliVersionProbe !== null && stop.reason()) throw new Refused('prepare_failed');
+        if (
+          req.snapshot.cliVersion != null &&
+          cliVersionProbe !== null &&
+          cliVersionProbe.version === null
+        ) {
+          throw new Refused('prepare_failed');
+        }
         clearTimeout(timer);
 
         // The lease is the last thing taken: nothing above can fail after it.

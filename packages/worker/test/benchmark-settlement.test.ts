@@ -924,6 +924,9 @@ describe('probed Antigravity settlement', () => {
     (version) => {
       const image = `sha256:${'a'.repeat(64)}`;
       const measured = {
+        failure: version === null ? ('format_mismatch' as const) : null,
+        outputBytes: version === null ? 0 : 7,
+        durationMs: 1,
         cli: 'antigravity',
         executable: 'agy',
         image,

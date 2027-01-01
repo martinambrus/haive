@@ -1428,7 +1428,7 @@ describe('R1 controls: a released proof and approved prices', () => {
 describe('E8 runSlot with the real port', () => {
   const PLAN = sha('plan');
   /** The least store runSlot needs: one experiment, one slot, rows in memory. */
-  function slotStore(w: World, onDispatch: () => void) {
+  function slotStore(w: World, onDispatch: () => void, version: string | null = '2.1.0') {
     const experimentId = randomUUID();
     let tick = 0;
     const stamp = () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1000).toISOString();
@@ -1447,7 +1447,7 @@ describe('E8 runSlot with the real port', () => {
       requestedModel: MODEL,
       effort: 'high',
       effortSource: 'step',
-      cliVersion: '2.1.0',
+      cliVersion: version,
       imageIdentity: null,
     };
     const policy = {
@@ -1544,8 +1544,8 @@ describe('E8 runSlot with the real port', () => {
     return store;
   }
 
-  async function slot(w: World) {
-    const store = slotStore(w, () => w.events.push('dispatch'));
+  async function slot(w: World, version: string | null = '2.1.0') {
+    const store = slotStore(w, () => w.events.push('dispatch'), version);
     let n = 0;
     let m = 0;
     const deps: RunDeps = {
@@ -1565,8 +1565,48 @@ describe('E8 runSlot with the real port', () => {
         accountRef: w.req.accountRef,
       }),
     );
-    return { store, done };
+    return { store, done, deps };
   }
+
+  it.each([
+    ['pinned failed', '1.5.32', '', false],
+    ['pinned matching', '1.5.32', '1.5.32\n', true],
+    ['unpinned failed', null, '', true],
+  ] as const)('probe admission: %s', async (_label, version, stdout, dispatch) => {
+    const w = world({
+      transport: 'antigravity',
+      versionStdout: stdout,
+      prepared: (p) => ({ ...p, spec: { command: 'agy', args: [], env: {} } }),
+    });
+    const { store, done, deps } = await slot(w, version);
+    const row = [...store.runs.values()][0]!;
+    expect(w.child.calls).toHaveLength(dispatch ? 1 : 0);
+    expect(w.events.includes('dispatch')).toBe(dispatch);
+    if (!dispatch) {
+      expect(done).toMatchObject({
+        status: 'refused',
+        code: 'proof_refused',
+        detail: 'prepare_failed',
+      });
+      expect(row.dispatchedAt).toBeNull();
+      expect(row.outcome).toBeNull();
+      expect(w.events).not.toContain('acquire');
+      w.fake.attach = () => ({ stdout: '1.5.32\n' });
+      const resumed = await drive(
+        runSlot(deps, {
+          experimentId: store.experimentId,
+          slotId: 'slot-1',
+          approvedPlanHash: PLAN,
+          accountRef: w.req.accountRef,
+        }),
+      );
+      expect(resumed.status).toBe('finalized');
+      expect(store.runs.size).toBe(1);
+      expect([...store.runs.values()][0]!.dispatchedAt).not.toBeNull();
+      expect(w.child.calls).toHaveLength(1);
+    }
+    expect(w.fake.isEmpty()).toBe(true);
+  });
 
   it('prove, stamp, execute, release, publish, finalize: the lease is taken before the stamp and finished once', async () => {
     const w = world({ priceLookup: lookupPrices([priceRow('litellm')]) });
@@ -1857,6 +1897,34 @@ describe('contestant version probe integration', () => {
     };
     return w;
   }
+  it.each(['cancel', 'deadline'])(
+    'preserves %s during the version probe as prepare_failed',
+    async (kind) => {
+      const w = world({
+        transport: 'antigravity',
+        timeouts: { proveMs: 1_000 },
+        prepared: (p) => ({ ...p, spec: { command: 'agy', args: [], env: {} } }),
+      });
+      const controller = new AbortController();
+      const hook = {
+        match: (a: string[]) => a[0] === 'start' && a.includes('-a'),
+        action: 'late' as const,
+        release: undefined as (() => void) | undefined,
+      };
+      w.fake.hooks.push(hook);
+      const running = w.port.prove!(w.req, { signal: controller.signal });
+      await reached(() => !!hook.release);
+      if (kind === 'cancel') controller.abort();
+      else await vi.advanceTimersByTimeAsync(1_001);
+      hook.release!();
+      const result = await drive(running);
+      if (result.ok) await drive(result.proof.release());
+      expect(result).toEqual({ ok: false, code: 'prepare_failed' });
+      expect(w.events).not.toContain('acquire');
+      expect(w.child.calls).toEqual([]);
+      expect(w.fake.isEmpty()).toBe(true);
+    },
+  );
   function versionExclusions(observed: ObservationEvidence) {
     return settle({
       ...observed,
@@ -1877,7 +1945,7 @@ describe('contestant version probe integration', () => {
     ['different', '1.5.33\n', ['version_mismatch']],
     ['missing', '', ['environment_unverifiable']],
     ['malformed', 'version 1.5.32\n', ['environment_unverifiable']],
-    ['oversized', 'x'.repeat(257), ['environment_unverifiable']],
+    ['oversized', '1'.repeat(254) + '.5.32\n', ['environment_unverifiable']],
   ] as const)('%s probe retains version settlement', async (_label, stdout, expected) => {
     const w = agy(stdout);
     const observed = await run(w);
