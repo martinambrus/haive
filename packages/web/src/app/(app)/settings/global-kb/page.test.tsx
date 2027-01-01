@@ -896,9 +896,21 @@ describe('entry management controls', () => {
       expect(
         ui.all().some((e) => e.props.title === 'Cancel the enrichment task and discard this entry'),
       ).toBe(false);
-      expect(ui.text()).toContain(row.userId);
+      expect(ui.text()).toContain(`Owner: ${row.userId.slice(0, 8)}`);
+      expect(ui.text()).not.toContain(row.userId);
     },
   );
+
+  it('omits the owner label on my own enrichment', async () => {
+    const row = entry({
+      status: 'enriching',
+      sourceTaskId: 'my-task',
+      sourceTaskStatus: 'running',
+    });
+    const ui = await mount({}, [], [row]);
+    expect(ui.text()).toContain('Watch task');
+    expect(ui.text()).not.toContain('Owner:');
+  });
 
   const taskLinks = (ui: Awaited<ReturnType<typeof mount>>) =>
     ui.all().filter((e) => e.type === 'a' && e.props.href?.startsWith('/tasks/'));

@@ -2293,8 +2293,10 @@ export default function GlobalKbPage() {
                     <p className="min-w-0 text-xs break-words text-neutral-400 [overflow-wrap:anywhere]">
                       {facetsSummary(e.facets)}
                     </p>
-                    {e.source === 'user' && e.sourceTaskId && e.userId && (
-                      <span className="break-all text-xs text-neutral-400">Owner: {e.userId}</span>
+                    {e.isOwner === false && e.userId && (
+                      <span className="break-all text-xs text-neutral-400">
+                        Owner: {e.userId.slice(0, 8)}
+                      </span>
                     )}
                     {canViewTask && (
                       <a
