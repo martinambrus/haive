@@ -1108,49 +1108,40 @@ export function injectMissingTier1Specialists(
   }
 }
 
+function readAgentReply(llmOutput: unknown) {
+  // llmOutput may be: a raw string, a Claude Code JSON wrapper { result: "..." }, or
+  // already the parsed { predefined, custom } object. Unwrap as needed.
+  const extracted =
+    llmOutput && typeof llmOutput === 'object' && 'result' in llmOutput
+      ? llmOutput.result
+      : llmOutput;
+  if (typeof extracted === 'string') {
+    const parsed = parseLlmAgentOutputWithDiagnostic(extracted);
+    // A reply with no JSON can fail without a diagnostic. The form and retry gate need the same verdict.
+    return { ...parsed, parseFailed: extracted.trim() !== '' && parsed.result === null };
+  }
+  const result = extracted as
+    | {
+        predefined: Record<string, boolean>;
+        custom: LlmAgentSuggestion[];
+        skipped?: SkippedInventoryRow[];
+        declined?: SkippedInventoryRow[];
+        kept?: SkippedInventoryRow[];
+      }
+    | null
+    | undefined;
+  return { result, diagnostic: null, parseFailed: false };
+}
+
 function enrichCandidates(
   detected: AgentDiscoveryDetect,
-  llmOutput: unknown,
-  diagnosticSink?: (diag: AgentParseDiagnostic) => void,
+  llmResult: ReturnType<typeof readAgentReply>['result'],
 ): AgentCandidate[] {
   const candidates: AgentCandidate[] = detected.candidates.map((c) => ({
     ...c,
     source: c.source ?? ('scan' as const),
   }));
 
-  // llmOutput may be: a raw string, a Claude Code JSON wrapper { result: "..." }, or
-  // already the parsed { predefined, custom } object. Unwrap as needed.
-  let extracted: string | unknown = llmOutput;
-  if (
-    llmOutput &&
-    typeof llmOutput === 'object' &&
-    'result' in (llmOutput as Record<string, unknown>)
-  ) {
-    extracted = (llmOutput as { result: unknown }).result;
-  }
-  let llmResult: {
-    predefined: Record<string, boolean>;
-    custom: LlmAgentSuggestion[];
-    skipped?: SkippedInventoryRow[];
-    declined?: SkippedInventoryRow[];
-    kept?: SkippedInventoryRow[];
-  } | null;
-  if (typeof extracted === 'string') {
-    const parsed = parseLlmAgentOutputWithDiagnostic(extracted);
-    llmResult = parsed.result;
-    // Surface the diagnostic on hard-fail (no result) AND on repair (so
-    // callers can count safety-net hits even when we did salvage entries).
-    if (parsed.diagnostic && diagnosticSink && (!llmResult || parsed.diagnostic.repaired)) {
-      diagnosticSink(parsed.diagnostic);
-    }
-  } else {
-    llmResult = extracted as {
-      predefined: Record<string, boolean>;
-      custom: LlmAgentSuggestion[];
-      skipped?: SkippedInventoryRow[];
-      declined?: SkippedInventoryRow[];
-    } | null;
-  }
   if (llmResult) {
     // Update recommendation flags for predefined agents
     if (llmResult.predefined) {
@@ -1300,6 +1291,8 @@ function mergeBundleCandidates(
 /* Step definition                                                     */
 /* ------------------------------------------------------------------ */
 
+const MAX_DISCOVERY_ATTEMPTS = 3;
+
 export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDiscoveryApply> = {
   metadata: {
     id: '06_5-agent-discovery',
@@ -1383,23 +1376,23 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
     preForm: true,
     buildPrompt: buildAgentDiscoveryPrompt,
     timeoutMs: 60 * 60 * 1000,
-    retry: { maxAttempts: 3, retryOn: (e) => e instanceof RetryableParseError },
+    retry: {
+      maxAttempts: MAX_DISCOVERY_ATTEMPTS,
+      retryOn: (e) => e instanceof RetryableParseError,
+    },
     // Form-aware: re-roll before the candidate-selection form when the LLM output
     // produced NO usable agent result (total parse failure) — so the user isn't
     // shown a stub-only candidate list on a transient bad turn.
-    shouldRetryPreForm: (raw) => {
-      let extracted: unknown = raw;
-      if (raw && typeof raw === 'object' && 'result' in (raw as Record<string, unknown>)) {
-        extracted = (raw as { result: unknown }).result;
-      }
-      if (typeof extracted !== 'string' || extracted.trim() === '') return false;
-      return parseLlmAgentOutputWithDiagnostic(extracted).result === null;
-    },
+    shouldRetryPreForm: (raw) => readAgentReply(raw).parseFailed,
   },
 
   form(ctx, detected, llmOutput): FormSchema {
     // Merge LLM suggestions into candidates before displaying the form
-    const enriched = enrichCandidates(detected, llmOutput, (diag) =>
+    const { result, diagnostic: diag, parseFailed } = readAgentReply(llmOutput);
+    const enriched = enrichCandidates(detected, result);
+    // Surface the diagnostic on hard-fail (no result) AND on repair (so
+    // callers can count safety-net hits even when we did salvage entries).
+    if (diag && (!result || diag.repaired)) {
       ctx.logger.warn(
         {
           bodyLength: diag.bodyLength,
@@ -1409,8 +1402,8 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
         diag.repaired
           ? 'agent-discovery: strict JSON.parse failed but jsonrepair salvaged the suggestions'
           : 'agent-discovery: LLM output failed JSON.parse and jsonrepair could not recover',
-      ),
-    );
+      );
+    }
 
     // Pre-selected whatever the model says, because workflow steps name them directly
     // (_agent-selector, 03-phase-0a-discovery, 11-phase-8-learning). The tick is what the
@@ -1440,7 +1433,8 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
         : c.keepReason
           ? { description: `Kept despite no file matches: ${c.keepReason}` }
           : {}),
-      ...(c.source === 'llm'
+      // Inventory specialists also use the llm source when there was no usable reply.
+      ...(result && c.source === 'llm'
         ? { badge: 'AI-suggested', badgeColor: 'amber' as const }
         : c.source === 'bundle'
           ? { badge: 'From bundle', badgeColor: 'indigo' as const }
@@ -1450,11 +1444,12 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
       .filter((c) => c.recommended || ALWAYS_SELECTED.has(c.id))
       .map((c) => c.id);
 
-    const hasLlm = llmOutput !== undefined && llmOutput !== null;
     const customCount = enriched.filter((c) => c.source === 'llm').length;
-    const description = hasLlm
-      ? `Agents recommended by AI analysis of your project. ${customCount > 0 ? `${customCount} project-specific agent${customCount > 1 ? 's' : ''} suggested.` : 'No additional project-specific agents suggested.'} Untick any that are not relevant.`
-      : 'Agents recommended based on file-pattern analysis. Untick any that are not relevant.';
+    const description = parseFailed
+      ? `Haive could not read the agent's reply after ${MAX_DISCOVERY_ATTEMPTS} attempts. Choose **Retry** to run discovery again, or select **Accept agents** to continue without AI suggestions.`
+      : result
+        ? `Agents recommended by AI analysis of your project. ${customCount > 0 ? `${customCount} project-specific agent${customCount > 1 ? 's' : ''} suggested.` : 'No additional project-specific agents suggested.'} Untick any that are not relevant.`
+        : 'Agents recommended based on file-pattern analysis. Untick any that are not relevant.';
 
     return {
       title: 'Recommended agents',
@@ -1474,7 +1469,7 @@ export const agentDiscoveryStep: StepDefinition<AgentDiscoveryDetect, AgentDisco
 
   async apply(ctx, args): Promise<AgentDiscoveryApply> {
     const detected = args.detected as AgentDiscoveryDetect;
-    const enriched = enrichCandidates(detected, args.llmOutput);
+    const enriched = enrichCandidates(detected, readAgentReply(args.llmOutput).result);
 
     // Strip transient fields
     delete (detected as unknown as Record<string, unknown>).__fileTree;

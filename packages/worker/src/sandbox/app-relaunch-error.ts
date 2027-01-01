@@ -1,6 +1,7 @@
 import { withToolOutput } from '../tool-output-error.js';
 import { stripAnsi } from '@haive/shared';
 import { redactCredentialText } from '@haive/shared/credential-scan';
+import { safeErrorDetails } from '@haive/shared/logger';
 import {
   ACCESS_FAILURE_REASON_MAX,
   bootFailureReason,
@@ -13,6 +14,21 @@ import {
 // and a test that mocks `@haive/shared/logger` would otherwise hand it `undefined`. The relaunch
 // tests run `serializeError` on this class, so a mismatch fails them.
 const SERIALIZE_CAUSE = Symbol.for('haive.serialize-cause');
+
+export class AppRunnerRemovalError extends Error {
+  readonly bootDetails;
+
+  constructor(container: string, cause: unknown) {
+    super(`Could not remove app runner ${container}`, { cause });
+    this.name = 'AppRunnerRemovalError';
+    this.bootDetails = { reason: 'app_start_failed', container } as const;
+  }
+
+  [SERIALIZE_CAUSE]() {
+    // The wrapper names the operation, but Docker can echo stderr in its own message and stack.
+    return safeErrorDetails(this.cause);
+  }
+}
 
 export class AppRelaunchError extends Error {
   [SERIALIZE_CAUSE](): unknown {

@@ -8,7 +8,7 @@ import {
   appRunnerName,
   ddevRunnerName,
 } from '@haive/shared';
-import { bootFailureDetails } from '../sandbox/boot-failure.js';
+import { bootFailureDetails, serializeBootError } from '../sandbox/boot-failure.js';
 import { appRunnerExec } from '../sandbox/app-runner.js';
 import { DdevRestoreRefused, runnerExec } from '../sandbox/ddev-runner.js';
 import {
@@ -965,6 +965,12 @@ describe('a replacement that did not run', () => {
       reason: 'nonzero_exit',
       exitCode: 1,
     });
+    const logged = serializeBootError(error);
+    expect(logged).toMatchObject({
+      message: `Could not remove app runner ${APP}`,
+      cause: { name: 'Error', code: 1 },
+    });
+    expect(JSON.stringify(logged)).not.toContain(output);
     expect(JSON.stringify(serializeError(error))).not.toContain(output);
     expect(h.state.runners.has(APP)).toBe(true);
     expect(h.state.owed.has(TASK)).toBe(true);
