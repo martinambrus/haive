@@ -151,6 +151,7 @@ describe('contracts on actual producer apply returns', () => {
   });
   it.each([
     ['cut reply', '{"findings":[{"issue":"minor"}', true],
+    ['mixed list', '{"findings":[{"issue":"minor"},"src/a.ts loses data"]}', true],
     ['complete reply', '{"findings":[{"issue":"minor"}]}', false],
   ] as const)('keeps the usable audit finding from a %s', async (_case, llmOutput, incomplete) => {
     const value = await codeAuditStep.apply(ctx, {
@@ -181,6 +182,7 @@ describe('contracts on actual producer apply returns', () => {
       llmOutput,
     } as never);
     expect(value.audited).toBe(true);
+    expect(value.incomplete).toBe(true);
     expect(value.findings).toHaveLength(llmOutput === 'unreadable' ? 0 : 2);
     expect(safeParseStepOutput(audit, value)).toEqual({ success: true, data: value });
   });

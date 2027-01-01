@@ -431,7 +431,8 @@ is optional in `haive.code-audit@1`. An empty list leaves it absent only if the 
 read the report without repair, as it does for the bypass stub. Repair can close a
 truncated list before its first finding. A nonempty list must contain at least one
 entry with nonblank `issue` text. After repair, 08c2 keeps recovered findings and sets
-`incomplete: true` because later findings may be missing.
+`incomplete: true` because later findings may be missing. A mixed list also sets the
+flag if any entry lacks nonblank `issue` text. 08c2 retains the object entries.
 
 ## Discovery and requirements data roles
 

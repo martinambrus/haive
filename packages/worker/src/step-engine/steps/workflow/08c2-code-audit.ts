@@ -115,8 +115,12 @@ function parseCodeAuditResult(
       fix: typeof f.fix === 'string' ? f.fix : undefined,
     }));
   // Keep mixed reports intact when at least one entry can be recorded as a finding.
-  if (!findings.some((f) => f.issue?.trim())) return null;
-  return { findings, incomplete: selected.repaired };
+  const usableCount = findings.filter((f) => f.issue?.trim()).length;
+  if (!usableCount) return null;
+  return {
+    findings,
+    incomplete: selected.repaired || usableCount !== selected.findings.length,
+  };
 }
 
 export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
