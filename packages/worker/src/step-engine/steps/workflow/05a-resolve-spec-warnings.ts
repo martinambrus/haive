@@ -49,8 +49,8 @@ interface ResolveWarningsDetect {
   /** In-terminal path of the editable spec file. */
   specFilePath: string;
   /** True on a spec revise round (gate-1 rejected the prior spec, not yet
-   *  re-approved). The form auto-submits ("continue as-is") then, advancing the
-   *  re-drafted spec straight to the gate-1 re-review instead of re-gating here. */
+   *  re-approved). Unless the audit is incomplete, the form auto-submits
+   *  ("continue as-is") to advance the re-drafted spec to the gate-1 re-review. */
   revising: boolean;
   /** True when the broad auditor (04a) contributed findings — the form then
    *  defaults to the agent fix (validate-then-act) instead of "continue". */
@@ -256,8 +256,9 @@ export const resolveSpecWarningsStep: StepDefinition<ResolveWarningsDetect, Reso
         // On a spec revise (gate-1 rejected the prior spec), auto-submit the default
         // "continue as-is" so the re-drafted + re-reviewed spec advances straight to the
         // gate-1 re-review. First pass (no outstanding rejection) gates so the user can
-        // hand-edit or agent-fix the remaining findings.
-        autoSubmit: detected.revising ? true : undefined,
+        // hand-edit or agent-fix the remaining findings. An incomplete audit always
+        // needs a person here because gate 1 does not show the audit.
+        autoSubmit: detected.revising && !detected.auditIncomplete ? true : undefined,
       };
     },
 

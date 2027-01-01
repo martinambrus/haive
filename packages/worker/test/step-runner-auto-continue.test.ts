@@ -18,6 +18,7 @@ import {
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { makeModelHealthStep } from '../src/step-engine/steps/_model-health.js';
 import { restoreDatabaseStep } from '../src/step-engine/steps/workflow/01c1-restore-database.js';
+import { resolveSpecWarningsStep } from '../src/step-engine/steps/workflow/05a-resolve-spec-warnings.js';
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
 import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
@@ -932,6 +933,34 @@ describe('advanceStep auto-continue', () => {
     expect((state.taskStepRow.formSchema as FormSchema).title).toBe('Restore project database');
     expect((await run(state, step, { action: 'skip' })).status).toBe('done');
     expect(apply).toHaveBeenCalledOnce();
+  });
+
+  it('shows an incomplete audit before gate 1 even with a continue preset', async () => {
+    const state = freshState();
+    const id = resolveSpecWarningsStep.metadata.id;
+    state.taskStepRow.stepId = id;
+    state.taskRow = {
+      id: 'task-1',
+      autoContinue: true,
+      preAnswers: { [id]: { action: 'continue' } },
+    };
+    const step = {
+      ...resolveSpecWarningsStep,
+      shouldRun: async () => true,
+      detect: async () => ({
+        spec: 'Draft',
+        specFilePath: 'spec-review.md',
+        findings: [],
+        blockingCount: 0,
+        advisoryCount: 0,
+        hasAuditFindings: false,
+        revising: true,
+        auditIncomplete: true,
+      }),
+    };
+    expect((await run(state, step)).status).toBe('waiting_form');
+    expect(state.taskStepRow.formValues).toBeNull();
+    expect((await run(state, step, { action: 'continue' })).status).toBe('done');
   });
 
   it('always-wait steps require an explicit submission despite auto mode, pre-answers and defaults', async () => {

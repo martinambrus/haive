@@ -40,6 +40,15 @@ describe('05a form auto-submit on a spec revise', () => {
     expect(action.default).toBe('continue');
   });
 
+  it('shows an incomplete audit before gate 1 even when revising', () => {
+    const schema = resolveSpecWarningsStep.form!(ctx, {
+      ...base,
+      revising: true,
+      auditIncomplete: true,
+    })!;
+    expect(schema.autoSubmit).toBeUndefined();
+  });
+
   it('gates on the first pass (no outstanding spec rejection)', () => {
     const schema = resolveSpecWarningsStep.form!(ctx, { ...base, revising: false })!;
     expect(schema.autoSubmit).toBeUndefined();
