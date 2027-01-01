@@ -545,9 +545,10 @@ it('prefills small rates without floating point tails and warns that tier-only o
   );
 });
 
-it('links each visible short invocation id to its task with an accessible full-id label', async () => {
+it('shows owners and links only the viewer’s own invocations with an accessible full-id label', async () => {
   const id = '12345678-abcd-4321-9876-123456789abc';
   const other = '87654321-abcd-4321-9876-123456789abc';
+  const unreadable = 'abcdef12-abcd-4321-9876-123456789abc';
   const original = h.get.getMockImplementation()!;
   h.get.mockImplementation((path: string) =>
     path === '/cli-pricing'
@@ -557,26 +558,55 @@ it('links each visible short invocation id to its task with an accessible full-i
           providers: [],
           prices: [],
           unknownTierInvocations: [
-            { id, taskId: 'task-a', modelKey: 'same-model', tier: { lowUsd: 1, highUsd: 5 } },
-            { id: other, taskId: 'task-b', modelKey: 'same-model', tier: {} },
+            {
+              id,
+              taskId: 'task-a',
+              isOwner: true,
+              ownerLabel: 'Ada',
+              modelKey: 'same-model',
+              tier: { lowUsd: 1, highUsd: 5 },
+            },
+            {
+              id: other,
+              taskId: 'task-b',
+              isOwner: false,
+              ownerLabel: 'bob@example.test',
+              modelKey: 'same-model',
+              tier: {},
+            },
+            {
+              id: unreadable,
+              taskId: 'task-c',
+              isOwner: false,
+              ownerLabel: null,
+              ownerShortId: 'cafebabe',
+              modelKey: 'same-model',
+              tier: {},
+            },
           ],
         })
       : original(path),
   );
   const view = createRenderer(() => createElement(PricingPage));
   await settle(view);
-  for (const [invocation, task] of [
-    [id, 'task-a'],
-    [other, 'task-b'],
-  ]) {
-    const links = findAll(
-      view.tree(),
-      (host) => host.tag === 'a' && host.props.href === `/tasks/${task}`,
-    );
-    expect(links).toHaveLength(1);
-    expect(textOf(links[0]!)).toBe(invocation!.slice(0, 8));
-    expect(links[0]!.props['aria-label']).toBe(`View task for invocation ${invocation}`);
-  }
+  const links = findAll(
+    view.tree(),
+    (host) => host.tag === 'a' && String(host.props.href).startsWith('/tasks/'),
+  );
+  expect(links.map((link) => link.props.href)).toEqual(['/tasks/task-a']);
+  expect(textOf(links[0]!)).toBe(id.slice(0, 8));
+  expect(links[0]!.props['aria-label']).toBe(`View task for invocation ${id}`);
+  const runSpan = (runId: string) =>
+    findAll(view.tree(), (host) => host.tag === 'span' && host.props.title === runId)[0]!;
+  const otherRun = runSpan(other);
+  const unreadableRun = runSpan(unreadable);
+  expect(textOf(otherRun)).toBe(other);
+  expect(otherRun.props.tabIndex).toBe(0);
+  expect(textOf(links[0]!.parent!)).toContain('Ada');
+  expect(textOf(otherRun.parent!)).toContain('bob@example.test');
+  expect(textOf(unreadableRun.parent!)).toContain(
+    'Owner email unreadable, needs relink (cafebabe)',
+  );
 });
 
 describe('rates that could not be read again', () => {

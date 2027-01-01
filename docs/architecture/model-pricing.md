@@ -383,9 +383,10 @@ rollup caps the SQL aggregate at 50 invocations per provider group before buildi
 array, carrying each id, model and individual bounds plus the uncapped unknown-tier count.
 The task card labels that inventory and discloses any omitted count. Statistics rollups skip that
 inventory and keep their existing payload and totals. Admin pricing lists at most 50 recent
-unknown runs. Each row shows the invocation id's first eight characters as a link to its
-task; the accessible link label includes the full invocation id, so same-model runs remain
-distinguishable. The manual editor trims decimal rate prefills and parsed per-token rates
+unknown runs. Each row shows the owner's name or email and the invocation id's first eight
+characters. Task details are owner-only, so only the viewer's own invocations link to a task.
+The link's accessible label includes the full invocation id. Other ids appear as text with
+the full id in the tooltip. The manual editor trims decimal rate prefills and parsed per-token rates
 to 12 significant digits so ordinary decimal rates round-trip, and warns when tier-only manual
 rates shadow the feed while leaving every base rate unknown.
 `resolveCostDecision`, real-spend and notional SQL precedence remain unchanged.

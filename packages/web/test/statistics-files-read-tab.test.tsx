@@ -36,6 +36,7 @@ const GROUP: FilesReadGroupRow = {
   weighted: 2,
   fileReads: 3,
   fileChars: 400,
+  weightedFileReads: 3,
   weightedChars: 400,
   overflowOmitted: 0,
   overflowRuns: 0,

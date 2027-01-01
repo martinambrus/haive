@@ -336,7 +336,10 @@ larger than the exact prompt is shown unclamped and flagged `exceedsPrompt`.
 
 **Estimates are characters / 4 and labelled so.** `weightedChars` is characters times the turns a result
 stayed in context before compaction: repeated exposure, not billed tokens (cache reads dominate real
-spend). Unknown is null and renders as a dash, a known zero as `≈0`, never the other way round. A share's
+spend). Unknown is null and renders as a dash, a known zero as `≈0`, never the other way round.
+When only unweighted runs read files, the headline and the `otherPaths`, `overflow` and `multiFile` buckets show a dash, and the headline explains why. The rollup
+counts reads on weighted runs separately because a read can spend zero turns in context. That
+read still supports a known zero, as does a window with weighted runs and no reads. A share's
 n is the repository's weighted runs; below `MIN_SAMPLES_FOR_TREND` it renders `n=` instead of a
 percentage.
 
@@ -529,8 +532,9 @@ before the display cap. The Test suite runs tile and column show count and suite
 task page tests tooltip also receives the suite summary from its authenticated task detail.
 A failed check-summary read warns and returns an empty, unmeasured summary without failing
 the task detail request.
-Historical task rows with no checks show only a dash, without zero coverage counts; the tile
-retains its aggregate coverage hint even before the first recorded run.
+Historical task rows with no checks show only a dash, without zero coverage counts. When no
+test checks were recorded in the window, the tile hint shows only the recording start or its
+unavailability. Even one not-run or incomplete check brings back the aggregate counts.
 
 Execution coverage prefers a task's recorded `test` checks when any exist: any passed/failed
 check means ran; only not-run checks means not run; otherwise execution is unrecorded, with

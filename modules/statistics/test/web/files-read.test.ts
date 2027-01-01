@@ -194,6 +194,18 @@ describe('Files read: retry', () => {
 });
 
 describe('Files read: populated report', () => {
+  it('shows the default caption for a known estimate', () => {
+    expect(text(render(report()))).toContain(
+      'Estimated tokens ≈1.2k characters / 4, times the turns each read stayed in context',
+    );
+  });
+
+  it('explains why the headline is unknown when only unweighted runs read files', () => {
+    const totals = { fileReads: 69, fileChars: 353_368, estimatedTokens: null };
+    const copy = text(render(report({ totals })));
+    expect(copy).toContain('Estimated tokens — no run with a known weight read a file');
+  });
+
   it('renders an unknown estimate as a dash and never as ~0', () => {
     expect(estimateText(null)).toBe('—');
     expect(estimateText(0)).toBe('≈0');

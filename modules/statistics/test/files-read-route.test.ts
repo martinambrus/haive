@@ -140,6 +140,7 @@ describe('GET /m/statistics/files-read', () => {
           weighted: 1,
           fileReads: 2,
           fileChars: 400,
+          weightedFileReads: 2,
           weightedChars: 800,
           overflowOmitted: 0,
           overflowRuns: 0,

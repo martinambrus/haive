@@ -127,7 +127,7 @@ it('shows absent task timing as unmeasured even though summary reconciliation to
   expect(screen.getAllByText('Workflow work')[0]!.nextElementSibling?.textContent).toBe('—');
   expect(screen.getAllByText('Human active')[0]!.nextElementSibling?.textContent).toBe('—');
   expect(screen.getAllByText('Billed')[0]!.nextElementSibling?.textContent).toBe('—');
-  expect(screen.getByText(/Pass share: — · 0 passed.*Recording began 2026-11-14/)).toBeTruthy();
+  expect(screen.getByText(/Recording began/).textContent).toBe('Recording began 2026-11-14 (UTC)');
   const row = screen.getByRole('link', { name: 'Historical task' }).closest('tr');
   expect(row?.children[3]?.textContent).toBe('—');
 });

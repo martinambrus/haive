@@ -9,10 +9,12 @@ import {
   DISPLAY_CURRENCIES,
   PRICE_FEEDS,
   cliProviderNameSchema,
+  configService,
   logger,
   normalizeModelKey,
   modelPriceRatesSchema,
   hasAnyRate,
+  tryDecryptEmail,
   type CliProviderName,
   type RefreshCliVersionsJobResult,
 } from '@haive/shared';
@@ -82,7 +84,7 @@ const syncToggleSchema = z.object({
  *  while one model's is a handful of rows. */
 cliPricingRoutes.get('/', async (c) => {
   const db = getDb();
-  const [syncRows, priceRows, unknownTierInvocations] = await Promise.all([
+  const [syncRows, priceRows, tierRows] = await Promise.all([
     db.select().from(schema.cliPricingSync),
     db
       .select()
@@ -93,8 +95,27 @@ cliPricingRoutes.get('/', async (c) => {
   ]);
 
   const bySync = new Map(syncRows.map((r) => [r.name, r]));
+  const viewerId = c.get('userId');
+  const fieldKey = tierRows.some((row) => !row.ownerName?.trim())
+    ? await configService.getEncryptionKey()
+    : null;
+  // One warning per owner, not per run row: a single broken account can own every listed run.
+  const warnedOwners = new Set<string>();
   return c.json({
-    unknownTierInvocations,
+    unknownTierInvocations: tierRows.map(({ ownerId, ownerName, ownerEmailEncrypted, ...run }) => {
+      const ownerLabel =
+        ownerName?.trim() || (fieldKey && tryDecryptEmail(ownerEmailEncrypted, fieldKey));
+      if (ownerLabel === null && !warnedOwners.has(ownerId)) {
+        warnedOwners.add(ownerId);
+        log.warn({ userId: ownerId }, 'Unreadable user email in pricing list');
+      }
+      return {
+        ...run,
+        isOwner: ownerId === viewerId,
+        ownerLabel,
+        ...(ownerLabel === null ? { ownerShortId: ownerId.slice(0, 8) } : {}),
+      };
+    }),
     currencies: DISPLAY_CURRENCIES,
     feeds: PRICE_FEEDS,
     providers: CLI_PROVIDER_LIST.map((p) => {
@@ -136,10 +157,15 @@ export function loadUnknownTierInvocations(
     .select({
       id: schema.cliInvocations.id,
       taskId: schema.cliInvocations.taskId,
+      ownerId: schema.tasks.userId,
+      ownerName: schema.users.name,
+      ownerEmailEncrypted: schema.users.emailEncrypted,
       modelKey: sql<string>`${schema.cliInvocations.cost} ->> 'modelKey'`,
       tier: sql<{ lowUsd?: number; highUsd?: number }>`${schema.cliInvocations.cost} -> 'tier'`,
     })
     .from(schema.cliInvocations)
+    .innerJoin(schema.tasks, eq(schema.tasks.id, schema.cliInvocations.taskId))
+    .innerJoin(schema.users, eq(schema.users.id, schema.tasks.userId))
     .where(
       sql`${schema.cliInvocations.cost} ->> 'source' = 'none'
         and ${schema.cliInvocations.cost} -> 'tier' ->> 'state' = 'unknown'`,
