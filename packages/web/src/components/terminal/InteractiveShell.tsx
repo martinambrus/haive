@@ -168,6 +168,7 @@ export function InteractiveShell(props: InteractiveShellProps) {
     const wsUrl = apiWebSocketUrl(wsPath);
     const ws = new WebSocket(wsUrl);
     setState('connecting');
+    setContainerLabel(null);
     setErrorMsg(null);
     setWorkdirMismatch(null);
     setConfirmRestart(false);

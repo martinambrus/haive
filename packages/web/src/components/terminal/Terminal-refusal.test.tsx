@@ -158,3 +158,20 @@ it('shows image build progress until the shell connects', () => {
   expect(screen.queryByText('Building shell image')).toBeNull();
   expect(screen.getByText('connected')).toBeTruthy();
 });
+
+it('drops the previous container name while switching and after a refused switch', () => {
+  vi.useFakeTimers();
+  const view = render(<InteractiveShell taskId="task" cliProviderId="first" />);
+  const first = FakeWebSocket.instances[0]!;
+  const connected = { data: JSON.stringify({ type: 'connected', containerName: 'first-shell' }) };
+  act(() => first.onmessage?.(connected));
+  expect(screen.getByText('first-shell')).toBeTruthy();
+
+  view.rerender(<InteractiveShell taskId="task" cliProviderId="second" />);
+  const second = FakeWebSocket.instances[1]!;
+  act(() => first.onmessage?.(connected));
+  expect.soft(screen.queryByText('first-shell')).toBeNull();
+  act(() => second.onclose?.({ code: 4425, reason: '' }));
+  expect(screen.getByText('error')).toBeTruthy();
+  expect(screen.queryByText('first-shell')).toBeNull();
+});
