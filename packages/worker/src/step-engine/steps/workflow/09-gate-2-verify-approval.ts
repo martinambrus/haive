@@ -65,7 +65,8 @@ import {
 } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
-import { parseJsonLoose } from '../_fenced-json.js';
+import { extractReport } from './_browser-report.js';
+import type { RunnerExecResult } from '../../../sandbox/runtime-smoke.js';
 import { isOutOfScope } from '../_scope-fence.js';
 import { loadFindingRecurrence, recurrenceKey } from './_review-findings.js';
 import { checkOutputExcerpt, excerptDiagnosis } from './_fix-loop.js';
@@ -545,17 +546,37 @@ function liteCheck(c?: StoredCheck): LiteCheck | null {
   };
 }
 
-/** Pull the browser probe's client-side errors from browser-probe-connect.js stdout
- *  (a JSON report). Empty on a parse miss. */
-function parseProbeErrors(raw: string | undefined): {
-  consoleErrors: string[];
-  networkErrors: string[];
-} {
-  const parsed = parseJsonLoose(raw ?? '');
-  const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+function liveBrowserAfterNavigation(
+  ctx: StepContext,
+  nav: RunnerExecResult,
+  urls: { appUrl: string; mailpitUrl?: string | null },
+): VerifyGateDetect['liveBrowser'] {
+  const report = nav.exitCode === 0 ? extractReport(nav.output) : null;
+  // The probe catches a failed goto and exits zero. A page that did respond can still
+  // have console or network errors worth showing, and a same-document visit can pass without a status.
+  if (!report || typeof report.passed !== 'boolean' || (!report.passed && !report.httpStatus)) {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, exitCode: nav.exitCode },
+      'gate-2 browser navigation failed',
+    );
+    return {
+      available: false,
+      appUrl: null,
+      acquisitionFailed: true,
+      reason:
+        !report || typeof report.passed !== 'boolean'
+          ? 'The browser navigation probe returned no usable report. The page could not be verified.'
+          : 'Browser navigation failed before the requested page could be verified.',
+    };
+  }
   const toList = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-  return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
+  return {
+    available: true,
+    ...urls,
+    consoleErrors: toList(report.consoleErrors),
+    networkErrors: toList(report.networkErrors),
+  };
 }
 
 function smokeUnavailable(smoke: VerifyGateDetect['runtimeSmoke']): boolean {
@@ -896,7 +917,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // the decision is offered. Other failures leave the gate usable.
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
     // The browser choice, target and saved address come from Haive before either runner starts.
-    let acquiring: 'state' | 'app' | 'ddev' | null = 'state';
+    let acquiring: 'state' | 'app' | 'ddev' | 'navigation' | null = 'state';
     let directChosen = false;
     let directAccess = false;
     try {
@@ -940,7 +961,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
           const mailpitUrl = (await ddevMailpitUrls(handle))?.http ?? null;
-          liveBrowser = { available: true, appUrl, mailpitUrl };
+          acquiring = 'navigation';
           const nav = await runnerExec(
             handle,
             `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
@@ -948,9 +969,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
               timeoutMs: 30_000,
             },
           );
-          if (nav.exitCode !== 0)
-            ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
-          liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
+          liveBrowser = liveBrowserAfterNavigation(ctx, nav, { appUrl, mailpitUrl });
         } else {
           const { boot, imageTag } = target;
           acquiring = 'app';
@@ -970,15 +989,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           await restoreAppRunnerBrowserWindow(ctx.taskId);
           const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
           const appUrl = liveAppUrl('app-runner', live, recorded, setupUrls) ?? live;
-          liveBrowser = { available: true, appUrl };
+          acquiring = 'navigation';
           const nav = await appRunnerExec(
             handle,
             `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
             { timeoutMs: 30_000 },
           );
-          if (nav.exitCode !== 0)
-            ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
-          liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
+          liveBrowser = liveBrowserAfterNavigation(ctx, nav, { appUrl });
         }
       }
     } catch (err) {
@@ -1006,6 +1023,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           (err.reason === 'restore_failed' && err.replayFailure === undefined));
       const acquisitionFailed =
         acquiring === 'state' ||
+        acquiring === 'navigation' ||
         collision ||
         useGenericReason ||
         (acquiring === 'ddev' &&
@@ -1020,9 +1038,12 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         appUrl: null,
         ...(acquisitionFailed && { acquisitionFailed: true }),
         ...(restoreFailed && { restoreFailed: true }),
-        reason: useGenericReason
-          ? 'The runner was unavailable. Runtime health was not verified.'
-          : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+        reason:
+          acquiring === 'navigation'
+            ? 'The browser navigation probe could not run. The page could not be verified.'
+            : useGenericReason
+              ? 'The runner was unavailable. Runtime health was not verified.'
+              : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
       };
     }
 

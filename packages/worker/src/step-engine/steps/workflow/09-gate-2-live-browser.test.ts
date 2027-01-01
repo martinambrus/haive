@@ -132,6 +132,10 @@ const ctx = {
 } as never;
 
 const detect = () => gate2VerifyApprovalStep.detect!(ctx);
+const successfulNavigation = {
+  exitCode: 0,
+  output: JSON.stringify({ passed: true, httpStatus: 200, consoleErrors: [], networkErrors: [] }),
+};
 const rejection = (run: () => Promise<unknown>) =>
   run().then(
     () => null,
@@ -162,6 +166,46 @@ async function expectAcquisitionFailure(reason?: string) {
         body: expect.stringContaining(reason),
       }),
     );
+  return detected.liveBrowser;
+}
+
+function navigationControls(exec: typeof m.runnerExec) {
+  it.each([
+    ['refused exec', 1, successfulNavigation.output],
+    ['missing report', 0, ''],
+    [
+      'failed page load',
+      0,
+      JSON.stringify({
+        passed: false,
+        httpStatus: null,
+        consoleErrors: ['Navigation failed: private detail'],
+        networkErrors: ['private detail'],
+      }),
+    ],
+  ] as const)('rejects unusable navigation evidence from a %s', async (_case, exitCode, output) => {
+    exec.mockResolvedValueOnce({ exitCode, output });
+    const browser = await expectAcquisitionFailure('navigation');
+    expect(browser?.appUrl).toBeNull();
+    expect(browser?.consoleErrors).toBeUndefined();
+    expect(browser?.networkErrors).toBeUndefined();
+    expect(JSON.stringify([browser, warn.mock.calls])).not.toContain('private detail');
+  });
+
+  it('rejects unusable navigation evidence when the probe throws', async () => {
+    exec.mockRejectedValueOnce(new Error('private detail'));
+    const browser = await expectAcquisitionFailure('navigation');
+    expect(JSON.stringify([browser, warn.mock.calls])).not.toContain('private detail');
+  });
+
+  it('keeps diagnostics when navigation succeeds but the page reports errors', async () => {
+    const errors = { consoleErrors: ['script error'], networkErrors: ['missing resource'] };
+    exec.mockResolvedValueOnce({
+      exitCode: 0,
+      output: JSON.stringify({ passed: false, httpStatus: 200, ...errors }),
+    });
+    expect((await detect()).liveBrowser).toMatchObject({ available: true, ...errors });
+  });
 }
 
 // The gate renders ordinary bring-up failures in `liveBrowser.reason`. A Stop or
@@ -186,12 +230,14 @@ describe('gate-2 live browser bring-up', () => {
     m.restoreRunnerBrowserWindow.mockReset().mockResolvedValue(undefined);
     m.ddevPrimaryUrl.mockReset().mockResolvedValue('https://app.ddev.site');
     m.ddevMailpitUrls.mockReset().mockResolvedValue({ http: 'http://app.ddev.site:8025' });
-    m.runnerExec.mockReset().mockResolvedValue({ exitCode: 0, output: '' });
+    m.runnerExec.mockReset().mockResolvedValue(successfulNavigation);
     m.resolveScreenshotRoot.mockReset().mockResolvedValue('/repos/u/r');
     m.loadTaskSimilarSites.mockReset().mockResolvedValue({ sites: [], omitted: 0 });
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     warn.mockClear();
   });
+
+  navigationControls(m.runnerExec);
 
   function failBrowserOutput(error: Error) {
     m.loadPreviousStepOutput.mockImplementation(async (_db, _task, step) => {
@@ -735,10 +781,12 @@ describe('gate-2 live browser on the app-runner', () => {
       appUrl: 'http://localhost:3000',
     });
     m.ensureAppRunnerStarted.mockResolvedValue(APP);
-    m.appRunnerExec.mockResolvedValue({ exitCode: 0, output: '' });
+    m.appRunnerExec.mockResolvedValue(successfulNavigation);
     m.launchAppInRunner.mockResolvedValue({ healthy: true, logTail: '' });
     warn.mockClear();
   });
+
+  navigationControls(m.appRunnerExec);
 
   it.each([new RunnerProbeError('app', new Error()), new Error('docker run failed')])(
     'keeps a runner acquisition error out of the application diagnosis (case %#)',
