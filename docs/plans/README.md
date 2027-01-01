@@ -66,6 +66,7 @@ and conditional phase gates.
 
 | Plan | Subject | Status |
 |---|---|---|
+| `muse-code-cli` | T1055: native Meta Muse Code CLI provider (`muse-code`), editable Contributor-off default, subscription/API-key auth, and a benchmark arm after Antigravity | **Planned, not implemented** (2027-01-01). Unauthenticated Muse Code 1.5.5-R11585.1 installation/help measured; credential layout, refresh, strict policy mechanisms and live acceptance remain gated. Zero model calls authorized. |
 | `amber-fencing-hopper` | Onboarding scope + LSP + mirror + retrieval | **Mostly implemented.** Scope/mirror and retrieval guidance ship; the composed-LSP image layer also ships: `01b1-verify-composed-lsp` #1269 `c928192a3`, contract-2 writer #1272 `2cd96e3fd`, legacy-template replacement #1288 `b8c7c640d`. Slice 3d live acceptance is recorded: T709 rerun 3 passed 2026-11-18 (contract-2 composed image, `drupal-php-lsp` installed, LSP calls answered through Claude on a plain PHP fixture, not a Drupal repository); the replacement live check passed 2026-11-20. Open: T709 lows (parked 2026-11-28). |
 | `bright-doodling-catmull` | Scope-fence the blocking reviewers | **Shipped** `3415278`. Its end-to-end benchmark re-runs are unmeasured. |
 | `crispy-dazzling-crane` | Mid-task CLI credential harvest | **Shipped** `56a9cc3` |
