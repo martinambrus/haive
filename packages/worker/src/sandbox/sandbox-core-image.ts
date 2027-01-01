@@ -70,14 +70,20 @@ export function sandboxCoreIdentity(): string {
  *  concurrency 5-7 and several unrelated paths need this image, so a flag lets every one of
  *  them miss the check and shell out to the same multi-minute build. Same idiom as
  *  coalesceAuthPreparation in task-auth-volume.ts. */
-let inFlight: Promise<void> | null = null;
+interface CoreEnsure {
+  result: Promise<void>;
+  // Callers joining during inspect wait for the verdict. Null means the build has started.
+  listeners: Array<() => void> | null;
+}
+let inFlight: CoreEnsure | null = null;
 
-async function ensureUnlocked(runner: DockerRunner): Promise<void> {
+async function ensureUnlocked(runner: DockerRunner, onBuilding: () => void): Promise<void> {
   const identity = sandboxCoreIdentity();
   const current = await runner.inspect(SANDBOX_CORE_IMAGE);
   const built = current.labels?.[CORE_IDENTITY_LABEL];
   if (current.exists && built === identity) return;
 
+  onBuilding();
   const dir = sandboxImageContextDir();
   log.info(
     { image: SANDBOX_CORE_IMAGE, dir, identity, built: built ?? null },
@@ -130,14 +136,25 @@ async function ensureUnlocked(runner: DockerRunner): Promise<void> {
 export function ensureSandboxCoreImage(
   image: string = SANDBOX_CORE_IMAGE,
   runner: DockerRunner = defaultDockerRunner,
+  onBuilding?: () => void,
 ): Promise<void> {
   if (image !== SANDBOX_CORE_IMAGE) return Promise.resolve();
-  const existing = inFlight;
-  if (existing) return existing;
-  let tracked: Promise<void>;
-  tracked = ensureUnlocked(runner).finally(() => {
-    if (inFlight === tracked) inFlight = null;
-  });
-  inFlight = tracked;
-  return tracked;
+  if (!inFlight) {
+    const flight: CoreEnsure = {
+      listeners: [],
+      result: ensureUnlocked(runner, () => {
+        const listeners = flight.listeners;
+        flight.listeners = null;
+        for (const notify of listeners ?? []) notify();
+      }).finally(() => {
+        if (inFlight === flight) inFlight = null;
+      }),
+    };
+    inFlight = flight;
+  }
+  if (onBuilding) {
+    if (inFlight.listeners) inFlight.listeners.push(onBuilding);
+    else onBuilding();
+  }
+  return inFlight.result;
 }

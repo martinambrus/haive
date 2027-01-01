@@ -228,7 +228,7 @@ export async function resolveSandboxImageTag(
       runner,
       true,
       undefined,
-      { verifiedProviderId: provider.id },
+      { verifiedProviderId: provider.id, onBuilding },
     );
     if (composition?.installContract === 2) {
       const effective = composition.effective!;
