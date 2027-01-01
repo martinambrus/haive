@@ -134,7 +134,7 @@ const manifest = moduleManifestSchema.parse({
     form: {
       title: 'Settings',
       fields: [
-        { id: 'apiUrl', type: 'text', label: 'API URL' },
+        { id: 'apiUrl', type: 'text', label: 'API URL', required: true },
         { id: 'limit', type: 'text', label: 'Limit' },
       ],
     },
@@ -199,6 +199,15 @@ describe('PUT /modules/:id/settings/:kind', () => {
       body: JSON.stringify({ values }),
     });
 
+  it('rejects blank required settings before writing or auditing', async () => {
+    h.audits.length = 0;
+    const res = await put({ apiUrl: '   ' });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: 'apiUrl: API URL is required', code: null });
+    expect(h.written).toBe(0);
+    expect(h.audits).toEqual([]);
+  });
+
   it('records which fields changed, never their values', async () => {
     h.stored.clear();
     h.audits.length = 0;
@@ -216,7 +225,7 @@ describe('PUT /modules/:id/settings/:kind', () => {
 
   it('records nothing for a body it refuses', async () => {
     h.audits.length = 0;
-    const res = await put({ limit: 42 });
+    const res = await put({ apiUrl: 'https://default.example', limit: 42 });
     expect(res.status).toBe(400);
     expect(h.audits).toEqual([]);
   });

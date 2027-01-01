@@ -1260,10 +1260,16 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     (step.formSchema as FormSchema | null) ?? null,
   );
   let submittedValues = body.values;
-  // Reject invalid dependency selections while the form is still open. Keep the
-  // submitted values sparse so the worker applies defaults as for a reused answer.
-  if ((stepId === '06-run-config' || stepId === '01-declare-deps') && submitSchema) {
-    const validated = validateFormValues(submitSchema, body.values);
+  // An identical retry wakes an answer accepted under the rules in force at the time.
+  // Keep the original checks for those retries and leave new answers sparse for the worker.
+  const alreadyAnswered = step.waitingStartedAt === null && step.formValues !== null;
+  if (
+    submitSchema &&
+    (!alreadyAnswered || stepId === '06-run-config' || stepId === '01-declare-deps')
+  ) {
+    const validated = validateFormValues(submitSchema, body.values, {
+      strictRequired: !alreadyAnswered,
+    });
     if (!validated.success) throw new HttpError(400, validated.issues.join('; '));
     if (stepId === '06-run-config')
       submittedValues = { ...body.values, autoActOnInsights: validated.data.autoActOnInsights };
@@ -1315,6 +1321,8 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
         throw formNotWaiting('form submission', stepId);
       return { accepted: false, answeredAt: held.updatedAt };
     }
+    // A retry that skipped validation cannot answer a new wait opened since the first read.
+    if (alreadyAnswered) throw formNotWaiting('form submission', stepId);
     const answered = await tx
       .update(schema.taskSteps)
       .set({
