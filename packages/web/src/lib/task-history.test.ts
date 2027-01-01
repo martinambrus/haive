@@ -542,6 +542,23 @@ describe('implementation overview', () => {
       ]),
     ).toEqual([]);
   });
+  it.each([
+    ['stub', "The simplifier's report could not be read."],
+    ['fixup', "The fixup agent's report could not be read."],
+  ])('warns about an incomplete simplification report from %s', (source, message) => {
+    expect(
+      entry({
+        stepId: '07a-code-simplify',
+        output: {
+          ran: true,
+          source,
+          incomplete: true,
+          filesSimplified: source === 'fixup' ? ['a.php'] : [],
+        },
+      }),
+    ).toMatchObject({ tone: 'warning', message });
+  });
+
   it('gives simplification and browser verification explicit short outcomes', () => {
     expect(
       entry({ stepId: '07a-code-simplify', output: { ran: true, noChangesNeeded: true } }).message,

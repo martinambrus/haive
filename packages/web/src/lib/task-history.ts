@@ -194,6 +194,15 @@ function outcome(
     return { message: 'Validation found issues.', tone: 'warning' };
   if (step.degradedNote || text(output.degradedNote))
     return { message: 'This step finished with incomplete checks or results.', tone: 'warning' };
+  if (step.stepId === '07a-code-simplify' && output.incomplete === true) {
+    return {
+      message:
+        output.source === 'fixup'
+          ? "The fixup agent's report could not be read."
+          : "The simplifier's report could not be read.",
+      tone: 'warning',
+    };
+  }
   // Attempt notes describe retries, fallbacks and repository state; they do not
   // establish an outcome. The step panel keeps their full text.
   if (output.source === 'stub')

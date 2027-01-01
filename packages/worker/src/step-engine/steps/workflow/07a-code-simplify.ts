@@ -12,7 +12,7 @@ import {
 } from '../_untrusted-repo.js';
 import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { selectAgentReport } from './_agent-json.js';
 import {
   changedFilesBlock,
   collectImplementationFiles,
@@ -57,6 +57,7 @@ interface SimplifyDetect {
 interface SimplifyApply {
   changeSize: SimplifySizes;
   ran: boolean;
+  incomplete?: true;
   filesSimplified: string[];
   changesMade: string[];
   noChangesNeeded: boolean;
@@ -81,34 +82,27 @@ const fixupOutputSchema = z.object({
 const SIMPLIFIER_KEYS = ['files_simplified', 'changes_made', 'no_changes_needed'] as const;
 const FIXUP_KEYS = ['fixes_needed', 'fixes_made'] as const;
 
-/** Parse the simplifier's JSON; null when unparseable (treated as no-changes —
- *  a parse miss must not trigger a pointless fixup pass). */
+/** A parse miss claims no files, so it cannot trigger a fixup pass. */
 export function parseSimplifierOutput(
   raw: unknown,
 ): { filesSimplified: string[]; changesMade: string[]; noChangesNeeded: boolean } | null {
-  return parseAgentJson(raw, (candidate) => {
-    if (!hasAnyKey(candidate, SIMPLIFIER_KEYS)) return null;
-    const parsed = simplifierOutputSchema.safeParse(candidate);
-    if (!parsed.success) return null;
-    const { files_simplified, changes_made, no_changes_needed } = parsed.data;
-    return {
-      filesSimplified: files_simplified,
-      changesMade: changes_made,
-      noChangesNeeded: no_changes_needed ?? files_simplified.length === 0,
-    };
-  });
+  const parsed = simplifierOutputSchema.safeParse(selectAgentReport(raw, SIMPLIFIER_KEYS));
+  if (!parsed.success) return null;
+  const { files_simplified, changes_made, no_changes_needed } = parsed.data;
+  return {
+    filesSimplified: files_simplified,
+    changesMade: changes_made,
+    noChangesNeeded: no_changes_needed ?? files_simplified.length === 0,
+  };
 }
 
-/** Parse the fixup agent's JSON; falls back to "no fixes" on a parse miss. */
-export function parseFixupOutput(raw: unknown): { fixesNeeded: boolean; fixesMade: string[] } {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, FIXUP_KEYS)) return null;
-      const parsed = fixupOutputSchema.safeParse(candidate);
-      if (!parsed.success) return null;
-      return { fixesNeeded: parsed.data.fixes_needed, fixesMade: parsed.data.fixes_made };
-    }) ?? { fixesNeeded: false, fixesMade: [] }
-  );
+/** An unreadable fixup ends verification without claiming it succeeded. */
+export function parseFixupOutput(
+  raw: unknown,
+): Pick<SimplifyApply, 'fixesNeeded' | 'fixesMade' | 'incomplete'> {
+  const parsed = fixupOutputSchema.safeParse(selectAgentReport(raw, FIXUP_KEYS));
+  if (!parsed.success) return { fixesNeeded: false, fixesMade: [], incomplete: true };
+  return { fixesNeeded: parsed.data.fixes_needed, fixesMade: parsed.data.fixes_made };
 }
 
 /** The pass-0 simplifier result carried into the fixup pass / final output. */
@@ -372,7 +366,9 @@ export const codeSimplifyStep: StepDefinition<SimplifyDetect, SimplifyApply> = {
       const prior = priorSimplifier(args.previousIterations);
       ctx.logger.info(
         { fixesNeeded: fixup.fixesNeeded, fixes: fixup.fixesMade.length },
-        'simplification fixup verified',
+        fixup.incomplete
+          ? 'simplification fixup report unreadable'
+          : 'simplification fixup verified',
       );
       return {
         changeSize,
@@ -380,14 +376,13 @@ export const codeSimplifyStep: StepDefinition<SimplifyDetect, SimplifyApply> = {
         filesSimplified: prior?.filesSimplified ?? [],
         changesMade: prior?.changesMade ?? [],
         noChangesNeeded: prior?.noChangesNeeded ?? false,
-        fixesNeeded: fixup.fixesNeeded,
-        fixesMade: fixup.fixesMade,
+        ...fixup,
         source: 'fixup',
       };
     }
 
-    // Pass 0 — the simplifier. A parse miss is treated as no-changes so it can
-    // never trigger a pointless fixup pass (mirrors 07's stub fallback).
+    // Pass 0 — only reported files trigger fixup. Edits remain in the worktree
+    // for later review even when the report could not be read.
     const parsed = parseSimplifierOutput(args.llmOutput ?? null);
     if (parsed) {
       ctx.logger.info(
@@ -405,13 +400,14 @@ export const codeSimplifyStep: StepDefinition<SimplifyDetect, SimplifyApply> = {
         source: 'simplifier',
       };
     }
-    ctx.logger.info('code simplification output unparseable — treating as no changes');
+    ctx.logger.info('code simplification report unreadable — skipping fixup');
     return {
       changeSize,
       ran: true,
       filesSimplified: [],
       changesMade: [],
-      noChangesNeeded: true,
+      incomplete: true,
+      noChangesNeeded: false,
       fixesNeeded: false,
       fixesMade: [],
       source: 'stub',
