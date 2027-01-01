@@ -430,7 +430,9 @@ async function executeKernelBody(
   if (outputFormat === 'antigravity-stream-json' && antigravityLabels.length === 0) {
     log.warn(
       { invocationId },
-      'Antigravity log has no model label; the VOLATILE label pattern may no longer match',
+      result.capturedLog == null
+        ? 'Antigravity run captured no diagnostic log, so no model label was examined'
+        : 'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
     );
   }
   if (sinks.model) {

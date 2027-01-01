@@ -511,11 +511,12 @@ retained diagnostic labels are `label`, and absent identity remains absent. Neit
 nor an unmeasured selected human label proves a served-model binding. Antigravity labels
 resolve only through the provider-scoped VOLATILE `SERVED_MODEL_LABEL_IDS` table
 ([Model pricing](model-pricing.md)); every raw label stays in evidence. Production
-also stores all labels, in wire order, on optional `model_identity.rawLabels` in the
-existing jsonb, alongside the resolved `served` value. An examined log with no labels
-has `rawLabels: []`; older rows and other providers omit the key. Readers keep using
+also stores the labels, in wire order, on optional `model_identity.rawLabels` in the
+existing jsonb, alongside the resolved `served` value. Only the retained 32 KiB tail of
+the diagnostic log is read, so a label that left the tail is not seen. A tail with no labels,
+or a run that captured no log, has `rawLabels: []`; older rows and other providers omit the key. Readers keep using
 `served` and `match`, so no migration or historical rewrite is needed. Production
-inspects every label: an unresolved label takes precedence over mapped ones, and
+inspects every label in that tail: an unresolved label takes precedence over mapped ones, and
 otherwise a differing resolved id takes precedence over the requested id. Unmapped
 labels keep the classifier's `differs` verdict when the request differs; only an
 unproven `exact` verdict becomes `unknown`. A run with no matching label emits one

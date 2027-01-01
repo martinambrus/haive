@@ -67,21 +67,25 @@ async function run(log: string | null, outputFormat: CliOutputFormat = 'antigrav
   });
 }
 
-it.each([null, '', 'Vendor reworded the model-selection line'])(
-  'warns once when an agy log has no label: %s',
-  async (log) => {
-    const result = await run(log);
-    expect(warning).toHaveBeenCalledExactlyOnceWith(
-      { invocationId: 'agy-fixture' },
-      'Antigravity log has no model label; the VOLATILE label pattern may no longer match',
-    );
-    expect(result.modelIdentity).toMatchObject({
-      served: null,
-      requested: 'gemini-4-neon-high',
-      match: 'unknown',
-    });
-  },
-);
+it.each([
+  [null, 'Antigravity run captured no diagnostic log, so no model label was examined'],
+  [
+    '',
+    'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
+  ],
+  [
+    'Vendor reworded the model-selection line',
+    'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
+  ],
+])('warns once when an agy log has no label: %s', async (log, message) => {
+  const result = await run(log);
+  expect(warning).toHaveBeenCalledExactlyOnceWith({ invocationId: 'agy-fixture' }, message);
+  expect(result.modelIdentity).toMatchObject({
+    served: null,
+    requested: 'gemini-4-neon-high',
+    match: 'unknown',
+  });
+});
 
 it('retains all raw labels in the production completion without a model sink', async () => {
   const rawLabels = ['Gemini Neon (High)', 'Gemini Helium (High)'];

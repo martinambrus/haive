@@ -152,8 +152,9 @@ export interface ModelIdentity {
    *  only — grok reports `grok-4.6-build` here while serving `grok-4.6`, so this
    *  is NOT an identity source. */
   billed: string[];
-  /** Antigravity diagnostic labels in wire order, before resolution. Absent on
-   *  older rows and other providers; empty when an examined log named no model. */
+  /** Antigravity diagnostic labels in wire order, before resolution, from the retained
+   *  32 KiB tail of the diagnostic log. Absent on older rows and other providers; empty
+   *  when that tail named no model or no log was captured. */
   rawLabels?: string[];
   /** Provenance of this record, so a reader can weigh it. Every value but
    *  'provider-config' means a CLI named the answering model; 'provider-config' means it

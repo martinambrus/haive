@@ -121,9 +121,10 @@ the request. Unknown labels remain raw evidence and cannot fall back to the requ
 model's price. Production completion, benchmark settlement and benchmark price approvals
 share the resolver and served-first precedence. Rows must match the resolved model and
 provider; an Antigravity label never borrows a Gemini rate. Subscription amounts stay
-non-billable notional; an unavailable rate stays unpriced (`source: 'none'`). All
-production labels survive as optional `model_identity.rawLabels` in the existing
-jsonb; old rows need no backfill. Every label is inspected before selecting `served`:
+non-billable notional; an unavailable rate stays unpriced (`source: 'none'`). The
+labels in the retained 32 KiB log tail survive as optional `model_identity.rawLabels` in the
+existing jsonb; old rows need no backfill. Every label in that tail is inspected before
+selecting `served`:
 an unresolved label takes precedence, otherwise a differing resolved id does.
 Production refuses rates when any label is unresolved or the resolved ids differ,
 even if an unresolved label happens to equal a price key.
