@@ -177,7 +177,10 @@ export async function protectPrunableWorktrees(
     if (result.code !== 0) {
       // A concurrent cleanup can prune the entry or lock it before this command runs.
       const current = await worktreeRegistration(root, checkout);
-      if (!current) continue;
+      if (!current) {
+        if (target) return risk;
+        continue;
+      }
       if (!lockField(current))
         throw Object.assign(
           new Error('Could not protect the worktree registration from pruning.'),

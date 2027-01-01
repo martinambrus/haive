@@ -10,6 +10,7 @@ import {
   gitWorkspaceStatus,
   isWorktreeRegistered,
   requireUsableGit,
+  protectPrunableWorktrees,
   pruneWorktreesBeforeAdd,
 } from './git-workspace.js';
 import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
@@ -161,7 +162,7 @@ describe('assertWorktreePathAvailable', () => {
   });
 });
 
-it('tolerates a registration pruned between the list and the lock', async () => {
+it.each(['sweep', 'target'])('handles a prune before the lock (%s)', async (mode) => {
   const root = await seedRepo();
   const wt = path.join(root, '.haive/worktrees/feature');
   await git(root, ['worktree', 'add', '--detach', wt]);
@@ -173,7 +174,9 @@ it('tolerates a registration pruned between the list and the lock', async () => 
     return run(...args);
   });
   try {
-    await expect(pruneWorktreesBeforeAdd(root)).resolves.toBeUndefined();
+    if (mode === 'target')
+      expect(await protectPrunableWorktrees(root, wt)).toBe('the submodule history is unreadable');
+    else await expect(pruneWorktreesBeforeAdd(root)).resolves.toBeUndefined();
     expect(spy.mock.calls.some(([, args]) => args[1] === 'lock')).toBe(true);
     expect(await isWorktreeRegistered(root, wt)).toBe(false);
   } finally {
