@@ -687,18 +687,14 @@ describe.skipIf(!url)(
         expect(
           parked.row.formSchema.fields.find((f: { id: string }) => f.id === 'decision'),
         ).toMatchObject({ type: 'radio', default: 'reject' });
-        expect(
-          await post(`/tasks/${taskId}/steps/${gateId}/submit`, {
+        const before = await wholeRow(row.id);
+        await expect(
+          post(`/tasks/${taskId}/steps/${gateId}/submit`, {
             values: { decision: 'reject', feedback: { malformed: true } },
             ...(await bindingOf(row.id)),
           }),
-        ).toMatchObject({ status: 200 });
-        const result = await advanceStep(params);
-        expect(result).toMatchObject({
-          status: 'failed',
-          error: 'feedback: expected string',
-          row: { errorMessage: 'validation failed: feedback: expected string' },
-        });
+        ).rejects.toMatchObject({ status: 400, message: 'feedback: expected string' });
+        expect(await wholeRow(row.id)).toEqual(before);
         expect(apply).not.toHaveBeenCalled();
         const events = await db.query.taskEvents.findMany({
           where: eq(schema.taskEvents.taskId, taskId),
