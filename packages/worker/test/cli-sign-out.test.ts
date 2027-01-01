@@ -305,6 +305,7 @@ describe('handleSignOutJob', () => {
     'returns only the volume and %s after exhausting removal retries',
     async (reason, detail, timedOut) => {
       vi.useFakeTimers();
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
       try {
         const output = randomBytes(16).toString('hex');
         const calls: DbCalls = { updateSet: null };
@@ -315,7 +316,7 @@ describe('handleSignOutJob', () => {
         const db = makeDb(row, calls);
         const runner = makeRunner({
           existing: [failVol],
-          removalFailure: { ok: false, stderr: `${detail} ${output}`, timedOut },
+          removalFailure: { ok: false, exitCode: 1, stderr: `${detail} ${output}`, timedOut },
         });
         const removing = handleSignOutJob(db, { providerId: row.id, userId }, runner);
         await vi.runAllTimersAsync();
@@ -323,10 +324,16 @@ describe('handleSignOutJob', () => {
         expect(result.ok).toBe(false);
         expect(JSON.stringify(result)).not.toContain(output);
         expect(result.failed).toEqual([{ name: failVol, stderr: reason }]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ volume: failVol, exitCode: 1, reason }),
+          expect.any(String),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
         expect(calls.updateSet).toBeNull();
         expect(runner.order.filter((call) => call.startsWith('remove:'))).toHaveLength(6);
         expect(lock.release).toHaveBeenCalledOnce();
       } finally {
+        warn.mockRestore();
         vi.useRealTimers();
       }
     },
