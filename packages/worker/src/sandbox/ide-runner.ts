@@ -770,6 +770,10 @@ export async function listIdeRunnerSessions(): Promise<string[]> {
   return sessions;
 }
 
+// Forced removal normally succeeds for an absent volume. A concurrent teardown
+// can also report absence explicitly, which needs no operator action.
+const volumeAbsent = /\bno such volume\b/i;
+
 /** Repository deletion also discards its editor state. Wait out a boot already in progress
  *  so it cannot create a container after cleanup has finished. A false result leaves
  *  the volume for the repository cleanup sweep. */
@@ -780,7 +784,7 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> 
   const volume = ideUserDataVolumeName(sessionId);
   try {
     const removed = await defaultDockerRunner.volumeRemove(volume);
-    if (removed.ok) return true;
+    if (removed.ok || volumeAbsent.test(removed.error || removed.stderr)) return true;
     log.warn(
       {
         repositoryId,
@@ -791,6 +795,7 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> 
       'failed to remove repository editor volume',
     );
   } catch (err) {
+    if (volumeAbsent.test(safeErrorMessage(err))) return true;
     log.warn(
       { repositoryId, volume, reason: 'failed', ...safeErrorDetails(err) },
       'failed to remove repository editor volume',
@@ -847,18 +852,15 @@ export async function killTaskIdeContainers(
 
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
   const volume = ideUserDataVolumeName(taskId);
-  // Forced removal normally succeeds for an absent volume. A concurrent teardown
-  // can also report absence explicitly, which needs no operator action.
-  const absent = /\bno such volume\b/i;
   try {
     const removed = await defaultDockerRunner.volumeRemove(volume);
-    if (!removed.ok && !absent.test(removed.error || removed.stderr))
+    if (!removed.ok && !volumeAbsent.test(removed.error || removed.stderr))
       log.warn(
         { taskId, volume, ...toolFailureDetails(removed) },
         'failed to remove task editor volume',
       );
   } catch (err) {
-    if (!absent.test(safeErrorMessage(err)))
+    if (!volumeAbsent.test(safeErrorMessage(err)))
       log.warn(
         { taskId, volume, ...runnerFailureDetails(err) },
         'failed to remove task editor volume',

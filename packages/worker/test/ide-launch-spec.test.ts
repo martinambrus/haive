@@ -784,6 +784,19 @@ it.each([
   },
 );
 
+it.each(['nonzero exit', 'rejection'])(
+  'treats an already removed repository editor volume as success on %s',
+  async (failure) => {
+    const stderr = 'Error response from daemon: no such volume: editor';
+    const remove = vi.mocked(defaultDockerRunner.volumeRemove);
+    if (failure === 'rejection') remove.mockRejectedValueOnce(new Error(stderr));
+    else remove.mockResolvedValueOnce({ ok: false, exitCode: 1, stderr });
+    warn.mockClear();
+    await expect(killRepoIdeRunner(REPO)).resolves.toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  },
+);
+
 it('keeps a rejected repository editor volume removal safe for retry', async () => {
   const output = randomBytes(16).toString('hex');
   vi.mocked(defaultDockerRunner.volumeRemove).mockRejectedValueOnce(
