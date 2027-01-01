@@ -1067,9 +1067,11 @@ export interface ScanResolvedRef extends ScanSourceRef {
   /** The direct oid can name a tag object. This oid always names its peeled commit. */
   commit: string;
 }
+export type ScanMergeOperand = ScanRef | string;
+export type ScanMergeTip = ScanResolvedRef | { kind: 'sha'; oid: string; commit: string };
 export interface ScanMergeBase {
-  /** Each tip retains its direct oid and peeled commit in caller order. */
-  tips: [ScanResolvedRef, ScanResolvedRef];
+  /** Tips follow caller order. A SHA is its own direct oid and commit. */
+  tips: [ScanMergeTip, ScanMergeTip];
   base: string;
   depth: number;
 }
@@ -1146,8 +1148,12 @@ export interface StepHostServices {
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
   /** Fetch a branch or tag at depth one. A tag that does not peel to a commit is refused. */
   resolveSourceRef(ref: ScanRef): Promise<ScanGitRead<ScanResolvedRef>>;
-  /** One bounded fetch pins both tips and Git's single merge-base choice together. */
-  resolveMergeBase(refs: readonly [ScanRef, ScanRef]): Promise<ScanGitRead<ScanMergeBase>>;
+  /** One bounded fetch pins both tips and Git's single merge-base choice together.
+   * Each full commit SHA must be reachable from a named operand or a supporting ref. */
+  resolveMergeBase(
+    operands: readonly [ScanMergeOperand, ScanMergeOperand],
+    refs?: readonly ScanRef[],
+  ): Promise<ScanGitRead<ScanMergeBase>>;
   /** The commit must be reachable through the named refs. A null parent means a natural
    * root (diff against the empty tree). Otherwise the first parent is available in scratch. */
   readFirstParent(commit: string, refs: readonly ScanRef[]): Promise<ScanGitRead<ScanFirstParent>>;

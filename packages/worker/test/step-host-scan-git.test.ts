@@ -88,7 +88,21 @@ it('R5b captures both merge-base refs and returns a bounded refusal', async () =
   const pending = setup().host.resolveMergeBase([first, refs[1]]);
   first.name = 'changed';
   expect(await pending).toEqual({ ok: false, reason: 'depth 2' });
-  expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]![1].refs).toEqual(refs);
+  expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]![2]).toEqual(refs);
+});
+
+it('R5b captures merge-base operands and supporting refs before ownership checks', async () => {
+  const ref = { kind: 'branch' as const, name: 'main' };
+  const other = { kind: 'branch' as const, name: 'side' };
+  const sha = 'a'.repeat(64);
+  vi.mocked(reads.resolveMergeBase).mockRejectedValueOnce(new ScanGitRefusalError('depth 1'));
+  const pending = setup().host.resolveMergeBase([sha, other], [ref]);
+  ref.name = other.name = 'changed';
+  await pending;
+  expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]!.slice(1)).toEqual([
+    expect.objectContaining({ refs: [{ kind: 'branch', name: 'main' }] }),
+    [sha, { kind: 'branch', name: 'side' }],
+  ]);
 });
 
 it('R5b binds first-parent reads to the captured refs and reports timeout depth', async () => {

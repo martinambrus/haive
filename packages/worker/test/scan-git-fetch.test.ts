@@ -1186,6 +1186,64 @@ it('R5b pins both fork tips and their base in one bounded fetch sequence', async
   });
 });
 
+it('R5b pins a SHA and a branch in one named fetch sequence', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  const sha = commits[3]!;
+  await use(async (w) => {
+    const spy = vi.spyOn(w, 'run');
+    const options = { ...binding(), refs: [branch(), branch('side')], deepenStep: 2 };
+    expect(await resolveMergeBase(w, options, [sha, branch('side')])).toEqual({
+      tips: [
+        { kind: 'sha', oid: sha, commit: sha },
+        { ...branch('side'), oid: side, commit: side },
+      ],
+      base: commits[1],
+      depth: 5,
+    });
+    const fetches = spy.mock.calls.map(([args]) => args).filter((args) => args.includes('fetch'));
+    expect(fetches.map((args) => args[args.indexOf('fetch') + 1])).toEqual([
+      '--depth=1',
+      '--deepen=2',
+      '--deepen=2',
+    ]);
+    for (const args of fetches)
+      expect(args.slice(args.indexOf('--end-of-options') + 2)).toEqual([
+        '+refs/heads/main:refs/scan/heads/main',
+        '+refs/heads/side:refs/scan/heads/side',
+      ]);
+  });
+});
+
+it('R5b proves both SHA operands even when the borrowed store already has their base', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const options = { ...binding(), refs: [branch()], deepenStep: 1 };
+  const pair = [commits[4]!, commits[3]!] as const;
+  await use(async (w) => {
+    expect(await resolveMergeBase(w, options, pair)).toEqual({
+      tips: pair.map((oid) => ({ kind: 'sha', oid, commit: oid })),
+      base: pair[1],
+      depth: 3,
+    });
+    const side = git(binding().localPath, 'rev-parse', 'side');
+    await expect(resolveMergeBase(w, options, [pair[0], side])).rejects.toThrow(
+      `commit ${side} not reachable from named refs`,
+    );
+  });
+});
+
+it('R5b rejects abbreviated merge operands before Git', async () => {
+  const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn();
+  await expect(
+    resolveMergeBase({ run }, { ...binding(), refs: [branch()] }, [
+      branch(),
+      commits[2]!.slice(0, 8),
+    ]),
+  ).rejects.toThrow('invalid commit SHA');
+  expect(run).not.toHaveBeenCalled();
+});
+
 it('R5b selects Git’s single merge base for a criss-cross and peels tag tips', async () => {
   const { resolveMergeBase } = await import('../src/repo/scan-git-ancestry.js');
   const source = binding().localPath;

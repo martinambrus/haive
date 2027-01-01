@@ -40,7 +40,7 @@ export interface ScanFetchOptions {
    * Range callers pass only `to` or use mergeBase. No bare-SHA fetches. */
   until?:
     | { commit: string; firstParent?: true }
-    | { mergeBase: readonly [number, number] }
+    | { mergeBase: readonly [number | string, number | string] }
     | { ancestry: readonly [string, string] };
   signal?: AbortSignal;
   /** Worker-internal progress for aggregate timeout refusals. */
@@ -90,12 +90,15 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
   const until = options.until;
   if (until && 'commit' in until && !SHA.test(until.commit))
     throw new ScanGitRefusalError('Scan fetch refused invalid commit SHA');
-  if (
-    until &&
-    'mergeBase' in until &&
-    until.mergeBase.some((i) => !Number.isInteger(i) || i < 0 || i >= refs.length)
-  )
-    throw new ScanGitRefusalError('Scan fetch refused invalid merge-base refs');
+  if (until && 'mergeBase' in until) {
+    for (const operand of until.mergeBase) {
+      if (typeof operand === 'string') {
+        if (!SHA.test(operand))
+          throw new ScanGitRefusalError('Scan fetch refused invalid commit SHA');
+      } else if (!Number.isInteger(operand) || operand < 0 || operand >= refs.length)
+        throw new ScanGitRefusalError('Scan fetch refused invalid merge-base refs');
+    }
+  }
   if (until && 'ancestry' in until && until.ancestry.some((oid) => !SHA.test(oid)))
     throw new ScanGitRefusalError('Scan ancestry refused invalid commit SHA');
   const maxDepth = limit(options.maxDepth, SCAN_FETCH_MAX_DEPTH);
@@ -243,9 +246,20 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       }
       return parents;
     };
+    let unreached: string | undefined;
+    const reachable = async (oid: string) => {
+      if (!(await hasCommit(oid))) return false;
+      for (const tip of tips) {
+        const proof = await walk(['merge-base', '--is-ancestor', '--end-of-options', oid, tip.sha]);
+        if (proof.code === 0) return true;
+      }
+      unreached = oid;
+      return false;
+    };
     let unproven = false;
     const reached = async () => {
       missingObject = undefined;
+      unreached = undefined;
       unproven = false;
       if (!until) return true;
       if ('commit' in until) {
@@ -255,22 +269,14 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           if (until.firstParent) missingObject = until.commit;
           return false;
         }
-        if (!(await hasCommit(until.commit))) return false;
-        for (const tip of tips) {
-          if (
-            (await walk(['merge-base', '--is-ancestor', '--end-of-options', until.commit, tip.sha]))
-              .code !== 0
-          )
-            continue;
-          if (!until.firstParent) return true;
-          const parents = await readParents(until.commit);
-          if (!parents) return false;
-          const parent = parents[0] ?? null;
-          if (parent && !(await hasCommit(parent))) return false;
-          firstParent = { parent, root: parent === null, merge: parents.length > 1 };
-          return true;
-        }
-        return false;
+        if (!(await reachable(until.commit))) return false;
+        if (!until.firstParent) return true;
+        const parents = await readParents(until.commit);
+        if (!parents) return false;
+        const parent = parents[0] ?? null;
+        if (parent && !(await hasCommit(parent))) return false;
+        firstParent = { parent, root: parent === null, merge: parents.length > 1 };
+        return true;
       }
       if ('ancestry' in until) {
         const [ancestor, descendant] = until.ancestry;
@@ -327,11 +333,17 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         if (!unproven) ancestry = false;
         return !unproven;
       }
-      const result = await walk([
-        'merge-base',
-        '--end-of-options',
-        ...until.mergeBase.map((i) => tips[i]!.sha),
-      ]);
+      // A borrowed or retained commit can be present without belonging to any requested ref.
+      for (const operand of until.mergeBase) {
+        if (typeof operand !== 'string') continue;
+        if (operand.length !== tips[0]!.sha.length)
+          throw new ScanGitRefusalError('Scan fetch refused invalid commit SHA for repository');
+        if (!(await reachable(operand))) return false;
+      }
+      const commits = until.mergeBase.map((operand) =>
+        typeof operand === 'string' ? operand : tips[operand]!.sha,
+      );
+      const result = await walk(['merge-base', '--end-of-options', ...commits]);
       if (result.code !== 0) return false;
       const candidate = result.stdout.trim();
       if (!SHA.test(candidate))
@@ -350,7 +362,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           '--max-parents=0',
           `--max-count=${baseChecks + 1}`,
           '--end-of-options',
-          ...until.mergeBase.map((i) => tips[i]!.sha),
+          ...commits,
         ]);
         const roots = frontier.stdout.trim().split('\n').filter(Boolean);
         if (frontier.code !== 0) {
@@ -415,6 +427,10 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         if (missingObject)
           throw new ScanGitRefusalError(
             `Scan history refused missing object ${missingObject} at depth ${depth}${state.shallow ? ': not proven across shallow history' : ''}`,
+          );
+        if (unreached && until && 'mergeBase' in until)
+          throw new ScanGitRefusalError(
+            `Scan history refused at depth ${depth}: commit ${unreached} ${state.shallow ? 'reachability not proven across shallow history' : 'not reachable from named refs'}`,
           );
         if (until && 'ancestry' in until) {
           for (const oid of until.ancestry)

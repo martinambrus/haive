@@ -1072,8 +1072,12 @@ deepen steps to depth 1001). Timeout refusals include the last depth reached. Ca
 kills the command but retains the section until child exit.
 
 The same task binding, scratch section and ancestry budget apply to
-`resolveMergeBase([a, b])`. One bounded fetch sequence returns both peeled commit
-oids in request order, the proven base and the depth reached. For a criss-cross,
+`resolveMergeBase([a, b], refs)`. Each operand is a branch, a tag or a full lowercase
+commit SHA (40 or 64 hex digits). Named operands and optional supporting refs together
+supply the bounded history that must prove each SHA reachable. One fetch sequence
+returns both tips in request order, the proven base and the depth reached. A named
+tip carries its direct `oid` and peeled `commit`. A `kind: 'sha'` tip carries the
+input SHA in both fields. For a criss-cross,
 use the one best base Git selects with plain `merge-base a b` in that order.
 Keep the returned second tip and base together for the diff.
 

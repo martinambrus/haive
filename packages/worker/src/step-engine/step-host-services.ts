@@ -297,9 +297,15 @@ export function createStepHostServices(
       const captured = captureRef(ref);
       return scanRead((w, source) => resolveSourceRef(w, source, captured));
     },
-    resolveMergeBase(refs) {
+    resolveMergeBase(operands, refs = []) {
+      const pair = operands.map((operand) =>
+        typeof operand === 'string' ? operand : captureRef(operand),
+      );
       const captured = refs.map(captureRef);
-      return scanRead((w, source) => resolveMergeBase(w, { ...source, refs: captured }), true);
+      return scanRead(
+        (w, source) => resolveMergeBase(w, { ...source, refs: captured }, pair),
+        true,
+      );
     },
     readFirstParent(commit, refs) {
       const captured = refs.map(captureRef);

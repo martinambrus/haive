@@ -4,6 +4,8 @@ import type {
   ScanSourceRef,
   ScanSourceRefs,
   ScanMergeBase,
+  ScanMergeOperand,
+  ScanMergeTip,
   ScanFirstParent,
   ScanAncestry,
 } from '@haive/shared/step';
@@ -121,15 +123,28 @@ function resolvedRef({
 export async function resolveMergeBase(
   workspace: ScanGitWorkspace,
   options: ScanFetchOptions,
+  operands: readonly ScanMergeOperand[] = options.refs,
 ): Promise<ScanMergeBase> {
-  if (options.refs.length !== 2)
-    throw new ScanGitRefusalError('Scan merge base requires two named refs');
+  if (operands.length !== 2) throw new ScanGitRefusalError('Scan merge base requires two operands');
+  const refs = [...options.refs];
+  // A named operand can also supply history for a SHA. Fetch its destination only once.
+  const select = (operand: ScanMergeOperand) => {
+    if (typeof operand === 'string') return operand;
+    const index = refs.findIndex((ref) => ref.kind === operand.kind && ref.name === operand.name);
+    return index < 0 ? refs.push(operand) - 1 : index;
+  };
+  const pair = [select(operands[0]!), select(operands[1]!)] as const;
   const { tips, base, depth } = await fetchScanRefs(workspace, {
     ...options,
-    until: { mergeBase: [0, 1] },
+    refs,
+    until: { mergeBase: pair },
   });
   if (!base) throw new ScanGitRefusalError('Scan merge base proof did not complete');
-  return { tips: [resolvedRef(tips[0]!), resolvedRef(tips[1]!)], base, depth };
+  const tip = (operand: number | string): ScanMergeTip =>
+    typeof operand === 'string'
+      ? { kind: 'sha', oid: operand, commit: operand }
+      : resolvedRef(tips[operand]!);
+  return { tips: [tip(pair[0]), tip(pair[1])], base, depth };
 }
 
 export async function readFirstParent(
