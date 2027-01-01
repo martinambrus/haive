@@ -311,6 +311,10 @@
       "types": "./dist/step-engine/step-ports.d.ts",
       "import": "./dist/step-engine/step-ports.js"
     },
+    "./delivered-size": {
+      "types": "./dist/delivered-size.d.ts",
+      "import": "./dist/delivered-size.js"
+    },
     "./change-size": {
       "types": "./dist/change-size.d.ts",
       "import": "./dist/change-size.js"
