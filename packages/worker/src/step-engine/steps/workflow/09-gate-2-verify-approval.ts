@@ -238,6 +238,8 @@ interface VerifyGateDetect {
   testManagement: {
     line: string;
     testsPassed: boolean | null;
+    /** A missing report qualifies the file list independently of the run verdict. */
+    incomplete?: true;
     /** 08b wrote or changed tests and has no verdict on them: its run of the related tests found
      *  nothing runnable, did not start or finish, or was turned off. Optional: older rows lack it. */
     notRun?: true;
@@ -752,6 +754,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       // so the written count tells them apart.
       const written = (p5.testsCreated ?? []).length + (p5.testsUpdated ?? []).length;
       const notRun = p5.testsPassed == null && p5.action !== 'skip' && written > 0;
+      const incomplete = p5.incomplete === true;
       const runState =
         p5.testsPassed === true
           ? 'related tests PASS'
@@ -760,9 +763,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             : notRun
               ? 'related tests NOT RUN (see step 08b for why)'
               : 'tests not run';
+      const summary = incomplete
+        ? `The test report could not be read. Some changed tests may have been missed. (${runState})`
+        : `${counts}; ${runState}`;
       testManagement = {
-        line: `Test management (${p5.action}): ${counts}; ${runState}`,
+        line: `Test management (${p5.action}): ${summary}`,
         testsPassed: p5.testsPassed ?? null,
+        ...(incomplete ? { incomplete: true } : {}),
         ...(notRun ? { notRun: true as const } : {}),
       };
     }
@@ -1373,14 +1380,22 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       }),
     );
 
-    if (detected.testManagement) {
-      const tp = detected.testManagement.testsPassed;
-      const notRun = tp == null && detected.testManagement.notRun === true;
+    if (tm) {
+      const [status, statusLabel]: [StatusSummaryItem['status'], string] =
+        tm.testsPassed === false
+          ? ['fail', 'FAIL']
+          : tm.incomplete === true
+            ? ['warn', 'INCOMPLETE']
+            : tm.testsPassed === true
+              ? ['pass', 'PASS']
+              : tm.notRun === true
+                ? ['warn', 'NOT RUN']
+                : ['info', 'INFO'];
       rows.push({
         label: 'Test management',
-        status: tp === false ? 'fail' : tp === true ? 'pass' : notRun ? 'warn' : 'info',
-        statusLabel: tp === false ? 'FAIL' : tp === true ? 'PASS' : notRun ? 'NOT RUN' : 'INFO',
-        detail: detected.testManagement.line.replace(/^Test management[^:]*:\s*/, ''),
+        status,
+        statusLabel,
+        detail: tm.line.replace(/^Test management[^:]*:\s*/, ''),
       });
     }
 

@@ -2351,6 +2351,42 @@ describe('gate-2 verification results read from 08', () => {
   );
 
   it.each([
+    [null, [], 'warn', 'approve'],
+    [true, ['a.test.ts'], 'warn', 'approve'],
+    [false, ['a.test.ts'], 'fail', 'reject'],
+    [null, ['a.test.ts'], 'warn', 'reject'],
+  ] as const)(
+    'discloses an unreadable test report without changing the decision default (%#)',
+    async (testsPassed, testsCreated, status, decision) => {
+      const output = {
+        action: 'manage',
+        testsCreated,
+        testsUpdated: [],
+        testsDeleted: [],
+        testsPassed,
+        incomplete: true,
+      };
+      m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+        if (selectorId(id) === '08b-test-management') return { output };
+        if (selectorId(id) === '08-phase-5-verify')
+          return {
+            output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true },
+          };
+        return null;
+      });
+      const detected = await gate2VerifyApprovalStep.detect!(ctx);
+      const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+      const row = form.statusSummary?.find((r) => r.label === 'Test management');
+      expect(row).toMatchObject({
+        status,
+        statusLabel: testsPassed === false ? 'FAIL' : 'INCOMPLETE',
+        detail: expect.stringContaining('The test report could not be read.'),
+      });
+      expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: decision });
+    },
+  );
+
+  it.each([
     { incomplete: true, truncated: false },
     { incomplete: true, truncated: true },
     { incomplete: false, truncated: false },

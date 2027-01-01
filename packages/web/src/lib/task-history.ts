@@ -138,6 +138,14 @@ function outcome(
   if (step.stepId === '08d2-adversarial-qa-review' && output.decision === 'fix') {
     return { message: 'QA review requested fixes.', tone: 'error' };
   }
+  if (step.stepId === '08b-test-management' && output.incomplete === true) {
+    const message = 'The test report could not be read.';
+    if (fixEvent) return { message: `${message} Fix round requested.`, tone: 'error' };
+    return {
+      message: output.testsPassed === false ? `${message} Related tests failed.` : message,
+      tone: 'warning',
+    };
+  }
   const found = findings(output);
   const activity =
     output.audited === true || step.stepId.includes('audit')

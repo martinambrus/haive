@@ -519,6 +519,20 @@ describe('implementation overview', () => {
       ]),
     ).toEqual([]);
   });
+  it.each([null, true, false])(
+    'warns about an unreadable test report with testsPassed=%s',
+    (testsPassed) => {
+      expect(
+        entry({
+          stepId: '08b-test-management',
+          output: { incomplete: true, testsPassed },
+        }),
+      ).toMatchObject({
+        tone: 'warning',
+        message: expect.stringContaining('The test report could not be read.'),
+      });
+    },
+  );
   it('shows a rejected verification gate even before its fix event arrives', () => {
     expect(
       entry({
