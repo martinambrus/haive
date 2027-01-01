@@ -141,6 +141,18 @@ T1064 moves every stored provider secret to a private environment entry on CLI r
 3. Plain environment values that can carry a credential without a secret-like name: `ANTHROPIC_CUSTOM_HEADERS` (treated as a credential at `worker/src/queues/cli-exec/images.ts` ~:435-438) and a proxy URL with a user and password (`worker/src/sandbox/docker-runner.ts` ~:674). PRE-EXISTING, minor.
 4. A provider save can still be partly committed when the API refuses a later request of the same save: usage-grant refusals (`web/src/components/cli-provider-form.tsx` ~:925-936). PRE-EXISTING, minor. (The endpoint-name case is fixed in T1064, #1995.)
 
+### T1073 · Parked audit bundle: terminal provider changes
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:38Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T568 item 3 (after a failed provider switch the terminal header names the previous container), T553 item 8 (the task page's shell picker keeps a provider disabled in another tab), T661 item 1 (a close-provider publish with no receiver is lost silently, so open shells outlive a disable).
+
+### T1072 · Parked audit bundle: plan activity and ordering
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:38Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T666 item 2 (a paused task still counts as plan-page pending work), T666 item 4 (the plan page Order button re-enables before navigation and the route has no duplicate guard, so a double submit starts two billable ordering tasks).
+
 ### T1071 · Parked audit bundle: global knowledge base settings and actions
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:26Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
