@@ -1290,9 +1290,23 @@ describe('DAG branches shadowed by tags', () => {
     await git('worktree', 'add', '-b', 'feature--B', adopted, integrationTip);
     const h = await startCoders();
     const shared = { ...h.rows[2], id: 'other', taskId: crypto.randomUUID() };
-    await taskFor([...h.rows, shared], 'running', h.events, [
+    const records = h.events.filter((e) => e.payload?.worktreePath === adopted);
+    expect.soft(records.map((e) => e.eventType)).toEqual(['dag_issue.worktree_adopted']);
+    const fake = await taskFor([...h.rows, shared], 'running', h.events, [
       { id: shared.taskId, status: 'running' },
     ]);
+    expect(fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({
+        eventType: 'dag_issue.worktree_cleanup',
+        payload: expect.objectContaining({
+          reason: 'cancelled',
+          worktreePath: adopted,
+          cause: 'unconfirmed_owner',
+          removed: false,
+          branchDeleted: false,
+        }),
+      }),
+    );
     const list = await git('worktree', 'list', '--porcelain');
     expect(list).not.toContain(h.rows[0]!.worktreePath);
     expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
