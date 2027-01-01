@@ -819,6 +819,15 @@ describe('08c final reviewer reports', () => {
   const secure = '{"verdict":"SECURE","findings":[]}';
   const invalid = '\n{"findings":[{"severity":"high"}]}';
 
+  it.each([parsePeerReview, parseSecurityReview, parseReviewLens])(
+    'rejects a blank issue in a complete or cut review (%#)',
+    (parse) => {
+      const raw = '{"findings":[{"severity":"high","issue":"  "}]}';
+      expect(parse(raw)).toBeNull();
+      expect(parse(raw.slice(0, -1))).toBeNull();
+    },
+  );
+
   it.each([
     ['peer', parsePeerReview, clean],
     ['security', parseSecurityReview, secure],

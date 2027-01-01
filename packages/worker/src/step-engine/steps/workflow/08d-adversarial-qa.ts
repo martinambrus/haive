@@ -221,17 +221,27 @@ const adversaryOutputSchema = z.object({
   verdict: z.enum(['PASS', 'NEEDS_FIXES', 'FAIL']).optional(),
   findings: z
     .array(
-      z.object({
-        severity: z
-          .unknown()
-          .optional()
-          .transform((v) => coerceReviewSeverity(v, 'low')),
-        category: z.string().optional(),
-        location: z.string().optional(),
-        poc: z.string().optional(),
-        impact: z.string().optional(),
-        fix: z.string().optional(),
-      }),
+      z
+        .object({
+          severity: z
+            .unknown()
+            .optional()
+            .transform((v) => coerceReviewSeverity(v, 'low')),
+          category: z.string().optional(),
+          location: z.string().optional(),
+          poc: z.string().optional(),
+          impact: z.string().optional(),
+          issue: z.unknown().optional(),
+          fix: z.string().optional(),
+        })
+        // The ledger and gate describe a finding by its impact or category.
+        // Keep explicit issue text from agents using the peer review vocabulary.
+        .transform(({ issue, ...finding }) => {
+          if (finding.impact?.trim()) return finding;
+          const impact = typeof issue === 'string' && issue.trim() ? issue : undefined;
+          return { ...finding, impact };
+        })
+        .refine((finding) => !!(finding.impact ?? finding.category)?.trim()),
     )
     .default([]),
 });

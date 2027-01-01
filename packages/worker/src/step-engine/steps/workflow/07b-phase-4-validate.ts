@@ -224,7 +224,7 @@ const validationIssueSchema = z.object({
     .optional()
     .transform((v) => coerceReviewSeverity(v, 'medium')),
   file: z.string().optional(),
-  description: z.string(),
+  description: z.string().regex(/\S/),
   fix: z.string().optional(),
   rule: z.unknown().optional().transform(parseRuleRef),
 });

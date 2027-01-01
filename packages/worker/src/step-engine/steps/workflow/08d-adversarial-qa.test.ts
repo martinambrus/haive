@@ -156,6 +156,33 @@ describe('adversarialQaStep.apply de-silence', () => {
   const draft = '{"verdict":"PASS","findings":[]}\n';
   const invalid = draft + '{"verdict":"FAIL","findings":false}';
 
+  it.each([{}, { impact: ' ', category: ' ' }, { location: 'a.ts:1', fix: 'try again' }])(
+    'treats a finding without issue text as a QA gap (%#)',
+    async (fields) => {
+      const reply = JSON.stringify({ findings: [{ severity: 'critical', ...fields }] });
+      const results = [mining('edge-case-breaker', draft + reply)];
+      await expect(
+        adversarialQaStep.apply(fakeCtx, {
+          detected: { level: 'poc', verifyEnabled: false },
+          agentMiningResults: results,
+          isFinalMiningAttempt: true,
+        } as never),
+      ).resolves.toMatchObject({
+        qaIncomplete: true,
+        blocking: false,
+        counts: { critical: 0, high: 0 },
+        findings: [{ category: 'qa-gap' }],
+      });
+      expect(parseAdversaryOutput(reply.slice(0, -1))).toBeNull();
+    },
+  );
+
+  it('keeps explicit issue text for the gate and the ledger', () => {
+    expect(
+      parseAdversaryOutput({ findings: [{ severity: 'high', issue: 'lost update' }] }),
+    ).toMatchObject([{ severity: 'high', impact: 'lost update' }]);
+  });
+
   it('judges the final adversary report even when it fails validation', () => {
     expect(parseAdversaryOutput(invalid)).toBeNull();
     expect(

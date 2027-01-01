@@ -62,6 +62,12 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 describe('parseValidatorOutput', () => {
   const draft = '{"verdict":"VALID"}\n';
 
+  it('rejects a blank issue description in a complete or cut report', () => {
+    const raw = '{"verdict":"ISSUES_FOUND","issues":[{"severity":"high","description":"  "}]}';
+    expect(parseValidatorOutput(raw)).toBeNull();
+    expect(parseValidatorOutput(raw.slice(0, -1))).toBeNull();
+  });
+
   it('rejects an invalid final report after a clean draft', () => {
     expect(parseValidatorOutput(draft + '{"verdict":"ISSUES_FOUND","issues":[{}]}')).toBeNull();
     expect(parseValidatorOutput(draft + '{"issues":[]}')).toBeNull();

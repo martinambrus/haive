@@ -184,7 +184,7 @@ const peerSchema = z.object({
           .transform((v) => coerceReviewSeverity(v, 'low')),
         path: z.string().optional(),
         lines: z.string().optional(),
-        issue: z.string(),
+        issue: z.string().regex(/\S/),
         snippet: z.string().optional(),
         fix: z.string().optional(),
         rule: z.unknown().optional().transform(parseRuleRef),
@@ -215,7 +215,7 @@ const securitySchema = z.object({
           .unknown()
           .optional()
           .transform((v) => normalizeCweId(v) ?? undefined),
-        issue: z.string(),
+        issue: z.string().regex(/\S/),
         snippet: z.string().optional(),
         attack: z.string().optional(),
         fix: z.string().optional(),
@@ -237,7 +237,7 @@ const reviewLensSchema = z.object({
           .transform((v) => coerceReviewSeverity(v, 'low')),
         path: z.string().optional(),
         lines: z.string().optional(),
-        issue: z.string(),
+        issue: z.string().regex(/\S/),
         snippet: z.string().optional(),
         fix: z.string().optional(),
       }),
