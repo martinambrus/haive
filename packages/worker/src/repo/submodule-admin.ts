@@ -1,8 +1,9 @@
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import {
   lstatNoFollow,
   openDirNoFollow,
   readdirNoFollow,
+  relUnder,
   readFileNoFollow,
 } from '@haive/shared/fs-safe';
 import { gitRun } from './git-exec.js';
@@ -39,6 +40,47 @@ export async function unretainedRepositoryHistory(
   return unretained.stdout.trim()
     ? 'the submodule holds commits not reachable from its remote-tracking refs'
     : null;
+}
+
+export async function indexedHistory(
+  anchor: string,
+  dir: string,
+  opts: { tagsRetain: boolean },
+  examined: Set<string>,
+  env?: Record<string, string>,
+  gitDir?: string,
+): Promise<string | null> {
+  const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
+  if (gitDir) prefix.push(`--git-dir=${gitDir}`);
+  const index = await gitRun(dir, [...prefix, 'ls-files', '--stage', '-z'], env);
+  if (index.code !== 0) return 'the submodule index is unreadable';
+  // A conflicted gitlink is listed once per stage (1-3), never at stage 0.
+  const links = new Set<string>();
+  for (const entry of index.stdout.trim().split('\0')) {
+    const link = /^160000 [a-f0-9]{40,64} [0-3]\t([\s\S]+)$/.exec(entry);
+    if (link) links.add(link[1]!);
+  }
+  for (const path of links) {
+    const child = resolve(dir, path);
+    const gitfile = await lstatNoFollow(anchor, relative(anchor, `${child}/.git`), {
+      strict: true,
+    });
+    if (!gitfile) continue;
+    if (gitfile.kind !== 'file' && gitfile.kind !== 'directory')
+      return 'the submodule gitfile is unreadable';
+    const childPrefix = ['--no-optional-locks', `--work-tree=${child}`];
+    const risk = await unretainedRepositoryHistory(child, childPrefix, opts.tagsRetain);
+    if (risk) return risk;
+    const admin = await gitRun(
+      child,
+      [...childPrefix, 'rev-parse', '--absolute-git-dir'],
+      NESTED_ENV,
+    );
+    if (admin.code === 0) examined.add(admin.stdout.trimEnd());
+    const nested = await indexedHistory(anchor, child, opts, examined, NESTED_ENV);
+    if (nested) return nested;
+  }
+  return null;
 }
 
 const listing = { strict: true, strictNames: true, maxEntries: 16_384 } as const;
@@ -99,8 +141,26 @@ export async function registrationHistoryAtRisk(
       // Another checkout's broken backlink cannot identify this registration.
       const backlink = await readFileNoFollow(root, `${admin}/gitdir`, { maxBytes: 65536 });
       if (!backlink || backlink.truncated) continue;
-      if (resolve(root, admin, backlink.data.toString('utf8').trimEnd()) === `${checkout}/.git`)
-        return await unretainedAdminHistory(root, admin, true);
+      if (resolve(root, admin, backlink.data.toString('utf8').trimEnd()) !== `${checkout}/.git`)
+        continue;
+      const risk = await unretainedAdminHistory(root, admin, true);
+      if (risk) return risk;
+      // An unabsorbed submodule keeps its objects in the checkout itself. Without
+      // the gitfile, discovery would read the parent index and miss its gitlink.
+      const dir = await lstatNoFollow(root, relUnder(root, checkout), { strict: true });
+      if (!dir) return null;
+      if (dir.kind !== 'directory') return unreadable;
+      // Git treats a missing index as empty, which cannot prove the tree has no gitlinks.
+      const index = await lstatNoFollow(root, `${admin}/index`, { strict: true });
+      if (index?.kind !== 'file') return unreadable;
+      return await indexedHistory(
+        root,
+        checkout,
+        { tagsRetain: true },
+        new Set(),
+        NESTED_ENV,
+        resolve(root, admin),
+      );
     }
   } catch {
     return unreadable;

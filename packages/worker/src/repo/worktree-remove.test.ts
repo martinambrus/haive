@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { describe, it, expect } from 'vitest';
 import type { Database } from '@haive/database';
 import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
+import { pruneWorktreesBeforeAdd } from './git-workspace.js';
 import { WORKTREE_SUBDIR } from './worktree-paths.js';
 import { removeTaskWorktree, removeWorktreeDir } from './worktree-remove.js';
 
@@ -313,6 +314,32 @@ describe('removeTaskWorktree', () => {
 });
 
 describe('removeTaskWorktree and submodule history', () => {
+  it('checks an in-tree repository listed only in the gitfile-less checkout index', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const child = path.join(wt, 'mod');
+      await git(wt, ['init', '-b', 'main', child]);
+      await git(child, ['remote', 'add', 'origin', root]);
+      await git(child, ['commit', '--allow-empty', '-m', 'local only']);
+      const sha = (await git(child, ['rev-parse', 'HEAD'])).trim();
+      await git(wt, ['update-index', '--add', '--cacheinfo', '160000', sha, 'mod']);
+      expect(await git(root, ['ls-files', 'mod'])).toBe('');
+      await rm(path.join(wt, '.git'));
+      const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+      expect(await removeTaskWorktree(db, 'task1')).toMatchObject({
+        removed: false,
+        cause: 'submodule_history',
+      });
+      await pruneWorktreesBeforeAdd(root);
+      expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain(
+        'locked submodule_history',
+      );
+      expect(await git(child, ['cat-file', '-t', sha])).toBe('commit\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['gitfile', 'directory'] as const)(
     'locks unpushed history after losing the %s',
     async (lost) => {
