@@ -2161,7 +2161,7 @@ status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T13:04Z · filed: 2027-01-
 
 ### T1048 · fix · T957 R30 operator kit corrections (deep-analysis `live/`), before any rerun of the unverified units
 
-status: open · filed: 2027-01-01T13:05Z by TASKS_01 · found: R30 live batch runs 1-5 (2027-01-01) · kind: fix (docs and the read-only watcher, module repo) · priority: P3
+status: in progress, claimed by TASKS_01 2027-01-01T13:09Z (Codex build, module branch t1048-kit) · filed: 2027-01-01T13:05Z by TASKS_01 · found: R30 live batch runs 1-5 (2027-01-01) · kind: fix (docs and the read-only watcher, module repo) · priority: P3
 
 Every R30 live run after the first stopped on the kit, not on the module. Correct `external-modules/deep-analysis/live/` in one module PR:
 
