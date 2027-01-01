@@ -2139,13 +2139,13 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (n) From the T1042 reviews: an 08d adversarial finding with only a `severity` (no issue text) satisfies the schema and counts as blocking (`08d-adversarial-qa.ts` ~:225-234, ~:1224). PRE-EXISTING, consequential. Direction: require the issue text, and treat a finding without it as unreadable rather than blocking or clean.
 - (o) From the T1042 reviews: the cut 08c/08d schemas keep the strict `verdict` enum, so a reply cut inside the verdict word (`..."verdict":"REQ`) nulls the whole report, complete findings included, and the re-roll budget ends in only the "unreadable" finding (`08c-code-review.ts` ~:177, ~:199, ~:230; `08d-adversarial-qa.ts` ~:221). PRE-EXISTING, minor. Direction: on a cut report, drop an invalid verdict and keep the complete findings (a cut report never approves after T1042).
 
-Next bundle, once #1960 (T1042) merges: (b), (c), (j), (n), (o).
+(b), (c), (j), (n), (o) claimed by TASKS_02@ACTIVIT21 2027-01-01 as T1041b.
 
 - Next: (b), (c) and (j) as one bundle after T1042 merges (same parser and 05 code).
 
 ### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
 
-status: in review, PR #1960 · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T1041 reviews, leftovers (a), (d), (e) · decided: owner decisions 189 and 190 (2027-01-01) · kind: fix · priority: P2
+status: DONE, MERGED 2027-01-01T12:28:01Z as #1960 (`d3c22ac72`; Codex build and five fix rounds, six Sonnet reviews, two session fixes; a cut reply may add or keep problems, never remove one or approve; install: worker restart; leftovers filed on T1041 (j)-(o)) · claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T1041 reviews, leftovers (a), (d), (e) · decided: owner decisions 189 and 190 (2027-01-01) · kind: fix · priority: P2
 
 - (189, T1041 (d)) Gate 2 keeps its default at Approve when 08b's tester report is incomplete: `testsOk` reads only `testsPassed` and `notRun` (`workflow/09-gate-2-verify-approval.ts` ~:1152). Decision: default Reject when 08b is incomplete, as gate 2 already does for 08c2.
 - (189, T1041 (e)) An unreadable 05 review records a stub with no findings, and gate 1 then defaults to Approve (`workflow/05-phase-0b5-spec-quality.ts` ~:851, `workflow/06-gate-1-spec-approval.ts` ~:434). Decision: default Reject when the last 05 review was a stub.
