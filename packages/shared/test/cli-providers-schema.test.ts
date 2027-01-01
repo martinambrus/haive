@@ -193,8 +193,11 @@ it.each(['HTTPS_PROXY', 'https_proxy', 'DOCKER_HOST', 'GODEBUG', 'SSL_CERT_FILE'
     const manual = setCliProviderSecretRequestSchema.safeParse({ secretName, value });
     expect(manual.success).toBe(false);
     if (!manual.success) expect(manual.error.issues[0]!.message).toContain(secretName);
-    expect(
-      updateCliProviderRequestSchema.safeParse({ secrets: { [secretName]: value } }).success,
-    ).toBe(false);
+    const patch = updateCliProviderRequestSchema.safeParse({ secrets: { [secretName]: value } });
+    expect(patch.success).toBe(false);
+    if (!patch.success) {
+      expect(patch.error.issues[0]!.path).toEqual(['secrets', secretName]);
+      expect(patch.error.issues[0]!.message).toContain('docker client reads');
+    }
   },
 );

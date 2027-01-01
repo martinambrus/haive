@@ -1465,7 +1465,9 @@ describe('docker client names cannot be stored as provider secrets', () => {
           : { secrets: { [secretName]: SECRET_VALUE } },
       );
       expect(response.status).toBe(400);
-      expect(await response.text()).toContain(secretName);
+      const body = await response.text();
+      expect(body).toContain(secretName);
+      expect(body).toContain('docker client reads');
       expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
     }
   });

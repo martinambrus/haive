@@ -95,16 +95,16 @@ export function effectiveNetworkPolicy(
   return override ?? providerPolicy;
 }
 
+const dockerClientSecretMessage = (name: string) =>
+  `${name} cannot be stored as a secret because the docker client reads that environment name itself`;
+
 const providerSecretNameSchema = z
   .string()
   .min(1)
   .max(255)
   .superRefine((name, ctx) => {
     if (isDockerClientEnvName(name)) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `${name} cannot be stored as a secret because the docker client reads that environment name itself`,
-      });
+      ctx.addIssue({ code: 'custom', message: dockerClientSecretMessage(name) });
     }
   });
 
@@ -182,11 +182,20 @@ export const updateCliProviderRequestSchema = createCliProviderRequestSchema.par
   // connects: written in the same save.
   secrets: z
     .record(
-      providerSecretNameSchema,
+      z.string().min(1).max(255),
       z.string().refine((value) => value.trim().length > 0, {
         message: 'Secret needs a non-blank value',
       }),
     )
+    // Checked here rather than as the key schema, whose failure zod reports only as
+    // "Invalid key in record".
+    .superRefine((secrets, ctx) => {
+      for (const name of Object.keys(secrets)) {
+        if (isDockerClientEnvName(name)) {
+          ctx.addIssue({ code: 'custom', path: [name], message: dockerClientSecretMessage(name) });
+        }
+      }
+    })
     .refine((secrets) => !(CLAUDE_USAGE_OAUTH_SECRET in secrets), {
       message: `${CLAUDE_USAGE_OAUTH_SECRET} is written by the usage connection only`,
     })
