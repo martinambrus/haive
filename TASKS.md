@@ -145,7 +145,7 @@ T1064 moves every stored provider secret to a private environment entry on CLI r
 
 ### T1074 · Parked audit bundle: cancelled-task feedback
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · in review #2006 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T309 item 2 (the left-merge banner polls `/events` every 3 s forever for a cancel that never finishes), T309 item 3 (nothing in the web reads `cancel_finished`'s abandoned flag or reason, so an abandoned cleanup looks finished).
 
@@ -175,7 +175,7 @@ Members (their text stays in the parent blocks): T595 item 2 (a `catch {}` hides
 
 ### T1073 · Parked audit bundle: terminal provider changes
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:38Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:38Z · in review #2004 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T568 item 3 (after a failed provider switch the terminal header names the previous container), T553 item 8 (the task page's shell picker keeps a provider disabled in another tab), T661 item 1 (a close-provider publish with no receiver is lost silently, so open shells outlive a disable).
 
@@ -235,9 +235,11 @@ Members (their text stays in the parent blocks): T721 item 14 (stored provider s
 
 ### T1063 · Parked audit bundle: fix-round form submission
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:32Z · in review #1994 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-01, merged #1994 a0fdc18bd 23:25:01Z (install: worker, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T673 item 7 (the submit-state helpers match the first row of a step id across rounds), T673 item 2 (a CLI-choice re-park drops the typed guidance), T711 item (f) (round-CLI copy says "implementation" for a custom fix target).
+
+Leftovers (found in review, not fixed; PRE-EXISTING, minor): the api form submit picks the latest waiting round rather than the submitted row; web busy states are keyed by step id, not row id; `plan-merge-panel` still reads the first row of a step id.
 
 ### T1061 · Parked audit bundle: provider sign-in guidance
 
@@ -262,6 +264,8 @@ Members (their text stays in the parent blocks): T719 item 2 (boot reaper and fa
 status: done 2027-01-01, merged #1991 025ff52ad 22:27:11Z (install: libs, then api, worker, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members: T568 (open request delivered after its reply timeout), T568 item 1 (PTY opened for a closed WebSocket), T568 item 2 (first open waits 15 s while the shell image builds for ~92 s), T661 item 5 (container created before the registry write).
+
+Leftovers (found in review, not fixed; PRE-EXISTING, minor): the boot reaper drops a registry row even when the container removal failed; `lastSeenAt` is not refreshed by activity; the terminal label can stay stale after a failed reconnect.
 
 ### T594 · FNF[repo-recovery-followups] · checkout recovery and revival follow-ups (+7)
 
