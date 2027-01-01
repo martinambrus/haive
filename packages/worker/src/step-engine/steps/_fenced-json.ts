@@ -216,30 +216,23 @@ export function parseJsonLooseValidated<T>(
   options?: { agentReport: boolean },
 ): T | null {
   let last: T | null = null;
-  const tails: number[] = [];
   for (const { start, end } of scanJsonObjects(text, options?.agentReport)) {
     if (end < 0) {
-      // Without a draft, only the original first tail gets a recovery attempt.
-      if (last !== null || tails.length === 0) tails.push(start);
+      // An unbalanced candidate the caller accepts once repaired is a cut report, and
+      // everything after its start lies inside it, so nothing nested in it may be read
+      // as a later report. A repair can drop blocking findings: after a draft, neither
+      // is safe to use. Without a draft, the cut report is recovered before an earlier
+      // config fence can win the loose fallback. One that repairs to no accepted shape
+      // is an unfinished example in narration, and the scan goes on past it.
+      const recovered = repairCandidates([], text.slice(start));
+      const accepted = recovered && recovered.value !== null ? accept(recovered.value, true) : null;
+      if (accepted !== null) return last === null ? accepted : null;
       continue;
     }
     const candidate = parseCandidate(text.slice(start, end + 1));
     if (candidate === null || candidate.value === null) continue;
     const accepted = accept(candidate.value, candidate.repaired);
-    if (accepted !== null) {
-      last = accepted;
-      tails.length = 0;
-    }
-  }
-  // A repair can drop blocking findings. If a cut report follows a draft,
-  // neither is safe to use. Without a draft, keep recovering the cut report
-  // before an earlier config fence can win the loose fallback.
-  for (const start of tails) {
-    const recovered = repairCandidates([], text.slice(start));
-    if (recovered && recovered.value !== null) {
-      const accepted = accept(recovered.value, true);
-      if (accepted !== null) return last === null ? accepted : null;
-    }
+    if (accepted !== null) last = accepted;
   }
   if (last !== null) return last;
   const loose = parseLooseCandidate(text);
