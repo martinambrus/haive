@@ -130,6 +130,31 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
+### T1067 · Adapter sign-in findings from the T1061 review
+
+status: open · lane: TASKS_01 (queued after T1064-T1066) · kind: fix · found: TASKS_02's T1061 review 2027-01-01
+
+1. A codex API-key row with no `OPENAI_BASE_URL` still runs on a stored ChatGPT login (`worker/src/cli-adapters/codex.ts` ~:84-98). T1061 gives such rows login guidance, as the docs say; execution is unchanged. Validate first whether this is intended (the docs' rule) or a defect; if intended, close with the reference.
+2. The grok auth probe cannot reliably tell a valid key from a rejected one (`worker/src/cli-adapters/auth-probe.ts` ~:401-408). Related: T994 item 89 (a transient "credentials expired" on a valid Grok login).
+
+### T1066 · Parked audit bundle: background services
+
+status: open · lane: TASKS_01 (queued after T1064 and T1065) · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T556 item 1 (an Ollama pull keeps running after its tab closes; `api/src/routes/tooling.ts` ~:293-320, 367-369, 440-443), T651 item 6 (an unreachable registry cache is marked ready, so later setup is skipped; `worker/src/sandbox/ddev-runner.ts` ~:1078-1095).
+
+### T1065 · Parked audit bundle: budget admission
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T21:34Z · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T850 item 10 (a budget evaluation that keeps failing defers queued invocations forever with no task-level explanation; `worker/src/orchestrator/pause.ts` ~:73-78, `worker/src/queues/cli-exec/handlers.ts` ~:2580-2584). Starts after the T1055 U5 fix round frees a slot.
+
+### T1064 · Parked audit bundle: provider secret handling
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T21:34Z · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T721 item 14 (stored provider secrets with arbitrary names on the sandbox launch path; `worker/src/queues/cli-exec/handlers.ts` ~:772-784, `worker/src/sandbox/docker-runner.ts` ~:685-693), T748 item 7 (a quoted blank secret is refused only after the same save's other edits and deletions were committed; `web/src/components/cli-provider-form.tsx` ~:880-919).
+
 ### T1063 · Parked audit bundle: fix-round form submission
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:32Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
