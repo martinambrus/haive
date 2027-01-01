@@ -104,3 +104,14 @@ describe('Muse Code admin release controls', () => {
     },
   );
 });
+
+it.each(['broken', '["bad"]', '{}'])(
+  'returns a repairable empty list for malformed stored config %s',
+  async (raw) => {
+    h.stored.set(CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS, raw);
+    const res = await send('GET', 'muse-code-acceptance-user-ids');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ userIds: [] });
+    expect((await send('PUT', 'muse-code-acceptance-user-ids', { userIds: [] })).status).toBe(200);
+  },
+);

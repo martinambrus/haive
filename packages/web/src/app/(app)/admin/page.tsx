@@ -2307,14 +2307,9 @@ function AdminPageInner() {
               body="One UUID per line. Acceptance users can create and select Muse Code while general availability is disabled."
             />
           </div>
-          <button
-            type="button"
-            disabled={savingMuseCode}
-            onClick={() => void saveMuseCode()}
-            className="text-sm text-indigo-300 disabled:opacity-50"
-          >
+          <Button type="button" disabled={savingMuseCode} onClick={() => void saveMuseCode()}>
             Save acceptance users
-          </button>
+          </Button>
         </Card>
       )}
 

@@ -1043,7 +1043,14 @@ adminRoutes.put('/config/muse-code', async (c) => {
 const museCodeAcceptanceSchema = z.object({ userIds: museCodeAcceptanceUserIdsSchema });
 adminRoutes.get('/config/muse-code-acceptance-user-ids', async (c) => {
   const raw = await configService.getFresh(CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS);
-  return c.json({ userIds: museCodeAcceptanceUserIdsSchema.parse(JSON.parse(raw ?? '[]')) });
+  let stored: unknown;
+  try {
+    stored = JSON.parse(raw ?? '[]');
+  } catch {
+    stored = null;
+  }
+  const parsed = museCodeAcceptanceUserIdsSchema.safeParse(stored);
+  return c.json({ userIds: parsed.success ? parsed.data : [] });
 });
 
 adminRoutes.put('/config/muse-code-acceptance-user-ids', async (c) => {
