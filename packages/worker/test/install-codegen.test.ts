@@ -126,6 +126,14 @@ describe('native Muse Code artifact', () => {
   it('installs the fixture artifact with size, checksum and full-build assertions', () => {
     const { lines, supported } = buildProviderInstallLines('muse-code', null);
     expect(supported).toBe(true);
+    expect(lines.filter((line) => line.startsWith('RUN '))).toMatchInlineSnapshot(`
+      [
+        "RUN if ! id -u node >/dev/null 2>&1; then if id -u ubuntu >/dev/null 2>&1; then usermod -l node -d /home/node -m ubuntu && groupmod -n node ubuntu; else groupadd -g 1000 node 2>/dev/null || groupadd node; useradd -u 1000 -g node -m -s /bin/bash node 2>/dev/null || useradd -g node -m -s /bin/bash node; fi; fi",
+        "RUN test "$(uname -s)/$(uname -m)" = 'Linux/x86_64' || { echo 'Native artifact requires Linux x86_64' >&2; exit 1; }",
+        "RUN mkdir -p '/opt/muse-code' && curl -fsSL --max-time 300 'https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.5-R11585.1&file=muse-x86-linux' -o '/opt/muse-code/muse' && printf '%s\\n' 'cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af  /opt/muse-code/muse' | sha256sum -c - && test "$(stat -c %s '/opt/muse-code/muse')" = '562870904' && chmod 0755 '/opt/muse-code/muse' && reported="$('/opt/muse-code/muse' --version)" && test "$(printf '%s\\n' "$reported" | sed -n 's/^Muse Code [^ ]* (\\([^()]*\\))$/\\1/p')" = '1.5.5-R11585.1' && ln -sf '/opt/muse-code/muse' '/usr/local/bin/muse'",
+        "RUN mkdir -p /home/node/.config/muse && chown node:node /home/node/.config/muse",
+      ]
+    `);
     const text = lines.join('\n');
     const manifest = JSON.parse(
       readFileSync(
