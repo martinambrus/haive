@@ -2368,6 +2368,8 @@ describe('gate-2 verification results read from 08', () => {
     const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
     if (incomplete) {
       expect(row?.statusLabel).toBe('INCOMPLETE');
+      expect(row?.status).toBe('warn');
+      expect(row?.detail).toContain('The audit reply could not be read. Retry the audit step.');
       expect(detected.codeAudit?.incomplete).toBe(true);
     } else {
       expect(row).toBeUndefined();

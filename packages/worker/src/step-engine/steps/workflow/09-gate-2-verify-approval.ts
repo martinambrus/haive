@@ -1530,12 +1530,11 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       ].join('\n');
       rows.push({
         label: 'Code audit (broad)',
-        // Report-only step: it never gates, so a partial audit stays advisory rather than
-        // holding the gate. The disclosure is the point, not a status change.
-        status: 'info',
+        // An unreadable reply holds the approval default. Partial coverage alone stays advisory.
+        status: cAudit.incomplete ? 'warn' : 'info',
         statusLabel: cAudit.incomplete ? 'INCOMPLETE' : caCoverage ? 'PARTIAL' : 'ADVISORY',
         detail: cAudit.incomplete
-          ? `The audit output could not be read; this audit is incomplete.${caCoverage ? ` (${caCoverage})` : ''}`
+          ? `The audit reply could not be read. Retry the audit step.${caCoverage ? ` (${caCoverage})` : ''}`
           : caCoverage
             ? `${cAudit.findings.length} finding(s); ${caCoverage}`
             : `${cAudit.findings.length} finding(s)`,
