@@ -252,6 +252,14 @@ it.each([true, false])(
   },
 );
 
+it('defers repository cleanup when a batch leaves an editor unconfirmed', async () => {
+  h.list.mockResolvedValueOnce(['one', 'two']);
+  h.docker.mockRejectedValueOnce(Object.assign(new Error('rm failed'), { stdout: 'one\n' }));
+  await expect(killTaskIdeContainers(task, db, { requireRemoval: true })).rejects.toBeInstanceOf(
+    RunnerProbeError,
+  );
+});
+
 it('attempts both owned volumes before reporting a failed task editor listing', async () => {
   h.volumes.set(full, null);
   h.volumes.set(legacy, task);

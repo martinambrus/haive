@@ -104,7 +104,11 @@ describe('repository resource cleanup', () => {
     h.killTaskIde.mockRejectedValueOnce(new Error('other teardown error'));
     await cleanup({ taskIds, envTemplateIds: [] });
     expect(h.killTaskIde.mock.calls).toEqual(
-      taskIds.map((id) => [id, h.db, { onVolumeFailure: expect.any(Function) }]),
+      taskIds.map((id) => [
+        id,
+        h.db,
+        { requireRemoval: true, onVolumeFailure: expect.any(Function) },
+      ]),
     );
     for (const id of taskIds) expect(h.del).toHaveBeenCalledWith(`ide:session:${id}`);
   });
@@ -348,34 +352,44 @@ describe('repository resource cleanup', () => {
       h.db = createFakeDb({ tasks: schema.tasks, envTemplates: schema.envTemplates }).db;
     });
 
-    it('finishes repository cleanup after the first task editor probe fails', async () => {
-      const first = '00000000-0000-4000-8000-0000000000d1';
-      const second = '00000000-0000-4000-8000-0000000000d2';
-      const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, USER, REPO);
-      mkdirSync(storagePath, { recursive: true });
-      const upload = put(`${REPO}.zip`);
-      const error = new RunnerProbeError('first-editor', new Error('listing timed out'));
-      h.killTaskIde.mockRejectedValueOnce(error);
+    it.each(['task', 'repository'])(
+      'keeps the workspace while the %s editor probe is unresolved',
+      async (kind) => {
+        const first = '00000000-0000-4000-8000-0000000000d1';
+        const second = '00000000-0000-4000-8000-0000000000d2';
+        const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, USER, REPO);
+        mkdirSync(storagePath, { recursive: true });
+        const upload = put(`${REPO}.zip`);
+        const error = new RunnerProbeError('first-editor', new Error('listing timed out'));
+        const session = kind === 'task' ? first : `repo-${REPO}`;
+        (kind === 'task' ? h.killTaskIde : h.killRepoIde).mockRejectedValueOnce(error);
+        const file = path.join(storagePath, 'open-file');
+        writeFileSync(file, 'work in progress');
 
-      await expect(
-        cleanup({
-          taskIds: [first, second],
-          envImageTags: { [TEMPLATE]: 'haive-env:abc' },
-          storagePath,
-        }),
-      ).rejects.toBe(error);
+        await expect(
+          cleanup({
+            taskIds: [first, second],
+            envImageTags: { [TEMPLATE]: 'haive-env:abc' },
+            storagePath,
+          }),
+        ).rejects.toBe(error);
 
-      expect(h.del).not.toHaveBeenCalledWith(`ide:session:${first}`);
-      expect(h.killDdev).toHaveBeenCalledWith(second);
-      expect(h.killApp).toHaveBeenCalledWith(second);
-      expect(h.killTaskIde).toHaveBeenCalledWith(second, h.db, {
-        onVolumeFailure: expect.any(Function),
-      });
-      expect(h.del).toHaveBeenCalledWith(`ide:session:${second}`);
-      expect(h.removed).toEqual(['haive-env:abc']);
-      expect(existsSync(storagePath)).toBe(false);
-      expect(existsSync(upload)).toBe(false);
-    });
+        expect(h.del).not.toHaveBeenCalledWith(`ide:session:${session}`);
+        expect(h.killDdev).toHaveBeenCalledWith(second);
+        expect(h.killApp).toHaveBeenCalledWith(second);
+        expect(h.killTaskIde).toHaveBeenCalledWith(second, h.db, {
+          requireRemoval: true,
+          onVolumeFailure: expect.any(Function),
+        });
+        expect(h.del).toHaveBeenCalledWith(`ide:session:${second}`);
+        expect(h.removed).toEqual(['haive-env:abc']);
+        expect(existsSync(upload)).toBe(false);
+        expect(existsSync(file)).toBe(true);
+
+        await cleanup({ taskIds: [first, second], storagePath });
+        expect(existsSync(storagePath)).toBe(false);
+      },
+    );
 
     it.each(['zip', 'tar', 'tar.gz'])('is removed for .%s', async (ext) => {
       const file = put(`${REPO}.${ext}`);

@@ -5702,6 +5702,7 @@ async function handleCleanupRepoResources(
     try {
       if (taskId !== undefined) {
         await killTaskIdeContainers(taskId, db, {
+          requireRemoval: true,
           onVolumeFailure: () => {
             editorCleanupFailed = true;
           },
@@ -5789,7 +5790,8 @@ async function handleCleanupRepoResources(
   const workspace = payload.storagePath
     ? splitRepoStoragePath(WORKER_REPO_STORAGE_ROOT, payload.storagePath)
     : null;
-  if (workspace) {
+  // A task editor can still mount a subtree even after the repository editor is gone.
+  if (workspace && !firstProbeError) {
     // The USER directory is the anchor: it and the storage root above it are the worker's own,
     // while the repository directory below it is a tree sandboxed agents write.
     await removeNoFollow(workspace.anchor, workspace.rel, {

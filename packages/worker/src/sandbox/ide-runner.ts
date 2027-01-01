@@ -832,7 +832,8 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> 
 
 /** Remove owned editor containers. PR wait keeps all user data for reopening.
  *  Definitive teardown removes owned task data but always keeps user extensions.
- *  Repository deletion uses onVolumeFailure to retry without losing the container count.
+ *  Repository deletion requires confirmed removal before unlinking the workspace
+ *  and uses onVolumeFailure to retry without losing the container count.
  *  If listing containers fails, throw RunnerProbeError after attempting any
  *  requested volume cleanup so callers retain the editor session. */
 export async function killTaskIdeContainers(
@@ -840,9 +841,11 @@ export async function killTaskIdeContainers(
   db: Database,
   {
     keepUserData = false,
+    requireRemoval = false,
     onVolumeFailure,
   }: {
     keepUserData?: boolean;
+    requireRemoval?: boolean;
     onVolumeFailure?: () => void;
   } = {},
 ): Promise<number> {
@@ -876,6 +879,8 @@ export async function killTaskIdeContainers(
         { taskId, removed: removedContainers, unconfirmedIds, ...runnerFailureDetails(err) },
         'ide runner removal failed',
       );
+      if (requireRemoval && unconfirmedIds.length > 0)
+        throw new RunnerProbeError(ideRunnerName(taskId), err);
     }
   }
   if (keepUserData) {
