@@ -548,6 +548,7 @@ it('prefills small rates without floating point tails and warns that tier-only o
 it('shows owners and links only the viewer’s own invocations with an accessible full-id label', async () => {
   const id = '12345678-abcd-4321-9876-123456789abc';
   const other = '87654321-abcd-4321-9876-123456789abc';
+  const unreadable = 'abcdef12-abcd-4321-9876-123456789abc';
   const original = h.get.getMockImplementation()!;
   h.get.mockImplementation((path: string) =>
     path === '/cli-pricing'
@@ -573,6 +574,15 @@ it('shows owners and links only the viewer’s own invocations with an accessibl
               modelKey: 'same-model',
               tier: {},
             },
+            {
+              id: unreadable,
+              taskId: 'task-c',
+              isOwner: false,
+              ownerLabel: null,
+              ownerShortId: 'cafebabe',
+              modelKey: 'same-model',
+              tier: {},
+            },
           ],
         })
       : original(path),
@@ -586,9 +596,16 @@ it('shows owners and links only the viewer’s own invocations with an accessibl
   expect(links.map((link) => link.props.href)).toEqual(['/tasks/task-a']);
   expect(textOf(links[0]!)).toBe(id.slice(0, 8));
   expect(links[0]!.props['aria-label']).toBe(`View task for invocation ${id}`);
-  expect(textOf(view.tree())).toContain(other.slice(0, 8));
-  expect(textOf(view.tree())).toContain('Ada');
-  expect(textOf(view.tree())).toContain('bob@example.test');
+  const runSpan = (runId: string) =>
+    findAll(view.tree(), (host) => host.tag === 'span' && host.props.title === runId)[0]!;
+  const otherRun = runSpan(other);
+  const unreadableRun = runSpan(unreadable);
+  expect(textOf(otherRun)).toContain(other.slice(0, 8));
+  expect(textOf(links[0]!.parent!)).toContain('Ada');
+  expect(textOf(otherRun.parent!)).toContain('bob@example.test');
+  expect(textOf(unreadableRun.parent!)).toContain(
+    'Owner email unreadable, needs relink (cafebabe)',
+  );
 });
 
 describe('rates that could not be read again', () => {
