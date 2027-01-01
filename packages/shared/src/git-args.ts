@@ -53,7 +53,9 @@
  *   signature's armour, not from `gpg.format`, so `branch.<name>.mergeOptions=--verify-signatures`
  *   (which beats `merge.verifySignatures=false`) still ran a repository's X.509 or SSH program.
  *   MEASURED on git 2.43.0 and 2.56.1: both ran without these, neither ran with them, and the
- *   merge exits 128 either way. Haive never verifies signatures.
+ *   merge is refused either way. It exits 128, except that `false` reads no payload, so git can
+ *   die of SIGPIPE writing it during an SSH check (MEASURED on git 2.43.0: 2 of 600). Haive never
+ *   verifies signatures.
  *
  * A `filter` or `merge` driver selected by `.gitattributes` or `.git/info/attributes` has no
  * blanket override. Driver names are open-ended, so the config defining them still needs the

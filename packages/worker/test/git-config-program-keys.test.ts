@@ -728,7 +728,7 @@ describe('host git hardening: merge driver selection', () => {
       }
 
       const argv = ['merge', '--no-edit', 'incoming'];
-      await expect(g(...argv)).rejects.toMatchObject({ code: 128 });
+      await expect(g(...argv)).rejects.toMatchObject({ code: 128, signal: null });
       expect(await exists(marker), 'positive control').toBe(true);
       await g('merge', '--abort');
       await fs.unlink(marker);
@@ -786,11 +786,18 @@ describe('host git hardening: merge driver selection', () => {
         cwd: repo,
         env: { ...process.env, ...hermetic },
       }).then(
-        () => ({ code: 0, stderr: '' }),
-        (err: { code?: number; stderr?: string }) => ({ code: err.code, stderr: err.stderr }),
+        () => ({ code: 0, signal: null, stderr: '' }),
+        (err: { code?: number | null; signal?: string | null; stderr?: string }) => ({
+          code: err.code,
+          signal: err.signal,
+          stderr: err.stderr,
+        }),
       );
       expect(await exists(marker)).toBe(false);
-      expect(result.code, result.stderr).toBe(128);
+      // The hardened `gpg.ssh.program=false` reads no payload either, so git's ssh check can die of
+      // SIGPIPE instead of exiting 128 (measured with git 2.43: 2 of 600). Both refuse the merge.
+      const refused = kind === 'ssh' && result.signal === 'SIGPIPE' ? 'SIGPIPE' : 128;
+      expect(result.signal ?? result.code, result.stderr).toBe(refused);
       await g('merge', '--abort').catch(() => undefined); // A refused signature leaves the merge open.
       expect((await gitRun(repo, argv, hermetic)).code).toBe(0);
       expect(await exists(marker)).toBe(false);
