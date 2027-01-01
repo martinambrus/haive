@@ -811,8 +811,9 @@ README records exact commands. **MEASURED (echo):** `run.lifecycle.started`,
 `run.output.delta`, `run.usage`, `run.terminal.completed`, `task.stream.linked`
 and `task.lifecycle.*`. Only terminal text becomes the final answer; deltas feed
 live prose. Task events and unknown payload types are ignored with bounded counts.
-Event ids deduplicate deliveries, command ids exclude child runs, and absent
-terminals fail as incomplete in both the kernel and sequential runner. Byte chunks
+Event ids deduplicate deliveries. Child task records share the parent's command id
+in all three captures, so the command-id filter is not shown to exclude child runs.
+Absent terminals fail as incomplete in both the kernel and sequential runner. Byte chunks
 use a UTF-8 decoder; live usage polling leaves partial JSON lines intact.
 
 Usage snapshots replace earlier counters. Native model entries retain missing
@@ -826,7 +827,8 @@ are retained as billed evidence, never served identity; requested comes from arg
 The existing provider-independent invocation insertion stamps `haive_build`.
 
 **UNOBSERVED:** tool/MCP records, served-model reply records and failure/cancel
-terminal events. The local-stub probe used `--provider local` and a loopback
+terminal events. Open measurements: child terminal/usage records under the parent's
+command id, and whether `children_included: false` omits child calls from totals. The local-stub probe used `--provider local` and a loopback
 `--base-url` inside a network-none container; the CLI refused before HTTP because
 its local-model experiment was disabled. Cancellation was not staged: exec rejects
 the delay flag, and root placement selected the TUI parser. Thus no local-stub or
