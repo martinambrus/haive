@@ -211,7 +211,7 @@ function defaultValueFor(field: FormField): unknown {
       return field.default ?? '';
     case 'select':
     case 'radio':
-      return field.default ?? field.options[0]?.value ?? '';
+      return field.default;
     case 'multi-select':
       return field.defaults ?? [];
     case 'directory-tree':
@@ -219,7 +219,7 @@ function defaultValueFor(field: FormField): unknown {
     case 'checkbox':
       return field.default ?? false;
     case 'number':
-      return field.default ?? field.min ?? 0;
+      return field.default;
     case 'directory-picker':
     case 'file-upload':
       return '';
@@ -245,7 +245,8 @@ function addFieldDefaults(field: FormField, base: FormValues, overrides?: FormVa
     }
     return;
   }
-  base[field.id] = overrides?.[field.id] ?? defaultValueFor(field);
+  const value = overrides?.[field.id] ?? defaultValueFor(field);
+  if (value !== undefined && !(field.type === 'number' && value === '')) base[field.id] = value;
 }
 
 function buildInitial(schema: FormSchema, overrides?: FormValues): FormValues {
@@ -292,7 +293,12 @@ export function FormRenderer({
   }, [values]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function update(id: string, value: unknown) {
-    setValues((prev) => ({ ...prev, [id]: value }));
+    setValues((prev) => {
+      const next = { ...prev };
+      if (value === undefined) delete next[id];
+      else next[id] = value;
+      return next;
+    });
     if (localError) setLocalError(null);
   }
 
@@ -688,7 +694,7 @@ function FieldControl({
             id={field.id}
             label={field.label}
             value={typeof value === 'number' ? value : ''}
-            onChange={onChange}
+            onChange={(next) => onChange(next === '' ? undefined : next)}
             min={field.min}
             max={field.max}
             required={field.required}
@@ -707,21 +713,27 @@ function FieldControl({
           disabled={disabled}
           onChange={(e) => {
             const raw = e.target.value;
-            if (raw === '') return onChange('');
+            if (raw === '') return onChange(undefined);
             const parsed = Number(raw);
             onChange(Number.isNaN(parsed) ? raw : parsed);
           }}
         />
       );
-    case 'select':
+    case 'select': {
+      // A placeholder must not collide with a real option, including an empty-string choice.
+      let unanswered = '__haive_unanswered__';
+      while (field.options.some((option) => option.value === unanswered)) unanswered += '_';
       return (
         <select
           id={field.id}
-          value={(value as string) ?? ''}
+          value={typeof value === 'string' ? value : unanswered}
           disabled={disabled}
           className={selectClass}
           onChange={(e) => onChange(e.target.value)}
         >
+          <option value={unanswered} disabled hidden>
+            Select an option
+          </option>
           {field.options.map((opt) => (
             <option key={opt.value} value={opt.value}>
               {opt.label}
@@ -729,6 +741,7 @@ function FieldControl({
           ))}
         </select>
       );
+    }
     case 'multi-select': {
       const current = Array.isArray(value) ? (value as string[]) : [];
       const options = field.options;

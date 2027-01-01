@@ -995,9 +995,13 @@ export function TaskTypeEditor({
               setPromptSteps((prev) => renamePromptStepTokens(prev, typeSlug, toSlug));
               setDataRoleBindings((prev) => renamePromptStepBindings(prev, typeSlug, toSlug));
             }
-            setValues((prev) => ({ ...prev, ...next }));
+            const merged = { ...values, ...next };
+            for (const field of schema.fields) {
+              if (!(field.id in next)) merged[field.id] = '';
+            }
+            setValues(merged);
             const current = row ? initialValuesOf(row) : {};
-            if (Object.keys(next).some((k) => next[k] !== current[k])) setSaved(false);
+            if (Object.keys(merged).some((k) => merged[k] !== current[k])) setSaved(false);
           }}
           renderAfterField={(fieldId) =>
             fieldId === lastField && composable ? (
