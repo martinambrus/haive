@@ -1559,7 +1559,7 @@ async function prepareReviewAgent(
     savedPreference,
     worktreeRel,
     input: { kind: 'prompt', prompt: fullPrompt, capabilities },
-    houseRules: houseRulesFor(ra.stepDef.metadata.id, role, issue.estimatedFiles),
+    houseRules: houseRulesFor(ra.stepDef.metadata.id, role, issue.estimatedFiles, capabilities),
     invokeOpts: {
       cwd: issue.sandboxWorktreePath ?? undefined,
       effortLevel: preferredEffort ?? undefined,
@@ -3760,7 +3760,12 @@ export async function resolveDagPhase(
           savedPreference,
           worktreeRel,
           input: { kind: 'prompt', prompt, capabilities: spec.requiredCapabilities },
-          houseRules: houseRulesFor(stepDef.metadata.id, 'coder', issue.estimatedFiles),
+          houseRules: houseRulesFor(
+            stepDef.metadata.id,
+            'coder',
+            issue.estimatedFiles,
+            spec.requiredCapabilities,
+          ),
           invokeOpts: {
             cwd: issue.sandboxWorktreePath ?? undefined,
             effortLevel: preferredEffort ?? undefined,

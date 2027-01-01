@@ -151,12 +151,16 @@ describe('every resolveTaskDispatch call says whether it is shown the house rule
     const dag = at('step-engine/dag-executor.ts');
     expect(
       dag.filter((a) =>
-        /houseRulesFor\(ra\.stepDef\.metadata\.id, role, issue\.estimatedFiles\)/.test(a),
+        /houseRulesFor\(\s*ra\.stepDef\.metadata\.id,\s*role,\s*issue\.estimatedFiles,\s*capabilities,?\s*\)/.test(
+          a,
+        ),
       ),
     ).toHaveLength(1);
     expect(
       dag.filter((a) =>
-        /houseRulesFor\(stepDef\.metadata\.id, 'coder', issue\.estimatedFiles\)/.test(a),
+        /houseRulesFor\(\s*stepDef\.metadata\.id,\s*'coder',\s*issue\.estimatedFiles,\s*spec\.requiredCapabilities,?\s*\)/.test(
+          a,
+        ),
       ),
     ).toHaveLength(1);
   });
