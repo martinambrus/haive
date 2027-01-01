@@ -97,7 +97,9 @@ export interface CliTokenUsage {
   inputTokens: number;
   /** null means no result event has reported it: a run killed before its result or during
    *  a later turn after its last one, or one still running (assistant events carry
-   *  placeholders). totalTokens then counts the other buckets only. Never write 0 for unknown. */
+   *  placeholders), or, for Muse Code, a count withheld because it is missing or its reasoning
+   *  inclusion is unmeasured. totalTokens then counts the other buckets only. Never write 0 for
+   *  unknown. */
   outputTokens: number | null;
   totalTokens: number;
   cacheReadTokens?: number;

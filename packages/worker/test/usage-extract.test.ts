@@ -126,6 +126,7 @@ describe('Muse measured usage fields', () => {
   );
 });
 
+// Synthetic counters: no captured Muse run reported reasoning, cached or missing counters.
 describe('Muse partial normalized usage', () => {
   it.each([
     { output_tokens: 4, reasoning_tokens: 2 },

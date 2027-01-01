@@ -172,6 +172,31 @@ describe('Muse process failure precedence', () => {
       expect(out.providerErrorScan).toBe(stderr);
     },
   );
+  it('prefers a synthetic failure terminal over stderr noise on a nonzero exit, in both paths', async () => {
+    const events = stdout
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    const terminal = events.find((e) => e.payload_type === 'run.terminal.completed');
+    terminal.payload_type = 'run.terminal.failed';
+    terminal.payload.terminal = 'failed';
+    const text = events.map((e) => JSON.stringify(e)).join('\n');
+    const input = prepared(text);
+    const spawn = input.runtime.spawner;
+    input.runtime.spawner = async (...args) => ({
+      ...(await spawn(...args)),
+      exitCode: 1,
+      stderr: 'stderr noise',
+    });
+    const out = await executePreparedInvocation(input);
+    const seq = await runSequentialSubAgent(
+      invocation,
+      () => spec,
+      async () => ({ ...result(text), exitCode: 1, stderr: 'stderr noise' }),
+    );
+    expect(out.errorMessage).toContain('run.terminal.failed');
+    expect(seq.trace[0]?.error).toContain('run.terminal.failed');
+  });
   it('surfaces a sequential stderr-only nonzero exit', async () => {
     const seq = await runSequentialSubAgent(
       invocation,
