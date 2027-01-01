@@ -155,6 +155,18 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · kind: 
 
 Members (their text stays in the parent blocks): T814 item "degradedNote shows the raw `DAG_HOST_BLOCKED_BY` marker" (render it as words), T814 item "a failed claims refetch keeps the last snapshot indefinitely" (show a stale marker).
 
+### T1077 · Parked audit bundle: historical time and cost accounting
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T668 sub-item "per-provider rows drop stored costs after a provider is deleted" (`shared/src/stats-server/cost.ts` `if (!row.provider) continue;`, so the Money total and its rows disagree), T668 sub-item "waits parked at fix-loop escalation gates emit no `step.waiting_form`" (their waiting time is missing from the report).
+
+### T1078 · Parked audit bundle: onboarding reset ownership
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T657 item 5 (`11-final-review.ts` writes `.claude/onboarding-review.md`, which no onboarding commit stages, so the reset says Haive has no record of writing it), T657 item 6 (the reset says "quarantined agents" for `skills-legacy` too).
+
 ### T1076 · Parked audit bundle: run app review recovery
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -4578,7 +4590,7 @@ PRE-EXISTING, security. worker `queues/cli-exec/gitfile-mask.ts` ~:58 `lookupInR
 
 ### T657 · FNF[reset-claim-sweep-lows] · onboarding reset claim sweep lows, after #1151 (+6)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1151 review 2026-11-13 · priority: P4
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: #1151 review 2026-11-13 · priority: P4 · items 5, 6 taken in T1078 (parked audit)
 api `routes/repos.ts` `resetOnboardingArtifacts`. All minor.
 
 1. Own change: a canonical git-data claim over `maxFileBytes` survives with no log and no `skipped` entry (~:2606 `if (read.truncated) return;`). Safe to keep, but silent. Fix: push a `skipped` entry when the file cap, not the byte budget, truncated it.
@@ -5577,7 +5589,7 @@ All low unless marked.
   - 'learning.reconciled' string duplicated in worker `_learning-outcome.ts` and web `activity-events.ts`; move to shared event-type constants (`shared/src/schemas/tasks.ts`). LOW.
   - Live check owed: a real task's step 11 writes the event with nonzero counts (plan P1 verification). OWED.
 
-- T668 FNF[time-cost-lows]: time and cost report follow-ups (+6)
+- T668 FNF[time-cost-lows]: time and cost report follow-ups (+6) · the provider-deleted costs and fix-loop escalation waits items taken in T1077 (parked audit)
   - Waits parked at fix-loop escalation gates (`task-queue.ts` oscillation ~:2456, cap-reached ~:2527) emit `fix_loop.*` but no `step.waiting_form`, so their later submit is an orphan; `task.paused`/`task.resumed` do not invalidate an open wait (`_helpers.ts` ~:1134). PRE-EXISTING event design; disclosed as unmeasured. Emit `step.waiting_form` at those parks or treat the two events as parks.
   - Provider card and Money tab per-provider rows drop stored costs after a provider is deleted (`shared/src/stats-server/cost.ts` `if (!row.provider) continue;`), so Money total and its rows can disagree. PRE-EXISTING.
   - Money SQL for the report (priced/legacy rule, recap coalesce) has only SQL-substring and proxy-DB tests; add a DB-backed test when a harness exists. LOW.
