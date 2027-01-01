@@ -163,19 +163,19 @@ status: open · lane: TASKS_01 (queued after T1064-T1066) · kind: fix · found:
 
 ### T1066 · Parked audit bundle: background services
 
-status: open · lane: TASKS_01 (queued after T1064 and T1065) · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:23Z (Codex build running) · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T556 item 1 (an Ollama pull keeps running after its tab closes; `api/src/routes/tooling.ts` ~:293-320, 367-369, 440-443), T651 item 6 (an unreachable registry cache is marked ready, so later setup is skipped; `worker/src/sandbox/ddev-runner.ts` ~:1078-1095).
 
 ### T1065 · Parked audit bundle: budget admission
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T21:34Z · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T21:34Z (built, Sonnet review running) · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T850 item 10 (a budget evaluation that keeps failing defers queued invocations forever with no task-level explanation; `worker/src/orchestrator/pause.ts` ~:73-78, `worker/src/queues/cli-exec/handlers.ts` ~:2580-2584). Starts after the T1055 U5 fix round frees a slot.
 
 ### T1064 · Parked audit bundle: provider secret handling
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T21:34Z · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T21:34Z (in review: PR #1995, two Sonnet reviews and one fix round done; new save-time refusal of docker client names) · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T721 item 14 (stored provider secrets with arbitrary names on the sandbox launch path; `worker/src/queues/cli-exec/handlers.ts` ~:772-784, `worker/src/sandbox/docker-runner.ts` ~:685-693), T748 item 7 (a quoted blank secret is refused only after the same save's other edits and deletions were committed; `web/src/components/cli-provider-form.tsx` ~:880-919).
 
