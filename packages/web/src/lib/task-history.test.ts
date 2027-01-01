@@ -86,6 +86,21 @@ describe('hydrated visit boundary', () => {
 
 describe('implementation overview', () => {
   it.each([
+    { findings: [], message: 'Secret sweep incomplete. The report could not be read.' },
+    {
+      findings: [{ issue: 'private detail' }],
+      message: 'Secret sweep incomplete. 1 finding recovered.',
+    },
+  ])('shows incomplete secret sweeps in history (%#)', ({ findings, message }) => {
+    const stepId = '07_7-secret-sweep';
+    expect(entry({ stepId, output: { incomplete: true, findings } })).toMatchObject({
+      tone: 'warning',
+      message,
+    });
+    expect(buildTaskHistory([step({ stepId, output: { swept: true, findings } })])).toEqual([]);
+  });
+
+  it.each([
     ['retry', 'Attempt 2 of 3: the run produced nothing this step could use'],
     ['codex fallback', 'Codex app-server unavailable; using exec fallback.'],
     ['merge recovery', 'An earlier cancelled task left an open merge; it was aborted.'],

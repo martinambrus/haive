@@ -124,6 +124,10 @@ function incompleteSpecAudit(step: HistoryStep): boolean {
   return step.stepId === '04a-spec-audit' && row(step.output).incomplete === true;
 }
 
+function incompleteSecretSweep(step: HistoryStep): boolean {
+  return step.stepId === '07_7-secret-sweep' && row(step.output).incomplete === true;
+}
+
 /** Deliberately generated headlines, never clipped finding/recap prose. Detail
  * belongs in the linked step; these messages describe the work and its outcome. */
 function outcome(
@@ -163,6 +167,14 @@ function outcome(
   }
   if (failedResult(step, output)) {
     return { message: 'Verification found failing checks.', tone: 'warning' };
+  }
+  if (incompleteSecretSweep(step)) {
+    return {
+      message: found.length
+        ? `Secret sweep incomplete. ${found.length} ${found.length === 1 ? 'finding' : 'findings'} recovered.`
+        : 'Secret sweep incomplete. The report could not be read.',
+      tone: 'warning',
+    };
   }
   // A cut or partly unusable audit reply keeps the findings it recovered, so only an
   // audit with none says the report could not be read.
@@ -395,6 +407,7 @@ export function buildTaskHistory(
       if (
         (!IMPLEMENTATION_STEPS.has(step.stepId) &&
           !incompleteSpecAudit(step) &&
+          !incompleteSecretSweep(step) &&
           !step.isPinnedFixTarget &&
           !step.outputRoles?.some((role) => Object.values(STEP_ROLES).includes(role))) ||
         !['done', 'failed'].includes(step.status) ||

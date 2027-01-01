@@ -115,6 +115,7 @@ import {
 } from '../src/step-engine/steps/_untrusted-repo.js';
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import { phase8LearningStep } from '../src/step-engine/steps/workflow/11-phase-8-learning.js';
+import { secretSweepStep } from '../src/step-engine/steps/onboarding/07_7-secret-sweep.js';
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
@@ -676,6 +677,78 @@ describe('step failure diagnostics', () => {
       }),
     );
   });
+});
+
+describe('secret sweep retries through the runner', () => {
+  function sweep() {
+    captureRunnerLogs();
+    const state = freshState();
+    Object.assign(state.taskStepRow, {
+      stepId: secretSweepStep.metadata.id,
+      status: 'waiting_cli',
+      detectOutput: {
+        repoPath: '/repo',
+        scannable: true,
+        credentialScanUnavailable: true,
+        opaquePaths: [{ file: 'route.js', line: 1 }],
+      },
+    });
+    state.cliInvocationRow = { id: 'first', taskStepId: 'ts-1', mode: 'cli' };
+    state.cliInvocationHistory = [];
+    const enqueue = vi.fn();
+    const finish = async (rawOutput: string, errorMessage: string | null = null) => {
+      Object.assign(state.cliInvocationRow!, {
+        endedAt: new Date(),
+        exitCode: errorMessage ? 1 : 0,
+        errorMessage,
+        rawOutput,
+      });
+      const result = await advanceStep({
+        db: makeMockDb(state),
+        taskId: 'task-1',
+        userId: 'user-1',
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        cliProviderId: 'prov-1',
+        stepDef: secretSweepStep as StepDefinition,
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation: enqueue },
+      });
+      return result.status;
+    };
+    return { finish, state, enqueue };
+  }
+
+  it('parks after three unreadable whole-tree replies', async () => {
+    const { finish, enqueue } = sweep();
+    expect(await finish('unreadable')).toBe('waiting_cli');
+    expect(await finish('unreadable')).toBe('waiting_cli');
+    expect(await finish('unreadable')).toBe('waiting_form');
+    expect(enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['truncated', 'unreadable'])(
+    'recovers when the third call is %s on the same batch',
+    async (failure) => {
+      const { finish, state, enqueue } = sweep();
+      expect(await finish('{"findings":[]}')).toBe('waiting_cli');
+      expect(await finish('{"findings":[]}')).toBe('waiting_cli');
+      const truncated = failure === 'truncated';
+      expect(await finish('unreadable', truncated ? OUTPUT_TRUNCATION_HEADLINE : null)).toBe(
+        'waiting_cli',
+      );
+      expect(enqueue).toHaveBeenCalledTimes(3);
+      expect(state.taskStepRow.detectOutput).toMatchObject({
+        completion: {
+          attempts: { 'route.js:1': truncated ? 1 : 2 },
+          pending: [{ file: 'route.js', line: 1 }],
+        },
+      });
+      expect(await finish('{"findings":[]}')).toBe(truncated ? 'waiting_cli' : 'done');
+      if (truncated) expect(await finish('{"findings":[]}')).toBe('done');
+      expect(state.taskStepRow.output).toMatchObject({ swept: true });
+    },
+  );
 });
 
 describe('step run titles through the real runner', () => {

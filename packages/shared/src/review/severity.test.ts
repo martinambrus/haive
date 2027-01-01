@@ -57,6 +57,15 @@ describe('coerceReviewSeverity', () => {
     expect(coerceReviewSeverity('weak', 'low')).toBe('medium');
   });
 
+  it.each(['constructor', ' __PROTO__ '])(
+    'uses the caller fallback for inherited key %s',
+    (key) => {
+      for (const fallback of ['low', 'medium', 'high'] as const) {
+        expect(coerceReviewSeverity(key, fallback)).toBe(fallback);
+      }
+    },
+  );
+
   it('falls back rather than dropping an unrecognised or absent severity', () => {
     expect(coerceReviewSeverity('showstopper', 'medium')).toBe('medium');
     expect(coerceReviewSeverity(undefined, 'low')).toBe('low');

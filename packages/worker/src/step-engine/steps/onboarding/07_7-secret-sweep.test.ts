@@ -185,6 +185,7 @@ describe('parseSweepReport', () => {
 
   it('still refuses a JSON file it merely opened, dismissals included', () => {
     expect(parseSweepReport(fenced({ dismissed: [{ path: 'a', reason: 'b' }] }))).toEqual({
+      incomplete: true,
       findings: [],
       dismissed: [],
     });
@@ -480,14 +481,14 @@ describe('history-only findings carry their commit', () => {
 
 describe('focused secret-sweep completion', () => {
   const empty = { findings: [], dismissed: [] };
-  const context = () =>
+  const stepUpdate = () =>
+    vi.fn((_patch: unknown) => ({
+      where: () => ({ returning: async () => [{ id: 's1' }] }),
+    }));
+  const context = (set = stepUpdate()) =>
     ({
       taskStepId: 's1',
-      db: {
-        update: () => ({
-          set: () => ({ where: () => ({ returning: async () => [{ id: 's1' }] }) }),
-        }),
-      },
+      db: { update: () => ({ set }) },
     }) as unknown as StepContext;
   const detection = (count: number) => ({
     repoPath: '/repo',
@@ -522,6 +523,310 @@ describe('focused secret-sweep completion', () => {
       llmOutput: report,
     });
 
+  function recordingContext() {
+    const rows: unknown[] = [];
+    const ctx = {
+      ...context(),
+      taskId: 't1',
+      round: 0,
+      logger: { info: vi.fn(), warn: vi.fn() },
+      db: {
+        insert: () => ({
+          values: (values: unknown[]) => {
+            rows.push(...values);
+            return { onConflictDoNothing: async () => {} };
+          },
+        }),
+      },
+    } as never;
+    return { rows, ctx };
+  }
+
+  const sentinel = 'UNREADABLE_SWEEP_SENTINEL';
+
+  it('saves the first unreadable sweep id before requesting another whole-tree reply', async () => {
+    const set = stepUpdate();
+    const result = await completeSecretSweep({
+      ctx: context(set),
+      detected: detection(0),
+      llmInvocationId: 'first',
+      llmOutput: sentinel,
+    });
+    expect(result.continueRequested).toBe(true);
+    expect(set).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detectOutput: expect.objectContaining({ unreadableSweeps: ['first'] }),
+      }),
+    );
+  });
+
+  it('retries only whole-tree replies without usable findings and counts each id once', async () => {
+    for (const raw of [
+      null,
+      '',
+      sentinel,
+      { findings: [null, { path: 'a', issue: ' ' }] },
+      '{"findings":[',
+      `${fenced(empty)}\n{"findings": "wrong shape"}`,
+      `${fenced(empty)}\n{"findings":[`,
+    ]) {
+      const d: Detection = detection(0);
+      expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+      expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+      expect((await complete(d, 'second', raw)).continueRequested).toBe(true);
+      const last = await complete(d, 'third', '{"findings":[],}');
+      expect(last.continueRequested).toBe(false);
+      expect(last.llmOutput).toEqual(empty);
+    }
+  });
+
+  it.each([0, 1])('keeps an unreadable sweep incomplete with %i candidates', async (count) => {
+    const d: Detection = detection(count);
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const insert = vi.fn();
+    const ctx = { ...context(), logger, db: { insert } } as unknown as StepContext;
+    await complete(d, 'first', sentinel);
+    await complete(d, 'second', sentinel);
+    const final = await complete(d, 'last', sentinel);
+    const schema = secretSweepStep.form!(ctx, d, final.llmOutput);
+    const output = await secretSweepStep.apply(ctx, {
+      detected: d,
+      llmOutput: final.llmOutput,
+      formValues: {},
+    } as never);
+    expect(final.continueRequested).toBe(false);
+    expect(d.completion!.report).toMatchObject({ incomplete: true });
+    expect(unruledCandidates(d.credentialScan.hits, d.completion!.report)).toEqual(
+      count ? ['file-0.js:1'] : [],
+    );
+    expect(schema?.description).toMatch(/could not read.*3 attempts.*Retry.*Continue.*incomplete/i);
+    expect(schema?.submitLabel).toMatch(/Continue/);
+    expect(schema?.fields.length).toBeGreaterThan(0);
+    expect(output).toMatchObject({ swept: false, incomplete: true, findings: [] });
+    expect(output.summary).toMatch(/incomplete/i);
+    expect(insert).not.toHaveBeenCalled();
+    const evidence = JSON.stringify([
+      schema,
+      output,
+      d,
+      logger.warn.mock.calls,
+      logger.info.mock.calls,
+    ]);
+    expect(evidence).not.toContain(sentinel);
+    expect(evidence).not.toMatch(/reported no credentials|sweep complete/i);
+    if (count)
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ unruled: ['file-0.js:1'] }),
+        expect.any(String),
+      );
+  });
+
+  it('does not turn a cut dismissal into a clean result on direct form or apply', async () => {
+    const d = detection(1);
+    const raw = `{"findings":[],"dismissed":[{"path":"file-0.js","line":1,"reason":"${sentinel}"}]`;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const ctx = { ...context(), logger } as unknown as StepContext;
+    const schema = secretSweepStep.form!(ctx, d, raw);
+    const result = await secretSweepStep.apply(ctx, { detected: d, llmOutput: raw } as never);
+    expect(result).toMatchObject({ swept: false, incomplete: true });
+    expect(result.dismissed).toBeUndefined();
+    expect(schema?.description).toMatch(/could not read/i);
+    expect(
+      JSON.stringify([result, schema, logger.warn.mock.calls, logger.info.mock.calls]),
+    ).not.toContain(sentinel);
+    expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+  });
+
+  it('corrects an old empty checkpoint when the same unreadable invocation replays', async () => {
+    const d: Detection = detection(1);
+    await complete(d, 'legacy', empty);
+    const replay = await complete(d, 'legacy', sentinel);
+    expect(replay.continueRequested).toBe(false);
+    expect(replay.llmOutput).toMatchObject({ incomplete: true });
+    expect(secretSweepStep.form!(context(), d, replay.llmOutput)?.description).not.toContain(
+      '3 attempts',
+    );
+    expect(d.completion!.processedInvocations).toEqual(['legacy']);
+    expect(d.completion!.attempts).toEqual({});
+    expect(unruledCandidates(d.credentialScan.hits, d.completion!.report)).toEqual(['file-0.js:1']);
+  });
+
+  it('restores the warning when a mixed whole-tree reply replays against a legacy checkpoint', async () => {
+    const d: Detection = detection(0);
+    const finding = { path: 'a.env', issue: 'token' };
+    // The old reader silently dropped the null entry before saving the report.
+    await complete(d, 'legacy', { findings: [finding] });
+    const { llmOutput } = await complete(d, 'legacy', { findings: [null, finding] });
+    const { ctx } = recordingContext();
+    expect.soft(secretSweepStep.form!(ctx, d, llmOutput)?.description).toMatch(/incomplete/i);
+    expect
+      .soft(await secretSweepStep.apply(ctx, { detected: d, llmOutput } as never))
+      .toMatchObject({
+        swept: false,
+        incomplete: true,
+        findings: [finding],
+      });
+    expect(d.completion!.report.incomplete).toBe(true);
+  });
+
+  it('keeps the pending batch when a mixed legacy sweep replays', async () => {
+    const d: Detection = detection(2);
+    const finding = { path: 'a.env', issue: 'token' };
+    await complete(d, 'legacy', {
+      findings: [finding],
+      dismissed: [{ path: 'file-0.js', line: 1, reason: 'placeholder' }],
+    });
+    const replay = await complete(d, 'legacy', { findings: [null, finding] });
+    expect(replay.llmOutput.dismissed).toEqual([]);
+    expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    expect(d.completion!.passes).toBe(1);
+  });
+
+  it('discards unattributed legacy dismissals when a cut sweep replays', async () => {
+    const d: Detection = detection(2);
+    const legacy = {
+      findings: [{ path: 'old.js', issue: 'credential' }],
+      dismissed: [{ path: 'file-0.js', line: 1, reason: 'placeholder' }],
+    };
+    await complete(d, 'legacy', legacy);
+    expect(d.completion!.report.dismissed).toHaveLength(1);
+    const replay = await complete(d, 'legacy', JSON.stringify(legacy).slice(0, -1));
+    expect(replay.llmOutput).toMatchObject({
+      incomplete: true,
+      findings: [{ path: 'old.js' }],
+      dismissed: [],
+    });
+    expect(replay.continueRequested).toBe(false);
+    expect(unruledCandidates(d.credentialScan.hits, replay.llmOutput)).toHaveLength(2);
+  });
+
+  it.each([
+    { dismissed: null },
+    { dismissed: [{ path: 'file-0.js', line: 1 }] },
+    { dismissed: [{ path: 'file-0.js', line: { toString: 1 } }] },
+  ])(
+    'drops a bad dismissal and requests a verdict for its candidate (%#)',
+    async ({ dismissed }) => {
+      const d: Detection = detection(1);
+      const raw = { findings: [], dismissed };
+      expect(parseSweepReport(raw)).toEqual(empty);
+      expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+      expect(d.completion!.pending).toEqual([{ file: 'file-0.js', line: 1 }]);
+    },
+  );
+
+  it('keeps mixed findings incomplete while following up on missing verdicts', async () => {
+    const d: Detection = detection(2);
+    const raw = { findings: [null, { path: 'file-0.js', line: 1, issue: 'token' }] };
+    const first = await complete(d, 'first', raw);
+    expect(first.llmOutput).toMatchObject({ incomplete: true, findings: [{ path: 'file-0.js' }] });
+    expect(first.continueRequested).toBe(true);
+    expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    const saved = structuredClone(d.completion);
+    await complete(d, 'first', raw);
+    expect(d.completion).toEqual(saved);
+    expect((await complete(d, 'second', empty)).continueRequested).toBe(true);
+  });
+
+  it('preserves other dismissals when a mixed focused reply replays', async () => {
+    const d: Detection = detection(2);
+    const dismissed = [{ path: 'file-0.js', line: 1, reason: 'fixture' }];
+    await complete(d, 'first', { findings: [], dismissed });
+    const raw = { findings: [null, { path: 'file-1.js', line: 2, issue: 'token' }] };
+    await complete(d, 'second', raw);
+    const replay = await complete(d, 'second', raw);
+    expect(replay.llmOutput.incomplete).toBeUndefined();
+    expect(replay.llmOutput.dismissed).toEqual(dismissed);
+    expect(replay.continueRequested).toBe(false);
+  });
+
+  it('lets a readable empty report pass without a warning or form', async () => {
+    const d = detection(0);
+    const { llmOutput } = await complete(d, 'clean', fenced(empty));
+    expect(llmOutput).toEqual(empty);
+    expect(secretSweepStep.form!(context(), d, llmOutput)).toBeNull();
+    const output = await secretSweepStep.apply(
+      { ...context(), logger: { info: vi.fn(), warn: vi.fn() } } as never,
+      { detected: d, llmOutput } as never,
+    );
+    expect(output).toMatchObject({ swept: true, summary: 'The sweep reported no credentials.' });
+    expect(output).not.toHaveProperty('incomplete', true);
+    expect(secretSweepStep.form!(context(), { ...d, scannable: false }, undefined)).toBeNull();
+  });
+
+  it('keeps earlier and recovered findings but ignores dismissals in a cut follow-up', async () => {
+    const d: Detection = detection(2);
+    await complete(d, 'first', { findings: [{ path: 'first.js', issue: 'token' }] });
+    const cut = JSON.stringify({
+      findings: [{ path: 'file-0.js', line: 1, issue: 'password' }],
+      dismissed: [{ path: 'file-1.js', line: 2, reason: sentinel }],
+    }).slice(0, -1);
+    const second = await complete(d, 'second', cut);
+    expect(second.llmOutput.dismissed).toEqual([]);
+    expect(second.continueRequested).toBe(true);
+    expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    expect(await complete(d, 'second', cut)).toEqual(second);
+    expect(d.completion!.attempts).toEqual({ 'file-0.js:1': 1, 'file-1.js:2': 1 });
+    const final = await complete(d, 'third', {
+      findings: [],
+      dismissed: [{ path: 'file-1.js', line: 2, reason: 'fixture' }],
+    });
+    expect(final.continueRequested).toBe(false);
+    const schema = secretSweepStep.form!(context(), d, final.llmOutput);
+    expect(schema?.description).not.toMatch(/incomplete/i);
+    expect(JSON.stringify(schema)).not.toContain(sentinel);
+    expect(schema?.fields.filter((f) => f.id.startsWith('finding_'))).toHaveLength(2);
+    const { rows, ctx } = recordingContext();
+    const output = await secretSweepStep.apply(ctx, {
+      detected: d,
+      llmOutput: final.llmOutput,
+      llmInvocationId: 'third',
+    } as never);
+    expect(rows).toMatchObject([{ cliInvocationId: 'first' }, { cliInvocationId: 'second' }]);
+    expect(output).toMatchObject({ swept: true, counts: { total: 2 } });
+    expect(output.summary).not.toMatch(/incomplete/i);
+  });
+
+  it('exhausts only the unreadable batch and proceeds to later candidates', async () => {
+    const d: Detection = detection(26);
+    const dismissed = [{ path: 'file-25.js', line: 26, reason: 'fixture' }];
+    await complete(d, 'first', { findings: [], dismissed });
+    for (const id of ['second', 'third', 'fourth']) {
+      const result = await complete(d, id, sentinel);
+      expect(result.continueRequested).toBe(true);
+      expect(await complete(d, id, sentinel)).toEqual(result);
+      expect(result.llmOutput.dismissed).toEqual(dismissed);
+    }
+    expect(d.completion!.pending).toEqual([{ file: 'file-24.js', line: 25 }]);
+    expect(Object.values(d.completion!.attempts)).toEqual(Array(24).fill(3));
+    await complete(d, 'fifth', sentinel);
+    await complete(d, 'sixth', sentinel);
+    const final = await complete(d, 'seventh', sentinel);
+    expect(final.continueRequested).toBe(false);
+    expect(unruledCandidates(d.credentialScan.hits, final.llmOutput)).toHaveLength(25);
+    expect(secretSweepStep.form!(context(), d, sentinel)).toBeNull();
+    expect(secretSweepStep.form!(context(), d, final.llmOutput)).toBeNull();
+    const { ctx } = recordingContext();
+    const output = await secretSweepStep.apply(ctx, {
+      detected: d,
+      llmOutput: final.llmOutput,
+    } as never);
+    expect(output).toMatchObject({ swept: true, dismissed });
+    expect(output.incomplete).toBeUndefined();
+  });
+
+  it('halts a cut whole-tree sweep with findings before any focused pass', async () => {
+    const d: Detection = detection(1);
+    const cut = JSON.stringify({ findings: [{ path: 'early.js', issue: 'token' }] }).slice(0, -1);
+    const final = await complete(d, 'first', cut);
+    expect(final.continueRequested).toBe(false);
+    expect(final.llmOutput).toMatchObject({ incomplete: true, findings: [{ path: 'early.js' }] });
+    expect(mergeSweepReports(final.llmOutput, empty)).toMatchObject({ incomplete: true });
+    const schema = secretSweepStep.form!(context(), d, final.llmOutput);
+    expect(schema?.description).toMatch(/incomplete/i);
+    expect(schema?.description).not.toContain('3 attempts');
+  });
+
   it('hydrates legacy detection when resuming an already completed invocation without prepare', async () => {
     const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
@@ -533,9 +838,7 @@ describe('focused secret-sweep completion', () => {
       await writeFile(join(root, 'build.env'), 'PASSWORD=SyntheticLegacyCredential');
       await gitExec(['add', '--', 'build.env'], { cwd: root });
       const legacy = { repoPath: root, scannable: true };
-      const set = vi.fn((_patch: unknown) => ({
-        where: () => ({ returning: async () => [{ id: 's1' }] }),
-      }));
+      const set = stepUpdate();
       const result = await completeSecretSweep({
         detected: legacy,
         llmInvocationId: 'old-completed-invocation',
@@ -602,21 +905,7 @@ describe('focused secret-sweep completion', () => {
     expect(
       secretSweepStep.form!({} as never, d, finalReport)!.fields.find((f) => f.id === 'unruled'),
     ).toBeUndefined();
-    const rows: unknown[] = [];
-    const ctx = {
-      ...context(),
-      taskId: 't1',
-      round: 0,
-      logger: { info: vi.fn(), warn: vi.fn() },
-      db: {
-        insert: () => ({
-          values: (values: unknown[]) => {
-            rows.push(...values);
-            return { onConflictDoNothing: async () => {} };
-          },
-        }),
-      },
-    } as never;
+    const { rows, ctx } = recordingContext();
     const output = await secretSweepStep.apply(ctx, {
       detected: d,
       llmOutput: finalReport,
