@@ -15,6 +15,46 @@ type Issue = Pick<
   'id' | 'issueKey' | 'branchName' | 'worktreePath'
 >;
 
+async function sharedPath(db: Database, taskId: string, path: string): Promise<boolean> {
+  const issues = await db.query.taskDagIssues.findMany({
+    where: and(
+      ne(schema.taskDagIssues.taskId, taskId),
+      eq(schema.taskDagIssues.worktreePath, path),
+    ),
+    columns: { taskId: true },
+  });
+  const owners = await db.query.tasks.findMany({
+    where: or(
+      otherTasksAtPath(path, taskId),
+      issues.length
+        ? inArray(
+            schema.tasks.id,
+            issues.map((i) => i.taskId),
+          )
+        : undefined,
+    ),
+    columns: { id: true, status: true },
+  });
+  if (issues.some((issue) => !owners.some((owner) => owner.id === issue.taskId))) return true;
+  // Failed tasks keep their resources for Retry. A cancelled task can still have a writer
+  // until teardown confirms sandbox absence and records its finish.
+  for (const owner of owners) {
+    if (owner.status === 'completed') continue;
+    if (
+      owner.status !== 'cancelled' ||
+      !(await db.query.taskEvents.findFirst({
+        where: and(
+          eq(schema.taskEvents.taskId, owner.id),
+          eq(schema.taskEvents.eventType, 'task.cancel_finished'),
+        ),
+        columns: { id: true },
+      }))
+    )
+      return true;
+  }
+  return false;
+}
+
 async function releaseIssue(
   db: Database,
   taskId: string,
@@ -41,20 +81,7 @@ async function releaseIssue(
   if (reused === 'worktree') return kept('pre_existing_worktree');
 
   // A later task can adopt the path after cancellation commits but before teardown runs.
-  if (
-    (await db.query.tasks.findFirst({
-      where: otherTasksAtPath(expectedPath, taskId),
-      columns: { id: true },
-    })) ||
-    (await db.query.taskDagIssues.findFirst({
-      where: and(
-        ne(schema.taskDagIssues.taskId, taskId),
-        eq(schema.taskDagIssues.worktreePath, expectedPath),
-      ),
-      columns: { id: true },
-    }))
-  )
-    return kept('shared');
+  if (await sharedPath(db, taskId, expectedPath)) return kept('shared');
 
   if (worktreePath && !gone) {
     if (

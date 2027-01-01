@@ -1074,7 +1074,12 @@ describe('DAG branches shadowed by tags', () => {
     },
   );
 
-  async function taskFor(rows: Row[], status: 'running' | 'completed', events: Row[] = []) {
+  async function taskFor(
+    rows: Row[],
+    status: 'running' | 'completed',
+    events: Row[] = [],
+    owners: Row[] = [],
+  ) {
     const fake = createFakeDb({
       tasks: schema.tasks,
       taskSteps: schema.taskSteps,
@@ -1094,6 +1099,11 @@ describe('DAG branches shadowed by tags', () => {
       worktreeBranch: 'feature',
       worktreePath: integrationFixture.path,
     });
+    for (const { finished, ...owner } of owners) {
+      fake.insert(schema.tasks, owner);
+      if (finished)
+        fake.insert(schema.taskEvents, { taskId: owner.id, eventType: 'task.cancel_finished' });
+    }
     for (const { id, issueKey, outcome, branchName, worktreePath, taskId: owner } of rows) {
       const row = fake.insert(schema.taskDagIssues, {
         taskId: owner === 'task' ? taskId : owner,
@@ -1193,12 +1203,30 @@ describe('DAG branches shadowed by tags', () => {
     await git('worktree', 'add', '-b', 'feature--B', adopted, integrationTip);
     const h = await startCoders();
     const shared = { ...h.rows[2], id: 'other', taskId: crypto.randomUUID() };
-    await taskFor([...h.rows, shared], 'running', h.events);
+    await taskFor([...h.rows, shared], 'running', h.events, [
+      { id: shared.taskId, status: 'running' },
+    ]);
     const list = await git('worktree', 'list', '--porcelain');
     expect(list).not.toContain(h.rows[0]!.worktreePath);
     expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
     expect(list).toContain(adopted);
     expect(list).toContain(h.rows[2]!.worktreePath);
+  });
+
+  it('ignores released issue and task paths but waits for unfinished cancellation', async () => {
+    const h = await startCoders();
+    const [a, b, c] = h.rows as [Row, Row, Row];
+    const owners = [
+      { id: crypto.randomUUID(), status: 'completed', worktreePath: a.worktreePath },
+      { id: crypto.randomUUID(), status: 'cancelled', finished: true },
+      { id: crypto.randomUUID(), status: 'cancelled' },
+    ];
+    const previous = h.rows.map((row, i) => ({ ...row, id: 'older-' + i, taskId: owners[i]!.id }));
+    await taskFor([...h.rows, ...previous], 'running', h.events, owners);
+    const list = await git('worktree', 'list', '--porcelain');
+    expect.soft(list).not.toContain(a.worktreePath);
+    expect.soft(list).not.toContain(b.worktreePath);
+    expect(list).toContain(c.worktreePath);
   });
 
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {
