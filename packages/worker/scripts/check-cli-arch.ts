@@ -37,12 +37,15 @@ import { checkSerenaLauncher } from './check-serena-launcher.js';
 /**
  * CLIs known not to ship a build for an architecture, with the reason.
  *
- * Deliberately EMPTY until a measurement puts something here — the point of this script is to
- * find out, and a pre-populated list would be a guess wearing a fact's clothing. When an entry
+ * Only the Linux x86_64 native Muse Code payload has passed acceptance. When an entry
  * does earn its place, the declaration belongs in `CLI_INSTALL_METADATA` rather than here, so the
  * product can stop offering that provider on that host instead of only CI knowing about it.
  */
-const DECLARED_UNAVAILABLE: Partial<Record<CliProviderName, Partial<Record<string, string>>>> = {};
+const DECLARED_UNAVAILABLE: Partial<Record<CliProviderName, Partial<Record<string, string>>>> = {
+  'muse-code': {
+    arm64: 'only the Linux x86_64 native payload has passed acceptance',
+  },
+};
 
 type Verdict = 'ok' | 'failed' | 'declared' | 'piggyback' | 'unsupported';
 let launcherChecked = false;
