@@ -68,7 +68,8 @@ export const scripts = {
       `install -m 600 -o ${SANDBOX_UID} -g ${SANDBOX_GID} "$f" "$t"; mv "$t" ${d}; cat ${d}`
     );
   },
-  /** Validate all home names before the first carry writes a source name. */
+  /** Validate all home names before the first carry writes a source name.
+   * The carry-check comment lets FakeDocker classify this script in unit tests. */
   checkCarry: (rel: string, allowEmpty = false): string =>
     `# carry-check\nf=${shellQuote(`/src/${rel}`)}; ` +
     `if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.emptyHome}; fi; ` +
