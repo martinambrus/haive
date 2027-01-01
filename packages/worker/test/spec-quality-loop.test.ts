@@ -224,8 +224,8 @@ describe('parseCorrectorOutput', () => {
     expect(parseCorrectorOutput({ amendedSpec: 'X' })?.amendedSpec).toBe('X');
   });
 
-  it('returns amendedSpec null when the key is absent', () => {
-    expect(parseCorrectorOutput('```json\n{"accepted":[]}\n```')?.amendedSpec).toBeNull();
+  it('ignores a disposition without an amendment or scope questions', () => {
+    expect(parseCorrectorOutput('```json\n{"accepted":[]}\n```')).toBeNull();
   });
 });
 

@@ -174,12 +174,8 @@ export function parseCorrectorOutput(raw: unknown): {
   scopeQuestions: string[];
 } | null {
   const report = selectAgentReport(raw, ['amendedSpec', 'scopeQuestions']);
-  if (!report) {
-    // A findings disposition alone carries no amendment or scope decision.
-    return selectAgentReport(raw, ['accepted', 'rejected'])
-      ? { amendedSpec: null, scopeQuestions: [] }
-      : null;
-  }
+  // A findings disposition alone carries no amendment or scope decision.
+  if (!report) return null;
   const questions = 'scopeQuestions' in report ? report.scopeQuestions : [];
   if (!Array.isArray(questions) || !questions.every((question) => typeof question === 'string')) {
     return null;
