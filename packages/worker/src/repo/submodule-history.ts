@@ -46,10 +46,12 @@ export async function submoduleHistoryAtRisk(
       const risk = await protectPrunableWorktrees(anchor, worktreePath);
       if (risk || !(await lstatNoFollow(anchor, rel, { strict: true }))) return risk;
       // After a prune, the parent index can still identify submodules stored in the tree.
+      // Only the index walk: admin discovery would climb to the root checkout's own modules.
       if (await hasWorktreeRegistration(anchor, worktreePath)) return null;
+      return await indexedHistory(anchor, worktreePath, { tagsRetain: true }, new Set());
     }
     // A gitfile an agent repointed would read as unreadable; removal repairs it the same way.
-    if (gitfile?.kind === 'file')
+    if (gitfile.kind === 'file')
       await gitExec(['-C', anchor, 'worktree', 'repair', worktreePath]).catch(() => undefined);
     return await unretainedSubmoduleHistory(anchor, worktreePath, { tagsRetain: true });
   } catch {

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
@@ -67,4 +67,21 @@ it('checks parent gitlinks in a gitfile-less tree without a registration', async
   expect(await submoduleHistoryAtRisk(root, tree)).toContain(
     'not reachable from its remote-tracking refs',
   );
+});
+
+it("ignores the root checkout's submodules for a gitfile-less tree without a registration", async () => {
+  const { dir: root } = await gitTemplate(async (repo) => {
+    await git(repo, 'init', '-q', '-b', 'main');
+  }).copy();
+  const remote = path.join(root, '..', `${path.basename(root)}-remote`);
+  await git(root, 'init', '-q', '-b', 'main', remote);
+  await git(remote, 'commit', '--allow-empty', '-qm', 'base');
+  await git(root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', remote, 'mod');
+  await git(root, 'commit', '-qm', 'add mod');
+  // The root checkout's submodule holds a commit its remote lacks; the leftover tree holds none.
+  await git(path.join(root, 'mod'), 'commit', '--allow-empty', '-qm', 'local only');
+  const tree = path.join(root, '.haive/worktrees/task');
+  await mkdir(tree, { recursive: true });
+  await writeFile(path.join(tree, 'leftover'), 'x');
+  expect(await submoduleHistoryAtRisk(root, tree)).toBeNull();
 });
