@@ -2000,6 +2000,11 @@ taskRoutes.post('/:id/cancel-active-cli', async (c) => {
  *  and the task_events payload. */
 const STEER_TEXT_MAX = 8192;
 
+/** A run superseded before pickup can stay without an end time indefinitely. */
+function isActiveInvocation(inv: { endedAt: Date | null; supersededAt: Date | null }): boolean {
+  return inv.endedAt === null && inv.supersededAt === null;
+}
+
 /** Mid-run steering: deliver a user nudge to the active steerable CLI invocation
  *  (published to its steer channel; the worker writes it to the CLI's stdin as
  *  an NDJSON user-message, applied at the next tool-call boundary) AND persist it
@@ -2036,10 +2041,10 @@ taskRoutes.post('/:id/steer-active-cli', async (c) => {
   if (invocationId) {
     const inv = await db.query.cliInvocations.findFirst({
       where: and(eq(schema.cliInvocations.id, invocationId), eq(schema.cliInvocations.taskId, id)),
-      columns: { id: true, taskStepId: true, steerable: true, endedAt: true },
+      columns: { id: true, taskStepId: true, steerable: true, endedAt: true, supersededAt: true },
     });
     if (!inv) throw new HttpError(404, 'CLI invocation not found');
-    if (inv.endedAt) throw new HttpError(409, 'This CLI run already finished');
+    if (!isActiveInvocation(inv)) throw new HttpError(409, 'This CLI run already finished');
     active = { id: inv.id, taskStepId: inv.taskStepId, steerable: inv.steerable };
   } else {
     active = await findActiveCliInvocation(db, id);
@@ -2105,6 +2110,7 @@ taskRoutes.get('/:id/cli-invocations/:invocationId/output', async (c) => {
       exitCode: true,
       errorMessage: true,
       endedAt: true,
+      supersededAt: true,
       durationMs: true,
     },
   });
@@ -2128,7 +2134,7 @@ taskRoutes.get('/:id/cli-invocations/:invocationId/output', async (c) => {
     exitCode: inv.exitCode,
     errorMessage: inv.errorMessage,
     durationMs: inv.durationMs,
-    isActive: inv.endedAt === null,
+    isActive: isActiveInvocation(inv),
   });
 });
 

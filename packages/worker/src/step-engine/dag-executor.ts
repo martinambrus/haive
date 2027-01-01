@@ -1765,7 +1765,7 @@ async function spawnReviewAgent(
       .where(eq(schema.cliInvocations.id, invId));
     throw err;
   }
-  await ra.deps.enqueueCliInvocation({
+  await enqueueReservedInvocation(ra.db, ra.deps, {
     invocationId: invId,
     taskId: ra.taskId,
     taskStepId: ra.current.id,
@@ -3048,7 +3048,7 @@ async function spawnReplanner(
     if (isUniqueViolation(err)) return true; // a replanner is already in flight
     throw err;
   }
-  await ea.deps.enqueueCliInvocation({
+  await enqueueReservedInvocation(ea.db, ea.deps, {
     invocationId: invId,
     taskId: ea.taskId,
     taskStepId: ea.current.id,
@@ -3969,7 +3969,7 @@ export async function resolveDagPhase(
             'test capture unavailable; dispatch continues',
           );
         }
-        await deps.enqueueCliInvocation({
+        await enqueueReservedInvocation(db, deps, {
           invocationId: invId,
           taskId: ctx.taskId,
           taskStepId: current.id,
