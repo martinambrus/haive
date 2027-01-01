@@ -223,7 +223,7 @@ Members (their text stays in the parent blocks): T795 (Files read headline shows
 
 ### T1067 · Adapter sign-in findings from the T1061 review
 
-status: open · lane: TASKS_01 (queued after T1064-T1066) · kind: fix · found: TASKS_02's T1061 review 2027-01-01
+status: item 1 waits on an owner decision (morning Q&A 2027-01-01: should a codex API-key row with no base URL run on its key through the same model-provider override, pointed at OpenAI's default endpoint; recommended yes; today it is the documented "Not routed" limit, `docs/architecture/cli-adapters.md` ~:172-174); item 2 CLOSED 2027-01-01T23:52Z by TASKS_01 as the measured, documented grok probe limit (`worker/src/cli-adapters/auth-probe.ts` ~:395-403: a bad key reads ok until the first real run; telling them apart needs a spending call or a vendor-count branch, both refused there), T994 item 89 stays open for the transient expiry; item 3 [parked: latent 2027-01-01 by TASKS_01: no production step builds a `kind: 'subagent'` dispatch input (only the dispatcher's handling, `orchestrator/dispatcher.ts` ~:150, ~:1361), same as T1056 item 2; resume when a step dispatches sub-agents] · lane: TASKS_01 · kind: fix · found: TASKS_02's T1061 review 2027-01-01
 
 1. A codex API-key row with no `OPENAI_BASE_URL` still runs on a stored ChatGPT login (`worker/src/cli-adapters/codex.ts` ~:84-98). T1061 gives such rows login guidance, as the docs say; execution is unchanged. Validate first whether this is intended (the docs' rule) or a defect; if intended, close with the reference.
 2. The grok auth probe cannot reliably tell a valid key from a rejected one (`worker/src/cli-adapters/auth-probe.ts` ~:401-408). Related: T994 item 89 (a transient "credentials expired" on a valid Grok login).
