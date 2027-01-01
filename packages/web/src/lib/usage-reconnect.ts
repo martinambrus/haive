@@ -68,6 +68,18 @@ type LoginRow = Pick<
 > &
   Partial<Pick<CliProvider, 'envVars'>>;
 
+/** Sign out resets the whole login set, even rows that connect to different addresses. */
+export function sharesLoginSet(row: LoginRow, other: LoginRow): boolean {
+  return (
+    row.id === other.id ||
+    (!row.isolateAuth &&
+      !other.isolateAuth &&
+      other.userId === row.userId &&
+      other.name === row.name &&
+      other.authMode === row.authMode)
+  );
+}
+
 /** Whether a login that works for `other` was made for where `row` connects. */
 function loginReaches(other: LoginRow, row: LoginRow): boolean {
   const reached = loginDestinations(row.name, providerKeyDestinations(row.name, other.envVars));
@@ -96,15 +108,15 @@ const ROW_LOGIN_PROVIDERS: readonly CliProviderName[] = ['claude-code'];
  *  row does. An isolated row, and a row of a CLI that keeps its login on the row, speaks for
  *  itself. */
 export function storedLoginStatus(row: LoginRow, rows: readonly LoginRow[]): CliAuthStatus {
-  if (row.isolateAuth || ROW_LOGIN_PROVIDERS.includes(row.name)) return row.authStatus;
+  // A successful API-key Test only verifies the key on the checked row.
+  if (row.authMode === 'api_key' || row.isolateAuth || ROW_LOGIN_PROVIDERS.includes(row.name)) {
+    return row.authStatus;
+  }
   const own = checkedAt(row);
   const newerOk = rows.some(
     (other) =>
       other.id !== row.id &&
-      !other.isolateAuth &&
-      other.userId === row.userId &&
-      other.name === row.name &&
-      other.authMode === row.authMode &&
+      sharesLoginSet(row, other) &&
       other.authStatus === 'ok' &&
       checkedAt(other) > own &&
       loginReaches(other, row),

@@ -145,6 +145,13 @@ describe('storedLoginStatus', () => {
   const signedOutAt = '2026-01-02T10:00:00.000Z';
   const loggedInAt = '2026-01-02T10:00:39.000Z';
 
+  it('does not treat a successful key Test as proof of a shared login', () => {
+    const key = { authMode: 'api_key', name: 'grok' } as const;
+    const checked = { ...row('a', 'ok', loggedInAt), ...key };
+    const other = { ...row('b', 'unknown', signedOutAt), ...key };
+    expect(storedLoginStatus(other, [checked, other])).toBe('unknown');
+  });
+
   it('keeps unknown while every row sharing the login was signed out together', () => {
     const rows = [row('a', 'unknown', signedOutAt), row('b', 'unknown', signedOutAt)];
     expect(storedLoginStatus(rows[0]!, rows)).toBe('unknown');

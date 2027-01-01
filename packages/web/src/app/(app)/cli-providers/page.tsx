@@ -48,6 +48,7 @@ import {
   CLI_LOGIN_PROVIDERS,
   authStatusLabel,
   cliLoginOffered,
+  sharesLoginSet,
   storedLoginStatus,
   usageReconnectFix,
   usageReconnectHint,
@@ -418,7 +419,17 @@ export default function CliProvidersPage() {
           error: informational ? null : summary,
         },
       }));
-      if (informational) await load();
+      if (informational) {
+        // A cached successful Test would hide Log in after the shared login is gone.
+        setTestStates((s) => {
+          const next = { ...s };
+          for (const row of providers ?? []) {
+            if (sharesLoginSet(p, row) && !next[row.id]?.testing) delete next[row.id];
+          }
+          return next;
+        });
+        await load();
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       setSignOutStates((s) => ({
@@ -640,14 +651,15 @@ export default function CliProvidersPage() {
                   // Reconnect button below, so `claude login` would fix nothing there.
                   const loginRepairsUsage =
                     needsReconnect[p.id] === true && usageReconnectFix(p.name) === 'cli-login';
+                  const loginStatus = storedLoginStatus(p, providers);
                   const showLogin = cliLoginOffered({
                     name: p.name,
                     authMode: p.authMode,
                     testStatus: cliAuthStatus,
-                    rowStatus: storedLoginStatus(p, providers),
+                    rowStatus: loginStatus,
                     usageTokenDead: loginRepairsUsage,
                   });
-                  const showSignOut = CLI_LOGIN_PROVIDERS.includes(p.name) && p.authStatus === 'ok';
+                  const showSignOut = CLI_LOGIN_PROVIDERS.includes(p.name) && loginStatus === 'ok';
                   const signOutState = signOutStates[p.id];
                   const usageState = usageStates[p.id];
                   const image = cliImageBuild(p);
