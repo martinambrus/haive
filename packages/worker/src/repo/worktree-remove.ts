@@ -3,8 +3,16 @@ import { and, desc, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger, safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { lstatNoFollow, removeNoFollow, type FileIdentity } from '@haive/shared/fs-safe';
+import { shellQuote } from '../sandbox/shell-quote.js';
+import { code } from '../step-engine/markdown-literal.js';
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
+import {
+  historyLock,
+  worktreeLockReason,
+  protectPrunableWorktrees,
+  pruneWorktreesBeforeAdd,
+} from './git-workspace.js';
 import { gitExec } from './git-exec.js';
 import { submoduleHistoryAtRisk } from './submodule-history.js';
 
@@ -15,6 +23,7 @@ export interface WorktreeRemovalResult {
    *  'rmdir' = the parent .git was gone, so the directory was rm'd directly. */
   method: 'git' | 'rmdir' | null;
   error?: string;
+  cause?: 'submodule_history' | 'locked';
   details?: ReturnType<typeof safeErrorDetails>;
 }
 
@@ -108,13 +117,22 @@ export async function removeTaskWorktree(
     : null;
   const repoRoot = repo?.storagePath ?? null;
   // Removal deletes each submodule's git data too, and `branch -d` could then drop the gitlink.
-  const atRisk = repoRoot ? await submoduleHistoryAtRisk(repoRoot, worktreePath) : null;
+  // The directory fallback still has an anchor when the repository row is gone.
+  const historyRoot = repoRoot ?? splitWorktreePath(worktreePath)?.anchor;
+  const atRisk = historyRoot ? await submoduleHistoryAtRisk(historyRoot, worktreePath) : null;
   if (atRisk) {
     logger.warn(
       { taskId, worktreePath, reason: atRisk },
       'worktree kept: removing it could lose submodule commits',
     );
-    return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
+    return {
+      removed: false,
+      worktreePath,
+      method: null,
+      branch,
+      branchDeleted: false,
+      cause: 'submodule_history',
+    };
   }
   const kept = await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
     status: task?.status,
@@ -168,17 +186,50 @@ export async function removeWorktreeDir(
     };
   }
 
-  if (repoRoot) {
-    // A CLI agent can repoint the gitfile at a container-side path, which leaves git unable to
-    // resolve the worktree. Repair it — but only when it IS a regular file: a link or a directory
-    // can sit there, and `git worktree repair` would then act on whatever that names.
-    const gitfile = await lstatNoFollow(split.anchor, `${split.rel}/.git`);
-    if (gitfile?.kind === 'file') {
-      await gitExec(['-C', repoRoot, 'worktree', 'repair', worktreePath]).catch(() => undefined);
-    }
-  }
-
   try {
+    if (await lstatNoFollow(split.anchor, '.git', { strict: true })) {
+      // The anchored delete bypasses Git's own refusal to remove a locked checkout.
+      const gitfile = await lstatNoFollow(split.anchor, `${split.rel}/.git`, { strict: true });
+      let lock = gitfile ? await worktreeLockReason(split.anchor, worktreePath) : undefined;
+      if (!gitfile || lock === historyLock) {
+        const risk = await protectPrunableWorktrees(split.anchor, worktreePath);
+        if (risk)
+          return {
+            removed: false,
+            worktreePath,
+            method: null,
+            cause: 'submodule_history',
+            error: risk,
+          };
+        lock = await worktreeLockReason(split.anchor, worktreePath);
+      }
+      if (lock === historyLock)
+        return {
+          removed: false,
+          worktreePath,
+          method: null,
+          cause: 'submodule_history',
+          error: 'The worktree is locked to preserve submodule history.',
+        };
+      if (lock !== undefined) {
+        // Git can follow a symlink when reading the lock reason, so never display it.
+        const unlock = code('git worktree unlock ' + shellQuote(worktreePath));
+        return {
+          removed: false,
+          worktreePath,
+          method: null,
+          cause: 'locked',
+          error: `The worktree is locked. If the lock is no longer needed, run ${unlock} from the repository root.`,
+        };
+      }
+      // A CLI agent can repoint the gitfile at a container-side path, which leaves git unable to
+      // resolve the worktree. Repair it — but only when it IS a regular file: a link or a directory
+      // can sit there, and `git worktree repair` would then act on whatever that names.
+      if (repoRoot && gitfile?.kind === 'file') {
+        await gitExec(['-C', repoRoot, 'worktree', 'repair', worktreePath]).catch(() => undefined);
+      }
+    }
+
     // The return value is deliberately ignored: absence is the desired END STATE, so a worktree that
     // was already gone is a success. Steps 12 and 13 both treat `removed: false` as loud failure.
     await removeNoFollow(split.anchor, split.rel, {
@@ -189,9 +240,15 @@ export async function removeWorktreeDir(
     if (repoRoot) {
       // A DAG cleanup retries a failed prune before judging the branch. Ordinary task
       // cleanup still tolerates a missing parent repository.
-      const prune = gitExec(['-C', repoRoot, 'worktree', 'prune']);
+      const prune = pruneWorktreesBeforeAdd(repoRoot);
       if (expectedDirectory) await prune;
-      else await prune.catch(() => undefined);
+      else
+        await prune.catch((err: unknown) => {
+          logger.warn(
+            safeErrorDetails(err),
+            'could not prune worktree registrations after removal',
+          );
+        });
     }
     // Only ever 'rmdir' now; the 'git' variant stays in the type because step outputs written before
     // this change carry it and are replayed.

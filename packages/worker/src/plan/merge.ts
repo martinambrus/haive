@@ -22,6 +22,7 @@ import {
   detachedWorktrees,
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
+  worktreeLockReason,
 } from '../repo/git-workspace.js';
 import {
   abortMerge as abortGitMerge,
@@ -221,9 +222,10 @@ const activeConfirmations = new Set<string>();
 const confirmationName =
   /^plan-confirm-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-async function removeConfirmation(repoPath: string, dir: string, abandoned = false): Promise<void> {
+async function removeConfirmation(repoPath: string, dir: string, stale = false): Promise<void> {
   // A worker killed inside `git worktree add` leaves its "initializing" lock, which only a
   // second --force overrides. No live confirmation owns an abandoned one.
+  const abandoned = stale && (await worktreeLockReason(repoPath, dir)) === 'initializing';
   const force = abandoned ? ['--force', '--force'] : ['--force'];
   const removed = await gitRun(repoPath, ['worktree', 'remove', ...force, dir]);
   if (removed.code !== 0)
@@ -245,7 +247,7 @@ export async function removePlanMergeWorktree(repoPath: string): Promise<void> {
   await removeAbandonedConfirmations(repoPath).catch((err: unknown) => {
     logger.warn(safeErrorDetails(err), 'Could not clean up abandoned plan confirmations');
   });
-  await gitRun(repoPath, ['worktree', 'prune']).catch(() => undefined);
+  await pruneWorktreesBeforeAdd(repoPath).catch(() => undefined);
 }
 
 export type OriginBranch = 'present' | 'absent';

@@ -1480,6 +1480,16 @@ async function releaseIntegrationWorktree(
           branch: wt.branch,
           branchDeleted: wt.branchDeleted,
         });
+      } else if (wt.cause === 'submodule_history' || wt.cause === 'locked') {
+        await appendEvent(db, taskId, null, 'worktree.cleanup_deferred', {
+          reason: wt.cause,
+          ...(wt.cause === 'locked' ? { message: wt.error } : {}),
+          taskEndReason: reason,
+          worktreePath: wt.worktreePath,
+          branch: wt.branch,
+          removed: false,
+          branchDeleted: false,
+        });
       } else if (wt.error) {
         logger.warn(
           { taskId, reason, worktreePath: wt.worktreePath, ...wt.details },

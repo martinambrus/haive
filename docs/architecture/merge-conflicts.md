@@ -613,8 +613,10 @@ objects, and the only copy of that commit can be the worktree's own submodule ob
 store, which pruning deletes. A submodule pinned to a commit
 that only a remote tag reaches is refused too, since tags are not remote-tracking
 refs; the refusal is permanent but loses nothing. Reflog-only commits (older stash
-entries, dropped stashes) are not covered, and a deinitialized submodule, whose
-administrative directory survives under the worktree's, is not checked at all.
+entries, dropped stashes) are not covered. After walking the index, cleanup checks
+the remaining repositories under the worktree's administrative `modules/` directory,
+including deinitialized submodules and those removed from the index, and the same under
+the `.git/modules/` of every child repository that keeps its own `.git` directory.
 Unreadable history or an unretained commit refuses before removal (and restores an
 already staged tree). This matters because pruning
 removes the worktree's entire administrative directory, including submodule refs,
@@ -629,12 +631,11 @@ commit is not proven to survive; step 12 keeps it even with "discard uncommitted
 since that option covers uncommitted work only. There tags count as evidence too
 (`--not --remotes --tags`): a submodule pinned to a release tag that no branch reaches would
 otherwise keep every task's worktree in that repository. The cost is that a tag created by hand
-inside the worktree's submodule and never pushed counts as retained. A worktree directory that is
-already gone holds nothing to check, and a read that fails keeps the worktree. The no-change
-cleanup keeps its stricter rule. DAG issue worktrees with a gitfile get the same check at level
-and task-end cleanup, and an uncertain result keeps the checkout. If removal stopped after
-the gitfile was deleted, Cancel finishes it as before without protecting the submodule data.
-That case remains a follow-up task ([Worker restarts](worker-restarts.md)).
+inside the worktree's submodule and never pushed counts as retained. No-change cleanup keeps
+its stricter rule. DAG issue worktrees get the same task-end check at level cleanup too.
+Even when the gitfile or directory is gone, Git's registration identifies the submodule
+repositories that pruning would delete. Unretained or unreadable history keeps the checkout
+and locks the prunable registration ([Worker restarts](worker-restarts.md)).
 The merge resolvers' temporary worktrees are removed without the check: agents cannot run git,
 and no step commits inside a submodule there.
 

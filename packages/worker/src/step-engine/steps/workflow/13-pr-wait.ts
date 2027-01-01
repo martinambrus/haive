@@ -1,3 +1,4 @@
+import { withToolOutput } from '../../../tool-output-error.js';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
 import { eq } from 'drizzle-orm';
@@ -235,7 +236,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
         'pr-wait worktree kept: removing it could lose submodule commits',
       );
       return keepWorktree(
-        `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+        `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push the commits to the submodule's remote or fix the unreadable history, then Retry.`,
       );
     }
     // Finalize: remove the worktree (keep the local branch — the merge is on the remote).
@@ -254,11 +255,14 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     const res = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (!res.removed) {
       ctx.logger.error(
-        { err: res.error, worktreePath: d.worktreePath },
+        { cause: res.cause, ...res.details, worktreePath: d.worktreePath },
         'pr-wait worktree removal failed',
       );
-      throw new Error(
-        `removing the worktree at ${d.worktreePath} failed: ${res.error ?? 'unknown error'}`,
+      throw withToolOutput(
+        new Error(
+          `removing the worktree at ${d.worktreePath} failed: ${res.error ?? 'unknown error'}`,
+          { cause: res.cause },
+        ),
       );
     }
     ctx.logger.info({ prUrl: d.prUrl }, 'pr-wait finalized; worktree removed');

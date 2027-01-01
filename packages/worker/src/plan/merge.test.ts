@@ -362,6 +362,24 @@ describe('ensurePlanMergeWorktree', () => {
     expect(await base()).toBe(await git(local, ['rev-parse', 'HEAD']));
   });
 
+  it('leaves a confirmation locked for submodule history in place', async () => {
+    const { local } = await unrelatedPair();
+    const dir = path.join(
+      local,
+      '.haive/worktrees/plan-confirm-11111111-2222-4333-8444-555555555555',
+    );
+    await git(local, ['worktree', 'add', '--detach', dir]);
+    await git(local, ['worktree', 'lock', '--reason', 'submodule_history', dir]);
+    // The prune guard would release a history lock with nothing left to protect.
+    const admin = (await git(dir, ['rev-parse', '--absolute-git-dir'])).trim();
+    await writeFile(path.join(admin, 'modules'), 'invalid');
+    await rm(dir, { recursive: true });
+    await removePlanMergeWorktree(local);
+    expect(await git(local, ['worktree', 'list', '--porcelain'])).toContain(
+      'locked submodule_history',
+    );
+  });
+
   it('removes cleanly', async () => {
     const { local } = await unrelatedPair();
     await ensurePlanMergeWorktree(local);

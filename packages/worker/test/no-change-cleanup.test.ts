@@ -20,6 +20,8 @@ import { StepRegistry } from '../src/step-engine/registry.js';
 import { registerAllSteps } from '../src/step-engine/steps/index.js';
 import { CORE_COMPOSABLE_STEPS } from '../src/step-engine/composable-core.js';
 import * as fsSafe from '@haive/shared/fs-safe';
+import { protectPrunableWorktrees } from '../src/repo/git-workspace.js';
+import { addWorktreeSubmodule } from './support/submodule-worktree.js';
 import { discardNoChangeCleanupDirectories } from '../src/step-engine/no-change-cleanup.js';
 
 const state = vi.hoisted(() => ({ setup: {} as Record<string, unknown> }));
@@ -291,6 +293,22 @@ describe('no-change cleanup with real Git', () => {
     git(root, 'worktree', 'lock', tree);
     await preserved(/locked/i);
   });
+  it('releases the history lock on retry after a submodule push', async () => {
+    const sub = await addWorktreeSubmodule(tree, 'unpushed');
+    try {
+      git(root, 'merge', '--ff-only', 'task');
+      rmSync(join(tree, '.git'));
+      await protectPrunableWorktrees(root);
+      git(root, 'worktree', 'repair');
+      expect(git(root, 'worktree', 'list', '--porcelain')).toContain('locked submodule_history');
+      await preserved(/locked/i);
+      git(join(tree, 'mod'), 'push', 'origin', 'HEAD:refs/heads/saved');
+      expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
+      expect(existsSync(tree)).toBe(false);
+    } finally {
+      await sub.cleanup();
+    }
+  });
   it('resumes a crash after the durable intent but before the atomic move', async () => {
     vi.spyOn(fsSafe, 'renameNoFollow').mockRejectedValueOnce(
       new Error('simulated crash before move'),
@@ -300,6 +318,22 @@ describe('no-change cleanup with real Git', () => {
     expect(readFileSync(join(tree, 'a'), 'utf8')).toBe('base\n');
     expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
   });
+  it('locks a sibling that loses its gitfile during staged removal', async () => {
+    const sibling = join(root, '.haive/worktrees/sibling');
+    git(root, 'worktree', 'add', '--detach', sibling);
+    const admin = git(sibling, 'rev-parse', '--absolute-git-dir');
+    writeFileSync(join(admin, 'modules'), 'invalid');
+    const remove = fsSafe.removeNoFollow;
+    vi.spyOn(fsSafe, 'removeNoFollow').mockImplementationOnce(async (...args) => {
+      const result = await remove(...args);
+      rmSync(join(sibling, '.git'));
+      return result;
+    });
+    expect(await run()).toMatchObject({ removed: true, branchDeleted: true });
+    expect(git(root, 'worktree', 'list', '--porcelain')).toContain('locked submodule_history');
+    expect(existsSync(admin)).toBe(true);
+  });
+
   it('resumes after a worker dies during recursive removal', async () => {
     const remove = fsSafe.removeNoFollow;
     vi.spyOn(fsSafe, 'removeNoFollow').mockImplementationOnce(async (anchor, rel) => {

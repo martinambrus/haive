@@ -604,6 +604,19 @@ describe('finalize: the worktree (real git)', () => {
     }
   });
 
+  it('reports a foreign lock with the unlock command', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await git(parent, ['worktree', 'lock', '--reason', 'user', wt]);
+      await expect(finalize(finalizeCtx(parent), wt)).rejects.toMatchObject({
+        cause: 'locked',
+        message: expect.stringContaining("git worktree unlock '" + wt + "'"),
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a worktree whose submodule holds an unpushed commit', async () => {
     const { parent, wt } = await setupWorktree();
     const sub = await addWorktreeSubmodule(wt, 'unpushed');

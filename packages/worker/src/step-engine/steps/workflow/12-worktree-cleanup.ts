@@ -1,4 +1,4 @@
-import { ToolOutputError } from '../../../tool-output-error.js';
+import { ToolOutputError, withToolOutput } from '../../../tool-output-error.js';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 import {
@@ -1145,7 +1145,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         'worktree kept: removing it could lose submodule commits',
       );
       return keepWorktree(
-        `worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+        `worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push the commits to the submodule's remote or fix the unreadable history, then Retry.`,
       );
     }
 
@@ -1189,9 +1189,12 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       return keepWorktree('worktree kept because the feature may have unmerged commits.');
     const removal = retain ? null : await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (removal && !removal.removed) {
-      ctx.logger.error({ err: removal.error }, 'worktree removal failed');
-      throw new Error(
-        `${merged ? `merged ${d.branchName} into ${mergeTarget}, but ` : ''}removing the worktree at ${d.worktreePath} failed: ${removal.error ?? 'unknown error'}`,
+      ctx.logger.error({ cause: removal.cause, ...removal.details }, 'worktree removal failed');
+      throw withToolOutput(
+        new Error(
+          `${merged ? `merged ${d.branchName} into ${mergeTarget}, but ` : ''}removing the worktree at ${d.worktreePath} failed: ${removal.error ?? 'unknown error'}`,
+          { cause: removal.cause },
+        ),
       );
     }
 

@@ -3,13 +3,17 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as gitExec from './git-exec.js';
 import {
   assertWorktreePathAvailable,
   gitWorkspaceStatus,
   isWorktreeRegistered,
   requireUsableGit,
+  protectPrunableWorktrees,
+  pruneWorktreesBeforeAdd,
 } from './git-workspace.js';
+import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
 
 const exec = promisify(execFile);
 const GIT_ENV = {
@@ -156,4 +160,45 @@ describe('assertWorktreePathAvailable', () => {
     await expect(check).rejects.toThrow('`' + at + '`');
     await expect(check).rejects.toThrow(/check.*remove.*move.*Retry/is);
   });
+});
+
+it.each(['sweep', 'target'])('handles a prune before the lock (%s)', async (mode) => {
+  const root = await seedRepo();
+  const wt = path.join(root, '.haive/worktrees/feature');
+  await git(root, ['worktree', 'add', '--detach', wt]);
+  await writeFile(path.join(root, '.git/worktrees/feature/modules'), 'invalid');
+  await rm(path.join(wt, '.git'));
+  const run = gitExec.gitRun;
+  const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (args[1][1] === 'lock') await git(root, ['worktree', 'prune', '--expire', 'now']);
+    return run(...args);
+  });
+  try {
+    if (mode === 'target')
+      expect(await protectPrunableWorktrees(root, wt)).toBe('the submodule history is unreadable');
+    else await expect(pruneWorktreesBeforeAdd(root)).resolves.toBeUndefined();
+    expect(spy.mock.calls.some(([, args]) => args[1] === 'lock')).toBe(true);
+    expect(await isWorktreeRegistered(root, wt)).toBe(false);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('protects the correct registration on setup when two checkouts share a basename', async () => {
+  const root = await seedRepo();
+  const first = path.join(root, 'other/feature');
+  const second = path.join(root, '.haive/worktrees/feature');
+  await git(root, ['worktree', 'add', '--detach', first]);
+  await git(root, ['worktree', 'add', '--detach', second]);
+  const sub = await addWorktreeSubmodule(second, 'unpushed');
+  try {
+    await rm(path.join(second, '.git'));
+    await pruneWorktreesBeforeAdd(root);
+    await git(root, ['worktree', 'prune']);
+    expect(await sub.read()).toBe('commit');
+    await expect(isWorktreeRegistered(root, second)).rejects.toThrow(/locked/);
+    await git(first, ['rev-parse', '--verify', 'HEAD']);
+  } finally {
+    await sub.cleanup();
+  }
 });

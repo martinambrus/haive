@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { describe, it, expect } from 'vitest';
 import type { Database } from '@haive/database';
 import { addWorktreeSubmodule } from '../../test/support/submodule-worktree.js';
+import { pruneWorktreesBeforeAdd } from './git-workspace.js';
 import { WORKTREE_SUBDIR } from './worktree-paths.js';
 import { removeTaskWorktree, removeWorktreeDir } from './worktree-remove.js';
 
@@ -313,6 +314,163 @@ describe('removeTaskWorktree', () => {
 });
 
 describe('removeTaskWorktree and submodule history', () => {
+  it('checks an in-tree repository listed only in the gitfile-less checkout index', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const child = path.join(wt, 'mod');
+      await git(wt, ['init', '-b', 'main', child]);
+      await git(child, ['remote', 'add', 'origin', root]);
+      await git(child, ['commit', '--allow-empty', '-m', 'local only']);
+      const sha = (await git(child, ['rev-parse', 'HEAD'])).trim();
+      await git(wt, ['update-index', '--add', '--cacheinfo', '160000', sha, 'mod']);
+      expect(await git(root, ['ls-files', 'mod'])).toBe('');
+      await rm(path.join(wt, '.git'));
+      const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+      expect(await removeTaskWorktree(db, 'task1')).toMatchObject({
+        removed: false,
+        cause: 'submodule_history',
+      });
+      await pruneWorktreesBeforeAdd(root);
+      expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain(
+        'locked submodule_history',
+      );
+      expect(await git(child, ['cat-file', '-t', sha])).toBe('commit\n');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['gitfile', 'directory'] as const)(
+    'locks unpushed history after losing the %s',
+    async (lost) => {
+      const { root, wt } = await setupRepoWithWorktree();
+      const sub = await addWorktreeSubmodule(wt, 'unpushed');
+      try {
+        const admin = (await git(path.join(wt, 'mod'), ['rev-parse', '--absolute-git-dir'])).trim();
+        await rm(lost === 'gitfile' ? path.join(wt, '.git') : wt, { recursive: true });
+        const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+        const result = await removeTaskWorktree(db, 'task1');
+        await git(root, ['worktree', 'prune']);
+        expect.soft(result).toMatchObject({ removed: false, branchDeleted: false });
+        expect.soft(await exists(wt)).toBe(lost === 'gitfile');
+        expect
+          .soft(await git(root, ['worktree', 'list', '--porcelain']))
+          .toContain('locked submodule_history');
+        expect(
+          await git(root, [`--git-dir=${admin}`, '--work-tree=.', 'cat-file', '-t', sub.sha]),
+        ).toBe('commit\n');
+      } finally {
+        await sub.cleanup();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['missing', 'restored'] as const)(
+    'releases its history lock after a push with the gitfile %s',
+    async (gitfile) => {
+      const { root, wt } = await setupRepoWithWorktree();
+      const sub = await addWorktreeSubmodule(wt, 'unpushed');
+      try {
+        const remove = () =>
+          removeTaskWorktree(mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root), 'task1');
+        await rm(path.join(wt, '.git'));
+        expect(await remove()).toMatchObject({ cause: 'submodule_history' });
+        if (gitfile === 'restored') await git(root, ['worktree', 'repair']);
+        expect(await exists(path.join(wt, '.git'))).toBe(gitfile === 'restored');
+        await pruneWorktreesBeforeAdd(root);
+        expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain(
+          'locked submodule_history',
+        );
+        await git(path.join(wt, 'mod'), ['push', 'origin', 'HEAD:refs/heads/saved']);
+        expect(await remove()).toMatchObject({ removed: true });
+        expect(await exists(wt)).toBe(false);
+        expect(await git(root, ['worktree', 'list', '--porcelain'])).not.toContain(wt);
+      } finally {
+        await sub.cleanup();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('leaves a user lock alone during a sweep and a removal', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const sentinel = 'private submodule_history sentinel';
+      await git(root, ['worktree', 'lock', '--reason', sentinel, wt]);
+      await rm(path.join(wt, '.git'));
+      await pruneWorktreesBeforeAdd(root);
+      const result = await removeWorktreeDir(root, wt);
+      expect(result).toMatchObject({ removed: false, cause: 'locked' });
+      expect(result.error).toContain("git worktree unlock '" + wt + "'");
+      expect.soft(result.error).not.toContain(sentinel);
+      expect(JSON.stringify(result)).not.toContain(sentinel);
+      expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain('locked ' + sentinel);
+      expect(await exists(wt)).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('respects a manual registration lock even during anchored removal', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      await git(root, ['worktree', 'lock', wt]);
+      expect((await removeWorktreeDir(root, wt)).removed).toBe(false);
+      expect(await exists(wt)).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('locks an unreadable modules directory instead of pruning it', async () => {
+    const { root, wt } = await setupRepoWithWorktree();
+    try {
+      const admin = (await git(wt, ['rev-parse', '--absolute-git-dir'])).trim();
+      await writeFile(path.join(admin, 'modules'), 'invalid');
+      await rm(path.join(wt, '.git'));
+      expect((await removeWorktreeDir(root, wt)).removed).toBe(false);
+      await git(root, ['worktree', 'prune']);
+      expect(await git(root, ['worktree', 'list', '--porcelain'])).toContain(
+        'locked submodule_history',
+      );
+      expect(await exists(wt)).toBe(true);
+      await rm(path.join(admin, 'modules'));
+      await pruneWorktreesBeforeAdd(root);
+      expect(await git(root, ['worktree', 'list', '--porcelain'])).not.toContain(wt);
+      expect((await removeWorktreeDir(root, wt)).removed).toBe(true);
+      expect(await exists(wt)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['unpushed', 'pushed', 'tag'] as const)(
+    'checks a deinitialized submodule (%s)',
+    async (state) => {
+      const { root, wt } = await setupRepoWithWorktree();
+      const sub = await addWorktreeSubmodule(wt, state);
+      try {
+        const admin = (await git(path.join(wt, 'mod'), ['rev-parse', '--absolute-git-dir'])).trim();
+        await git(wt, ['submodule', 'deinit', '-f', 'mod']);
+        expect(await exists(path.join(wt, 'mod/.git'))).toBe(false);
+        const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+        const result = await removeTaskWorktree(db, 'task1');
+        expect(result.removed).toBe(state !== 'unpushed');
+        if (state === 'unpushed') {
+          expect(
+            await git(root, [`--git-dir=${admin}`, '--work-tree=.', 'cat-file', '-t', sub.sha]),
+          ).toBe('commit\n');
+          await git(wt, ['rm', '--cached', 'mod']);
+          expect((await removeTaskWorktree(db, 'task1')).removed).toBe(false);
+        }
+      } finally {
+        await sub.cleanup();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('keeps the worktree and branch while a submodule holds an unpushed commit', async () => {
     const { root, wt } = await setupRepoWithWorktree();
     const sub = await addWorktreeSubmodule(wt, 'unpushed');

@@ -1,7 +1,8 @@
-import { relative, resolve } from 'node:path';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { relative } from 'node:path';
+import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { gitExec, gitRun } from './git-exec.js';
-import { NESTED_ENV } from './nested-repository.js';
+import { hasWorktreeRegistration, protectPrunableWorktrees } from './git-workspace.js';
+import { indexedHistory, unretainedAdminHistory } from './submodule-admin.js';
 
 /** Removing a worktree also drops its submodule admin dirs, including every ref, stash
  *  and object. Answers why some submodule commit is not proven to survive outside those
@@ -15,62 +16,42 @@ export async function unretainedSubmoduleHistory(
   opts: { tagsRetain: boolean },
   env?: Record<string, string>,
 ): Promise<string | null> {
-  const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
-  const index = await gitRun(dir, [...prefix, 'ls-files', '--stage', '-z'], env);
-  if (index.code !== 0) return 'the submodule index is unreadable';
-  // A conflicted gitlink is listed once per stage (1-3), never at stage 0.
-  const links = new Set<string>();
-  for (const entry of index.stdout.trim().split('\0')) {
-    const link = /^160000 [a-f0-9]{40,64} [0-3]\t([\s\S]+)$/.exec(entry);
-    if (link) links.add(link[1]!);
-  }
-  for (const path of links) {
-    const child = resolve(dir, path);
-    const gitfile = await lstatNoFollow(anchor, relative(anchor, `${child}/.git`), {
-      strict: true,
-    });
-    if (!gitfile) continue;
-    if (gitfile.kind !== 'file' && gitfile.kind !== 'directory')
-      return 'the submodule gitfile is unreadable';
-    const childPrefix = ['--no-optional-locks', `--work-tree=${child}`];
-    const remotes = await gitRun(child, [...childPrefix, 'remote'], NESTED_ENV);
-    if (remotes.code !== 0) return 'the submodule remotes are unreadable';
-    if (!remotes.stdout.trim()) return 'the submodule has no remote to retain its commits';
-    const unretained = await gitRun(
-      child,
-      [
-        ...childPrefix,
-        'rev-list',
-        '--max-count=1',
-        '--all',
-        'HEAD',
-        '--not',
-        '--remotes',
-        ...(opts.tagsRetain ? ['--tags'] : []),
-      ],
-      NESTED_ENV,
-    );
-    if (unretained.code !== 0) return 'the submodule history is unreadable';
-    if (unretained.stdout.trim())
-      return 'the submodule holds commits not reachable from its remote-tracking refs';
-    const nested = await unretainedSubmoduleHistory(anchor, child, opts, NESTED_ENV);
-    if (nested) return nested;
-  }
-  return null;
+  const examined = new Set<string>();
+  const risk = await indexedHistory(anchor, dir, opts, examined, env);
+  if (risk) return risk;
+
+  // Deinit and index removal leave the repository behind. A staged no-change
+  // checkout also has a usable gitfile, even though its registered path moved.
+  const admin = await gitRun(dir, ['rev-parse', '--absolute-git-dir'], env);
+  if (admin.code !== 0 || !admin.stdout.trim()) return 'the submodule history is unreadable';
+  return unretainedAdminHistory(
+    anchor,
+    relUnder(anchor, admin.stdout.trimEnd()),
+    opts.tagsRetain,
+    examined,
+  );
 }
 
-/** {@link unretainedSubmoduleHistory} as a task-end removal asks it: tags retain, a worktree
- *  already gone or without its repository holds nothing, and a failed read never throws. */
+/** Task-end removal counts tags as retention and checks the registered index
+ *  when the gitfile is missing. A failed read never throws. */
 export async function submoduleHistoryAtRisk(
   anchor: string,
   worktreePath: string,
 ): Promise<string | null> {
   try {
     const rel = relative(anchor, worktreePath);
-    if (!(await lstatNoFollow(anchor, rel, { strict: true }))) return null;
     if (!(await lstatNoFollow(anchor, '.git', { strict: true }))) return null;
+    const gitfile = await lstatNoFollow(anchor, `${rel}/.git`, { strict: true });
+    if (!gitfile) {
+      const risk = await protectPrunableWorktrees(anchor, worktreePath);
+      if (risk || !(await lstatNoFollow(anchor, rel, { strict: true }))) return risk;
+      // After a prune, the parent index can still identify submodules stored in the tree.
+      // Only the index walk: admin discovery would climb to the root checkout's own modules.
+      if (await hasWorktreeRegistration(anchor, worktreePath)) return null;
+      return await indexedHistory(anchor, worktreePath, { tagsRetain: true }, new Set());
+    }
     // A gitfile an agent repointed would read as unreadable; removal repairs it the same way.
-    if ((await lstatNoFollow(anchor, `${rel}/.git`))?.kind === 'file')
+    if (gitfile.kind === 'file')
       await gitExec(['-C', anchor, 'worktree', 'repair', worktreePath]).catch(() => undefined);
     return await unretainedSubmoduleHistory(anchor, worktreePath, { tagsRetain: true });
   } catch {
