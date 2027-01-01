@@ -1799,7 +1799,10 @@ must be a plain volume name (`source_volume_invalid`), and a volume in the live 
 through the broker's own predicate (`isLiveAuthVolume`); the live install id is the registering process's `HAIVE_INSTALL_ID`
 (an invalid one is `install_id_invalid`), so register from the environment `bench run` uses. One login volume per ref: under the
 registry lock a volume any entry already names is refused `source_volume_registered`, since two refs leased at once would each
-carry a refreshed login back into it (two Codex transports need two logins). The writer opens no Docker: whether the volume exists and holds the
+carry a refreshed login back into it (two Codex transports need two logins). The check covers one registry directory, and the
+broker does not enforce it, so keep one registry per install. There is no unregister command: to reuse a volume whose entry
+no longer works (a `routing_mismatch` after an egress profile change, a wrong transport), remove that entry from
+`registry.json` by hand while no lease of it is held; a blocked ref's retained home may hold the newer login, so recover it first. The writer opens no Docker: whether the volume exists and holds the
 file is first seen when the broker acquires the ref, and a mistyped name is not reported as missing: Docker creates the named
 volume empty at mount, acquire answers `secret_missing`, and `bench run` shows only `lease_unavailable`. Check that the volume
 exists and holds the file before registering it. `--source-volume` on an env-backed CLI is `source_volume_unexpected`; a
