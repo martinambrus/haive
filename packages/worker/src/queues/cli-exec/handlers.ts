@@ -85,6 +85,7 @@ import {
 } from '../../cli-versions/index.js';
 import {
   defaultDockerRunner,
+  volumeRemovalReason,
   type DockerBuildResult,
   type DockerRunner,
 } from '../../sandbox/docker-runner.js';
@@ -1875,8 +1876,20 @@ export async function handleSignOutJob(
   runner: DockerRunner = defaultDockerRunner,
   job?: Job,
 ): Promise<CliSignOutJobResult> {
-  const retirement: SignOutRetirement | undefined = job?.data?.signOutRetirement;
-  if (retirement) {
+  const saved: SignOutRetirement | undefined = job?.data?.signOutRetirement;
+  if (saved) {
+    // An older worker may have deferred this job with Docker output in the result.
+    // Classify it before either saving it again or returning it to the web.
+    const retirement = { ...saved };
+    if (saved.result) {
+      retirement.result = {
+        ...saved.result,
+        failed: saved.result.failed.map(({ name, stderr }) => ({
+          name,
+          stderr: stderr === 'timed out' ? 'timed out' : volumeRemovalReason({ stderr }),
+        })),
+      };
+    }
     let lock: CliAuthLock | null = null;
     let retired = false;
     try {
@@ -2167,8 +2180,9 @@ async function runSignOutJob(
           await release.assertHeld();
           result = await runner.volumeRemove(name);
         }
+        // The web displays the historical stderr field verbatim, so only store a fixed reason.
         if (result.ok) removed.push(name);
-        else failed.push({ name, stderr: result.stderr });
+        else failed.push({ name, stderr: volumeRemovalReason(result) });
       }
     }
 

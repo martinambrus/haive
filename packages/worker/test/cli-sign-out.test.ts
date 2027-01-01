@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const lock = vi.hoisted(() => ({
@@ -127,13 +128,17 @@ interface MockRunner extends DockerRunner {
 }
 
 function makeRunner(
-  opts: { existing?: string[]; removeFails?: string[]; sweep?: boolean; sweepFails?: boolean } = {},
+  opts: {
+    existing?: string[];
+    removalFailure?: DockerVolumeOpResult;
+    sweep?: boolean;
+    sweepFails?: boolean;
+  } = {},
 ): MockRunner {
   const existing = new Set<string>(opts.existing ?? []);
   const removed: string[] = [];
   const swept: string[] = [];
   const order: string[] = [];
-  const failSet = new Set<string>(opts.removeFails ?? []);
   return {
     existing,
     removed,
@@ -173,7 +178,7 @@ function makeRunner(
     },
     async volumeRemove(name: string): Promise<DockerVolumeOpResult> {
       order.push(`remove:${name}`);
-      if (failSet.has(name)) return { ok: false, stderr: 'in use' };
+      if (opts.removalFailure) return opts.removalFailure;
       existing.delete(name);
       removed.push(name);
       return { ok: true, stderr: '' };
@@ -292,28 +297,40 @@ describe('handleSignOutJob', () => {
     expect(calls.updateSet?.authStatus).toBe('unknown');
   });
 
-  it('reports failed volumes and skips authStatus reset when remove fails', async () => {
-    vi.useFakeTimers();
-    try {
-      const calls: DbCalls = { updateSet: null };
-      const userId = 'failuser-1234';
-      const userSlug = 'failuser1234';
-      const failVol = `haive_cli_auth_${userSlug}_gemini_0`;
-      const row = makeProviderRow({ userId });
-      const db = makeDb(row, calls);
-      const runner = makeRunner({ existing: [failVol], removeFails: [failVol] });
-      const removing = handleSignOutJob(db, { providerId: row.id, userId }, runner);
-      await vi.runAllTimersAsync();
-      const result = await removing;
-      expect(result.ok).toBe(false);
-      expect(result.failed).toEqual([{ name: failVol, stderr: 'in use' }]);
-      expect(calls.updateSet).toBeNull();
-      expect(runner.order.filter((call) => call.startsWith('remove:'))).toHaveLength(6);
-      expect(lock.release).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    ['in use', 'volume is in use', false],
+    ['timed out', 'volume is in use', true],
+    ['failed', 'daemon refused', false],
+  ] as const)(
+    'returns only the volume and %s after exhausting removal retries',
+    async (reason, detail, timedOut) => {
+      vi.useFakeTimers();
+      try {
+        const output = randomBytes(16).toString('hex');
+        const calls: DbCalls = { updateSet: null };
+        const userId = 'failuser-1234';
+        const userSlug = 'failuser1234';
+        const failVol = `haive_cli_auth_${userSlug}_gemini_0`;
+        const row = makeProviderRow({ userId });
+        const db = makeDb(row, calls);
+        const runner = makeRunner({
+          existing: [failVol],
+          removalFailure: { ok: false, stderr: `${detail} ${output}`, timedOut },
+        });
+        const removing = handleSignOutJob(db, { providerId: row.id, userId }, runner);
+        await vi.runAllTimersAsync();
+        const result = await removing;
+        expect(result.ok).toBe(false);
+        expect(JSON.stringify(result)).not.toContain(output);
+        expect(result.failed).toEqual([{ name: failVol, stderr: reason }]);
+        expect(calls.updateSet).toBeNull();
+        expect(runner.order.filter((call) => call.startsWith('remove:'))).toHaveLength(6);
+        expect(lock.release).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 // A job snapshots the completed login, never the start of an attempt.
@@ -968,10 +985,15 @@ it.each(['changed', 'raced', 'lost'] as const)(
 it.each(['available', 'deadline', 'lock-error'] as const)(
   'preserves a saved sign-out result on retirement delivery: %s',
   async (mode) => {
+    const output = randomBytes(16).toString('hex');
     const result = {
       ok: false,
       removed: ['already-removed'],
-      failed: [{ name: 'remaining', stderr: 'refused' }],
+      failed: [
+        { name: 'remaining', stderr: output },
+        { name: 'held', stderr: `volume is in use ${output}` },
+        { name: 'slow', stderr: 'timed out' },
+      ],
     };
     const calls: DbCalls = { updateSet: null };
     const db = makeDb(makeProviderRow({ name: 'codex' }), calls);
@@ -993,9 +1015,21 @@ it.each(['available', 'deadline', 'lock-error'] as const)(
     if (mode === 'deadline') lock.acquire.mockResolvedValueOnce(null);
     if (mode === 'lock-error')
       lock.acquire.mockRejectedValueOnce(new Error('database unavailable'));
-    await expect(
-      handleSignOutJob(db, { providerId: 'provider', userId: 'user' }, runner, job as never),
-    ).resolves.toEqual(result);
+    const replay = await handleSignOutJob(
+      db,
+      { providerId: 'provider', userId: 'user' },
+      runner,
+      job as never,
+    );
+    expect(JSON.stringify(replay)).not.toContain(output);
+    expect(replay).toEqual({
+      ...result,
+      failed: [
+        { name: 'remaining', stderr: 'failed' },
+        { name: 'held', stderr: 'in use' },
+        { name: 'slow', stderr: 'timed out' },
+      ],
+    });
     expect(lock.acquire).toHaveBeenCalledOnce();
     expect(runner.volumeExists).not.toHaveBeenCalled();
     expect(job.moveToDelayed).not.toHaveBeenCalled();

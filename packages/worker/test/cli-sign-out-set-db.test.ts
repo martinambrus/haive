@@ -242,7 +242,11 @@ describe.skipIf(!url)('a Claude sign-out covers every row of its credential set'
 
   it('keeps the tokens, usage grants, snapshots and health of the set when a volume cannot be removed, and a retry finishes', async () => {
     const before = await outside(['A', 'B']);
-    const { runner } = fakeRunner(rows.A, async () => ({ ok: false, stderr: 'busy' }));
+    const output = rnd();
+    const { runner } = fakeRunner(rows.A, async () => ({
+      ok: false,
+      stderr: `volume is in use ${output}`,
+    }));
     const real = globalThis.setTimeout;
     const spy = vi
       .spyOn(globalThis, 'setTimeout')
@@ -251,8 +255,9 @@ describe.skipIf(!url)('a Claude sign-out covers every row of its credential set'
     try {
       const result = await handleSignOutJob(db, payload(rows.A), runner);
       expect(result).toMatchObject({ ok: false });
-      expect((result as { failed: unknown[] }).failed).toEqual(
-        volumeNames(rows.A).map((name) => ({ name, stderr: 'busy' })),
+      expect(JSON.stringify(result)).not.toContain(output);
+      expect(result.failed).toEqual(
+        volumeNames(rows.A).map((name) => ({ name, stderr: 'in use' })),
       );
     } finally {
       spy.mockRestore();
