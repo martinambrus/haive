@@ -60,8 +60,13 @@ export function parseAgentReport<T>(
 }
 
 /** Select the last report by its identifying keys, even when it fails validation. */
-export function selectAgentReport(raw: unknown, keys: readonly string[]) {
-  return parseAgentReport(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
+export function selectAgentReport(
+  raw: unknown,
+  keys: readonly string[],
+  options?: { keepDraftOnCut: boolean },
+) {
+  const parse = options?.keepDraftOnCut ? parseAgentJson : parseAgentReport;
+  return parse(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
 }
 
 /** A review names a verdict or a findings list. Anything else is not one. */

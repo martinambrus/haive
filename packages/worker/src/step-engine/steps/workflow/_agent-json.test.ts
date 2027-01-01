@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { hasAnyKey, parseAgentJson, parseReviewJson, selectAgentReport } from './_agent-json.js';
-import { parseCorrectorOutput, parseSpecQualityOutput } from './05-phase-0b5-spec-quality.js';
+import {
+  parseCorrectorOutput,
+  parseScopeQuestions,
+  parseSpecQualityOutput,
+} from './05-phase-0b5-spec-quality.js';
 import { parsePeerReview, parseReviewLens, parseSecurityReview } from './08c-code-review.js';
 import { parseAdversaryOutput } from './08d-adversarial-qa.js';
 import { specAuditStep } from './04a-spec-audit.js';
@@ -178,10 +182,10 @@ describe('final workflow reports', () => {
     ).toBeNull();
   });
 
-  it('05 takes no amendment from a cut correction after a scope question', () => {
-    expect(
-      parseCorrectorOutput('{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial'),
-    ).toBeNull();
+  it('05 and 05a keep the scope question before a cut correction', () => {
+    const text = '{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial';
+    expect(parseCorrectorOutput(text)).toEqual({ amendedSpec: null, scopeQuestions: ['Which?'] });
+    expect(parseScopeQuestions(text)).toEqual(['Which?']);
   });
 
   it('07b rejects a cut VALID after reported issues', () => {
@@ -208,11 +212,10 @@ describe('final workflow reports', () => {
     });
   });
 
-  it('marks a cut 08b test list after a draft incomplete', () => {
-    expect(parseTesterOutput('{"tests_created":["a.spec.ts"]}\n{"tests_created":[')).toMatchObject({
-      incomplete: true,
-      testsCreated: [],
-    });
+  it('08b keeps the tests named before a cut test list', () => {
+    const parsed = parseTesterOutput('{"tests_created":["a.spec.ts"]}\n{"tests_created":[');
+    expect(parsed.testsCreated).toEqual(['a.spec.ts']);
+    expect(parsed.incomplete).toBeUndefined();
   });
 
   it('07a cannot verify a cut fixup after a draft', () => {
