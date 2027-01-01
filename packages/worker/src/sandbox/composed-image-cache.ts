@@ -80,6 +80,15 @@ export async function withResolvedComposedImage<T>(
   if (notified) onBuilding();
   return withImageTagLock(composition.tag, async () => {
     const inspected = await runner.inspect(composition.tag);
+    // A failed refresh still permits an exact cache hit on the installed core.
+    // Decide under the tag lock so the reaper cannot turn that hit into a build.
+    if (composition.coreEnsureError) {
+      if (!inspected.exists) throw composition.coreEnsureError;
+      log.warn(
+        { err: composition.coreEnsureError, tag: composition.tag },
+        'sandbox core rebuild failed, using cached composed image',
+      );
+    }
     if (inspected.exists) {
       log.info({ tag: composition.tag, hash: composition.hash }, 'composed image cache hit');
     } else {
@@ -124,6 +133,7 @@ export interface ResolvedSandboxImageComposition extends SandboxImageComposition
   inputs: ComposedImageInputs;
   effective?: ComposedImageReference;
   environmentImage?: EnvironmentImageRef;
+  coreEnsureError?: Error;
 }
 
 const ENV_IMAGE_CHANGED = 'Environment image is missing or changed; Retry 03, then verify again';
@@ -280,13 +290,17 @@ export async function resolveSandboxImageComposition(
     environmentImage,
     serenaLspServers,
   };
-  const baseImageId = pinned
-    ? pinned.baseImageId
-    : buildBase && composedImageReferencesSandboxBase(composeInput)
-      ? await resolveBaseImageId(runner, options.onBuilding)
-      : peekBaseImageId
-        ? await peekBaseImageId()
-        : (await runner.inspect(SANDBOX_CORE_IMAGE)).imageId;
+  let baseImageId: string | null;
+  let coreEnsureError: Error | undefined;
+  if (pinned) {
+    baseImageId = pinned.baseImageId;
+  } else if (buildBase && composedImageReferencesSandboxBase(composeInput)) {
+    ({ baseImageId, coreEnsureError } = await resolveBaseImageId(runner, options.onBuilding));
+  } else {
+    baseImageId = peekBaseImageId
+      ? await peekBaseImageId()
+      : (await runner.inspect(SANDBOX_CORE_IMAGE)).imageId;
+  }
   const composition = composeSandboxImage({ ...composeInput, baseImageId });
   return {
     ...composition,
@@ -295,6 +309,7 @@ export async function resolveSandboxImageComposition(
     inputs: { rtkVersion: rtkVersion || DEFAULT_RTK_VERSION, baseImageId, rtkPin, requestedHash },
     effective,
     environmentImage,
+    coreEnsureError,
   };
 }
 
@@ -310,25 +325,25 @@ export async function resolveSandboxImageComposition(
 async function resolveBaseImageId(
   runner: DockerRunner,
   onBuilding?: () => void,
-): Promise<string | null> {
-  // Only compositions that name the core reach this point. Continuing after a failed
-  // rebuild could reuse a stale base or hide the failure behind a later Docker error.
+): Promise<{ baseImageId: string | null; coreEnsureError?: Error }> {
+  let coreEnsureError: Error | undefined;
   try {
     await ensureSandboxCoreImage(SANDBOX_CORE_IMAGE, runner, onBuilding);
   } catch (cause) {
     const message = safeErrorMessage(cause);
-    if (cause instanceof Error && cause.message === message) throw cause;
-    throw new Error(message, { cause });
+    coreEnsureError =
+      cause instanceof Error && cause.message === message ? cause : new Error(message, { cause });
   }
   const inspected = await runner.inspect(SANDBOX_CORE_IMAGE);
+  if (coreEnsureError && (!inspected.exists || !inspected.imageId)) throw coreEnsureError;
   if (!inspected.exists) {
     log.warn(
       { baseImage: SANDBOX_CORE_IMAGE },
       'sandbox-core base image not present at compose time — composed cache key will not reflect base rebuilds until the base is built',
     );
-    return null;
+    return { baseImageId: null };
   }
-  return inspected.imageId;
+  return { baseImageId: inspected.imageId, coreEnsureError };
 }
 
 async function buildComposedImage(

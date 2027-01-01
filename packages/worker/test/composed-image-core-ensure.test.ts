@@ -115,8 +115,9 @@ const result = (opts: DockerBuildOpts) => ({
   timedOut: false,
   durationMs: 1,
 });
-function dockerLike() {
+function dockerLike(cachedTag?: string) {
   const images = new Set<string>([SANDBOX_CORE_IMAGE]);
+  if (cachedTag) images.add(cachedTag);
   const build = vi.fn(async (opts: DockerBuildOpts) => {
     await readFile(opts.dockerfilePath!, 'utf8');
     await readdir(opts.contextDir);
@@ -233,7 +234,39 @@ describe('launch: the core image is ensured only for a composition that names it
     expect(ensureSandboxCoreImage).toHaveBeenCalledTimes(1);
     expect(tag).toBe(compose(coreBody, { baseImageId: CORE_ID }).tag);
   });
-  it('surfaces a failed core build before inspecting or building the composition', async () => {
+  it('serves the cached tag for the existing core when its rebuild fails', async () => {
+    const tag = compose(coreBody, { baseImageId: CORE_ID }).tag;
+    const runner = dockerLike(tag);
+    vi.mocked(ensureSandboxCoreImage).mockRejectedValueOnce(new Error('offline'));
+    await expect(
+      resolveSandboxImageTag(
+        database({}, coreBody, { imageTag: null, builtImageId: null }),
+        't',
+        provider,
+        runner,
+      ),
+    ).resolves.toBe(tag);
+    expect(runner.build).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the ensure error when the core is missing even with a cached no-id tag', async () => {
+    const runner = dockerLike(compose(coreBody).tag);
+    vi.mocked(runner.inspect).mockResolvedValueOnce({ exists: false, imageId: null });
+    const cause = new Error('offline');
+    vi.mocked(ensureSandboxCoreImage).mockRejectedValueOnce(cause);
+    await expect(
+      resolveSandboxImageTag(
+        database({}, coreBody, { imageTag: null, builtImageId: null }),
+        't',
+        provider,
+        runner,
+      ),
+    ).rejects.toBe(cause);
+    expect(runner.inspect).toHaveBeenCalledExactlyOnceWith(SANDBOX_CORE_IMAGE);
+    expect(runner.build).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a failed core rebuild on a composed cache miss before building', async () => {
     const runner = dockerLike();
     const cause = new ToolOutputError('Sandbox base image could not be built: controlled detail');
     vi.mocked(ensureSandboxCoreImage).mockRejectedValueOnce(cause);
@@ -245,7 +278,7 @@ describe('launch: the core image is ensured only for a composition that names it
     ).catch((error: unknown) => error);
     expect(failure).toBe(cause);
     expect(JSON.stringify(serializeError(failure))).not.toContain('controlled detail');
-    expect(runner.inspect).not.toHaveBeenCalled();
+    expect(runner.inspect).toHaveBeenCalledWith(compose(coreBody, { baseImageId: CORE_ID }).tag);
     expect(runner.build).not.toHaveBeenCalled();
   });
 
