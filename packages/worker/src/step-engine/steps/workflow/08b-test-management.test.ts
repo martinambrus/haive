@@ -41,6 +41,30 @@ import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 
 describe('parseTesterOutput', () => {
+  const draft = '{"tests_created":["a.test.ts"]}\n';
+
+  it('discards draft changes after an invalid final report', () => {
+    expect(parseTesterOutput(draft + '{"tests_deleted":[42]}')).toEqual({
+      testsCreated: [],
+      testsUpdated: [],
+      testsDeleted: [],
+      notes: '',
+    });
+  });
+
+  it('uses a valid final report after a draft', () => {
+    expect(parseTesterOutput(draft + '{"tests_updated":["b.test.ts"]}')).toEqual({
+      testsCreated: [],
+      testsUpdated: ['b.test.ts'],
+      testsDeleted: [],
+      notes: '',
+    });
+  });
+
+  it('keeps the changes when a supplementary block follows', () => {
+    expect(parseTesterOutput(draft + '{"notes":"extra"}').testsCreated).toEqual(['a.test.ts']);
+  });
+
   it('parses a fenced tester report', () => {
     const raw =
       'searched tests\n```json\n{"tests_created":["tests/a.spec.ts"],"tests_updated":["tests/b.spec.ts"],"tests_deleted":[],"notes":"done"}\n```';

@@ -11,7 +11,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_ACTING_LINES, fencedAgentBlock } from '../_untrusted-repo.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { selectAgentReport } from './_agent-json.js';
 import {
   changedFilesBlock,
   collectImplementationFiles,
@@ -146,19 +146,14 @@ export function parseTesterOutput(raw: unknown): {
   testsDeleted: string[];
   notes: string;
 } {
-  return (
-    parseAgentJson(raw, (candidate) => {
-      if (!hasAnyKey(candidate, TESTER_KEYS)) return null;
-      const parsed = testerOutputSchema.safeParse(candidate);
-      if (!parsed.success) return null;
-      return {
-        testsCreated: parsed.data.tests_created,
-        testsUpdated: parsed.data.tests_updated,
-        testsDeleted: parsed.data.tests_deleted,
-        notes: parsed.data.notes,
-      };
-    }) ?? { testsCreated: [], testsUpdated: [], testsDeleted: [], notes: '' }
-  );
+  const parsed = testerOutputSchema.safeParse(selectAgentReport(raw, TESTER_KEYS));
+  if (!parsed.success) return { testsCreated: [], testsUpdated: [], testsDeleted: [], notes: '' };
+  return {
+    testsCreated: parsed.data.tests_created,
+    testsUpdated: parsed.data.tests_updated,
+    testsDeleted: parsed.data.tests_deleted,
+    notes: parsed.data.notes,
+  };
 }
 
 const CONTROL_CHAR_RE = /\p{Cc}/u;
