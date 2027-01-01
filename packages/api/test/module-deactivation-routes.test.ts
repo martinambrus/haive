@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({
   role: 'admin' as string,
   anonymous: false,
+  mustChangePassword: false,
+  userId: '00000000-0000-4000-8000-0000000000a1',
+  token: '',
+  jwtSecret: crypto.randomUUID(),
   deactivated: new Set<string>(),
   reads: 0,
   intentRows: [] as unknown[],
@@ -22,24 +26,12 @@ const h = vi.hoisted(() => ({
   publishImpl: null as null | ((...args: unknown[]) => unknown),
 }));
 
-vi.mock('../src/middleware/auth.js', async (importOriginal) => {
-  const original = await importOriginal<typeof import('../src/middleware/auth.js')>();
-  return {
-    ...original,
-    requireAuth: async (
-      c: { set: (key: string, value: string) => void },
-      next: () => Promise<void>,
-    ) => {
-      if (h.anonymous)
-        return (original.requireAuth as (c: unknown, n: unknown) => unknown)(c, next);
-      c.set('userId', '00000000-0000-4000-8000-0000000000a1');
-      c.set('userRole', h.role);
-      await next();
-    },
-  };
-});
+vi.mock('../src/auth/cookies.js', () => ({
+  getAccessCookie: () => (h.anonymous ? undefined : h.token),
+}));
 vi.mock('@haive/shared', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@haive/shared')>()),
+  secretsService: { getJwtSecret: async () => h.jwtSecret },
   configService: {
     getFresh: async (key: string) => h.stored.get(key) ?? null,
     set: async (key: string, value: string) => {
@@ -50,6 +42,17 @@ vi.mock('@haive/shared', async (importOriginal) => ({
 }));
 vi.mock('../src/db.js', () => ({
   getDb: () => ({
+    query: {
+      users: {
+        findFirst: async () => ({
+          id: h.userId,
+          role: h.role,
+          status: 'active',
+          tokenVersion: 0,
+          mustChangePassword: h.mustChangePassword,
+        }),
+      },
+    },
     select: () => ({ from: async () => h.intentRows }),
     transaction: async (run: (tx: unknown) => unknown) => {
       const tx = {
@@ -103,6 +106,7 @@ vi.mock('../src/modules/activation.js', () => ({
 }));
 
 import { Hono } from 'hono';
+import { signAccessToken } from '../src/auth/jwt.js';
 import type { Database } from '@haive/database';
 import { moduleManifestSchema } from '@haive/shared/modularity';
 import { mountModules, moduleRoutes } from '../src/modules/loader.js';
@@ -128,6 +132,10 @@ const manifestOf = (id: string, extra: Record<string, unknown> = {}) =>
 const routesOf = (id: string) => () =>
   new Hono<AppEnv>()
     .get('/x', (c) => c.json({ module: id }))
+    .get('/custom', (c) => {
+      c.header('Cache-Control', 'private, max-age=60');
+      return c.json({ module: id });
+    })
     .post('/x', (c) => c.json({ module: id }));
 
 async function buildApp() {
@@ -159,9 +167,11 @@ const read = async (app: Hono<AppEnv>, path: string, init?: RequestInit) => {
   return { status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() };
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   h.role = 'admin';
   h.anonymous = false;
+  h.mustChangePassword = false;
+  h.token = await signAccessToken({ sub: h.userId, role: 'admin', tv: 0 });
   h.deactivated = new Set();
   h.reads = 0;
   h.intentRows = [];
@@ -173,6 +183,60 @@ beforeEach(() => {
   h.audits = [];
   h.publishes = [];
   h.publishImpl = null;
+});
+
+describe('/m/<id> Cache-Control', () => {
+  it('covers an anonymous request', async () => {
+    h.anonymous = true;
+    const res = await read(await buildApp(), '/m/alpha/x');
+    expect(res.status).toBe(401);
+    expect(res.headers['cache-control']).toBe('private, no-store');
+  });
+  it('covers a forced password change', async () => {
+    h.mustChangePassword = true;
+    const res = await read(await buildApp(), '/m/alpha/x');
+    expect(res.status).toBe(403);
+    expect(JSON.parse(res.body).code).toBe('must_change_password');
+    expect(res.headers['cache-control']).toBe('private, no-store');
+  });
+  it('covers a non-admin refused by an admin-only module', async () => {
+    h.role = 'user';
+    const res = await read(await buildApp(), '/m/gamma/x');
+    expect(res.status).toBe(403);
+    expect(res.headers['cache-control']).toBe('private, no-store');
+  });
+  it('covers a deactivated module', async () => {
+    h.deactivated.add('alpha');
+    const res = await read(await buildApp(), '/m/alpha/x');
+    expect(res.status).toBe(404);
+    expect(res.headers['cache-control']).toBe('private, no-store');
+  });
+  it('covers an unknown module, matching a deactivated one', async () => {
+    const app = await buildApp();
+    const unknown = await read(app, '/m/ghost/x');
+    expect(unknown.status).toBe(404);
+    expect(unknown.headers['cache-control']).toBe('private, no-store');
+    h.deactivated.add('alpha');
+    expect(await read(app, '/m/alpha/x')).toEqual(unknown);
+  });
+  it('supplies a default on a successful response', async () => {
+    const res = await read(await buildApp(), '/m/alpha/x');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('private, no-store');
+  });
+  it('preserves the module’s own policy', async () => {
+    const res = await read(await buildApp(), '/m/alpha/custom');
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('private, max-age=60');
+  });
+});
+describe('mountModules on an app that has served a request', () => {
+  it('adds nothing for a call without route modules', async () => {
+    const app = new Hono<AppEnv>().get('/ping', (c) => c.text('ok'));
+    expect((await app.request('/ping')).status).toBe(200);
+    await expect(mountModules(app, [], { db: {} as Database })).resolves.toEqual([]);
+    expect((await app.request('/m/alpha/x')).headers.get('Cache-Control')).toBeNull();
+  });
 });
 
 describe('/m/<id> for a deactivated module', () => {
