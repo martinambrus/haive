@@ -735,9 +735,12 @@ native-only account still gets AGENTS.md without an execution adapter. Repair op
 plan defaults and saved questioner/default preselection use the same fresh owner gate. A stale
 repair submission rechecks the gate before saving its choice. Queue admission records a gate
 refusal (`MuseCodeUnavailableError`) as a terminal CLI failure and resumes the step without
-retrying for an unstarted invocation. A started redelivery throws the refusal, like a runner
-refusal, so its queue job fails instead of completing without an outcome. Other admission errors
-rethrow for queue retry; dead-task cancellation wins before that check. Remembered task and recap
+retrying for an unstarted invocation. A started redelivery throws the refusal and its queue job
+fails, but nothing records the refusal on the run: recovery ends it later with the generic lost-run
+message. Provider and task read errors rethrow for queue retry; a failed read of the gate's own
+settings still counts as a refusal, because the gate fails closed. Neither path is reachable while
+`muse-code` has no adapter, and both must be closed before one is registered. Dead-task
+cancellation wins before that check. Remembered task and recap
 choices return a null provider ID when gated. Fix-round options and submissions use the same gate,
 even when an adapter is registered. Persona attribution names no fallback for an explicit pick
 without an adapter. Malformed stored acceptance lists read as an empty, repairable list in
