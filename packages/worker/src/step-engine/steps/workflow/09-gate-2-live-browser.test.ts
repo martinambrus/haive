@@ -191,6 +191,7 @@ function navigationControls(exec: typeof m.runnerExec) {
         consoleErrors: [
           'Navigation failed: Navigation timeout of 30000 ms exceeded',
           'script error',
+          'Navigation failed: route /cart not found',
         ],
         networkErrors: ['missing resource'],
       }),
@@ -209,7 +210,9 @@ function navigationControls(exec: typeof m.runnerExec) {
     const { runtimeErrors } = await rejectGate(detected);
     expect(runtimeErrors).toContain('script error');
     expect(runtimeErrors).toContain('missing resource');
-    expect(runtimeErrors).not.toContain('Navigation failed:');
+    // The app's own line with the same prefix stays; only the probe's marker goes.
+    expect(runtimeErrors).toContain('Navigation failed: route /cart not found');
+    expect(runtimeErrors).not.toContain('Navigation timeout of 30000 ms exceeded');
   });
 
   it.each([

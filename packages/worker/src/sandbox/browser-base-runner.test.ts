@@ -266,12 +266,15 @@ it('aborts a blocked boot and releases the reservation after teardown', async ()
   expect(release).toHaveBeenCalledOnce();
 });
 
-it.each(['comparison', 'live', 'timeout', 'redirect', 'missing export'])(
+it.each(['comparison', 'live', 'timeout', 'redirect', 'not modified', 'missing export'])(
   'runs the shipped probe in %s mode and only takes the human tab for live visits',
   async (mode) => {
     const comparison = mode === 'comparison';
     const missingExport = mode === 'missing export';
-    const timesOut = mode === 'timeout' || mode === 'redirect' || missingExport;
+    const timesOut =
+      mode === 'timeout' || mode === 'redirect' || mode === 'not modified' || missingExport;
+    // A 304 answers the navigation itself; only redirect hops are skipped.
+    const documentStatus = mode === 'redirect' ? 302 : mode === 'not modified' ? 304 : 200;
     const url = 'http://localhost:3000/install';
     const close = vi.fn(),
       recordHumanTab = vi.fn(),
@@ -305,7 +308,7 @@ it.each(['comparison', 'live', 'timeout', 'redirect', 'missing export'])(
       },
       goto: async () => {
         if (timesOut) {
-          response?.({ request: () => request, status: () => (mode === 'redirect' ? 302 : 200) });
+          response?.({ request: () => request, status: () => documentStatus });
           response?.({ request: () => ({ ...request, frame: () => ({}) }), status: () => 404 });
           response?.({
             request: () => ({ ...request, isNavigationRequest: () => false }),
@@ -358,7 +361,7 @@ it.each(['comparison', 'live', 'timeout', 'redirect', 'missing export'])(
     if (timesOut) {
       expect(await run('/repos/task')).toMatchObject({
         navigation: 'timeout',
-        httpStatus: mode === 'redirect' ? null : 200,
+        httpStatus: mode === 'redirect' ? null : documentStatus,
         passed: false,
         directGet: false,
       });

@@ -89,9 +89,10 @@ async function run() {
     page.on('response', (response) => {
       const request = response.request();
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-        // A redirect can be the last response if its target never answers.
+        // A redirect can be the last response if its target never answers. A 304 is the
+        // document's own answer (the reused tab has a cache), so only redirect hops are skipped.
         const status = response.status();
-        if (status < 300 || status >= 400) documentStatus = status;
+        if (![301, 302, 303, 307, 308].includes(status)) documentStatus = status;
       }
     });
     let navigation = 'settled';
