@@ -554,6 +554,7 @@ without either cleanup step (step 12 or `12-no-change-cleanup`) reaps its worktr
 while clean. Ignored files are not counted. `run_app`'s
 Finish and Cancel still remove the worktree: Cancel is the discard action, and `run_app` has no step
 that could ask.
+If a worktree still exists but lacks its own `.git` file or directory, the check returns `null` because Git could otherwise report the parent checkout's changes.
 
 A named DDEV restore protects the entire worktree, including ignored
 `.ddev/db_snapshots/` files. An unnamed restore can follow a failed listing. A speculative

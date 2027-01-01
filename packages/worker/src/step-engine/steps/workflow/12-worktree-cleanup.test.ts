@@ -6064,6 +6064,25 @@ describe('12 worktree cleanup with uncommitted changes (real git)', () => {
     }
   });
 
+  it('keeps and reports edits when the worktree loses its gitfile after detection', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await writeIn(parent, { '.git/info/exclude': '.haive/\n' });
+      const detected = await worktreeCleanupStep.detect!(detectCtx(parent, wt));
+      expect(detected.uncommitted).toEqual({ count: 0, paths: [] });
+      await writeIn(wt, { 'feature.txt': 'local edit\n' });
+      await rm(path.join(wt, '.git'));
+      expect(await git(parent, ['status', '--porcelain'])).toBe('');
+
+      const { applyOut } = await mergeThenApply(parent, detected, { action: 'remove_only' });
+      expect(applyOut?.removed).toBe(false);
+      expect(applyOut?.message).toContain('could not be checked for uncommitted changes');
+      expect(await readFile(path.join(wt, 'feature.txt'), 'utf8')).toBe('local edit\n');
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('a worktree that is already gone holds nothing to lose', async () => {
     const { parent, wt } = await setupWorktree();
     try {
