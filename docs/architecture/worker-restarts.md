@@ -471,8 +471,8 @@ directory until the backup check.
 Before `git worktree add`, the DAG executor commits `dag_issue.worktree_create` under the
 step fence with the issue key, branch, path, whether Git must create the branch, and the
 empty directory's device, inode and birth time. It records `dag_issue.worktree_created`
-after a successful add. Creation and task-end cleanup take turns per path in the single
-worker. If Cancel wins the publication fence, cleanup can still find the checkout by intent.
+after a successful add. Creation, level cleanup and task-end cleanup take turns per path in
+the single worker. If Cancel wins the publication fence, cleanup can still find the checkout by intent.
 
 `releaseDagWorktrees` matches this task's issue rows and events by branch across restarts
 and replacement plans. It keeps and reports legacy rows without intent, adopted worktrees,
@@ -480,6 +480,9 @@ changed or locked checkouts and paths another task still holds. Completed tasks 
 tasks with `task.cancel_finished` release their paths. A matching directory and branch
 registration corroborate an interrupted add. Only a successful creation record permits
 finishing removal without a gitfile or deleting a branch after the directory is gone.
+Level cleanup and its checkpoint replay use the same ownership checks before forcing
+removal of an issue checkout. They leave every branch in place and record kept trees
+and nonzero Git exits in `dag_issue.worktree_cleanup` with `reason: level` and no stderr.
 Cancel discards edits in owned issue trees, prunes stale registrations even after an
 interrupted removal and uses `git branch -d` only for branches this task created.
 While the issue checkout still has its gitfile, level cleanup, Cancel and completion keep it

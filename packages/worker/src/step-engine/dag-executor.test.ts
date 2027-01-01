@@ -1219,6 +1219,7 @@ function makeDagMergeWaitDb(opts: {
     transaction: async (fn: (tx: unknown) => unknown) => fn(db),
     query: {
       taskDagPlans: { findFirst: async () => planRow },
+      taskEvents: { findMany: async () => events },
       taskSteps: {
         findFirst: async () => ({ id: 'step1', warningMessage: stepWarningMessage }),
       },
