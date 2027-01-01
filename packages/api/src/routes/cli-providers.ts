@@ -676,9 +676,7 @@ cliProviderRoutes.get('/', async (c) => {
   const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
   return c.json({
     providers,
-    defaultProviderId:
-      resolveDefaultCliProvider(rows.filter((p) => p.name !== 'muse-code' || museAllowed))?.id ??
-      null,
+    defaultProviderId: resolveDefaultCliProvider(rows, museAllowed)?.id ?? null,
   });
 });
 

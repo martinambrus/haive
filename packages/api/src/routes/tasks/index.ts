@@ -79,6 +79,7 @@ import {
   PAUSED_FILTER_TOKEN,
   renameTaskRequestSchema,
   resolveTaskCliProviderId,
+  canUseMuseCode,
   setSummaryCliRequestSchema,
   STEER_IN_CHANNEL_PREFIX,
   taskActionRequestSchema,
@@ -1400,6 +1401,7 @@ taskRoutes.get('/:id', async (c) => {
         : resolveTaskCliProviderId(
             preferred.providerId,
             allowed ? providerRows.filter((p) => allowed.has(p.id)) : providerRows,
+            await canUseMuseCode(userId, (key) => configService.getFresh(key)),
           );
   const cliProviderRestrictions = composedLspProviderRestrictions({
     taskCliProviderId: task.cliProviderId,

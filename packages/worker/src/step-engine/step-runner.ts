@@ -105,6 +105,7 @@ import {
   parseTimeoutLadder,
   parseCommittedSnapshotRefs,
   resolveTaskCliProviderId,
+  canUseMuseCode,
   validateFormValues,
 } from '@haive/shared';
 import type {
@@ -4160,7 +4161,7 @@ export async function finishedStepResult(
   return { status: 'done', row, output: row.output };
 }
 
-export function buildStepContext(
+export async function buildStepContext(
   params: Pick<
     AdvanceStepParams,
     | 'db'
@@ -4178,7 +4179,7 @@ export function buildStepContext(
   row: TaskStepRow,
   signal: AbortSignal,
   throwIfCancelled: () => void,
-): StepContext {
+): Promise<StepContext> {
   const { db, taskId } = params;
   const round = params.round ?? 0;
   const ctx: StepContext = {
@@ -4188,7 +4189,12 @@ export function buildStepContext(
     repoPath: params.repoPath,
     workspacePath: params.workspacePath,
     sandboxWorkdir: SANDBOX_WORKDIR,
-    cliProviderId: resolveTaskCliProviderId(params.cliProviderId, params.providers ?? []),
+    cliProviderId: resolveTaskCliProviderId(
+      params.cliProviderId,
+      params.providers ?? [],
+      params.providers?.some((p) => p.name === 'muse-code') === true &&
+        (await canUseMuseCode(params.userId, (key) => configService.getFresh(key))),
+    ),
     round,
     epoch: params.epoch,
     runtimeAdmitted: params.runtimeAdmitted,
@@ -4222,7 +4228,7 @@ export async function willSkipBeforeAdmission(
   const { stepDef } = params;
   if (!stepDef.shouldRun || hasIntegrationContinuation(row.integrationWait)) return false;
   try {
-    const ctx = buildStepContext(params, row, new AbortController().signal, () => {});
+    const ctx = await buildStepContext(params, row, new AbortController().signal, () => {});
     return !(await stepRunDecision(ctx, stepDef));
   } catch (err) {
     log.warn(
@@ -4379,7 +4385,7 @@ async function advanceStepWithinNonce(
     log.info({ stepId: meta.id, taskId, round }, 'step pass superseded by a retry or skip');
     return { status: 'superseded', row: current };
   };
-  const ctx = buildStepContext(params, row, signal, throwIfCancelled);
+  const ctx = await buildStepContext(params, row, signal, throwIfCancelled);
   bindStepPass(ctx);
   let opened = row.status !== 'pending';
   let current = row;

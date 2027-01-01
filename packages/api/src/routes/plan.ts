@@ -1274,7 +1274,7 @@ async function resolveProvider(
   });
   const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
   const enabled = candidates.filter((p) => p.name !== 'muse-code' || museAllowed);
-  const fallback = resolveDefaultCliProvider(enabled);
+  const fallback = resolveDefaultCliProvider(enabled, museAllowed);
   if (!fallback) return null;
   const enabledIds = enabled.map((provider) => provider.id);
   for (const scope of [eq(schema.tasks.repositoryId, repositoryId), undefined]) {

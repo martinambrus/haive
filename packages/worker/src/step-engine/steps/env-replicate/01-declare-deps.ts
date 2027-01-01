@@ -6,6 +6,8 @@ import { schema, type Database, type DbTx } from '@haive/database';
 import {
   assertVersionToken,
   resolveTaskCliProviderId,
+  canUseMuseCode,
+  configService,
   getCliProviderMetadata,
   isVersionToken,
   ONBOARDING_ENVIRONMENT_SCHEMA_VERSION,
@@ -64,7 +66,12 @@ async function taskCliName(
     })
     .from(schema.cliProviders)
     .where(eq(schema.cliProviders.userId, userId));
-  const providerId = resolveTaskCliProviderId(own, providers);
+  const providerId = resolveTaskCliProviderId(
+    own,
+    providers,
+    !providers.some((p) => p.name === 'muse-code') ||
+      (await canUseMuseCode(userId, (key) => configService.getFresh(key))),
+  );
   return providers.find((p) => p.id === providerId)?.name;
 }
 

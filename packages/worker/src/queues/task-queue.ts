@@ -2634,7 +2634,12 @@ export async function handleResult(
         round: result.row.round,
         epoch: ctx.orchestrationEpoch,
       };
-      const claimCtx = buildStepContext(params, result.row, new AbortController().signal, () => {});
+      const claimCtx = await buildStepContext(
+        params,
+        result.row,
+        new AbortController().signal,
+        () => {},
+      );
       let parked;
       try {
         parked = await parkForClaims(claimCtx, result.row, result.units);
@@ -2942,7 +2947,7 @@ export async function handleResult(
       const ownFormParked =
         stepDef.parkTaskStatus !== undefined &&
         stepDef.form?.(
-          buildStepContext(
+          await buildStepContext(
             {
               db,
               taskId: ctx.taskId,
@@ -4561,7 +4566,7 @@ async function handleAdvanceStep(
       }),
       ctx.repoPath,
     );
-    const claimCtx = buildStepContext(
+    const claimCtx = await buildStepContext(
       { ...params, workspacePath: worktree ?? ctx.repoPath },
       existing,
       new AbortController().signal,

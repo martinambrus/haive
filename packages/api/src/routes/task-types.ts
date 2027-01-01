@@ -997,8 +997,6 @@ taskTypeRoutes.get('/:slug/saved-step-clis', async (c) => {
   const museAllowed = await canUseMuseCode(c.get('userId'), (key) => configService.getFresh(key));
   return c.json({
     steps,
-    defaultProviderId:
-      resolveDefaultCliProvider(providers.filter((p) => p.name !== 'muse-code' || museAllowed))
-        ?.id ?? null,
+    defaultProviderId: resolveDefaultCliProvider(providers, museAllowed)?.id ?? null,
   });
 });
