@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest';
-import { calculateReport } from '@haive/module-benchmarks/report';
+import { describe, expect, it, vi } from 'vitest';
+import { calculateReport, canonicalReport } from '@haive/module-benchmarks/report';
 import { canonicalJson, sha256 } from '@haive/module-benchmarks/pack-codec';
 import { renderBenchmarkReport } from '../src/benchmark/report.js';
 import { reportFixture, replaceReportPlan, supersede } from './support/benchmark-report-fixture.js';
+
+const ids = vi.hoisted(() => ({ next: 0 }));
+vi.mock('node:crypto', async (original) => ({
+  ...(await original<typeof import('node:crypto')>()),
+  randomUUID: () => '00000000-0000-4000-8000-' + String(++ids.next).padStart(12, '0'),
+}));
 
 function scores(f: ReturnType<typeof reportFixture>, experimentId: string, values: number[]) {
   const runs = f.snapshot.runs.filter((r) => r.experimentId === experimentId);
@@ -289,5 +295,155 @@ describe('plan-drift regrades', () => {
       expect(cell.planDrift).toEqual([]);
       expect(cell.excluded).toMatchObject({ plan_drift: 0 });
     }
+  });
+});
+
+describe('model axis controls', () => {
+  function modelFixture() {
+    const f = reportFixture();
+    f.spec.axis = 'model' as typeof f.spec.axis;
+    compositions(f);
+    replaceReportPlan(f, f.b.exp.id, (p) => {
+      p.providerRef = 'other-account';
+      const s = p.cells[0].snapshot;
+      s.requestedModel = 'other-model';
+      s.cliVersion = 'other-version';
+      s.effortSource = 'provider';
+      Object.assign(s.providerSnapshot, {
+        id: '00000000-0000-4000-8000-999999999999',
+        name: 'antigravity',
+        model: 'other-model',
+        cliVersion: 'other-version',
+        effortLevel: 'high',
+        authMode: 'api_key',
+      });
+      p.runtime.transport = 'antigravity';
+      Object.assign(p.runtime.contestant.provider, s.providerSnapshot);
+      p.runtime.contestant.servedModel = 'other-served-model';
+      p.runtime.contestant.transportPolicy.model = 'other-model';
+      p.cohort.transport.toolPolicyHash = sha256(
+        canonicalJson(p.runtime.contestant.transportPolicy),
+      );
+      p.cohort.compositionHash = sha256(
+        canonicalJson(f.spec.retainedPlans.find((e) => e.experimentId === f.b.exp.id)!.composition),
+      );
+    });
+    for (const r of f.snapshot.runs.filter((r) => r.experimentId === f.b.exp.id))
+      r.result!.servedModel = 'other-served-model';
+    return f;
+  }
+  it('compares allowed contestant changes under model and refuses under effort', () => {
+    const f = modelFixture();
+    const report = calculateReport(f.spec, f.snapshot);
+    expect(report.comparisons[0]).toMatchObject({ comparable: true, reasons: [], difference: 10 });
+    expect(report.cells.find((c) => c.experimentId === f.b.exp.id)).toMatchObject({
+      model: 'other-model',
+      servedModels: ['other-served-model'],
+      cli: 'antigravity',
+      cliVersion: 'other-version',
+      contestant: {
+        providerRef: 'other-account',
+        runtimeTransport: 'antigravity',
+        provider: { name: 'antigravity' },
+      },
+    });
+    expect(renderBenchmarkReport(report, false)).toContain('Benchmark model comparison');
+    f.spec.axis = 'effort';
+    expect(calculateReport(f.spec, f.snapshot).comparisons[0]!.reasons).toEqual(
+      expect.arrayContaining(['model_mismatch', 'cli_mismatch', 'configuration_mismatch']),
+    );
+  });
+  it('keeps differing contestant hashes descriptive and names both hashes', () => {
+    const f = modelFixture();
+    replaceReportPlan(f, f.b.exp.id, (p) => {
+      p.cohort.producer.adapterHash = sha256('other-adapter');
+      p.cohort.transport.egressHash = sha256('other-egress');
+    });
+    const report = calculateReport(f.spec, f.snapshot);
+    expect(report.comparisons[0]).toMatchObject({
+      comparable: false,
+      reasons: ['contestant_hash_unverified', 'pilot_incompatible'],
+      contestantHashDifferences: ['cohort.producer.adapterHash', 'cohort.transport.egressHash'],
+      difference: null,
+      interval: null,
+      floor: null,
+      conclusion: 'descriptive only',
+    });
+    expect(report.cells.find((c) => c.experimentId === f.b.exp.id)!.mean).toBe(80);
+    expect(renderBenchmarkReport(report, false)).toContain('cohort.producer.adapterHash');
+  });
+  it.each([
+    ['grader', 'grader_build_mismatch'],
+    ['judge', 'judge_mismatch'],
+    ['key', 'pack_mismatch'],
+    ['producer', 'build_mismatch'],
+    ['image', 'configuration_mismatch'],
+    ['planSha256', 'configuration_mismatch'],
+    ['verifierHash', 'configuration_mismatch'],
+    ['vendorTreeHash', 'configuration_mismatch'],
+    ['rules', 'configuration_mismatch'],
+    ['sandbox', 'configuration_mismatch'],
+    ['tools', 'configuration_mismatch'],
+    ['acceptance', 'contestant_hash_unverified'],
+  ])('preserves %s with %s', (kind, reason) => {
+    const f = modelFixture();
+    if (kind === 'grader') {
+      for (const g of f.snapshot.grades.filter((g) =>
+        f.snapshot.runs.some((r) => r.id === g.runId && r.experimentId === f.b.exp.id),
+      ))
+        g.graderBuild = 'other-build';
+    } else
+      replaceReportPlan(f, f.b.exp.id, (p) => {
+        if (kind === 'judge') p.cohort.judge.policyHash = sha256('other-judge');
+        else if (kind === 'key') p.pack.keyHash = sha256('other-key');
+        else if (kind === 'producer') p.cohort.producer.build = 'other-build';
+        else if (kind === 'rules') p.runtime.contestant.provider.rulesContent = 'different rules';
+        else if (kind === 'sandbox') p.runtime.images.sandbox = 'other-image';
+        else if (kind === 'tools') {
+          p.runtime.contestant.transportPolicy.toolsOff = true;
+          p.cohort.transport.toolPolicyHash = sha256(
+            canonicalJson(p.runtime.contestant.transportPolicy),
+          );
+        } else if (kind === 'acceptance')
+          p.cohort.transport.acceptanceHash = sha256('other-acceptance');
+        else {
+          (
+            f.spec.retainedPlans.find((e) => e.experimentId === f.b.exp.id)!.composition as any
+          ).verifier[kind] = sha256('other-verifier');
+          if (kind === 'image')
+            p.cohort.images.verifier = (
+              f.spec.retainedPlans.find((e) => e.experimentId === f.b.exp.id)!.composition as any
+            ).verifier.image;
+          if (kind === 'verifierHash')
+            p.cohort.implementation.verifierHash = (
+              f.spec.retainedPlans.find((e) => e.experimentId === f.b.exp.id)!.composition as any
+            ).verifier.verifierHash;
+        }
+        p.cohort.compositionHash = sha256(
+          canonicalJson(
+            f.spec.retainedPlans.find((e) => e.experimentId === f.b.exp.id)!.composition,
+          ),
+        );
+      });
+    expect(calculateReport(f.spec, f.snapshot).comparisons[0]!.reasons).toContain(reason);
+  });
+  it('refuses any unknown served model, including an excluded run', () => {
+    const f = modelFixture();
+    const run = f.snapshot.runs.find((r) => r.experimentId === f.b.exp.id)!;
+    run.result!.servedModel = null;
+    expect(calculateReport(f.spec, f.snapshot).comparisons[0]!.reasons).toContain('model_mismatch');
+    run.result!.exclusions.push('environment_unverifiable');
+    expect(calculateReport(f.spec, f.snapshot).comparisons[0]!.reasons).toContain('model_mismatch');
+  });
+  it('pins existing effort JSON and text bytes', () => {
+    ids.next = 0;
+    const f = reportFixture();
+    const report = calculateReport(f.spec, f.snapshot);
+    expect([sha256(canonicalReport(report)), sha256(renderBenchmarkReport(report, false))]).toEqual(
+      [
+        '9057547d70b03756a993a0a91558b06d73a337cbc6e96a9b275fdd31886d9df2',
+        '01aef440228241a98001fe2b137437ccc73525a452621a67508b3c9665c1dc4f',
+      ],
+    );
   });
 });

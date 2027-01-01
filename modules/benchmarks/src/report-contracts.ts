@@ -13,7 +13,7 @@ const document = z.record(z.string(), z.json());
 export const reportSpecSchema = z
   .strictObject({
     schemaVersion: z.literal(1),
-    axis: z.literal('effort'),
+    axis: z.enum(['effort', 'model']),
     arms: z
       .array(z.uuid().transform((s) => s.toLowerCase()))
       .min(1)
@@ -87,6 +87,7 @@ export type ComparisonReason =
   | 'retained_plan_invalid'
   | 'composition_evidence_missing'
   | 'composition_evidence_invalid'
+  | 'contestant_hash_unverified'
   | 'pack_mismatch'
   | 'build_mismatch'
   | 'judge_mismatch'

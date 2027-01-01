@@ -21,49 +21,60 @@ describe('bench report', () => {
     expect(openStore).not.toHaveBeenCalled();
     expect(stderr).toHaveBeenCalled();
   });
-  it.each([false, true])('renders text/json (%s) using only one store snapshot', async (json) => {
-    const f = reportFixture();
-    const root = tempDir();
-    const file = path.join(root, 'report.json');
-    writeFileSync(file, JSON.stringify(f.spec));
-    const readReportSnapshot = vi.fn(async () => f.snapshot);
-    const close = vi.fn(async () => {});
-    const openStore = vi.fn(async () => ({ store: { readReportSnapshot }, close }));
-    const forbidden = {
-      openRunRuntime: vi.fn(),
-      readSecret: vi.fn(),
-      loadReplay: vi.fn(),
-      recoverResources: vi.fn(),
-      runtimePins: { docker: vi.fn() },
-    };
-    const lines: string[] = [];
-    expect(
-      await runBenchCommand(['report', '--spec', file, ...(json ? ['--json'] : [])], {
-        ...forbidden,
-        openStore: openStore as any,
-        stdout: (line) => lines.push(line),
-      }),
-    ).toBe(0);
-    expect(openStore).toHaveBeenCalledTimes(1);
-    expect(readReportSnapshot).toHaveBeenCalledTimes(1);
-    expect(close).toHaveBeenCalledTimes(1);
-    for (const fn of [
-      forbidden.openRunRuntime,
-      forbidden.readSecret,
-      forbidden.loadReplay,
-      forbidden.recoverResources,
-      forbidden.runtimePins.docker,
-    ])
-      expect(fn).not.toHaveBeenCalled();
-    if (json) {
-      const result = JSON.parse(lines.join('\n'));
-      expect(result.analysisVersion).toBe('benchmark-report-v1');
-      expect(result.cells).toHaveLength(3);
-    } else {
-      expect(lines.join('\n')).toContain('no difference detected at this budget');
-      expect(lines.join('\n')).toContain('recorded CLI duration');
-    }
-  });
+  it.each([
+    { json: false, axis: 'effort' },
+    { json: true, axis: 'effort' },
+    { json: false, axis: 'model' },
+    { json: true, axis: 'model' },
+  ] as const)(
+    'renders $axis text/json ($json) using only one store snapshot',
+    async ({ json, axis }) => {
+      const f = reportFixture();
+      f.spec.axis = axis;
+      const root = tempDir();
+      const file = path.join(root, 'report.json');
+      writeFileSync(file, JSON.stringify(f.spec));
+      const readReportSnapshot = vi.fn(async () => f.snapshot);
+      const close = vi.fn(async () => {});
+      const openStore = vi.fn(async () => ({ store: { readReportSnapshot }, close }));
+      const forbidden = {
+        openRunRuntime: vi.fn(),
+        readSecret: vi.fn(),
+        loadReplay: vi.fn(),
+        recoverResources: vi.fn(),
+        runtimePins: { docker: vi.fn() },
+      };
+      const lines: string[] = [];
+      expect(
+        await runBenchCommand(['report', '--spec', file, ...(json ? ['--json'] : [])], {
+          ...forbidden,
+          openStore: openStore as any,
+          stdout: (line) => lines.push(line),
+        }),
+      ).toBe(0);
+      expect(openStore).toHaveBeenCalledTimes(1);
+      expect(readReportSnapshot).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(1);
+      for (const fn of [
+        forbidden.openRunRuntime,
+        forbidden.readSecret,
+        forbidden.loadReplay,
+        forbidden.recoverResources,
+        forbidden.runtimePins.docker,
+      ])
+        expect(fn).not.toHaveBeenCalled();
+      if (json) {
+        const result = JSON.parse(lines.join('\n'));
+        expect(result.analysisVersion).toBe('benchmark-report-v1');
+        expect(result.axis).toBe(axis);
+        expect(result.cells).toHaveLength(3);
+      } else {
+        expect(lines.join('\n')).toContain('Benchmark ' + axis + ' comparison');
+        expect(lines.join('\n')).toContain('no difference detected at this budget');
+        expect(lines.join('\n')).toContain('recorded CLI duration');
+      }
+    },
+  );
   it('rejects malformed or duplicate specification fields offline and closes on snapshot failure', async () => {
     const root = tempDir();
     const file = path.join(root, 'report.json');

@@ -68,11 +68,15 @@ const fmt = (n: number | null) => (n === null ? 'unknown' : String(Math.round(n 
 /** Text and JSON share exactly one safe DTO; no stored body is rendered. */
 export function renderBenchmarkReport(report: BenchmarkReport, json: boolean): string {
   if (json) return canonicalReport(report);
-  const lines = [`Benchmark effort comparison (${report.analysisVersion})`, ...report.assumptions];
+  const lines = [
+    `Benchmark ${report.axis} comparison (${report.analysisVersion})`,
+    ...report.assumptions,
+  ];
   for (const c of report.cells) {
     lines.push(
       `\nExperiment ${c.experimentId} / cell ${c.cellId} / unit ${c.unitId}`,
       `Model ${c.model ?? 'unknown'}; served ${c.servedModels.join(', ') || 'unknown'}; CLI ${c.cli ?? 'unknown'} ${c.cliVersion ?? 'unknown'}; effort ${c.effort} (${c.effortSource})`,
+      ...(c.contestant ? [`Contestant ${JSON.stringify(c.contestant)}`] : []),
       `Pack ${c.pack.packId}; input ${c.pack.inputHash}; key ${c.pack.keyHash}; cohort ${c.cohortHash}`,
       `Recorded effort ${JSON.stringify(c.actualEffort)}; coverage ${c.actualEffortCoverage.known}/${c.actualEffortCoverage.observations}; served-model coverage ${c.servedModelCoverage.known}/${c.servedModelCoverage.observations}`,
       `Score ${fmt(c.mean)}; eligible ${c.n}/${c.planned}; interval ${c.interval ? `[${fmt(c.interval.lower)}, ${fmt(c.interval.upper)}]` : `unavailable: ${c.intervalReasons.join(', ')}`}`,
@@ -97,7 +101,7 @@ export function renderBenchmarkReport(report: BenchmarkReport, json: boolean): s
   );
   for (const d of report.comparisons)
     lines.push(
-      `${d.a} -> ${d.b}: ${d.conclusion}; difference=${fmt(d.difference)}; floor=${fmt(d.floor)}; interval=${d.interval ? `[${fmt(d.interval.lower)}, ${fmt(d.interval.upper)}]` : 'unavailable'}; reasons=${d.reasons.join(', ') || 'none'}`,
+      `${d.a} -> ${d.b}: ${d.conclusion}; difference=${fmt(d.difference)}; floor=${fmt(d.floor)}; interval=${d.interval ? `[${fmt(d.interval.lower)}, ${fmt(d.interval.upper)}]` : 'unavailable'}; reasons=${d.reasons.join(', ') || 'none'}${d.contestantHashDifferences?.length ? `; unverified hashes=${d.contestantHashDifferences.join(', ')}` : ''}`,
     );
   lines.push(
     `Calibration overhead (distinct observation ids) ${JSON.stringify(report.calibration)}`,

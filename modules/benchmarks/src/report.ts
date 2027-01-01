@@ -2,7 +2,14 @@ import type { GradeRow, RunRow } from './store.js';
 import type { JudgeObservationRow } from './judge-store.js';
 import { gradeHeadIdentity, GradeHeadAmbiguous, resolveGradeHead } from './grade-head.js';
 import { sha256, JsonLimitError } from './pack-codec.js';
-import { array, record, json, comparisonReasons } from './report-compatibility.js';
+import {
+  array,
+  record,
+  json,
+  comparisonReasons,
+  contestantHashDifferences,
+  reportPlanEvidence,
+} from './report-compatibility.js';
 import {
   parseReportSpec,
   ReportRefusal,
@@ -420,7 +427,38 @@ export function calculateReport(
             )
           : cellObservations.filter((o) => o.kind === 'calibration');
         const judged = currentGrades.map((g) => record(record(g.breakdown.coverage).judged));
+        const evidence = spec.retainedPlans.find((e) => e.experimentId === exp.id);
+        const plan = record(evidence?.plan);
+        const valid =
+          spec.axis === 'model' &&
+          !reportPlanEvidence(exp, spec).reasons.some((r) =>
+            [
+              'retained_plan_missing',
+              'retained_plan_invalid',
+              'composition_evidence_invalid',
+            ].includes(r),
+          );
+        const runtime = record(valid ? plan.runtime : null);
+        const contestant = record(runtime.contestant);
+        const text = (value: unknown) => (typeof value === 'string' ? value : null);
         return {
+          ...(spec.axis === 'model'
+            ? {
+                contestant: {
+                  providerRef: text(valid ? plan.providerRef : null),
+                  provider: Object.fromEntries(
+                    ['id', 'name', 'cli', 'model', 'cliVersion', 'effortLevel', 'authMode'].map(
+                      (key) => [key, text(provider[key])],
+                    ),
+                  ),
+                  runtimeTransport: text(runtime.transport),
+                  transportPolicy: {
+                    model: text(record(contestant.transportPolicy).model),
+                    effort: text(record(contestant.transportPolicy).effort),
+                  },
+                },
+              }
+            : {}),
           id: sha256(json({ experimentId: exp.id, cohortHash: exp.cohortHash, cell })),
           experimentId: exp.id,
           cellId: cell.id,
@@ -601,19 +639,24 @@ export function calculateReport(
     const out = new Set(comparisonReasons(expFor(a.experimentId), expFor(b.experimentId), spec));
     if (a.unitId !== b.unitId) out.add('unit_mismatch');
     if (
-      a.model !== b.model ||
-      json(a.servedModels) !== json(b.servedModels) ||
-      a.servedModels.length !== 1 ||
-      a.servedModelCoverage.known < a.n ||
-      b.servedModelCoverage.known < b.n
+      (spec.axis === 'effort' &&
+        (a.model !== b.model ||
+          json(a.servedModels) !== json(b.servedModels) ||
+          a.servedModels.length !== 1)) ||
+      (spec.axis === 'model' && (a.servedModels.length === 0 || b.servedModels.length === 0)) ||
+      a.servedModelCoverage.known <
+        (spec.axis === 'model' ? a.servedModelCoverage.observations : a.n) ||
+      b.servedModelCoverage.known <
+        (spec.axis === 'model' ? b.servedModelCoverage.observations : b.n)
     )
       out.add('model_mismatch');
     if (
-      a.cli === null ||
-      a.cli !== b.cli ||
-      a.cliVersion === null ||
-      b.cliVersion === null ||
-      a.cliVersion !== b.cliVersion
+      spec.axis === 'effort' &&
+      (a.cli === null ||
+        a.cli !== b.cli ||
+        a.cliVersion === null ||
+        b.cliVersion === null ||
+        a.cliVersion !== b.cliVersion)
     )
       out.add('cli_mismatch');
     const keys = (c: typeof a) => [...new Set(c.contributors.map((g) => g.keyHash))].sort();
@@ -646,6 +689,7 @@ export function calculateReport(
     a: string;
     b: string;
     comparable: boolean;
+    contestantHashDifferences?: string[];
     reasons: ComparisonReason[];
     difference: number | null;
     interval: ReportInterval | null;
@@ -674,6 +718,14 @@ export function calculateReport(
             a: a.id,
             b: b.id,
             comparable,
+            ...(spec.axis === 'model'
+              ? {
+                  contestantHashDifferences: contestantHashDifferences(
+                    expFor(a.experimentId),
+                    expFor(b.experimentId),
+                  ),
+                }
+              : {}),
             reasons: [...new Set(reasons)].sort(),
             difference,
             interval: uncertainty,
@@ -702,7 +754,7 @@ export function calculateReport(
     floorStatistic: spec.floor,
     assumptions: [
       'Exploratory 95% t intervals, pilot df=3, t=3.182.',
-      'Independent arm observations share the pilot variance proxy; transfer across effort is an assumption.',
+      `Independent arm observations share the pilot variance proxy; transfer across ${spec.axis} is an assumption.`,
       'Recorded CLI duration excludes total harness time.',
       'Unchanged cloud model aliases do not prove immutable weights.',
       'Legacy grades do not retain calibration observation ids; source provenance is reconstructed from same-experiment declarations.',
