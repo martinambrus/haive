@@ -181,15 +181,18 @@ function navigationControls(exec: typeof m.runnerExec) {
     expect(exec.mock.lastCall?.[2]).toMatchObject({ timeoutMs: 60_000 });
   });
 
-  it('keeps the document response when the page did not settle', async () => {
+  it('keeps the document response and real page errors when the page did not settle', async () => {
     exec.mockResolvedValueOnce({
       exitCode: 0,
       output: JSON.stringify({
         navigation: 'timeout',
         passed: false,
         httpStatus: 200,
-        consoleErrors: ['Navigation failed: Navigation timeout of 30000 ms exceeded'],
-        networkErrors: [],
+        consoleErrors: [
+          'Navigation failed: Navigation timeout of 30000 ms exceeded',
+          'script error',
+        ],
+        networkErrors: ['missing resource'],
       }),
     });
     const detected = await detect();
@@ -203,7 +206,10 @@ function navigationControls(exec: typeof m.runnerExec) {
     expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
       default: 'approve',
     });
-    expect((await rejectGate(detected)).runtimeErrors).toBe('');
+    const { runtimeErrors } = await rejectGate(detected);
+    expect(runtimeErrors).toContain('script error');
+    expect(runtimeErrors).toContain('missing resource');
+    expect(runtimeErrors).not.toContain('Navigation failed:');
   });
 
   it('keeps the desktop when the exec is killed by its limit', async () => {

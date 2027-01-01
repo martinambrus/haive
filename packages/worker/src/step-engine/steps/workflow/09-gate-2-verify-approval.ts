@@ -592,6 +592,8 @@ function liveBrowserAfterNavigation(
     return {
       ...desktop,
       probeStatus: 'unsettled',
+      consoleErrors: consoleErrors.filter((line) => !line.startsWith('Navigation failed: ')),
+      networkErrors,
       httpStatus: status,
       reason: status
         ? `The page returned HTTP ${status} but did not settle before the timeout. Verify it manually.`
