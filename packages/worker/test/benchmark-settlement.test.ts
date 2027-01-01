@@ -1,5 +1,6 @@
 import { observedVersionWithProbe } from '../src/benchmark/cli-version-probe.js';
 import { randomBytes } from 'node:crypto';
+import { buildModelIdentity } from '../src/queues/cli-exec/model-identity.js';
 import { describe, expect, it } from 'vitest';
 import type { CliTokenUsage, LivePriceRow } from '@haive/shared';
 import { runResultSchema, type RunResult } from '@haive/module-benchmarks/contracts';
@@ -942,4 +943,173 @@ describe('probed Antigravity settlement', () => {
       expect(result.exclusions.includes('version_mismatch')).toBe(version === '1.5.33');
     },
   );
+});
+
+describe('T836 Antigravity served labels', () => {
+  const id = 'gemini-4-neon-high';
+  const label = 'Gemini Neon (High)';
+  const price: LivePriceRow = {
+    ...row,
+    provider: 'antigravity',
+    modelKey: id,
+    source: 'manual',
+    rates: {
+      inputRate: 1,
+      outputRate: 2,
+      cacheReadRate: null,
+      cacheWriteRate: null,
+      cacheWrite1hRate: null,
+    },
+  };
+  function agy(labels = [label], requested: string | null = id) {
+    return ev({
+      requested: { model: id, version: null, effort: null },
+      provider: { name: 'antigravity', authMode: 'subscription', cacheTtl: '5m', chosen: price },
+      outcome: outcome({
+        modelIdentity: buildModelIdentity({
+          specRequested: requested,
+          antigravityLog: labels
+            .map((model) => `selected model override to backend: label="${model}"`)
+            .join('\n'),
+        }),
+        tokenUsage: usage({
+          inputTokens: 10,
+          outputTokens: 2,
+          totalTokens: 12,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+        }),
+        evidence: evidence({
+          models: labels.map((model) => ({ channel: 'label', model, source: 'antigravity-log' })),
+        }),
+      }),
+    });
+  }
+  it('resolves the measured label without reroute, preserving raw evidence', () => {
+    const input = agy();
+    const raw = structuredClone(input.outcome!.evidence!.models);
+    const result = settle(input);
+    expect(result.exclusions).not.toContain('reroute');
+    expect(result.servedModel).toBe(id);
+    expect(input.outcome!.evidence!.models).toEqual(raw);
+  });
+  it('prices the measured label as non-billable notional', () => {
+    expect(settle(agy()).cost).toMatchObject({
+      cost: { modelKey: id, costUsd: 14, billable: false },
+      billableUsd: null,
+      notionalUsd: 14,
+    });
+  });
+  it('keeps unmapped labels different and unpriced even beside an approved requested row', () => {
+    const result = settle(agy(['Gemini Helium (High)']));
+    expect(result.exclusions).toContain('reroute');
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none' },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+  });
+  it('includes all label observations in mixed-model detection and leaves the total unpriced', () => {
+    // Deliberately keep a mapped identity: independent label evidence must fence pricing too.
+    const input = agy();
+    input.outcome!.evidence!.models.push({
+      channel: 'label',
+      model: 'Gemini Helium (High)',
+      source: 'antigravity-log',
+    });
+    const result = settle(input);
+    expect(result.exclusions).toEqual(['mixed_model', 'reroute']);
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none', priceRowId: null },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+    expect(result.usage).not.toBeNull();
+    expect(result.admissionUsage?.usd).toBeNull();
+  });
+  it('leaves a rerouted Antigravity total unpriced even when the approved row matches served', () => {
+    const input = agy();
+    input.requested.model = 'other-requested-model';
+    const result = settle(input);
+    expect(result.exclusions).toContain('reroute');
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none' },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+  });
+  it('chains the current producer through settlement for mapped, unmapped, mixed, absent and unrequested labels', () => {
+    const cases = [
+      { labels: [label], requested: id, served: id, match: 'exact', exclusions: [], priced: true },
+      {
+        labels: ['Gemini Helium (High)'],
+        requested: id,
+        served: 'Gemini Helium (High)',
+        match: 'differs',
+        exclusions: ['reroute'],
+        priced: false,
+      },
+      {
+        labels: [label, 'Gemini Helium (High)'],
+        requested: id,
+        served: 'Gemini Helium (High)',
+        match: 'differs',
+        exclusions: ['mixed_model', 'reroute'],
+        priced: false,
+      },
+      { labels: [], requested: id, served: null, match: 'unknown', exclusions: [], priced: true },
+      {
+        labels: [label],
+        requested: null,
+        served: id,
+        match: 'unknown',
+        exclusions: [],
+        priced: true,
+      },
+    ];
+    for (const c of cases) {
+      const input = agy(c.labels, c.requested);
+      expect(input.outcome!.modelIdentity).toMatchObject({
+        requested: c.requested,
+        served: c.served,
+        match: c.match,
+      });
+      const result = check(settle(input));
+      expect(result.servedModel).toBe(c.served);
+      expect(result.exclusions).toEqual(c.exclusions);
+      expect(result.cost).toMatchObject({
+        cost: { source: c.priced ? 'manual' : 'none' },
+        billableUsd: null,
+        notionalUsd: c.priced ? 14 : null,
+      });
+    }
+  });
+  it('does not reroute a mapped label when the producer had no --model', () => {
+    const input = agy([label], null);
+    expect(input.outcome!.modelIdentity).toMatchObject({
+      requested: null,
+      served: id,
+      match: 'unknown',
+    });
+    expect(settle(input).exclusions).not.toContain('reroute');
+  });
+});
+
+it('an unknown Antigravity identity cannot match a verbatim request without label observations', () => {
+  const label = 'Gemini Helium (High)';
+  const input = ev({
+    requested: { model: label, version: null, effort: null },
+    provider: { name: 'antigravity', authMode: 'subscription', cacheTtl: '5m', chosen: null },
+    outcome: outcome({
+      modelIdentity: {
+        requested: label,
+        served: label,
+        source: 'antigravity-log',
+        match: 'unknown',
+        billed: [],
+      },
+      evidence: evidence({ models: [] }),
+    }),
+  });
+  expect(settle(input).exclusions).toContain('reroute');
 });

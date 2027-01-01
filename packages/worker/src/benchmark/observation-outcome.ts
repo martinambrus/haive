@@ -66,6 +66,7 @@ const OUTCOME_FIELDS: Record<string, (v: unknown) => boolean> = {
         served: orNull(str),
         billed: arrayOf(str),
         match: oneOf('exact', 'differs', 'unknown'),
+        rawLabels: optional(arrayOf(str)),
       }),
     ),
   ),

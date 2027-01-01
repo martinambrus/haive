@@ -892,6 +892,7 @@ export function createJudgePort(opts: JudgePortOptions): JudgePort {
       parts.outcome.modelIdentity?.served,
       profile.requestedModel,
       profile.servedModel,
+      profile.adapter,
     );
     const price =
       opts.priceLookup && modelKey !== null

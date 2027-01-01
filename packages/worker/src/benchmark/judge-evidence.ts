@@ -1,3 +1,4 @@
+import { resolveServedModel } from '@haive/shared';
 import {
   assertJudgeEligible,
   familyOf,
@@ -109,14 +110,17 @@ export function verifyJudgeIsolation(
   return ordered(found);
 }
 
-/** Distinct exact served model strings of the WHOLE transcript (every `served` entry of
- *  `evidence.models`, plus `modelIdentity.served`), never only the last one. */
-export function judgeServedModels(outcome: SettledOutcome | null): string[] {
+/** Distinct served ids across the whole transcript, including Antigravity's measured
+ *  labels and unresolved label evidence, plus the completion identity. */
+export function judgeServedModels(
+  outcome: SettledOutcome | null,
+  provider?: string | null,
+): string[] {
   if (!outcome) return [];
   const models = (outcome.evidence?.models ?? [])
-    .filter((m) => m.channel === 'served')
-    .map((m) => m.model);
-  const last = outcome.modelIdentity?.served ?? null;
+    .filter((m) => m.channel === 'served' || (provider === 'antigravity' && m.channel === 'label'))
+    .map((m) => resolveServedModel(provider, m.model)!);
+  const last = resolveServedModel(provider, outcome.modelIdentity?.served);
   if (last !== null) models.push(last);
   return [...new Set(models)];
 }
@@ -125,7 +129,7 @@ export function judgeServedModels(outcome: SettledOutcome | null): string[] {
  *  identity's served string when present, are the profile's servedModel: `match: differs` then
  *  only records that requested != served, which the profile pins on purpose. */
 function bindingHonoured(profile: JudgeProfile, outcome: SettledOutcome): boolean {
-  const models = judgeServedModels(outcome);
+  const models = judgeServedModels(outcome, profile.adapter);
   return models.length === 1 && models[0] === profile.servedModel;
 }
 
@@ -141,7 +145,7 @@ export function verifyJudgeIdentity(input: {
   eligibility: JudgeEligibilityInput;
 }): JudgeIdentityVerdict {
   const { profile, outcome, map } = input;
-  const observedModels = judgeServedModels(outcome);
+  const observedModels = judgeServedModels(outcome, profile.adapter);
   const refuse = (...violations: JudgeViolation[]): JudgeIdentityVerdict => ({
     ok: false,
     violations: ordered(violations),
@@ -422,7 +426,7 @@ export function settleJudge(
   const settled: JudgeResult['outcome'] =
     run.outcome === 'succeeded' ? (completed ? 'completed' : 'failed') : run.outcome;
 
-  const models = judgeServedModels(outcome);
+  const models = judgeServedModels(outcome, profile.adapter);
   const billed = new Set([
     ...(outcome?.evidence?.models ?? []).filter((m) => m.channel === 'billed').map((m) => m.model),
     ...(outcome?.modelIdentity?.billed ?? []),

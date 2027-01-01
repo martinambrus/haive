@@ -1015,6 +1015,22 @@ describe('E5 out files', () => {
     ];
     for (const d of bad) expect(() => parseOutcomeDocument(d, raw)).toThrow('outcome_invalid');
   });
+
+  it('checks raw Antigravity labels at the child boundary', () => {
+    const { outcome, evidence } = repOutcome();
+    const raw = Buffer.concat(evidence.raw.frames.map((f) => f.bytes));
+    const doc = JSON.parse(outcomeDocument(outcome, evidence));
+    const withLabels = (rawLabels: unknown) =>
+      JSON.stringify({
+        ...doc,
+        modelIdentity: { ...doc.modelIdentity, rawLabels },
+      });
+    expect(() => parseOutcomeDocument(withLabels(['Gemini Neon (High)']), raw)).not.toThrow();
+    expect(() => parseOutcomeDocument(withLabels([7]), raw)).toThrow('outcome_invalid');
+    expect(() => parseOutcomeDocument(withLabels('Gemini Neon (High)'), raw)).toThrow(
+      'outcome_invalid',
+    );
+  });
 });
 
 describe('E6 evidence', () => {

@@ -124,9 +124,9 @@ export interface CliTokenUsage {
  *  configured for `glm-5.2[1m]` was served `glm-5.3` by api.z.ai with no config
  *  change on our side. Recording only one of them cannot detect that.
  *
- *  `requested` and `served` are always stored VERBATIM. Only `match` applies any
- *  leniency, and only one kind: an endpoint that drops a trailing variant tag while
- *  naming the same model (`glm-5.3[1m]` answered as `glm-5.3`) counts as 'exact'.
+ *  Except for measured Antigravity label bindings (`rawLabels` keeps the original),
+ *  `requested` and `served` are stored VERBATIM. Only `match` applies leniency:
+ *  an endpoint that drops a trailing variant tag while naming the same model (`glm-5.3[1m]` answered as `glm-5.3`) counts as 'exact'.
  *  Nothing else is folded — not case, not other suffixes, and not two different
  *  tags (`[1m]` vs `[200k]` stays 'differs', since a different context variant is a
  *  real difference). A version change such as `glm-5.2` -> `glm-5.3` is always
@@ -136,7 +136,7 @@ export interface CliTokenUsage {
  *  packages/worker/test/model-report-discover.ts, which re-measures it):
  *    - claude-code / zai / ollama / muse / grok / openrouter: both channels.
  *    - gemini: `stats.models` keys (served only).
- *    - antigravity: a human LABEL scraped from its own --log-file, never an id.
+ *    - antigravity: --log-file labels resolved only through measured bindings.
  *    - codex: `exec --json` carries no model on any typed event (verified against a
  *      full 3.4 MB run). Its app-server names the requested model in `thread/start`
  *      and a served one only when it reroutes (`model/rerouted`), so `served` is
@@ -153,6 +153,10 @@ export interface ModelIdentity {
    *  only — grok reports `grok-4.6-build` here while serving `grok-4.6`, so this
    *  is NOT an identity source. */
   billed: string[];
+  /** Antigravity diagnostic labels in wire order, before resolution, from the retained
+   *  32 KiB tail of the diagnostic log. Absent on older rows and other providers; empty
+   *  when that tail named no model or no log was captured. */
+  rawLabels?: string[];
   /** Provenance of this record, so a reader can weigh it. Every value but
    *  'provider-config' means a CLI named the answering model; 'provider-config' means it
    *  did not, and only `requested` is known (amp, and codex unless it rerouted). Null when

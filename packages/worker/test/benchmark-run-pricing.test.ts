@@ -473,3 +473,27 @@ describe('pre-send pricing and envelopes', () => {
     expect(result.admissionUsage!.usd).toBeNull();
   });
 });
+
+it('T836 approves the measured Antigravity key, keeps unknown labels unapproved and provider scope intact', async () => {
+  const w = world();
+  w.plan.runtime!.contestant.provider.name = 'antigravity';
+  w.plan.runtime!.contestant.provider.model = 'gemini-4-neon-high';
+  w.plan.runtime!.contestant.servedModel = 'Gemini Neon (High)';
+  w.rows.mockImplementation(async (_db, provider, modelKey) => [
+    {
+      id: 'agy-price',
+      provider: provider as 'antigravity',
+      modelKey,
+      source: 'manual',
+      effectiveFrom: new Date(0),
+      rates,
+    },
+  ]);
+  expect(await w.pricing.check('contestant')).toMatchObject({ ok: true });
+  expect(w.rows).toHaveBeenCalledWith(expect.anything(), 'antigravity', 'gemini-4-neon-high');
+  expect(await w.pricing.chosen('antigravity', 'Gemini Neon (High)')).toMatchObject({
+    id: 'agy-price',
+  });
+  expect(await w.pricing.chosen('antigravity', 'Gemini Helium (High)')).toBeNull();
+  expect(await w.pricing.chosen('gemini', 'Gemini Neon (High)')).toBeNull();
+});

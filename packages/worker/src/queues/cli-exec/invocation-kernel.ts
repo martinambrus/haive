@@ -426,8 +426,17 @@ async function executeKernelBody(
     }
   }
   if (result.transportPolicy) holder.record = result.transportPolicy;
-  if (sinks.model && result.capturedLog) {
-    for (const model of parseAntigravityModelLabels(result.capturedLog))
+  const antigravityLabels = parseAntigravityModelLabels(result.capturedLog ?? '');
+  if (outputFormat === 'antigravity-stream-json' && antigravityLabels.length === 0) {
+    log.warn(
+      { invocationId },
+      result.capturedLog == null
+        ? 'Antigravity run captured no diagnostic log, so no model label was examined'
+        : 'Antigravity log tail has no model label; the VOLATILE label pattern may no longer match, or the label left the retained tail',
+    );
+  }
+  if (sinks.model) {
+    for (const model of antigravityLabels)
       sinks.model({ channel: 'label', model, source: 'antigravity-log' });
   }
   const streamLog = streamBuf.toString();
@@ -453,6 +462,8 @@ async function executeKernelBody(
   // spec-derived value is the fallback for CLIs whose output names no model at all
   // (codex names it only in its own argv; amp not at all).
   const specRequestedModel = requestedFromSpec(mergedSpec);
+  const antigravityLog =
+    result.capturedLog ?? (outputFormat === 'antigravity-stream-json' ? '' : null);
   const modelIdentityFrom = (
     extra: Omit<ModelIdentityInput, 'specRequested'> = {},
   ): ModelIdentity | null => buildModelIdentity({ specRequested: specRequestedModel, ...extra });
@@ -621,7 +632,7 @@ async function executeKernelBody(
         // antigravity's init event names none either; its --log-file is the one
         // place it does. `capturedLog` is set by that adapter alone, so both of
         // these are no-ops on the codex path.
-        modelIdentity: modelIdentityFrom({ antigravityLog: result.capturedLog ?? null }),
+        modelIdentity: modelIdentityFrom({ antigravityLog }),
         // The tally over codex's completed items or antigravity's tool steps.
         toolUsage: jsonlCollector.getToolUsage(),
         ...persisted,
@@ -642,7 +653,7 @@ async function executeKernelBody(
         `${jsonlCliName} emitted no agent message`,
       tokenUsage,
       requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
-      modelIdentity: modelIdentityFrom({ antigravityLog: result.capturedLog ?? null }),
+      modelIdentity: modelIdentityFrom({ antigravityLog }),
       toolUsage: jsonlCollector.getToolUsage(),
       ...persisted,
       cleanTranscript: withoutModelProse(persisted.cleanTranscript),
@@ -865,7 +876,7 @@ async function executeKernelBody(
     // model, and then only as a human label ("Gemini 3.7 Flash (High)").
     modelIdentity: modelIdentityFrom({
       stream: collector.getModelIdentity(),
-      antigravityLog: result.capturedLog ?? null,
+      antigravityLog,
     }),
     // Both stream-json branches returned above, so the collector saw zero events here.
     toolUsage: unobservedToolUsage('stream'),

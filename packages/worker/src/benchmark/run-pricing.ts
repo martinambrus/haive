@@ -1,5 +1,10 @@
 import type { Database } from '@haive/database';
-import { canonicalModelKey, type LivePriceRow, type CliProviderName } from '@haive/shared';
+import {
+  canonicalModelKey,
+  resolveServedModel,
+  type LivePriceRow,
+  type CliProviderName,
+} from '@haive/shared';
 import {
   chooseLivePrice,
   loadFeedGate,
@@ -30,13 +35,13 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
     role: PriceRole = 'contestant',
   ): Promise<LivePriceRow | null> {
     const approved = approvals.get(role);
-    const key = canonicalModelKey(model);
+    const key = canonicalModelKey(resolveServedModel(provider, model));
     return approved?.provider === provider && key !== null && approved.keys.includes(key)
       ? structuredClone(approved.row)
       : null;
   }
   async function lookup(provider: string, model: string | null): Promise<LivePriceRow | null> {
-    const key = canonicalModelKey(model);
+    const key = canonicalModelKey(resolveServedModel(provider, model));
     if (key === null) return null;
     let stopped = false;
     const result = await within(async () => {
@@ -67,7 +72,7 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
       ? runtime.contestant.provider.model
       : runtime.judge.profile.requestedModel;
     const served = contestant ? runtime.contestant.servedModel : runtime.judge.profile.servedModel;
-    const model = benchmarkModelKey(served, requested);
+    const model = benchmarkModelKey(served, requested, null, provider);
     const row = await lookup(provider, model);
     const bounded =
       plan.admission.aggregate.usd !== null || (!contestant && plan.admission.judge.usd !== null);
@@ -101,7 +106,7 @@ export function createRunPricing(db: Database, plan: BenchPlan, deps: RunPricing
     if (usable && row && model !== null)
       approvals.set(role, {
         provider,
-        keys: [model, benchmarkModelKey(null, requested)].filter(
+        keys: [model, benchmarkModelKey(null, requested, null, provider)].filter(
           (key): key is string => key !== null,
         ),
         row: structuredClone(row),

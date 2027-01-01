@@ -1,6 +1,7 @@
 import {
   CLI_PROVIDER_CATALOG,
   canonicalModelKey,
+  resolveServedModel,
   computeInvocationCost,
   inputIncludesCache,
   resolveCostDecision,
@@ -30,13 +31,21 @@ export function calculateInvocationCost(input: {
   cacheTtl: CacheTtl;
   chosen: LivePriceRow | null;
 }): InvocationCost | null {
-  const { tokenUsage, authMode, cacheTtl, chosen } = input;
+  const { tokenUsage, authMode, cacheTtl } = input;
   const providerName =
     input.providerName && input.providerName in CLI_PROVIDER_CATALOG
       ? (input.providerName as CliProviderName)
       : null;
   if (!tokenUsage || !providerName) return null;
-  const modelKey = canonicalModelKey(input.modelKey);
+  const modelKey = canonicalModelKey(resolveServedModel(providerName, input.modelKey));
+  // Benchmark approvals may name the requested model; they cannot price a different served model.
+  const chosen =
+    providerName === 'antigravity' &&
+    input.chosen &&
+    (canonicalModelKey(input.chosen.modelKey) !== modelKey ||
+      (input.chosen.provider !== null && input.chosen.provider !== providerName))
+      ? null
+      : input.chosen;
   const reportedCostUsd =
     typeof tokenUsage.costUsd === 'number' && Number.isFinite(tokenUsage.costUsd)
       ? tokenUsage.costUsd
