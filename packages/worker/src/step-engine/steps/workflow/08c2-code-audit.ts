@@ -92,8 +92,9 @@ export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
   });
   // Repair can close a cut list before its first entry. Check after selection so an
   // earlier clean draft cannot stand in for the final report.
-  if (!selected || (selected.repaired && !selected.findings.length)) return null;
-  return selected.findings
+  if (!selected) return null;
+  if (!selected.findings.length) return selected.repaired ? null : [];
+  const findings = selected.findings
     .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
     .map((f) => ({
       // Advisory step: an unrecognised severity lands on medium, never on the
@@ -104,6 +105,8 @@ export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
       issue: typeof f.issue === 'string' ? f.issue : undefined,
       fix: typeof f.fix === 'string' ? f.fix : undefined,
     }));
+  // Keep mixed reports intact when at least one entry can be recorded as a finding.
+  return findings.some((f) => f.issue?.trim()) ? findings : null;
 }
 
 export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {

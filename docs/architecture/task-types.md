@@ -429,7 +429,8 @@ and `findings: []`. Gate 2 shows INCOMPLETE and defaults to Reject even with ful
 coverage. Task history warns that the report could not be read. The `incomplete` boolean
 is optional in `haive.code-audit@1`. An empty list leaves it absent only if the parser
 read the report without repair, as it does for the bypass stub. Repair can close a
-truncated list before its first finding.
+truncated list before its first finding. A nonempty list must contain at least one
+entry with nonblank `issue` text. If it does, 08c2 keeps the findings even after repair.
 
 ## Discovery and requirements data roles
 

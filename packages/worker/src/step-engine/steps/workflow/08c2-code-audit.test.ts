@@ -13,6 +13,11 @@ describe('08c2 change-set guard', () => {
     ['quoted JSON', '```json\n{"name":"example"}\n```', true],
     ['cut before the first finding', '{"findings":[', true],
     ['repaired empty report after a clean draft', '{"findings":[]}\n{"findings":[],}', true],
+    ['string findings', '{"findings":["src/a.ts drops the row"]}', true],
+    ['missing issue', '{"findings":[{"path":"src/a.ts"}]}', true],
+    ['blank issue', '{"findings":[{"issue":"   "}]}', true],
+    ['non-text issue', '{"findings":[{"issue":42}]}', true],
+    ['unusable report after a clean draft', '{"findings":[]}\n{"findings":[null]}', true],
     ['empty report', '{"findings":[]}', false],
     ['bypass', codeAuditStep.llm!.bypassStub!({} as never), false],
   ] as const)('audit readability for %s', async (_case, llmOutput, incomplete) => {
