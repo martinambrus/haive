@@ -46,28 +46,30 @@ function identity(result: Awaited<ReturnType<typeof capture>>) {
     antigravityLog: evidence === undefined ? result.capturedLog : (evidence ?? ''),
   });
 }
-it('retains the mapped model before 33000+ later characters, with the original diagnostic tail', async () => {
-  const log = label('Gemini Neon (High)') + 'later diagnostic line\n'.repeat(1600);
-  const result = await capture(log);
-  expect(result.capturedLog).toBe(log.slice(-32768));
+// A small injected tail stands in for the production 32 KiB one (pinned below).
+const tailLimit = 64;
+const later = 'later diagnostic line\n'.repeat(4);
+it('retains the mapped model before the tail cut, with the original diagnostic tail', async () => {
+  const log = label('Gemini Neon (High)') + later;
+  const result = await capture(log, { captureLogLimits: { tailLimit } });
+  expect(result.capturedLog).toBe(log.slice(-tailLimit));
+  expect(result.capturedLog).not.toContain('label=');
   expect(identity(result)).toMatchObject({ served: 'gemini-4-neon-high', match: 'exact' });
 });
 it('counts two distinct models across the tail cut', async () => {
   const result = await capture(
-    label('Gemini Helium (High)') +
-      'later diagnostic line\n'.repeat(1600) +
-      label('Gemini Neon (High)'),
+    label('Gemini Helium (High)') + later + label('Gemini Neon (High)'),
+    { captureLogLimits: { tailLimit } },
   );
+  expect(result.capturedLog).not.toContain('Helium');
   expect(identity(result)).toMatchObject({
     rawLabels: ['Gemini Helium (High)', 'Gemini Neon (High)'],
     match: 'differs',
   });
 });
 it('keeps absent identity unknown', async () => {
-  expect(identity(await capture('no model\n'.repeat(4000)))).toMatchObject({
-    served: null,
-    match: 'unknown',
-  });
+  const result = await capture('no model\n'.repeat(10), { captureLogLimits: { tailLimit } });
+  expect(identity(result)).toMatchObject({ served: null, match: 'unknown' });
 });
 it.each([
   ['count', label('Gemini Neon (High)') + label('Gemini Helium (High)'), { maxIdentityLines: 1 }],
