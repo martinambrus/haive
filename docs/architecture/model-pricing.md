@@ -121,7 +121,16 @@ the request. Unknown labels remain raw evidence and cannot fall back to the requ
 model's price. Production completion, benchmark settlement and benchmark price approvals
 share the resolver and served-first precedence. Rows must match the resolved model and
 provider; an Antigravity label never borrows a Gemini rate. Subscription amounts stay
-non-billable notional; an unavailable rate stays unpriced (`source: 'none'`).
+non-billable notional; an unavailable rate stays unpriced (`source: 'none'`). All
+production labels survive as optional `model_identity.rawLabels` in the existing
+jsonb; old rows need no backfill. Every label is inspected before selecting `served`:
+an unresolved label takes precedence, otherwise a differing resolved id does.
+Production refuses rates when any label is unresolved or the resolved ids differ,
+even if an unresolved label happens to equal a price key.
+Benchmark settlement records mixed or rerouted Antigravity totals as unpriced,
+with null billable/notional amounts: aggregate usage has no per-model split that
+would justify applying one label's rate. A mapped label without `--model` does not
+itself prove a reroute.
 
 One arithmetic trap: Anthropic-shaped usage reports `input_tokens` EXCLUSIVE of the cache buckets, while codex and gemini report it INCLUSIVE of the cached prefix (`INPUT_INCLUDES_CACHE_PROVIDERS`). Pricing those two without subtracting charges cached tokens at the full input rate. Separately, cache-WRITE rates are frequently absent from the feeds, which costs nothing in practice: MEASURED, only claude-code (which uses its reported cost anyway) and amp (subscription) ever report cache-creation tokens — 0 across 6,204 invocations for every other provider.
 

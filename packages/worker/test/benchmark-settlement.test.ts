@@ -1,5 +1,6 @@
 import { observedVersionWithProbe } from '../src/benchmark/cli-version-probe.js';
 import { randomBytes } from 'node:crypto';
+import { buildModelIdentity } from '../src/queues/cli-exec/model-identity.js';
 import { describe, expect, it } from 'vitest';
 import type { CliTokenUsage, LivePriceRow } from '@haive/shared';
 import { runResultSchema, type RunResult } from '@haive/module-benchmarks/contracts';
@@ -960,18 +961,17 @@ describe('T836 Antigravity served labels', () => {
       cacheWrite1hRate: null,
     },
   };
-  function agy(labels = [label]) {
+  function agy(labels = [label], requested: string | null = id) {
     return ev({
       requested: { model: id, version: null, effort: null },
       provider: { name: 'antigravity', authMode: 'subscription', cacheTtl: '5m', chosen: price },
       outcome: outcome({
-        modelIdentity: {
-          requested: id,
-          served: labels[0]!,
-          billed: [],
-          source: 'antigravity-log',
-          match: 'differs',
-        },
+        modelIdentity: buildModelIdentity({
+          specRequested: requested,
+          antigravityLog: labels
+            .map((model) => `selected model override to backend: label="${model}"`)
+            .join('\n'),
+        }),
         tokenUsage: usage({
           inputTokens: 10,
           outputTokens: 2,
@@ -1009,8 +1009,89 @@ describe('T836 Antigravity served labels', () => {
       notionalUsd: null,
     });
   });
-  it('includes all label observations in mixed-model detection', () => {
-    expect(settle(agy([label, 'Gemini Helium (High)'])).exclusions).toContain('mixed_model');
+  it('includes all label observations in mixed-model detection and leaves the total unpriced', () => {
+    // Deliberately keep a mapped identity: independent label evidence must fence pricing too.
+    const input = agy();
+    input.outcome!.evidence!.models.push({
+      channel: 'label',
+      model: 'Gemini Helium (High)',
+      source: 'antigravity-log',
+    });
+    const result = settle(input);
+    expect(result.exclusions).toEqual(['mixed_model', 'reroute']);
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none', priceRowId: null },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+    expect(result.usage).not.toBeNull();
+    expect(result.admissionUsage?.usd).toBeNull();
+  });
+  it('leaves a rerouted Antigravity total unpriced even when the approved row matches served', () => {
+    const input = agy();
+    input.requested.model = 'other-requested-model';
+    const result = settle(input);
+    expect(result.exclusions).toContain('reroute');
+    expect(result.cost).toMatchObject({
+      cost: { source: 'none' },
+      billableUsd: null,
+      notionalUsd: null,
+    });
+  });
+  it('chains the current producer through settlement for mapped, unmapped, mixed, absent and unrequested labels', () => {
+    const cases = [
+      { labels: [label], requested: id, served: id, match: 'exact', exclusions: [], priced: true },
+      {
+        labels: ['Gemini Helium (High)'],
+        requested: id,
+        served: 'Gemini Helium (High)',
+        match: 'differs',
+        exclusions: ['reroute'],
+        priced: false,
+      },
+      {
+        labels: [label, 'Gemini Helium (High)'],
+        requested: id,
+        served: 'Gemini Helium (High)',
+        match: 'differs',
+        exclusions: ['mixed_model', 'reroute'],
+        priced: false,
+      },
+      { labels: [], requested: id, served: null, match: 'unknown', exclusions: [], priced: true },
+      {
+        labels: [label],
+        requested: null,
+        served: id,
+        match: 'unknown',
+        exclusions: [],
+        priced: true,
+      },
+    ];
+    for (const c of cases) {
+      const input = agy(c.labels, c.requested);
+      expect(input.outcome!.modelIdentity).toMatchObject({
+        requested: c.requested,
+        served: c.served,
+        match: c.match,
+      });
+      const result = check(settle(input));
+      expect(result.servedModel).toBe(c.served);
+      expect(result.exclusions).toEqual(c.exclusions);
+      expect(result.cost).toMatchObject({
+        cost: { source: c.priced ? 'manual' : 'none' },
+        billableUsd: null,
+        notionalUsd: c.priced ? 14 : null,
+      });
+    }
+  });
+  it('does not reroute a mapped label when the producer had no --model', () => {
+    const input = agy([label], null);
+    expect(input.outcome!.modelIdentity).toMatchObject({
+      requested: null,
+      served: id,
+      match: 'unknown',
+    });
+    expect(settle(input).exclusions).not.toContain('reroute');
   });
 });
 

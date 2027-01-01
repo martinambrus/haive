@@ -72,6 +72,12 @@ remains unknown/different and cannot match a requested id merely by agreeing wit
 text. Resolved served ids drive `servedModel`, settlement costs, both execution ports
 and price approvals. Served-first precedence remains; a mismatched approved price is
 refused, unknown labels stay unpriced, and subscription prices are notional.
+Mixed-model or rerouted Antigravity totals also stay unpriced (`source: 'none'`,
+null `billableUsd` and `notionalUsd`), even if the approved rate matches one observed
+model: aggregate tokens cannot be attributed across models. Usage and raw evidence
+remain available. Settlement consumes the current producer shape (resolved `served`,
+optional `rawLabels`); a correctly mapped run with no `--model` is not a reroute.
+Absent labels retain requested-model pricing precedence.
 
 ## Read API
 

@@ -204,6 +204,7 @@ export const tasks = pgTable(
       requested: string | null;
       served: string | null;
       billed: string[];
+      rawLabels?: string[];
       source:
         | 'stream-json'
         | 'gemini-stats'
@@ -1131,6 +1132,7 @@ export const cliInvocations = pgTable(
       requested: string | null;
       served: string | null;
       billed: string[];
+      rawLabels?: string[];
       source:
         | 'stream-json'
         | 'gemini-stats'

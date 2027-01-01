@@ -67,7 +67,14 @@ export async function resolveInvocationCost(
   const modelKey = costModelKey(modelIdentity, provider?.model, providerName);
 
   const cacheTtl = await resolveCacheTtl(providerName, authMode);
-  const candidates = modelKey ? await loadLivePrices(db, providerName, modelKey) : [];
+  const rawLabels = modelIdentity?.rawLabels ?? [];
+  const resolvedLabels = rawLabels.map((label) => resolveServedModel(providerName, label));
+  const ambiguousLabels =
+    providerName === 'antigravity' &&
+    (rawLabels.some((label, index) => resolvedLabels[index] === label) ||
+      new Set(resolvedLabels).size > 1);
+  const candidates =
+    modelKey && !ambiguousLabels ? await loadLivePrices(db, providerName, modelKey) : [];
   const feedGate = await loadFeedGate(db, providerName);
   const chosen = chooseLivePrice(candidates, feedGate);
 

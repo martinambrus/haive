@@ -127,7 +127,12 @@ function knownSuccess(o: SettledOutcome): boolean {
 function servedModels(o: SettledOutcome, provider: string | null): string[] {
   return [
     ...new Set(
-      (o.evidence?.models ?? [])
+      [
+        ...(o.evidence?.models ?? []),
+        ...(provider === 'antigravity'
+          ? (o.modelIdentity?.rawLabels ?? []).map((model) => ({ channel: 'label', model }))
+          : []),
+      ]
         .filter(
           (m) => m.channel === 'served' || (provider === 'antigravity' && m.channel === 'label'),
         )
@@ -153,19 +158,18 @@ function derivedExclusions(e: SettlementEvidence, o: SettledOutcome): Set<Exclus
       o.modelIdentity?.source === 'antigravity-log' &&
       identityServed !== null &&
       identityServed === o.modelIdentity.served &&
-      o.modelIdentity.match === 'unknown') ||
+      o.modelIdentity.match === 'unknown' &&
+      (o.modelIdentity.requested !== null ||
+        (o.modelIdentity.rawLabels ?? []).some(
+          (label) => resolveServedModel(e.provider.name, label) === label,
+        ))) ||
     (e.provider.name === 'antigravity' &&
       (o.evidence?.models ?? []).some(
         (m) => m.channel === 'label' && resolveServedModel(e.provider.name, m.model) === m.model,
       )) ||
     served.some((m) => canonicalModelKey(m) !== want) ||
     (identityServed !== null && canonicalModelKey(identityServed) !== want) ||
-    (o.modelIdentity?.match === 'differs' &&
-      !(
-        e.provider.name === 'antigravity' &&
-        identityServed !== null &&
-        canonicalModelKey(identityServed) === want
-      ))
+    o.modelIdentity?.match === 'differs'
   )
     out.add('reroute');
   if (new Set(served.map((m) => canonicalModelKey(m))).size > 1) out.add('mixed_model');
@@ -196,7 +200,12 @@ interface Measured {
   admission: Admission | null;
 }
 
-function measure(e: SettlementEvidence, o: SettledOutcome, verifiedExit: boolean): Measured {
+function measure(
+  e: SettlementEvidence,
+  o: SettledOutcome,
+  verifiedExit: boolean,
+  exclusions: Set<ExclusionCode>,
+): Measured {
   const tu = o.tokenUsage;
   if (!tu) return { usage: null, cost: null, admission: null };
   const normalized = normalizeTokens({
@@ -207,6 +216,11 @@ function measure(e: SettlementEvidence, o: SettledOutcome, verifiedExit: boolean
     cacheCreationTokens: tu.cacheCreationTokens ?? 0,
   });
   const complete = verifiedExit && tu.outputTokens !== null;
+  // There is no per-model token split: one approved rate cannot price a mixed
+  // or rerouted Antigravity run. Keep usage but record its total as unpriced.
+  const unpriced =
+    e.provider.name === 'antigravity' &&
+    (exclusions.has('mixed_model') || exclusions.has('reroute'));
   const cost: InvocationCost | null = calculateInvocationCost({
     providerName: e.provider.name,
     authMode: e.provider.authMode,
@@ -219,7 +233,7 @@ function measure(e: SettlementEvidence, o: SettledOutcome, verifiedExit: boolean
     tokenUsage: tu,
     requestUsage: o.requestUsage,
     cacheTtl: e.provider.cacheTtl,
-    chosen: benchmarkPrice(e.provider.chosen),
+    chosen: unpriced ? null : benchmarkPrice(e.provider.chosen),
   });
   const billable = cost !== null && cost.source !== 'none' && cost.billable;
   const notional = cost !== null && cost.source !== 'none' && !cost.billable;
@@ -329,7 +343,7 @@ export function settle(e: SettlementEvidence): RunResult {
   if (o && !refusal) for (const c of derivedExclusions(e, o)) exclusions.add(c);
 
   const measured = o
-    ? measure(e, o, cause === 'exit' && !!ev?.raw.complete && dead && !refusal)
+    ? measure(e, o, cause === 'exit' && !!ev?.raw.complete && dead && !refusal, exclusions)
     : { usage: null, cost: null, admission: null };
   const tokens = measuredAdmission ? (measured.admission?.tokens ?? null) : null;
   const usd = measuredAdmission ? (measured.admission?.usd ?? null) : null;

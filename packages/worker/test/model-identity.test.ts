@@ -274,3 +274,38 @@ it('an unmeasured Antigravity label cannot prove identity even when requested ve
     }),
   ).toMatchObject({ match: 'unknown' });
 });
+
+it('keeps every raw Antigravity label on the production completion identity', () => {
+  const rawLabels = ['Gemini Neon (High)', 'Gemini Neon (High)'];
+  const identity = buildModelIdentity({
+    specRequested: 'gemini-4-neon-high',
+    antigravityLog: rawLabels
+      .map((label) => `selected model override to backend: label="${label}"`)
+      .join('\n'),
+  });
+  expect(identity).toMatchObject({ rawLabels, served: 'gemini-4-neon-high', match: 'exact' });
+});
+
+it.each([
+  ['Gemini Neon (High)', 'Gemini Helium (High)'],
+  ['Gemini Helium (High)', 'Gemini Neon (High)'],
+])('an unmapped label prevents first-label pricing: %s then %s', (...rawLabels) => {
+  expect(
+    buildModelIdentity({
+      specRequested: 'gemini-4-neon-high',
+      antigravityLog: rawLabels
+        .map((label) => `selected model override to backend: label="${label}"`)
+        .join('\n'),
+    }),
+  ).toMatchObject({ served: 'Gemini Helium (High)', match: 'differs' });
+});
+
+it('records examined Antigravity logs with no label without changing other providers', () => {
+  expect(buildModelIdentity({ antigravityLog: '' })).toMatchObject({
+    requested: null,
+    served: null,
+    match: 'unknown',
+    rawLabels: [],
+  });
+  expect(buildModelIdentity({ specRequested: 'gpt-5.6-sol' })).not.toHaveProperty('rawLabels');
+});

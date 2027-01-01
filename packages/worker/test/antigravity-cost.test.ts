@@ -3,6 +3,7 @@ import { PgDialect } from 'drizzle-orm/pg-core';
 import { configService, type LivePriceRow } from '@haive/shared';
 import { resolveInvocationCost } from '../src/queues/cli-exec/invocation-cost.js';
 import { calculateInvocationCost } from '../src/queues/cli-exec/invocation-completion.js';
+import { buildModelIdentity } from '../src/queues/cli-exec/model-identity.js';
 import { benchmarkModelKey } from '../src/benchmark/pricing.js';
 
 afterEach(() => vi.restoreAllMocks());
@@ -23,9 +24,12 @@ const price: LivePriceRow = {
   },
 };
 it.each([
-  [label, 14],
-  ['Gemini Helium (High)', null],
-] as const)('production pricing fails closed for %s', async (served, amount) => {
+  [[label], 14],
+  [[], 14],
+  [['Gemini Helium (High)'], null],
+  [[id], null],
+  [[label, 'Gemini Helium (High)'], null],
+] as const)('production pricing fails closed for %s', async (labels, amount) => {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
   const db = {
     query: {
@@ -46,13 +50,12 @@ it.each([
     cliProviderId: 'provider',
     providerName: 'antigravity',
     tokenUsage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
-    modelIdentity: {
-      requested: id,
-      served,
-      source: 'antigravity-log',
-      match: 'differs',
-      billed: [],
-    },
+    modelIdentity: buildModelIdentity({
+      specRequested: id,
+      antigravityLog: labels
+        .map((model) => `selected model override to backend: label="${model}"`)
+        .join('\n'),
+    }),
   });
   expect(result).toMatchObject(
     amount === null

@@ -183,12 +183,14 @@ export interface ModelIdentityInput {
 }
 
 /** Merge every available channel into one record, or null when no channel said
- *  anything at all (nothing to store, and a row of nulls would imply we looked and
- *  found nothing rather than that this path reports nothing). */
+ *  anything at all. An examined Antigravity log keeps rawLabels, even when empty,
+ *  to distinguish a missing label from a provider that reports no model channel. */
 export function buildModelIdentity(input: ModelIdentityInput): ModelIdentity | null {
   const requested =
     input.stream?.requested ?? input.codexAppServer?.requested ?? input.specRequested ?? null;
 
+  const rawLabels =
+    input.antigravityLog == null ? undefined : parseAntigravityModelLabels(input.antigravityLog);
   let served: string | null = null;
   let source: ModelIdentity['source'] = null;
   let billed: string[] = [];
@@ -216,25 +218,29 @@ export function buildModelIdentity(input: ModelIdentityInput): ModelIdentity | n
     if (billed.length === 0) billed = [...input.geminiModels];
   }
 
-  if (!served) {
-    const label = parseAntigravityModelLabel(input.antigravityLog);
-    if (label) {
-      served = resolveServedModel('antigravity', label);
-      source = 'antigravity-log';
-    }
+  let unresolvedLabel = false;
+  if (!served && rawLabels?.length) {
+    const resolved = rawLabels.map((label) => resolveServedModel('antigravity', label)!);
+    const unresolved = rawLabels.findIndex((label, index) => resolved[index] === label);
+    // Any unresolved label blocks pricing. Otherwise keep a differing id when a
+    // run used more than one, rather than letting the first label prove a match.
+    unresolvedLabel = unresolved !== -1;
+    served = unresolvedLabel
+      ? rawLabels[unresolved]!
+      : (resolved.find((model) => model !== requested) ?? resolved[0]!);
+    source = 'antigravity-log';
   }
 
   if (!served && requested) source = 'provider-config';
-  if (!requested && !served && billed.length === 0) return null;
+  if (!requested && !served && billed.length === 0 && rawLabels === undefined) return null;
 
-  const unresolvedLabel =
-    source === 'antigravity-log' && served === parseAntigravityModelLabel(input.antigravityLog);
   const verdict = classifyModelMatch(requested, served);
   return {
     requested,
     served,
     billed,
     source,
+    ...(rawLabels ? { rawLabels } : {}),
     match: unresolvedLabel && verdict === 'exact' ? 'unknown' : verdict,
   };
 }
