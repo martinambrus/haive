@@ -1876,7 +1876,7 @@ async function mergeGeminiMcpIntoSettingsUnlocked(
   // Not applied — the volume may exist by the time the next invocation asks.
   if (!(await runner.volumeExists(taskVol))) return false;
 
-  // Quote the complete program as one shell word, including incoming server data.
+  // Check stdin before reading the settings so an incomplete server map cannot clear entries.
   // The merge runs as the sandbox user so settings.json stays readable to sibling agents.
   const program = `
 const fs = require("fs");
@@ -1884,9 +1884,10 @@ const path = "/vol/settings.json";
 ${USER_SETTINGS_READER}
 ${USER_SETTINGS_WRITER}
 ${MCP_MARKER_READER}
+const incoming = fs.readFileSync(0);
+if (incoming.length !== ${Buffer.byteLength(mcpJson)}) process.exit(2);
+const servers = JSON.parse(incoming.toString("utf8"));
 const cur = readUserSettings(path, { allowMissing: true, maxBytes: ${maxBytes ?? GEMINI_SETTINGS_READ_LIMIT} });
-const incoming = ${JSON.stringify(mcpJson)};
-const servers = JSON.parse(incoming);
 // Newline escapes below are written with a DOUBLED backslash: this program is built from a
 // TS template literal, where a single backslash escape becomes a real newline and breaks the
 // string literal it sits in. The helper then exits non-zero and the best-effort merge
@@ -1932,6 +1933,7 @@ chown 1000:1000 /vol/settings.json /vol/${MCP_MANAGED_MARKER}
   const result = await runner.run({
     image: HELPER_IMAGE,
     cmd: ['sh', '-c', script],
+    stdinPrompt: mcpJson,
     mounts: [{ source: taskVol, target: '/vol', readOnly: false }],
     entrypoint: '',
     user: 'root',

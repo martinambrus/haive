@@ -1912,10 +1912,14 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const files = typeof initial === 'string' ? new Map([[settings, initial]]) : initial;
     const runner = makeRunner({
       preExistingVolumes: [taskVol],
-      runHandler: ({ cmd }) => {
+      runHandler: ({ cmd, stdinPrompt }) => {
         const program = cmd[2]!.split("node -e '")[1]!.split("\n'")[0]!.replaceAll("'\\''", "'");
         const fs = {
           ...volumeReaderFiles(files),
+          readFileSync: (fd: number) => {
+            expect(fd).toBe(0);
+            return Buffer.from(stdinPrompt!);
+          },
           writeFileSync: (path: string, value: string) => {
             attempts.push(path.startsWith(marker) ? 'write marker' : 'write');
             files.set(path, value);
@@ -2001,12 +2005,16 @@ describe('mergeGeminiMcpIntoSettings', () => {
       } else writeFileSync(file, isMarker ? 'own\n'.repeat(10) : '{}' + ' '.repeat(32));
       const runner = makeRunner({
         preExistingVolumes: [taskVol],
-        runHandler: ({ cmd }) => {
+        runHandler: ({ cmd, stdinPrompt }) => {
           const script = cmd[2]!
             .replaceAll('/vol', dir)
             .replaceAll('$AS_NODE node', 'node')
             .replaceAll('chown ', 'true ');
-          const result = spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 2000 });
+          const result = spawnSync('sh', ['-c', script], {
+            input: stdinPrompt,
+            encoding: 'utf8',
+            timeout: 2000,
+          });
           return {
             exitCode: result.status,
             stdout: result.stdout,

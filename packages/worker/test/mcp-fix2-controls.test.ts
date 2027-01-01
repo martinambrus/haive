@@ -66,12 +66,14 @@ it('T994.58 ignores linked Codex marker names in the private home', () => {
 });
 it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own', async () => {
   let script = '';
+  let input = '';
   const task = 'fix2-gemini';
   clearTaskAuthPreparationState(task);
   const runner = {
     volumeExists: async () => true,
     run: async (opts: DockerRunOpts) => {
       script = opts.cmd[2]!;
+      input = opts.stdinPrompt!;
       return { exitCode: 0 };
     },
   } as unknown as DockerRunner;
@@ -84,6 +86,10 @@ it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own'
   const pending = new Map<string, string>();
   const renamed: string[] = [];
   const fs = {
+    readFileSync: (fd: number) => {
+      expect(fd).toBe(0);
+      return Buffer.from(input);
+    },
     ...volumeReaderFiles(
       new Map([
         ['/vol/settings.json', JSON.stringify(settings)],
