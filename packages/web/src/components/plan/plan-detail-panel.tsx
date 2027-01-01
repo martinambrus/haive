@@ -105,7 +105,10 @@ export function PlanDetailPanel({
   const [detail, setDetail] = useState<PlanNodeDetail | null>(null);
   const pendingTask = [...(detail?.tasks ?? []), detail?.advisoryTask].some(
     (task) =>
-      task != null && !task.deadAt && (task.status === 'queued' || task.status === 'running'),
+      task != null &&
+      !task.deadAt &&
+      task.pausedAt == null &&
+      (task.status === 'queued' || task.status === 'running'),
   );
   usePlanPending(reportActivity, pendingTask);
 

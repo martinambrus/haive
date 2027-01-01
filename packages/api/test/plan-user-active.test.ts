@@ -60,6 +60,65 @@ it('accepts zero without creating a row', async () => {
   expect(insert).not.toHaveBeenCalled();
 });
 
+it('includes the pause time of linked and advisory tasks in node detail', async () => {
+  const fake = createFakeDb({
+    repositories: schema.repositories,
+    planNodes: schema.planNodes,
+    planNodeEdges: schema.planNodeEdges,
+    planNodeCodeLinks: schema.planNodeCodeLinks,
+    tasks: schema.tasks,
+  });
+  const nodeId = '00000000-0000-4000-8000-0000000000d1';
+  const pausedAt = new Date('2026-11-14T13:00:00Z');
+  fake.insert(schema.repositories, { id: REPO, userId: USER, name: 'repo' });
+  fake.insert(schema.planNodes, {
+    id: nodeId,
+    repositoryId: REPO,
+    parentId: null,
+    path: `/${nodeId}/`,
+    title: 'Root',
+    kind: 'component',
+    status: 'todo',
+    createdAt: pausedAt,
+    updatedAt: pausedAt,
+  });
+  fake.insert(schema.tasks, {
+    repositoryId: REPO,
+    type: 'advisory',
+    status: 'running',
+    metadata: { planNodeId: nodeId },
+    pausedAt,
+    createdAt: pausedAt,
+  });
+  // The fake has no joins. Supply one linked task through the route's projection and no drift rows.
+  h.db = {
+    ...fake.db,
+    select: (fields?: Record<string, unknown>) => {
+      if (fields?.taskId !== schema.planNodeTasks.taskId) return fake.db.select(fields);
+      const query = {
+        from: () => query,
+        innerJoin: () => query,
+        where: () => (fields.completedAt ? [] : query),
+        orderBy: () => [
+          {
+            taskId: 'linked',
+            status: 'queued',
+            createdAt: pausedAt,
+            pausedAt: fields.pausedAt === schema.tasks.pausedAt ? pausedAt : undefined,
+          },
+        ],
+      };
+      return query;
+    },
+  };
+  const response = await app.request(`/repositories/${REPO}/plan/nodes/${nodeId}`);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    tasks: [{ status: 'queued', pausedAt: pausedAt.toISOString() }],
+    advisoryTask: { status: 'running', pausedAt: pausedAt.toISOString() },
+  });
+});
+
 const url = process.env.PLAN_USER_ACTIVE_TEST_URL;
 if (url && !new URL(url).pathname.startsWith('/plan_user_active_test'))
   throw new Error('Use a dedicated plan_user_active_test database');
