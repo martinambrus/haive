@@ -139,7 +139,7 @@ T1064 moves every stored provider secret to a private environment entry on CLI r
 1. The stored app sign-in username and password for a task's running app (`worker/src/step-engine/steps/workflow/_app-auth.ts` ~:157-173, `worker/src/sandbox/ddev-runner.ts` ~:5910, ~:5927, `worker/src/sandbox/app-runner.ts` ~:655, ~:662). PRE-EXISTING, consequential. Fix direction: the same private entry T1064 uses.
 2. zai copies a stored `Z_AI_MODEL` to `CLAUDE_MODEL` and a legacy `Z_AI_API_URL` to `ANTHROPIC_BASE_URL` (`worker/src/cli-adapters/zai.ts` ~:75-82); neither target is private. PRE-EXISTING, minor (a model name and an address).
 3. Plain environment values that can carry a credential without a secret-like name: `ANTHROPIC_CUSTOM_HEADERS` (treated as a credential at `worker/src/queues/cli-exec/images.ts` ~:435-438) and a proxy URL with a user and password (`worker/src/sandbox/docker-runner.ts` ~:674). PRE-EXISTING, minor.
-4. A provider save can still be partly committed when the API refuses a later request of the same save (endpoint name typed into the secrets box, usage-grant refusals; `web/src/components/cli-provider-form.tsx` ~:925-936). PRE-EXISTING, minor.
+4. A provider save can still be partly committed when the API refuses a later request of the same save: usage-grant refusals (`web/src/components/cli-provider-form.tsx` ~:925-936). PRE-EXISTING, minor. (The endpoint-name case is fixed in T1064, #1995.)
 
 ### T1071 · Parked audit bundle: global knowledge base settings and actions
 
