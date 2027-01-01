@@ -9,7 +9,7 @@ import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { preReportGate } from '../_pre-report-gate.js';
 import { REPO_IS_DATA_LINES } from '../_untrusted-repo.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentReport } from './_agent-json.js';
 import {
   assertReviewableChange,
   changedFilesBlock,
@@ -95,14 +95,14 @@ export function parseCodeAuditResult(
 ): { findings: AuditFinding[]; incomplete: boolean } | null {
   // Accept every candidate that names `findings`, a list or not, so a final report whose
   // field is unusable supersedes an earlier clean draft instead of letting it stand in.
-  const selected = parseAgentJson(raw, (candidate, repaired) => {
+  const selected = parseAgentReport(raw, (candidate, repaired) => {
     if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
     const findings = candidate.findings;
     return { findings: Array.isArray(findings) ? findings : null, repaired };
   });
   // Repair can close a cut list before its first entry. Check after selection so
   // a balanced final report that needed repair still supersedes a clean draft.
-  // The scan can miss an unbalanced final report and select the draft instead.
+  // An ambiguous cut report after a draft makes the audit unreadable.
   if (!selected || !selected.findings) return null;
   if (!selected.findings.length)
     return selected.repaired ? null : { findings: [], incomplete: false };

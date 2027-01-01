@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { hasAnyKey, parseAgentJson, parseReviewJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentJson, parseReviewJson, selectAgentReport } from './_agent-json.js';
+import {
+  parseCorrectorOutput,
+  parseScopeQuestions,
+  parseSpecQualityOutput,
+} from './05-phase-0b5-spec-quality.js';
+import { parsePeerReview, parseReviewLens, parseSecurityReview } from './08c-code-review.js';
+import { parseAdversaryOutput } from './08d-adversarial-qa.js';
 import { specAuditStep } from './04a-spec-audit.js';
 import { parseCodeAuditFindings } from './08c2-code-audit.js';
 import { parseSimplifierOutput, parseFixupOutput } from './07a-code-simplify.js';
@@ -139,5 +146,105 @@ describe('an agent’s quoted JSON never stands in for its report', () => {
     expect(parseValidatorOutput(EVIDENCE)).toBeNull();
     expect(parseBrowserTestOutput(EVIDENCE)).toBeNull();
     expect(parseTesterOutput(EVIDENCE).testsCreated).toEqual([]);
+  });
+});
+
+describe('final workflow reports', () => {
+  const draft = '{"verdict":"APPROVE","findings":[]}';
+  const cut = '{"verdict":"REQUEST_CHANGES","findings":[{"path":"a.ts","issue":"x"';
+  const review = (text: string) => parseReviewJson(text, (value) => value);
+
+  it('rejects a cut final review while preserving the default used by replay', () => {
+    const text = [draft, cut].join('\n');
+    expect(parseAgentJson(text, (value) => value)).toEqual(JSON.parse(draft));
+    expect(review(text)).toBeNull();
+  });
+
+  it.each([
+    ['08c security', parseSecurityReview, 'VULNERABLE', 'SECURE'],
+    ['08c peer', parsePeerReview, 'REQUEST_CHANGES', 'APPROVE'],
+    ['08c lens', parseReviewLens, 'REQUEST_CHANGES', 'APPROVE'],
+    ['08d adversary', parseAdversaryOutput, 'FAIL', 'PASS'],
+  ] as const)('%s rejects a cut approval after a blocking draft', (_, parse, verdict, approval) => {
+    const blocking = JSON.stringify({
+      verdict,
+      findings: [{ severity: 'critical', issue: 'sqli' }],
+    });
+    expect(parse(blocking)).not.toBeNull();
+    expect(parse(`${blocking}\n{"verdict":"${approval}","findings":[`)).toBeNull();
+  });
+
+  it('05 rejects a cut approval after a high gap', () => {
+    const blocking =
+      '{"verdict":"NEEDS_REVISION","score":4,"findings":[{"severity":"high","comment":"gap"}]}';
+    expect(
+      parseSpecQualityOutput(`${blocking}\n{"verdict":"APPROVED","score":9,"findings":[`),
+    ).toBeNull();
+  });
+
+  it('05 and 05a keep the scope question before a cut correction', () => {
+    const text = '{"scopeQuestions":["Which?"]}\n{"amendedSpec":"partial';
+    expect(parseCorrectorOutput(text)).toEqual({ amendedSpec: null, scopeQuestions: ['Which?'] });
+    expect(parseScopeQuestions(text)).toEqual(['Which?']);
+  });
+
+  it('07b rejects a cut VALID after reported issues', () => {
+    const blocking =
+      '{"verdict":"ISSUES_FOUND","issues":[{"severity":"high","description":"stale caller"}]}';
+    expect(parseValidatorOutput(`${blocking}\n{"verdict":"VALID","issues":[`)).toBeNull();
+  });
+
+  it('08a rejects a cut pass after a failure', () => {
+    expect(parseBrowserTestOutput('{"passed":false}\n{"passed":true,')).toBeNull();
+  });
+
+  it('treats cut evidence with a report key as unreadable', () => {
+    // Fail closed because evidence with this key is indistinguishable from a cut report.
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"sqli"}]}';
+    expect(review(`${final}\nEvidence: {"findings":[`)).toBeNull();
+    expect(review(`${final}\nEvidence: {"notes":[`)).toEqual(JSON.parse(final));
+  });
+
+  it('keeps the final review through complete and cut supplementary blocks', () => {
+    const final = '{"verdict":"REQUEST_CHANGES"}';
+    expect(review([draft, final, '{"notes":[]}', '{"details":"cut'].join('\n'))).toEqual({
+      verdict: 'REQUEST_CHANGES',
+    });
+  });
+
+  it('08b keeps the tests named before a cut test list', () => {
+    const parsed = parseTesterOutput('{"tests_created":["a.spec.ts"]}\n{"tests_created":[');
+    expect(parsed.testsCreated).toEqual(['a.spec.ts']);
+    expect(parsed.incomplete).toBeUndefined();
+  });
+
+  it('07a cannot verify a cut fixup after a draft', () => {
+    expect(parseFixupOutput('{"fixes_needed":true}\n{"fixes_needed":false,').incomplete).toBe(true);
+  });
+
+  it('a quoted config can hide a cut review without a draft (known limit)', () => {
+    const text = [EVIDENCE, '```json', cut].join('\n');
+    expect(review(text)).toBeNull();
+  });
+
+  it.each([
+    'The handler returns `{ findings: [] }` when empty.',
+    "```ts\nreturn { verdict: 'APPROVE', findings: [] };\n```",
+    "```ts\nexpect(out).toEqual({ verdict: 'APPROVE' });\n```",
+    '```ts\nreturn { findings: rows, total: rows.length };\n```',
+    "The fixture holds `{'verdict': 'APPROVE'}`.",
+  ])('keeps the blocking review before quoted code %s', (code) => {
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"sqli"}]}';
+    expect(review([final, code].join('\n'))).toEqual(JSON.parse(final));
+  });
+
+  it('ignores a refutation example after the actual decision', () => {
+    const text = '{"refuted":false}\nThe fixture holds `{ refuted: true, evidence: "a.ts:12" }`.';
+    expect(selectAgentReport(text, ['refuted'])).toEqual({ refuted: false });
+  });
+
+  it('reads past apostrophes in quoted code before a complete review', () => {
+    const final = '{"verdict":"REQUEST_CHANGES"}';
+    expect(review([draft, `{"a": 1 /* don't */}`, final].join('\n'))).toEqual(JSON.parse(final));
   });
 });

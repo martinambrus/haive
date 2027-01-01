@@ -7,6 +7,8 @@ describe('04a spec audit reports', () => {
 
   it.each([
     'No report.',
+    '{"findings":[{"severity":"high","comment":"gap"}]}\n{"findings":[',
+    '{"findings":[]}\n{"findings":[{"severity":"high","comment":"missing rollback"}',
     '{"findings":[',
     '{"findings":[]}\n{"findings":false}',
     '{"findings":[]}\n{"findings":[],}',

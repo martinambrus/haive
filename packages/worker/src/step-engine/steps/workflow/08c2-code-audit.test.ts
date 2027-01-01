@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { preReportGate } from '../_pre-report-gate.js';
-import { codeAuditStep, parseCodeAuditReport } from './08c2-code-audit.js';
+import { codeAuditStep, parseCodeAuditReport, parseCodeAuditResult } from './08c2-code-audit.js';
 
 describe('08c2 change-set guard', () => {
   const detect = (implementationFiles: unknown) => ({
@@ -9,6 +9,7 @@ describe('08c2 change-set guard', () => {
   });
 
   it.each([
+    ['cut finding after a draft', '{"findings":[]}\n{"findings":[{"path":"a.ts","issue":"x"', true],
     ['prose only', 'Everything looks good.', true],
     ['quoted JSON', '```json\n{"name":"example"}\n```', true],
     ['cut before the first finding', '{"findings":[', true],
@@ -39,6 +40,11 @@ describe('08c2 change-set guard', () => {
       findings: [],
       coverage: { listed: 1, total: 1, truncated: false },
     });
+  });
+
+  it('rejects a cut clean audit after a blocking draft', () => {
+    const blocking = '{"findings":[{"severity":"critical","issue":"sqli"}]}';
+    expect(parseCodeAuditResult(`${blocking}\n{"findings":[`)).toBeNull();
   });
 
   it('keeps a finding recovered from a cut audit reply', () => {

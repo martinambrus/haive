@@ -148,7 +148,10 @@ export function parseCorrectorOutput(raw: unknown): {
   amendedSpec: string | null;
   scopeQuestions: string[];
 } | null {
-  const report = selectAgentReport(raw, ['amendedSpec', 'scopeQuestions']);
+  // A cut correction must not clear questions that still need a user decision.
+  const report = selectAgentReport(raw, ['amendedSpec', 'scopeQuestions'], {
+    keepDraftOnCut: true,
+  });
   // A findings disposition alone carries no amendment or scope decision.
   if (!report) return null;
   const questions = 'scopeQuestions' in report ? report.scopeQuestions : [];

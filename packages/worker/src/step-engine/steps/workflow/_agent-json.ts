@@ -1,4 +1,4 @@
-import { parseJsonLooseValidated } from '../_fenced-json.js';
+import { parseJsonLooseValidated, type AgentReportOptions } from '../_fenced-json.js';
 
 /**
  * Does this candidate name at least one of the keys that identify the agent's OWN
@@ -20,12 +20,12 @@ export function hasAnyKey(
 }
 
 /**
- * Select an agent's last matching report, or null when the output holds no such shape.
+ * Select an agent's last matching report, or null when the output is unreadable.
  *
  * Agents fence JSON they did not author: a reviewer quotes `composer.json` as evidence,
  * an adversary fences its JSON exploit payload as proof, a validator shows the config it
  * checked. Anchoring on the first fence — what parseJsonLoose does — takes that quoted
- * value and never sees the answer. parseJsonLooseValidated scans every candidate and
+ * value and never sees the answer. parseJsonLooseValidated scans complete objects and
  * takes the LAST one `accept` approves, because the agent prompts all say "when finished
  * emit ONE JSON object": the answer is what it finishes with.
  *
@@ -42,16 +42,31 @@ export function hasAnyKey(
 export function parseAgentJson<T>(
   raw: unknown,
   accept: (candidate: unknown, repaired: boolean) => T | null,
+  options?: AgentReportOptions,
 ): T | null {
   if (!raw) return null;
   if (typeof raw === 'object') return accept(raw, false);
   if (typeof raw !== 'string') return null;
-  return parseJsonLooseValidated(raw, accept);
+  return parseJsonLooseValidated(raw, accept, options);
+}
+
+// Native replay and other structured-output readers share parseAgentJson.
+// Readers that can safely reject an ambiguous draft opt in here.
+export function parseAgentReport<T>(
+  raw: unknown,
+  accept: (candidate: unknown, repaired: boolean) => T | null,
+) {
+  return parseAgentJson(raw, accept, { agentReport: true });
 }
 
 /** Select the last report by its identifying keys, even when it fails validation. */
-export function selectAgentReport(raw: unknown, keys: readonly string[]) {
-  return parseAgentJson(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
+export function selectAgentReport(
+  raw: unknown,
+  keys: readonly string[],
+  options?: { keepDraftOnCut: boolean },
+) {
+  const parse = options?.keepDraftOnCut ? parseAgentJson : parseAgentReport;
+  return parse(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
 }
 
 /** A review names a verdict or a findings list. Anything else is not one. */
@@ -73,6 +88,8 @@ export function parseReviewJson<T>(
   accept: (candidate: unknown) => T | null,
 ): T | null {
   // Select by shape before validating so an unusable final report supersedes a clean draft.
-  const report = parseAgentJson(raw, (candidate) => (hasReviewShape(candidate) ? candidate : null));
+  const report = parseAgentReport(raw, (candidate) =>
+    hasReviewShape(candidate) ? candidate : null,
+  );
   return report === null ? null : accept(report);
 }

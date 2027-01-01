@@ -148,7 +148,10 @@ export function parseTesterOutput(
   TestManagementApply,
   'testsCreated' | 'testsUpdated' | 'testsDeleted' | 'notes' | 'incomplete'
 > {
-  const parsed = testerOutputSchema.safeParse(selectAgentReport(raw, TESTER_KEYS));
+  // Losing the draft's paths would skip the selective test run.
+  const parsed = testerOutputSchema.safeParse(
+    selectAgentReport(raw, TESTER_KEYS, { keepDraftOnCut: true }),
+  );
   if (!parsed.success)
     return { testsCreated: [], testsUpdated: [], testsDeleted: [], notes: '', incomplete: true };
   return {

@@ -80,7 +80,10 @@ export function extractFencedJson(text: string): string | null {
  * `{` followed by a quoted key. Returns the object slices in order.
  */
 export function extractFencedJsonObjects(text: string): string[] {
-  const out: string[] = [];
+  return Array.from(scanJsonObjects(text), ({ start, end }) => text.slice(start, end + 1));
+}
+
+function* scanJsonObjects(text: string, includeUnbalanced = false) {
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
   while (cursor < text.length) {
@@ -88,11 +91,11 @@ export function extractFencedJsonObjects(text: string): string[] {
     const m = candidateRe.exec(text);
     if (!m) break;
     const end = findBalancedEnd(text, m.index);
-    if (end < 0) break;
-    out.push(text.slice(m.index, end + 1));
-    cursor = end + 1;
+    if (end < 0 && !includeUnbalanced) break;
+    yield { start: m.index, end };
+    // An unfinished example in narration can precede the actual report.
+    cursor = end < 0 ? m.index + 1 : end + 1;
   }
-  return out;
 }
 
 /**
@@ -184,6 +187,18 @@ function parseCandidate(slice: string): JsonCandidate | null {
   }
 }
 
+/** Unbalanced objects after an accepted report that an agent report reader checks. */
+export const MAX_UNBALANCED_CHECKS = 8;
+/** Longest tail from an unbalanced object that an agent report reader repairs. */
+export const MAX_UNBALANCED_TAIL = 64 * 1024;
+
+/** Opt-in agent report selection; the limits default to the constants above. */
+export interface AgentReportOptions {
+  agentReport: boolean;
+  maxUnbalancedChecks?: number;
+  maxUnbalancedTail?: number;
+}
+
 /**
  * Parse the LAST JSON object in `text` that the CALLER accepts — not merely the first
  * one that is syntactically JSON.
@@ -200,8 +215,9 @@ function parseCandidate(slice: string): JsonCandidate | null {
  * object": the answer is what it finishes with, and anything JSON-shaped before it is
  * working material. Taking the first accepted candidate instead would let an inline
  * `{"verdict": "APPROVE"}` written in narration outrank the real REQUEST_CHANGES that
- * followed it — the same silent approval, entered through a different door. Trailing
- * content after the final object is prose, not JSON, so scanning to the end is safe.
+ * followed it — the same silent approval, entered through a different door. The scan
+ * stops at the first unbalanced candidate. Agent reports can reject an ambiguous
+ * draft there, but always use the same fallback when no draft was accepted.
  *
  * `accept` returns the parsed value on a match and null to reject. Falls back to
  * parseJsonLoose's deeper salvage — truncated tails, single quotes, unescaped inner
@@ -210,12 +226,45 @@ function parseCandidate(slice: string): JsonCandidate | null {
 export function parseJsonLooseValidated<T>(
   text: string,
   accept: (candidate: unknown, repaired: boolean) => T | null,
+  options?: AgentReportOptions,
 ): T | null {
+  const read = (start: number, end: number) => {
+    const candidate = parseCandidate(text.slice(start, end + 1));
+    return candidate === null || candidate.value === null
+      ? null
+      : accept(candidate.value, candidate.repaired);
+  };
+  // An unbalanced object counts as a report when it cannot be repaired, when its
+  // repair glues it to the values after it (an array, since it starts with `{`), or
+  // when its repair passes the guard. Each check repairs the whole remaining tail,
+  // and one repair can grow faster than the tail, so past MAX_UNBALANCED_CHECKS
+  // checks, or a tail over MAX_UNBALANCED_TAIL characters, the reply is unreadable.
+  const maxChecks = options?.maxUnbalancedChecks ?? MAX_UNBALANCED_CHECKS;
+  const maxTail = options?.maxUnbalancedTail ?? MAX_UNBALANCED_TAIL;
+  let checks = 0;
+  const readsAsReport = (start: number) => {
+    if (++checks > maxChecks || text.length - start > maxTail) {
+      return true;
+    }
+    const recovered = repairCandidates([], text.slice(start));
+    return !recovered || Array.isArray(recovered.value) || accept(recovered.value, true) !== null;
+  };
   let last: T | null = null;
-  for (const slice of extractFencedJsonObjects(text)) {
-    const candidate = parseCandidate(slice);
-    if (candidate === null || candidate.value === null) continue;
-    const accepted = accept(candidate.value, candidate.repaired);
+  const objects = scanJsonObjects(text, options?.agentReport);
+  for (const { start, end } of objects) {
+    if (end < 0) {
+      if (last === null) break;
+      // A repair can lose findings, and a later object could be nested in a cut
+      // report or follow unfinished narration. Neither can safely replace the draft.
+      if (readsAsReport(start)) return null;
+      for (const later of objects) {
+        const accepted =
+          later.end < 0 ? readsAsReport(later.start) : read(later.start, later.end) !== null;
+        if (accepted) return null;
+      }
+      return last;
+    }
+    const accepted = read(start, end);
     if (accepted !== null) last = accepted;
   }
   if (last !== null) return last;
@@ -254,12 +303,16 @@ function parseLooseCandidate(text: string): JsonCandidate | null {
       // fall through to the next candidate / the salvage pass
     }
   }
+  return repairCandidates(candidates, rawJsonTail(text));
+}
+
+function repairCandidates(candidates: string[], tail: string | null): JsonCandidate | null {
   // Salvage pass: jsonrepair the same candidates, plus the raw tail (the only one
   // that survives truncation). Order keeps the cleanest candidate first.
-  const repairCandidates = [...candidates, rawJsonTail(text)].filter(
+  const slices = [...candidates, tail].filter(
     (c): c is string => typeof c === 'string' && c.trim().length > 0,
   );
-  for (const c of repairCandidates) {
+  for (const c of slices) {
     try {
       return { value: JSON.parse(jsonrepair(c)), repaired: true };
     } catch {
@@ -272,7 +325,6 @@ function parseLooseCandidate(text: string): JsonCandidate | null {
   // balanced value, and parse — strict first, then jsonrepair for any remaining
   // defect. Gated on the escape actually changing the text, so clean and
   // narration-only inputs reach `return null` exactly as before.
-  const tail = rawJsonTail(text);
   if (tail) {
     const escaped = escapeInnerQuotes(tail);
     if (escaped !== tail) {

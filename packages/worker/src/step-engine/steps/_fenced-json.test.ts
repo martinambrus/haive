@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { parseJsonLoose, parseJsonLooseValidated } from './_fenced-json.js';
+import {
+  MAX_UNBALANCED_CHECKS,
+  MAX_UNBALANCED_TAIL,
+  parseJsonLoose,
+  parseJsonLooseValidated,
+} from './_fenced-json.js';
 
 describe('parseJsonLoose', () => {
   it('parses a clean ```json fenced block', () => {
@@ -130,5 +135,191 @@ describe('parseJsonLooseValidated', () => {
   it('returns null when every candidate is rejected', () => {
     expect(parseJsonLooseValidated('```json\n{"require": {"a": 1}}\n```', wantVerdict)).toBeNull();
     expect(parseJsonLooseValidated('no json at all', wantVerdict)).toBeNull();
+  });
+});
+
+describe('agent report selection', () => {
+  const draft = '{"verdict":"APPROVE","findings":[]}';
+  const cut = '{"verdict":"REQUEST_CHANGES","findings":[{"path":"a.ts","issue":"x"';
+  const accept = (value: unknown, repaired: boolean) =>
+    value && typeof value === 'object' && ('verdict' in value || 'findings' in value)
+      ? { value, repaired }
+      : null;
+  const report = (text: string) => parseJsonLooseValidated(text, accept, { agentReport: true });
+  const clean = { value: JSON.parse(draft), repaired: false };
+
+  it('only returns the default selection or null across seeded combinations', () => {
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"x"}]}';
+    const fragments = [
+      draft,
+      final,
+      cut,
+      'Example: {"verdict":',
+      'Example: {"path":',
+      '{"findings":[{"verdict":"APPROVE"}',
+      '```json\n' + final + '\n```',
+      '```ts\nreturn {"verdict":"APPROVE"};\n```',
+      '{"config":true}',
+      '}',
+    ];
+    let seed = 1041;
+    const random = (limit: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return Math.floor((seed / 2 ** 32) * limit);
+    };
+    for (let i = 0; i < 4000; i++) {
+      const text = Array.from(
+        { length: 1 + random(8) },
+        () => fragments[random(fragments.length)],
+      ).join('\n');
+      const selected = report(text);
+      const expected = parseJsonLooseValidated(text, accept);
+      if (selected !== null) expect(selected, text).toStrictEqual(expected);
+    }
+  });
+
+  it('keeps the fenced report after a quoted fragment without a draft', () => {
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical"}]}';
+    const text = [
+      'The handler sends `{"verdict":"APPROVE",` before the guard.',
+      '```json',
+      final,
+      '```',
+    ].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual({
+      value: JSON.parse(final),
+      repaired: false,
+    });
+    expect(report(text)).toEqual(parseJsonLooseValidated(text, accept));
+  });
+
+  it('never promotes an approval inside an unrepairable cut report', () => {
+    const blocking = '{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical"}]}';
+    const broken =
+      '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"bad","snippet":"if (a) { send({"verdict": "APPROVE"})';
+    expect(report([blocking, broken].join('\n'))).toBeNull();
+    expect(report(broken)).toEqual(parseJsonLooseValidated(broken, accept));
+  });
+
+  it('rejects a draft even when an unrepairable tail contains no complete report', () => {
+    const broken = '{"path":"bad","snippet":"if (a) { send({"other": "x"})';
+    expect(parseJsonLoose(broken)).toBeNull();
+    expect(report([draft, broken].join('\n'))).toBeNull();
+  });
+
+  it('treats a cut final report after a draft as unreadable only on opt-in', () => {
+    const text = [draft, cut].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toBeNull();
+  });
+
+  it('keeps the original repair path for a cut report without a draft', () => {
+    const text = '{"verdict":"APPROVE","findings":[';
+    expect(report(text)).toEqual(parseJsonLooseValidated(text, accept));
+    expect(report(text)).toEqual({ value: JSON.parse(draft), repaired: true });
+  });
+
+  it('still accepts a balanced final report that needs repair', () => {
+    const text = [draft, '{"verdict":"DISCUSS",}'].join('\n');
+    expect(report(text)).toEqual({ value: { verdict: 'DISCUSS' }, repaired: true });
+  });
+
+  it.each(['{"notes":"cut', '{"notes":"supplement"}'])(
+    'keeps the accepted report when the guard rejects %s',
+    (suffix) => {
+      const text = [draft, suffix].join('\n');
+      expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+      expect(report(text)).toEqual(clean);
+    },
+  );
+
+  it.each(['Example: {"path":', 'Example: {"path":\n{"notes":['])(
+    'rejects a draft when a complete report follows unbalanced narration (%#)',
+    (example) => {
+      const final = '{"verdict":"REQUEST_CHANGES"}';
+      const text = [draft, example, final].join('\n');
+      expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+      expect(report(text)).toBeNull();
+    },
+  );
+
+  it('reads unbalanced narration that names a report key as a cut report (fails safe)', () => {
+    // A cut report and a report that follows unfinished narration cannot be told apart
+    // once the narration names an identifying key, so neither is trusted.
+    const text = [draft, 'Example: {"verdict":', '{"verdict":"REQUEST_CHANGES"}'].join('\n');
+    expect(report(text)).toBeNull();
+  });
+
+  it('rejects a draft when a second cut follows a rejected repair', () => {
+    const text = [draft, '{"notes":[', cut].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toBeNull();
+  });
+
+  it('rejects a draft when a cut report is followed by another value on a new line', () => {
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"x"}]';
+    for (const after of ['{"config":true}', '["a.ts"]']) {
+      const text = [draft, final, after].join('\n');
+      expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+      expect(report(text)).toBeNull();
+    }
+  });
+
+  it('pins the production limits for unbalanced objects after a draft', () => {
+    expect(MAX_UNBALANCED_CHECKS).toBe(8);
+    expect(MAX_UNBALANCED_TAIL).toBe(64 * 1024);
+  });
+
+  it('stops checking unbalanced objects after a draft past the cap', () => {
+    // Each line repairs, with the lines after it nested inside, into one rejected object.
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `{"notes":[${i},`);
+    const capped = (text: string) =>
+      parseJsonLooseValidated(text, accept, { agentReport: true, maxUnbalancedChecks: 2 });
+    expect(capped([draft, ...lines(2)].join('\n'))).toEqual(clean);
+    const many = [draft, ...lines(3)].join('\n');
+    expect(parseJsonLooseValidated(many, accept)).toEqual(clean);
+    expect(report(many)).toEqual(clean);
+    expect(capped(many)).toBeNull();
+  });
+
+  it('does not repair an unbalanced tail after a draft past the length cap', () => {
+    const tail = (n: number) => '{"notes":"' + 'x'.repeat(n - '{"notes":"'.length);
+    const capped = (text: string) =>
+      parseJsonLooseValidated(text, accept, { agentReport: true, maxUnbalancedTail: 64 });
+    expect(capped([draft, tail(64)].join('\n'))).toEqual(clean);
+    const long = [draft, tail(65)].join('\n');
+    expect(parseJsonLooseValidated(long, accept)).toEqual(clean);
+    expect(report(long)).toEqual(clean);
+    expect(capped(long)).toBeNull();
+  });
+
+  it('rejects a draft when a cut report contains a complete nested finding', () => {
+    expect(report([draft, cut + '}'].join('\n'))).toBeNull();
+  });
+
+  it('never reads an object nested in a cut report as a later report', () => {
+    const nested = '{"verdict":"REQUEST_CHANGES","findings":[{"verdict":"APPROVE"}';
+    expect(report([draft, nested].join('\n'))).toBeNull();
+    expect(report(nested)).toEqual(parseJsonLooseValidated(nested, accept));
+  });
+
+  it('keeps the default fallback to an earlier config fence (known limit)', () => {
+    const text = ['```json', '{"config":true}', '```', '```json', cut].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toBeNull();
+    expect(report(text)).toEqual(parseJsonLooseValidated(text, accept));
+  });
+
+  it('keeps the draft when the final report starts with a bare key (known limit)', () => {
+    const text = [draft, '{verdict: "REQUEST_CHANGES", findings: []}'].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toEqual(clean);
+  });
+
+  it('does not offer prose braces to the guard', () => {
+    const text = [draft, 'src/{a,b}.ts and ${x}'].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    const seen: unknown[] = [];
+    parseJsonLooseValidated(text, (value) => seen.push(value), { agentReport: true });
+    expect(seen).toEqual([clean.value]);
   });
 });
