@@ -48,7 +48,7 @@ export function isPlaceholderModel(value: string): boolean {
 
 /** VOLATILE — antigravity log wording, isolated here on purpose.
  *
- *  agy has no structured output at all (plain `-p`, no --output-format), so its
+ *  agy's --output-format stream-json names no model, so its
  *  own `--log-file` is the ONLY channel that names a model. The line is a Go log
  *  statement:
  *

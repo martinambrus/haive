@@ -131,7 +131,11 @@ describe('bounded kernel evidence', () => {
     expect(out.evidence?.models).toEqual(
       labels.map((model) => ({ channel: 'label', model, source: 'antigravity-log' })),
     );
-    expect(out.modelIdentity?.served).toBe('gemini-4-neon-high');
+    expect(out.modelIdentity).toMatchObject({
+      served: 'Gemini Helium (High)',
+      match: 'differs',
+      rawLabels: labels,
+    });
   });
   it('records send and creation events structurally, never from an error sentence', async () => {
     const cancel = new AbortController();

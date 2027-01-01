@@ -426,8 +426,15 @@ async function executeKernelBody(
     }
   }
   if (result.transportPolicy) holder.record = result.transportPolicy;
-  if (sinks.model && result.capturedLog) {
-    for (const model of parseAntigravityModelLabels(result.capturedLog))
+  const antigravityLabels = parseAntigravityModelLabels(result.capturedLog ?? '');
+  if (outputFormat === 'antigravity-stream-json' && antigravityLabels.length === 0) {
+    log.warn(
+      { invocationId },
+      'Antigravity log has no model label; the VOLATILE label pattern may no longer match',
+    );
+  }
+  if (sinks.model) {
+    for (const model of antigravityLabels)
       sinks.model({ channel: 'label', model, source: 'antigravity-log' });
   }
   const streamLog = streamBuf.toString();

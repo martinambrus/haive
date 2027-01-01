@@ -518,7 +518,9 @@ has `rawLabels: []`; older rows and other providers omit the key. Readers keep u
 inspects every label: an unresolved label takes precedence over mapped ones, and
 otherwise a differing resolved id takes precedence over the requested id. Unmapped
 labels keep the classifier's `differs` verdict when the request differs; only an
-unproven `exact` verdict becomes `unknown`.
+unproven `exact` verdict becomes `unknown`. A run with no matching label emits one
+pino warning with its invocation id: the VOLATILE pattern may have stopped matching.
+It keeps today's requested-model pricing fallback and `unknown` verdict.
 
 `runtime.input` owns stdin/result/stop/awaited teardown independently of optional
 `runtime.steering`. Its old `open`/soft-timeout members remain B1 compatibility only; production now
