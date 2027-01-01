@@ -130,6 +130,12 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
+### T1063 · Parked audit bundle: fix-round form submission
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:32Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T673 item 7 (the submit-state helpers match the first row of a step id across rounds), T673 item 2 (a CLI-choice re-park drops the typed guidance), T711 item (f) (round-CLI copy says "implementation" for a custom fix target).
+
 ### T1061 · Parked audit bundle: provider sign-in guidance
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -3565,7 +3571,7 @@ Follow-ups found by the #1302 driver, all PRE-EXISTING:
 
 ### T711 · Custom fix target lows
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: custom fix target diagnosis (#1271) · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: custom fix target diagnosis (#1271) · priority: P4 · items (f) taken in T1063 (parked audit)
 
 Leftovers, none blocking while custom targets stay refused: (a) `excerptDiagnosis` (`worker/src/step-engine/steps/workflow/_fix-loop.ts:393`) is not idempotent on every oversize shape, pre-existing; (b) the real `loadFixLoopRead` path has no builder-independent control (a stand-in passed all but one case); (c) a module step declaring `agentMining` is refused as a fix target because repair evidence is captured only on the LLM phase (`fix-consumer.ts` `isCapableModuleStep`); lift only together with evidence on the mining path; (d) fix-resolver refusal reasons are sentences with no stable code (`run-list.ts` `resolveFixLoopTarget`); add a code if a consumer ever branches on them; (e) the step-card CLI PATCH accepts `fix:N:default` on any step, not only a fix target (`shared/src/schemas/tasks.ts:332`, `api/src/routes/tasks/steps.ts:2346`); (f) round-CLI copy still says "implementation" for a custom target (`_fix-round-cli-field.ts:25,27`, `_fix-round-cli.ts:107,114,118`).
 
@@ -4015,7 +4021,7 @@ From #1181 (updater reads the bundle), reviews in `.claude/tmp/codex-run/RBR-S/r
 
 ### T673 · FNF[next-round-cli] · fix-loop next-round CLI choice lows, after #1175 (+9)
 
-status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); item 9 owed live check still open: the 2026-11-16 capped run had no fix-loop escalation · kind: fix · found: #1175 reviews 2026-11-14 · priority: P4
+status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); item 9 owed live check still open: the 2026-11-16 capped run had no fix-loop escalation · kind: fix · found: #1175 reviews 2026-11-14 · priority: P4 · items 7, 2 taken in T1063 (parked audit)
 
 Reviews in `.claude/tmp/codex-run/NRC-S/`.
 
