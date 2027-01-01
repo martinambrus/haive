@@ -1,4 +1,8 @@
-import { CLAUDE_USAGE_OAUTH_SECRET, splitSecretLikeEnv } from '../constants/secret-env.js';
+import {
+  CLAUDE_USAGE_OAUTH_SECRET,
+  isDockerClientEnvName,
+  splitSecretLikeEnv,
+} from '../constants/secret-env.js';
 import { isVersionToken, VERSION_TOKEN_REQUIREMENT } from '../tooling/version-token.js';
 import { z } from 'zod';
 
@@ -91,6 +95,19 @@ export function effectiveNetworkPolicy(
   return override ?? providerPolicy;
 }
 
+const providerSecretNameSchema = z
+  .string()
+  .min(1)
+  .max(255)
+  .superRefine((name, ctx) => {
+    if (isDockerClientEnvName(name)) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `${name} cannot be stored as a secret because the docker client reads that environment name itself`,
+      });
+    }
+  });
+
 export const createCliProviderRequestSchema = z.object({
   name: cliProviderNameSchema,
   label: z.string().min(1).max(255),
@@ -111,6 +128,11 @@ export const createCliProviderRequestSchema = z.object({
         });
       }
       for (const [name, value] of Object.entries(splitSecretLikeEnv(env).secrets)) {
+        const parsedName = providerSecretNameSchema.safeParse(name);
+        if (!parsedName.success) {
+          for (const issue of parsedName.error.issues)
+            ctx.addIssue({ code: 'custom', path: [name], message: issue.message });
+        }
         if (value.trim() === '') {
           ctx.addIssue({
             code: 'custom',
@@ -160,7 +182,7 @@ export const updateCliProviderRequestSchema = createCliProviderRequestSchema.par
   // connects: written in the same save.
   secrets: z
     .record(
-      z.string().min(1).max(255),
+      providerSecretNameSchema,
       z.string().refine((value) => value.trim().length > 0, {
         message: 'Secret needs a non-blank value',
       }),
@@ -193,7 +215,7 @@ export const cliPackageVersionsEntrySchema = z.object({
 export type CliPackageVersionsEntry = z.infer<typeof cliPackageVersionsEntrySchema>;
 
 export const setCliProviderSecretRequestSchema = z.object({
-  secretName: z.string().min(1).max(255),
+  secretName: providerSecretNameSchema,
   value: z.string().refine((value) => value.trim().length > 0, {
     message: 'Secret needs a non-blank value',
   }),

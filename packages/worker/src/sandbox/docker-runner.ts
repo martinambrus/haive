@@ -12,6 +12,7 @@ import {
   installLabel,
   logger,
   SECRET_LIKE_ENV_NAME,
+  isDockerClientEnvName,
 } from '@haive/shared';
 
 export interface DockerBuildOpts {
@@ -113,25 +114,6 @@ export function buildMountArgs(mounts: readonly DockerVolumeMount[]): string[] {
   }
   return args;
 }
-
-/** Names the docker client process reads for itself. A private value travels in that process's own
- *  environment, so one of these would redirect or reconfigure the client (daemon address, config
- *  and credential-helper lookup, TLS, PATH, proxy, ssh transport, loader) instead of reaching the
- *  container. Prefix and exact lists are the documented client environment plus the process-level
- *  names it inherits behaviour from; proxy names are matched without case. */
-const DOCKER_CLIENT_ENV_PREFIX = /^(DOCKER_|XDG_|LD_)/;
-const DOCKER_CLIENT_ENV_EXACT = new Set([
-  'PATH',
-  'HOME',
-  'TMPDIR',
-  'SSH_AUTH_SOCK',
-  'HTTP_PROXY',
-  'HTTPS_PROXY',
-  'NO_PROXY',
-  'ALL_PROXY',
-]);
-const isDockerClientEnvName = (name: string): boolean =>
-  DOCKER_CLIENT_ENV_PREFIX.test(name) || DOCKER_CLIENT_ENV_EXACT.has(name.toUpperCase());
 
 export class DockerPrivateEnvRefusedError extends Error {
   readonly code = 'DOCKER_PRIVATE_ENV_REFUSED';

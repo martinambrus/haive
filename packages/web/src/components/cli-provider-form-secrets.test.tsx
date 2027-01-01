@@ -625,3 +625,16 @@ it('sends an ordinary save with a generated secret', async () => {
     value,
   });
 });
+
+it.each(['HTTPS_PROXY', 'https_proxy', 'DOCKER_HOST', 'GODEBUG'])(
+  'refuses docker client secret name %s before any save request',
+  async (name) => {
+    await mountRead();
+    type(`STORED_NAME=\n${name}=${secretValue()}`);
+    await press('Save');
+    expect(h.patch).not.toHaveBeenCalled();
+    expect(h.post).not.toHaveBeenCalled();
+    expect(h.delete).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(name);
+  },
+);
