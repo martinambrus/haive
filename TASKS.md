@@ -155,7 +155,7 @@ Members (their text stays in the parent blocks): T601 item 9 (a `.ddev` path com
 
 ### T1068 · Parked audit bundle: statistics accuracy
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:47Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:47Z · in review #1996 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T795 (Files read headline shows "≈0" estimated tokens when only unweighted runs read files), T671 item 1 (aggregate tile prints zero check counts for a window recorded before checks were), T701 (admin unpriced-run inventory links to tasks the admin cannot open).
 
@@ -187,7 +187,7 @@ Members (their text stays in the parent blocks): T721 item 14 (stored provider s
 
 ### T1063 · Parked audit bundle: fix-round form submission
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:32Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:32Z · in review #1994 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T673 item 7 (the submit-state helpers match the first row of a step id across rounds), T673 item 2 (a CLI-choice re-park drops the typed guidance), T711 item (f) (round-CLI copy says "implementation" for a custom fix target).
 
@@ -199,19 +199,19 @@ Members (their text stays in the parent blocks): T747 item 9 (an API-key claude 
 
 ### T1062 · Parked audit bundle: gate 3 commit record
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · in review #1997 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members: T595 item 14 (gate 3 can commit staged bytes it did not show for assume-unchanged or skip-worktree entries), T495 item 2 (a failed changed-file read leaves `task.changedPaths` silently short).
 
 ### T1059 · Parked audit bundle: environment template readiness
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · in review #1993 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T719 item 2 (boot reaper and failed tasks a Retry still needs), T719 item 13 (unchanged re-declare of a shared row resets it), T707 item b (declared PHP database drivers not verified), T732 item 3 (core-image ensure failure swallowed).
 
 ### T1060 · Parked audit bundle: terminal open lifecycle
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · in review #1991 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-01, merged #1991 025ff52ad 22:27:11Z (install: libs, then api, worker, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members: T568 (open request delivered after its reply timeout), T568 item 1 (PTY opened for a closed WebSocket), T568 item 2 (first open waits 15 s while the shell image builds for ~92 s), T661 item 5 (container created before the registry write).
 
