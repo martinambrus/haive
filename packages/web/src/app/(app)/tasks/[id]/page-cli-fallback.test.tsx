@@ -353,6 +353,7 @@ describe('terminal provider preselect', () => {
     try {
       const view = await mount({ cliProviderId: null, type: 'onboarding' });
       fire.click(buttons(view.tree(), 'terminal')[0]!);
+      view.draw();
       await view.flush();
       const select = findAll(view.tree(), (h) => h.tag === 'select' && h.props.value === expected);
       if (expected) expect(select).toHaveLength(1);
@@ -380,6 +381,7 @@ it('offers only enabled terminal providers when the task is bound to a disabled 
   try {
     const view = await mount({ type: 'onboarding', cliProviderId: 'disabled' });
     fire.click(buttons(view.tree(), 'terminal')[0]!);
+    view.draw();
     await view.flush();
     const select = findAll(
       view.tree(),
@@ -407,6 +409,7 @@ it('does not open a terminal when the task-bound provider is the only provider a
   try {
     const view = await mount({ type: 'onboarding', cliProviderId: 'disabled' });
     fire.click(buttons(view.tree(), 'terminal')[0]!);
+    view.draw();
     await view.flush();
     expect(textOf(view.tree())).toContain('Every CLI provider is disabled.');
     expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] != null)).toHaveLength(0);
@@ -438,6 +441,48 @@ describe('terminal provider refresh', () => {
     net.defaultProviderId = null;
     net.delayProviders = null;
     vi.stubGlobal('document', eventTarget());
+  });
+
+  it('keeps the automatic shell when the task CLI is re-enabled on visibility return', async () => {
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible', cookie: '' });
+    vi.stubGlobal('document', doc);
+    net.providers = [first, { ...second, enabled: false }];
+    net.defaultProviderId = first.id;
+    const view = await mount({ type: 'onboarding', cliProviderId: second.id });
+    fire.click(buttons(view.tree(), 'terminal')[0]!);
+    await view.flush();
+    await view.flush();
+    expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] === first.id)).toHaveLength(
+      1,
+    );
+
+    net.providers = [first, second];
+    doc.dispatchEvent(new Event('visibilitychange'));
+    await view.flush();
+    expect(textOf(picker(view))).toContain('Second');
+    expect(picker(view).props.value).toBe(first.id);
+    expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] === first.id)).toHaveLength(
+      1,
+    );
+  });
+
+  it('waits for the entry refresh before opening the task CLI instead of the stale default', async () => {
+    net.providers = [first];
+    net.defaultProviderId = first.id;
+    const view = await mount({ type: 'onboarding', cliProviderId: second.id });
+    const delayed = Promise.withResolvers<void>();
+    net.delayProviders = delayed.promise;
+    net.providers = [first, second];
+    fire.click(buttons(view.tree(), 'terminal')[0]!);
+    await view.flush();
+    expect
+      .soft(findAll(view.tree(), (h) => h.props['data-shell-provider'] != null))
+      .toHaveLength(0);
+    delayed.resolve();
+    await view.flush();
+    expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] === second.id)).toHaveLength(
+      1,
+    );
   });
 
   it.each(['visibility', 'picker', 'refusal'])(
