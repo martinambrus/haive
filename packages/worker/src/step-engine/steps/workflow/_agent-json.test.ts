@@ -169,6 +169,12 @@ describe('final workflow reports', () => {
     ).toEqual(['a.spec.ts']);
   });
 
+  it('recovers findings after a quoted config even without a draft', () => {
+    expect(review([EVIDENCE, '```json', cut].join('\n'))).toMatchObject({
+      findings: [{ path: 'a.ts', issue: 'x' }],
+    });
+  });
+
   it.each([
     '{verdict: "REQUEST_CHANGES", findings: []}',
     "{'verdict': 'REQUEST_CHANGES', 'findings': []}",

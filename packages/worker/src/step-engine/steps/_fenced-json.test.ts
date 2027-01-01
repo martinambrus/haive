@@ -159,6 +159,12 @@ describe('agent report selection', () => {
     },
   );
 
+  it('tries a cut report before falling back to an earlier config fence only on opt-in', () => {
+    const text = ['```json', '{"config":true}', '```', '```json', cut].join('\n');
+    expect(parseJsonLooseValidated(text, accept)).toBeNull();
+    expect(report(text)).toMatchObject({ value: { verdict: 'REQUEST_CHANGES' }, repaired: true });
+  });
+
   it.each([
     '{verdict: "REQUEST_CHANGES", findings: []}',
     "{'verdict': 'REQUEST_CHANGES', 'findings': []}",
