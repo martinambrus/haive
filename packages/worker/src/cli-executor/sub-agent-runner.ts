@@ -8,6 +8,7 @@ import type {
 } from '../cli-adapters/types.js';
 import type { CliExecutionResult, CliSpawner, SpawnOptions } from './runner.js';
 import { extractCodexJsonlOutput, isCodexOutputLimitMessage } from './codex-jsonl.js';
+import { extractMuseCodeOutput } from './muse-code-stream.js';
 import { extractAntigravityStreamOutput } from './antigravity-stream.js';
 import { extractGeminiJsonOutput, sumTokenUsage } from './usage-extract.js';
 import {
@@ -161,7 +162,14 @@ async function runOneStep(
   let requestUsage = unknownRequestUsage();
   let apiDurationMs: number | null = null;
   let outputLimit: string | undefined;
-  if (spec.outputFormat === 'codex-jsonl') {
+  let structuredError: string | null = null;
+  if (spec.outputFormat === 'muse-code-jsonl') {
+    const extracted = extractMuseCodeOutput(result.stdout);
+    text = extracted.text ?? '';
+    tokenUsage = extracted.tokenUsage;
+    requestUsage = extracted.requestUsage;
+    structuredError = extracted.incompleteReason;
+  } else if (spec.outputFormat === 'codex-jsonl') {
     const extracted = extractCodexJsonlOutput(result.stdout, requestedFromSpec(spec));
     requestUsage = extracted.requestUsage;
     if (extracted.eventCount > 0 && extracted.text !== null) text = extracted.text;
@@ -195,10 +203,13 @@ async function runOneStep(
     }
   }
   tokenUsage = withAutoCompactWindow(tokenUsage, spec);
-  const parsed = outputLimit === undefined ? safeParse(step.expectJsonOutput, text) : null;
+  const parsed =
+    outputLimit === undefined && structuredError === null
+      ? safeParse(step.expectJsonOutput, text)
+      : null;
   return {
     id: step.id,
-    exitCode: result.exitCode,
+    exitCode: structuredError && result.exitCode === 0 ? 1 : result.exitCode,
     stdout: result.stdout,
     stderr: result.stderr,
     durationMs: result.durationMs,
@@ -206,7 +217,7 @@ async function runOneStep(
     tokenUsage,
     requestUsage,
     apiDurationMs,
-    ...(result.error ? { error: result.error } : {}),
+    ...(structuredError || result.error ? { error: structuredError ?? result.error } : {}),
     ...(outputLimit === undefined ? {} : { outputLimit }),
   };
 }

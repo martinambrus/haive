@@ -13,6 +13,7 @@ import {
   createCodexJsonlCollector,
   isCodexOutputLimitMessage,
 } from '../../cli-executor/codex-jsonl.js';
+import { createMuseCodeCollector } from '../../cli-executor/muse-code-stream.js';
 import { createAntigravityStreamCollector } from '../../cli-executor/antigravity-stream.js';
 import { extractGeminiJsonOutput } from '../../cli-executor/usage-extract.js';
 import type { CliExecutionResult } from '../../cli-executor/runner.js';
@@ -310,12 +311,19 @@ async function executeKernelBody(
   // difference is the wording when a stream carries no answer.
   const codexCollector =
     outputFormat === 'codex-jsonl' ? createCodexJsonlCollector(onProseText, toolUsage) : null;
+  const museCollector =
+    outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onProseText) : null;
   const jsonlCollector =
+    museCollector ??
     codexCollector ??
     (outputFormat === 'antigravity-stream-json'
       ? createAntigravityStreamCollector(onProseText, toolUsage)
       : null);
-  const jsonlCliName = outputFormat === 'antigravity-stream-json' ? 'antigravity' : 'codex';
+  const jsonlCliName = museCollector
+    ? 'muse-code'
+    : outputFormat === 'antigravity-stream-json'
+      ? 'antigravity'
+      : 'codex';
 
   // While the CLI streams, persist a running token-usage snapshot on a throttle
   // so the task page + terminal polls show a live, growing count before the
@@ -603,12 +611,15 @@ async function executeKernelBody(
     };
   }
 
-  if (jsonlCollector && jsonlCollector.isJsonl()) {
+  museCollector?.finish();
+  if (jsonlCollector && (museCollector || jsonlCollector.isJsonl())) {
     const jsonlText = jsonlCollector.getResult();
     const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
     // A failed codex turn is judged by its own event, and only on a failing exit: a run Haive
     // killed has no turn.failed, and an exit 0 keeps the answer it printed.
-    const turnFailure = result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null);
+    const turnFailure =
+      museCollector?.getTerminalFailure() ??
+      (result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null));
     const outputLimitMessage = isCodexOutputLimitMessage(turnFailure)
       ? buildOutputTruncationMessage(`codex turn failed: ${turnFailure}`)
       : null;
@@ -626,7 +637,10 @@ async function executeKernelBody(
           result.error,
         ),
         tokenUsage,
-        requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
+        requestUsage:
+          museCollector?.getRequestUsage() ??
+          codexCollector?.getRequestUsage(specRequestedModel) ??
+          unknownRequestUsage(),
         // codex names no model on any typed event (verified against a complete
         // successful run), so it carries the argv value only, served null.
         // antigravity's init event names none either; its --log-file is the one
@@ -643,7 +657,7 @@ async function executeKernelBody(
     // and neither the raw JSONL nor a partial reply (it stays in the Raw stream) is an answer.
     return {
       exitCode: result.exitCode,
-      rawOutput: proseForClean('', result.stdout),
+      rawOutput: museCollector ? '' : proseForClean('', result.stdout),
       parsedOutput: null,
       errorMessage:
         result.error ??
@@ -652,7 +666,10 @@ async function executeKernelBody(
         jsonlCollector.getNoResultReason() ??
         `${jsonlCliName} emitted no agent message`,
       tokenUsage,
-      requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
+      requestUsage:
+        museCollector?.getRequestUsage() ??
+        codexCollector?.getRequestUsage(specRequestedModel) ??
+        unknownRequestUsage(),
       modelIdentity: modelIdentityFrom({ antigravityLog }),
       toolUsage: jsonlCollector.getToolUsage(),
       ...persisted,

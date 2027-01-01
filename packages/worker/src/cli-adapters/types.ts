@@ -89,6 +89,7 @@ export type { CliRulesFileMode } from '@haive/shared';
 export type CliOutputFormat =
   | 'plain'
   | 'claude-stream-json'
+  | 'muse-code-jsonl'
   | 'codex-jsonl'
   | 'codex-app-server'
   | 'antigravity-stream-json'
