@@ -18,7 +18,12 @@ import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
 import { coerceReviewSeverity, isBlockingSeverity } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import { briefFromTaskMeta, hydrateTaskBrief } from './_spec-artifact.js';
-import { selectAgentReport, selectCheckReport, selectReviewReport } from './_agent-json.js';
+import {
+  hasAnyKey,
+  parseAgentReport,
+  selectAgentReport,
+  selectReviewReport,
+} from './_agent-json.js';
 
 interface SpecQualityDetect {
   taskBrief?: string;
@@ -175,13 +180,22 @@ export function parseCorrectorOutput(raw: unknown): {
   incomplete?: true;
 } | null {
   const keys = ['amendedSpec', 'scopeQuestions'];
-  const selected = selectCheckReport(raw, keys);
+  // The pair is a complete disposition. An accepted list alone can be a
+  // supplementary block and must not hide an earlier scope question.
+  const selected = parseAgentReport(raw, (candidate, _, cut = false) =>
+    hasAnyKey(candidate, keys) || (hasAnyKey(candidate, ['accepted']) && 'rejected' in candidate)
+      ? { candidate, cut }
+      : null,
+  );
   // A cut correction can lose scope questions even after the whole amendment.
   // An ambiguous draft can supply questions, but never a replacement spec.
   const incomplete = !selected || selected.cut;
   const report = selected?.candidate ?? selectAgentReport(raw, keys, { keepDraftOnCut: true });
-  // A findings disposition alone carries no amendment or scope decision.
   if (!report) return null;
+  // A findings disposition alone carries no amendment or scope decision.
+  if (!('amendedSpec' in report) && !('scopeQuestions' in report)) {
+    if (!Array.isArray(report.accepted) || !Array.isArray(report.rejected)) return null;
+  }
   const questions = 'scopeQuestions' in report ? report.scopeQuestions : [];
   if (!Array.isArray(questions)) return null;
   const readable = questions.filter((question) => typeof question === 'string');

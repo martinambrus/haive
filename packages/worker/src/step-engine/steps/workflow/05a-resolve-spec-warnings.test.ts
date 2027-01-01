@@ -34,6 +34,21 @@ describe('05a form auto-submit on a spec revise', () => {
     },
   );
 
+  it('reads complete dispositions without an amendment', async () => {
+    const out = await resolveSpecWarningsStep.apply(
+      { logger: { info: () => undefined } } as never,
+      {
+        detected: { ...base, revising: false },
+        formValues: { action: 'agent' },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput: { accepted: [], rejected: [] },
+      },
+    );
+    expect(out.spec).toBe(base.spec);
+    expect(out.incomplete).toBeUndefined();
+  });
+
   it('does not apply an earlier amendment when the final report only answers scope questions', async () => {
     const out = await resolveSpecWarningsStep.apply(
       { logger: { info: () => undefined, warn: () => undefined } } as never,
