@@ -222,6 +222,12 @@ export function parseJsonLooseValidated<T>(
       ? null
       : accept(candidate.value, candidate.repaired);
   };
+  // An unbalanced object counts as a report when it cannot be repaired, or when
+  // its repair passes the guard.
+  const readsAsReport = (start: number) => {
+    const recovered = repairCandidates([], text.slice(start));
+    return !recovered || accept(recovered.value, true) !== null;
+  };
   let last: T | null = null;
   const objects = scanJsonObjects(text, options?.agentReport);
   for (const { start, end } of objects) {
@@ -229,10 +235,11 @@ export function parseJsonLooseValidated<T>(
       if (last === null) break;
       // A repair can lose findings, and a later object could be nested in a cut
       // report or follow unfinished narration. Neither can safely replace the draft.
-      const recovered = repairCandidates([], text.slice(start));
-      if (!recovered || accept(recovered.value, true) !== null) return null;
+      if (readsAsReport(start)) return null;
       for (const later of objects) {
-        if (later.end >= 0 && read(later.start, later.end) !== null) return null;
+        const accepted =
+          later.end < 0 ? readsAsReport(later.start) : read(later.start, later.end) !== null;
+        if (accepted) return null;
       }
       return last;
     }

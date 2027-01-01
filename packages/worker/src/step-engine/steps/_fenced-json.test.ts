@@ -245,9 +245,10 @@ describe('agent report selection', () => {
     expect(report(text)).toBeNull();
   });
 
-  it('keeps the draft when a second cut is inside a rejected repair (known limit)', () => {
+  it('rejects a draft when a second cut follows a rejected repair', () => {
     const text = [draft, '{"notes":[', cut].join('\n');
-    expect(report(text)).toEqual(clean);
+    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+    expect(report(text)).toBeNull();
   });
 
   it('rejects a draft when a cut report contains a complete nested finding', () => {
