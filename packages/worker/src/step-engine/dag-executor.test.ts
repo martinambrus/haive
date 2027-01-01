@@ -31,11 +31,11 @@ vi.mock('./guidance-context.js', async (original) => ({
 }));
 import { execFile } from 'node:child_process';
 import * as hostGit from '../repo/git-exec.js';
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import { failGit } from '../../test/support/fake-git.js';
 import { expectPrivateWorktreeError } from '../../test/support/worktree-error.js';
 import { FlattenedRepositoryError } from './steps/workflow/_gitlink-registration.js';
@@ -1385,142 +1385,161 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     return dir;
   }
 
-  it.each([false, true, 'replay', 'moved-replay', 'two-hand-merges', 'head-refused', 'no-match'])(
-    'puts back issue projections before a level merge (retry=%s), without a fixer',
-    async (retry) => {
-      const integrationDir = await mkdtemp(path.join(tmpdir(), 'dag-projection-'));
-      try {
-        await git(integrationDir, ['init', '-b', 'main']);
-        await mkdir(path.join(integrationDir, '.haive-data'), { recursive: true });
-        const projection = path.join(integrationDir, '.haive-data/plan.md');
-        await writeFile(projection, 'original plan\n');
-        await git(integrationDir, ['add', '-A']);
-        await git(integrationDir, ['commit', '-m', 'initial']);
-        await git(integrationDir, ['checkout', '-b', 'main--ISSUE-1']);
-        await writeFile(projection, 'agent plan edit\n');
-        await writeFile(path.join(integrationDir, 'issue.txt'), 'implementation\n');
-        await git(integrationDir, ['add', '-A']);
-        await git(integrationDir, ['commit', '-m', 'ISSUE-1: implementation']);
-        await git(integrationDir, ['checkout', 'main']);
-        await writeFile(projection, 'current plan\n');
-        await git(integrationDir, ['commit', '-am', 'plan writer']);
-        const preIssueHead = (
-          await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
-        ).stdout.trim();
-        let landedMerge: string | undefined;
-        if (['replay', 'moved-replay', 'two-hand-merges'].includes(String(retry))) {
-          await git(integrationDir, ['checkout', 'main--ISSUE-1']);
-          await writeFile(projection, 'original plan\n');
-          await git(integrationDir, ['commit', '-am', 'ISSUE-1: restore projections']);
-          await git(integrationDir, ['checkout', 'main']);
-          await git(integrationDir, ['merge', '--no-ff', '--no-edit', 'main--ISSUE-1']);
-          landedMerge = (
+  describe('level merge projection fixture', () => {
+    let projectionTemplate: string;
+    beforeAll(async () => {
+      projectionTemplate = await mkdtemp(path.join(tmpdir(), 'dag-projection-template-'));
+      await git(projectionTemplate, ['init', '-b', 'main']);
+      await git(projectionTemplate, ['config', 'maintenance.auto', 'false']);
+      await git(projectionTemplate, ['config', 'gc.auto', '0']);
+      await mkdir(path.join(projectionTemplate, '.haive-data'), { recursive: true });
+      const projection = path.join(projectionTemplate, '.haive-data/plan.md');
+      await writeFile(projection, 'original plan\n');
+      await git(projectionTemplate, ['add', '-A']);
+      await git(projectionTemplate, ['commit', '-m', 'initial']);
+      await git(projectionTemplate, ['checkout', '-b', 'main--ISSUE-1']);
+      await writeFile(projection, 'agent plan edit\n');
+      await writeFile(path.join(projectionTemplate, 'issue.txt'), 'implementation\n');
+      await git(projectionTemplate, ['add', '-A']);
+      await git(projectionTemplate, ['commit', '-m', 'ISSUE-1: implementation']);
+      await git(projectionTemplate, ['checkout', 'main']);
+      await writeFile(projection, 'current plan\n');
+      await git(projectionTemplate, ['commit', '-am', 'plan writer']);
+    });
+    afterAll(async () => {
+      if (projectionTemplate) await rm(projectionTemplate, { recursive: true, force: true });
+    });
+
+    it.each([false, true, 'replay', 'moved-replay', 'two-hand-merges', 'head-refused', 'no-match'])(
+      'puts back issue projections before a level merge (retry=%s), without a fixer',
+      async (retry) => {
+        const integrationDir = await mkdtemp(path.join(tmpdir(), 'dag-projection-'));
+        try {
+          await cp(projectionTemplate, integrationDir, { recursive: true });
+          const projection = path.join(integrationDir, '.haive-data/plan.md');
+          const preIssueHead = (
             await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
           ).stdout.trim();
-          if (retry === 'two-hand-merges') {
-            await git(integrationDir, ['checkout', '-b', 'second-hand-issue', preIssueHead]);
-            await writeFile(path.join(integrationDir, 'second.txt'), 'second issue\n');
-            await git(integrationDir, ['add', 'second.txt']);
-            await git(integrationDir, ['commit', '-m', 'second issue']);
+          let landedMerge: string | undefined;
+          if (['replay', 'moved-replay', 'two-hand-merges'].includes(String(retry))) {
+            await git(integrationDir, ['checkout', 'main--ISSUE-1']);
+            await writeFile(projection, 'original plan\n');
+            await git(integrationDir, ['commit', '-am', 'ISSUE-1: restore projections']);
             await git(integrationDir, ['checkout', 'main']);
-            await git(integrationDir, ['merge', '--no-ff', '--no-edit', 'second-hand-issue']);
+            await git(integrationDir, ['merge', '--no-ff', '--no-edit', 'main--ISSUE-1']);
+            landedMerge = (
+              await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
+            ).stdout.trim();
+            if (retry === 'two-hand-merges') {
+              await git(integrationDir, ['checkout', '-b', 'second-hand-issue', preIssueHead]);
+              await writeFile(path.join(integrationDir, 'second.txt'), 'second issue\n');
+              await git(integrationDir, ['add', 'second.txt']);
+              await git(integrationDir, ['commit', '-m', 'second issue']);
+              await git(integrationDir, ['checkout', 'main']);
+              await git(integrationDir, ['merge', '--no-ff', '--no-edit', 'second-hand-issue']);
+            }
+            if (retry === 'moved-replay') {
+              await writeFile(path.join(integrationDir, 'later.txt'), 'later unrelated work\n');
+              await git(integrationDir, ['add', 'later.txt']);
+              await git(integrationDir, ['commit', '-m', 'later integration work']);
+            }
           }
-          if (retry === 'moved-replay') {
-            await writeFile(path.join(integrationDir, 'later.txt'), 'later unrelated work\n');
-            await git(integrationDir, ['add', 'later.txt']);
-            await git(integrationDir, ['commit', '-m', 'later integration work']);
-          }
-        }
-        const h = makeDagMergeWaitDb({
-          invocation: undefined,
-          integrationDir,
-          autoResolveConflicts: true,
-          issue: { mergeStatus: retry === true ? 'conflict' : null, worktreePath: integrationDir },
-          checkpointAfterFirstRead: true,
-        });
-        const realGitRun = hostGit.gitRun;
-        const headProbe =
-          retry === 'head-refused' || retry === 'no-match'
-            ? vi.spyOn(hostGit, 'gitRun').mockImplementation(async (...args) =>
-                !args[1].includes('rev-list')
-                  ? realGitRun(...args)
-                  : retry === 'head-refused'
-                    ? { code: 128, stdout: '', stderr: 'read refused' }
-                    : // A merge of some other branch: no line has this tip as second parent.
-                      {
-                        code: 0,
-                        stdout: `${'d'.repeat(40)} ${preIssueHead} ${'e'.repeat(40)}\n`,
-                        stderr: '',
-                      },
-              )
-            : null;
-        const pending = resolveDagPhase(
-          h.db as never,
-          dagExecuteStep as never,
-          {
-            id: 'step1',
-            status: 'running',
-            round: 0,
-            aiFixContext: retry === true ? { reason: 'retry' } : null,
-          } as never,
-          {
-            taskId: 'task1',
-            userId: 'user1',
-            taskStepId: 'step1',
-            repoPath: integrationDir,
-            sandboxWorkdir: integrationDir,
-            logger,
-            emitProgress: async () => {},
-          } as never,
-          {
-            userId: 'user1',
-            taskId: 'task1',
-            providers: [],
-            deps: { enqueueCliInvocation: async () => {} },
-          } as never,
-        );
-        if (headProbe) {
-          try {
-            await expect(pending).rejects.toThrow(
-              'Could not prove landed DAG issue ISSUE-1 (main--ISSUE-1)',
-            );
-            expect(
-              h.issueUpdates.some((p) => p.mergeStatus === 'clean' || p.mergeStatus === 'resolved'),
-            ).toBe(false);
-          } finally {
-            headProbe.mockRestore();
-          }
-          return;
-        }
-        await expect(pending).resolves.toMatchObject({ resolved: true });
-        const result = await pending;
-        expect(result.resolved).toBe(true);
-        expect(h.getIssueMergeStatus()).toBe('clean');
-        const head = (
-          await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
-        ).stdout.trim();
-        expect(h.issueUpdates).toContainEqual(
-          expect.objectContaining({ mergeStatus: 'clean', mergeCommit: landedMerge ?? head }),
-        );
-        expect(
-          (
-            await exec('git', ['rev-parse', `${landedMerge ?? head}^1`], { cwd: integrationDir })
-          ).stdout.trim(),
-        ).toBe(preIssueHead);
-        expect(h.invocationInserts).toEqual([]);
-        if (!landedMerge)
-          expect(h.events).toContainEqual(
-            expect.objectContaining({ eventType: 'branch.projections_put_back' }),
+          const h = makeDagMergeWaitDb({
+            invocation: undefined,
+            integrationDir,
+            autoResolveConflicts: true,
+            issue: {
+              mergeStatus: retry === true ? 'conflict' : null,
+              worktreePath: integrationDir,
+            },
+            checkpointAfterFirstRead: true,
+          });
+          const realGitRun = hostGit.gitRun;
+          const headProbe =
+            retry === 'head-refused' || retry === 'no-match'
+              ? vi.spyOn(hostGit, 'gitRun').mockImplementation(async (...args) =>
+                  !args[1].includes('rev-list')
+                    ? realGitRun(...args)
+                    : retry === 'head-refused'
+                      ? { code: 128, stdout: '', stderr: 'read refused' }
+                      : // A merge of some other branch: no line has this tip as second parent.
+                        {
+                          code: 0,
+                          stdout: `${'d'.repeat(40)} ${preIssueHead} ${'e'.repeat(40)}\n`,
+                          stderr: '',
+                        },
+                )
+              : null;
+          const pending = resolveDagPhase(
+            h.db as never,
+            dagExecuteStep as never,
+            {
+              id: 'step1',
+              status: 'running',
+              round: 0,
+              aiFixContext: retry === true ? { reason: 'retry' } : null,
+            } as never,
+            {
+              taskId: 'task1',
+              userId: 'user1',
+              taskStepId: 'step1',
+              repoPath: integrationDir,
+              sandboxWorkdir: integrationDir,
+              logger,
+              emitProgress: async () => {},
+            } as never,
+            {
+              userId: 'user1',
+              taskId: 'task1',
+              providers: [],
+              deps: { enqueueCliInvocation: async () => {} },
+            } as never,
           );
-        expect(await readFile(projection, 'utf8')).toBe('current plan\n');
-        expect(await readFile(path.join(integrationDir, 'issue.txt'), 'utf8')).toBe(
-          'implementation\n',
-        );
-      } finally {
-        await rm(integrationDir, { recursive: true, force: true });
-      }
-    },
-  );
+          if (headProbe) {
+            try {
+              await expect(pending).rejects.toThrow(
+                'Could not prove landed DAG issue ISSUE-1 (main--ISSUE-1)',
+              );
+              expect(
+                h.issueUpdates.some(
+                  (p) => p.mergeStatus === 'clean' || p.mergeStatus === 'resolved',
+                ),
+              ).toBe(false);
+            } finally {
+              headProbe.mockRestore();
+            }
+            return;
+          }
+          await expect(pending).resolves.toMatchObject({ resolved: true });
+          const result = await pending;
+          expect(result.resolved).toBe(true);
+          expect(h.getIssueMergeStatus()).toBe('clean');
+          const head = (
+            await exec('git', ['rev-parse', 'HEAD'], { cwd: integrationDir })
+          ).stdout.trim();
+          expect(h.issueUpdates).toContainEqual(
+            expect.objectContaining({ mergeStatus: 'clean', mergeCommit: landedMerge ?? head }),
+          );
+          expect(
+            (
+              await exec('git', ['rev-parse', `${landedMerge ?? head}^1`], { cwd: integrationDir })
+            ).stdout.trim(),
+          ).toBe(preIssueHead);
+          expect(h.invocationInserts).toEqual([]);
+          if (!landedMerge)
+            expect(h.events).toContainEqual(
+              expect.objectContaining({ eventType: 'branch.projections_put_back' }),
+            );
+          expect(await readFile(projection, 'utf8')).toBe('current plan\n');
+          expect(await readFile(path.join(integrationDir, 'issue.txt'), 'utf8')).toBe(
+            'implementation\n',
+          );
+        } finally {
+          await rm(integrationDir, { recursive: true, force: true });
+        }
+      },
+    );
+  });
 
   it('is recognised as over rather than waited on forever once supersededAt is set', async () => {
     const integrationDir = await setupConflictedIntegration();
