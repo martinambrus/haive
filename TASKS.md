@@ -2086,6 +2086,12 @@ status: in review 2027-01-01 by TASKS_02@ACTIVIT21, PR #1946 (Codex build, one f
 
 PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/looks-like-markdown.ts` ~:16-24) decides the line-break policy of every `MarkdownView` body, and its inline-code and bold tests (``/`[^`\n]+`/`` and `/\*\*[^\n]+?\*\*/`) also match backslash-escaped delimiters. A body whose producer escaped repository text (the T957 triage form does, and any step that escapes before display) is then treated as Markdown: the soft-break plugin is skipped and a multi-line check or note reflows to one line. Fix direction: ignore a delimiter preceded by an odd run of backslashes, with a test for an escaped body that keeps its newlines and one for a real code span that still reflows. Callers: `markdown-view.tsx`~:147,`plan-detail-panel.tsx`~:665,`settings/global-kb/page.tsx` ~:2538.
 
+### T1035 · test · flaky worker test: the merge signature-verification control can see git killed by a signal
+
+status: open · filed 2027-01-01 by TASKS_02@ACTIVIT21 from a CI failure on PR #1946 (web only, unrelated) · kind: test · priority: P3
+
+`packages/worker/test/git-config-program-keys.test.ts` ~:755-790 (T1015, #1798), case `ignores gpg.ssh.program when branch.main.mergeOptions requests signature verification`, failed once in CI shard worker 1/2 (run 53070373028, 2027-01-01): `expected Error: Command failed: git merge --no-ff … to match object { code: 128 }`, received `code: null`, so git was ended by a signal rather than exiting. The helper `gitAt` sets no timeout. Likely cause, inferred and not reproduced: the stub verifier (and the `-S` signer in the case above it, ~:712-750) is `echo selected > .git/marker; exit 1` and never reads its stdin, so git can be killed by SIGPIPE while writing the payload to a program that already exited. Fix direction: drain stdin in both stubs (`cat > /dev/null` before writing the marker) and assert `signal` is null in the expectation so a recurrence names the signal. PRE-EXISTING, minor.
+
 ### T997 · FNF[tailwind-module-sources] · Tailwind does not scan registry modules' web parts either
 
 status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 (latent: no registry module ships classes of its own yet; resume when one with a web part is published or a channel build shows an unstyled module page) · filed: 2026-12-26T15:05Z by TASKS_02@ACTIVIT21 · found: T995 review (PR 1777) · kind: fix · priority: P4 · PRE-EXISTING
