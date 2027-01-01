@@ -10,7 +10,7 @@ Each command ran as uid 1000 in `node:24-bookworm-slim`, `--network none`, with 
 
 For prompt-file, `/scratch/prompt.txt` contained `Prompt file local echo` (no trailing newline).
 
-Observed payload types: run.lifecycle.started, run.output.delta, run.usage, run.terminal.completed, task.stream.linked and task.lifecycle.*. Usage models contain null model and zero counters; these prove neither a served model nor cache/reasoning conventions. Usage is a whole-run snapshot, never a per-request channel. Unknown payload types are ignored.
+Observed payload types: run.lifecycle.started, run.output.delta, run.usage, run.terminal.completed, task.stream.linked, task.lifecycle.*, runtime.command.accepted, session.run.linked and turn.input.user. Usage models contain null model and zero counters; these prove neither a served model nor cache/reasoning conventions. Usage is a whole-run snapshot, never a per-request channel. Unknown payload types are ignored.
 
 Local-stub attempt: `muse exec --json --provider local --base-url http://127.0.0.1:18888 --model local-stub --contributor-mode off --disable-web-tools --disable-reminders --disable-request-user-input --disable-write --disable-shell "Read /scratch/prompt.txt then answer."` exited 1 before HTTP: local models experiment disabled. No protocol or tool event was observed; no local-stub fixture is invented.
 

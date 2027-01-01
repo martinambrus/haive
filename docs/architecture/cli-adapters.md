@@ -808,8 +808,8 @@ retain images referenced by active runs.
 `muse-code-stream.ts` reads `payload_type` and `payload` from the measured
 1.5.5-R11585.1 exec envelopes. The versioned `fixtures/muse-code/.../jsonl/`
 README records exact commands. **MEASURED (echo):** `run.lifecycle.started`,
-`run.output.delta`, `run.usage`, `run.terminal.completed`, `task.stream.linked`
-and `task.lifecycle.*`. Only terminal text becomes the final answer; deltas feed
+`run.output.delta`, `run.usage`, `run.terminal.completed`, `task.stream.linked`,
+`task.lifecycle.*`, `runtime.command.accepted`, `session.run.linked` and `turn.input.user`. Only terminal text becomes the final answer; deltas feed
 live prose. Task events and unknown payload types are ignored with bounded counts.
 Event ids deduplicate deliveries. Child task records share the parent's command id
 in all three captures, so the command-id filter is not shown to exclude child runs.
