@@ -225,6 +225,35 @@ describe('task page: a step warning is markdown', () => {
 });
 
 describe('task page: a degraded note is markdown', () => {
+  it('explains blockers in a saved DAG note and its expanded apply output', async () => {
+    const reason = 'DAG_HOST_BLOCKED_BY:["A"]';
+    const degradedNote = `Not delivered: \`B\` (\`${reason}\`).`;
+    const output = { degradedNote, dropped: [{ issueKey: 'B', reason }] };
+    await mount([stepRow(1, { stepId: '06c-dag-execute', degradedNote, output })]);
+    expect(card('s1').textContent).toContain('blocked by issue A');
+    await press('s1', 'Show output');
+    expect(card('s1').textContent).not.toContain('DAG_HOST_BLOCKED_BY');
+    expect(card('s1').textContent).toContain('"reason": "blocked by issue A"');
+    expect(output.dropped[0]!.reason).toBe(reason);
+  });
+
+  it('keeps the rest of a saved report when a blocker list was cut short', async () => {
+    const degradedNote =
+      'Partial: `B` (`DAG_HOST_BLOCKED_BY:["A`); `C` (``DAG_HOST_BLOCKED_BY:["X`"]``).';
+    await mount([stepRow(1, { stepId: '06c-dag-execute', degradedNote })]);
+    expect(card('s1').textContent).toContain(
+      'B (blocked by a prerequisite); C (blocked by issue X`)',
+    );
+  });
+
+  it('keeps adjacent diagnoses in a saved DAG halt', async () => {
+    const errorMessage = 'B: EACCES; DAG_HOST_BLOCKED_BY:["A"] | C: read-only file system';
+    await mount([stepRow(1, { stepId: '06c-dag-execute', status: 'failed', errorMessage })]);
+    expect(card('s1').textContent).toContain(
+      'B: EACCES; blocked by issue A | C: read-only file system',
+    );
+  });
+
   it('renders code spans and list items', async () => {
     await mount([stepRow(1, { degradedNote: 'Skipped `__init__.py`.\n\n- one\n- two' })]);
     expect([...card('s1').querySelectorAll('code')].map((el) => el.textContent)).toContain(

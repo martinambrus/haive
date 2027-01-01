@@ -18,6 +18,7 @@
 // Keyed on the STABLE exit signal + invariant error phrases, delegated to the shared
 // isTransientCliFailure classifier (cli-exec/failure-class.ts), never on ephemeral wording.
 
+import { dagBlockerReason } from '@haive/shared/step';
 import {
   isOutputTruncationMessage,
   isTransientCliFailure,
@@ -82,9 +83,11 @@ export function dagEnvironmentHaltReason(issue: {
   concerns?: string | null;
   errorMessage?: string | null;
 }): string | null {
-  const detail = [issue.errorMessage, issue.concerns].filter(Boolean).join('; ').trim();
-  return detail && (infraExhausted(issue.errorMessage) || ENVIRONMENT_FAILURE_RE.test(detail))
-    ? detail
+  const detail = (concerns?: string | null) =>
+    [issue.errorMessage, concerns].filter(Boolean).join('; ').trim();
+  const raw = detail(issue.concerns);
+  return raw && (infraExhausted(issue.errorMessage) || ENVIRONMENT_FAILURE_RE.test(raw))
+    ? detail(issue.concerns && dagBlockerReason(issue.concerns))
     : null;
 }
 
