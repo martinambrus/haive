@@ -82,6 +82,7 @@ interface PricingResponse {
     taskId: string;
     isOwner: boolean;
     ownerLabel: string | null;
+    ownerShortId?: string;
     modelKey: string | null;
     tier: { lowUsd?: number; highUsd?: number };
   }[];
@@ -416,6 +417,7 @@ export default function PricingPage() {
               )}
               <span className="text-neutral-400 [overflow-wrap:anywhere]">
                 {run.ownerLabel ?? 'Owner email unreadable, needs relink'}
+                {run.ownerShortId && ` (${run.ownerShortId})`}
               </span>
               <span className="font-mono text-neutral-300">{run.modelKey ?? 'Unknown model'}</span>
               <PromptTierUnknown tier={run.tier} />

@@ -100,11 +100,18 @@ cliPricingRoutes.get('/', async (c) => {
     ? await configService.getEncryptionKey()
     : null;
   return c.json({
-    unknownTierInvocations: tierRows.map(({ ownerId, ownerName, ownerEmailEncrypted, ...run }) => ({
-      ...run,
-      isOwner: ownerId === viewerId,
-      ownerLabel: ownerName?.trim() || (fieldKey && tryDecryptEmail(ownerEmailEncrypted, fieldKey)),
-    })),
+    unknownTierInvocations: tierRows.map(({ ownerId, ownerName, ownerEmailEncrypted, ...run }) => {
+      const ownerLabel =
+        ownerName?.trim() || (fieldKey && tryDecryptEmail(ownerEmailEncrypted, fieldKey));
+      if (ownerLabel === null)
+        log.warn({ userId: ownerId }, 'Unreadable user email in pricing list');
+      return {
+        ...run,
+        isOwner: ownerId === viewerId,
+        ownerLabel,
+        ...(ownerLabel === null ? { ownerShortId: ownerId.slice(0, 8) } : {}),
+      };
+    }),
     currencies: DISPLAY_CURRENCIES,
     feeds: PRICE_FEEDS,
     providers: CLI_PROVIDER_LIST.map((p) => {

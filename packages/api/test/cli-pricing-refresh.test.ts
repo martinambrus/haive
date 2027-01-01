@@ -297,7 +297,7 @@ describe('manual context tiers', () => {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   }
-  it('identifies owned tasks and returns only the display label for each owner', async () => {
+  it('identifies owned tasks and returns a short owner id only for unreadable labels', async () => {
     const key = '11'.repeat(32);
     vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(key);
     inventory = [
@@ -313,7 +313,12 @@ describe('manual context tiers', () => {
         ownerName: null,
         ownerEmailEncrypted: encryptEmail('bob@example.test', key),
       },
-      { id: 'c', ownerId: 'other', ownerName: ' ', ownerEmailEncrypted: 'unreadable' },
+      {
+        id: 'c',
+        ownerId: 'cafebabe-0000-4000-8000-000000000003',
+        ownerName: ' ',
+        ownerEmailEncrypted: 'unreadable',
+      },
     ];
     const response = await request('GET', undefined, '/pricing');
     expect(response.status).toBe(200);
@@ -321,7 +326,7 @@ describe('manual context tiers', () => {
     expect(body.unknownTierInvocations).toEqual([
       { id: 'a', isOwner: true, ownerLabel: 'Ada' },
       { id: 'b', isOwner: false, ownerLabel: 'bob@example.test' },
-      { id: 'c', isOwner: false, ownerLabel: null },
+      { id: 'c', isOwner: false, ownerLabel: null, ownerShortId: 'cafebabe' },
     ]);
   });
   it('round trips complete tiers through manual writes, reads and replacement history', async () => {
