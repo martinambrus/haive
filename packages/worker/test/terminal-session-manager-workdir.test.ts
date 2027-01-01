@@ -539,23 +539,31 @@ describe('terminal open failure cleanup', () => {
     h.mgr as unknown as {
       sessions: Map<string, unknown>;
       subscriber: { subscribe: Mock };
-      redis: { hset: Mock; publish: Mock };
+      redis: { publish: Mock };
+      db: { query: { cliProviders: { findFirst: () => Promise<unknown> } } };
       handleSubscriberMessage: (channel: string, raw: string) => Promise<void>;
     };
 
-  it.each(['subscribe', 'hset'] as const)(
+  it.each(['subscribe', 'provider recheck'] as const)(
     'leaves no session when %s fails during open',
     async (failing) => {
       const h = harness(ROOT);
       const mgr = internals(h);
-      const call = failing === 'subscribe' ? mgr.subscriber.subscribe : mgr.redis.hset;
-      call.mockRejectedValueOnce(new Error('Connection is closed.'));
+      const fail = async () => {
+        expect(mgr.sessions.size).toBe(1);
+        throw new Error('Connection is closed.');
+      };
+      if (failing === 'subscribe') mgr.subscriber.subscribe.mockImplementationOnce(fail);
+      else {
+        // The earlier environment lookup must succeed before the post-attach recheck.
+        mgr.db.query.cliProviders.findFirst = async () =>
+          mgr.sessions.size ? fail() : { enabled: true };
+      }
 
       await expect(h.openTask()).rejects.toThrow('Connection is closed.');
 
       expect(mgr.sessions.size).toBe(0);
-      if (failing === 'hset') expect(h.attaches).toHaveLength(0);
-      else expect(h.attaches[0]!.destroyed).toBe(true);
+      expect(h.attaches[0]!.destroyed).toBe(true);
     },
   );
 
@@ -563,7 +571,10 @@ describe('terminal open failure cleanup', () => {
     const h = harness(ROOT);
     const mgr = internals(h);
     await h.mgr.start();
-    mgr.redis.hset.mockRejectedValueOnce(new Error('OOM command not allowed'));
+    mgr.subscriber.subscribe.mockImplementationOnce(async () => {
+      expect(mgr.sessions.size).toBe(1);
+      throw new Error('subscription failed');
+    });
     const replyChannel = `${TERMINAL_REPLY_CHANNEL_PREFIX}c-fail`;
     let sessionsAtReply = -1;
     mgr.redis.publish.mockImplementation(async (channel: string) => {
@@ -585,11 +596,12 @@ describe('terminal open failure cleanup', () => {
 
     const replies = mgr.redis.publish.mock.calls.filter(([channel]) => channel === replyChannel);
     expect(replies).toEqual([
-      [replyChannel, JSON.stringify({ ok: false, error: 'OOM command not allowed' })],
+      [replyChannel, JSON.stringify({ ok: false, error: 'subscription failed' })],
     ]);
     expect(sessionsAtReply).toBe(0);
     expect(mgr.sessions.size).toBe(0);
-    expect(h.attaches).toHaveLength(0);
+    expect(h.attaches[0]!.destroyed).toBe(true);
+    await h.mgr.stop();
   });
 
   it('keeps the session and the shell of an open that succeeds', async () => {
