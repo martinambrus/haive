@@ -1,5 +1,6 @@
 import {
   assertMuseCodeDispatchAvailable,
+  assertMuseCodeProviderAvailable,
   MuseCodeUnavailableError,
 } from '../../orchestrator/muse-code-availability.js';
 import { toolFailureDetails } from '../../tool-output-error.js';
@@ -1179,6 +1180,7 @@ async function probeProvider(
   payload: CliProbeJobPayload,
   provider: typeof schema.cliProviders.$inferSelect & { authCheckRevision: string | null },
 ): Promise<CliProbeResult> {
+  await assertMuseCodeProviderAvailable(provider, payload.userId);
   if (!cliAdapterRegistry.has(provider.name)) {
     return {
       ok: false,
@@ -1700,6 +1702,8 @@ export async function handleLoginCreateJob(
   if (!cliAdapterRegistry.has(provider.name)) {
     return { ok: false, error: `no adapter registered for ${provider.name}` };
   }
+
+  await assertMuseCodeProviderAvailable(provider, payload.userId);
 
   // The API owns admission; worker-side tracking survives release of that delegated backend.
   const adapter = cliAdapterRegistry.get(provider.name);

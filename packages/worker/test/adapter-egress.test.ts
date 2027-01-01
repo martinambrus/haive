@@ -10,7 +10,5 @@ it('shows exactly the default egress domains of every registered adapter in the 
       .list()
       .map((adapter) => [adapter.providerName, adapter.defaultEgressDomains]),
   );
-  // A provider with no registered adapter yet (native muse-code) runs nothing, so it shows none.
-  for (const name of Object.keys(CLI_DEFAULT_EGRESS_DOMAINS)) defaults[name] ??= [];
   expect(CLI_DEFAULT_EGRESS_DOMAINS).toEqual(defaults);
 });

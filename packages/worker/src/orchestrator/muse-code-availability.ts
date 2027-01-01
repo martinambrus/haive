@@ -29,3 +29,17 @@ export async function assertMuseCodeDispatchAvailable(
     throw new MuseCodeUnavailableError();
   }
 }
+
+/** Test and login jobs have a provider owner but no task. */
+export async function assertMuseCodeProviderAvailable(
+  provider: { name: string; userId: string },
+  userId: string,
+): Promise<void> {
+  if (
+    provider.name === 'muse-code' &&
+    (provider.userId !== userId ||
+      !(await canUseMuseCode(provider.userId, (key) => configService.getFresh(key))))
+  ) {
+    throw new MuseCodeUnavailableError();
+  }
+}

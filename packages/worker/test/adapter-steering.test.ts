@@ -1,3 +1,4 @@
+import { MuseCodeAdapter } from '../src/cli-adapters/muse-code.js';
 import { describe, expect, it } from 'vitest';
 import { ClaudeCodeAdapter } from '../src/cli-adapters/claude-code.js';
 import { ZaiAdapter } from '../src/cli-adapters/zai.js';
@@ -617,4 +618,12 @@ describe('ollama steering variant keeps --model', () => {
     expect(spec.args).not.toContain('do x');
     expect(spec.steerable).toBe(true);
   });
+});
+
+it('native Muse exec has no steering transport', () => {
+  const adapter = new MuseCodeAdapter();
+  expect(adapter.supportsSteering).toBe(false);
+  const spec = adapter.buildCliInvocation(provider(), 'hello', { steeringMode: true });
+  expect(spec.steerable).not.toBe(true);
+  expect(spec.stdinInitial).toBeUndefined();
 });

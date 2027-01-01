@@ -172,7 +172,7 @@ describe('resolveDispatch', () => {
         detected: { diffSummary: 'src/session.ts | 2 +-' },
         formValues: {},
       });
-      const plan = resolveDispatch({
+      const request: Parameters<typeof resolveDispatch>[0] = {
         providers: [
           makeProvider({ id: 'alternative', name: 'claude-code' }),
           { ...makeProvider({ id: 'preferred', name }), model: 'test-model' },
@@ -181,7 +181,12 @@ describe('resolveDispatch', () => {
         input: { kind: 'prompt', prompt, capabilities: llm.requiredCapabilities },
         invokeOpts: { disableTools: llm.disableTools },
         toolProfile: llm.toolProfile,
-      });
+      };
+      if (name === 'muse-code') {
+        expect(() => resolveDispatch(request)).toThrow('cannot enforce bounded');
+        return;
+      }
+      const plan = resolveDispatch(request);
       expect(plan.mode).toBe('cli');
       expect(plan.providerId).toBe('preferred');
       expect(plan.invocation?.kind).toBe('cli');
@@ -201,12 +206,17 @@ describe('resolveDispatch', () => {
   );
 
   it.each(cliAdapterRegistry.names())('dispatches a sole %s provider with disableTools', (name) => {
-    const plan = resolveDispatch({
+    const request: Parameters<typeof resolveDispatch>[0] = {
       providers: [{ ...makeProvider({ id: 'only', name }), model: 'test-model' }],
       input: { kind: 'prompt', prompt: 'describe the supplied changes', capabilities: [] },
       invokeOpts: { disableTools: true },
       toolProfile: 'none',
-    });
+    };
+    if (name === 'muse-code') {
+      expect(() => resolveDispatch(request)).toThrow('cannot enforce bounded');
+      return;
+    }
+    const plan = resolveDispatch(request);
     expect(plan.mode).toBe('cli');
     expect(plan.providerId).toBe('only');
   });
