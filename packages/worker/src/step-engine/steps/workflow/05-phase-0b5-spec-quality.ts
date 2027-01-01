@@ -190,7 +190,12 @@ export function parseCorrectorOutput(raw: unknown): {
   // A cut correction can lose scope questions even after the whole amendment.
   // An ambiguous draft can supply questions, but never a replacement spec.
   const incomplete = !selected || selected.cut;
-  const report = selected?.candidate ?? selectAgentReport(raw, keys, { keepDraftOnCut: true });
+  // A trailing disposition pair matters for cut detection, but it cannot
+  // replace a report that carries the amendment or scope questions.
+  const report =
+    selected && hasAnyKey(selected.candidate, keys)
+      ? selected.candidate
+      : (selectAgentReport(raw, keys, { keepDraftOnCut: true }) ?? selected?.candidate);
   if (!report) return null;
   // A findings disposition alone carries no amendment or scope decision.
   if (!('amendedSpec' in report) && !('scopeQuestions' in report)) {
