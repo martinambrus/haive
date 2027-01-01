@@ -54,7 +54,7 @@ vi.mock('../src/sandbox/app-runner.js', async (importOriginal) => ({
   killTaskAppRunners: h.killApp,
 }));
 
-import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
+import { RunnerCollisionError, RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { processTaskJob } from '../src/queues/task-queue.js';
 
 const TEMPLATE = '00000000-0000-4000-8000-0000000000c1';
@@ -77,7 +77,7 @@ afterAll(() => {
 
 beforeEach(() => {
   h.removed.length = 0;
-  h.killRepoIde.mockReset().mockResolvedValue(undefined);
+  h.killRepoIde.mockReset().mockResolvedValue(true);
   h.killTaskIde.mockReset().mockResolvedValue(0);
   h.killDdev.mockClear();
   h.killApp.mockClear();
@@ -103,7 +103,9 @@ describe('repository resource cleanup', () => {
       fake.insert(schema.tasks, { id, status: 'failed', repositoryId: null });
     h.killTaskIde.mockRejectedValueOnce(new Error('other teardown error'));
     await cleanup({ taskIds, envTemplateIds: [] });
-    expect(h.killTaskIde.mock.calls).toEqual(taskIds.map((id) => [id, h.db]));
+    expect(h.killTaskIde.mock.calls).toEqual(
+      taskIds.map((id) => [id, h.db, { onVolumeFailure: expect.any(Function) }]),
+    );
     for (const id of taskIds) expect(h.del).toHaveBeenCalledWith(`ide:session:${id}`);
   });
 
@@ -176,6 +178,63 @@ describe('repository resource cleanup', () => {
       expect(fake.rows(schema.repoCleanups).map((r) => r.id)).toEqual([OTHER]);
     });
 
+    it('keeps the row for a bounded volume retry while completing other cleanup', async () => {
+      const fake = withRows();
+      const claim = new Date('2026-11-13T08:00:00.000Z');
+      await fake.db
+        .update(schema.repoCleanups)
+        .set({ attempts: 3, lastEnqueuedAt: claim })
+        .where(eq(schema.repoCleanups.id, ROW));
+      const payload = {
+        cleanupId: ROW,
+        claimStamp: claim.toISOString(),
+        envImageTags: { [TEMPLATE]: 'haive-env:abc' },
+      };
+      h.killRepoIde.mockResolvedValueOnce(false);
+
+      await cleanup(payload);
+
+      expect(h.killTaskIde).toHaveBeenCalledOnce();
+      expect(h.removed).toEqual(['haive-env:abc']);
+      expect(h.del).toHaveBeenCalledWith('ide:session:repo-00000000-0000-4000-8000-0000000000b1');
+      expect(fake.rows(schema.repoCleanups)[0]).toMatchObject({
+        id: ROW,
+        attempts: 3,
+        lastEnqueuedAt: claim,
+      });
+      await cleanup(payload);
+      expect(h.killRepoIde).toHaveBeenCalledTimes(2);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+    });
+
+    it('keeps the row for a failed task volume even after another task succeeds', async () => {
+      const fake = withRows();
+      const taskIds = [
+        '00000000-0000-4000-8000-0000000000d1',
+        '00000000-0000-4000-8000-0000000000d2',
+      ];
+      const claim = new Date('2026-11-13T08:00:00.000Z');
+      await fake.db
+        .update(schema.repoCleanups)
+        .set({ attempts: 3, lastEnqueuedAt: claim })
+        .where(eq(schema.repoCleanups.id, ROW));
+      const payload = { taskIds, cleanupId: ROW, claimStamp: claim.toISOString() };
+      h.killTaskIde.mockImplementationOnce(async (_id, _db, options) => {
+        options.onVolumeFailure();
+        return 0;
+      });
+      await cleanup(payload);
+      expect(h.killTaskIde).toHaveBeenCalledTimes(2);
+      for (const id of taskIds) expect(h.del).toHaveBeenCalledWith(`ide:session:${id}`);
+      expect(fake.rows(schema.repoCleanups)[0]).toMatchObject({
+        id: ROW,
+        attempts: 3,
+        lastEnqueuedAt: claim,
+      });
+      await cleanup(payload);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+    });
+
     it.each(['repository', 'task'])(
       'keeps the %s editor session and refunds an unreadable probe until retry',
       async (kind) => {
@@ -241,15 +300,17 @@ describe('repository resource cleanup', () => {
       expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
     });
 
-    it('continues best-effort session cleanup and drops the row for other editor errors', async () => {
+    it('clears the session and retains the row after a repository editor collision', async () => {
       const fake = withRows();
-      h.killRepoIde.mockRejectedValueOnce(new Error('other teardown error'));
+      h.killRepoIde.mockRejectedValueOnce(new RunnerCollisionError('fixture-editor'));
 
       await expect(
         cleanup({ taskIds: [], envTemplateIds: [], cleanupId: ROW }),
       ).resolves.toBeUndefined();
 
       expect(h.del).toHaveBeenCalledTimes(1);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+      await cleanup({ taskIds: [], envTemplateIds: [], cleanupId: ROW });
       expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
     });
 
@@ -307,7 +368,9 @@ describe('repository resource cleanup', () => {
       expect(h.del).not.toHaveBeenCalledWith(`ide:session:${first}`);
       expect(h.killDdev).toHaveBeenCalledWith(second);
       expect(h.killApp).toHaveBeenCalledWith(second);
-      expect(h.killTaskIde).toHaveBeenCalledWith(second, h.db);
+      expect(h.killTaskIde).toHaveBeenCalledWith(second, h.db, {
+        onVolumeFailure: expect.any(Function),
+      });
       expect(h.del).toHaveBeenCalledWith(`ide:session:${second}`);
       expect(h.removed).toEqual(['haive-env:abc']);
       expect(existsSync(storagePath)).toBe(false);

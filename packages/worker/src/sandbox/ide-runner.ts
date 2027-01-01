@@ -45,7 +45,13 @@ import {
   taskScratchSubpath,
 } from '../repo/scratch-workspace.js';
 import { resolveDdevWorkspace } from '../step-engine/steps/workflow/_task-meta.js';
-import { buildMountArgs, defaultDockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import {
+  buildMountArgs,
+  defaultDockerRunner,
+  volumeRemovalReason,
+  type DockerVolumeMount,
+  type DockerVolumeOpResult,
+} from './docker-runner.js';
 import {
   IDE_MOUNTS_LABEL,
   containerRepoBoundary,
@@ -57,7 +63,7 @@ import { getRedis } from '../redis.js';
 import { runnerSubpathVerdict } from './app-runner.js';
 import { ideSessionHeld } from './ide-session.js';
 import { ensureSandboxCoreImage } from './sandbox-core-image.js';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import { isReadOnlyLocalRepo } from '@haive/shared/schemas';
 import { confirmedBatchRemovalIds } from './runtime-runner-removal.js';
 import { listOwnedTaskRunnerIds, ownsRuntimeRunner } from './runtime-runner-ownership.js';
@@ -226,7 +232,7 @@ async function ensureIdeVolume(name: string, task?: { db: Database; id: string }
   const created = await defaultDockerRunner.volumeCreate(name);
   if (!created.ok) {
     throw new ToolOutputError(
-      `Failed to create IDE volume ${name}: ${created.stderr || 'unknown error'}`,
+      `Failed to create IDE volume ${name}: ${created.timedOut ? 'timed out' : created.stderr || 'unknown error'}`,
     );
   }
   return name;
@@ -765,23 +771,59 @@ export async function listIdeRunnerSessions(): Promise<string[]> {
   return sessions;
 }
 
+// Forced removal normally succeeds for an absent volume. A concurrent teardown
+// can also report absence explicitly, which needs no operator action.
+const volumeAbsent = /\bno such volume\b/i;
+
+function volumeRemoved(result: DockerVolumeOpResult): boolean {
+  return result.ok || volumeAbsent.test(result.error || result.stderr);
+}
+
 /** Repository deletion also discards its editor state. Wait out a boot already in progress
- *  so it cannot create a container after cleanup has finished. */
-export async function killRepoIdeRunner(repositoryId: string): Promise<void> {
+ *  so it cannot create a container after cleanup has finished. A false result leaves
+ *  the volume for the repository cleanup sweep. */
+export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> {
   const sessionId = repoIdeSessionId(repositoryId);
   await inFlightIdeBoots.get(sessionId)?.catch(() => undefined);
   await stopIdeRunner(sessionId);
-  await defaultDockerRunner.volumeRemove(ideUserDataVolumeName(sessionId));
+  const volume = ideUserDataVolumeName(sessionId);
+  try {
+    const removed = await defaultDockerRunner.volumeRemove(volume);
+    if (volumeRemoved(removed)) return true;
+    log.warn(
+      {
+        repositoryId,
+        volume,
+        exitCode: removed.exitCode ?? null,
+        reason: volumeRemovalReason(removed),
+      },
+      'failed to remove repository editor volume',
+    );
+  } catch (err) {
+    if (volumeAbsent.test(safeErrorMessage(err))) return true;
+    log.warn(
+      { repositoryId, volume, reason: 'failed', ...safeErrorDetails(err) },
+      'failed to remove repository editor volume',
+    );
+  }
+  return false;
 }
 
 /** Remove owned editor containers. PR wait keeps all user data for reopening.
  *  Definitive teardown removes owned task data but always keeps user extensions.
+ *  Repository deletion uses onVolumeFailure to retry without losing the container count.
  *  If listing containers fails, throw RunnerProbeError after attempting any
  *  requested volume cleanup so callers retain the editor session. */
 export async function killTaskIdeContainers(
   taskId: string,
   db: Database,
-  { keepUserData = false }: { keepUserData?: boolean } = {},
+  {
+    keepUserData = false,
+    onVolumeFailure,
+  }: {
+    keepUserData?: boolean;
+    onVolumeFailure?: () => void;
+  } = {},
 ): Promise<number> {
   // As for repository editors, a boot already in progress could outlive the sweep.
   await inFlightIdeBoots.get(taskId)?.catch(() => undefined);
@@ -821,40 +863,48 @@ export async function killTaskIdeContainers(
   }
 
   // Both names can exist. A full-ID volume takes precedence only when opening the editor.
+  let volumeFailed = false;
   const volume = ideUserDataVolumeName(taskId);
-  // Forced removal normally succeeds for an absent volume. A concurrent teardown
-  // can also report absence explicitly, which needs no operator action.
-  const absent = /\bno such volume\b/i;
   try {
     const removed = await defaultDockerRunner.volumeRemove(volume);
-    if (!removed.ok && !absent.test(removed.error || removed.stderr))
+    if (!volumeRemoved(removed)) {
+      volumeFailed = true;
       log.warn(
         { taskId, volume, ...toolFailureDetails(removed) },
         'failed to remove task editor volume',
       );
+    }
   } catch (err) {
-    if (!absent.test(safeErrorMessage(err)))
+    if (!volumeAbsent.test(safeErrorMessage(err))) {
+      volumeFailed = true;
       log.warn(
         { taskId, volume, ...runnerFailureDetails(err) },
         'failed to remove task editor volume',
       );
+    }
   }
   try {
     const legacy = await ownedLegacyData(db, taskId);
     if (legacy) {
       const removed = await defaultDockerRunner.volumeRemove(legacy);
-      if (!removed.ok)
+      if (!volumeRemoved(removed)) {
+        volumeFailed = true;
         log.warn(
           { taskId, legacy, ...toolFailureDetails(removed) },
           'failed to remove legacy editor volume',
         );
+      }
     }
   } catch (err) {
-    log.warn(
-      { taskId, legacy: legacyTaskIdeUserDataVolumeName(taskId), ...runnerFailureDetails(err) },
-      'legacy editor volume cleanup failed',
-    );
+    if (!volumeAbsent.test(safeErrorMessage(err))) {
+      volumeFailed = true;
+      log.warn(
+        { taskId, legacy: legacyTaskIdeUserDataVolumeName(taskId), ...runnerFailureDetails(err) },
+        'legacy editor volume cleanup failed',
+      );
+    }
   }
+  if (volumeFailed) onVolumeFailure?.();
   if (probeError) throw probeError;
   return removedContainers;
 }

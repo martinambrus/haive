@@ -5642,18 +5642,31 @@ async function handleCleanupRepoResources(
   payload: RepoResourceCleanupPayload,
 ): Promise<void> {
   let firstProbeError: RunnerProbeError | undefined;
+  let editorCleanupFailed = false;
   async function cleanupEditor(taskId?: string): Promise<void> {
     const { repositoryId } = payload;
     try {
-      if (taskId !== undefined) await killTaskIdeContainers(taskId, db);
-      else await killRepoIdeRunner(repositoryId);
+      if (taskId !== undefined) {
+        await killTaskIdeContainers(taskId, db, {
+          onVolumeFailure: () => {
+            editorCleanupFailed = true;
+          },
+        });
+      } else if (!(await killRepoIdeRunner(repositoryId))) {
+        editorCleanupFailed = true;
+      }
     } catch (err) {
-      logger.warn({ err, repositoryId, taskId }, 'repo-cleanup: editor teardown failed');
+      logger.warn(
+        { ...safeErrorDetails(err), repositoryId, taskId },
+        'repo-cleanup: editor teardown failed',
+      );
       if (err instanceof RunnerProbeError) {
         // Keep this session for retry without delaying unrelated cleanup.
         firstProbeError ??= err;
         return;
       }
+      // A runner collision can stop teardown before it even attempts volume removal.
+      editorCleanupFailed = true;
     }
     await getRedis()
       .del(ideSessionKey(taskId ?? repoIdeSessionId(repositoryId)))
@@ -5744,6 +5757,9 @@ async function handleCleanupRepoResources(
     await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
     throw firstProbeError;
   }
+  // Keep the row for redriveRepoCleanups without refunding the attempt.
+  // A later editor's success cannot clear an earlier failure.
+  if (editorCleanupFailed) return;
 
   logger.info(
     {

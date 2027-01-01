@@ -8,7 +8,7 @@ import type { BaseCliAdapter } from '../src/cli-adapters/base-adapter.js';
 /** Docker volumes as the daemon keeps them: a label is set when a volume is created, never after. */
 const docker = vi.hoisted(() => {
   const volumes = new Map<string, Record<string, string>>();
-  const inUse = new Set<string>();
+  const removalFailures = new Map<string, { stderr: string; timedOut?: boolean }>();
   const removed: string[] = [];
   const created: Array<[string, Record<string, string>]> = [];
   /** Volumes holding a login file. */
@@ -56,7 +56,8 @@ const docker = vi.hoisted(() => {
       return { ok: true, stderr: '' };
     },
     async volumeRemove(name: string) {
-      if (inUse.has(name)) return { ok: false, stderr: 'volume is in use' };
+      const failure = removalFailures.get(name);
+      if (failure) return { ok: false, ...failure };
       removed.push(name);
       volumes.delete(name);
       return { ok: true, stderr: '' };
@@ -65,7 +66,18 @@ const docker = vi.hoisted(() => {
       return { ok: true, removed: [], stderr: '' };
     },
   };
-  return { volumes, inUse, removed, created, holders, runs, commands, answer, barrier, runner };
+  return {
+    volumes,
+    removalFailures,
+    removed,
+    created,
+    holders,
+    runs,
+    commands,
+    answer,
+    barrier,
+    runner,
+  };
 });
 const scopeLock = vi.hoisted(() => ({ held: false, unavailable: false }));
 const login = vi.hoisted(() => ({ create: vi.fn() }));
@@ -153,7 +165,7 @@ function database(provider: CliProviderRecord): Database {
 beforeEach(() => {
   scopeLock.unavailable = false;
   docker.volumes.clear();
-  docker.inUse.clear();
+  docker.removalFailures.clear();
   docker.removed.length = 0;
   docker.created.length = 0;
   docker.holders.clear();
@@ -185,15 +197,52 @@ describe('logging in through a row', () => {
     expect(docker.volumes.get(userVolume)).toEqual({});
   });
 
+  it.each([
+    ['timed out', true],
+    ['failed', false],
+  ] as const)('reports that removing the previous login %s', async (reason, timedOut) => {
+    stored();
+    const output = randomBytes(16).toString('hex');
+    docker.removalFailures.set(userVolume, {
+      timedOut,
+      stderr: timedOut ? `volume is in use ${output}` : output,
+    });
+    const result = await attempt(row(GATEWAY));
+    expect(JSON.stringify(result)).not.toContain(output);
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(reason) });
+    expect(JSON.stringify(result)).not.toContain('in use');
+    expect(docker.created).toEqual([]);
+    expect(login.create).not.toHaveBeenCalled();
+  });
+
   it('is refused while the volume of a login made elsewhere is in use', async () => {
     stored();
-    docker.inUse.add(userVolume);
+    const output = randomBytes(16).toString('hex');
+    docker.removalFailures.set(userVolume, { stderr: `volume is in use ${output}` });
     const result = await attempt(row(GATEWAY));
+    expect(JSON.stringify(result)).not.toContain(output);
     expect(result).toMatchObject({ ok: false });
     expect((result as { error: string }).error).toBe(
       'codex: the login stored for another address is still in use; close the terminals and login windows using it, let running tasks and provider tests finish, then log in again.',
     );
     expect(login.create).not.toHaveBeenCalled();
+  });
+
+  it('reports a timeout creating the login volume', async () => {
+    const output = randomBytes(16).toString('hex');
+    const create = vi.spyOn(docker.runner, 'volumeCreate').mockImplementationOnce(async () => ({
+      ok: false,
+      timedOut: true,
+      stderr: output,
+    }));
+    try {
+      const result = await attempt(row(GATEWAY));
+      expect(JSON.stringify(result)).not.toContain(output);
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('timed out') });
+      expect(login.create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
   });
 
   it('is refused when something made the volume again before it could be labelled', async () => {

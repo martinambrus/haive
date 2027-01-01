@@ -262,6 +262,15 @@ export interface DockerVolumeOpResult {
   error?: string;
 }
 
+// Docker has no distinct exit code for a busy volume. Only the explanation depends
+// on its wording. Callers decide whether to retry from the operation result.
+export function volumeRemovalReason(
+  result: Pick<DockerVolumeOpResult, 'stderr' | 'timedOut'>,
+): 'in use' | 'timed out' | 'failed' {
+  if (result.timedOut) return 'timed out';
+  return /\bin use\b/i.test(result.stderr) ? 'in use' : 'failed';
+}
+
 export interface DockerContainerCleanupResult {
   exitCode?: number | null;
   ok: boolean;
@@ -271,6 +280,16 @@ export interface DockerContainerCleanupResult {
 }
 
 type VolumeKind = 'auth' | 'editor';
+
+export class VolumeLookupError extends Error {
+  constructor(
+    kind: VolumeKind,
+    readonly exitCode: number | null,
+    readonly timedOut: boolean,
+  ) {
+    super(`${kind} volume existence lookup failed`);
+  }
+}
 
 export interface DockerRunner {
   build(opts: DockerBuildOpts): Promise<DockerBuildResult>;
@@ -815,8 +834,9 @@ export const defaultDockerRunner: DockerRunner = {
       timeoutMs: 15_000,
     });
     return {
-      ok: result.exitCode === 0,
+      ok: result.exitCode === 0 && !result.timedOut,
       exitCode: result.exitCode,
+      timedOut: result.timedOut,
       stderr: result.stderr,
       error: result.error,
     };
@@ -848,7 +868,7 @@ export const defaultDockerRunner: DockerRunner = {
     });
     if (options.throwOnFailure) {
       if (result.exitCode !== 0 || result.timedOut || result.error)
-        throw new Error(`${options.kind ?? 'auth'} volume existence lookup failed`);
+        throw new VolumeLookupError(options.kind ?? 'auth', result.exitCode, result.timedOut);
       return result.stdout.split(/\r?\n/).includes(name);
     }
     return result.exitCode === 0;
@@ -879,7 +899,7 @@ export const defaultDockerRunner: DockerRunner = {
       timeoutMs: 30_000,
     });
     return {
-      ok: result.exitCode === 0,
+      ok: result.exitCode === 0 && !result.timedOut,
       exitCode: result.exitCode,
       timedOut: result.timedOut,
       stderr: result.stderr,

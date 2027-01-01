@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const lock = vi.hoisted(() => ({
@@ -15,10 +16,11 @@ import { CLI_SIGN_OUT_AUTH_WAIT_MS } from '@haive/shared/constants';
 import { log } from '../src/queues/cli-exec/_shared.js';
 import { handleSignOutJob } from '../src/queues/cli-exec-queue.js';
 import type { Database } from '@haive/database';
-import type {
-  DockerRunner,
-  DockerRunOpts,
-  DockerVolumeOpResult,
+import {
+  VolumeLookupError,
+  type DockerRunner,
+  type DockerRunOpts,
+  type DockerVolumeOpResult,
 } from '../src/sandbox/docker-runner.js';
 
 beforeEach(() => {
@@ -127,13 +129,17 @@ interface MockRunner extends DockerRunner {
 }
 
 function makeRunner(
-  opts: { existing?: string[]; removeFails?: string[]; sweep?: boolean; sweepFails?: boolean } = {},
+  opts: {
+    existing?: string[];
+    removalFailure?: DockerVolumeOpResult;
+    sweep?: boolean;
+    sweepFails?: boolean;
+  } = {},
 ): MockRunner {
   const existing = new Set<string>(opts.existing ?? []);
   const removed: string[] = [];
   const swept: string[] = [];
   const order: string[] = [];
-  const failSet = new Set<string>(opts.removeFails ?? []);
   return {
     existing,
     removed,
@@ -173,7 +179,7 @@ function makeRunner(
     },
     async volumeRemove(name: string): Promise<DockerVolumeOpResult> {
       order.push(`remove:${name}`);
-      if (failSet.has(name)) return { ok: false, stderr: 'in use' };
+      if (opts.removalFailure) return opts.removalFailure;
       existing.delete(name);
       removed.push(name);
       return { ok: true, stderr: '' };
@@ -279,6 +285,38 @@ describe('handleSignOutJob', () => {
     expect(runner.existing.has(sharedVol)).toBe(true);
   });
 
+  it.each([
+    ['failed', false],
+    ['timed out', false],
+    ['failed', true],
+  ] as const)(
+    'keeps Claude tokens and status when volume lookup %s (resuming=%s)',
+    async (reason, resuming) => {
+      const row = makeProviderRow({ name: 'claude-code' });
+      const calls: DbCalls = { updateSet: null, tokenRows: [{ id: 'secret' }] };
+      const runner = makeRunner({ sweep: true });
+      const volume = 'haive_cli_auth_user1_claude-code_0';
+      runner.volumeExists = async (name, options) => {
+        if (name !== volume || !options?.throwOnFailure) return false;
+        if (reason === 'timed out') throw new VolumeLookupError('auth', null, true);
+        throw new Error('daemon unavailable');
+      };
+      const job = resuming ? { timestamp: Date.now(), data: { signOutStarted: true } } : undefined;
+      const result = await handleSignOutJob(
+        makeDb(row, calls),
+        { providerId: row.id, userId: row.userId },
+        runner,
+        job as never,
+      );
+      expect(result.ok).toBe(false);
+      expect(result.failed).toEqual([{ name: volume, stderr: reason }]);
+      expect(result.removed).not.toContain(volume);
+      expect(runner.order).toEqual([]);
+      expect(calls.deleted).toBeUndefined();
+      expect(calls.updateSet).toBeNull();
+    },
+  );
+
   it('skips volumes that do not exist (idempotent on already-signed-out)', async () => {
     const calls: DbCalls = { updateSet: null };
     const row = makeProviderRow();
@@ -292,28 +330,47 @@ describe('handleSignOutJob', () => {
     expect(calls.updateSet?.authStatus).toBe('unknown');
   });
 
-  it('reports failed volumes and skips authStatus reset when remove fails', async () => {
-    vi.useFakeTimers();
-    try {
-      const calls: DbCalls = { updateSet: null };
-      const userId = 'failuser-1234';
-      const userSlug = 'failuser1234';
-      const failVol = `haive_cli_auth_${userSlug}_gemini_0`;
-      const row = makeProviderRow({ userId });
-      const db = makeDb(row, calls);
-      const runner = makeRunner({ existing: [failVol], removeFails: [failVol] });
-      const removing = handleSignOutJob(db, { providerId: row.id, userId }, runner);
-      await vi.runAllTimersAsync();
-      const result = await removing;
-      expect(result.ok).toBe(false);
-      expect(result.failed).toEqual([{ name: failVol, stderr: 'in use' }]);
-      expect(calls.updateSet).toBeNull();
-      expect(runner.order.filter((call) => call.startsWith('remove:'))).toHaveLength(6);
-      expect(lock.release).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([
+    ['in use', 'volume is in use', false],
+    ['timed out', 'volume is in use', true],
+    ['failed', 'daemon refused', false],
+  ] as const)(
+    'returns only the volume and %s after exhausting removal retries',
+    async (reason, detail, timedOut) => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+      try {
+        const output = randomBytes(16).toString('hex');
+        const calls: DbCalls = { updateSet: null };
+        const userId = 'failuser-1234';
+        const userSlug = 'failuser1234';
+        const failVol = `haive_cli_auth_${userSlug}_gemini_0`;
+        const row = makeProviderRow({ userId });
+        const db = makeDb(row, calls);
+        const runner = makeRunner({
+          existing: [failVol],
+          removalFailure: { ok: false, exitCode: 1, stderr: `${detail} ${output}`, timedOut },
+        });
+        const removing = handleSignOutJob(db, { providerId: row.id, userId }, runner);
+        await vi.runAllTimersAsync();
+        const result = await removing;
+        expect(result.ok).toBe(false);
+        expect(JSON.stringify(result)).not.toContain(output);
+        expect(result.failed).toEqual([{ name: failVol, stderr: reason }]);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ volume: failVol, exitCode: 1, reason }),
+          expect.any(String),
+        );
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+        expect(calls.updateSet).toBeNull();
+        expect(runner.order.filter((call) => call.startsWith('remove:'))).toHaveLength(6);
+        expect(lock.release).toHaveBeenCalledOnce();
+      } finally {
+        warn.mockRestore();
+        vi.useRealTimers();
+      }
+    },
+  );
 });
 
 // A job snapshots the completed login, never the start of an attempt.
@@ -968,10 +1025,15 @@ it.each(['changed', 'raced', 'lost'] as const)(
 it.each(['available', 'deadline', 'lock-error'] as const)(
   'preserves a saved sign-out result on retirement delivery: %s',
   async (mode) => {
+    const output = randomBytes(16).toString('hex');
     const result = {
       ok: false,
       removed: ['already-removed'],
-      failed: [{ name: 'remaining', stderr: 'refused' }],
+      failed: [
+        { name: 'remaining', stderr: output },
+        { name: 'held', stderr: `volume is in use ${output}` },
+        { name: 'slow', stderr: 'timed out' },
+      ],
     };
     const calls: DbCalls = { updateSet: null };
     const db = makeDb(makeProviderRow({ name: 'codex' }), calls);
@@ -993,9 +1055,21 @@ it.each(['available', 'deadline', 'lock-error'] as const)(
     if (mode === 'deadline') lock.acquire.mockResolvedValueOnce(null);
     if (mode === 'lock-error')
       lock.acquire.mockRejectedValueOnce(new Error('database unavailable'));
-    await expect(
-      handleSignOutJob(db, { providerId: 'provider', userId: 'user' }, runner, job as never),
-    ).resolves.toEqual(result);
+    const replay = await handleSignOutJob(
+      db,
+      { providerId: 'provider', userId: 'user' },
+      runner,
+      job as never,
+    );
+    expect(JSON.stringify(replay)).not.toContain(output);
+    expect(replay).toEqual({
+      ...result,
+      failed: [
+        { name: 'remaining', stderr: 'failed' },
+        { name: 'held', stderr: 'in use' },
+        { name: 'slow', stderr: 'timed out' },
+      ],
+    });
     expect(lock.acquire).toHaveBeenCalledOnce();
     expect(runner.volumeExists).not.toHaveBeenCalled();
     expect(job.moveToDelayed).not.toHaveBeenCalled();
@@ -1025,8 +1099,9 @@ it('a cleanup failure preserves the original operation error', async () => {
   const row = { ...makeProviderRow({ name: 'codex' }), authGeneration: 'same' };
   const db = makeDb(row, { updateSet: null });
   const runner = makeRunner();
-  const original = new Error('volume inspection failed');
-  runner.volumeExists = async () => {
+  const original = new Error('volume removal failed');
+  runner.volumeExists = async () => true;
+  runner.volumeRemove = async () => {
     lock.release.assertHeld.mockRejectedValue(new Error('lock lost in cleanup'));
     throw original;
   };
@@ -1059,7 +1134,8 @@ it('delays contended marker retirement and replays its saved failure without rem
   const db = makeDb(row, calls);
   const original = new Error('original volume failure');
   const runner = makeRunner();
-  runner.volumeExists = vi.fn(async () => {
+  runner.volumeExists = async () => true;
+  runner.volumeRemove = vi.fn(async () => {
     lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
     throw original;
   });
@@ -1098,7 +1174,7 @@ it('delays contended marker retirement and replays its saved failure without rem
         job as never,
       ),
     ).rejects.toThrow(original.message);
-    expect(runner.volumeExists).toHaveBeenCalledOnce();
+    expect(runner.volumeRemove).toHaveBeenCalledOnce();
     expect(calls.updateSet).toMatchObject({ authSignOutScope: null });
   } finally {
     lock.release.assertHeld.mockReset().mockResolvedValue(undefined);
@@ -1114,7 +1190,8 @@ it.each([0, 1])(
     const calls: DbCalls = { updateSet: null };
     const runner = makeRunner();
     const original = new Error('original volume failure');
-    runner.volumeExists = async () => {
+    runner.volumeExists = async () => true;
+    runner.volumeRemove = async () => {
       if (position === 1) lock.release.assertHeld.mockResolvedValueOnce(undefined);
       lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
       throw original;
@@ -1334,7 +1411,8 @@ it.each([
     vi.spyOn(db.query.cliProviders, 'findFirst').mockRejectedValueOnce(original);
     lock.acquire.mockResolvedValueOnce(null);
   } else if (path === 'main') {
-    runner.volumeExists = async () => {
+    runner.volumeExists = async () => true;
+    runner.volumeRemove = async () => {
       lock.release.assertHeld.mockRejectedValueOnce(new CliAuthLockLostError());
       throw original;
     };

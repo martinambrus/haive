@@ -85,6 +85,8 @@ import {
 } from '../../cli-versions/index.js';
 import {
   defaultDockerRunner,
+  VolumeLookupError,
+  volumeRemovalReason,
   type DockerBuildResult,
   type DockerRunner,
 } from '../../sandbox/docker-runner.js';
@@ -1875,8 +1877,20 @@ export async function handleSignOutJob(
   runner: DockerRunner = defaultDockerRunner,
   job?: Job,
 ): Promise<CliSignOutJobResult> {
-  const retirement: SignOutRetirement | undefined = job?.data?.signOutRetirement;
-  if (retirement) {
+  const saved: SignOutRetirement | undefined = job?.data?.signOutRetirement;
+  if (saved) {
+    // An older worker may have deferred this job with Docker output in the result.
+    // Classify it before either saving it again or returning it to the web.
+    const retirement = { ...saved };
+    if (saved.result) {
+      retirement.result = {
+        ...saved.result,
+        failed: saved.result.failed.map(({ name, stderr }) => ({
+          name,
+          stderr: stderr === 'timed out' ? 'timed out' : volumeRemovalReason({ stderr }),
+        })),
+      };
+    }
     let lock: CliAuthLock | null = null;
     let retired = false;
     try {
@@ -2127,7 +2141,21 @@ async function runSignOutJob(
         throw new Error('Grok sign-out requires auth volume listing');
       const retired = provider.name === 'grok' ? await runner.volumeList!(prefix) : [];
       for (const name of [primary, ...retired.filter((name) => name.startsWith(prefix))]) {
-        if (!(await runner.volumeExists(name))) {
+        // Only a successful lookup proves that a previous delivery removed the volume.
+        let exists: boolean;
+        try {
+          exists = await runner.volumeExists(name, { throwOnFailure: true });
+        } catch (err) {
+          const lookup = err instanceof VolumeLookupError ? err : undefined;
+          const reason = lookup?.timedOut ? 'timed out' : 'failed';
+          log.warn(
+            { volume: name, exitCode: lookup?.exitCode ?? null, reason, ...safeErrorDetails(err) },
+            'cli sign-out volume lookup failed',
+          );
+          failed.push({ name, stderr: reason });
+          continue;
+        }
+        if (!exists) {
           if (resuming) removed.push(name);
           continue;
         }
@@ -2160,15 +2188,23 @@ async function runSignOutJob(
         let result = await runner.volumeRemove(name);
         // A closed login socket can release its scope while its 30 s chown helper still
         // mounts this volume. Retry refusals with 31 s total backoff, without parsing
-        // Docker's stderr or stopping live containers. Keep the final failure diagnostics.
+        // Docker's stderr or stopping live containers. Only the final refusal needs a warning.
         for (const delayMs of [1_000, 2_000, 4_000, 8_000, 16_000]) {
           if (result.ok) break;
           await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
           await release.assertHeld();
           result = await runner.volumeRemove(name);
         }
+        // The web displays the historical stderr field verbatim, so only store a fixed reason.
         if (result.ok) removed.push(name);
-        else failed.push({ name, stderr: result.stderr });
+        else {
+          const reason = volumeRemovalReason(result);
+          log.warn(
+            { volume: name, exitCode: result.exitCode ?? null, reason },
+            'cli sign-out volume removal failed',
+          );
+          failed.push({ name, stderr: reason });
+        }
       }
     }
 

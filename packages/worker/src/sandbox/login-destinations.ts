@@ -18,7 +18,12 @@ import {
   readVolumeFile,
 } from '../usage-window/token-source.js';
 import { CODEX_AUTH_MAX_BYTES } from './codex-credentials.js';
-import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import {
+  defaultDockerRunner,
+  volumeRemovalReason,
+  type DockerRunner,
+  type DockerVolumeMount,
+} from './docker-runner.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 
 const log = logger.child({ module: 'login-destinations' });
@@ -226,12 +231,18 @@ export async function prepareLoginVolumes(
           await runner.removeStoppedContainersUsingVolume?.(volume);
           const removed = await runner.volumeRemove(volume);
           if (!removed.ok) {
+            const reason = volumeRemovalReason(removed);
+            if (reason !== 'in use')
+              return `${row.name}: removing the login stored for another address ${reason}. Try logging in again.`;
             return `${row.name}: the login stored for another address is still in use; close the terminals and login windows using it, let running tasks and provider tests finish, then log in again.`;
           }
         }
         const wanted = JSON.stringify(madeFor);
         const created = await runner.volumeCreate(volume, { [LOGIN_DESTINATIONS_LABEL]: wanted });
-        if (!created.ok) return `${row.name}: the login volume could not be created.`;
+        if (!created.ok)
+          return created.timedOut
+            ? `${row.name}: creating the login volume timed out. Try logging in again.`
+            : `${row.name}: the login volume could not be created.`;
         // A helper mounting the volume meanwhile makes it first, and an existing one keeps its labels.
         if (
           runner.volumeLabel &&

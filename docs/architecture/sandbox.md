@@ -868,7 +868,11 @@ containers and user-data volumes use the full repository id, separate from task 
 extensions and global settings are still shared per user. The existing IDE refcount and 30-minute
 idle reaper keep a connected editor alive and preserve unsaved buffers across reopening. Repository
 deletion waits out a boot in progress, stops its editor, and removes its user-data volume and Redis
-session through the worker's repository resource cleanup job. Repository editors keep the same
+session through the worker's repository resource cleanup job. If removing the repository volume
+fails, the job logs its name and a classified reason, clears the session and finishes unrelated
+cleanup. It leaves the cleanup row for the [bounded repository cleanup sweep](worker-restarts.md)
+without refunding the attempt. The same retry applies when a runner collision prevents
+volume removal. Repository editors keep the same
 read-only git-data boundary as task editors (`repoGitDataBoundary`), since code-server extensions
 and workspace tasks execute repository code; the repository Terminal remains the surface for git
 commits and pushes.
@@ -896,6 +900,9 @@ Repository deletion tears down each captured task editor, including those kept a
 The task rows survive with a null repository id, so the same prefix check still applies. If the
 task row itself is gone, an unlabelled legacy volume stays. An unreadable editor listing keeps
 the session and repository cleanup row and refunds the sweep attempt for retry.
+A failed task volume removal or legacy ownership lookup keeps the cleanup row under the
+same attempt cap as a failed repository volume removal. A successful lookup that cannot
+establish ownership leaves the legacy volume alone without requesting a retry.
 
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
 from one list (`IDE_SERVER_ARGS`, `sandbox/ide-runner.ts`). An ensure that finds a running editor
@@ -1618,6 +1625,9 @@ wait minutes, so a login completed in between must survive it. Two pieces do tha
   removed volumes and, as `tokensDeleted`, whether saved login or usage token rows went, so a sign-out that
   removed no volume (a token-only Claude row, or a retry after a partial removal) does not read as "Already
   signed out.".
+  Sign-out requires a successful volume listing to prove absence. A lookup failure or timeout
+  puts the volume in the failed list even on redelivery, preserving the saved tokens and login
+  status for a retry.
 - **Lock.** Every credential writer and the sign-out job serialise on a session advisory lock keyed
   by the auth volume's name (`cliAuthScope`, path index 0, so shared and isolated rows resolve as a
   task mounts them). `tryCliAuthLock` (`@haive/database`) takes it with `pg_try_advisory_lock` on a

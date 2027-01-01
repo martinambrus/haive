@@ -186,9 +186,10 @@ vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/sandbox/docker-runner.js')>()),
   defaultDockerRunner: {
     volumeExists: async () => true,
-    volumeRemove: async (name: string) => {
+    volumeRemove: vi.fn(async (name: string) => {
       h.state.calls.push(`volume rm ${name}`);
-    },
+      return { ok: true, stderr: '' };
+    }),
     // The volume prep helper run.
     run: async () =>
       h.state.prepFails
@@ -197,6 +198,7 @@ vi.mock('../src/sandbox/docker-runner.js', async (importOriginal) => ({
   },
 }));
 
+import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { IDE_MOUNTS_LABEL, mountsIdentity } from '../src/sandbox/runner-mounts.js';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import {
@@ -756,8 +758,66 @@ it('preserves repository editor data when its runner presence is unknown', async
   expect(result).toBeInstanceOf(Error);
 });
 
+it.each([
+  ['in use', 'volume is in use', false],
+  ['timed out', 'volume is in use', true],
+  ['failed', 'daemon refused', false],
+] as const)(
+  'classifies a failed repository editor volume removal as %s',
+  async (reason, detail, timedOut) => {
+    const output = randomBytes(16).toString('hex');
+    const volume = ideUserDataVolumeName(repositoryEditor.session);
+    vi.mocked(defaultDockerRunner.volumeRemove).mockResolvedValueOnce({
+      ok: false,
+      exitCode: 1,
+      stderr: `${detail} ${output}`,
+      timedOut,
+    });
+    warn.mockClear();
+    const removed = await killRepoIdeRunner(REPO);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: REPO, volume, reason, exitCode: 1 }),
+      expect.any(String),
+    );
+    expect(removed).toBe(false);
+  },
+);
+
+it.each(['nonzero exit', 'rejection'])(
+  'treats an already removed repository editor volume as success on %s',
+  async (failure) => {
+    const stderr = 'Error response from daemon: no such volume: editor';
+    const remove = vi.mocked(defaultDockerRunner.volumeRemove);
+    if (failure === 'rejection') remove.mockRejectedValueOnce(new Error(stderr));
+    else remove.mockResolvedValueOnce({ ok: false, exitCode: 1, stderr });
+    warn.mockClear();
+    await expect(killRepoIdeRunner(REPO)).resolves.toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  },
+);
+
+it('keeps a rejected repository editor volume removal safe for retry', async () => {
+  const output = randomBytes(16).toString('hex');
+  vi.mocked(defaultDockerRunner.volumeRemove).mockRejectedValueOnce(
+    Object.assign(new Error(output), { code: 'ENOENT', stderr: output }),
+  );
+  warn.mockClear();
+  await expect(killRepoIdeRunner(REPO)).resolves.toBe(false);
+  expect(JSON.stringify(warn.mock.calls)).not.toContain(output);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      repositoryId: REPO,
+      volume: ideUserDataVolumeName(repositoryEditor.session),
+      reason: 'failed',
+      code: 'ENOENT',
+    }),
+    expect.any(String),
+  );
+});
+
 it('removes repository editor data once its runner is confirmed absent', async () => {
-  await killRepoIdeRunner(REPO);
+  await expect(killRepoIdeRunner(REPO)).resolves.toBe(true);
   expect(mutations()).toEqual([`volume rm ${ideUserDataVolumeName(repositoryEditor.session)}`]);
 });
 
