@@ -63,6 +63,11 @@ const FALLBACK_GIT_IDENTITY = {
   GIT_COMMITTER_EMAIL: 'worker@haive.local',
 };
 
+export interface AppSessionDetectContext extends StepContext {
+  /** A preview refresh stays in the same session, even after a runtime deferral. */
+  appSessionReopen?: boolean;
+}
+
 interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
@@ -127,7 +132,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     requiresCli: false,
   },
 
-  async detect(ctx: StepContext): Promise<RunAppReadyDetect> {
+  async detect(ctx: AppSessionDetectContext): Promise<RunAppReadyDetect> {
     // Keep the VNC default for legacy tasks. A direct choice still needs the same
     // current permission the workflow gates and both runners use.
     const viewChoice = await loadPreviousStepOutput(ctx.db, ctx.taskId, '98-choose-view');
@@ -157,7 +162,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
-      if (!directAccess && runtime.mode === 'ddev') {
+      // On review refresh the VNC bridge reuses the live desktop. Leave a missing
+      // desktop to the bridge too, so it opens the app when it starts Chromium.
+      const openDesktop = !directAccess && !ctx.appSessionReopen;
+      if (openDesktop && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
         desktopReady = true;
         await runnerExec(
@@ -167,7 +175,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
             timeoutMs: 60_000,
           },
         );
-      } else if (!directAccess && runtime.mode === 'app-runner') {
+      } else if (openDesktop && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
         desktopReady = true;
         await appRunnerExec(
@@ -309,7 +317,12 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // A parked direct form can switch to VNC without another detect.
       liveBrowser:
         mode !== 'none' && (!directAccess || mode !== 'host')
-          ? { available: directAccess || mode === 'host' || desktopReady, appUrl, mailpitUrl }
+          ? {
+              available:
+                directAccess || mode === 'host' || ctx.appSessionReopen === true || desktopReady,
+              appUrl,
+              mailpitUrl,
+            }
           : null,
       directChosen,
       directAccess,

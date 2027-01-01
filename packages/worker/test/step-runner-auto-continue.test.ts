@@ -2500,6 +2500,7 @@ describe('App session stale preview', () => {
         retry.taskStepRow.rerunGeneration = 3;
         const retried = await run(retry, step);
         expect(retried.status).toBe('waiting_form');
+        expect(detect.mock.lastCall?.[0].appSessionReopen).toBeFalsy();
         if (retried.status === 'waiting_form') {
           expect(retried.formSchema.fields.some((f) => f.id === 'reopenedFormNotice')).toBe(false);
           expect(extractFormDefaults(retried.formSchema).commit).toBe(false);
@@ -2513,6 +2514,7 @@ describe('App session stale preview', () => {
       const result = await run(state, step, answers);
       expect(result.status).toBe('waiting_form');
       expect(apply).toHaveBeenCalledOnce();
+      expect(detect).toHaveBeenLastCalledWith(expect.objectContaining({ appSessionReopen: true }));
       expect(state.taskStepRow).toMatchObject({
         waitingStartedAt: expect.any(Date),
         formValues: null,

@@ -58,7 +58,7 @@ vi.mock('../../../repo/git-preview.js', async (original) => ({
 import { ConfigUnavailableError, configService } from '@haive/shared';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 import { TaskCancelledError } from '../../step-definition.js';
-import { runAppReadyStep } from './99-run-app-ready.js';
+import { runAppReadyStep, type AppSessionDetectContext } from './99-run-app-ready.js';
 
 const warn = vi.fn();
 const readTask = vi.fn(async () => ({ exposeDbPort: false }));
@@ -67,7 +67,7 @@ const ctx = {
   workspacePath: '/repos/u/r',
   db: { query: { tasks: { findFirst: readTask } } },
   logger: { info: vi.fn(), warn },
-} as never;
+} as unknown as AppSessionDetectContext;
 
 const detect = () => runAppReadyStep.detect!(ctx);
 const rejection = (run: () => Promise<unknown>) =>
@@ -89,6 +89,23 @@ describe('run-app ready gate runtime bring-up', () => {
     m.detectOrigin.mockReset().mockResolvedValue(false);
     warn.mockClear();
   });
+
+  it.each(['ddev', 'app-runner'])(
+    'opens %s once and preserves the browser page when review reopens',
+    async (mode) => {
+      const url = 'http://app.local';
+      m.ensureAppServing.mockResolvedValue({ mode, url, handle: {} });
+      await detect();
+      expect(m.navigate).toHaveBeenCalledWith({}, expect.stringContaining(url), expect.anything());
+
+      const reopen = { ...ctx, appSessionReopen: true };
+      const refreshed = await runAppReadyStep.detect!(reopen);
+      expect(refreshed.liveBrowser).toMatchObject({ available: true, appUrl: url });
+      expect(m.ensureAppServing).toHaveBeenCalledTimes(2);
+      expect(m.desktop).toHaveBeenCalledOnce();
+      expect(m.navigate).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each(['ddev', 'app-runner'])(
     'withholds the live browser after %s desktop startup fails',
