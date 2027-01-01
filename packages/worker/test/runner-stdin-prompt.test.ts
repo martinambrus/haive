@@ -24,7 +24,10 @@ const { spawnMock, calls } = vi.hoisted(() => {
   return { spawnMock, calls };
 });
 
-vi.mock('node:child_process', () => ({ spawn: spawnMock }));
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  spawn: spawnMock,
+}));
 
 const { defaultDockerRunner } = await import('../src/sandbox/docker-runner.js');
 
@@ -72,6 +75,36 @@ describe('the container gets a stdin to read', () => {
   // stdin unless asked, so without these the prompt was written into a stream
   // nothing was reading: the pipe existed, the write succeeded, and the CLI still
   // hung until the run timed out. Asserting the pipe alone is what hid it.
+  it('T994.93 sends Grok settings only on the closed helper stdin', async () => {
+    const { mergeCliMcpIntoTaskVolume } = await import('../src/sandbox/task-auth-volume.js');
+    const server = {
+      name: 'fixture-server',
+      command: 'fixture-command',
+      args: ['--fixture-arg', 'Authorization: fixture-header'],
+      env: { FIXTURE_TOKEN: 'fixture-token', FIXTURE_SETTING: 'fixture-value' },
+    };
+    const runner = { ...defaultDockerRunner, volumeExists: async () => true };
+    const runHelper = vi.spyOn(runner, 'run');
+    await mergeCliMcpIntoTaskVolume('task-stdin', 'grok', 'img', [server], runner);
+    const helper = runHelper.mock.calls[0]![0];
+    const call = calls[0]!;
+    expect(call.args[0]).toBe('run');
+    expect(helper.env).toBeUndefined();
+    for (const value of [
+      server.name,
+      server.command,
+      ...server.args,
+      ...Object.values(server.env),
+    ]) {
+      expect(helper.cmd.join('\0').includes(value)).toBe(false);
+      expect(call.args.join('\0').includes(value)).toBe(false);
+      expect(helper.stdinPrompt?.includes(value)).toBe(true);
+    }
+    expect(call.args).toContain('-i');
+    expect(call.written).toEqual([helper.stdinPrompt]);
+    expect(call.ended).toBe(true);
+  });
+
   it('passes -i to docker run when a prompt goes over stdin', async () => {
     await run({ stdinPrompt: 'a huge prompt' });
     const args = calls[0]!.args;

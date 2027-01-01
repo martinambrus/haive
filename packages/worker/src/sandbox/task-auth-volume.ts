@@ -2165,9 +2165,24 @@ async function mergeCliMcpIntoTaskVolumeUnlocked(
     'exit "$add_failed"',
   ].join('\n');
 
+  // Spawn rejected NUL in the original command. A shell reading a file can silently drop it.
+  if (script.includes('\0')) throw new TypeError('MCP arguments cannot contain NUL');
+
+  // Check the entire script outside the auth volume before any repair or CLI call.
+  // A separate shell keeps the marker traps independent and gives every add EOF on stdin.
+  const launcher = [
+    'payload=$(mktemp /tmp/haive-mcp.XXXXXX) || exit 2',
+    `trap 'rm -f -- "$payload"' EXIT`,
+    'cat > "$payload" || exit 2',
+    'size=$(wc -c < "$payload") || exit 2',
+    `[ "$size" -eq ${Buffer.byteLength(script)} ] || exit 2`,
+    'sh "$payload" </dev/null',
+  ].join('\n');
+
   const result = await runner.run({
     image,
-    cmd: ['sh', '-c', script],
+    cmd: ['sh', '-c', launcher],
+    stdinPrompt: script,
     mounts: [{ source: taskVol, target: home, readOnly: false }],
     entrypoint: '',
     user: 'root',
