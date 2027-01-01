@@ -19,7 +19,7 @@ export interface CaptureLogLimits {
   chunkBytes?: number;
 }
 
-/** A bounded single pass: diagnostics keep their original tail, identity keeps bounded line prefixes.
+/** A bounded single pass: diagnostics keep their original tail, identity keeps one matched statement per distinct label.
  * Excess distinct labels make identity incomplete; never report an
  * exact model from partial evidence. Incomplete evidence must be warned about by the caller.
  * Each line is examined only through maxLineLength; a cut label does not match.
@@ -34,6 +34,11 @@ export async function collectCapturedLog(
   let incomplete = false;
   const identityLines = new Map<string, string>();
   const finishLine = () => {
+    // Most lines carry no label: test once before building the global matcher.
+    if (!AGY_MODEL_LABEL_RE.test(line)) {
+      line = '';
+      return;
+    }
     for (const match of line.matchAll(new RegExp(AGY_MODEL_LABEL_RE.source, 'gi'))) {
       const label = match[1];
       if (!incomplete && label !== undefined && !identityLines.has(label)) {
