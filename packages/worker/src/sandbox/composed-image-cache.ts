@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger, DEFAULT_RTK_VERSION, type CliProviderName } from '@haive/shared';
+import { safeErrorMessage } from '@haive/shared/logger';
 import {
   composeSandboxImage,
   composedImageReferencesSandboxBase,
@@ -310,15 +311,15 @@ async function resolveBaseImageId(
   runner: DockerRunner,
   onBuilding?: () => void,
 ): Promise<string | null> {
-  // Best-effort, because this function's contract is already "null when the base is not
-  // built" and it is reached only for a composition whose Dockerfile names the base
-  // (`composedImageReferencesSandboxBase`). Rebuilding it here is what stops the silent half
-  // of a prune: with no base image the hash below loses its base contribution, so a composed
-  // tag built on the OLD base is then served as a cache hit against a rebuilt one — the exact
-  // drift this id exists to catch.
-  await ensureSandboxCoreImage(SANDBOX_CORE_IMAGE, runner, onBuilding).catch((err: unknown) => {
-    log.warn({ err, baseImage: SANDBOX_CORE_IMAGE }, 'sandbox-core base image rebuild failed');
-  });
+  // Only compositions that name the core reach this point. Continuing after a failed
+  // rebuild could reuse a stale base or hide the failure behind a later Docker error.
+  try {
+    await ensureSandboxCoreImage(SANDBOX_CORE_IMAGE, runner, onBuilding);
+  } catch (cause) {
+    const message = safeErrorMessage(cause);
+    if (cause instanceof Error && cause.message === message) throw cause;
+    throw new Error(message, { cause });
+  }
   const inspected = await runner.inspect(SANDBOX_CORE_IMAGE);
   if (!inspected.exists) {
     log.warn(

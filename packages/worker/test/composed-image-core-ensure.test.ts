@@ -2,6 +2,8 @@ import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
+import { serializeError } from '@haive/shared/logger';
+import { ToolOutputError } from '../src/tool-output-error.js';
 import { resolveSandboxImageTag } from '../src/queues/cli-exec/images.js';
 import { ensureComposedImage } from '../src/sandbox/composed-image-cache.js';
 import {
@@ -231,6 +233,22 @@ describe('launch: the core image is ensured only for a composition that names it
     expect(ensureSandboxCoreImage).toHaveBeenCalledTimes(1);
     expect(tag).toBe(compose(coreBody, { baseImageId: CORE_ID }).tag);
   });
+  it('surfaces a failed core build before inspecting or building the composition', async () => {
+    const runner = dockerLike();
+    const cause = new ToolOutputError('Sandbox base image could not be built: controlled detail');
+    vi.mocked(ensureSandboxCoreImage).mockRejectedValueOnce(cause);
+    const failure = await resolveSandboxImageTag(
+      database({}, coreBody, { imageTag: null, builtImageId: null }),
+      't',
+      provider,
+      runner,
+    ).catch((error: unknown) => error);
+    expect(failure).toBe(cause);
+    expect(JSON.stringify(serializeError(failure))).not.toContain('controlled detail');
+    expect(runner.inspect).not.toHaveBeenCalled();
+    expect(runner.build).not.toHaveBeenCalled();
+  });
+
   it('B4 an environment image with an extra naming the core', async () => {
     const tag = await resolveSandboxImageTag(
       database({}, plainBody, okRow, namingProvider),
@@ -260,6 +278,21 @@ describe('verification: contract 2 ensures the core image only for a composition
     expect(tag).toBe('haive-sandbox:ee0f9802e3b7c479');
     expect(tag).toBe(compose(copyBody, { ...contract2, environmentImage: env }).tag);
   });
+  it('stops verification on a core ensure failure and hides bound values', async () => {
+    const runner = dockerLike();
+    const cause = Object.assign(new Error('private value'), { params: ['private value'] });
+    vi.mocked(ensureSandboxCoreImage).mockRejectedValueOnce(cause);
+    await expect(
+      ensureComposedImage(
+        database(deps, plainBody, okRow, namingProvider),
+        't',
+        namingProvider,
+        runner,
+      ),
+    ).rejects.toThrow(/^Database operation failed$/);
+    expect(runner.build).not.toHaveBeenCalled();
+  });
+
   it('C2 an environment image with an extra naming the core', async () => {
     await ensureComposedImage(
       database(deps, plainBody, okRow, namingProvider),
