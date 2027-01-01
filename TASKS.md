@@ -2094,7 +2094,7 @@ PRE-EXISTING, minor. `packages/web-kit/src/ui.tsx` ~:1 imports `next/link` with 
 
 ### T1038 · fix · FNF[T1036]: producer-step agent reports can still fall back to an earlier draft
 
-status: open · filed: 2027-01-01T06:05Z by TASKS_02@ACTIVIT21 · found: T1037 fix round 1 (Codex), listed by reading · kind: fix · priority: P3
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 06:42Z · filed: 2027-01-01T06:05Z by TASKS_02@ACTIVIT21 · found: T1037 fix round 1 (Codex), listed by reading · kind: fix · priority: P3
 
 PRE-EXISTING, minor (none of these decides an approval). T1037 makes the reviewers (07b validator, 08a tester, 08c reviewers and refuter, 08d adversaries and verifier, 04a, 08c2) judge the final report an agent wrote, through a shared selection helper in `_agent-json.ts`. These producer parsers still validate inside the `parseAgentJson` callback, so a shaped but invalid final report lets an earlier draft stand: `05-phase-0b5-spec-quality.ts` ~:188 (scope questions), `07a-code-simplify.ts` ~:89, ~:105 (simplifier and fixup), `07b-phase-4-validate.ts` ~:279 (fixer), `08a-browser-verify.ts` ~:339 (fixer), `08b-test-management.ts` ~:150. Fix direction: move each onto the T1037 helper, keeping each step's existing unreadable path. Not ours: `packages/worker/src/benchmark/native-replay.ts` ~:35 selects the last schema-valid peer candidate the same way (benchmark code is out of bounds for TASKS_02; its replay has its own parser-version pin).
 
