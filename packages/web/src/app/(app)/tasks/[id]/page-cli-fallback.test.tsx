@@ -59,6 +59,7 @@ const net = vi.hoisted(() => ({
   providers: null as unknown[] | null,
   defaultProviderId: null as string | null,
   usageStatus: 'ok',
+  providerRequests: 0,
   delayProviders: null as Promise<void> | null,
 }));
 
@@ -148,6 +149,7 @@ async function fakeFetch(input: unknown) {
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   if (path === '/tasks/t1') return json(structuredClone(net.detail));
   if (path === '/cli-providers') {
+    net.providerRequests++;
     const response = json({
       defaultProviderId: net.defaultProviderId,
       providers: net.providers ?? [
@@ -423,6 +425,10 @@ describe('terminal provider refresh', () => {
   const second = providerRow('second', 'codex', 'Second');
   const picker = (view: Renderer) => controls(view.tree(), 'cli environment')[0]!;
 
+  function focusPicker(view: Renderer) {
+    (picker(view).props.onFocus as () => void)();
+  }
+
   async function openTerminal() {
     net.providers = [first, second];
     net.defaultProviderId = first.id;
@@ -498,6 +504,27 @@ describe('terminal provider refresh', () => {
     expect(textOf(view.tree())).not.toContain('Second was disabled.');
   });
 
+  it('refreshes once on keyboard focus and once for a pointer press followed by focus', async () => {
+    const view = await openTerminal();
+    const before = net.providerRequests;
+    net.providers = [{ ...first, label: 'Updated' }, second];
+    focusPicker(view);
+    await view.flush();
+    expect(net.providerRequests).toBe(before + 1);
+    expect(textOf(picker(view))).toContain('Updated');
+    const select = picker(view);
+    const press = select.props.onPointerDown as (event: { currentTarget: typeof select }) => void;
+    press({ currentTarget: select });
+    focusPicker(view);
+    await view.flush();
+    expect(net.providerRequests).toBe(before + 2);
+
+    Object.assign(document, { activeElement: select });
+    press({ currentTarget: select });
+    await view.flush();
+    expect(net.providerRequests).toBe(before + 3);
+  });
+
   it.each(['visibility', 'picker', 'refusal'])(
     'replaces a disabled manual pick on %s',
     async (trigger) => {
@@ -506,7 +533,7 @@ describe('terminal provider refresh', () => {
       const view = await openTerminal();
       net.providers = [first, { ...second, enabled: false }];
       if (trigger === 'visibility') doc.dispatchEvent(new Event('visibilitychange'));
-      if (trigger === 'picker') (picker(view).props.onPointerDown as () => void)?.();
+      if (trigger === 'picker') focusPicker(view);
       if (trigger === 'refusal') fire.click(buttons(view.tree(), 'refuse provider')[0]!);
       await view.flush();
       expect(findAll(picker(view), (h) => h.tag === 'option').map((h) => h.props.value)).toEqual([
@@ -522,7 +549,7 @@ describe('terminal provider refresh', () => {
   it('keeps an enabled manual pick when the provider list changes', async () => {
     const view = await openTerminal();
     net.providers = [{ ...first, label: 'Renamed' }, second];
-    (picker(view).props.onPointerDown as () => void)?.();
+    focusPicker(view);
     await view.flush();
     expect(picker(view).props.value).toBe(second.id);
     expect(textOf(picker(view))).toContain('Renamed');
@@ -532,7 +559,7 @@ describe('terminal provider refresh', () => {
     const view = await openTerminal();
     const delayed = Promise.withResolvers<void>();
     net.delayProviders = delayed.promise;
-    (picker(view).props.onPointerDown as () => void)?.();
+    focusPicker(view);
     net.delayProviders = null;
     net.providers = [first];
     fire.click(buttons(view.tree(), 'refuse provider')[0]!);

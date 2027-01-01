@@ -3183,7 +3183,11 @@ function TerminalTab({
           CLI environment
           <select
             value={selectedCliProviderId ?? ''}
-            onPointerDown={refreshProviders}
+            onFocus={refreshProviders}
+            onPointerDown={(event) => {
+              // An already focused picker won't fire another focus event on reopen.
+              if (event.currentTarget === document.activeElement) void refreshProviders();
+            }}
             onChange={(e) => onSelectCliProvider(e.target.value)}
             className="rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100"
           >
