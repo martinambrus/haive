@@ -1318,6 +1318,30 @@ describe('DAG branches shadowed by tags', () => {
     },
   );
 
+  it('records the integration checkout kept for submodule history on cancel', async () => {
+    const h = await startCoders();
+    const dir = integrationFixture.path;
+    const sub = await addWorktreeSubmodule(dir, 'unpushed');
+    try {
+      await rm(path.join(dir, '.git'));
+      const fake = await taskFor(h.rows, 'running', h.events);
+      expect(fake.rows(schema.taskEvents)).toContainEqual(
+        expect.objectContaining({
+          eventType: 'worktree.cleanup_deferred',
+          payload: expect.objectContaining({
+            reason: 'submodule_history',
+            taskEndReason: 'cancelled',
+            worktreePath: dir,
+            branch: 'feature',
+          }),
+        }),
+      );
+      expect(await sub.read()).toBe('commit');
+    } finally {
+      await sub.cleanup();
+    }
+  });
+
   it('keeps an issue with an unreadable index without recording Git stderr', async () => {
     const h = fixture([freshIssue('A')]);
     h.ctx.repoPath = root;

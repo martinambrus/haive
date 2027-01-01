@@ -25,6 +25,7 @@ export interface WorktreeRemovalResult {
 
 export interface TaskWorktreeRemoval extends WorktreeRemovalResult {
   message?: string;
+  cause?: 'submodule_history';
   branch: string | null;
   /** True only when `git branch -d` succeeded — it refuses an unmerged branch, so a
    *  cancel that happened after a commit keeps the work recoverable. */
@@ -121,7 +122,14 @@ export async function removeTaskWorktree(
       { taskId, worktreePath, reason: atRisk },
       'worktree kept: removing it could lose submodule commits',
     );
-    return { removed: false, worktreePath, method: null, branch, branchDeleted: false };
+    return {
+      removed: false,
+      worktreePath,
+      method: null,
+      branch,
+      branchDeleted: false,
+      cause: 'submodule_history',
+    };
   }
   const kept = await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
     status: task?.status,
