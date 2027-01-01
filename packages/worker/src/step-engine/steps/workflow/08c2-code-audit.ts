@@ -93,15 +93,17 @@ export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
 function parseCodeAuditResult(
   raw: unknown,
 ): { findings: AuditFinding[]; incomplete: boolean } | null {
+  // Accept every candidate that names `findings`, a list or not, so a final report whose
+  // field is unusable supersedes an earlier clean draft instead of letting it stand in.
   const selected = parseAgentJson(raw, (candidate, repaired) => {
     if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
     const findings = candidate.findings;
-    return Array.isArray(findings) ? { findings, repaired } : null;
+    return { findings: Array.isArray(findings) ? findings : null, repaired };
   });
   // Repair can close a cut list before its first entry. Check after selection so
   // a balanced final report that needed repair still supersedes a clean draft.
   // The scan can miss an unbalanced final report and select the draft instead.
-  if (!selected) return null;
+  if (!selected || !selected.findings) return null;
   if (!selected.findings.length)
     return selected.repaired ? null : { findings: [], incomplete: false };
   const findings = selected.findings

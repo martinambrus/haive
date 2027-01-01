@@ -18,6 +18,9 @@ describe('08c2 change-set guard', () => {
     ['blank issue', '{"findings":[{"issue":"   "}]}', true],
     ['non-text issue', '{"findings":[{"issue":42}]}', true],
     ['unusable report after a clean draft', '{"findings":[]}\n{"findings":[null]}', true],
+    ['non-list findings', '{"findings":"unreadable"}', true],
+    ['non-list findings after a clean draft', '{"findings":[]}\n{"findings":"unreadable"}', true],
+    ['object findings after a clean draft', '{"findings":[]}\n{"findings":{"issue":"x"}}', true],
     ['empty report', '{"findings":[]}', false],
     ['bypass', codeAuditStep.llm!.bypassStub!({} as never), false],
   ] as const)('audit readability for %s', async (_case, llmOutput, incomplete) => {
