@@ -13,7 +13,8 @@ export interface EffortScaleMetadata {
   values: readonly string[];
   /** Identifier for the DEFAULT effort level: what a provider runs at when no
    *  per-provider override is set, and the baseline the onboarding warning
-   *  compares against. It can be below the highest level in `values` (Ollama and native Muse Code). Consumers must therefore compare POSITION in `values`,
+   *  compares against. It can be below the highest level in `values` (Ollama and
+   *  native Muse Code). Consumers must therefore compare POSITION in `values`,
    *  not equality with this field, when asking "is the chosen level lower?". */
   max: string;
 }
@@ -150,8 +151,7 @@ const CODEX_EFFORT_SCALE: EffortScaleMetadata = {
 
 // Mirrors the adapter's OLLAMA_EFFORT_SCALE; keep the two in sync when levels
 // change. Same four levels as CLAUDE_LIKE_EFFORT_SCALE but the DEFAULT is
-// `high`, not `max` — the one scale in this file whose default is not its top
-// level. See the adapter const for the measurements behind that.
+// `high`, not `max`. See the adapter const for the measurements behind that.
 const OLLAMA_EFFORT_SCALE: EffortScaleMetadata = {
   values: ['low', 'medium', 'high', 'max'],
   max: 'high',

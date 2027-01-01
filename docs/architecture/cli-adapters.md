@@ -667,8 +667,7 @@ carries its own `codex-exec` stamp, so the denial of that builder is tested sepa
 The no-credential Linux x64 contract for **Muse Code 1.5.5 (1.5.5-R11585.1)** lives in
 `packages/worker/test/fixtures/muse-code/1.5.5-R11585.1/`. `source.json` records capture date,
 URLs, download manifest, provenance and individual fixture checksums; subprocess records retain
-argv, exit status, stdout and stderr. These fixtures do not register a native provider or change
-the existing Claude-based `muse` adapter.
+argv, exit status, stdout and stderr. The native `muse-code` identity is distinct from the existing Claude-based `muse` adapter.
 
 Measured SHA256 values (three different artifacts):
 
@@ -702,3 +701,40 @@ Authentication, credential locations and refresh, real-model effort support, tra
 enforcement, model identity, usage responses, exec JSONL schemas and steering remain unmeasured.
 No sign-in or model call is part of this contract. The refusal controls use synthetic in-memory
 inputs; the versioned subprocess fixtures contain measured output.
+
+## Native Muse Code availability and defaults
+
+`muse-code` is a compatibility floor: its enum, schema, public DTO and catalog metadata are
+registered, while installation, adapter execution, MCP, plugins, LSP and agent definitions
+remain unsupported. The legacy `muse` catalog and adapter retain their behavior and effort scale.
+Native Muse Code has its own shipped-help effort vocabulary, ordered
+`none|minimal|low|medium|high|xhigh|max|ultra`, with `high` as Haive's explicit default.
+The `.agents/skills` catalog path is documentation-derived and awaits loader acceptance.
+
+`CONFIG_KEYS.MUSE_CODE_ENABLED` defaults to false and
+`CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS` defaults to the JSON string `[]`.
+`canUseMuseCode(ownerId, read)` validates both fresh configuration reads and allows a valid
+owner when general availability is true or the canonical UUID occurs in the acceptance list.
+Missing, malformed or unavailable configuration denies access. Admin Execution settings expose
+both authenticated, audited GET/PUT pairs (`/admin/config/muse-code` and
+`/admin/config/muse-code-acceptance-user-ids`); writes validate, lowercase, deduplicate and sort UUIDs.
+Keep both gates closed until offline acceptance and login questions pass; only an explicit admin
+write adds owner-approved acceptance users. General availability waits for owner-approved live acceptance.
+
+The catalog always returns metadata, including actor-specific `createAvailable`; only the create
+cards are filtered. A gated direct create URL refuses, while existing-row detail/edit retains
+metadata. The API gates create, clone-to-new and provider selection against the authenticated
+owner before writes or enqueueing. Dispatch rechecks persisted task/provider ownership before
+snapshot preparation, and queue pickup rechecks the persisted invocation's provider before runtime
+preparation. An unavailable implicit candidate is excluded; an explicit choice refuses.
+Existing providers take their normal dispatch path.
+
+`defaultCliArgs: ['--contributor-mode', 'off']` is new-row metadata, persisted in
+`cli_providers.cli_args` only when API create omits `cliArgs`. The create form seeds the same
+editable array. An explicit `[]` stays empty; clone and edit preserve the stored value. The
+adapter must consume persisted arguments without adding Contributor flags, environment or settings overrides.
+
+Migration `0272_cli_provider_muse_code.sql` adds the enum value idempotently without rewriting rows.
+Rollback disables general availability, clears the acceptance list, stops new creation and drains runs.
+Retain rows, the enum value and the applied migration. Once native rows exist, the oldest deployable
+code is this name/catalog floor; deeper rollback needs separately approved existing-row handling.
