@@ -1320,7 +1320,8 @@ create slows under concurrent image builds; only a failing probe waits for it. T
 separately bounded. Evidence records the duration including reservation, execution and teardown.
 Its container is journalled in the observation scope and torn down before returning; late Docker operations remain tracked for cleanup.
 The run's evidence member records CLI, executable, image ID, validated version, exit status and
-a digest of the bounded stdout, observed stdout length, duration and a nullable failure enum:
+a digest of the bounded stdout, the stdout length the collector kept (at most the cap, so an
+`oversized` probe can show less than it wrote), duration and a nullable failure enum:
 `invalid_input`, `create_failed`, `start_failed`, `timeout`, `cancelled`, `non_zero_exit`,
 `oversized`, `format_mismatch` or `cleanup_unverified`. Each failed probe emits one pino warning
 with the failure, digest and length, never output bytes. Unverified cleanup discards even a valid

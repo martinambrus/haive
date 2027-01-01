@@ -39,6 +39,8 @@ export type CliVersionProbeFailure =
 
 export interface CliVersionProbeEvidence {
   failure: CliVersionProbeFailure | null;
+  /** Stdout bytes the collector kept, at most the cap. The collector drops the chunk that crosses
+   *  the cap, so an `oversized` probe can show fewer bytes than it wrote, even 0. */
   outputBytes: number;
   /** Includes reservation, Docker execution and teardown. */
   durationMs: number;
