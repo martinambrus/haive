@@ -542,6 +542,37 @@ describe('composed LSP identity and readiness', () => {
 });
 
 describe('per-run final checks and retained ownership', () => {
+  it.each(['verified', 'failed'])(
+    'includes the PHP module report in a %s final verification',
+    async (outcome) => {
+      const f = fixture();
+      await f.write(schema.envTemplates, ids.env, {
+        declaredDeps: {
+          ...(f.f.rows(schema.envTemplates)[0]!.declaredDeps as object),
+          runtimes: ['php'],
+          database: { kind: 'sqlite' },
+        },
+      });
+      f.run.mockResolvedValueOnce(success).mockResolvedValueOnce({
+        ...success,
+        stdout: outcome === 'verified' ? 'pdo_sqlite' : '',
+      });
+      const step = createVerifyComposedLspStep(f.runner);
+      const result = await step.apply(f.ctx, {
+        detected: await step.detect!(f.ctx),
+        formValues: {},
+        iteration: 0,
+        previousIterations: [],
+      });
+      expect(result.environmentReports?.map((r) => r.cmd)).toEqual([
+        ['php', '--version'],
+        ['php', '-m'],
+        ['bash', '-c', 'echo ok'],
+      ]);
+      expect(result.composedLsp?.entries[0]?.outcome).toBe(outcome);
+    },
+  );
+
   it('checks the exact composed ID as node without overriding the image PATH and rewrites the full current entry', async () => {
     const f = fixture();
     await f.write(schema.envTemplates, ids.env, {

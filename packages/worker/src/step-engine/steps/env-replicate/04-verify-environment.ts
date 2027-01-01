@@ -42,6 +42,7 @@ export interface VerifyEnvironmentReport {
   stdout: string;
   stderr: string;
   durationMs: number;
+  timedOut: boolean;
   passed: boolean;
   error?: string;
 }
@@ -276,6 +277,38 @@ export function createVerifyEnvironmentStep(
       const selectedSet = new Set(selected);
       const reports: VerifyEnvironmentReport[] = [];
 
+      const image = composed ? environmentImage!.imageId! : args.detected.imageRef;
+      async function runCheck(check: SmokeCheck, requiredModule?: string) {
+        const result = await runner.run({ image, cmd: check.cmd, signal: ctx.signal });
+        let error = result.error;
+        const succeeded = result.exitCode === 0 && !result.timedOut;
+        if (succeeded && requiredModule) {
+          const loaded = result.stdout
+            .split('\n')
+            .some((line) => line.trim().toLowerCase() === requiredModule);
+          if (!loaded)
+            error = `Required PHP module ${requiredModule} is missing. Please retry the Dockerfile step to regenerate it, or add the package.`;
+        }
+        const passed = succeeded && !error;
+        reports.push({
+          id: check.id,
+          label: check.label,
+          cmd: check.cmd,
+          exitCode: result.exitCode,
+          stdout: result.stdout.slice(0, 2000),
+          stderr: result.stderr.slice(0, 2000),
+          durationMs: result.durationMs,
+          timedOut: result.timedOut,
+          passed,
+          error,
+        });
+        ctx.logger.info(
+          { checkId: check.id, passed, exitCode: result.exitCode },
+          'smoke check complete',
+        );
+        return passed;
+      }
+
       for (const check of args.detected.checks) {
         if (!selectedSet.has(check.id)) {
           if (composed)
@@ -285,42 +318,23 @@ export function createVerifyEnvironmentStep(
               stdout: '',
               stderr: '',
               durationMs: 0,
+              timedOut: false,
               passed: false,
               error: 'Check was not selected',
             });
           continue;
         }
-        const image = composed ? environmentImage!.imageId! : args.detected.imageRef;
-        const result = await runner.run({ image, cmd: check.cmd, signal: ctx.signal });
-        if (check.requiredPhpModule) {
-          const modules = await runner.run({ image, cmd: ['php', '-m'], signal: ctx.signal });
-          if (modules.exitCode !== 0) {
-            throw new Error(`Could not verify ${check.requiredPhpModule} because php -m failed`);
-          }
-          const loaded = modules.stdout
-            .split('\n')
-            .some((line) => line.trim().toLowerCase() === check.requiredPhpModule);
-          if (!loaded)
-            throw new Error(
-              `Required PHP module ${check.requiredPhpModule} is missing. Please retry the Dockerfile step to regenerate it, or add the package.`,
-            );
+        const passed = await runCheck(check);
+        if (passed && check.requiredPhpModule) {
+          await runCheck(
+            {
+              id: 'php-modules',
+              label: `PHP module ${check.requiredPhpModule}`,
+              cmd: ['php', '-m'],
+            },
+            check.requiredPhpModule,
+          );
         }
-        const passed = result.exitCode === 0;
-        reports.push({
-          id: check.id,
-          label: check.label,
-          cmd: check.cmd,
-          exitCode: result.exitCode,
-          stdout: result.stdout.slice(0, 2000),
-          stderr: result.stderr.slice(0, 2000),
-          durationMs: result.durationMs,
-          passed,
-          error: result.error,
-        });
-        ctx.logger.info(
-          { checkId: check.id, passed, exitCode: result.exitCode },
-          'smoke check complete',
-        );
       }
 
       if (composed) {
@@ -367,8 +381,8 @@ export function createVerifyEnvironmentStep(
               lspReports.push(
                 await probeComposedServer(runner, identity.imageId, selected.server, ctx.signal),
               );
+            // Every unselected check has a failed report. PHP can produce two reports.
             const verified =
-              reports.length === args.detected.checks.length &&
               reports.every((r) => r.passed) &&
               lspReports.length === identity.selection.length &&
               lspReports.every((r) => r.passed && !r.skipped);
