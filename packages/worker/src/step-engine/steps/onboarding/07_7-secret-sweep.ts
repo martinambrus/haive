@@ -98,6 +98,7 @@ interface SecretSweepDetect {
   opaquePathsOmitted?: number;
   credentialScan?: CredentialScan;
   credentialScanUnavailable?: boolean;
+  unreadableSweeps?: string[];
   completion?: SweepCompletion;
 }
 
@@ -351,6 +352,20 @@ export async function completeSecretSweep(args: {
   // Reusing an already completed invocation skips llm.prepare. Older parked
   // detections still need the inventory before deciding whether the report is ready.
   await hydrateCredentialScan(args.ctx, d);
+  // The runner's llm.retry counts every focused call against truncation recovery.
+  // Count only unusable whole-tree replies here, once per id even after a restart.
+  if (!d.completion && unreadable && report.findings.length === 0) {
+    const attempts = (d.unreadableSweeps ??= []);
+    if (!attempts.includes(args.llmInvocationId)) attempts.push(args.llmInvocationId);
+    if (attempts.length < MAX_SWEEP_ATTEMPTS) {
+      await updateOwnedStep(args.ctx.db, args.ctx.taskStepId, { detectOutput: d });
+      return {
+        llmOutput: report,
+        continueRequested: true,
+        statusMessage: 'Retrying the secret sweep…',
+      };
+    }
+  }
   const progress: SweepCompletion = d.completion ?? {
     report: { findings: [], dismissed: [] },
     processedInvocations: [],
@@ -669,13 +684,6 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
     // The findings ARE the form, so the sweep runs before it (see the lifecycle note in
     // LlmInvocationSpec.preForm).
     preForm: true,
-    // The runner consumes rejected replies before completion can checkpoint them.
-    // Keep a partial report with findings, and never retry an unrelated apply failure.
-    retry: { maxAttempts: MAX_SWEEP_ATTEMPTS, retryOn: () => false },
-    shouldRetryPreForm: (raw) => {
-      const report = parseSweepReport(raw);
-      return report.incomplete === true && report.findings.length === 0;
-    },
     // Old parked detect_output predates the pre-scan. Persist its hydrated locations so
     // the completion/form pass checks accountability against the same list the CLI saw.
     prepare: async ({ ctx, detected }) => {
@@ -697,10 +705,11 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
     // Candidate bookkeeping stays in detect_output and logs. The person receives
     // actionable findings, with no claim of exhaustive coverage when none were found.
     if (findings.length === 0 && !report.incomplete) return null;
-    // Focused passes share the runner's attempt count. A partial reply with a
-    // finding also goes straight to the form without exhausting that budget.
+    // A cut sweep with findings or a legacy checkpoint may reach the form earlier.
     const attempts =
-      findings.length || detected.completion?.passes ? '' : ` after ${MAX_SWEEP_ATTEMPTS} attempts`;
+      detected.unreadableSweeps?.length === MAX_SWEEP_ATTEMPTS
+        ? ` after ${MAX_SWEEP_ATTEMPTS} attempts`
+        : '';
     const warning = report.incomplete
       ? `Haive could not read the full secret sweep report${attempts}. Choose **Retry** to run the sweep again, or **Continue** to record incomplete coverage and proceed with onboarding.`
       : '';

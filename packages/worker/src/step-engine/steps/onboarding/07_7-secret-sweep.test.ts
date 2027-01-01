@@ -544,10 +544,7 @@ describe('focused secret-sweep completion', () => {
 
   const sentinel = 'UNREADABLE_SWEEP_SENTINEL';
 
-  it('uses three total pre-form attempts and only retries replies without usable findings', () => {
-    const llm = secretSweepStep.llm!;
-    expect(llm.retry?.maxAttempts).toBe(3);
-    expect(llm.retry?.retryOn?.(new Error('unrelated'))).toBe(false);
+  it('retries only whole-tree replies without usable findings and counts each id once', async () => {
     for (const raw of [
       null,
       '',
@@ -557,10 +554,14 @@ describe('focused secret-sweep completion', () => {
       `${fenced(empty)}\n{"findings": "wrong shape"}`,
       `${fenced(empty)}\n{"findings":[`,
     ]) {
-      expect(llm.shouldRetryPreForm!(raw)).toBe(true);
+      const d: Detection = detection(0);
+      expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+      expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+      expect((await complete(d, 'second', raw)).continueRequested).toBe(true);
+      const last = await complete(d, 'third', '{"findings":[],}');
+      expect(last.continueRequested).toBe(false);
+      expect(last.llmOutput).toEqual(empty);
     }
-    expect(llm.shouldRetryPreForm!(empty)).toBe(false);
-    expect(llm.shouldRetryPreForm!('{"findings":[],}')).toBe(false);
   });
 
   it.each([0, 1])('keeps an unreadable sweep incomplete with %i candidates', async (count) => {
@@ -568,6 +569,8 @@ describe('focused secret-sweep completion', () => {
     const logger = { info: vi.fn(), warn: vi.fn() };
     const insert = vi.fn();
     const ctx = { ...context(), logger, db: { insert } } as unknown as StepContext;
+    await complete(d, 'first', sentinel);
+    await complete(d, 'second', sentinel);
     const final = await complete(d, 'last', sentinel);
     const schema = secretSweepStep.form!(ctx, d, final.llmOutput);
     const output = await secretSweepStep.apply(ctx, {
@@ -615,7 +618,7 @@ describe('focused secret-sweep completion', () => {
     expect(
       JSON.stringify([result, schema, logger.warn.mock.calls, logger.info.mock.calls]),
     ).not.toContain(sentinel);
-    expect(secretSweepStep.llm!.shouldRetryPreForm!(raw)).toBe(true);
+    expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
   });
 
   it('corrects an old empty checkpoint when the same unreadable invocation replays', async () => {
@@ -624,6 +627,9 @@ describe('focused secret-sweep completion', () => {
     const replay = await complete(d, 'legacy', sentinel);
     expect(replay.continueRequested).toBe(false);
     expect(replay.llmOutput).toMatchObject({ incomplete: true });
+    expect(secretSweepStep.form!(context(), d, replay.llmOutput)?.description).not.toContain(
+      '3 attempts',
+    );
     expect(d.completion!.processedInvocations).toEqual(['legacy']);
     expect(d.completion!.attempts).toEqual({});
     expect(unruledCandidates(d.credentialScan.hits, d.completion!.report)).toEqual(['file-0.js:1']);

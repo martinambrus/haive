@@ -104,11 +104,12 @@ invocation, including submitted-form continuations. Completion runs on those
 continuations too, so an upgraded legacy form cannot bypass inventory hydration;
 if new verdicts are needed, the previous form and its answers are cleared.
 
-An unreadable reply with no usable findings gets up to three total attempts through
-`shouldRetryPreForm`. The runner counts focused calls against that same retry budget.
-A cut reply can add findings but cannot dismiss a candidate. When it yields findings,
-the step keeps them immediately because a retry would consume the reply before
-completion could save them. An ambiguous draft follows the shared
+An unreadable or cut whole-tree reply with no usable findings gets up to three
+attempts. `completePreForm` checkpoints those invocation ids in `detect_output.unreadableSweeps`
+before requesting the whole tree again. The runner handles CLI output-limit failures
+separately, with one retry for consecutive truncations even on later focused calls.
+A cut reply can add findings but cannot dismiss a candidate. The step keeps recovered
+findings immediately. An ambiguous draft follows the shared
 [`selectCheckReport` rules](task-types.md#successful-output-contracts).
 
 A complete reply can omit dismissals or contain invalid ones. The reader drops
@@ -117,12 +118,13 @@ findings in the whole-tree reply still marks it incomplete but allows focused fo
 
 If the whole-tree sweep remains unreadable or cut, completion stops requesting
 batches and keeps unmatched locations unruled. For incomplete reports the form
-offers **Retry** or **Continue** alongside any findings. Continuing records `swept: false`, `incomplete: true` and an incomplete
-coverage summary. Task history flags the gap and counts any recovered findings.
-Only actual findings enter `review_findings`. The warning never
-quotes the unreadable reply. When the same invocation replays against an older
-checkpoint that lost this distinction, its findings survive. Dismissals in that
-checkpoint lack invocation attribution, so they cannot safely rule out candidates.
+offers **Retry** or **Continue** alongside any findings. Continuing records
+`swept: false`, `incomplete: true` and an incomplete coverage summary. Task history
+flags the gap and counts any recovered findings. Only actual findings enter
+`review_findings`. The warning never quotes the unreadable reply. When the same
+invocation replays against an older checkpoint that lost this distinction, its
+findings survive. Dismissals in that checkpoint lack invocation attribution, so
+they cannot safely rule out candidates.
 
 Focused follow-ups are bounded to three attempts per candidate and 32 passes.
 An unreadable or cut follow-up spends one attempt for its batch. Recovered findings
