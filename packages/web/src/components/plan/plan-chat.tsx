@@ -271,7 +271,7 @@ export function PlanChat({
       try {
         const res = await api.get<{ task: Task; steps: TaskStep[] }>(`/tasks/${liveTaskId}`);
         if (cancelled) return;
-        const step = res.steps.find((s) => s.stepId === PLAN_CHAT_STEP_ID) ?? null;
+        const step = res.steps.findLast((s) => s.stepId === PLAN_CHAT_STEP_ID) ?? null;
         const taskDead = isTaskDead(res.task);
         setLiveStep(step);
         setDeadTaskId(taskDead ? liveTaskId : null);

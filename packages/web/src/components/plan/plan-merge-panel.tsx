@@ -197,7 +197,7 @@ export function PlanMergePanel({
       try {
         const res = await api.get<{ task: Task; steps: TaskStep[] }>(`/tasks/${taskId}`);
         if (cancelled) return;
-        const step = res.steps.find((s) => s.stepId === PLAN_MERGE_STEP_ID) ?? null;
+        const step = res.steps.findLast((s) => s.stepId === PLAN_MERGE_STEP_ID) ?? null;
         const taskDead = isTaskDead(res.task);
         setLiveStep(step);
         setDeadTaskId(taskDead ? taskId : null);

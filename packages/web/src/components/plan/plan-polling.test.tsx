@@ -209,6 +209,17 @@ const taskResponse = (
   ],
   dead: opts.dead ? { at: DEAD_AT, steps: [] } : null,
 });
+function laterPark(stepId: string) {
+  const response = taskResponse(stepId, { parked: true });
+  const current = response.steps[0]!;
+  return {
+    ...response,
+    steps: [
+      { ...current, round: 0, status: 'done', waitingStartedAt: null },
+      { ...current, round: 1 },
+    ],
+  };
+}
 const respondWith = (response: unknown, providers: unknown[] = []) =>
   net.get.mockImplementation(async (path: string) =>
     path.startsWith('/tasks/') ? response : { providers },
@@ -359,6 +370,11 @@ describe('PlanChat with a live conversation', () => {
     expect(pulsing()).toBe(true);
     expect(locks()).toEqual({ picker: true, composer: true, send: true });
     expect(labelled('End conversation')).toBeUndefined();
+  });
+
+  it('opens the composer for a later round of the same step', async () => {
+    await open(laterPark(PLAN_CHAT_STEP_ID), [provider]);
+    expect(locks().composer).toBe(false);
   });
 
   it('offers a conversation parked on its form an open composer and End', async () => {
@@ -1391,6 +1407,11 @@ describe('PlanMergePanel with a merge task', () => {
     expect(labelled('Continue on the task page')).toBeUndefined();
     expect(panelText()).toContain('still needs work');
     expect(labelled('Discard')).toBeDefined();
+  });
+
+  it('offers confirmation for a later round of the same step', async () => {
+    await open(laterPark(PLAN_MERGE_STEP_ID));
+    expect(labelled(CONFIRM)).toBeDefined();
   });
 
   it('offers a merge parked on its form the answer buttons', async () => {

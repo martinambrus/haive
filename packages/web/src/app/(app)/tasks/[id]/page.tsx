@@ -617,7 +617,7 @@ function primaryRecovery(
   frontier: StepOrderKey | null,
 ): { step: TaskStep; action: StepAction; label: string; title: string } {
   if (failedStep.stepId === BIZ_REQ_REVIEW_STEP_ID) {
-    const draft = steps.find((s) => s.stepId === BIZ_REQ_DRAFT_STEP_ID);
+    const draft = steps.findLast((s) => s.stepId === BIZ_REQ_DRAFT_STEP_ID);
     if (draft)
       return {
         step: draft,
@@ -898,10 +898,12 @@ export default function TaskDetailPage() {
   useEffect(() => {
     if (tab !== selectedTab) setTab('steps');
   }, [tab, selectedTab]);
-  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [submittingRowId, setSubmittingRowId] = useState<string | null>(null);
   // The step's park stamp when its answer was sent (see shouldClearSubmitting).
   const submittedPark = useRef<string | null>(null);
-  const [submitError, setSubmitError] = useState<{ stepId: string; message: string } | null>(null);
+  const [submitError, setSubmitError] = useState<{ stepRowId: string; message: string } | null>(
+    null,
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
   const [stepActionBusy, setStepActionBusy] = useState<string | null>(null);
@@ -1245,12 +1247,12 @@ export default function TaskDetailPage() {
       completedScrolledRef.current = false;
     }
     const activeStep =
-      steps.find(
+      steps.findLast(
         (s) => s.status === 'waiting_form' || s.status === 'running' || s.status === 'waiting_cli',
       ) ??
       // Queued for a runtime slot: the park re-queues the row to `pending`, so without this the
       // page scrolled nowhere and left the user looking at leftover rows further down.
-      steps.find((s) => s.status === 'pending' && s.waitingStartedAt);
+      steps.findLast((s) => s.status === 'pending' && s.waitingStartedAt);
     const activeId = activeStep?.id ?? null;
     // Loop re-entry: a gate revise / fix loop_back re-enters an EARLIER step, so the active
     // step's run_seq drops below the previously-active one (forward flow only increases it).
@@ -1455,7 +1457,7 @@ export default function TaskDetailPage() {
   const taskEnded =
     task?.status === 'completed' || task?.status === 'failed' || task?.status === 'cancelled';
   const activeWaitingStep =
-    taskEnded || taskDead ? null : (steps.find(isAwaitingFormInput) ?? null);
+    taskEnded || taskDead ? null : (steps.findLast(isAwaitingFormInput) ?? null);
   const userActive = useUserActiveTimer(
     id,
     // The step ROW id (unique per fix-loop round), so the live timer + the task total
@@ -1505,7 +1507,7 @@ export default function TaskDetailPage() {
   async function submitStep(step: TaskStep, values: FormValues) {
     setActionNotice(null);
     submittedPark.current = step.waitingStartedAt;
-    setSubmitting(step.stepId);
+    setSubmittingRowId(step.id);
     setSubmitError(null);
     try {
       const schema = step.formSchema as FormSchema | null;
@@ -1527,7 +1529,7 @@ export default function TaskDetailPage() {
         });
       }
       await reload();
-      // Keep button disabled here. The effect below clears `submitting` once the
+      // Keep button disabled here. The effect below clears `submittingRowId` once the
       // step's status leaves `waiting_form`, which is when the form unmounts
       // (success) or is replaced by a retry button (failure), or once the worker
       // reoffers the form under a new park stamp (a refused answer). Clearing in a
@@ -1535,18 +1537,18 @@ export default function TaskDetailPage() {
     } catch (err) {
       if ((err as ApiError)?.code === 'step_form_stale') await reload().catch(() => {});
       setSubmitError({
-        stepId: step.stepId,
+        stepRowId: step.id,
         message: (err as Error).message ?? 'Failed to submit step',
       });
-      setSubmitting(null);
+      setSubmittingRowId((rowId) => (rowId === step.id ? null : rowId));
     }
   }
 
   useEffect(() => {
-    if (shouldClearSubmitting(submitting, steps, submittedPark.current)) {
-      setSubmitting(null);
+    if (shouldClearSubmitting(submittingRowId, steps, submittedPark.current)) {
+      setSubmittingRowId(null);
     }
-  }, [steps, submitting]);
+  }, [steps, submittingRowId]);
 
   async function runAction(action: TaskAction) {
     setActionNotice(null);
@@ -1847,7 +1849,7 @@ export default function TaskDetailPage() {
     submitStep,
     runStepAction,
     retryStepById: async (stepId) => {
-      const target = steps.find((s) => s.stepId === stepId);
+      const target = steps.findLast((s) => s.stepId === stepId);
       if (target) await runStepAction(target, 'retry');
     },
     stopActiveCli,
@@ -1919,13 +1921,10 @@ export default function TaskDetailPage() {
   const headerRecovery = failedStep ? primaryRecovery(failedStep, steps, frontierKey) : null;
   // The step the run is currently parked on — the only card that offers the
   // auto-continue checkbox (passed steps can't be auto-continued anymore).
-  const currentStep = steps.find(
-    (s) =>
-      s.status === 'waiting_form' ||
-      s.status === 'running' ||
-      s.status === 'waiting_cli' ||
-      s.status === 'failed',
-  );
+  const currentStep =
+    steps.findLast(
+      (s) => s.status === 'waiting_form' || s.status === 'running' || s.status === 'waiting_cli',
+    ) ?? steps.findLast((s) => s.status === 'failed');
 
   // Fixed-header badge text. Served by the API (derived from the task's own current-step
   // pointer, with the rejection-round / in-place-pass suffix already applied) and rendered
@@ -2598,8 +2597,8 @@ export default function TaskDetailPage() {
                         ? userActive.displayMs
                         : step.userActiveMs) + step.carriedUserActiveMs
                     }
-                    submitting={submitting === step.stepId}
-                    submitError={submitErrorFor(submitError, step.stepId)}
+                    submitting={submittingRowId === step.id}
+                    submitError={submitErrorFor(submitError, step.id)}
                     onSubmit={(values) => cardActionsRef.current!.submitStep(step, values)}
                     actionBusy={stepActionBusy === step.stepId}
                     actionError={
@@ -4638,7 +4637,7 @@ function StepCardImpl({
               </div>
             )}
             <FormRenderer
-              key={`${step.stepId}-${formPark ?? ''}${supportsPresets ? `-${formKey}` : ''}`}
+              key={`${step.id}-${formPark ?? ''}${supportsPresets ? `-${formKey}` : ''}`}
               schema={schema}
               initialValues={supportsPresets ? (appliedValues ?? initialValues) : initialValues}
               disabled={taskDead}
