@@ -12,9 +12,10 @@ export interface CaptureLogLimits {
   chunkBytes?: number;
 }
 
-/** A bounded single pass: diagnostics keep their original tail, identity keeps whole lines.
- * An unexaminable line or excess distinct line makes identity incomplete; never report an
+/** A bounded single pass: diagnostics keep their original tail, identity keeps bounded line prefixes.
+ * Excess distinct labels make identity incomplete; never report an
  * exact model from partial evidence. Incomplete evidence must be warned about by the caller.
+ * Each line is examined only through maxLineLength; a cut label does not match.
  * Even a newline-free log cannot grow the pending line beyond maxLineLength. */
 export async function collectCapturedLog(
   chunks: AsyncIterable<string>,
@@ -30,11 +31,12 @@ export async function collectCapturedLog(
   let tail = '';
   let line = '';
   let incomplete = false;
-  const identityLines = new Set<string>();
+  const identityLines = new Map<string, string>();
   const finishLine = () => {
-    if (!incomplete && AGY_MODEL_LABEL_RE.test(line) && !identityLines.has(line)) {
+    const label = AGY_MODEL_LABEL_RE.exec(line)?.[1];
+    if (!incomplete && label !== undefined && !identityLines.has(label)) {
       if (identityLines.size === maxIdentityLines) incomplete = true;
-      else identityLines.add(line);
+      else identityLines.set(label, line);
     }
     line = '';
   };
@@ -45,12 +47,7 @@ export async function collectCapturedLog(
     while (offset < chunk.length) {
       const newline = chunk.indexOf('\n', offset);
       const end = newline === -1 ? chunk.length : newline;
-      if (line.length + end - offset > maxLineLength) {
-        incomplete = true;
-        line = '';
-        break;
-      }
-      line += chunk.slice(offset, end);
+      line += chunk.slice(offset, Math.min(end, offset + maxLineLength - line.length));
       if (newline === -1) break;
       finishLine();
       if (incomplete) break;
@@ -58,5 +55,8 @@ export async function collectCapturedLog(
     }
   }
   if (!incomplete) finishLine();
-  return { capturedLog: tail, capturedModelLog: incomplete ? null : [...identityLines].join('\n') };
+  return {
+    capturedLog: tail,
+    capturedModelLog: incomplete ? null : [...identityLines.values()].join('\n'),
+  };
 }

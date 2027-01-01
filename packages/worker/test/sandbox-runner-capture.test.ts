@@ -70,7 +70,6 @@ it('keeps absent identity unknown', async () => {
 });
 it.each([
   ['count', label('Gemini Neon (High)') + label('Gemini Helium (High)'), { maxIdentityLines: 1 }],
-  ['line length', label('Gemini Neon (High)'), { maxLineLength: 12 }],
 ])(
   'fails closed at an injected %s cap while preserving diagnostics',
   async (_name, log, limits) => {
@@ -100,17 +99,51 @@ it('decodes UTF-8 across tiny reads and keeps an unterminated identity line', as
     match: 'differs',
   });
 });
-it('deduplicates whole identity lines at the exact count bound', async () => {
-  const result = await capture(label('Gemini Neon (High)').repeat(3), {
+it('deduplicates labels with distinct timestamp prefixes at the exact count bound', async () => {
+  const log = [1, 2, 3]
+    .map((time) => `I0710 12:34:0${time} 10 log.go:311] ${label('Gemini Neon (High)')}`)
+    .join('');
+  const result = await capture(log, {
     captureLogLimits: { maxIdentityLines: 1, chunkBytes: 7 },
   });
   expect(identity(result)).toMatchObject({ rawLabels: ['Gemini Neon (High)'], match: 'exact' });
 });
 it('retains a fatal diagnostic after identity becomes incomplete', async () => {
   const fatal = 'E0710 12:34:56.7 10 log.go:398] RESOURCE_EXHAUSTED (code 429): quota exhausted';
-  const log = 'x'.repeat(20) + '\n' + label('Gemini Neon (High)') + fatal;
-  const result = await capture(log, { captureLogLimits: { maxLineLength: 12, chunkBytes: 3 } });
+  const log = label('Gemini Neon (High)') + label('Gemini Helium (High)') + fatal;
+  const result = await capture(log, { captureLogLimits: { maxIdentityLines: 1, chunkBytes: 3 } });
   expect(identity(result)?.match).toBe('unknown');
   const { classifyAntigravityDiagnostic } = await import('../src/queues/cli-exec/failure-class.js');
   expect(classifyAntigravityDiagnostic(result.capturedLog)?.class).toBe('rate_limit');
+});
+
+it.each([3, 512])(
+  'resolves a label after an overlong non-identity line (chunkBytes=%s)',
+  async (chunkBytes) => {
+    const maxLineLength = 80;
+    const log = 'x'.repeat(2 * maxLineLength) + '\n' + label('Gemini Neon (High)');
+    const result = await capture(log, { captureLogLimits: { maxLineLength, chunkBytes } });
+    expect(identity(result)).toMatchObject({ served: 'gemini-4-neon-high', match: 'exact' });
+    expect(warning).not.toHaveBeenCalled();
+  },
+);
+it('does not extract a label cut by the line bound', async () => {
+  const log = label('Gemini Neon (High)');
+  const result = await capture(log, {
+    captureLogLimits: { maxLineLength: log.length - 2, chunkBytes: 3 },
+  });
+  expect(result.capturedModelLog).toBe('');
+  expect(identity(result)).toMatchObject({ served: null, match: 'unknown' });
+  expect(warning).not.toHaveBeenCalled();
+});
+it('keeps only the bounded prefix of an overlong line and resumes after its newline', async () => {
+  const first = label('Gemini Neon (High)').trimEnd();
+  const log = first + 'x'.repeat(80) + label('ignored suffix') + label('Gemini Helium (High)');
+  const result = await capture(log, {
+    captureLogLimits: { maxLineLength: first.length + 2, chunkBytes: 7 },
+  });
+  expect(identity(result)).toMatchObject({
+    rawLabels: ['Gemini Neon (High)', 'Gemini Helium (High)'],
+    match: 'differs',
+  });
 });
