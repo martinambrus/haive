@@ -461,9 +461,12 @@ describe('PHP database verification', () => {
       const error = await result.catch((err: Error) => err);
       expect(error).toMatchObject({
         message: expect.stringContaining(
-          `php -m (exit ${failure.exitCode}, timedOut=${failure.timedOut})`,
+          `php -m (exit ${failure.exitCode}, timedOut=${failure.timedOut}`,
         ),
       });
+      if ('error' in failure && failure.error) {
+        await expect(result).rejects.toThrow(`error=${failure.error}`);
+      }
       await expect(result).rejects.toThrow(failure.stderr);
       await expect(result).rejects.not.toThrow('discarded prefix');
       expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
@@ -472,17 +475,12 @@ describe('PHP database verification', () => {
     },
   );
 
-  it('keeps a failed version check and skips only the module listing when PHP is absent', async () => {
-    const { result, calls } = verify('mysql', '', {}, 127);
-    await expect(result).resolves.toMatchObject({
-      failed: 1,
-      reports: [
-        { cmd: ['php', '--version'], exitCode: 127, passed: false },
-        { id: 'bash', passed: true },
-      ],
-    });
+  it('fails a declared database when PHP itself is absent', async () => {
+    const { result, calls } = verify('mysql', '', { exitCode: 127 }, 127);
+    await expect(result).rejects.toThrow('Could not verify required PHP module pdo_mysql');
     expect(calls).toEqual([
       ['php', '--version'],
+      ['php', '-m'],
       ['bash', '-c', 'echo ok'],
     ]);
   });

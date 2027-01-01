@@ -18,6 +18,7 @@ import type { FormSchema } from '@haive/shared';
 import type { StepDefinition } from '../../step-definition.js';
 import { defaultDockerRunner, type DockerRunner } from '../../../sandbox/docker-runner.js';
 import { ToolOutputError } from '../../../tool-output-error.js';
+import { safeErrorMessage } from '@haive/shared/logger';
 import { getTaskEnvTemplate, phpDatabaseDriver } from './_shared.js';
 
 export interface SmokeCheck {
@@ -293,8 +294,10 @@ export function createVerifyEnvironmentStep(
             ? `Required PHP module ${requiredModule} is missing.`
             : `Could not verify required PHP module ${requiredModule}.`;
           moduleFailure = new ToolOutputError(
-            `${diagnosis} On a failed task, use Retry on Generate Dockerfile (02) to install the driver and rebuild the image. ` +
-              `php -m (exit ${result.exitCode}, timedOut=${result.timedOut}), stderr: ${result.stderr.slice(-500) || '(empty)'}`,
+            `${diagnosis} On a failed task, use Retry on Generate Dockerfile (02): it adds the driver to a generated apt install line. ` +
+              `For any other Dockerfile, add the driver package in that step's form before rebuilding. ` +
+              `php -m (exit ${result.exitCode}, timedOut=${result.timedOut}` +
+              `${result.error ? `, error=${safeErrorMessage(result.error)}` : ''}), stderr: ${result.stderr.slice(-500) || '(empty)'}`,
           );
         }
         reports.push({
@@ -331,8 +334,10 @@ export function createVerifyEnvironmentStep(
             });
           continue;
         }
-        const passed = await runCheck(check);
-        if (passed && check.requiredPhpModule) {
+        await runCheck(check);
+        // Probe the module even when the version check failed: a declared database without a
+        // working PHP cannot have its driver, and the step must fail rather than end done.
+        if (check.requiredPhpModule) {
           await runCheck(
             {
               id: 'php-modules',
