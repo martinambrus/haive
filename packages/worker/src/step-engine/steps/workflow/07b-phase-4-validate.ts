@@ -1091,8 +1091,8 @@ export const phase4ValidateStep: StepDefinition<ValidateDetect, ValidateApply> =
       const afterFix = await readValidationSnapshot(ctx);
       const runtimeChanged =
         prior?.validationSnapshot && afterFix
-          ? affectedValidationFiles(prior.validationSnapshot, afterFix).some((file) =>
-              file.startsWith('.ddev/'),
+          ? affectedValidationFiles(prior.validationSnapshot, afterFix).some(
+              (file) => file === '.ddev' || file.startsWith('.ddev/'),
             )
           : // An unavailable read proves no equality. Reconcile before another
             // validator; the hand-off fails retryably if the tree remains unreadable.

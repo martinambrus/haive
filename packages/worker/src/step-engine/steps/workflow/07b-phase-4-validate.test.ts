@@ -1683,6 +1683,26 @@ describe('phase4ValidateStep.apply: the change the validator checked', () => {
     ).toBe(true);
   });
 
+  it('requires reconciliation when the fixer writes the root .ddev itself', async () => {
+    const dir = await checkout();
+    const w = worldOf(dir);
+    const text = reply();
+    const initial = await runApply(w.ctx, text, { invocationId: VALIDATOR_1 });
+    await writeFile(path.join(dir, '.ddev'), 'root entry');
+    const fixed = await runApply(w.ctx, FIXER_REPLY, {
+      iteration: 1,
+      previous: [passRecord(0, text, initial)],
+      invocationId: FIXER_1,
+    });
+    expect(Object.keys((await validationSnapshots.readValidationSnapshot(w.ctx)) ?? {})).toContain(
+      '.ddev',
+    );
+    expect(fixed.runtimeChanged).toBe(true);
+    expect(
+      await phase4ValidateStep.loop!.shouldContinue({ applyOutput: fixed, iteration: 1 } as never),
+    ).toBe(false);
+  });
+
   it('leaves the local loop when its own fixer changes DDEV inputs', async () => {
     const dir = await checkout();
     const w = worldOf(dir);
