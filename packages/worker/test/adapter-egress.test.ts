@@ -1,0 +1,12 @@
+import { expect, it } from 'vitest';
+import { cliAdapterRegistry } from '../src/cli-adapters/registry.js';
+
+it('shows exactly the default egress domains of every registered adapter in the provider form', async () => {
+  // Load the web mirror only in this test so neither package builds the other's sources.
+  const client = new URL('../../web/src/lib/api-client.ts', import.meta.url);
+  const { CLI_DEFAULT_EGRESS_DOMAINS } = await import(client.href);
+  const defaults = cliAdapterRegistry
+    .list()
+    .map((adapter) => [adapter.providerName, adapter.defaultEgressDomains]);
+  expect(CLI_DEFAULT_EGRESS_DOMAINS).toEqual(Object.fromEntries(defaults));
+});
