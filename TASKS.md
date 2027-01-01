@@ -141,6 +141,12 @@ T1064 moves every stored provider secret to a private environment entry on CLI r
 3. Plain environment values that can carry a credential without a secret-like name: `ANTHROPIC_CUSTOM_HEADERS` (treated as a credential at `worker/src/queues/cli-exec/images.ts` ~:435-438) and a proxy URL with a user and password (`worker/src/sandbox/docker-runner.ts` ~:674). PRE-EXISTING, minor.
 4. A provider save can still be partly committed when the API refuses a later request of the same save (endpoint name typed into the secrets box, usage-grant refusals; `web/src/components/cli-provider-form.tsx` ~:925-936). PRE-EXISTING, minor.
 
+### T1071 · Parked audit bundle: global knowledge base settings and actions
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:26Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T664 item 15 (the RAG playground is silent when the global DSN is refused), T577 (an admin's Ollama URL and embed model are stored untrimmed), T582 item 1 (an admin's Cancel on another user's enrichment is dead).
+
 ### T1069 · Parked audit bundle: validation and runtime verification
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:07Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
