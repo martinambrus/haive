@@ -2130,6 +2130,8 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (a), (d) and (e) are decided (owner decisions 189, 190) and move to T1042.
 - (j) (T1042 review 1, 2027-01-01) A cut 05 or 05a corrector reply drops its `scopeQuestions`, because `amendedSpec` comes first in the reply format (`05-phase-0b5-spec-quality.ts` ~:164-182, ~:283-301, ~:575-576; `05a-resolve-spec-warnings.ts` ~:301). Gate 1 can then default to Approve, and a spec cut at half its length or more is accepted as the new spec. Consequential, same class as decision 190. Direction: a cut corrector reply keeps the earlier spec and stops for a person (or reorders the format so questions come first).
 - (k) (same review) Minor shapes: a cut 07a simplifier report reads as "nothing to change" without `incomplete` (`07a-code-simplify.ts` ~:89); a bare-key `{verdict:"APPROVE",findings:[]}` example, then prose, then a cut report reads as a clean APPROVE with `cut: false` (`_fenced-json.ts` ~:301-345).
+- (l) (T1042 reviews 2-3) The raw candidate scan counts a `}` that `jsonrepair` reads as string or comment text, so it can close a report early and accept a shortened approval: an unescaped inner quote before `}` (`"a "}" mark"`), a `/* } */` comment, or a single-quoted `'a }'` (`_fenced-json.ts` ~:31-52, ~:88). PRE-EXISTING against main, minor (rare shapes).
+- (m) (T1042 review 3, accepted fail-safe costs of the raw-only cut rule) A complete reply with unescaped inner quotes reads as cut: 07b loses its house-rule escalation on such a VALID (`07b-phase-4-validate.ts` ~:1144-1155 vs ~:1235-1258), 05 may run the corrector after such an APPROVED (~:150-157), and 08c keeps a finding whose complete refutation read as cut (~:636). Gate defaults stay Reject. Low.
 - Next: (b), (c) and (j) as one bundle after T1042 merges (same parser and 05 code).
 
 ### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
@@ -2156,11 +2158,18 @@ Leftovers (T1043 reviews, verified):
 
 ### T1044 · fix · T957 (32)(a): clear a finding whose file was removed (deep-analysis module)
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
+status: in review, module PR #49 · open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
 
 A finding whose file was deleted or renamed has no clearance path: `not-tracked` gives no location (module `src/verify/recheck.ts` ~:105-109), so the finding is carried into every later scan and triage never offers it. Decision: clear it with verdict `cleared`, reason `file removed` (git's tree is positive evidence).
 
 Design follow-up (T1044 review 3, 2027-01-01; needs an owner decision): scan history is branch-blind. `loadEarlier` joins on repository and user only (`src/history.ts` ~:110-124) and never reads the target branch (`src/targets/store.ts` ~:73-75), so a clearance on a feature-branch scan (a panel `false_positive` today) retires the claim for every later scan, the default branch included. Consequential, PRE-EXISTING. DECIDED by the owner 2027-01-01 (asked directly by TASKS_02, confirmed twice): a clearance counts only when the scan covered the branch the repository checkout is currently on (`repositories.checkout_branch`; a Full project scan with the branch left blank, or that branch typed). Scans of another branch, a diff, a commit or a range still report and vote, but the finding stays open. Not the configured branch, not per-branch history. T1044 applies it to its new removal clearance (fix round 4). Follow-up, after T1044 merges: the same gate for panel `false_positive` clearances (`src/verify/recheck.ts`).
+
+Leftovers (T1044 reviews, verified):
+
+- (1) A blank-branch full scan of a remote-backed checkout that is ahead of or behind its remote (or whose `ls-remote` fails) pins no branch name (`src/targets/head.ts` ~:16-28), so its removals carry with no message. Fails safe. A sound fix needs the host to say which local branch the pinned HEAD was on. Medium-low.
+- (2) `repositories.checkout_branch` is last observed by the worker; between a branch switch and the next observation a scan pinned before the switch can clear against the old branch; with `PROJECT_STATE_SYNC_ENABLED=false` the column stops updating (`packages/worker/src/project-state/watch.ts` ~:168-169). Low.
+- (3) Each scanned-file read re-parses the whole snapshot inventory (`packages/worker/src/repo/committed-snapshot.ts` ~:983-991). PRE-EXISTING, minor.
+- (4) Panel `false_positive` clearances are not branch-gated (`src/verify/recheck.ts` ~:179): decided follow-up under decision 195.
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
