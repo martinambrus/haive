@@ -18,7 +18,12 @@ import {
   readVolumeFile,
 } from '../usage-window/token-source.js';
 import { CODEX_AUTH_MAX_BYTES } from './codex-credentials.js';
-import { defaultDockerRunner, type DockerRunner, type DockerVolumeMount } from './docker-runner.js';
+import {
+  defaultDockerRunner,
+  volumeRemovalReason,
+  type DockerRunner,
+  type DockerVolumeMount,
+} from './docker-runner.js';
 import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 
 const log = logger.child({ module: 'login-destinations' });
@@ -226,6 +231,9 @@ export async function prepareLoginVolumes(
           await runner.removeStoppedContainersUsingVolume?.(volume);
           const removed = await runner.volumeRemove(volume);
           if (!removed.ok) {
+            const reason = volumeRemovalReason(removed);
+            if (reason !== 'in use')
+              return `${row.name}: removing the login stored for another address ${reason}. Try logging in again.`;
             return `${row.name}: the login stored for another address is still in use; close the terminals and login windows using it, let running tasks and provider tests finish, then log in again.`;
           }
         }
