@@ -4,6 +4,7 @@ import type { FormSchema, InfoSection, PlanEdgeKind } from '@haive/shared';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
+import { latestReview } from './05-phase-0b5-spec-quality.js';
 import { recordSpecDecision } from './_spec-feedback.js';
 import { resolveTaskWorktreePath, writeSpecArtifact } from './_spec-artifact.js';
 import { codeBlock } from './_plan-ops.js';
@@ -23,6 +24,7 @@ interface SpecGateDetect {
    *  meaningful prose. Falls back to a leading slice when no headings/
    *  paragraphs are present. */
   specSummary: string;
+  reviewIncomplete?: true;
   qualityScore: number | null;
   qualityVerdict: string | null;
   qualityFindings: string[];
@@ -236,7 +238,11 @@ function buildSummarySection(detected: SpecGateDetect): string {
     }
   }
   lines.push('## Quality review');
-  if (detected.qualityVerdict) {
+  if (detected.reviewIncomplete) {
+    lines.push(
+      '> ⚠️ **Incomplete review** — the last spec quality review could not be read in full. Reject to request another review.',
+    );
+  } else if (detected.qualityVerdict) {
     lines.push(`**Verdict:** ${detected.qualityVerdict}`);
   }
   lines.push(
@@ -264,7 +270,7 @@ function buildSummarySection(detected: SpecGateDetect): string {
         'rather than approving an ambiguous spec.',
     );
   }
-  if (detected.exhaustedBudget) {
+  if (detected.exhaustedBudget && !detected.reviewIncomplete) {
     lines.push('');
     lines.push(
       '> ⚠️ **Loop budget exhausted** — the spec quality reviewer still flagged ' +
@@ -336,6 +342,9 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
     const iterations = (
       stages.checked.producer === null ? [] : stages.checked.iterations
     ) as IterationEntry[];
+    // A final correction carries the preceding assessment forward, even when it was a stub.
+    const review = latestReview(iterations);
+    const reviewIncomplete = review?.source === 'stub' || review?.incomplete === true;
     const exhaustedBudget = iterations.some((entry) => entry.exhaustedBudget === true);
     const [task] = await ctx.db
       .select({ repositoryId: schema.tasks.repositoryId })
@@ -353,7 +362,9 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
       ],
       specBody,
       specSummary: buildSpecSummary(specBody),
-      qualityScore: typeof qualityOutput.score === 'number' ? qualityOutput.score : null,
+      ...(reviewIncomplete ? { reviewIncomplete: true } : {}),
+      qualityScore:
+        !reviewIncomplete && typeof qualityOutput.score === 'number' ? qualityOutput.score : null,
       qualityVerdict: typeof qualityOutput.verdict === 'string' ? qualityOutput.verdict : null,
       qualityFindings: Array.isArray(qualityOutput.findings)
         ? qualityOutput.findings.map((f) =>
@@ -431,7 +442,7 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
                 { value: 'approve', label: 'Approve — proceed to implementation' },
                 { value: 'reject', label: 'Reject — request changes and re-draft' },
               ],
-          default: needsClarification ? 'reject' : 'approve',
+          default: needsClarification || detected.reviewIncomplete ? 'reject' : 'approve',
           required: true,
         },
         {

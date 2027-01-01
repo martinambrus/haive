@@ -41,7 +41,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
-import { selectAgentReport } from './_agent-json.js';
+import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
@@ -243,9 +243,9 @@ interface BrowserVerifyApply {
   /** Absolute path of the gallery manifest, or null when no screenshot was written.
    *  The task page reads this off `task_steps.output` to render the 08a gallery. */
   screenshotsArtifactPath: string | null;
-  /** The runtime could not be acquired for verification, or the tester reported a PASS
-   *  without screenshot evidence. Only the latter keeps the tester's `passed` flag.
-   *  Neither warrants an automatic repair.
+  /** The runtime was unavailable, a cut pass yielded no failures, or the tester reported
+   *  a PASS without screenshot evidence. Only the last case keeps the tester's `passed`
+   *  flag. None warrants an automatic repair.
    *  Gate 2 reads it the way it reads `reviewIncomplete`: no silent approve.
    *
    *  MEASURED on task de2b313d: method=mcp, passed=true, screenshots=0, with the tester's
@@ -297,6 +297,12 @@ const testerOutputSchema = z.object({
   notes: z.string().default(''),
 });
 
+const recoveredFailures = cutList(testerFailureSchema);
+const cutTesterOutputSchema = testerOutputSchema.extend({
+  failures: recoveredFailures.refine((failures) => failures.length > 0),
+  screenshots: cutList(screenshotReportSchema).default([]),
+});
+
 const fixerOutputSchema = z.object({
   fixes_made: z.array(z.string()).default([]),
   screenshots: z.array(screenshotReportSchema).default([]),
@@ -312,7 +318,11 @@ const TESTER_KEYS = ['passed', 'failures'] as const;
 
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse
  *  miss as a FAILED test so a broken tester never silently passes). */
-export function parseBrowserTestOutput(raw: unknown): {
+export function parseBrowserTestOutput(raw: unknown) {
+  return testerVerdict(selectCheckReport(raw, TESTER_KEYS));
+}
+
+function testerVerdict(report: ReturnType<typeof selectCheckReport>): {
   passed: boolean;
   failures: z.infer<typeof testerFailureSchema>[];
   visualVerdict: string | null;
@@ -320,7 +330,9 @@ export function parseBrowserTestOutput(raw: unknown): {
   screenshots: ReportedScreenshot[];
   notes: string;
 } | null {
-  const parsed = testerOutputSchema.safeParse(selectAgentReport(raw, TESTER_KEYS));
+  if (report?.cut && report.candidate.passed !== false) return null;
+  let parsed = testerOutputSchema.safeParse(report?.candidate);
+  if (!parsed.success && report?.cut) parsed = cutTesterOutputSchema.safeParse(report.candidate);
   if (!parsed.success) return null;
   return {
     passed: parsed.data.passed,
@@ -1388,23 +1400,42 @@ async function applyMcp(
   }
 
   // Tester pass: parse the verdict. A parse miss = FAILED (never silently pass).
-  const verdict = parseBrowserTestOutput(args.llmOutput ?? null);
+  const selected = selectCheckReport(args.llmOutput, TESTER_KEYS);
+  const verdict = testerVerdict(selected);
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   if (!verdict) {
-    ctx.logger.warn('browser tester output unparseable — treating as failed');
+    const partial = selected?.cut
+      ? (recoveredFailures.safeParse(selected.candidate.failures).data ?? [])
+      : [];
+    const failures = partial.map(({ description, evidence }) =>
+      evidence === undefined ? { description } : { description, evidence },
+    );
+    // A cut pass cannot verify the app. Without a recovered failure there is
+    // also no defect to send back to implementation.
+    const cutPassWithoutFailures =
+      selected?.cut && selected.candidate.passed === true && failures.length === 0;
+    const description = cutPassWithoutFailures
+      ? "The tester's report was cut off or unreadable."
+      : 'Tester output could not be parsed; review the raw report.';
+    ctx.logger.warn(
+      cutPassWithoutFailures
+        ? 'browser tester report cut off — verification incomplete'
+        : 'browser tester output unparseable — treating as failed',
+    );
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
     return {
       ...base,
-      failures: [{ description: 'Tester output could not be parsed; review the raw report.' }],
+      failures: [{ description }, ...failures],
       visualVerdict: null,
       checklistMarkdown: null,
       fixesApplied: fixesSoFar,
       screenshots: shotsSoFar,
       screenshotsArtifactPath: await manifest(shotsSoFar),
       passed: false,
-      fixScope: 'implementation',
+      fixScope: cutPassWithoutFailures ? null : 'implementation',
+      ...(cutPassWithoutFailures ? { verificationIncomplete: true } : {}),
       output: typeof args.llmOutput === 'string' ? args.llmOutput.slice(-2000) : '',
       source: 'tester',
     };
@@ -1456,8 +1487,11 @@ async function applyMcp(
   // the old list available to the prompt, never to the classifier.
   const files =
     args.iteration === 0 ? detected.implementationFiles : fixerFiles(args.previousIterations).files;
+  // A cut report can omit an independent assertion even when the environment
+  // explains every recovered failure. Neither check can rule that out.
+  const canCheckEnvironment = !passed && !selected?.cut;
   const candidate =
-    passed ||
+    !canCheckEnvironment ||
     visualFail ||
     verdict.visualVerdict === 'NEEDS_POLISH' ||
     (verdict.passed && verdict.failures.length > 0)
@@ -1482,7 +1516,8 @@ async function applyMcp(
       ? candidate
       : null;
   failures.push(...health.failures);
-  const replay = !passed && !environmentFailure ? replayCandidate(detected, verdict, health) : null;
+  const replay =
+    canCheckEnvironment && !environmentFailure ? replayCandidate(detected, verdict, health) : null;
   if (replay?.kind === 'skipped') {
     await recordReplay(ctx, null, replay);
   } else if (replay) {

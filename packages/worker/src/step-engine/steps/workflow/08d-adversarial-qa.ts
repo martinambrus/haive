@@ -37,7 +37,7 @@ import { hydrateNoSpecBrief, resolveSpecView } from './_spec-artifact.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_LINES, fencedDebtBlock, safeKey, safeTitle } from '../_untrusted-repo.js';
 import { appAuthPromptLines, type AppLoginOutcome } from './_app-auth.js';
-import { parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { cutFindings, parseReviewJson, selectCheckReport } from './_agent-json.js';
 import {
   assertReviewableChange,
   changedFilesBlock,
@@ -236,12 +236,20 @@ const adversaryOutputSchema = z.object({
     .default([]),
 });
 
+const cutAdversaryOutputSchema = adversaryOutputSchema.extend({
+  findings: cutFindings(adversaryOutputSchema.shape.findings.unwrap().element),
+});
+
 /** Parse one adversarial agent's JSON; null when unparseable. */
 export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null {
-  return parseReviewJson(raw, (candidate) => {
-    const parsed = adversaryOutputSchema.safeParse(candidate);
+  return parseAdversaryReport(raw)?.findings ?? null;
+}
+
+export function parseAdversaryReport(raw: unknown) {
+  return parseReviewJson(raw, (candidate, cut) => {
+    const parsed = (cut ? cutAdversaryOutputSchema : adversaryOutputSchema).safeParse(candidate);
     if (!parsed.success) return null;
-    return parsed.data.findings;
+    return { findings: parsed.data.findings, incomplete: cut };
   });
 }
 
@@ -536,8 +544,23 @@ export function verifyVerdicts(raw: unknown): Map<number, Verdict> {
   // candidates carrying `verdict` or `findings` — a reviewer's report shape — and a
   // verifier emits neither, so it would reject every valid verdict. Same reason 08c's
   // isRefuted gates on `refuted` itself.
-  const parsed = verifySchema.safeParse(selectAgentReport(raw, ['verdicts']));
+  const report = selectCheckReport(raw, ['verdicts']);
   const out = new Map<number, Verdict>();
+  if (report?.cut) {
+    // A cut observation can lose a qualification. Keep reproductions even
+    // when the unfinished last entry would invalidate the whole panel.
+    if (Array.isArray(report.candidate.verdicts)) {
+      for (const entry of report.candidate.verdicts) {
+        const vote = verdictSchema.safeParse(entry);
+        if (!vote.success) continue;
+        const { finding, reproduced } = vote.data;
+        if (reproduced === true) out.set(finding, 'reproduced');
+        else if (reproduced === 'could_not_test' && !out.has(finding)) out.set(finding, reproduced);
+      }
+    }
+    return out;
+  }
+  const parsed = verifySchema.safeParse(report?.candidate);
   if (!parsed.success) return out;
   for (const v of parsed.data.verdicts) {
     // First verdict for a position wins. A verifier that answers twice for one finding has
@@ -1117,6 +1140,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     const byLocation = new Map<string, AdversarialFinding>();
     const unlocated: AdversarialFinding[] = [];
     const unreadable: string[] = [];
+    let partialReport = false;
     // Every finding as REPORTED, before the location merge below collapses them, with the
     // adversary and invocation that raised it. The merge keeps one finding per location and
     // drops the rest outright — impact, PoC and fix included — so recording post-merge threw
@@ -1133,7 +1157,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     }[] = [];
     for (const r of results) {
       const raw = r.status === 'done' ? (r.output ?? r.rawOutput) : null;
-      const parsed = raw == null ? null : parseAdversaryOutput(raw);
+      const parsed = raw == null ? null : parseAdversaryReport(raw);
       if (parsed == null) {
         // The adversary reported nothing usable. Two causes, one consequence: it RAN and
         // emitted output the jsonrepair salvage could not read, or it was KILLED before it
@@ -1151,7 +1175,16 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
         });
         continue;
       }
-      for (const f of parsed) {
+      if (parsed.incomplete) {
+        // Keep the recovered findings instead of replacing them with a re-roll.
+        partialReport = true;
+        unlocated.push({
+          severity: 'medium',
+          category: 'qa-gap',
+          impact: `Adversarial agent "${r.agentId}" returned a partial report. Some findings may be missing.`,
+        });
+      }
+      for (const f of parsed.findings) {
         reported.push({ finding: f, agentId: r.agentId, invocationId: r.invocationId ?? null });
         const key = (f.location ?? '').trim().toLowerCase();
         if (!key) {
@@ -1184,7 +1217,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     const high = findings.filter((f) => f.severity === 'high').length;
     // Dispatched, not succeeded — see AdversarialApply.ran.
     const ran = results.length > 0;
-    const qaIncomplete = unreadable.length > 0;
+    const qaIncomplete = unreadable.length > 0 || partialReport;
 
     // PoC verification. Blocking findings only: those are the ones that send the change
     // back to be reimplemented, so those are the ones worth spending invocations proving.

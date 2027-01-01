@@ -298,6 +298,55 @@ describe('converted stage consumers use their original fallback operators', () =
     expect(await resolveSpecWarningsStep.detect!(ctx)).toMatchObject({ spec: 'draft' });
     expect(await resolveApprovedSpec(ctx)).toBe('');
   });
+  it.each([
+    [['stub'], 'reject'],
+    [['review', 'correct', 'stub', 'correct'], 'reject'],
+    [['stub', 'correct', 'review'], 'approve'],
+  ] as const)('gate 1 uses the last review in %j', async (sources, decision) => {
+    const { ctx, put, fake } = fixture();
+    const passes = sources.map((source, iteration) => ({
+      iteration,
+      applyOutput: {
+        source,
+        spec: 'checked',
+        score: source === 'review' ? 9 : 5,
+        verdict: source === 'review' ? 'APPROVED' : 'NEEDS_REVISION',
+        findings: [],
+      },
+    }));
+    const id = put(SPEC_ROLES.checked, passes.at(-1)!.applyOutput);
+    fake.patch(schema.taskSteps, id, { iterations: passes });
+    const form = gate1SpecApprovalStep.form!(ctx, await gate1SpecApprovalStep.detect!(ctx))!;
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: decision,
+      options: expect.arrayContaining([expect.objectContaining({ value: 'approve' })]),
+    });
+    const summary = form.infoSections?.find((section) => section.title === 'Specification summary');
+    expect(/review.*could not be read/i.test(summary!.body)).toBe(decision === 'reject');
+  });
+
+  it('gate 1 holds a cut revision request after a correction', async () => {
+    const { ctx, put, fake } = fixture();
+    const corrected = {
+      source: 'correct',
+      spec: 'checked',
+      verdict: 'NEEDS_REVISION',
+      score: 4,
+      findings: [],
+    };
+    const id = put(SPEC_ROLES.checked, corrected);
+    fake.patch(schema.taskSteps, id, {
+      iterations: [
+        { iteration: 0, applyOutput: { ...corrected, source: 'review', incomplete: true } },
+        { iteration: 1, applyOutput: corrected },
+      ],
+    });
+    const form = gate1SpecApprovalStep.form!(ctx, await gate1SpecApprovalStep.detect!(ctx))!;
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: 'reject',
+    });
+  });
+
   it('gate 1 retains quality findings, scores, questions, iterations and draft impact', async () => {
     const { ctx, put, fake } = fixture();
     const impact = { named: [], reached: [], truncated: null, diagrams: [] };

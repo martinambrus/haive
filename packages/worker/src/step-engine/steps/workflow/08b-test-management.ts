@@ -11,7 +11,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
 import { agentDefinitionGuidance, retrievalGuidanceLines } from '../_retrieval-guidance.js';
 import { REPO_IS_DATA_ACTING_LINES, fencedAgentBlock } from '../_untrusted-repo.js';
-import { selectAgentReport } from './_agent-json.js';
+import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import {
   changedFilesBlock,
   collectImplementationFiles,
@@ -137,24 +137,35 @@ const testerOutputSchema = z.object({
   notes: z.string().default(''),
 });
 
+const cutPaths = cutList(z.string()).default([]);
+const cutTesterOutputSchema = testerOutputSchema.extend({
+  tests_created: cutPaths,
+  tests_updated: cutPaths,
+  tests_deleted: cutPaths,
+});
+
 /** The tester's own report names the test files it touched. Every schema field defaults,
  *  so without this gate any JSON it printed validates as "no tests written". */
 const TESTER_KEYS = ['tests_created', 'tests_updated', 'tests_deleted'] as const;
 
-/** An unreadable report supplies no paths and cannot establish that nothing changed. */
+/** An incomplete report cannot establish that nothing changed, even if it supplies no paths. */
 export function parseTesterOutput(
   raw: unknown,
 ): Pick<
   TestManagementApply,
   'testsCreated' | 'testsUpdated' | 'testsDeleted' | 'notes' | 'incomplete'
 > {
-  // Losing the draft's paths would skip the selective test run.
-  const parsed = testerOutputSchema.safeParse(
-    selectAgentReport(raw, TESTER_KEYS, { keepDraftOnCut: true }),
+  // A cut final list cannot establish coverage. Keep the draft's paths
+  // when selection is ambiguous so the selective run still tests them.
+  const report = selectCheckReport(raw, TESTER_KEYS);
+  const schema = report?.cut ? cutTesterOutputSchema : testerOutputSchema;
+  const parsed = schema.safeParse(
+    report?.candidate ?? selectAgentReport(raw, TESTER_KEYS, { keepDraftOnCut: true }),
   );
   if (!parsed.success)
     return { testsCreated: [], testsUpdated: [], testsDeleted: [], notes: '', incomplete: true };
   return {
+    ...(!report || report.cut ? { incomplete: true as const } : {}),
     testsCreated: parsed.data.tests_created,
     testsUpdated: parsed.data.tests_updated,
     testsDeleted: parsed.data.tests_deleted,

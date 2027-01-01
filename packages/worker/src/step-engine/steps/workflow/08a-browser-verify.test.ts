@@ -673,6 +673,81 @@ describe('08a app-health probe after a tester pass', () => {
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
   });
 
+  it('keeps the local fixer and ledger for a cut failed browser report', async () => {
+    const start =
+      '{"passed":false,"fix_scope":"trivial","visual_verdict":"STYLED","notes":"button missing","failures":[{"description":"save button"}';
+    const out = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: start,
+    } as never);
+    expect(out).toMatchObject({
+      passed: false,
+      fixScope: 'trivial',
+      visualVerdict: 'STYLED',
+      failures: [{ description: 'save button' }],
+    });
+    expect(out.verificationIncomplete).toBe(false);
+    expect(
+      browserVerifyStep.loop!.shouldContinue({ iteration: 0, applyOutput: out } as never),
+    ).toBe(true);
+    expect(m.recordLedgerEntry).toHaveBeenCalledWith(
+      expect.anything(),
+      'task-1',
+      'step-1',
+      expect.objectContaining({ text: 'button missing' }),
+    );
+    expect(parseBrowserTestOutput(start)).toEqual(parseBrowserTestOutput(start + ']}'));
+    expect(parseBrowserTestOutput(start + '],}')).toEqual(parseBrowserTestOutput(start + ']}'));
+  });
+
+  it.each([',{"kind":"assertion"', '],"screenshots":[{"caption":"unfinished"'])(
+    'keeps a cut failure and its local repair scope before an invalid entry (%#)',
+    (tail) => {
+      const start =
+        '{"passed":false,"fix_scope":"trivial","failures":[{"description":"save button"}';
+      expect(parseBrowserTestOutput(start + tail)).toMatchObject({
+        passed: false,
+        fixScope: 'trivial',
+        failures: [{ description: 'save button' }],
+      });
+      expect(parseBrowserTestOutput(start + tail + '}]}')).toBeNull();
+    },
+  );
+
+  it('keeps the implementation diagnosis when the tester returns no report', async () => {
+    const out = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: 'No report available.',
+    } as never);
+    expect(out).toMatchObject({ passed: false, fixScope: 'implementation' });
+    expect(out.verificationIncomplete).toBeUndefined();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('could not be parsed');
+  });
+
+  it('keeps failures from a cut browser pass without trusting the verdict', async () => {
+    const out = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: '{"passed":true,"failures":[{"description":"missing button"}',
+    } as never);
+    expect(out).toMatchObject({ passed: false, fixScope: 'implementation' });
+    expect(out.verificationIncomplete).toBeUndefined();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('missing button');
+    expect(out.failures).toContainEqual({ description: 'missing button' });
+    expect(out.failures).toContainEqual({
+      description: expect.stringContaining('could not be parsed'),
+    });
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
   it('defers a health acquisition refusal before recording the tester notes', async () => {
     m.ensureAppServing.mockImplementationOnce(async (_ctx, onError) => {
       const refusal = new ConfigUnavailableError('get');
@@ -1287,10 +1362,10 @@ describe('08a automatic repair for a measured environment failure', () => {
   });
   const prepare = (detected: unknown) =>
     browserVerifyStep.llm!.prepare!({ ctx, detected, formValues: {} } as never);
-  const apply = (detected: unknown, report: object, previousIterations: unknown[] = []) =>
+  const apply = (detected: unknown, report: object | string, previousIterations: unknown[] = []) =>
     browserVerifyStep.apply(ctx, {
       detected,
-      llmOutput: { screenshots, ...report },
+      llmOutput: typeof report === 'string' ? report : { screenshots, ...report },
       formValues: {},
       previousIterations,
       iteration: previousIterations.length,
@@ -1451,6 +1526,52 @@ describe('08a automatic repair for a measured environment failure', () => {
     appRunnerMode: true,
     preparation: { httpStatus: 503, identifier: 'a'.repeat(64), referencesProse: false },
   });
+  it.each([
+    ['implementation', 'bootstrap.php', 'base_reproduced'],
+    ['trivial', 'README.md', 'prose_only_5xx'],
+  ] as const)(
+    'requires a complete tester report to stop %s repair (%s, %s)',
+    async (scope, file, reason) => {
+      const runtime = eligible();
+      const detected = {
+        ...runtime,
+        implementationFiles: scan(file),
+        preparation: { ...runtime.preparation, httpStatus: 500 },
+      };
+      const failure = JSON.stringify({ ...request, status: 500 });
+      const fixScope = scope === 'trivial' ? '"fix_scope":"trivial",' : '';
+      const start = `{"passed":false,${fixScope}"failures":[${failure}`;
+      m.inspect.mockClear();
+      m.runReplay.mockClear().mockResolvedValue({
+        kind: 'reproduced',
+        httpStatus: 500,
+        baseSha: 'a'.repeat(40),
+      });
+
+      const cut = await apply(detected, start + ',{"kind":"assertion"');
+      expect.soft(m.inspect).not.toHaveBeenCalled();
+      expect.soft(m.runReplay).not.toHaveBeenCalled();
+      expect.soft(cut.environmentFailure).toBeUndefined();
+      expect.soft(cut).toMatchObject({
+        passed: false,
+        fixScope: scope,
+        failures: [{ description: blocked.description }],
+      });
+      expect.soft(await local(cut)).toBe(scope === 'trivial');
+      expect.soft(repair(cut)).toMatchObject({
+        blocking: true,
+        diagnosis: expect.stringContaining(blocked.description),
+      });
+
+      m.runReplay.mockClear();
+      const complete = await apply(detected, start + ']}');
+      expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
+      expect(complete.environmentFailure?.reason).toBe(reason);
+      expect(await local(complete)).toBe(false);
+      expect(repair(complete)).toBeNull();
+    },
+  );
+
   it.each([
     'original failure not confirmed',
     'task probe unavailable or original failure not confirmed',

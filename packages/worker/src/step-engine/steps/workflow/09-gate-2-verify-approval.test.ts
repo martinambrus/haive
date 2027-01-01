@@ -72,6 +72,7 @@ vi.mock('../../../sandbox/_browser-access.js', async (importOriginal) => ({
 vi.mock('./_screenshots.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_screenshots.js')>()),
   resolveScreenshotRoot: m.resolveScreenshotRoot,
+  buildScreenshotManifest: async () => ({ count: 1, artifactPath: 'screenshots.json' }),
 }));
 vi.mock('./_fix-test-store.js', () => ({ loadFixTestRecords: m.loadFixTestRecords }));
 vi.mock('./_similar-sites.js', async (importOriginal) => ({
@@ -99,6 +100,7 @@ import { recurrenceKey } from './_review-findings.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { adversarialQaReviewStep, formatQaFixDiagnosis } from './08d2-adversarial-qa-review.js';
 import { buildGateDirectiveDiagnosis, excerptDiagnosis } from './_fix-loop.js';
+import { browserVerifyStep } from './08a-browser-verify.js';
 import { phase4ValidateStep } from './07b-phase-4-validate.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 
@@ -2041,6 +2043,38 @@ describe('gate-2 verification results read from 08', () => {
   });
 
   it.each([
+    ['inch mark', '{"passed":true,"failures":[],"notes":"the 12" banner renders"}'],
+    ['truncated list', '{"passed":true,"failures":['],
+  ])('holds a cut browser pass for review without a repair (%s)', async (_, llmOutput) => {
+    const output = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput,
+    } as never);
+    expect
+      .soft(output)
+      .toMatchObject({ passed: false, verificationIncomplete: true, fixScope: null });
+    expect.soft(browserVerifyStep.fixLoop!.evaluate(output)).toBeNull();
+    expect(
+      browserVerifyStep.loop!.shouldContinue({ iteration: 0, applyOutput: output } as never),
+    ).toBe(false);
+
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+      if (selectorId(id) === '08-phase-5-verify')
+        return { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } };
+      return selectorId(id) === '08a-browser-verify' ? { output } : null;
+    });
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Browser testing');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+    expect.soft(row).toMatchObject({ status: 'warn', statusLabel: 'NOT VERIFIED' });
+    expect(row?.body).toMatch(/tester.*report.*(cut off|unreadable)/i);
+  });
+
+  it.each([
     ['08a-browser-verify', true, true, true],
     ['08a-browser-verify', true, true, false],
     ['08a-browser-verify', false, false, false],
@@ -2120,6 +2154,47 @@ describe('gate-2 verification results read from 08', () => {
       });
     },
   );
+
+  it.each([
+    ['alone', null],
+    ['security', 'Security review output was unreadable.'],
+    ['peer', 'Peer review omitted checks for enabled dimensions: Data Integrity (data-integrity).'],
+  ] as const)('names the partial reviewer and keeps other reasons (%s)', async (source, other) => {
+    const issue =
+      'Reviewer "operational-reviewer" returned a partial report. Some findings may be missing.';
+    m.loadPreviousStepOutput.mockImplementation(
+      async (_db: unknown, _task: unknown, id: StepSelector) =>
+        selectorId(id) === '08c-code-review'
+          ? {
+              output: {
+                reviewed: true,
+                reviewIncomplete: true,
+                blocking: false,
+                partialReviewers: ['operational-reviewer'],
+                ...(other
+                  ? { [source]: { findings: [{ severity: 'medium', issue: other }] } }
+                  : {}),
+                extraLenses: [
+                  {
+                    id: 'operational-reviewer',
+                    verdict: 'DISCUSS',
+                    findings: [{ severity: 'medium', issue }],
+                  },
+                ],
+              },
+            }
+          : null,
+    );
+    const form = gate2VerifyApprovalStep.form!(ctx, await gate2VerifyApprovalStep.detect!(ctx))!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code review');
+    expect(row?.body).toContain(issue);
+    expect(row?.detail).toContain('partial report from operational-reviewer');
+    if (other) {
+      expect(row?.body).toContain(other);
+      expect(row?.detail).toContain('unreadable or omitted required dimension checks');
+    }
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+  });
 
   it('renders omitted dimension checks from stored 08c output as incomplete with neutral copy', async () => {
     const issue =
@@ -2351,20 +2426,21 @@ describe('gate-2 verification results read from 08', () => {
   );
 
   it.each([
-    [null, [], 'warn', 'approve'],
-    [true, ['a.test.ts'], 'warn', 'approve'],
-    [false, ['a.test.ts'], 'fail', 'reject'],
-    [null, ['a.test.ts'], 'warn', 'reject'],
+    [null, [], true, 'warn', 'reject'],
+    [true, ['a.test.ts'], true, 'warn', 'reject'],
+    [false, ['a.test.ts'], true, 'fail', 'reject'],
+    [null, ['a.test.ts'], true, 'warn', 'reject'],
+    [true, ['a.test.ts'], false, 'pass', 'approve'],
   ] as const)(
-    'discloses an unreadable test report without changing the decision default (%#)',
-    async (testsPassed, testsCreated, status, decision) => {
+    'holds approval for an unreadable test report even if the known tests passed (%#)',
+    async (testsPassed, testsCreated, incomplete, status, decision) => {
       const output = {
         action: 'manage',
         testsCreated,
         testsUpdated: [],
         testsDeleted: [],
         testsPassed,
-        incomplete: true,
+        ...(incomplete ? { incomplete } : {}),
       };
       m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
         if (selectorId(id) === '08b-test-management') return { output };
@@ -2379,8 +2455,10 @@ describe('gate-2 verification results read from 08', () => {
       const row = form.statusSummary?.find((r) => r.label === 'Test management');
       expect(row).toMatchObject({
         status,
-        statusLabel: testsPassed === false ? 'FAIL' : 'INCOMPLETE',
-        detail: expect.stringContaining('The test report could not be read.'),
+        statusLabel: testsPassed === false ? 'FAIL' : incomplete ? 'INCOMPLETE' : 'PASS',
+        detail: expect.stringContaining(
+          incomplete ? 'The test report could not be read.' : 'related tests PASS',
+        ),
       });
       expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: decision });
     },

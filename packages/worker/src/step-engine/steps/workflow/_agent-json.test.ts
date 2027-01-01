@@ -174,6 +174,54 @@ describe('final workflow reports', () => {
     expect(parse(`${blocking}\n{"verdict":"${approval}","findings":[`)).toBeNull();
   });
 
+  it.each([
+    ['peer', parsePeerReview, 'APPROVE', 'DISCUSS'],
+    ['security', parseSecurityReview, 'SECURE', 'NEEDS_FIXES'],
+    ['lens', parseReviewLens, 'APPROVE', 'DISCUSS'],
+  ] as const)(
+    'keeps the first %s finding when the second cuts off',
+    (_, parse, approval, verdict) => {
+      const raw = `{"verdict":"${approval}","findings":[{"issue":"lost update"},{"severity":"high"`;
+      expect(parse(raw)).toMatchObject({
+        incomplete: true,
+        verdict,
+        findings: [{ issue: 'lost update' }],
+      });
+    },
+  );
+
+  it.each([
+    ['peer', parsePeerReview, 'REQUEST_CHANGES'],
+    ['security', parseSecurityReview, 'VULNERABLE'],
+    ['lens', parseReviewLens, 'REQUEST_CHANGES'],
+  ] as const)('keeps every valid %s finding in a mixed cut list', (_, parse, verdict) => {
+    const raw = `{"verdict":"${verdict}","findings":[{"issue":"one"},null,{"issue":"two"},{"path":"a"`;
+    expect(parse(raw)).toMatchObject({
+      incomplete: true,
+      verdict,
+      findings: [{ issue: 'one' }, { issue: 'two' }],
+    });
+    expect(parse(raw + '}]}')).toBeNull();
+  });
+
+  it('keeps cut adversary findings on either side of an invalid entry', () => {
+    const raw = '{"verdict":"FAIL","findings":[{"impact":"one"},null,{"impact":"two"},{"poc":';
+    expect(parseAdversaryOutput(raw)).toMatchObject([{ impact: 'one' }, { impact: 'two' }]);
+    expect(parseAdversaryOutput(raw + 'null}]}')).toBeNull();
+  });
+
+  it.each(['BLOCKING_AMBIGUITY', 'NEEDS_REVISION'])(
+    'retains a cut %s with an unfinished finding',
+    (verdict) => {
+      const raw = `{"verdict":"${verdict}","findings":[{"comment":"scope gap"},{"severity":"high"`;
+      expect(parseSpecQualityOutput(raw)).toMatchObject({
+        verdict,
+        incomplete: true,
+        findings: expect.arrayContaining([expect.objectContaining({ comment: 'scope gap' })]),
+      });
+    },
+  );
+
   it('05 rejects a cut approval after a high gap', () => {
     const blocking =
       '{"verdict":"NEEDS_REVISION","score":4,"findings":[{"severity":"high","comment":"gap"}]}';
@@ -188,10 +236,25 @@ describe('final workflow reports', () => {
     expect(parseScopeQuestions(text)).toEqual(['Which?']);
   });
 
+  it.each([
+    ['07b', parseValidatorOutput, '{"verdict":"VALID","issues":['],
+    ['08a', parseBrowserTestOutput, '{"passed":true,"failures":['],
+  ] as const)('%s rejects a cut pass alone but accepts a balanced repair', (_, parse, start) => {
+    expect(parse(start)).toBeNull();
+    expect(parse(start + ']}')).not.toBeNull();
+    expect(parse(start + '],}')).toEqual(parse(start + ']}'));
+  });
+
   it('07b rejects a cut VALID after reported issues', () => {
     const blocking =
       '{"verdict":"ISSUES_FOUND","issues":[{"severity":"high","description":"stale caller"}]}';
     expect(parseValidatorOutput(`${blocking}\n{"verdict":"VALID","issues":[`)).toBeNull();
+  });
+
+  it('08a rejects a pass when only escaping the inch mark closes the report', () => {
+    expect(
+      parseBrowserTestOutput('{"passed":true,"failures":[],"notes":"the 12" banner renders"}'),
+    ).toBeNull();
   });
 
   it('08a rejects a cut pass after a failure', () => {
@@ -215,7 +278,7 @@ describe('final workflow reports', () => {
   it('08b keeps the tests named before a cut test list', () => {
     const parsed = parseTesterOutput('{"tests_created":["a.spec.ts"]}\n{"tests_created":[');
     expect(parsed.testsCreated).toEqual(['a.spec.ts']);
-    expect(parsed.incomplete).toBeUndefined();
+    expect(parsed.incomplete).toBe(true);
   });
 
   it('07a cannot verify a cut fixup after a draft', () => {

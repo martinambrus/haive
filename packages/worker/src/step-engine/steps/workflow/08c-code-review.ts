@@ -46,7 +46,7 @@ import {
   safeKey,
   safeTitle,
 } from '../_untrusted-repo.js';
-import { parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { cutFindings, cutList, parseReviewJson, selectCheckReport } from './_agent-json.js';
 import {
   taskChangeFingerprint,
   hasTaskWorktree,
@@ -146,7 +146,7 @@ type PeerFinding = CodeReviewOutput['peer']['findings'][number];
 type PeerCheck = NonNullable<CodeReviewOutput['peer']['checks']>[number];
 type SecurityFinding = CodeReviewOutput['security']['findings'][number];
 type ReviewLensResult = CodeReviewOutput['extraLenses'][number];
-type CodeReviewApply = CodeReviewOutput;
+export type CodeReviewApply = CodeReviewOutput & { partialReviewers?: string[] };
 
 const peerCheckSchema = z.object({
   dimension: z.string(),
@@ -245,19 +245,33 @@ const reviewLensSchema = z.object({
     .default([]),
 });
 
+const cutPeerSchema = peerSchema.extend({
+  findings: cutFindings(peerSchema.shape.findings.unwrap().element),
+  positives: cutList(z.string()).default([]),
+});
+const cutSecuritySchema = securitySchema.extend({
+  findings: cutFindings(securitySchema.shape.findings.unwrap().element),
+});
+const cutReviewLensSchema = reviewLensSchema.extend({
+  findings: cutFindings(reviewLensSchema.shape.findings.unwrap().element),
+});
+
 /** Parse the peer-reviewer JSON; null when unparseable. */
 export function parsePeerReview(raw: unknown): {
+  incomplete?: true;
   verdict: string;
   findings: PeerFinding[];
   positives: string[];
   checks: PeerCheck[];
   ruleConflicts: RuleConflict[];
 } | null {
-  return parseReviewJson(raw, (candidate) => {
-    const parsed = peerSchema.safeParse(candidate);
+  return parseReviewJson(raw, (candidate, cut) => {
+    const parsed = (cut ? cutPeerSchema : peerSchema).safeParse(candidate);
     if (!parsed.success) return null;
     return {
-      verdict: parsed.data.verdict ?? 'DISCUSS',
+      ...(cut ? { incomplete: true as const } : {}),
+      verdict:
+        cut && parsed.data.verdict === 'APPROVE' ? 'DISCUSS' : (parsed.data.verdict ?? 'DISCUSS'),
       findings: parsed.data.findings,
       positives: parsed.data.positives,
       checks: parsed.data.checks,
@@ -269,20 +283,34 @@ export function parsePeerReview(raw: unknown): {
 /** Parse the security-code-reviewer JSON; null when unparseable. */
 export function parseSecurityReview(
   raw: unknown,
-): { verdict: string; findings: SecurityFinding[] } | null {
-  return parseReviewJson(raw, (candidate) => {
-    const parsed = securitySchema.safeParse(candidate);
+): { incomplete?: true; verdict: string; findings: SecurityFinding[] } | null {
+  return parseReviewJson(raw, (candidate, cut) => {
+    const parsed = (cut ? cutSecuritySchema : securitySchema).safeParse(candidate);
     if (!parsed.success) return null;
-    return { verdict: parsed.data.verdict ?? 'NEEDS_FIXES', findings: parsed.data.findings };
+    return {
+      ...(cut ? { incomplete: true as const } : {}),
+      verdict:
+        cut && parsed.data.verdict === 'SECURE'
+          ? 'NEEDS_FIXES'
+          : (parsed.data.verdict ?? 'NEEDS_FIXES'),
+      findings: parsed.data.findings,
+    };
   });
 }
 
 /** Parse one extra review-lens JSON; null when unparseable. */
-export function parseReviewLens(raw: unknown): { verdict: string; findings: PeerFinding[] } | null {
-  return parseReviewJson(raw, (candidate) => {
-    const parsed = reviewLensSchema.safeParse(candidate);
+export function parseReviewLens(
+  raw: unknown,
+): { incomplete?: true; verdict: string; findings: PeerFinding[] } | null {
+  return parseReviewJson(raw, (candidate, cut) => {
+    const parsed = (cut ? cutReviewLensSchema : reviewLensSchema).safeParse(candidate);
     if (!parsed.success) return null;
-    return { verdict: parsed.data.verdict ?? 'DISCUSS', findings: parsed.data.findings };
+    return {
+      ...(cut ? { incomplete: true as const } : {}),
+      verdict:
+        cut && parsed.data.verdict === 'APPROVE' ? 'DISCUSS' : (parsed.data.verdict ?? 'DISCUSS'),
+      findings: parsed.data.findings,
+    };
   });
 }
 
@@ -615,7 +643,9 @@ const refutationSchema = z.object({
 /** A finding is dismissed only when the refuter says so AND cites a file:line for why.
  *  Anything else — no verdict, no citation, unreadable output — leaves it standing. */
 export function isRefuted(raw: unknown): boolean {
-  const parsed = refutationSchema.safeParse(selectAgentReport(raw, ['refuted']));
+  const report = selectCheckReport(raw, ['refuted']);
+  if (!report || report.cut) return false;
+  const parsed = refutationSchema.safeParse(report.candidate);
   if (!parsed.success || !parsed.data.refuted) return false;
   // `evidence` only, never `reason`: a refuter that merely restates the finding's own
   // location in its prose has cited nothing it read.
@@ -1537,16 +1567,29 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
           positives: [],
           checks: [],
         };
-    const securityOut: { verdict: string; findings: SecurityFinding[] } = security ?? {
-      verdict: securityIssue ? 'NEEDS_FIXES' : 'SECURE',
-      findings: securityIssue ? [{ severity: 'medium', issue: securityIssue }] : [],
-    };
+    const securityOut: { verdict: string; findings: SecurityFinding[] } = security
+      ? { verdict: security.verdict, findings: security.findings }
+      : {
+          verdict: securityIssue ? 'NEEDS_FIXES' : 'SECURE',
+          findings: securityIssue ? [{ severity: 'medium', issue: securityIssue }] : [],
+        };
 
     // Extra review lenses — present only when the task
     // level enabled them. Mirror the peer/security de-silence rule exactly: a lens that
     // was DISPATCHED and produced no usable verdict surfaces as non-approving, never
     // silent. Only a lens this level never selected is skipped.
     const extraLenses: ReviewLensResult[] = [];
+    // Re-rolling a partial report would replace the findings we recovered from it.
+    const partialReviewers: string[] = [];
+    function markPartial(id: string, findings: PeerFinding[] | SecurityFinding[]) {
+      partialReviewers.push(id);
+      findings.push({
+        severity: 'medium',
+        issue: `Reviewer "${id}" returned a partial report. Some findings may be missing.`,
+      });
+    }
+    if (peer?.incomplete) markPartial('peer-reviewer', peerOut.findings);
+    if (security?.incomplete) markPartial('security-code-reviewer', securityOut.findings);
     const unparsedLensIds: string[] = [];
     for (const lens of REVIEW_LENSES) {
       const outcome = miningOutcome(results, lens.id);
@@ -1567,6 +1610,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
         });
         continue;
       }
+      if (parsed.incomplete) markPartial(lens.id, parsed.findings);
       extraLenses.push({
         id: lens.id,
         title: lens.title,
@@ -1598,7 +1642,11 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
     // implementer for that would burn a fix round on nothing. It must still not read as
     // OK at gate 2, which is what reviewIncomplete carries.
     // A readable reply with missing rows is incomplete, but never re-dispatched.
-    const reviewIncomplete = unreadable.length > 0 || checksIssue !== null;
+    if (partialReviewers.length) {
+      ctx.logger.warn({ partialReviewers }, 'reviewers returned partial reports');
+    }
+    const reviewIncomplete =
+      unreadable.length > 0 || checksIssue !== null || partialReviewers.length > 0;
 
     // A violation of a rule the peer reviewer was given blocks, whatever severity it gave it.
     const peerInvocationId = miningInvocationId(results, 'peer-reviewer');
@@ -1824,6 +1872,7 @@ export const codeReviewStep: StepDefinition<CodeReviewDetect, CodeReviewApply> =
       extraLenses,
       blocking,
       reviewIncomplete,
+      ...(partialReviewers.length ? { partialReviewers } : {}),
       advisoryVerdict,
       coverage: fileCoverage(args.detected.implementationFiles),
       refutedCount,

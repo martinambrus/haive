@@ -831,6 +831,81 @@ describe('08c final reviewer reports', () => {
     ).toMatchObject([{ severity: 'high', issue: 'lost update' }]);
   });
 
+  it.each([
+    ['peer-reviewer', clean, 'DISCUSS'],
+    ['security-code-reviewer', secure, 'NEEDS_FIXES'],
+    ['operational-reviewer', clean, 'DISCUSS'],
+  ] as const)(
+    'holds a cut approval from %s even with complete checks',
+    async (id, reply, verdict) => {
+      const run = (raw: string) =>
+        runReview(
+          [...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]), mining(id, raw)],
+          true,
+        );
+      const start = reply.slice(0, -2);
+      const out = await run(start);
+      expect(out).toMatchObject({ reviewIncomplete: true, blocking: false });
+      const seat =
+        id === 'peer-reviewer'
+          ? out.peer
+          : id === 'security-code-reviewer'
+            ? out.security
+            : out.extraLenses[0];
+      expect(seat?.verdict).toBe(verdict);
+      await expect(run(start + '],}')).resolves.toMatchObject({ reviewIncomplete: false });
+      await expect(run(reply)).resolves.toMatchObject({ reviewIncomplete: false });
+    },
+  );
+
+  it.each([
+    ['peer-reviewer', clean],
+    ['security-code-reviewer', secure],
+    ['operational-reviewer', clean],
+  ] as const)(
+    'names the cut reviewer %s without losing findings or retrying',
+    async (id, reply) => {
+      const partial = reply.slice(0, -2) + '{"severity":"medium","issue":"missing guard"}';
+      const out = await runReview(
+        [...(id === 'peer-reviewer' ? [] : [mining('peer-reviewer', clean)]), mining(id, partial)],
+        false,
+      );
+      expect(out).toMatchObject({
+        reviewIncomplete: true,
+        partialReviewers: [id],
+        blocking: false,
+      });
+      const seat =
+        id === 'peer-reviewer'
+          ? out.peer
+          : id === 'security-code-reviewer'
+            ? out.security
+            : out.extraLenses[0]!;
+      expect(seat.findings).toMatchObject([
+        { issue: 'missing guard' },
+        { severity: 'medium', issue: expect.stringMatching(new RegExp(id + '.*partial report')) },
+      ]);
+    },
+  );
+
+  it('keeps blocking findings from a cut report and marks the review incomplete', async () => {
+    const out = await runReview(
+      [
+        mining(
+          'peer-reviewer',
+          clean.slice(0, -2) + '{"path":"src/a.ts","severity":"high","issue":"lost update"}',
+        ),
+      ],
+      true,
+    );
+    expect(out).toMatchObject({
+      reviewIncomplete: true,
+      blocking: true,
+      peer: { verdict: 'DISCUSS' },
+    });
+    expect(out.peer.findings).toContainEqual(expect.objectContaining({ issue: 'lost update' }));
+  });
+
   it('retries the reviewers with unusable final reports and then shows each gap', async () => {
     const results = [
       mining('peer-reviewer', clean + invalid),
@@ -1676,6 +1751,13 @@ describe('scope fence', () => {
 });
 
 describe('isRefuted', () => {
+  it('does not dismiss a finding on a cut refutation even after a citation', () => {
+    const start = '{"refuted":true,"evidence":"src/a.ts:12 guards this but';
+    expect(isRefuted(start)).toBe(false);
+    expect(isRefuted(start + '"}')).toBe(true);
+    expect(isRefuted(start + '",}')).toBe(true);
+  });
+
   const draft = '{"refuted":true,"evidence":"src/a.ts:42"}\n';
 
   it('keeps the finding on an invalid final report after a cited draft', () => {

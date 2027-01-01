@@ -1072,6 +1072,14 @@
     "reason": "Gate 1 spec-stage projection retains quality metadata and summary fallback; human revise targets stay physical."
   },
   {
+    "file": "packages/worker/src/step-engine/steps/workflow/06-gate-1-spec-approval.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "./05-phase-0b5-spec-quality.js",
+    "count": 1,
+    "reason": "Imports the pure latestReview selector, which picks the last review or stub iteration from rows gate 1 already loaded; it queries no producer output."
+  },
+  {
     "file": "packages/worker/src/step-engine/steps/workflow/06b-sprint-planning.ts",
     "symbol": "sprintPlanningStep.detect.plan",
     "context": "loadPreviousStepOutput",
@@ -4630,6 +4638,14 @@
     "value": "08a-browser-verify",
     "count": 1,
     "reason": "Physical browser-session app URL for navigating the live runtime; module result data cannot redirect runtime control."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "./08c-code-review.js",
+    "count": 1,
+    "reason": "Type-only import of CodeReviewApply to type the stored partial review it already reads through its role pin; no runtime import and no output query."
   },
   {
     "file": "packages/worker/src/step-engine/steps/workflow/_fix-loop.ts",

@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { parseJsonLooseValidated, type AgentReportOptions } from '../_fenced-json.js';
 
 /**
@@ -41,7 +42,7 @@ export function hasAnyKey(
  */
 export function parseAgentJson<T>(
   raw: unknown,
-  accept: (candidate: unknown, repaired: boolean) => T | null,
+  accept: (candidate: unknown, repaired: boolean, cut?: boolean) => T | null,
   options?: AgentReportOptions,
 ): T | null {
   if (!raw) return null;
@@ -54,7 +55,7 @@ export function parseAgentJson<T>(
 // Readers that can safely reject an ambiguous draft opt in here.
 export function parseAgentReport<T>(
   raw: unknown,
-  accept: (candidate: unknown, repaired: boolean) => T | null,
+  accept: (candidate: unknown, repaired: boolean, cut?: boolean) => T | null,
 ) {
   return parseAgentJson(raw, accept, { agentReport: true });
 }
@@ -69,6 +70,30 @@ export function selectAgentReport(
   return parse(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
 }
 
+/** Keep partial evidence separate so a repaired pass cannot authorize a check. */
+export function selectCheckReport(raw: unknown, keys: readonly string[]) {
+  return parseAgentReport(raw, (candidate, _, cut = false) =>
+    hasAnyKey(candidate, keys) ? { candidate, cut } : null,
+  );
+}
+
+/**
+ * A cut report can prove individual problems even when the last entry
+ * is unfinished. The caller must keep the report failing or incomplete.
+ */
+export function cutList<T>(item: z.ZodType<T>) {
+  return z.array(z.unknown()).transform((entries) =>
+    entries.flatMap((entry) => {
+      const parsed = item.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    }),
+  );
+}
+
+export function cutFindings<T>(item: z.ZodType<T>) {
+  return cutList(item).refine((findings) => findings.length > 0);
+}
+
 /** A review names a verdict or a findings list. Anything else is not one. */
 const REVIEW_KEYS = ['verdict', 'findings'] as const;
 
@@ -78,6 +103,13 @@ export function hasReviewShape(value: unknown): value is Record<string, unknown>
   return hasAnyKey(value, REVIEW_KEYS);
 }
 
+/** Select by shape before validating so an unusable final report supersedes a clean draft. */
+export function selectReviewReport(raw: unknown) {
+  return parseAgentReport(raw, (candidate, _, cut = false) =>
+    hasReviewShape(candidate) ? { candidate, cut } : null,
+  );
+}
+
 /**
  * parseAgentJson with the reviewer shape gate applied. Null is the caller's signal to
  * re-roll that agent (agentMining.retry) and, once its budget is spent, to degrade to a
@@ -85,11 +117,14 @@ export function hasReviewShape(value: unknown): value is Record<string, unknown>
  */
 export function parseReviewJson<T>(
   raw: unknown,
-  accept: (candidate: unknown) => T | null,
+  accept: (candidate: Record<string, unknown>, cut: boolean) => T | null,
 ): T | null {
-  // Select by shape before validating so an unusable final report supersedes a clean draft.
-  const report = parseAgentReport(raw, (candidate) =>
-    hasReviewShape(candidate) ? candidate : null,
-  );
-  return report === null ? null : accept(report);
+  const report = selectReviewReport(raw);
+  if (!report) return null;
+  const { candidate, cut } = report;
+  if (!cut) return accept(candidate, false);
+  // A cut reply can establish a finding, never its absence. Each reviewer
+  // checks entries against its own schema before accepting the report.
+  if (!Array.isArray(candidate.findings) || !candidate.findings.length) return null;
+  return accept(candidate, true);
 }

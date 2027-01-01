@@ -18,7 +18,7 @@ import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
 import { coerceReviewSeverity, isBlockingSeverity } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import { briefFromTaskMeta, hydrateTaskBrief } from './_spec-artifact.js';
-import { parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { selectAgentReport, selectReviewReport } from './_agent-json.js';
 
 interface SpecQualityDetect {
   taskBrief?: string;
@@ -68,6 +68,8 @@ interface QualityFinding {
 type SpecVerdict = 'APPROVED' | 'NEEDS_REVISION' | 'BLOCKING_AMBIGUITY';
 
 export interface SpecQualityApply {
+  /** A recovered rejection still holds the gate if the review loop runs out of passes. */
+  incomplete?: true;
   scopeQuestions?: string[];
   /** Reviewer verdict driving the loop + gate 1: APPROVED stops as done,
    *  NEEDS_REVISION continues the review/correct loop, BLOCKING_AMBIGUITY stops
@@ -119,6 +121,8 @@ function coerceSeverity(value: unknown): ReviewSeverity {
 }
 
 export interface SpecQualityParseResult {
+  stub?: true;
+  incomplete?: true;
   verdict: SpecVerdict;
   score: number;
   findings: QualityFinding[];
@@ -129,16 +133,36 @@ export interface SpecQualityParseResult {
  *  findings. amendedSpec is accepted (and ignored by review apply) for
  *  backward compatibility. */
 export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | null {
-  return parseReviewJson(raw, (candidate) => {
-    const report = candidate as Record<string, unknown>;
-    if (typeof report.score !== 'number' || !Array.isArray(report.findings)) return null;
-    return normaliseResult(
-      report.score,
-      report.findings,
-      typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+  // A blocking verdict alone requires clarification, even when the reply
+  // ends before the findings list that other review readers require.
+  const selected = selectReviewReport(raw);
+  if (!selected) return null;
+  const { candidate: report, cut } = selected;
+  if (cut) {
+    const findings = Array.isArray(report.findings) ? report.findings : [];
+    const result = normaliseResult(
+      typeof report.score === 'number' ? report.score : stubSpecQuality().score,
+      findings,
+      null,
       report.verdict,
     );
-  });
+    if (result.verdict !== 'APPROVED') return { ...result, incomplete: true };
+    if (!findings.length) return null;
+    return {
+      ...result,
+      verdict: 'NEEDS_REVISION',
+      score: stubSpecQuality().score,
+      incomplete: true,
+      stub: true,
+    };
+  }
+  if (!Array.isArray(report.findings) || typeof report.score !== 'number') return null;
+  return normaliseResult(
+    report.score,
+    report.findings,
+    typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+    report.verdict,
+  );
 }
 
 /** A correction and its scope decisions must come from the same report. Older
@@ -328,8 +352,8 @@ function normaliseResult(
 
 function stubSpecQuality(): { score: number; findings: QualityFinding[] } {
   // Empty findings on purpose: a parse-failed review must NOT hand the corrector a
-  // fabricated finding. The corrector detects the lost review (source 'stub' / no
-  // findings) and self-reviews instead — see buildIterationPrompt + SELF_REVIEW_FALLBACK.
+  // fabricated finding. With no recovered findings the corrector self-reviews
+  // instead — see buildIterationPrompt + SELF_REVIEW_FALLBACK.
   return {
     score: 5,
     findings: [],
@@ -349,7 +373,9 @@ function latestSpec(originalSpec: string, previous: StepLoopPassRecord[]): strin
 
 /** Most recent REVIEW (or stub) pass, whose verdict/findings the corrector acts
  *  on and carries forward until the next review re-scores. */
-function latestReview(previous: StepLoopPassRecord[]): SpecQualityApply | null {
+export function latestReview(
+  previous: readonly { applyOutput?: unknown }[],
+): SpecQualityApply | null {
   for (let i = previous.length - 1; i >= 0; i -= 1) {
     const out = previous[i]?.applyOutput as SpecQualityApply | undefined;
     if (out && (out.source === 'review' || out.source === 'stub')) return out;
@@ -380,7 +406,7 @@ function bestPriorReview(previous: StepLoopPassRecord[]): SpecQualityApply | nul
   for (const p of previous) {
     const out = p.applyOutput as SpecQualityApply | undefined;
     if (!out || typeof out.score !== 'number' || typeof out.verdict !== 'string') continue;
-    if (out.source !== 'review') continue;
+    if (out.source !== 'review' || out.incomplete) continue;
     if (!best || iterationRank(out) > iterationRank(best)) best = out;
   }
   return best;
@@ -395,7 +421,7 @@ function bestPriorReview(previous: StepLoopPassRecord[]): SpecQualityApply | nul
 const STALL_REVIEWS = 2;
 export function reviewScorePlateaued(outs: (SpecQualityApply | undefined)[]): boolean {
   const ranks = outs
-    .filter((o): o is SpecQualityApply => !!o && o.source === 'review')
+    .filter((o): o is SpecQualityApply => !!o && o.source === 'review' && !o.incomplete)
     .map(iterationRank);
   if (ranks.length <= STALL_REVIEWS) return false;
   const recent = ranks.slice(-STALL_REVIEWS);
@@ -408,13 +434,14 @@ export function reviewScorePlateaued(outs: (SpecQualityApply | undefined)[]): bo
  *  no real reason. It must NEVER roll back the corrected spec body or hide a genuinely
  *  new error/blocking finding (the bug that reverted a corrector's amended spec). So we
  *  borrow the prior (higher) verdict+score ONLY when the current review carries no hard
- *  signal — no error finding and not BLOCKING_AMBIGUITY — and even then we keep the
+ *  signal — a complete review with no error finding or blocking ambiguity — and even then we keep the
  *  current corrected spec and current findings. */
 export function resolveReviewResult(
   current: SpecQualityApply,
   best: SpecQualityApply | null,
 ): SpecQualityApply {
   const hasHardSignal =
+    current.incomplete ||
     current.findings.some((f) => isBlockingSeverity(f.severity)) ||
     current.verdict === 'BLOCKING_AMBIGUITY';
   if (!hasHardSignal && best && iterationRank(best) > iterationRank(current)) {
@@ -733,15 +760,12 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       const values = formValues as { focusAreas?: string };
       const workingSpec = latestSpec(det.spec, previousIterations);
       if (roleForIteration(iteration) === ROLE_CORRECTOR) {
-        // When the preceding review was lost (parse-fail stub or zero findings) the
-        // corrector has nothing real to act on — fall back to a self-review instead of
-        // feeding it an empty/fabricated finding block.
+        // A cut review can still supply real findings. Fall back to self-review
+        // only when the corrector has nothing to validate.
         const lastReview = latestReview(previousIterations);
-        const reviewLost =
-          !lastReview || lastReview.source === 'stub' || lastReview.findings.length === 0;
-        const findingsBlock = reviewLost
-          ? SELF_REVIEW_FALLBACK
-          : formatPriorFindings(previousIterations);
+        const findingsBlock = lastReview?.findings.length
+          ? formatPriorFindings(previousIterations)
+          : SELF_REVIEW_FALLBACK;
         return [
           ...CORRECT_RULES,
           '',
@@ -812,8 +836,9 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
     // REVIEW pass: assess the working spec (never amends). Regression guard keeps
     // the higher-ranked prior REVIEW so a worse re-review can't lose better work.
     const parsed = parseSpecQualityOutput(args.llmOutput ?? null);
-    if (parsed) {
+    if (parsed && !parsed.stub) {
       const current: SpecQualityApply = {
+        ...(parsed.incomplete ? { incomplete: true } : {}),
         verdict: parsed.verdict,
         score: parsed.score,
         findings: parsed.findings,
@@ -848,7 +873,7 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
       return current;
     }
 
-    const stub = stubSpecQuality();
+    const stub = parsed ?? stubSpecQuality();
     ctx.logger.info(
       {
         iteration: args.iteration,

@@ -25,11 +25,8 @@ import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outpu
 import { readRole } from '../../read-role.js';
 import { isCappedCoverage } from '@haive/shared/review';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
-import {
-  STEP_ROLES,
-  type CodeAuditOutput,
-  type CodeReviewOutput,
-} from '@haive/shared/step-outputs';
+import { STEP_ROLES, type CodeAuditOutput } from '@haive/shared/step-outputs';
+import type { CodeReviewApply } from './08c-code-review.js';
 import { loadFixTestRecords } from './_fix-test-store.js';
 import {
   fixTestEditsRow,
@@ -266,6 +263,7 @@ interface VerifyGateDetect {
      *  went unreviewed. Not blocking (the reviewer failed, not the code), but the gate
      *  must not report OK and must not default to approve. */
     reviewIncomplete: boolean;
+    partialReviewers?: string[];
     /** A reviewer requested changes with no critical/high finding behind it. Same
      *  contract as reviewIncomplete: no fix round, but no silent approve either. */
     advisoryVerdict: boolean;
@@ -385,7 +383,7 @@ type StoredPartial<T> = T extends readonly (infer V)[]
   : T extends object
     ? { [K in keyof T]?: StoredPartial<T[K]> }
     : T;
-type Phase8cOutput = StoredPartial<CodeReviewOutput>;
+type Phase8cOutput = StoredPartial<CodeReviewApply>;
 function storedRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -827,6 +825,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         securityVerdict: pc.security?.verdict ?? 'NEEDS_FIXES',
         blocking: pc.blocking === true,
         reviewIncomplete: pc.reviewIncomplete === true,
+        ...(Array.isArray(pc.partialReviewers)
+          ? { partialReviewers: pc.partialReviewers.filter((id) => typeof id === 'string') }
+          : {}),
         advisoryVerdict: pc.advisoryVerdict === true || upstreamObservations,
         upstreamObservations,
         unknownOwnership,
@@ -1149,7 +1150,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     const validationPartial = partialCoverage(v?.coverage);
     const validationOk = v === null || (v.verdict === 'VALID' && !validationPartial);
     const tm = detected.testManagement;
-    const testsOk = tm === null || (tm.testsPassed !== false && !tm.notRun);
+    const testsOk = tm === null || (tm.testsPassed !== false && !tm.notRun && !tm.incomplete);
     const b = detected.browser;
     // A pass with no evidence the browser was ever driven is not a clean check. It does
     // not block (the CODE may be fine — the VERIFICATION failed), but it must not default
@@ -1500,7 +1501,9 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const crCoverage = coverageNote(cr.coverage);
       if (crCoverage) lines.push('', `## Coverage`, `- ${crCoverage}`);
       const base = cr.reviewIncomplete
-        ? `a review did not complete — a reviewer's output was unreadable or omitted required dimension checks; read the findings (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
+        ? cr.partialReviewers?.length
+          ? `a review did not complete — partial report from ${cr.partialReviewers.join(', ')}. Check the findings for any reviewer whose output was unreadable or omitted required dimension checks (peer ${cr.peerVerdict}, security ${cr.securityVerdict}).`
+          : `a review did not complete — a reviewer's output was unreadable or omitted required dimension checks; read the findings (peer ${cr.peerVerdict}, security ${cr.securityVerdict})`
         : cr.unknownOwnership
           ? 'findings with unknown ownership require a user decision — those findings were not assigned for automatic repair'
           : cr.upstreamObservations

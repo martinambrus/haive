@@ -1357,6 +1357,90 @@ describe('phase4ValidateStep.apply: house rule fields', () => {
     expect(out.ruleConflicts).toEqual([]);
   });
 
+  it('keeps a cut ISSUES_FOUND on the validator and repair paths', async () => {
+    const start =
+      '{"verdict":"ISSUES_FOUND","issues":[{"severity":"critical","file":"src/a.ts","description":"missing guard"}';
+    const out = await runApply(ruleWorld({}).ctx, start);
+    expect(out).toMatchObject({
+      source: 'validator',
+      verdict: 'ISSUES_FOUND',
+      issues: [{ severity: 'critical', description: 'missing guard' }],
+    });
+    expect(await continues(out)).toBe(true);
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)?.diagnosis).toContain('missing guard');
+    expect(parseValidatorOutput(start)).toEqual(parseValidatorOutput(start + ']}'));
+    expect(parseValidatorOutput(start + '],}')).toEqual(parseValidatorOutput(start + ']}'));
+  });
+
+  it('sends a complete issue before an unfinished one through both repair loops', async () => {
+    const raw =
+      '{"verdict":"ISSUES_FOUND","issues":[{"severity":"high","file":"src/a.ts","description":"missing guard"},{"severity":"high"';
+    const out = await runApply(ruleWorld({}).ctx, raw);
+    expect(out).toMatchObject({
+      source: 'validator',
+      verdict: 'ISSUES_FOUND',
+      issues: [
+        { severity: 'high', file: 'src/a.ts', description: 'missing guard', upstream: null },
+      ],
+    });
+    expect(await continues(out)).toBe(true);
+    expect(fixerPromptAfter([passRecord(0, raw, out)])).toContain('missing guard');
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)?.diagnosis).toContain('missing guard');
+    expect(parseValidatorOutput(raw)).toMatchObject({ verdict: 'ISSUES_FOUND' });
+    expect(parseValidatorOutput(raw + '}]}')).toBeNull();
+  });
+
+  it('keeps rule escalation and ownership checks on every valid issue in a cut list', async () => {
+    const w = ruleWorld({ [VALIDATOR_1]: stampOf(RULE_A) });
+    const issues = [
+      violation({ severity: 'low' }),
+      null,
+      { file: 'vendor/lib/a.php', description: 'upstream issue', severity: 'high' },
+    ];
+    const raw = JSON.stringify({ verdict: 'ISSUES_FOUND', issues }).slice(0, -2) + ',{"file":';
+    const out = await runApply(w.ctx, raw, { invocationId: VALIDATOR_1 });
+    expect(out.issues).toMatchObject([
+      { severity: 'high', rule: SHORT_A },
+      { description: 'upstream issue' },
+    ]);
+    expect(out.upstreamIssues).toMatchObject([{ description: 'upstream issue' }]);
+    expect(await continues(out)).toBe(false);
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
+  it('keeps the existing verdict when a cut list contains no complete issue', async () => {
+    const start = '{"verdict":"ISSUES_FOUND","issues":[';
+    const out = await runApply(ruleWorld({}).ctx, start + '{"severity":"high"');
+    expect(out).toMatchObject({ source: 'stub', verdict: 'UNPARSEABLE', issues: [] });
+    expect(await continues(out)).toBe(false);
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(parseValidatorOutput(start)).toMatchObject({ verdict: 'ISSUES_FOUND', issues: [] });
+  });
+
+  it('keeps a cut rejection when a later dimension is unfinished', () => {
+    const raw =
+      '{"verdict":"ISSUES_FOUND","issues":[{"description":"guard"}],"dimensions":[{"name":"scope"},{"status":"FAIL"';
+    expect(parseValidatorOutput(raw)).toMatchObject({
+      verdict: 'ISSUES_FOUND',
+      issues: [{ description: 'guard' }],
+      dimensions: [{ name: 'scope' }],
+    });
+  });
+
+  it('keeps issues from a cut VALID without granting a validation pass', async () => {
+    const out = await runApply(
+      ruleWorld({}).ctx,
+      '{"verdict":"VALID","issues":[{"severity":"high","description":"missing guard"}',
+    );
+    expect(out).toMatchObject({
+      source: 'stub',
+      verdict: 'UNPARSEABLE',
+      issues: [{ description: 'missing guard' }],
+    });
+    expect(out.findingsSummary).toContain('missing guard');
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
   it('claims nothing about the rules for a reply it could not read', async () => {
     const w = ruleWorld({ [VALIDATOR_1]: stampOf(RULE_A) });
     const out = await runApply(w.ctx, 'no json at all', { invocationId: VALIDATOR_1 });
