@@ -79,6 +79,17 @@ export async function indexedHistory(
     if (admin.code === 0) examined.add(admin.stdout.trimEnd());
     const nested = await indexedHistory(anchor, child, opts, examined, NESTED_ENV);
     if (nested) return nested;
+    // An unabsorbed child keeps a deinitialized nested submodule under its own
+    // .git/modules, which the worktree's admin scan never reaches.
+    if (gitfile.kind === 'directory') {
+      const held = await unretainedAdminHistory(
+        anchor,
+        relative(anchor, `${child}/.git`),
+        opts.tagsRetain,
+        examined,
+      );
+      if (held) return held;
+    }
   }
   return null;
 }
