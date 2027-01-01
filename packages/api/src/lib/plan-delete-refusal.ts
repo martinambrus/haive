@@ -21,6 +21,18 @@ export interface PlanDeleteRefusal {
  * attached to it, and the only undo is a committed `.haive-data/plan.json` plus
  * a re-clone — so the guards are the feature, not decoration around it.
  */
+/**
+ * Open tasks of these types can still write the plan, so a delete waits for them.
+ * An ordering pass counts: finishing after the delete, it writes its order into a
+ * plan that is gone, and a rebuilt plan would be handed that stale pass.
+ */
+export const PLAN_DELETE_BLOCKING_TYPES = [
+  'plan_build',
+  'plan_chat',
+  'advisory',
+  'plan_sequence',
+] as const;
+
 export function planDeleteRefusal(args: {
   /** What the caller typed. */
   confirm: unknown;
@@ -37,8 +49,8 @@ export function planDeleteRefusal(args: {
       code: 'plan_tasks_open',
       message:
         args.openTasks.length === 1
-          ? 'A plan task is still running against this plan. Cancel it first — a builder wave finishing after the delete would rebuild part of the plan out of nothing.'
-          : `${args.openTasks.length} plan tasks are still running against this plan. Cancel them first — a builder wave finishing after the delete would rebuild part of the plan out of nothing.`,
+          ? 'A plan task is still running against this plan. Cancel it first — a plan task finishing after the delete would write into a plan that no longer exists.'
+          : `${args.openTasks.length} plan tasks are still running against this plan. Cancel them first — a plan task finishing after the delete would write into a plan that no longer exists.`,
       tasks: args.openTasks,
     };
   }

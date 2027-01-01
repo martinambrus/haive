@@ -83,7 +83,7 @@ import { getDb } from '../db.js';
 import { appendPlanAnswer, humanPlanAction } from '@haive/shared/plan-resolution';
 import { resolveRepoRoot } from './repos.js';
 import { readOptionalJsonObject } from '../lib/json-object.js';
-import { planDeleteRefusal } from '../lib/plan-delete-refusal.js';
+import { PLAN_DELETE_BLOCKING_TYPES, planDeleteRefusal } from '../lib/plan-delete-refusal.js';
 import { requireAuth } from '../middleware/auth.js';
 import { admitNewWork, requireNewWorkAllowed } from '../middleware/maintenance.js';
 import { HttpError, type AppEnv } from '../context.js';
@@ -1110,7 +1110,7 @@ planRoutes.delete('/:id/plan', async (c) => {
     .where(
       and(
         eq(schema.tasks.repositoryId, repositoryId),
-        inArray(schema.tasks.type, ['plan_build', 'plan_chat', 'advisory']),
+        inArray(schema.tasks.type, [...PLAN_DELETE_BLOCKING_TYPES]),
         notInArray(schema.tasks.status, ['completed', 'failed', 'cancelled']),
       ),
     );
