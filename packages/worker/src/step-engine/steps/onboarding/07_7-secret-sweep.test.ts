@@ -635,6 +635,37 @@ describe('focused secret-sweep completion', () => {
     expect(unruledCandidates(d.credentialScan.hits, d.completion!.report)).toEqual(['file-0.js:1']);
   });
 
+  it('restores the warning when a mixed whole-tree reply replays against a legacy checkpoint', async () => {
+    const d: Detection = detection(0);
+    const finding = { path: 'a.env', issue: 'token' };
+    // The old reader silently dropped the null entry before saving the report.
+    await complete(d, 'legacy', { findings: [finding] });
+    const { llmOutput } = await complete(d, 'legacy', { findings: [null, finding] });
+    const { ctx } = recordingContext();
+    expect.soft(secretSweepStep.form!(ctx, d, llmOutput)?.description).toMatch(/incomplete/i);
+    expect
+      .soft(await secretSweepStep.apply(ctx, { detected: d, llmOutput } as never))
+      .toMatchObject({
+        swept: false,
+        incomplete: true,
+        findings: [finding],
+      });
+    expect(d.completion!.report.incomplete).toBe(true);
+  });
+
+  it('keeps the pending batch when a mixed legacy sweep replays', async () => {
+    const d: Detection = detection(2);
+    const finding = { path: 'a.env', issue: 'token' };
+    await complete(d, 'legacy', {
+      findings: [finding],
+      dismissed: [{ path: 'file-0.js', line: 1, reason: 'placeholder' }],
+    });
+    const replay = await complete(d, 'legacy', { findings: [null, finding] });
+    expect(replay.llmOutput.dismissed).toEqual([]);
+    expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    expect(d.completion!.passes).toBe(1);
+  });
+
   it('discards unattributed legacy dismissals when a cut sweep replays', async () => {
     const d: Detection = detection(2);
     const legacy = {
@@ -675,7 +706,22 @@ describe('focused secret-sweep completion', () => {
     expect(first.llmOutput).toMatchObject({ incomplete: true, findings: [{ path: 'file-0.js' }] });
     expect(first.continueRequested).toBe(true);
     expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    const saved = structuredClone(d.completion);
+    await complete(d, 'first', raw);
+    expect(d.completion).toEqual(saved);
     expect((await complete(d, 'second', empty)).continueRequested).toBe(true);
+  });
+
+  it('preserves other dismissals when a mixed focused reply replays', async () => {
+    const d: Detection = detection(2);
+    const dismissed = [{ path: 'file-0.js', line: 1, reason: 'fixture' }];
+    await complete(d, 'first', { findings: [], dismissed });
+    const raw = { findings: [null, { path: 'file-1.js', line: 2, issue: 'token' }] };
+    await complete(d, 'second', raw);
+    const replay = await complete(d, 'second', raw);
+    expect(replay.llmOutput.incomplete).toBeUndefined();
+    expect(replay.llmOutput.dismissed).toEqual(dismissed);
+    expect(replay.continueRequested).toBe(false);
   });
 
   it('lets a readable empty report pass without a warning or form', async () => {

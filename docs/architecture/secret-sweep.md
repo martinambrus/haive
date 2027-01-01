@@ -121,9 +121,9 @@ batches and keeps unmatched locations unruled. For incomplete reports the form
 offers **Retry** or **Continue** alongside any findings. Continuing records
 `swept: false`, `incomplete: true` and an incomplete coverage summary. Task history
 flags the gap and counts any recovered findings. Only actual findings enter
-`review_findings`. The warning never quotes the unreadable reply. When the same
-invocation replays against an older checkpoint that lost this distinction, its
-findings survive. Dismissals in that checkpoint lack invocation attribution, so
+`review_findings`. The warning never quotes the unreadable reply. Replaying an
+incomplete whole-tree reply, including a mixed list, marks an older checkpoint
+incomplete and preserves its findings. Dismissals in that checkpoint lack invocation attribution, so
 they cannot safely rule out candidates.
 
 Focused follow-ups are bounded to three attempts per candidate and 32 passes.

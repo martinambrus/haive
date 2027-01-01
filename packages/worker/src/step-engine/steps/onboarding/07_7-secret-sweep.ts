@@ -388,15 +388,17 @@ export async function completeSecretSweep(args: {
     progress.report = mergeSweepReports(progress.report, report, focused);
     progress.processedInvocations.push(args.llmInvocationId);
     progress.pending = [];
-  } else if (newlyUnreadable && !progress.report.incomplete) {
+  } else if (!progress.report.incomplete && (focused ? newlyUnreadable : report.incomplete)) {
     // Older checkpoints accepted cut dismissals and stored unreadable replies as
-    // empty. They have no dismissal attribution, so only their findings are safe.
+    // empty. They also lost the warning for mixed findings in the whole-tree reply.
+    // They have no dismissal attribution, so only their findings are safe.
     progress.report = mergeSweepReports(
       { findings: progress.report.findings, dismissed: [] },
       report,
       focused,
     );
-    progress.pending = [];
+    // A mixed whole-tree reply can still use its pending batch without spending another pass.
+    if (unreadable) progress.pending = [];
   }
   if (focused && newlyUnreadable) {
     (progress.partialFollowups ??= []).push(args.llmInvocationId);
