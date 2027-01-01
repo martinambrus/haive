@@ -569,7 +569,12 @@ Human active is task-form attention, including carried time. Plan-page attention
 separately reported on the Time tab and is never added here. Steering, testing another tab
 and forge review are outside this measurement. Waiting for a person pairs each park with
 its submit (or, for a merge clarification, its `step.clarified` answer) over the full lifecycle stream, per task and step-row id, ordered by timestamp
-and event id. The event projection preserves PostgreSQL microseconds: converting to `Date`
+and event id. The round cap and oscillation gates open waits with `fix_loop.escalated` and
+`fix_loop.oscillation_detected` respectively. The worker writes `step.loop_back` and the
+escalation in one transaction, so the reset leaves that step's escalation open when their
+timestamps match exactly, whichever event id sorts first. A task pause and
+resume leave the same form open, so the interval counts once through submission.
+The event projection preserves PostgreSQL microseconds: converting to `Date`
 first could reverse an auto-submit within one millisecond when ids break the tie. Retry,
 automatic retry, revise/reset, loop-back, skip, abort, failure, stop, cancellation and
 replacement parks invalidate open waits. Orphan submits, open waits and detached attribution
@@ -588,7 +593,7 @@ The report includes retained snapshots after a provider is deleted, as the task 
 
 All task-id reads use batches of 200. Totals and category sums cover every completed task;
 only displayed rows are capped at the 200 with most work, with `taskCount` and `truncated`.
-Titles and repository names load after the cap. The lifecycle query filters to the 20
+Titles and repository names load after the cap. The lifecycle query filters to the 23
 event types read by the reducer, exported from the reducer's own event sets as
 `FORM_WAIT_EVENT_TYPES`. The query uses the migrated
 `task_events_task_id_idx` (verified with a migrated two-year fixture population and EXPLAIN:
