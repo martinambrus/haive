@@ -4,6 +4,7 @@ import type { Database } from '@haive/database';
 import type { CliProviderRecord } from '../../cli-adapters/types.js';
 import type { BaseCliAdapter } from '../../cli-adapters/base-adapter.js';
 import { grokRefreshFingerprint } from '../../usage-window/grok-refresh-fence.js';
+import { refreshExpiringCliCredentials } from '../../usage-window/credential-refresh.js';
 
 const f = vi.hoisted(() => ({
   held: false,
@@ -18,6 +19,11 @@ const f = vi.hoisted(() => ({
   inspect: vi.fn(),
   set: vi.fn(),
   write: vi.fn(),
+  warn: vi.fn(),
+}));
+vi.mock('@haive/shared', async (original) => ({
+  ...(await original<typeof import('@haive/shared')>()),
+  logger: { child: () => ({ warn: f.warn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }) },
 }));
 vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
@@ -53,12 +59,19 @@ const provider = {
 } as CliProviderRecord;
 const db = {
   query: {
-    cliProviders: { findFirst: async () => provider },
+    cliProviders: { findFirst: async () => provider, findMany: async () => [provider] },
     tasks: {
       findMany: async () => [{ id: 'dd682d32-fe60-4000-8000-000000000001', status: 'running' }],
     },
   },
   update: () => ({ set: f.set }),
+  transaction: async (fn: (tx: unknown) => Promise<unknown>) =>
+    fn({
+      select: () => ({
+        from: () => ({ where: () => ({ orderBy: () => ({ for: async () => [provider] }) }) }),
+      }),
+      update: () => ({ set: f.set }),
+    }),
 } as unknown as Database;
 const probe = (row = provider) =>
   probeCliPath(db, { defaultExecutable: 'grok' } as BaseCliAdapter, row);
@@ -83,6 +96,7 @@ function failFirstProbe() {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  f.set.mockImplementation(() => ({ where: async () => undefined }));
   f.held = false;
   f.liveCopy = false;
   f.refusal = null;
@@ -155,10 +169,77 @@ it.each(['busy', 'held', 'failed'])('leaves row status alone when renewal is %s'
   expect(f.set).not.toHaveBeenCalled();
   expect(f.spawn).toHaveBeenCalledTimes(2);
   expect(f.fetch).toHaveBeenCalledTimes(kind === 'failed' ? 1 : 0);
+  const warnings = f.warn.mock.calls.filter(([details]) => details.reason === kind);
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]?.[0]).toMatchObject({ reason: kind, err: { name: expect.any(String) } });
+  expect(
+    JSON.stringify(warnings).includes(JSON.parse(f.credential)['issuer::client'].refresh_token),
+  ).toBe(false);
 });
-it('D4 reports a fenced dead login as auth_expired without renewal', async () => {
-  f.fence = grokRefreshFingerprint(JSON.parse(f.credential)['issuer::client'].refresh_token);
-  failFirstProbe();
+it('C1 Test during a fenced poller grant is inconclusive without a row write', async () => {
+  let entered!: () => void;
+  const granting = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let finish!: () => void;
+  const resume = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  f.fetch.mockImplementation(async () => {
+    entered();
+    await resume;
+    return { ok: true, json: async () => ({ access_token: token(), refresh_token: token() }) };
+  });
+  const poll = refreshExpiringCliCredentials(db);
+  await granting;
+  expect(
+    f.fence === grokRefreshFingerprint(JSON.parse(f.credential)['issuer::client'].refresh_token),
+  ).toBe(true);
+  f.acquire.mockResolvedValue(null);
+  f.spawn.mockImplementation(async (spec) => (spec.args[0] === '--version' ? success : expired));
+  try {
+    const result = await probe();
+    expect(result.authStatus).toBeUndefined();
+    expect(result.ok).toBe(false);
+    expect(f.set).not.toHaveBeenCalled();
+    expect(f.warn.mock.calls.filter(([details]) => details.reason === 'busy')).toHaveLength(1);
+  } finally {
+    finish();
+    await poll;
+  }
+});
+it('C1 second Test retries a fenced transient failure and re-probes success', async () => {
+  f.spawn.mockImplementation(async (spec) => (spec.args[0] === '--version' ? success : expired));
+  f.fetch.mockRejectedValueOnce(new Error('offline'));
+  expect((await probe()).authStatus).toBeUndefined();
+  f.spawn.mockImplementation(async (spec) =>
+    spec.args[0] === '--version' || f.fetch.mock.calls.length > 1 ? success : expired,
+  );
+  expect((await probe()).authStatus).toBe('ok');
+  expect(f.fetch).toHaveBeenCalledTimes(2);
+  expect(f.spawn).toHaveBeenCalledTimes(6);
+});
+it('C2 Test records invalid_grant as auth_expired and a second Test spends no grant', async () => {
+  f.spawn.mockImplementation(async (spec) => (spec.args[0] === '--version' ? success : expired));
+  f.fetch.mockResolvedValue({
+    ok: false,
+    status: 400,
+    text: async () => '{"error":"invalid_grant"}',
+  });
+  expect((await probe()).authStatus).toBe('auth_expired');
+  expect(f.fetch).toHaveBeenCalledOnce();
+  expect((await probe()).authStatus).toBe('auth_expired');
+  expect(f.fetch).toHaveBeenCalledOnce();
+});
+it('C2 a token recorded dead by the poller keeps auth_expired without a grant', async () => {
+  f.fetch.mockResolvedValue({
+    ok: false,
+    status: 400,
+    text: async () => '{"error":"invalid_grant"}',
+  });
+  await refreshExpiringCliCredentials(db);
+  f.fetch.mockClear();
+  f.spawn.mockImplementation(async (spec) => (spec.args[0] === '--version' ? success : expired));
   expect((await probe()).authStatus).toBe('auth_expired');
   expect(f.fetch).not.toHaveBeenCalled();
 });
@@ -201,6 +282,10 @@ it.each([true, false])(
 );
 it('D7 checks stored refusal before preparing the image', async () => {
   f.refusal = 'Sign in again';
-  expect((await probe()).authStatus).toBe('auth_expired');
+  const result = await probe();
+  expect(result.authStatus).toBe('auth_expired');
+  expect(result.error).toBe(f.refusal);
   expect(f.inspect).not.toHaveBeenCalled();
+  expect(f.acquire).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
 });

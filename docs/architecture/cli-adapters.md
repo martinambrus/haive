@@ -334,11 +334,11 @@ credential. Only after a Grok subscription Test reports `auth_expired`, a due ac
 token with a refresh token may be renewed once by `refreshGrokCredentialsBeforeUse`.
 It uses the poller's single writer, 30-minute skew, try-lock, live-copy hold and durable
 fence; the lock is released before re-probing. Busy, held or failed renewal returns a
-plain retry sentence without `authStatus`, leaving the probe's row publication unchanged.
-A matching dead-token fence, a fresh token, API-key rows and other providers keep their
+plain retry sentence without `authStatus`; only a recorded `invalid_grant` for this token keeps `auth_expired`.
+The fence marks uncertainty; a fresh token, API-key rows and other providers keep their
 normal probe verdict. If the stored credential fingerprint changed during a failed probe,
-Test re-probes once without renewal. No lock spans CLI execution, including post-login
-verification while the API owns the scope. Stored-login refusal still precedes image
+Test re-probes once without renewal. The worker takes no lock across CLI execution, including
+post-login verification while the API owns the scope. Stored-login refusal still precedes image
 preparation. Task-copy admission is unchanged. No new classification depends on Grok's
 output wording.
 Grok's token grant and the Claude, Codex, z.ai and Gemini usage requests each carry a

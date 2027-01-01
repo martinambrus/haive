@@ -44,6 +44,11 @@ const GROK: CliProviderName = 'grok';
  *  matches. In-process; a restart re-discovers it with one wasted call. */
 const deadRefreshToken = new Map<string, string>();
 
+/** Only an invalid_grant recorded by the writer proves this exact token is dead. */
+export function isKnownDeadGrokRefreshToken(volume: string, refreshToken: string): boolean {
+  return deadRefreshToken.get(volume) === refreshToken;
+}
+
 interface GrokProviderRow {
   id: string;
   userId: string;
@@ -238,14 +243,10 @@ export async function refreshGrokCredentialsBeforeUse(
   const priorFence = await readVolumeFile(vol, GROK_REFRESH_FENCE_FILE, runner, {
     throwOnFailure: true,
   });
-  if (
-    priorFence &&
-    priorFence !== 'none' &&
-    (!/^[a-f0-9]{64}$/.test(priorFence) || priorFence === grokRefreshFingerprint(cred.refreshToken))
-  )
-    throw new CliAuthRetryableError('cli_auth_probe_unknown');
-  const due = grokTokenNeedsRefresh(cred.expiresAtMs);
-  if (!due) return;
+  // A fence marks uncertainty, not rejection. Retry it through the same writer as
+  // the poller, including a failed fence clear after a same-token success.
+  const fenced = priorFence === grokRefreshFingerprint(cred.refreshToken);
+  if (!grokTokenNeedsRefresh(cred.expiresAtMs) && !fenced) return;
   // Test and the poller list AFTER locking, never from a cached snapshot.
   if (await taskVolumesHoldProvider(await listTaskAuthVolumes(), GROK, vol, db, runner))
     throw new CliAuthRetryableError('cli_auth_busy');
