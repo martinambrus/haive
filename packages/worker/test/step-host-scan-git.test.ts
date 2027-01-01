@@ -114,11 +114,24 @@ it('R5b binds first-parent reads to the captured refs and reports timeout depth'
   });
   const pending = setup().host.readFirstParent(commit, [ref]);
   ref.name = 'changed';
-  expect(await pending).toMatchObject({ ok: false, reason: expect.stringContaining('depth 51') });
+  expect(await pending).toEqual({
+    ok: false,
+    reason: 'Scan first-parent read timed out at depth 51',
+  });
   expect(vi.mocked(reads.readFirstParent).mock.calls[0]!.slice(1)).toEqual([
     expect.objectContaining({ refs: [{ kind: 'branch', name: 'main' }] }),
     commit,
   ]);
+});
+
+it('R5b identifies a command timeout during source ref resolution', async () => {
+  vi.mocked(reads.resolveSourceRef).mockRejectedValueOnce(
+    new ScanGitTimeoutError('Scan fetch timed out'),
+  );
+  expect(await setup().host.resolveSourceRef({ kind: 'branch', name: 'main' })).toEqual({
+    ok: false,
+    reason: 'Scan source ref read timed out at depth 0',
+  });
 });
 
 it('R5b captures the source ref before awaiting ownership and keeps the peeled commit', async () => {

@@ -1430,8 +1430,11 @@ it('R5b refuses an unreachable borrowed commit and invalid typed SHAs', async ()
   expect(run).not.toHaveBeenCalled();
   const side = git(binding().localPath, 'rev-parse', 'side');
   await expect(use((w) => readFirstParent(w, options, side))).rejects.toThrow(
-    'not reachable from named refs',
+    `commit ${side} not reachable from named refs`,
   );
+  await expect(
+    use((w) => readFirstParent(w, { ...options, maxDepth: 1 }, commits[3]!)),
+  ).rejects.toThrow(`depth 1: commit ${commits[3]} reachability not proven across shallow history`);
 });
 
 it('R5b preserves direct tag oids and peels commits from a single depth-one fetch per ref', async () => {

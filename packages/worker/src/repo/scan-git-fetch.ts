@@ -428,7 +428,11 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           throw new ScanGitRefusalError(
             `Scan history refused missing object ${missingObject} at depth ${depth}${state.shallow ? ': not proven across shallow history' : ''}`,
           );
-        if (unreached && until && 'mergeBase' in until)
+        if (
+          unreached &&
+          until &&
+          ('mergeBase' in until || ('commit' in until && until.firstParent))
+        )
           throw new ScanGitRefusalError(
             `Scan history refused at depth ${depth}: commit ${unreached} ${state.shallow ? 'reachability not proven across shallow history' : 'not reachable from named refs'}`,
           );
