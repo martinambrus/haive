@@ -1831,9 +1831,9 @@ async function cleanupTaskEnvImage(
     .select({ id: schema.tasks.id, status: schema.tasks.status })
     .from(schema.tasks)
     .where(and(eq(schema.tasks.envTemplateId, envTemplateId), ne(schema.tasks.id, taskId)));
-  // A `failed` or `completed` sibling still pins the row: it resumes / reopens and reads
-  // the template again (pinsEnvTemplate). Counting those as dead reaped a template out
-  // from under a failed-then-resumed task and nulled its link. Only `cancelled` is dead.
+  // A failed sibling can retry. A completed sibling keeps its template for reuse
+  // by later tasks. Deleting the shared row would clear both links (ON DELETE
+  // SET NULL). Only a cancelled sibling releases its pin during teardown.
   const stillLive = others.some((t) => pinsEnvTemplate(t.status));
   if (stillLive) return;
 
