@@ -1265,9 +1265,12 @@ const AMP_CREDS_SIGNATURE = [
 
 // Removal cannot confirm login, including removal of one layout while another
 // remains. Only content present now that the first readable baseline lacked does.
-function hasNewCredential(signature: string, baseline: string): boolean {
+function hasNewCredential(signature: string, baseline: string, requireUsable = false): boolean {
+  if (requireUsable && !signature.split('\n').includes('usable')) return false;
   const previous = new Set(baseline.split('\n'));
-  return signature !== 'none' && signature.split('\n').some((line) => !previous.has(line));
+  return signature
+    .split('\n')
+    .some((line) => line !== 'none' && line !== 'usable' && !previous.has(line));
 }
 
 const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
@@ -1277,18 +1280,18 @@ const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
 // min; the 10-min SESSION_TIMEOUT_MS is the hard backstop that tears the session
 // (and poller) down.
 const ANTIGRAVITY_POLL_MAX_TRIES = 540;
-// A usable old token or complete unified pair contributes its named token hash.
-// Session presence enables the pair; session content is not a credential. With
-// no usable layout print none. Keep hashes separate so removal of one layout
-// cannot masquerade as new token content in the other layout.
+// Every non-empty token contributes its named hash, even before its session
+// marker exists. Usability is a separate line, so completing a stale pair cannot
+// masquerade as new token content. Session content is not a credential.
 const ANTIGRAVITY_CREDS_SIGNATURE = [
   'sh',
   '-c',
-  'd="$HOME/.gemini/antigravity-cli"; found=0; ' +
-    'if [ -s "$d/antigravity-oauth-token" ]; then md5sum "$d/antigravity-oauth-token"; found=1; fi; ' +
-    'if [ -s "$d/antigravity-oauth-token-unified" ] && [ -f "$d/antigravity-oauth-token-unified-session" ]; then ' +
-    'md5sum "$d/antigravity-oauth-token-unified"; found=1; fi; ' +
-    '[ "$found" = 1 ] || echo none',
+  'd="$HOME/.gemini/antigravity-cli"; usable=0; ' +
+    'if [ -s "$d/antigravity-oauth-token" ]; then md5sum "$d/antigravity-oauth-token"; usable=1; fi; ' +
+    'if [ -s "$d/antigravity-oauth-token-unified" ]; then ' +
+    'md5sum "$d/antigravity-oauth-token-unified"; ' +
+    '[ ! -f "$d/antigravity-oauth-token-unified-session" ] || usable=1; fi; ' +
+    'if [ "$usable" = 1 ]; then echo usable; else echo none; fi',
 ];
 
 /** Polls the login container for a change in amp's auth dirs. amp writes its
@@ -1365,7 +1368,7 @@ function startAmpCredsPoller(session: BannerSession): void {
 }
 
 /** Polls the login container for changes to agy's OAuth credential files.
- *  Fires auth-success + runProbeAndSave when their signature changes; errors
+ *  Fires auth-success + runProbeAndSave when usable credentials include a new token line; errors
  *  out after ANTIGRAVITY_POLL_MAX_TRIES × interval. Idempotent. */
 function startAntigravityCredsPoller(session: BannerSession): void {
   if (session.cleanedUp) return;
@@ -1399,10 +1402,10 @@ function startAntigravityCredsPoller(session: BannerSession): void {
           // before any OAuth URL, and re-login after expiry can never complete.
           session.credsBaseline = signature;
           log.info(
-            { providerId: session.providerId, present: signature !== 'none' },
+            { providerId: session.providerId, present: signature.split('\n').includes('usable') },
             'antigravity creds baseline captured',
           );
-        } else if (hasNewCredential(signature, session.credsBaseline)) {
+        } else if (hasNewCredential(signature, session.credsBaseline, true)) {
           // Token file (re)written during this session = a genuine sign-in.
           clearInterval(poller);
           session.credsPoller = null;

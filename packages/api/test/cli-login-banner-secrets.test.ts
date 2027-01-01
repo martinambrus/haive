@@ -1706,7 +1706,7 @@ describe('CLI login banner auth URL chunking', () => {
     providerName = 'antigravity';
     const signature = (letter: string) => ({
       exitCode: 0,
-      stdout: `${letter.repeat(32)}\n`,
+      stdout: `usable\n${letter.repeat(32)}\n`,
       stderr: '',
     });
     h.exec.mockResolvedValueOnce(signature('a')).mockResolvedValue(signature('b'));
@@ -2403,11 +2403,15 @@ describe('antigravity credential layouts', () => {
   it('keeps existing credentials as a first-read baseline until they change', async () => {
     providerName = 'antigravity';
     const baseline = randomBytes(16).toString('hex');
-    h.exec.mockResolvedValue({ exitCode: 0, stdout: baseline, stderr: '' });
+    h.exec.mockResolvedValue({ exitCode: 0, stdout: `usable\n${baseline}`, stderr: '' });
     await start();
     await vi.advanceTimersByTimeAsync(2000);
     expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(false);
-    h.exec.mockResolvedValue({ exitCode: 0, stdout: randomBytes(16).toString('hex'), stderr: '' });
+    h.exec.mockResolvedValue({
+      exitCode: 0,
+      stdout: `usable\n${randomBytes(16).toString('hex')}`,
+      stderr: '',
+    });
     await vi.advanceTimersByTimeAsync(1000);
     expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(true);
   });
@@ -2419,6 +2423,8 @@ describe('antigravity credential layouts', () => {
     'empty-read',
     'remove-old-from-both',
     'remove-pair-from-both',
+    'stale-unified-marker',
+    'old-stale-unified-marker',
   ])('does not confirm %s; confirms a newly completed pair', async (mode) => {
     const home = await mkdtemp(join(tmpdir(), 'agy-signature-'));
     try {
@@ -2428,8 +2434,14 @@ describe('antigravity credential layouts', () => {
       const unified = `${old}-unified`;
       const session = `${unified}-session`;
       providerName = 'antigravity';
-      if (mode === 'removal' || mode.includes('both'))
+      if (
+        mode === 'removal' ||
+        mode === 'empty-read' ||
+        mode.startsWith('old-') ||
+        mode.includes('both')
+      )
         await writeFile(old, randomBytes(24).toString('hex'));
+      if (mode.includes('marker')) await writeFile(unified, randomBytes(24).toString('hex'));
       if (mode.includes('both')) {
         await writeFile(unified, randomBytes(24).toString('hex'));
         await writeFile(session, '');
@@ -2448,13 +2460,13 @@ describe('antigravity credential layouts', () => {
       await vi.advanceTimersByTimeAsync(1000);
       if (mode === 'removal' || mode === 'remove-old-from-both') await rm(old);
       if (mode === 'remove-pair-from-both') await rm(session);
-      if (mode === 'session-only') await writeFile(session, '');
+      if (mode === 'session-only' || mode.includes('marker')) await writeFile(session, '');
       if (mode === 'unified-only') await writeFile(unified, randomBytes(24).toString('hex'));
       await vi.advanceTimersByTimeAsync(2000);
       expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
         false,
       );
-      if (mode === 'empty-read' || mode === 'session-only' || mode === 'unified-only') {
+      if (mode === 'session-only' || mode === 'unified-only') {
         expect(
           h.log.info.mock.calls.some(
             ([data, msg]) =>
@@ -2472,7 +2484,37 @@ describe('antigravity credential layouts', () => {
       await rm(home, { recursive: true, force: true });
     }
   });
-  it('does not confirm Amp when its last file is removed', async () => {
+  it('confirms an old-file-only credential write with the real command', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agy-signature-'));
+    try {
+      const dir = join(home, '.gemini', 'antigravity-cli');
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, 'antigravity-oauth-token');
+      await writeFile(file, randomBytes(24).toString('hex'));
+      providerName = 'antigravity';
+      h.exec.mockImplementation(async (_docker, _id, command: string[]) => ({
+        exitCode: 0,
+        stdout: execFileSync(command[0]!, command.slice(1), {
+          env: { PATH: process.env.PATH, HOME: home },
+          encoding: 'utf8',
+        }),
+        stderr: '',
+      }));
+      await start();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        false,
+      );
+      await writeFile(file, randomBytes(24).toString('hex'));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        true,
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+  it('does not confirm Amp removal; confirms a new credential file', async () => {
     const home = await mkdtemp(join(tmpdir(), 'amp-signature-'));
     try {
       const dir = join(home, '.config', 'amp');
@@ -2505,6 +2547,11 @@ describe('antigravity credential layouts', () => {
       expect(h.exec).toHaveBeenCalled();
       expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
         false,
+      );
+      await writeFile(file, randomBytes(24).toString('hex'));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        true,
       );
     } finally {
       await rm(home, { recursive: true, force: true });
