@@ -28,6 +28,19 @@ describe('spec correction scope boundary', () => {
     expect(parseScopeQuestions(draft + '{"accepted":["a"]}')).toEqual(['Draft?']);
   });
 
+  it('applies the final amendment when only the draft includes scopeQuestions', async () => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 1,
+      previousIterations: [],
+      formValues: {},
+      llmOutput:
+        '{"amendedSpec":"DRAFT","scopeQuestions":[]}\n{"amendedSpec":"FINAL","accepted":["a"],"rejected":[]}',
+    } as never);
+    expect(out).toMatchObject({ spec: 'FINAL', verdict: 'NEEDS_REVISION' });
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
   it.each([
     ['{"amendedSpec":"Final change","scopeQuestions":[]}', 'Final change'],
     ['{"scopeQuestions":[]}', 'Original'],

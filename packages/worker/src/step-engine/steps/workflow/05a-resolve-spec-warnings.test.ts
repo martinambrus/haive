@@ -29,6 +29,22 @@ describe('05a form auto-submit on a spec revise', () => {
     expect(out.scopeQuestions).toBeUndefined();
   });
 
+  it('applies the final amendment without carrying a draft question into the gate', async () => {
+    const out = await resolveSpecWarningsStep.apply(
+      { logger: { info: () => undefined, warn: () => undefined } } as never,
+      {
+        detected: { ...base, revising: false },
+        formValues: { action: 'agent' },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput:
+          '{"amendedSpec":"DRAFT","scopeQuestions":["Proceed?"]}\n{"amendedSpec":"FINAL","accepted":["a"],"rejected":[]}',
+      },
+    );
+    expect(out.spec).toBe('FINAL');
+    expect(out.scopeQuestions).toBeUndefined();
+  });
+
   it('preserves explicit scope questions for the user gate', async () => {
     const out = await resolveSpecWarningsStep.apply(
       { logger: { info: () => undefined, warn: () => undefined } } as never,

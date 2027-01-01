@@ -167,14 +167,13 @@ export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | n
 }
 
 /** A correction and its scope decisions must come from the same report. Older
- *  correctors emitted only an amendment. Consider those only when no report
- *  names scopeQuestions, even if the final questions are malformed. */
+ *  correctors emitted only an amendment. A final amendment can still omit
+ *  scopeQuestions even when a draft included them. */
 export function parseCorrectorOutput(raw: unknown): {
   amendedSpec: string | null;
   scopeQuestions: string[];
 } | null {
-  const report =
-    selectAgentReport(raw, ['scopeQuestions']) ?? selectAgentReport(raw, ['amendedSpec']);
+  const report = selectAgentReport(raw, ['amendedSpec', 'scopeQuestions']);
   if (!report) {
     // A findings disposition alone carries no amendment or scope decision.
     return selectAgentReport(raw, ['accepted', 'rejected'])
