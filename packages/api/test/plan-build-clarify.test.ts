@@ -27,7 +27,7 @@ vi.mock('../src/middleware/auth.js', () => ({
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { configService } from '@haive/shared';
+import { configService, CONFIG_KEYS } from '@haive/shared';
 import { planRoutes } from '../src/routes/plan.js';
 import { spawnPlanTask } from '../src/lib/spawn-plan-task.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -221,5 +221,41 @@ describe('the plan root while a clarifying build is open', () => {
     withOpenBuild(false);
     const res = await app.request(`/${REPO}/plan/nodes/${ROOT_ID}`, { method: 'DELETE' });
     expect(res.status).not.toBe(409);
+  });
+});
+
+it('excludes a gated last-used planner and saved questioner, and allows the owner cohort', async () => {
+  const fake = setup();
+  fake.insert(schema.cliProviders, {
+    id: TASK,
+    userId: USER,
+    name: 'muse-code',
+    enabled: true,
+    createdAt: new Date('2000-01-01'),
+  });
+  fake.insert(schema.tasks, {
+    userId: USER,
+    repositoryId: REPO,
+    cliProviderId: TASK,
+    createdAt: new Date('2030-01-01'),
+  });
+  fake.insert(schema.userStepCliRolePreferences, {
+    userId: USER,
+    stepId: '00b-plan-clarify',
+    role: 'questioner',
+    cliProviderId: TASK,
+  });
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+  );
+  const denied = (await (await app.request(`/${REPO}/plan/build/clis`)).json()) as Clis;
+  expect(denied.plannerCliProviderId).not.toBe(TASK);
+  expect(denied.questionerCliProviderId).not.toBe(TASK);
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify([USER]),
+  );
+  expect(await (await app.request(`/${REPO}/plan/build/clis`)).json()).toEqual({
+    plannerCliProviderId: TASK,
+    questionerCliProviderId: TASK,
   });
 });

@@ -13,7 +13,12 @@ import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import type { FormSchema, InfoSection } from '@haive/shared';
-import { mapWithConcurrency, orderByDefaultPriority } from '@haive/shared';
+import {
+  canUseMuseCode,
+  configService,
+  mapWithConcurrency,
+  orderByDefaultPriority,
+} from '@haive/shared';
 import {
   ReopenStepFormError,
   type StepContext,
@@ -476,10 +481,13 @@ export const skillVerificationStep: StepDefinition<
     // forked repair/regenerate round runs on it. Mirrors 12-post-onboarding's enumeration.
     const providerRows = await ctx.db.query.cliProviders.findMany({
       where: and(eq(schema.cliProviders.userId, ctx.userId), eq(schema.cliProviders.enabled, true)),
-      columns: { id: true, label: true, enabled: true, createdAt: true },
+      columns: { id: true, name: true, label: true, enabled: true, createdAt: true },
     });
     // Shared priority compares Date milliseconds, including SQL timestamps finer than that.
-    const cliOptions = orderByDefaultPriority(providerRows).map((p) => ({
+    const museAllowed = await canUseMuseCode(ctx.userId, (key) => configService.getFresh(key));
+    const cliOptions = orderByDefaultPriority(
+      providerRows.filter((p) => p.name !== 'muse-code' || museAllowed),
+    ).map((p) => ({
       id: p.id,
       label: p.label,
     }));
@@ -633,6 +641,21 @@ export const skillVerificationStep: StepDefinition<
       enabledIds: detected.cliOptions.map((o) => o.id),
     });
     if (cliChoice) {
+      const provider = await ctx.db.query.cliProviders.findFirst({
+        where: and(
+          eq(schema.cliProviders.id, cliChoice.cliProviderId),
+          eq(schema.cliProviders.userId, ctx.userId),
+        ),
+        columns: { name: true },
+      });
+      if (
+        provider?.name === 'muse-code' &&
+        !(await canUseMuseCode(ctx.userId, (key) => configService.getFresh(key)))
+      )
+        throw new ReopenStepFormError(
+          'Muse Code is not available for this account; choose another CLI.',
+          { notice: true, reuseFormValues: true },
+        );
       try {
         await withComposedLspTransaction(ctx.db, (tx) =>
           writeLockedStepCliChoice(tx, {

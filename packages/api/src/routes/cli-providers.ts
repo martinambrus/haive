@@ -673,7 +673,13 @@ cliProviderRoutes.get('/', async (c) => {
     ...withRulesState(p),
     effortScale: CLI_PROVIDER_CATALOG[p.name].effortScale,
   }));
-  return c.json({ providers, defaultProviderId: resolveDefaultCliProvider(rows)?.id ?? null });
+  const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
+  return c.json({
+    providers,
+    defaultProviderId:
+      resolveDefaultCliProvider(rows.filter((p) => p.name !== 'muse-code' || museAllowed))?.id ??
+      null,
+  });
 });
 
 // The providers list reads every claude-code row at once. Registered before `/:id`, which would

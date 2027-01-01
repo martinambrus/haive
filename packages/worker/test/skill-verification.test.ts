@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configService, CONFIG_KEYS } from '@haive/shared';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import type { StepContext } from '../src/step-engine/step-definition.js';
@@ -516,4 +517,82 @@ it('re-parks verification when a once-offered provider is persistently disabled'
     }),
   ).rejects.toMatchObject({ name: 'ReopenStepFormError', notice: true });
   expect(fake.rows(schema.taskStepCliChoices)).toEqual([]);
+});
+
+it('refuses a stale Muse Code repair choice before writing it when the gate closes', async () => {
+  const userId = '00000000-0000-4000-8000-0000000000a1';
+  const taskId = '00000000-0000-4000-8000-0000000000c1';
+  const id = '00000000-0000-4000-8000-0000000000d1';
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    cliProviders: schema.cliProviders,
+    taskStepCliChoices: schema.taskStepCliChoices,
+  });
+  fake.insert(schema.tasks, { id: taskId, userId });
+  fake.insert(schema.cliProviders, { id, userId, name: 'muse-code', enabled: true });
+  const read = vi
+    .spyOn(configService, 'getFresh')
+    .mockImplementation(async (key) => (key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]'));
+  try {
+    await expect(
+      skillVerificationStep.apply(
+        { db: fake.db, taskId, userId, logger: { info: () => {} } } as unknown as StepContext,
+        {
+          detected: detectStub(
+            [makeCheck({ passed: false, issues: ['SKILL.md empty'] })],
+            [{ id, label: 'Muse Code' }],
+          ),
+          formValues: { decision: 'repair', repairCli: id },
+          iteration: 0,
+          previousIterations: [],
+        },
+      ),
+    ).rejects.toThrow('Muse Code');
+    expect(fake.rows(schema.taskStepCliChoices)).toEqual([]);
+  } finally {
+    read.mockRestore();
+  }
+});
+
+it('filters Muse Code repair options by the authenticated owner cohort', async () => {
+  const repo = await mkdtemp(path.join(os.tmpdir(), 'muse-skill-options-'));
+  const userId = '00000000-0000-4000-8000-0000000000a1';
+  const taskId = '00000000-0000-4000-8000-0000000000c1';
+  const id = '00000000-0000-4000-8000-0000000000d1';
+  const fake = createFakeDb({
+    tasks: schema.tasks,
+    taskSteps: schema.taskSteps,
+    taskEvents: schema.taskEvents,
+    cliProviders: schema.cliProviders,
+  });
+  fake.insert(schema.tasks, { id: taskId, userId });
+  fake.insert(schema.cliProviders, {
+    id,
+    userId,
+    name: 'muse-code',
+    enabled: true,
+    label: 'Muse Code',
+  });
+  const read = vi
+    .spyOn(configService, 'getFresh')
+    .mockImplementation(async (key) => (key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]'));
+  const ctx = {
+    db: fake.db,
+    taskId,
+    userId,
+    repoPath: repo,
+    logger: { info: () => {} },
+  } as unknown as StepContext;
+  try {
+    expect((await skillVerificationStep.detect!(ctx)).cliOptions).toEqual([]);
+    read.mockImplementation(async (key) =>
+      key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify([userId]),
+    );
+    expect((await skillVerificationStep.detect!(ctx)).cliOptions).toEqual([
+      { id, label: 'Muse Code' },
+    ]);
+  } finally {
+    read.mockRestore();
+    await rm(repo, { recursive: true, force: true });
+  }
 });

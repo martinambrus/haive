@@ -172,3 +172,15 @@ it('refuses selecting a stored native row while preserving legacy selection', as
     name: 'muse-code',
   });
 });
+
+it('does not preselect a gated default row while keeping it editable', async () => {
+  setup({ name: 'muse-code', model: null });
+  const res = await app.request('/');
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({
+    defaultProviderId: null,
+    providers: [{ id: PROVIDER }],
+  });
+  allow();
+  expect(await (await app.request('/')).json()).toMatchObject({ defaultProviderId: PROVIDER });
+});

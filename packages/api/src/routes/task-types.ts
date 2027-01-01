@@ -5,7 +5,13 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { CONFIG_KEYS, configService, logger, resolveDefaultCliProvider } from '@haive/shared';
+import {
+  canUseMuseCode,
+  CONFIG_KEYS,
+  configService,
+  logger,
+  resolveDefaultCliProvider,
+} from '@haive/shared';
 import { listIntegrationCategories } from '@haive/shared/integrations';
 import {
   COMPOSABLE_STEP_GROUPS,
@@ -986,7 +992,13 @@ taskTypeRoutes.get('/:slug/saved-step-clis', async (c) => {
   );
   const providers = await db.query.cliProviders.findMany({
     where: eq(schema.cliProviders.userId, c.get('userId')),
-    columns: { id: true, enabled: true, createdAt: true },
+    columns: { id: true, name: true, enabled: true, createdAt: true },
   });
-  return c.json({ steps, defaultProviderId: resolveDefaultCliProvider(providers)?.id ?? null });
+  const museAllowed = await canUseMuseCode(c.get('userId'), (key) => configService.getFresh(key));
+  return c.json({
+    steps,
+    defaultProviderId:
+      resolveDefaultCliProvider(providers.filter((p) => p.name !== 'muse-code' || museAllowed))
+        ?.id ?? null,
+  });
 });
