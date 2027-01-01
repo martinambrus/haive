@@ -479,6 +479,12 @@ export async function recordDeliveredSize(
         value.outcome = delivery.outcome;
         value.measurement = unknownSize('no committed change');
       }
+      if (
+        value.measurement.state === 'measured' &&
+        value.measurement.result?.files.length &&
+        value.measurement.result.files.every((file) => file.size === null)
+      )
+        value.measurement = unknownSize('No changed file could be measured.');
     } finally {
       await dir.close();
     }

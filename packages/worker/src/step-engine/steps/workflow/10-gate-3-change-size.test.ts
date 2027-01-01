@@ -230,14 +230,17 @@ describe('delivery preparation', () => {
       measurement: { result: { total: { net: 3 } } },
     });
   });
-  it('keeps unsupported changes partial instead of zero', async () => {
+  it('is unknown, never zero, when no changed file can be measured', async () => {
     const { ctx } = context();
     await writeFile(join(state.root, 'main.rs'), 'fn main() {}\n');
     await gate(ctx);
     expect(preparedDelivery(ctx)).toMatchObject({
       partial: true,
-      measurement: { result: { total: { nullFiles: 1 } } },
+      unknownReason: 'No changed file could be measured.',
+      measurement: { state: 'unknown', reason: 'No changed file could be measured.' },
     });
+    expect(preparedDelivery(ctx)!.measurement.result?.total.net ?? null).toBeNull();
+    expect(preparedDelivery(ctx)!.measurement.result?.total.churn ?? null).toBeNull();
   });
   it('does not fail the commit when the counter fails', async () => {
     const { ctx } = context();
