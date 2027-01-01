@@ -207,6 +207,14 @@ describe('adversarialQaStep.apply de-silence', () => {
     },
   );
 
+  it('keeps the adversary finding before a partial verdict without retrying', async () => {
+    const raw = '{"findings":[{"severity":"medium","impact":"lost update"}],"verdict":"FA';
+    const out = await runQa([mining('edge-case-breaker', raw)], false);
+    expect(out.qaIncomplete).toBe(true);
+    expect(out.findings).toContainEqual(expect.objectContaining({ impact: 'lost update' }));
+    expect(parseAdversaryOutput(raw + '"}')).toBeNull();
+  });
+
   it('retries an unusable final report and then shows the QA gap', async () => {
     const results = [mining('edge-case-breaker', invalid)];
     await expect(runQa(results, true)).resolves.toMatchObject({

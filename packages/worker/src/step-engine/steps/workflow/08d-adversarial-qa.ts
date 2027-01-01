@@ -247,6 +247,7 @@ const adversaryOutputSchema = z.object({
 });
 
 const cutAdversaryOutputSchema = adversaryOutputSchema.extend({
+  verdict: adversaryOutputSchema.shape.verdict.catch(undefined),
   findings: cutFindings(adversaryOutputSchema.shape.findings.unwrap().element),
 });
 
