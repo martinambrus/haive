@@ -113,19 +113,22 @@ completion could save them. An ambiguous draft follows the shared
 
 A complete reply can omit dismissals or contain invalid ones. The reader drops
 invalid dismissals and requests missing verdicts. A mix of usable and invalid
-findings still marks the report incomplete but allows focused follow-ups.
+findings in the whole-tree reply still marks it incomplete but allows focused follow-ups.
 
-If the sweep remains unreadable or cut, completion stops requesting batches and keeps
-unmatched locations unruled. The form offers **Retry** or **Continue** alongside any
-findings. Continuing records `swept: false`, `incomplete: true` and an incomplete
+If the whole-tree sweep remains unreadable or cut, completion stops requesting
+batches and keeps unmatched locations unruled. For incomplete reports the form
+offers **Retry** or **Continue** alongside any findings. Continuing records `swept: false`, `incomplete: true` and an incomplete
 coverage summary. Task history flags the gap and counts any recovered findings.
 Only actual findings enter `review_findings`. The warning never
 quotes the unreadable reply. When the same invocation replays against an older
 checkpoint that lost this distinction, its findings survive. Dismissals in that
 checkpoint lack invocation attribution, so they cannot safely rule out candidates.
 
-For readable reports, focused follow-ups are bounded to three attempts per
-candidate and 32 passes. Remaining candidate gaps stay in internal detection
+Focused follow-ups are bounded to three attempts per candidate and 32 passes.
+An unreadable or cut follow-up spends one attempt for its batch. Recovered findings
+keep their attribution. Missing verdicts are requested again while attempts remain,
+then later batches proceed. These replies never mark the whole-tree sweep unreadable.
+Remaining candidate gaps stay in internal detection
 records and worker logs, never in the results form, apply output or recap.
 The user receives actionable findings
 and an optional acknowledgment. An empty report flows through without claiming

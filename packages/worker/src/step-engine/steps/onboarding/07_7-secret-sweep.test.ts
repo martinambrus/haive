@@ -693,32 +693,70 @@ describe('focused secret-sweep completion', () => {
       findings: [{ path: 'file-0.js', line: 1, issue: 'password' }],
       dismissed: [{ path: 'file-1.js', line: 2, reason: sentinel }],
     }).slice(0, -1);
-    const final = await complete(d, 'second', cut);
-    expect(secretSweepStep.llm!.shouldRetryPreForm!(cut)).toBe(false);
-    expect(final.continueRequested).toBe(false);
-    expect(parseSweepReport(final.llmOutput)).toMatchObject({
-      incomplete: true,
-      findings: [{ path: 'first.js' }, { path: 'file-0.js' }],
-      dismissed: [],
+    const second = await complete(d, 'second', cut);
+    expect(second.llmOutput.dismissed).toEqual([]);
+    expect(second.continueRequested).toBe(true);
+    expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    expect(await complete(d, 'second', cut)).toEqual(second);
+    expect(d.completion!.attempts).toEqual({ 'file-0.js:1': 1, 'file-1.js:2': 1 });
+    const final = await complete(d, 'third', {
+      findings: [],
+      dismissed: [{ path: 'file-1.js', line: 2, reason: 'fixture' }],
     });
-    expect(unruledCandidates(d.credentialScan.hits, d.completion!.report)).toEqual(['file-1.js:2']);
+    expect(final.continueRequested).toBe(false);
     const schema = secretSweepStep.form!(context(), d, final.llmOutput);
-    expect(schema?.description).toMatch(/incomplete/i);
-    expect(schema?.description).not.toContain('3 attempts');
+    expect(schema?.description).not.toMatch(/incomplete/i);
     expect(JSON.stringify(schema)).not.toContain(sentinel);
     expect(schema?.fields.filter((f) => f.id.startsWith('finding_'))).toHaveLength(2);
     const { rows, ctx } = recordingContext();
     const output = await secretSweepStep.apply(ctx, {
       detected: d,
       llmOutput: final.llmOutput,
-      llmInvocationId: 'second',
+      llmInvocationId: 'third',
     } as never);
     expect(rows).toMatchObject([{ cliInvocationId: 'first' }, { cliInvocationId: 'second' }]);
-    expect(output).toMatchObject({ incomplete: true, counts: { total: 2 } });
-    expect(output.summary).toMatch(/incomplete/i);
-    const replay = await complete(d, 'second', cut);
-    expect(replay).toEqual(final);
-    expect(mergeSweepReports(d.completion!.report, empty)).toMatchObject({ incomplete: true });
+    expect(output).toMatchObject({ swept: true, counts: { total: 2 } });
+    expect(output.summary).not.toMatch(/incomplete/i);
+  });
+
+  it('exhausts only the unreadable batch and proceeds to later candidates', async () => {
+    const d: Detection = detection(26);
+    const dismissed = [{ path: 'file-25.js', line: 26, reason: 'fixture' }];
+    await complete(d, 'first', { findings: [], dismissed });
+    for (const id of ['second', 'third', 'fourth']) {
+      const result = await complete(d, id, sentinel);
+      expect(result.continueRequested).toBe(true);
+      expect(await complete(d, id, sentinel)).toEqual(result);
+      expect(result.llmOutput.dismissed).toEqual(dismissed);
+    }
+    expect(d.completion!.pending).toEqual([{ file: 'file-24.js', line: 25 }]);
+    expect(Object.values(d.completion!.attempts)).toEqual(Array(24).fill(3));
+    await complete(d, 'fifth', sentinel);
+    await complete(d, 'sixth', sentinel);
+    const final = await complete(d, 'seventh', sentinel);
+    expect(final.continueRequested).toBe(false);
+    expect(unruledCandidates(d.credentialScan.hits, final.llmOutput)).toHaveLength(25);
+    expect(secretSweepStep.form!(context(), d, sentinel)).toBeNull();
+    expect(secretSweepStep.form!(context(), d, final.llmOutput)).toBeNull();
+    const { ctx } = recordingContext();
+    const output = await secretSweepStep.apply(ctx, {
+      detected: d,
+      llmOutput: final.llmOutput,
+    } as never);
+    expect(output).toMatchObject({ swept: true, dismissed });
+    expect(output.incomplete).toBeUndefined();
+  });
+
+  it('halts a cut whole-tree sweep with findings before any focused pass', async () => {
+    const d: Detection = detection(1);
+    const cut = JSON.stringify({ findings: [{ path: 'early.js', issue: 'token' }] }).slice(0, -1);
+    const final = await complete(d, 'first', cut);
+    expect(final.continueRequested).toBe(false);
+    expect(final.llmOutput).toMatchObject({ incomplete: true, findings: [{ path: 'early.js' }] });
+    expect(mergeSweepReports(final.llmOutput, empty)).toMatchObject({ incomplete: true });
+    const schema = secretSweepStep.form!(context(), d, final.llmOutput);
+    expect(schema?.description).toMatch(/incomplete/i);
+    expect(schema?.description).not.toContain('3 attempts');
   });
 
   it('hydrates legacy detection when resuming an already completed invocation without prepare', async () => {

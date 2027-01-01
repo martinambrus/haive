@@ -104,6 +104,8 @@ interface SecretSweepDetect {
 interface SweepCompletion {
   report: SweepReport;
   processedInvocations: string[];
+  /** A replay of an already filtered reply must preserve other batches' dismissals. */
+  partialFollowups?: string[];
   findingInvocations: Record<string, string>;
   attempts: Record<string, number>;
   pending: { file: string; line: number }[];
@@ -300,7 +302,11 @@ const locationKey = (f: { path: string; line?: number }) => `${f.path}:${f.line 
 const findingKey = (f: SecretFinding) => `${locationKey(f)}:${f.commit ?? ''}:${f.kind ?? ''}`;
 
 /** Keep confirmed findings across focused follow-ups. A later dismissal cannot erase one. */
-export function mergeSweepReports(prior: SweepReport, next: SweepReport): SweepReport {
+export function mergeSweepReports(
+  prior: SweepReport,
+  next: SweepReport,
+  focused = false,
+): SweepReport {
   const findings = new Map<string, SecretFinding>();
   for (const f of [...prior.findings, ...next.findings]) {
     const key = findingKey(f);
@@ -314,8 +320,18 @@ export function mergeSweepReports(prior: SweepReport, next: SweepReport): SweepR
   return {
     findings: [...findings.values()],
     dismissed: [...dismissed.values()],
-    ...(prior.incomplete || next.incomplete ? { incomplete: true } : {}),
+    ...(prior.incomplete || (!focused && next.incomplete) ? { incomplete: true } : {}),
   };
+}
+
+function sweepResult(d: SecretSweepDetect, raw: unknown): SweepReport {
+  // A submitted form can supply the last reply again. Only the first invocation
+  // in the checkpoint covered the whole tree.
+  return mergeSweepReports(
+    d.completion?.report ?? { findings: [], dismissed: [] },
+    parseSweepReport(raw),
+    (d.completion?.processedInvocations.length ?? 0) > 1,
+  );
 }
 
 /** Checkpoint before the runner consumes the invocation. Replayed ids cannot spend a batch twice. */
@@ -343,6 +359,9 @@ export async function completeSecretSweep(args: {
     pending: [],
     passes: 0,
   };
+  const first = progress.processedInvocations[0];
+  const focused = first !== undefined && first !== args.llmInvocationId;
+  const newlyUnreadable = unreadable && !progress.partialFollowups?.includes(args.llmInvocationId);
   if (!progress.processedInvocations.includes(args.llmInvocationId)) {
     for (const h of progress.pending) {
       const key = `${h.file}:${h.line}`;
@@ -351,22 +370,30 @@ export async function completeSecretSweep(args: {
     for (const f of report.findings) {
       progress.findingInvocations[findingKey(f)] ??= args.llmInvocationId;
     }
-    progress.report = mergeSweepReports(progress.report, report);
+    progress.report = mergeSweepReports(progress.report, report, focused);
     progress.processedInvocations.push(args.llmInvocationId);
     progress.pending = [];
-  } else if (unreadable && !progress.report.incomplete) {
+  } else if (newlyUnreadable && !progress.report.incomplete) {
     // Older checkpoints accepted cut dismissals and stored unreadable replies as
     // empty. They have no dismissal attribution, so only their findings are safe.
     progress.report = mergeSweepReports(
       { findings: progress.report.findings, dismissed: [] },
       report,
+      focused,
     );
     progress.pending = [];
+  }
+  if (focused && newlyUnreadable) {
+    (progress.partialFollowups ??= []).push(args.llmInvocationId);
   }
   const unruled = new Set(sweepUnruled(d, progress.report));
   // A focused pass cannot replace a missing sweep. Leave the unmatched locations
   // unruled and offer a fresh sweep once the pre-form retries are spent.
-  if (!unreadable && progress.pending.length === 0 && progress.passes < MAX_FOLLOWUP_PASSES) {
+  if (
+    (focused || !unreadable) &&
+    progress.pending.length === 0 &&
+    progress.passes < MAX_FOLLOWUP_PASSES
+  ) {
     const candidates = [...(d.opaquePaths ?? []), ...credentialHits(d)].filter(safeCandidate);
     const unique = new Map(
       candidates.map((h) => [`${h.file}:${h.line}`, { file: h.file, line: h.line }]),
@@ -665,10 +692,7 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
 
   form(_ctx, detected, llmOutput): FormSchema | null {
     if (!detected.scannable) return null;
-    const report = mergeSweepReports(
-      detected.completion?.report ?? { findings: [], dismissed: [] },
-      parseSweepReport(llmOutput ?? null),
-    );
+    const report = sweepResult(detected, llmOutput);
     const findings = report.findings;
     // Candidate bookkeeping stays in detect_output and logs. The person receives
     // actionable findings, with no claim of exhaustive coverage when none were found.
@@ -741,10 +765,7 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
     if (!args.detected.scannable) {
       return { swept: false, findings: [], counts: { critical: 0, high: 0, total: 0 } };
     }
-    const report = mergeSweepReports(
-      args.detected.completion?.report ?? { findings: [], dismissed: [] },
-      parseSweepReport(args.llmOutput ?? null),
-    );
+    const report = sweepResult(args.detected, args.llmOutput);
     const findings = report.findings;
     const unruled = sweepUnruled(args.detected, report);
     await recordReviewFindings(
