@@ -2616,11 +2616,11 @@ database. `require-dev` is outside this detector's scope. No extra manifest read
 or general extension detector is added. DDEV still owns its PHP and database;
 its Dockerfile and declared-dependency identity are unchanged.
 
-Step 02 regenerates saved and replayed apt PHP Dockerfiles that lack the
-declared database's driver for the installed PHP version. A hand-written
-`FROM php:` image can supply its own extensions. Step 04 checks the PDO module
-with `php -m`. Rebuilding in 03 alone reuses the saved text. If the driver is
-missing, retry 02 to regenerate the Dockerfile or add the package, then
+Step 02 adds the missing driver in place after the declared `php<v>-cli` in
+a saved or replayed `apt-get install` or `apt install` command. It skips
+`FROM php:` images, bodies without that install, and those already installing
+the versioned or unversioned driver. If the PDO check (`php -m`) fails in 04,
+use Retry on Generate Dockerfile (02) to correct the image definition and
 rebuild it. A new Composer-driver key discovered on dependency declaration takes
 the existing changed-deps path: invalidate the old body/image, or fork the row
 when other live tasks share it, then regenerate and build. There is no schema or

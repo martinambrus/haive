@@ -62,32 +62,52 @@ describe('02 saved PHP Dockerfiles', () => {
     database: { kind: 'postgres' },
   };
   const old = 'FROM ubuntu:24.04\nRUN apt-get install -y php7.4-cli php7.4-xml php8.3-pgsql';
-  function saved(generatedDockerfile: string) {
-    return makeCtx({ id: 'tpl-old', generatedDockerfile, declaredDeps, baseImage: 'ubuntu:24.04' })
-      .ctx;
+  async function checkBoth(dockerfile: string, expected: string, deps: object = declaredDeps) {
+    const { ctx, infos } = makeCtx({
+      id: 'tpl-old',
+      generatedDockerfile: dockerfile,
+      declaredDeps: deps,
+      baseImage: 'ubuntu:24.04',
+    });
+    const detected = await generateDockerfileStep.detect!(ctx);
+    // Replay can carry different edits from the current template.
+    const replay = await reconcile(ctx, detect(deps), { dockerfile });
+    expect(detected.currentDockerfile).toBe(expected);
+    expect(replay.dockerfile).toBe(expected);
+    return infos;
   }
 
-  it('regenerates a saved apt body missing the matching PHP driver', async () => {
-    const detected = await generateDockerfileStep.detect!(saved(old));
-    expect(detected.currentDockerfile).toContain('php7.4-pgsql');
+  it('inserts the matching driver on detect and replay even when the hash still matches', async () => {
+    const infos = await checkBoth(old, old.replace('php7.4-cli', 'php7.4-cli php7.4-pgsql'));
+    expect(infos).toEqual([
+      expect.objectContaining({ packageName: 'php7.4-pgsql' }),
+      expect.objectContaining({ packageName: 'php7.4-pgsql' }),
+    ]);
   });
 
-  it('rejects the same stale body on replay even when its hash still matches', async () => {
-    const ctx = saved(old);
-    const fresh = await generateDockerfileStep.detect!(saved(''));
-    const out = await reconcile(ctx, fresh, { dockerfile: old });
-    expect(out.dockerfile).toBe(fresh.currentDockerfile);
-    expect(out.dockerfile).toContain('php7.4-pgsql');
+  it('preserves continuations, Dockerfile comments and literal hashes inside RUN', async () => {
+    const body = [
+      'FROM ubuntu:24.04',
+      "RUN echo '#keep' && apt install -y \\",
+      '  # php7.4-pgsql',
+      '  php7.4-cli\tphp7.4-xml && echo php7.4-pgsql',
+      '',
+    ].join('\r\n');
+    await checkBoth(body, body.replace('php7.4-cli', 'php7.4-cli php7.4-pgsql'));
   });
 
   it.each([
     'FROM php:7.4-cli\nRUN docker-php-ext-install pdo_pgsql',
     'FROM ubuntu:24.04\nRUN apt-get install -y php7.4-cli php7.4-pgsql\nRUN echo custom',
+    'RUN apt install php7.4-cli\nRUN echo "a#b" && apt-get install php7.4-pgsql',
+    'RUN apt install php7.4-cli "php-pgsql"',
+    'RUN apt-get install curl > php7.4-cli',
+    'RUN apt-get install curl && echo php7.4-cli',
+    'RUN echo "apt-get install php7.4-cli"',
+    'RUN apt install curl\nRUN echo php7.4-cli',
+    'RUN apt-get install php8.3-cli',
   ])('keeps a hand edit on detect and replay: %s', async (dockerfile) => {
-    const ctx = saved(dockerfile);
-    expect((await generateDockerfileStep.detect!(ctx)).currentDockerfile).toBe(dockerfile);
-    const out = await reconcile(ctx, detect(declaredDeps), { dockerfile });
-    expect(out.dockerfile).toBe(dockerfile);
+    expect(await checkBoth(dockerfile, dockerfile)).toEqual([]);
   });
 });
 
