@@ -1098,8 +1098,8 @@ target needs. If a method is absent, fail clearly and request a worker upgrade.
 
 `issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,
 `omissions`) for a commit already present in this task's scratch store. Objects reach
-scratch only through R3/R4 reads such as `isAncestor`; there is no direct fetch host
-service. That read must return before issuance: each call acquires its own non-reentrant
+scratch through `isAncestor` and the R5b reads `resolveSourceRef`, `resolveMergeBase`
+and `readFirstParent`. That read must return before issuance: each call acquires its own non-reentrant
 task section, and issuance never runs inside a scan callback. It returns the same
 `CommittedSnapshotRef` as HEAD issuance, with the same `SNAPSHOT_INVALID` refusal
 classes and inventory/materialization limits (256 MiB, 50,000 entries, 300 s).

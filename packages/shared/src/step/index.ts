@@ -1134,8 +1134,8 @@ export interface ScanSnapshot {
 }
 
 export interface StepHostServices {
-  /** Commit already present in this task's scan store through R3/R4 reads such as isAncestor.
-   * No direct fetch service is exposed; call after the read returns. HEAD refs keep the original reader.
+  /** Call after isAncestor, resolveSourceRef, resolveMergeBase or readFirstParent has brought
+   * the commit into this task's scan store. HEAD refs keep the original reader.
    * Throws the same SNAPSHOT_INVALID refusals as issueHeadSnapshot. */
   issueScanSnapshot(commitOid: string): Promise<ScanSnapshot>;
   /** Complete plain-path changes, rename detection disabled. Named bound refusals, no partial list. */
