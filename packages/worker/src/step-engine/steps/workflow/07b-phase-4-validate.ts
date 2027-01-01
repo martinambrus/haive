@@ -20,7 +20,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { briefFromTaskMeta, hydrateTaskBrief, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
 import { retrievalGuidanceLines } from '../_retrieval-guidance.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentJson, selectAgentReport } from './_agent-json.js';
 import { QA_LENS_NUMBERED } from '../_qa-lenses.js';
 import { SCOPE_FENCE_DOC_REPORT_ONLY, SCOPE_FENCE_REPORT_ONLY } from '../_scope-fence.js';
 import { INVARIANT_CITATION } from '../_invariant-citation.js';
@@ -254,10 +254,9 @@ const fixerOutputSchema = z.object({
 
 /** The fixer's own report names the fixes it made, or the notes it left; a config it
  *  quoted names neither. `notes` is in the gate because a fixer that changed nothing
- *  legitimately reports only notes. The validator needs no key gate — its schema
- *  REQUIRES a verdict — but it still needs the candidate scan, or a JSON file it quoted
- *  is the only thing it gets judged on. */
+ *  legitimately reports only notes. */
 const FIXER_KEYS = ['fixes_made', 'notes'] as const;
+const VALIDATOR_KEYS = ['verdict', 'issues', 'dimensions', 'rule_conflicts'] as const;
 
 /** Parse the validator's final fenced JSON; null when unparseable (the step then
  *  records UNPARSEABLE — no fix loop, surfaced as a warning at gate-2). */
@@ -268,12 +267,10 @@ export function parseValidatorOutput(raw: unknown): {
   dimensions: DimensionResult[];
   ruleConflicts: RuleConflict[];
 } | null {
-  return parseAgentJson(raw, (candidate) => {
-    const parsed = validatorOutputSchema.safeParse(candidate);
-    if (!parsed.success) return null;
-    const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;
-    return { ...rest, ruleConflicts };
-  });
+  const parsed = validatorOutputSchema.safeParse(selectAgentReport(raw, VALIDATOR_KEYS));
+  if (!parsed.success) return null;
+  const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;
+  return { ...rest, ruleConflicts };
 }
 
 /** Parse the fixer's JSON; falls back to "no fixes recorded" on a parse miss. */

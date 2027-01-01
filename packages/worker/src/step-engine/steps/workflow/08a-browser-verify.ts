@@ -41,7 +41,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
-import { hasAnyKey, parseAgentJson } from './_agent-json.js';
+import { hasAnyKey, parseAgentJson, selectAgentReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
 import { loadPlanImpactContext, planImpactBlock } from './_plan-impact.js';
@@ -303,11 +303,10 @@ const fixerOutputSchema = z.object({
   notes: z.string().default(''),
 });
 
-/** Keys naming each agent's own report. The tester's schema already REQUIRES `passed`,
- *  so it needs no key gate — only the candidate scan, so that a JSON payload it printed
- *  while driving the browser cannot stand in for its verdict. `notes` is in the fixer's
- *  gate because a fixer that changed nothing legitimately reports only notes. */
+/** Keys naming each agent's own report. `notes` is in the fixer's gate because a
+ *  fixer that changed nothing legitimately reports only notes. */
 const FIXER_KEYS = ['fixes_made', 'notes'] as const;
+const TESTER_KEYS = ['passed', 'failures', 'screenshots', 'visual_verdict', 'fix_scope'] as const;
 
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse
  *  miss as a FAILED test so a broken tester never silently passes). */
@@ -319,18 +318,16 @@ export function parseBrowserTestOutput(raw: unknown): {
   screenshots: ReportedScreenshot[];
   notes: string;
 } | null {
-  return parseAgentJson(raw, (candidate) => {
-    const parsed = testerOutputSchema.safeParse(candidate);
-    if (!parsed.success) return null;
-    return {
-      passed: parsed.data.passed,
-      failures: parsed.data.failures,
-      visualVerdict: parsed.data.visual_verdict ?? null,
-      fixScope: parsed.data.fix_scope,
-      screenshots: toReportedScreenshots(parsed.data.screenshots),
-      notes: parsed.data.notes,
-    };
-  });
+  const parsed = testerOutputSchema.safeParse(selectAgentReport(raw, TESTER_KEYS));
+  if (!parsed.success) return null;
+  return {
+    passed: parsed.data.passed,
+    failures: parsed.data.failures,
+    visualVerdict: parsed.data.visual_verdict ?? null,
+    fixScope: parsed.data.fix_scope,
+    screenshots: toReportedScreenshots(parsed.data.screenshots),
+    notes: parsed.data.notes,
+  };
 }
 
 export function parseFixerOutput(raw: unknown): {

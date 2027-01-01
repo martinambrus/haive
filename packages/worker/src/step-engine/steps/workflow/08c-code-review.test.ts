@@ -1676,6 +1676,17 @@ describe('scope fence', () => {
 });
 
 describe('isRefuted', () => {
+  const draft = '{"refuted":true,"evidence":"src/a.ts:42"}\n';
+
+  it('keeps the finding on an invalid final report after a cited draft', () => {
+    expect(isRefuted(draft + '{"refuted":"false"}')).toBe(false);
+  });
+
+  it('uses a valid final report after a cited draft', () => {
+    expect(isRefuted(draft + '{"refuted":false}')).toBe(false);
+    expect(isRefuted('{"refuted":false}\n' + draft)).toBe(true);
+  });
+
   it('dismisses a finding only on a cited file:line', () => {
     expect(isRefuted('```json\n{"refuted":true,"evidence":"src/a.ts:42"}\n```')).toBe(true);
   });

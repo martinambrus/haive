@@ -49,6 +49,11 @@ export function parseAgentJson<T>(
   return parseJsonLooseValidated(raw, accept);
 }
 
+/** Select the last report by its identifying keys, even when it fails validation. */
+export function selectAgentReport(raw: unknown, keys: readonly string[]) {
+  return parseAgentJson(raw, (candidate) => (hasAnyKey(candidate, keys) ? candidate : null));
+}
+
 /** A review names a verdict or a findings list. Anything else is not one. */
 const REVIEW_KEYS = ['verdict', 'findings'] as const;
 

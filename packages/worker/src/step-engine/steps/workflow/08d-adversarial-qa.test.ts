@@ -574,6 +574,16 @@ describe('08d PoC verification', () => {
   });
 
   describe('verifyVerdicts', () => {
+    const draft = verdictJson(list({ reproduced: false, observation: observed })) + '\n';
+
+    it('returns no votes on an invalid final report after a non-reproduction draft', () => {
+      expect(verifyVerdicts(draft + verdictJson(list({ reproduced: 'true' }))).size).toBe(0);
+    });
+
+    it('uses a valid final report after a non-reproduction draft', () => {
+      expect(one(draft + verdictJson(list({ reproduced: true })))).toBe('reproduced');
+    });
+
     it('reads a reproduction without needing an observation', () => {
       // A verifier claiming it DID reproduce is not the direction that loses findings.
       expect(one(verdictJson(list({ reproduced: true })))).toBe('reproduced');
