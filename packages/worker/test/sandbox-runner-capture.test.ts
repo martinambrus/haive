@@ -1,5 +1,6 @@
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { runInSandbox, type SandboxRunnerOptions } from '../src/sandbox/sandbox-runner.js';
 import type { DockerRunOpts, DockerRunner } from '../src/sandbox/docker-runner.js';
@@ -7,7 +8,7 @@ import { buildModelIdentity } from '../src/queues/cli-exec/model-identity.js';
 
 let root: string;
 beforeEach(async () => {
-  root = await mkdtemp(join(import.meta.dirname, '.capture-fixture-'));
+  root = await mkdtemp(join(tmpdir(), 'haive-capture-fixture-'));
 });
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
