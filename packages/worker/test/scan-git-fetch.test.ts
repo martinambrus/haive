@@ -1327,6 +1327,24 @@ it('R5b names an unreadable shallow frontier object without leaking Git output',
   });
 });
 
+it('R5b refuses an exit-one diagnostic without an oid in complete history', async () => {
+  const { isAncestor } = await import('../src/repo/scan-git-ancestry.js');
+  const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {
+    if (args.includes('--is-ancestor')) return { code: 1, stdout: '', stderr: 'private' };
+    const stdout = args.includes('--is-shallow-repository')
+      ? 'false'
+      : args[0] === 'rev-parse'
+        ? commits[5]!
+        : args.includes('-t')
+          ? 'commit'
+          : '';
+    return { code: 0, stdout, stderr: '' };
+  });
+  await expect(
+    isAncestor({ run }, { ...binding(), refs: [branch()] }, commits[3]!, commits[5]!),
+  ).rejects.toThrow(/^Scan history refused incomplete walk at depth 1$/);
+});
+
 it('R5b refuses a missing merge-base object even when Git exits one', async () => {
   const missing = commits[3]!;
   const run = vi.fn<ScanGitWorkspace['run']>(async (args) => {

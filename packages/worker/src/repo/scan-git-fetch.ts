@@ -193,22 +193,15 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         throw new ScanGitRefusalError('Scan history could not inspect shallow state');
       return result.stdout.trim() === 'true';
     };
+    // Some Git versions also exit 1 on missing parents. Only a clean negative proves absence.
+    const cleanNegative = (result: GitRunResult) => result.code === 1 && !result.stderr;
     const walk = async (args: string[]) => {
       const result = await run(args);
-      // Some Git versions also exit 1 on missing parents. Only a clean negative proves absence.
-      if (result.code !== 0 && (result.code !== 1 || result.stderr)) {
+      if (result.code !== 0 && !cleanNegative(result)) {
         const object = scrubSecret(result.stderr, credential?.secret ?? null).match(
           /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/,
         )?.[0];
-        if (result.code === 1 && !object) return result;
-        missingObject =
-          object ??
-          missingObject ??
-          (until && 'commit' in until
-            ? until.commit
-            : until && 'ancestry' in until
-              ? until.ancestry[0]
-              : undefined);
+        missingObject = object ?? missingObject;
         if (!(await isShallow()))
           throw new ScanGitRefusalError(
             `Scan history refused ${missingObject ? `missing object ${missingObject}` : 'incomplete walk'} at depth ${depth}`,
@@ -298,7 +291,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         const shallow = await run(['rev-parse', '--is-shallow-repository']);
         if (shallow.code !== 0 || !['true', 'false'].includes(shallow.stdout.trim()))
           throw new ScanGitRefusalError('Scan ancestry could not inspect shallow state');
-        if (result.code !== 1 || missingObject) {
+        if (!cleanNegative(result) || missingObject) {
           unproven = true;
           return false;
         }
@@ -344,7 +337,10 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         typeof operand === 'string' ? operand : tips[operand]!.sha,
       );
       const result = await walk(['merge-base', '--end-of-options', ...commits]);
-      if (result.code !== 0) return false;
+      if (result.code !== 0) {
+        unproven = !cleanNegative(result);
+        return false;
+      }
       const candidate = result.stdout.trim();
       if (!SHA.test(candidate))
         throw new ScanGitRefusalError('Scan history refused ambiguous merge base');
@@ -387,7 +383,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
             candidate,
           ]);
           if (proof.code === 0) continue;
-          if (proof.code !== 1 || missingObject) {
+          if (!cleanNegative(proof) || missingObject) {
             unproven = true;
             return false;
           }
