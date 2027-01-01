@@ -51,6 +51,7 @@ import {
   usageReconnectFix,
   usageReconnectHint,
 } from '@/lib/usage-reconnect';
+import { UnknownProviderNotice } from './unknown-provider-notice';
 
 const LOGIN_RECOVERABLE: CliAuthStatus[] = [
   'auth_expired',
@@ -607,6 +608,26 @@ export default function CliProvidersPage() {
               <div className="grid gap-3">
                 {providers.map((p) => {
                   const meta = catalog.find((m) => m.name === p.name);
+                  const deleteAction = {
+                    key: 'delete',
+                    label: 'Delete',
+                    icon: Trash2,
+                    danger: true,
+                    onClick: () => handleDelete(p.id),
+                  };
+                  if (!meta) {
+                    return (
+                      <Card key={p.id}>
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+                          <div className="min-w-0">
+                            <h3 className="text-lg font-semibold text-neutral-50">{p.label}</h3>
+                            <UnknownProviderNotice name={p.name} />
+                          </div>
+                          <ActionMenu className="flex-shrink-0" items={[deleteAction]} />
+                        </div>
+                      </Card>
+                    );
+                  }
                   const upgradeLatest = cliUpgradeLatest(p, meta);
                   const upgrading = upgradingIds[p.id] === true;
                   const testState = testStates[p.id];
@@ -691,9 +712,7 @@ export default function CliProvidersPage() {
                               </Badge>
                             )}
                           </div>
-                          {meta && (
-                            <p className="mt-1 text-xs text-neutral-500">{meta.description}</p>
-                          )}
+                          <p className="mt-1 text-xs text-neutral-500">{meta.description}</p>
                         </div>
                         {/* One control, so a row's width no longer depends on how many of
                             the ten actions this provider happens to offer. */}
@@ -805,13 +824,7 @@ export default function CliProvidersPage() {
                               disabled: cloningIds[p.id] === true,
                               onClick: () => handleClone(p.id),
                             },
-                            {
-                              key: 'delete',
-                              label: 'Delete',
-                              icon: Trash2,
-                              danger: true,
-                              onClick: () => handleDelete(p.id),
-                            },
+                            deleteAction,
                           ]}
                         />
                       </div>

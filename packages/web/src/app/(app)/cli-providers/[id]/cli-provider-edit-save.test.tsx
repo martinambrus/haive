@@ -73,6 +73,38 @@ async function save(action: 'Save' | 'Rebuild image') {
   });
 }
 
+it('keeps an unknown provider visible without edit or test controls', async () => {
+  provider.name = 'future-cli' as CliProvider['name'];
+  await mount();
+  expect(screen.queryByText('Loading...')).toBeNull();
+  const notice = screen.getByText(/This version of Haive does not include/).textContent;
+  expect(notice).toContain('future-cli');
+  expect(notice).toContain('edit or test');
+  expect(notice).toContain('still saved');
+  expect(screen.getByRole('link', { name: 'Back to providers' }).getAttribute('href')).toBe(
+    '/cli-providers',
+  );
+  expect(screen.queryByRole('button', { name: 'Save' })).toBeNull();
+  expect(screen.queryByText('Test connection')).toBeNull();
+});
+
+it('shows loading until the catalog arrives and then renders the matching form', async () => {
+  const catalog = Promise.withResolvers<{ providers: CliProviderCatalogEntry[] }>();
+  h.get.mockResolvedValueOnce({ provider }).mockReturnValueOnce(catalog.promise);
+  await mount();
+  expect(screen.getByText('Loading...')).toBeTruthy();
+  await act(async () => catalog.resolve({ providers: [metadata] }));
+  expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
+  expect(screen.getByText('Test connection')).toBeTruthy();
+});
+
+it('shows the load error when a required request fails', async () => {
+  h.get.mockRejectedValueOnce(new Error('Provider unavailable'));
+  await mount();
+  expect(screen.getByRole('alert').textContent).toBe('Provider unavailable');
+  expect(screen.queryByText('Loading...')).toBeNull();
+});
+
 it.each([
   ['Save', 'api_key', 'subscription'],
   ['Save', 'subscription', 'api_key'],

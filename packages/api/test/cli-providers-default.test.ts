@@ -93,3 +93,20 @@ it.each([
   if (_name === 'creation tie') expect(body.providers.map((p) => p.id)).toEqual([ids.a, ids.z]);
   expect(body.providers.map((p) => p.id)).not.toContain('00000000-0000-4000-8000-0000000000f1');
 });
+
+it('keeps rows from a newer catalog in the provider list without an effort scale', async () => {
+  const fake = createFakeDb({ cliProviders: schema.cliProviders });
+  fake.insert(schema.cliProviders, {
+    id: '00000000-0000-4000-8000-000000000001',
+    userId: USER,
+    name: 'future-cli',
+    rulesContent: '',
+    enabled: false,
+  });
+  h.db = fake.db;
+  const res = await app.request('/');
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({
+    providers: [{ name: 'future-cli', effortScale: null }],
+  });
+});
