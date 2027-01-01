@@ -2142,7 +2142,7 @@ status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-
 
 ### T1043 · fix · T957 (37a): reap report entry rows nothing reads any more (deep-analysis module)
 
-status: in review, module PR #48, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R26 review leftover (37a) · decided: owner decision 191 (2027-01-01) · kind: fix · priority: P3
+status: done · MERGED 2027-01-01T10:36:56Z as module PR #48 (`f484fe2`; Codex build and one fix round, two Sonnet xhigh reviews; install: fast-forward and build the module, restart the worker; no migration) · leftovers (1)-(3) below, all low · claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R26 review leftover (37a) · decided: owner decision 191 (2027-01-01) · kind: fix · priority: P3
 
 Superseded and unpublished report revisions, and reports of tasks whose repository was deleted, stay in `deep_analysis_report_entries` (module `src/report/store.ts` ~:133, ~:157); no route serves them. Decision: a reaper that runs on each publish, never touches the published revision, and gets its own review.
 
