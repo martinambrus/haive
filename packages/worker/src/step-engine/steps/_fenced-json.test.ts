@@ -1,3 +1,4 @@
+import { jsonrepair } from 'jsonrepair';
 import { describe, it, expect } from 'vitest';
 import {
   MAX_UNBALANCED_CHECKS,
@@ -201,12 +202,19 @@ describe('agent report selection', () => {
     expect(report(broken)).toEqual(parseJsonLooseValidated(broken, accept));
   });
 
-  it('does not anchor a cut report on a later config fence during quote repair', () => {
-    const broken = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"the "{" char"}]';
-    const text = [draft, broken, '```json', '{"config":true}', '```'].join('\n');
-    expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
-    expect(report(text)).toBeNull();
-  });
+  it.each([
+    '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"the "{" char"}]',
+    '{"verdict":"REQUEST_CHANGES","findings":[{"severity":"critical","issue":"lost update","snippet":"the "{" char"}]',
+  ])(
+    'rejects an APPROVE draft when direct repair of the cut REQUEST_CHANGES fails (%#)',
+    (broken) => {
+      const tail = [broken, '```json', '{"config":true}', '```'].join('\n');
+      expect(() => jsonrepair(tail)).toThrow();
+      const text = [draft, tail].join('\n');
+      expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+      expect(report(text)).toBeNull();
+    },
+  );
 
   it('rejects a draft even when an unrepairable tail contains no complete report', () => {
     const broken = '{"path":"bad","snippet":"if (a) { send({"other": "x"})';
