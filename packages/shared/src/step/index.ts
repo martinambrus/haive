@@ -1069,6 +1069,13 @@ export interface ScanMergeBase {
   base: string;
   depth: number;
 }
+export interface ScanFirstParent {
+  commit: string;
+  parent: string | null;
+  root: boolean;
+  merge: boolean;
+  depth: number;
+}
 export interface ScanAncestry {
   ancestor: string;
   descendant: string;
@@ -1135,6 +1142,9 @@ export interface StepHostServices {
   resolveSourceTip(branch: string): Promise<ScanGitRead<ScanSourceRef>>;
   /** One bounded fetch pins both tips and Git's single merge-base choice together. */
   resolveMergeBase(refs: readonly [ScanRef, ScanRef]): Promise<ScanGitRead<ScanMergeBase>>;
+  /** The commit must be reachable through the named refs. A null parent means a natural
+   * root (diff against the empty tree). Otherwise the first parent is available in scratch. */
+  readFirstParent(commit: string, refs: readonly ScanRef[]): Promise<ScanGitRead<ScanFirstParent>>;
   /** Named refs supply bounded history; oids are immutable operands, never re-resolved names. */
   isAncestor(
     ancestor: string,

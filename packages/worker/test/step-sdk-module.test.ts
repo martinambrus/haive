@@ -139,6 +139,7 @@ describe('compiled module step SDK consumer', () => {
       listSourceRefs: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
       resolveSourceTip: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
       resolveMergeBase: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
+      readFirstParent: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
       isAncestor: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),
       issueScanSnapshot: vi.fn(async () => ({ ref: snapshotRef, tracked: ['a'], omissions: [] })),
       readScanTreeDiff: vi.fn(async () => ({ ok: false as const, reason: 'fixture' })),

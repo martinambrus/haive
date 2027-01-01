@@ -39,7 +39,7 @@ export interface ScanFetchOptions {
   /** A commit is satisfied by reachability from any fetched tip, including its own ref.
    * Range callers pass only `to` or use mergeBase. No bare-SHA fetches. */
   until?:
-    | { commit: string }
+    | { commit: string; firstParent?: true }
     | { mergeBase: readonly [number, number] }
     | { ancestry: readonly [string, string] };
   signal?: AbortSignal;
@@ -181,6 +181,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
     let depth = 1;
     let base: string | undefined;
     let ancestry: boolean | undefined;
+    let firstParent: { parent: string | null; root: boolean; merge: boolean } | undefined;
     let missingObject: string | undefined;
     const isShallow = async () => {
       const result = await run(['rev-parse', '--is-shallow-repository']);
@@ -212,11 +213,34 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       return result;
     };
     // `^{commit}` peels an annotated tag, so a present object is also required to be a commit.
-    const requireCommit = async (oid: string) => {
+    const hasCommit = async (oid: string) => {
       const type = await run(['cat-file', '-t', '--end-of-options', oid]);
-      if (type.code !== 0) throw new ScanGitRefusalError(`Scan history could not read ${oid}`);
+      if (type.code !== 0) {
+        missingObject = oid;
+        return false;
+      }
       if (type.stdout.trim() !== 'commit')
         throw new ScanGitRefusalError(`Scan history refused non-commit object ${oid}`);
+      return true;
+    };
+    // A history walk stops at a shallow graft. The stored headers still describe every
+    // real parent in order, even when the fetch has yet to supply the first one.
+    const readParents = async (oid: string) => {
+      const raw = await run(['cat-file', 'commit', oid]);
+      if (raw.code !== 0) {
+        missingObject = oid;
+        return undefined;
+      }
+      const headers = raw.stdout.split('\n\n', 1)[0]!.split('\n');
+      const parents: string[] = [];
+      for (const line of headers) {
+        if (!/^parent(?:\s|$)/.test(line)) continue;
+        const parent = line.slice(7);
+        if (!line.startsWith('parent ') || !SHA.test(parent) || parent.length !== oid.length)
+          throw new ScanGitRefusalError(`Scan history refused malformed parent in ${oid}`);
+        parents.push(parent);
+      }
+      return parents;
     };
     let unproven = false;
     const reached = async () => {
@@ -227,15 +251,23 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         if (
           (await run(['cat-file', '-e', '--end-of-options', `${until.commit}^{commit}`])).code !== 0
         ) {
+          if (until.firstParent) missingObject = until.commit;
           return false;
         }
-        await requireCommit(until.commit);
+        if (!(await hasCommit(until.commit))) return false;
         for (const tip of tips) {
           if (
             (await walk(['merge-base', '--is-ancestor', '--end-of-options', until.commit, tip.sha]))
-              .code === 0
+              .code !== 0
           )
-            return true;
+            continue;
+          if (!until.firstParent) return true;
+          const parents = await readParents(until.commit);
+          if (!parents) return false;
+          const parent = parents[0] ?? null;
+          if (parent && !(await hasCommit(parent))) return false;
+          firstParent = { parent, root: parent === null, merge: parents.length > 1 };
+          return true;
         }
         return false;
       }
@@ -244,7 +276,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
         for (const oid of until.ancestry) {
           if ((await run(['cat-file', '-e', `${oid}^{commit}`])).code !== 0) return false;
         }
-        for (const oid of until.ancestry) await requireCommit(oid);
+        for (const oid of until.ancestry) if (!(await hasCommit(oid))) return false;
         const result = await walk([
           'merge-base',
           '--is-ancestor',
@@ -284,13 +316,12 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           throw new ScanGitRefusalError('Scan ancestry could not inspect frontier');
         unproven = roots.length > baseChecks;
         for (const root of roots.slice(0, baseChecks)) {
-          const raw = await run(['cat-file', 'commit', root]);
-          if (raw.code !== 0) {
-            missingObject = root;
+          const parents = await readParents(root);
+          if (!parents) {
             unproven = true;
             return false;
           }
-          if (/^parent /m.test(raw.stdout.split('\n\n')[0] ?? '')) unproven = true;
+          if (parents.length) unproven = true;
         }
         if (!unproven) ancestry = false;
         return !unproven;
@@ -349,9 +380,8 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
           }
           // The stored object keeps its parent lines whatever the shallow list says,
           // so a root whose object names no parent is natural, not a boundary.
-          const raw = await run(['cat-file', 'commit', root]);
-          if (raw.code !== 0) missingObject = root;
-          if (raw.code !== 0 || /^parent /m.test(raw.stdout.split('\n\n')[0] ?? '')) {
+          const parents = await readParents(root);
+          if (!parents || parents.length) {
             unproven = true;
             return false;
           }
@@ -383,7 +413,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       if (depth >= maxDepth || !state.shallow || noProgress) {
         if (missingObject)
           throw new ScanGitRefusalError(
-            `Scan history refused missing object ${missingObject} at depth ${depth}: not proven across shallow history`,
+            `Scan history refused missing object ${missingObject} at depth ${depth}${state.shallow ? ': not proven across shallow history' : ''}`,
           );
         if (until && 'ancestry' in until) {
           for (const oid of until.ancestry)
@@ -424,6 +454,7 @@ export async function fetchScanRefs(workspace: ScanGitWorkspace, options: ScanFe
       tips,
       depth,
       ...(base ? { base } : {}),
+      ...(firstParent ? { firstParent } : {}),
       ...(ancestry !== undefined ? { ancestry } : {}),
     };
   });

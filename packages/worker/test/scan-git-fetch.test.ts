@@ -1290,3 +1290,88 @@ it('R5b refuses a missing merge-base object even when Git exits one', async () =
     ),
   ).rejects.toThrow(`missing object ${missing} at depth 1`);
 });
+
+it.each([2, 3])(
+  'R5b deepens through a named ref for a missing first parent with depth bound %i',
+  async (maxDepth) => {
+    const { readFirstParent } = await import('../src/repo/scan-git-ancestry.js');
+    const borrowed = path.join(root, 'borrowed');
+    git(root, 'clone', '--depth=1', `file://${binding().localPath}`, borrowed);
+    const target = commits[4]!;
+    const parent = commits[3]!;
+    const options = { ...binding(), repositoryRoot: borrowed, refs: [branch()], deepenStep: 1 };
+    await workspace.withScanGitWorkspace(
+      { userId: 'owner', taskId, repositoryRoot: borrowed },
+      async (w) => {
+        const spy = vi.spyOn(w, 'run');
+        const result = readFirstParent(w, { ...options, maxDepth }, target);
+        if (maxDepth === 2) {
+          await expect(result).rejects.toThrow(`missing object ${parent} at depth 2`);
+          return;
+        }
+        expect(await result).toEqual({
+          commit: target,
+          parent,
+          merge: false,
+          root: false,
+          depth: 3,
+        });
+        expect((await w.run(['cat-file', '-t', parent])).stdout.trim()).toBe('commit');
+        for (const [args] of spy.mock.calls.filter(([a]) => a.includes('fetch'))) {
+          expect(args.slice(args.indexOf('--end-of-options') + 2)).toEqual([
+            '+refs/heads/main:refs/scan/heads/main',
+          ]);
+          expect(args).not.toContain('--unshallow');
+        }
+      },
+    );
+  },
+);
+
+it('R5b keeps the first merge parent and ignores parent-looking message lines on a root', async () => {
+  const { readFirstParent } = await import('../src/repo/scan-git-ancestry.js');
+  const source = binding().localPath;
+  const node = (...args: string[]) =>
+    git(
+      source,
+      '-c',
+      'user.name=Fixture',
+      '-c',
+      'user.email=fixture@example.test',
+      'commit-tree',
+      'HEAD^{tree}',
+      '-m',
+      `parent ${commits[3]}`,
+      ...args,
+    );
+  const first = node();
+  const merge = node('-p', first, '-p', 'main');
+  git(source, 'branch', 'merged', merge);
+  await use(async (w) => {
+    const options = { ...binding(), refs: [branch('merged')], deepenStep: 1 };
+    expect(await readFirstParent(w, options, merge)).toMatchObject({
+      commit: merge,
+      parent: first,
+      merge: true,
+      root: false,
+    });
+    expect(await readFirstParent(w, options, first)).toMatchObject({
+      commit: first,
+      parent: null,
+      merge: false,
+      root: true,
+    });
+  });
+});
+
+it('R5b refuses an unreachable borrowed commit and invalid typed SHAs', async () => {
+  const { readFirstParent } = await import('../src/repo/scan-git-ancestry.js');
+  const options = { ...binding(), refs: [branch()] };
+  const run = vi.fn();
+  await expect(readFirstParent({ run }, options, '--bad')).rejects.toThrow('SHA');
+  expect(run).not.toHaveBeenCalled();
+  const side = git(binding().localPath, 'rev-parse', 'side');
+  await expect(use((w) => readFirstParent(w, options, side))).rejects.toThrow(
+    'not reachable from named refs',
+  );
+});

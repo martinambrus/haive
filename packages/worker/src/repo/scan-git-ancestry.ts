@@ -2,6 +2,7 @@ import type {
   ScanSourceRef,
   ScanSourceRefs,
   ScanMergeBase,
+  ScanFirstParent,
   ScanAncestry,
 } from '@haive/shared/step';
 import {
@@ -119,4 +120,17 @@ export async function resolveMergeBase(
   if (!base) throw new ScanGitRefusalError('Scan merge base proof did not complete');
   const peeled = ({ kind, name, sha }: (typeof tips)[number]) => ({ kind, name, oid: sha });
   return { tips: [peeled(tips[0]!), peeled(tips[1]!)], base, depth };
+}
+
+export async function readFirstParent(
+  workspace: ScanGitWorkspace,
+  options: ScanFetchOptions,
+  commit: string,
+): Promise<ScanFirstParent> {
+  const { depth, firstParent } = await fetchScanRefs(workspace, {
+    ...options,
+    until: { commit, firstParent: true },
+  });
+  if (!firstParent) throw new ScanGitRefusalError('Scan first parent read did not complete');
+  return { commit, ...firstParent, depth };
 }

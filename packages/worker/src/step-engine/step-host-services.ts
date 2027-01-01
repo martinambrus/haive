@@ -1,6 +1,7 @@
 import { withScanGitWorkspace, ScanGitRefusalError } from '../repo/scan-git-workspace.js';
 import { readScanTreeDiff, readScanLineDiff, SCAN_DIFF_LIMITS } from '../repo/scan-git-reads.js';
 import {
+  readFirstParent,
   resolveMergeBase,
   listSourceRefs,
   resolveSourceTip,
@@ -294,6 +295,13 @@ export function createStepHostServices(
     resolveMergeBase(refs) {
       const captured = refs.map(captureRef);
       return scanRead((w, source) => resolveMergeBase(w, { ...source, refs: captured }), true);
+    },
+    readFirstParent(commit, refs) {
+      const captured = refs.map(captureRef);
+      return scanRead(
+        (w, source) => readFirstParent(w, { ...source, refs: captured }, commit),
+        true,
+      );
     },
     isAncestor(ancestor, descendant, refs) {
       const captured = refs.map(captureRef);

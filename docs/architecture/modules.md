@@ -1077,6 +1077,12 @@ oids in request order, the proven base and the depth reached. For a criss-cross,
 use the one best base Git selects with plain `merge-base a b` in that order.
 Keep the returned second tip and base together for the diff.
 
+Under the same bounds, `readFirstParent(commit, refs)` first proves the commit
+reachable from a named tip. It reads parent headers from the raw commit, marks
+merges and deepens until the first parent commit is available for snapshot and diff
+reads. Only a natural root returns `parent: null` and `root: true`, signalling an
+empty-tree base. A missing parent at the bound refuses with its oid and depth.
+
 ### Scratch snapshots and bounded diffs
 
 `issueScanSnapshot(commitOid)` issues a `ScanSnapshot` (`ref`, sorted `tracked`,

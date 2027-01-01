@@ -26,6 +26,7 @@ vi.mock('../src/repo/scan-git-ancestry.js', () => ({
     oid: 'a'.repeat(40),
   })),
   resolveMergeBase: vi.fn(),
+  readFirstParent: vi.fn(),
   isAncestor: vi.fn(async (_w, _source, ancestor, descendant) => ({
     ancestor,
     descendant,
@@ -87,6 +88,22 @@ it('R5b captures both merge-base refs and returns a bounded refusal', async () =
   first.name = 'changed';
   expect(await pending).toEqual({ ok: false, reason: 'depth 2' });
   expect(vi.mocked(reads.resolveMergeBase).mock.calls[0]![1].refs).toEqual(refs);
+});
+
+it('R5b binds first-parent reads to the captured refs and reports timeout depth', async () => {
+  const ref = { kind: 'branch' as const, name: 'main' };
+  const commit = 'a'.repeat(40);
+  vi.mocked(reads.readFirstParent).mockImplementationOnce(async (_w, options) => {
+    options.onDepth?.(51);
+    throw new ScanGitTimeoutError('Scan fetch timed out');
+  });
+  const pending = setup().host.readFirstParent(commit, [ref]);
+  ref.name = 'changed';
+  expect(await pending).toMatchObject({ ok: false, reason: expect.stringContaining('depth 51') });
+  expect(vi.mocked(reads.readFirstParent).mock.calls[0]!.slice(1)).toEqual([
+    expect.objectContaining({ refs: [{ kind: 'branch', name: 'main' }] }),
+    commit,
+  ]);
 });
 
 it('binds all reads to the captured task and stored source, including credentials', async () => {
