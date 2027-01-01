@@ -324,7 +324,7 @@ function testerVerdict(report: ReturnType<typeof selectCheckReport>): {
   screenshots: ReportedScreenshot[];
   notes: string;
 } | null {
-  if (report?.cut) return null;
+  if (report?.cut && report.candidate.passed !== false) return null;
   const parsed = testerOutputSchema.safeParse(report?.candidate);
   if (!parsed.success) return null;
   return {

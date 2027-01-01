@@ -673,6 +673,32 @@ describe('08a app-health probe after a tester pass', () => {
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
   });
 
+  it('keeps the local fixer and ledger for a cut failed browser report', async () => {
+    const start =
+      '{"passed":false,"fix_scope":"trivial","visual_verdict":"STYLED","notes":"button missing","failures":[{"description":"save button"}';
+    const out = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: start,
+    } as never);
+    expect(out).toMatchObject({
+      passed: false,
+      fixScope: 'trivial',
+      visualVerdict: 'STYLED',
+      failures: [{ description: 'save button' }],
+    });
+    expect(m.recordLedgerEntry).toHaveBeenCalledWith(
+      expect.anything(),
+      'task-1',
+      'step-1',
+      expect.objectContaining({ text: 'button missing' }),
+    );
+    expect(parseBrowserTestOutput(start)).toEqual(parseBrowserTestOutput(start + ']}'));
+    expect(parseBrowserTestOutput(start + '],}')).toEqual(parseBrowserTestOutput(start + ']}'));
+  });
+
   it('keeps failures from a cut browser pass without trusting the verdict', async () => {
     const out = await browserVerifyStep.apply(ctx, {
       detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
