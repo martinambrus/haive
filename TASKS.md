@@ -2088,9 +2088,11 @@ PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/
 
 ### T1040 · fix · module routes' host-side refusals carry no `Cache-Control: private, no-store`
 
-status: in review, PR #1953, claimed by TASKS_02@ACTIVIT21 2027-01-01 06:55Z · filed: 2027-01-01T06:55Z by TASKS_02@ACTIVIT21 · found: T957 R27a review (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P3
+status: DONE 2027-01-01, MERGED 2027-01-01T07:44:07Z as #1953 (`c386dad75`; a Codex build plus session fixes, three Sonnet reviews; CI shard 3 caught a routeless `mountModules` call after served requests, fixed and pinned by a unit test; Greptile success and Codex clean on head; install: restart api), claimed by TASKS_02@ACTIVIT21 2027-01-01 06:55Z · filed: 2027-01-01T06:55Z by TASKS_02@ACTIVIT21 · found: T957 R27a review (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P3
 
 PRE-EXISTING, minor. `packages/api/src/modules/loader.ts` ~:209-217 mounts every module's routes behind `requireAuth`, `requireAdmin` (when `apiRequiresAdmin`) and the deactivated-module check, all before the module's own middleware. So their 401, forced-password-change 403 and deactivated 404 answers go out without the `Cache-Control: private, no-store` that the deep-analysis routes set on every response, errors included. The bodies carry no user data, so the exposure is a cacheable refusal, not a leak. Fix direction: one `sub.use('*', ...)` ahead of the others in the loader that sets `Cache-Control: private, no-store` on every module response, plus a test in the api's module-loader tests for each of the three refusals.
+
+Leftover from the T1040 reviews (not in #1953), minor, test only: `packages/api/test/module-mining-seats.test.ts` ~:7 spreads `configService` into its mock, which drops prototype methods such as `getNumber`, so the calls at ~:230 and ~:233 log `configService.getNumber is not a function` from `routes/tasks/_helpers.ts` ~:326 (the tests still pass; the log is noise that could hide a real failure).
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
