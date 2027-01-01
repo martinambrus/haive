@@ -7,6 +7,8 @@ const moduleTargetId = z
   .string()
   .max(128)
   .regex(new RegExp(`^module\\.${MODULE_ID_PATTERN_SOURCE}\\.[a-z0-9][a-z0-9_-]*$`));
+// 128 is STEP_ID_MAX_LENGTH (prompt-steps.ts). Importing it here would close an import cycle
+// through contracts.ts; execution-predicate-parity.test.ts pins the two together.
 export const modulePredicateIdSchema = z
   .string()
   .max(128)

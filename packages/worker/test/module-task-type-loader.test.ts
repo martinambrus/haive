@@ -73,6 +73,10 @@ describe('module step ids at registration', () => {
       expect(() =>
         registerModuleSteps(registry, [{ ...entry, steps: [step(localId + 'a')] }]),
       ).toThrow(`Module ${id} step "${localId}a" is not a valid local step id`);
+      // The refusal names the limit, since the id itself is well formed.
+      expect(() =>
+        registerModuleSteps(new StepRegistry(), [{ ...entry, steps: [step(localId + 'a')] }]),
+      ).toThrow(`at most ${STEP_ID_MAX_LENGTH} characters`);
       expect(registry.all()).toEqual([]);
     },
   );

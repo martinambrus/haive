@@ -13,6 +13,7 @@ import {
   modulePredicateIdSchema,
   moduleStepId,
   moduleExecutionPredicates,
+  STEP_ID_MAX_LENGTH,
   type ModuleExecutionPredicates,
   type ComposableStepEntry,
   type ExecutionCompositionIssue,
@@ -123,7 +124,9 @@ export function registerModuleSteps(
       const localId = def.metadata.id;
       const id = moduleStepId(moduleId, localId);
       if (id === null) {
-        throw new Error(`Module ${moduleId} step "${localId}" is not a valid local step id`);
+        throw new Error(
+          `Module ${moduleId} step "${localId}" is not a valid local step id: it must start with a lowercase letter or digit, use only a-z, 0-9, _ and -, and the namespaced id must be at most ${STEP_ID_MAX_LENGTH} characters`,
+        );
       }
       try {
         registry.register({
