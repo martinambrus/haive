@@ -46,7 +46,7 @@ import {
   persistVerificationStamp,
 } from './_commit-verification.js';
 import { appendVerificationTrailer } from '../../verification-trailer.js';
-import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { readGateSignalMode, type FormSchema } from '@haive/shared';
 import type { CommitDiffArtifact } from '@haive/shared/commit-diff-artifact';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
@@ -57,7 +57,7 @@ import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { forkBaseOf } from '../../../repo/task-worktree.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
-import { GitPreviewIndexError } from '../../../repo/git-index-flags.js';
+import { GitPreviewIndexError, gitReadFailure } from '../../../repo/git-index-flags.js';
 import {
   assertVisibleCommitPaths,
   buildCommitDiffArtifact,
@@ -278,6 +278,15 @@ function generatedCommitMessage(output: unknown): string | null {
   return trimmed;
 }
 
+function logIndexReadFailure(ctx: StepContext, err: unknown) {
+  if (err instanceof GitPreviewIndexError && err.failure) {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, taskStepId: ctx.taskStepId, ...err.failure },
+      err.message,
+    );
+  }
+}
+
 /** The commit has landed, so a read that gave no answer is made once more before it is given up on. */
 async function readLanded(workspace: string, args: string[]): Promise<GitRunResult> {
   const first = await gitRun(workspace, args);
@@ -316,19 +325,15 @@ async function persistCommitOutcome(
     } else {
       // Only a successful empty listing proves an empty commit. Leave even a NULL history
       // untouched so it stays eligible for backfill, and keep the warning in the receipt.
-      const failure = new ToolOutputError(
-        gitGaveNoAnswer(names)
-          ? "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list."
-          : "The commit landed, but Git could not read its changed files. This task's file list is incomplete.",
-      );
-      const note = safeErrorMessage(failure);
+      const note = gitGaveNoAnswer(names)
+        ? "The commit landed, but git gave no answer when its changed files were read, so they are not added to this task's file list."
+        : "The commit landed, but Git could not read its changed files. This task's file list is incomplete.";
       ctx.logger.warn(
         {
           taskId: ctx.taskId,
           taskStepId: ctx.taskStepId,
           commitSha,
-          code: names.code,
-          cause: safeErrorDetails(failure),
+          ...gitReadFailure(names),
         },
         note,
       );
@@ -638,8 +643,10 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           ctx.logger.warn({ err }, 'failed to build safe commit message context');
         }
       } catch (err) {
-        if (err instanceof GitPreviewIndexError) commitPreviewError = err.message;
-        else ctx.logger.warn({ err }, 'failed to build commit diff artifact');
+        if (err instanceof GitPreviewIndexError) {
+          logIndexReadFailure(ctx, err);
+          commitPreviewError = err.message;
+        } else ctx.logger.warn({ err }, 'failed to build commit diff artifact');
       }
     }
 
@@ -1018,9 +1025,14 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       }
     }
     // Index flags can change without changing a single byte in the worktree fingerprint.
-    await assertVisibleCommitPaths(workspace, gitRun, {
-      previewedPaths: args.detected.previewedPaths,
-    });
+    try {
+      await assertVisibleCommitPaths(workspace, gitRun, {
+        previewedPaths: args.detected.previewedPaths,
+      });
+    } catch (err) {
+      logIndexReadFailure(ctx, err);
+      throw err;
+    }
     await stampSubmit('commit');
     // Both read before staging: the stamp's freshness compares the tree about to be committed.
     const verificationStamp = await loadVerificationStamp(ctx, currentFingerprint);

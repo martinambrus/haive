@@ -14,16 +14,14 @@ import {
   removeNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
+import type { GitRunResult } from '../../../repo/git-exec.js';
 import { GitPreviewIndexError, visiblePreviewPaths } from '../../../repo/git-index-flags.js';
 import { nestedRepositoryHead } from '../../../repo/nested-repository.js';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 
 /** Runs git in `cwd` and returns stdout/stderr/exit code. Matches the gitRun
  *  helper in 10-gate-3-commit.ts so the builder can reuse it. */
-export type GitRun = (
-  cwd: string,
-  args: string[],
-) => Promise<{ stdout: string; stderr: string; code: number }>;
+export type GitRun = (cwd: string, args: string[]) => Promise<GitRunResult>;
 
 /** Worktree-relative location of the artifact. Lives under `.haive/`, which
  *  01-worktree-setup adds to `.git/info/exclude`, so `git add -A` never stages
@@ -301,14 +299,14 @@ export async function assertVisibleCommitPaths(
       '-z',
     ]);
     if (staged.code !== 0)
-      throw new GitPreviewIndexError('Could not read staged paths for the commit preview.');
+      throw new GitPreviewIndexError('Could not read staged paths for the commit preview.', staged);
     for (const file of staged.stdout.split('\0')) if (file) paths.add(file);
   }
   if (!paths.size) return;
   // Filter the listing locally so a large change cannot exceed the argument limit.
   const tagged = await run(workspace, ['ls-files', '-v', '-z']);
   if (tagged.code !== 0)
-    throw new GitPreviewIndexError('Could not read index flags for the commit preview.');
+    throw new GitPreviewIndexError('Could not read index flags for the commit preview.', tagged);
   await visiblePreviewPaths(workspace, tagged.stdout, paths);
 }
 

@@ -185,13 +185,15 @@ describe('gate 3 and the squash merge with the verification trailer', () => {
         .where(eq(schema.tasks.id, TASK));
       const warn = vi.spyOn(t.ctx.logger, 'warn');
       const run = gitExec.gitRun;
-      const spy = vi
-        .spyOn(gitExec, 'gitRun')
-        .mockImplementation(async (...args) =>
-          args[1][0] === 'show' && args[1].includes('--name-only')
-            ? { code, stdout: code ? 'partial\0' : '', stderr: code ? 'private detail' : '' }
-            : run(...args),
-        );
+      const spy = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
+        args[1][0] === 'show' && args[1].includes('--name-only')
+          ? {
+              code,
+              stdout: code ? 'partial\0' : '',
+              stderr: code ? 'fatal: missing object /private/detail' : '',
+            }
+          : run(...args),
+      );
       try {
         const out = await t.apply();
         const sha = (await git(t.dir, 'rev-parse', 'HEAD')).trim();
@@ -203,10 +205,15 @@ describe('gate 3 and the squash merge with the verification trailer', () => {
         if (code) {
           expect(notes).toEqual([expect.stringContaining('file list is incomplete')]);
           expect(warn).toHaveBeenCalledWith(
-            expect.objectContaining({ taskId: TASK, commitSha: sha, code }),
+            expect.objectContaining({
+              taskId: TASK,
+              commitSha: sha,
+              code,
+              stderr: 'fatal: missing object [path]',
+            }),
             expect.stringContaining('changed files'),
           );
-          expect(JSON.stringify([warn.mock.calls, notes])).not.toContain('private detail');
+          expect(JSON.stringify([warn.mock.calls, notes])).not.toContain('/private/detail');
         } else {
           expect(notes).toEqual([]);
           expect(warn).not.toHaveBeenCalledWith(
@@ -314,4 +321,26 @@ it('keeps the original error when persisting a landed commit fails', async () =>
     { err, taskId: TASK, commitSha: out.commitSha },
     expect.stringContaining('failed to persist commit outcome'),
   );
+});
+
+it('logs the no-exit reason and stderr when reading the landed paths fails twice', async () => {
+  const t = await setup(false);
+  const warn = vi.spyOn(t.ctx.logger, 'warn');
+  const run = gitExec.gitRun;
+  const spy = vi
+    .spyOn(gitExec, 'gitRun')
+    .mockImplementation(async (...args) =>
+      args[1][0] === 'show' && args[1].includes('--name-only')
+        ? { code: -1, noExit: 'SIGTERM', stdout: '', stderr: 'read interrupted' }
+        : run(...args),
+    );
+  try {
+    expect((await t.apply()).committed).toBe(true);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ code: -1, noExit: 'SIGTERM', stderr: 'read interrupted' }),
+      expect.stringContaining('changed files'),
+    );
+  } finally {
+    spy.mockRestore();
+  }
 });

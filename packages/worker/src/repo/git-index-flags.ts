@@ -1,5 +1,8 @@
 import path from 'node:path';
-import { gitRun } from './git-exec.js';
+import { redactCredentialText } from '@haive/shared/credential-scan';
+import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { redactGitText } from '@haive/shared/schemas';
+import { gitRun, type GitRunResult } from './git-exec.js';
 import { splitWorktreePath } from './worktree-paths.js';
 import { shellQuote } from '../sandbox/shell-quote.js';
 import { toolingDisplayJson } from '@haive/shared/tooling-context';
@@ -28,7 +31,19 @@ async function repairGit(workspace: string): Promise<string | null> {
   return 'git --git-dir=' + argument(admin) + ' --work-tree=' + argument(tree.rel);
 }
 
-export class GitPreviewIndexError extends ToolOutputError {}
+/** Keep the diagnostic in the log only. Neither the form nor a receipt needs Git output. */
+export function gitReadFailure({ code, noExit, stderr }: GitRunResult) {
+  const safe = redactCredentialText(redactGitText(safeErrorMessage(stderr)));
+  return { code, noExit, stderr: scrubErrorPaths(safe).trim().slice(0, 500) };
+}
+
+export class GitPreviewIndexError extends ToolOutputError {
+  readonly failure?: ReturnType<typeof gitReadFailure>;
+  constructor(message: string, result?: GitRunResult) {
+    super(message);
+    if (result) this.failure = gitReadFailure(result);
+  }
+}
 
 /** The scope holds assume-unchanged or skip-worktree entries whose staged bytes the diff cannot show. */
 export class GitPreviewHiddenEntriesError extends GitPreviewIndexError {

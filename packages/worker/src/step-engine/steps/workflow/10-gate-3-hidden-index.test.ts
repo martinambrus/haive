@@ -185,3 +185,38 @@ it.each([false, true])(
     expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
   },
 );
+
+it('logs a failed preview flag read without putting stderr on the form', async () => {
+  const { dir } = await template.copy();
+  const ctx = gateContext(dir);
+  const warn = vi.spyOn(ctx.logger, 'warn');
+  const run = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
+    args[1][0] === 'ls-files' && args[1][1] === '-v' && !args[2]
+      ? { code: -1, noExit: 'SIGKILL', stdout: '', stderr: 'fatal: cannot open /private/file' }
+      : run(...args),
+  );
+  const detected = await gate3CommitStep.detect!(ctx);
+  expect(detected.commitPreviewError).toContain('index flags');
+  expect(detected.commitPreviewError).not.toContain('fatal');
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: -1, noExit: 'SIGKILL', stderr: 'fatal: cannot open [path]' }),
+    expect.stringContaining('index flags'),
+  );
+});
+
+it('retains the failed staged-path read diagnosis at submit', async () => {
+  const { submit, ctx } = await park();
+  const warn = vi.spyOn(ctx.logger, 'warn');
+  const run = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) =>
+    args[1].join(' ') === 'diff --cached --name-only --no-renames --ignore-submodules=none -z'
+      ? { code: 128, stdout: '', stderr: 'fatal: cannot list staged paths' }
+      : run(...args),
+  );
+  await expect(submit()).rejects.toThrow(/staged paths/);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 128, stderr: 'fatal: cannot list staged paths' }),
+    expect.stringContaining('staged paths'),
+  );
+});
