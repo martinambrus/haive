@@ -128,7 +128,13 @@ const EVIDENCE_FIELDS: Record<string, (v: unknown) => boolean> = {
     shape({
       channel: oneOf('requested', 'served', 'billed', 'used', 'label'),
       model: str,
-      source: oneOf('stream-json', 'codex-app-server', 'gemini-stats', 'antigravity-log'),
+      source: oneOf(
+        'stream-json',
+        'codex-app-server',
+        'gemini-stats',
+        'antigravity-log',
+        'muse-code-jsonl',
+      ),
     }),
   ),
   cleanup: optional(cleanupEvidence),

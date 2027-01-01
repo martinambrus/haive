@@ -13,6 +13,7 @@ import {
   createCodexJsonlCollector,
   isCodexOutputLimitMessage,
 } from '../../cli-executor/codex-jsonl.js';
+import { createMuseCodeCollector } from '../../cli-executor/muse-code-stream.js';
 import { createAntigravityStreamCollector } from '../../cli-executor/antigravity-stream.js';
 import { extractGeminiJsonOutput } from '../../cli-executor/usage-extract.js';
 import type { CliExecutionResult } from '../../cli-executor/runner.js';
@@ -305,17 +306,22 @@ async function executeKernelBody(
       onModel: sinks.model,
     },
   );
-  // codex and antigravity both speak line-delimited JSON and expose the same
-  // collector shape, so they share the branch below. The only per-provider
-  // difference is the wording when a stream carries no answer.
+  // JSONL collectors share live prose and usage plumbing; each owns its terminal contract.
   const codexCollector =
     outputFormat === 'codex-jsonl' ? createCodexJsonlCollector(onProseText, toolUsage) : null;
+  const museCollector =
+    outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onProseText) : null;
   const jsonlCollector =
+    museCollector ??
     codexCollector ??
     (outputFormat === 'antigravity-stream-json'
       ? createAntigravityStreamCollector(onProseText, toolUsage)
       : null);
-  const jsonlCliName = outputFormat === 'antigravity-stream-json' ? 'antigravity' : 'codex';
+  const jsonlCliName = museCollector
+    ? 'muse-code'
+    : outputFormat === 'antigravity-stream-json'
+      ? 'antigravity'
+      : 'codex';
 
   // While the CLI streams, persist a running token-usage snapshot on a throttle
   // so the task page + terminal polls show a live, growing count before the
@@ -603,15 +609,23 @@ async function executeKernelBody(
     };
   }
 
-  if (jsonlCollector && jsonlCollector.isJsonl()) {
+  museCollector?.finish();
+  if (museCollector && sinks.model) {
+    for (const model of museCollector.getModelReport().billed)
+      sinks.model({ channel: 'billed', model, source: 'muse-code-jsonl' });
+  }
+  if (jsonlCollector && (museCollector || jsonlCollector.isJsonl())) {
     const jsonlText = jsonlCollector.getResult();
     const tokenUsage = withAutoCompactWindow(jsonlCollector.getTokenUsage(), mergedSpec);
     // A failed codex turn is judged by its own event, and only on a failing exit: a run Haive
     // killed has no turn.failed, and an exit 0 keeps the answer it printed.
-    const turnFailure = result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null);
-    const outputLimitMessage = isCodexOutputLimitMessage(turnFailure)
-      ? buildOutputTruncationMessage(`codex turn failed: ${turnFailure}`)
-      : null;
+    const turnFailure =
+      museCollector?.getTerminalFailure() ??
+      (result.exitCode === 0 ? null : (codexCollector?.getTurnFailure() ?? null));
+    const outputLimitMessage =
+      codexCollector && isCodexOutputLimitMessage(turnFailure)
+        ? buildOutputTruncationMessage(`codex turn failed: ${turnFailure}`)
+        : null;
     if (jsonlText !== null && turnFailure === null) {
       // rawOutput = the model's answer text — the step parsers' fenced-JSON
       // contract (parsedOutput ?? rawOutput) is preserved.
@@ -626,13 +640,19 @@ async function executeKernelBody(
           result.error,
         ),
         tokenUsage,
-        requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
+        requestUsage:
+          museCollector?.getRequestUsage() ??
+          codexCollector?.getRequestUsage(specRequestedModel) ??
+          unknownRequestUsage(),
         // codex names no model on any typed event (verified against a complete
         // successful run), so it carries the argv value only, served null.
         // antigravity's init event names none either; its --log-file is the one
         // place it does. `capturedLog` is set by that adapter alone, so both of
         // these are no-ops on the codex path.
-        modelIdentity: modelIdentityFrom({ antigravityLog }),
+        modelIdentity: modelIdentityFrom({
+          museCode: museCollector?.getModelReport(),
+          antigravityLog,
+        }),
         // The tally over codex's completed items or antigravity's tool steps.
         toolUsage: jsonlCollector.getToolUsage(),
         ...persisted,
@@ -643,21 +663,33 @@ async function executeKernelBody(
     // and neither the raw JSONL nor a partial reply (it stays in the Raw stream) is an answer.
     return {
       exitCode: result.exitCode,
-      rawOutput: proseForClean('', result.stdout),
+      rawOutput: museCollector ? '' : proseForClean('', result.stdout),
       parsedOutput: null,
       errorMessage:
         result.error ??
-        outputLimitMessage ??
-        formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined) ??
+        museCollector?.getTerminalFailure() ??
+        (museCollector
+          ? result.exitCode !== 0
+            ? formatCliErrorMessage(result.exitCode, result.stderr, '', undefined)
+            : null
+          : (outputLimitMessage ??
+            formatCliErrorMessage(result.exitCode, result.stderr, result.stdout, undefined))) ??
+        museCollector?.getNoResultReason() ??
         jsonlCollector.getNoResultReason() ??
         `${jsonlCliName} emitted no agent message`,
       tokenUsage,
-      requestUsage: codexCollector?.getRequestUsage(specRequestedModel) ?? unknownRequestUsage(),
-      modelIdentity: modelIdentityFrom({ antigravityLog }),
+      requestUsage:
+        museCollector?.getRequestUsage() ??
+        codexCollector?.getRequestUsage(specRequestedModel) ??
+        unknownRequestUsage(),
+      modelIdentity: modelIdentityFrom({
+        museCode: museCollector?.getModelReport(),
+        antigravityLog,
+      }),
       toolUsage: jsonlCollector.getToolUsage(),
       ...persisted,
       cleanTranscript: withoutModelProse(persisted.cleanTranscript),
-      providerErrorScan,
+      providerErrorScan: museCollector ? result.stderr : providerErrorScan,
       providerDiagnosticLog: result.capturedLog ?? undefined,
     };
   }

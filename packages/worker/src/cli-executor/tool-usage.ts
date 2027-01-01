@@ -115,9 +115,10 @@ const CLI_TOOL_NAMES = {
     mcpToolKey: 'ToolName',
     mcpArgsKey: 'Arguments',
   },
-  /** Providers whose stream carries no tool events at all, so a tally over it would report
-   *  "used nothing" for a run that may have used plenty. amp MEASURED across all 39 stored runs. */
-  unobservableProviders: ['amp'],
+  /** Providers with unobservable tool usage: a tally would report "used nothing" for a run
+   *  that may have used plenty. amp: no tool events MEASURED across all 39 stored runs;
+   *  muse-code: tool events remain unobserved in the measured echo captures. */
+  unobservableProviders: ['amp', 'muse-code'],
 };
 
 /** Agent and skill directories every CLI reads from, derived from the catalog so a new provider

@@ -88,7 +88,13 @@ export function parseAntigravityModelLabels(log: string): string[] {
  *  Every provider that sets those also reports init.model, which is the real answer. */
 export function requestedFromSpec(spec: Pick<CliCommandSpec, 'args' | 'env'>): string | null {
   const args = spec.args ?? [];
+  const equalsModel = args.findLast((arg) => arg.startsWith('--model='));
+  const equalsIndex = equalsModel === undefined ? -1 : args.lastIndexOf(equalsModel);
   const idx = args.lastIndexOf('--model');
+  if (equalsIndex > idx) {
+    const value = equalsModel!.slice('--model='.length).trim();
+    return value && !value.startsWith('-') ? value : null;
+  }
   if (idx !== -1) {
     const value = args[idx + 1];
     if (typeof value === 'string' && value.trim() && !value.startsWith('-')) return value.trim();
@@ -162,6 +168,8 @@ export interface StreamModelReport {
 }
 
 export interface ModelIdentityInput {
+  /** Muse run.usage model labels are retained as billed; no measured reply names a served model. */
+  museCode?: StreamModelReport | null;
   /** claude-family stream-json report (createStreamJsonCollector.getModelIdentity). */
   stream?: StreamModelReport | null;
   /** codex app-server report (createCodexAppServerSession.getModelReport): requested is the model
@@ -186,7 +194,7 @@ export function buildModelIdentity(input: ModelIdentityInput): ModelIdentity | n
     input.antigravityLog == null ? undefined : parseAntigravityModelLabels(input.antigravityLog);
   let served: string | null = null;
   let source: ModelIdentity['source'] = null;
-  let billed: string[] = [];
+  let billed: string[] = input.museCode?.billed ?? [];
 
   if (input.stream) {
     billed = input.stream.billed;

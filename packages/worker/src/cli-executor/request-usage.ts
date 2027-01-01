@@ -152,3 +152,8 @@ export function claudeRequestUsage(
     cacheCreation1hTokens: cacheCreationTokens === 0 ? 0 : ttlKnown ? hour : null,
   };
 }
+
+/** Echo's run.usage.models is aggregate provider activity; it proves no model-request or cache convention. */
+export function museCodeRequestUsage(): RequestUsageCapture {
+  return unknownRequestUsage('muse-code-unmeasured-request-semantics');
+}

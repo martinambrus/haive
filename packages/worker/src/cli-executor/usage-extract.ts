@@ -217,3 +217,44 @@ export function extractGeminiJsonOutput(stdout: string): ExtractedGeminiOutput |
     },
   };
 }
+
+export interface MuseCodeModelUsage {
+  model: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cachedTokens: number | null;
+  reasoningTokens: number | null;
+  calls: number | null;
+}
+
+/** MEASURED on echo: models is a run snapshot, not per-request evidence. Neither cache
+ * inclusion nor reasoning inclusion can be inferred from its zero counters. */
+export function museCodeUsageModels(raw: unknown): MuseCodeModelUsage[] | null {
+  const models = record(raw)?.models;
+  if (!Array.isArray(models) || !models.length) return null;
+  return models.map((value) => {
+    const m = record(value);
+    return {
+      model: typeof m?.model === 'string' ? m.model : null,
+      inputTokens: tokenCount(m?.input_tokens),
+      outputTokens: tokenCount(m?.output_tokens),
+      cachedTokens: tokenCount(m?.cached_tokens),
+      reasoningTokens: tokenCount(m?.reasoning_tokens),
+      calls: tokenCount(m?.calls),
+    };
+  });
+}
+
+export function museCodeTokenUsage(models: MuseCodeModelUsage[] | null): CliTokenUsage | null {
+  // Zero cache makes input unambiguous. Unknown output/reasoning inclusion stays unpriced;
+  // native counters remain in the collector and raw stream, not in persisted normalized usage.
+  if (!models?.length || models.some((m) => m.inputTokens === null || m.cachedTokens !== 0))
+    return null;
+  const inputTokens = models.reduce((sum, m) => sum + m.inputTokens!, 0);
+  const outputTokens = models.some((m) => m.outputTokens === null || m.reasoningTokens !== 0)
+    ? null
+    : models.reduce((sum, m) => sum + m.outputTokens!, 0);
+  const totalTokens = inputTokens + (outputTokens ?? 0);
+  if (!Number.isSafeInteger(totalTokens)) return null;
+  return { inputTokens, outputTokens, totalTokens, cacheReadTokens: 0 };
+}

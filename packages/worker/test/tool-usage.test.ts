@@ -599,3 +599,21 @@ describe('applyProviderObservability', () => {
     expect(applyProviderObservability(null, 'amp')).toBeNull();
   });
 });
+
+it('marks native Muse tool and read coverage unobservable, preserving assignment', () => {
+  const tally = createToolUsageTally({ workdir: null });
+  tally.codexExecItem({
+    id: 'control',
+    type: 'command_execution',
+    command: 'cat file',
+    aggregated_output: 'x',
+  });
+  const usage = applyProviderObservability(
+    withAssignedAgents(tally.finalize('stream'), ['assigned']),
+    'muse-code',
+  );
+  expect(usage?.coverage).toBe('none');
+  expect(usage?.tools).toEqual({});
+  expect(usage?.reads?.coverage).toBe('none');
+  expect(usage?.agents.assigned).toEqual(['assigned']);
+});

@@ -802,3 +802,43 @@ measured (plan U4).
 
 Rollback closes the native provider gates and restores the prior install selection;
 retain images referenced by active runs.
+
+### Native Muse exec JSONL (U3b; adapter pending U5)
+
+`muse-code-stream.ts` reads `payload_type` and `payload` from the measured
+1.5.5-R11585.1 exec envelopes. The versioned `fixtures/muse-code/.../jsonl/`
+README records exact commands. **MEASURED (echo):** `run.lifecycle.started`,
+`run.output.delta`, `run.usage`, `run.terminal.completed`, `task.stream.linked`,
+`task.lifecycle.*`, `runtime.command.accepted`, `session.run.linked` and `turn.input.user`. Only terminal text becomes the final answer; deltas feed
+live prose. Task events and unknown payload types are ignored with bounded counts.
+Event ids deduplicate deliveries. Child task records share the parent's command id
+in all three captures, so the command-id filter is not shown to exclude child runs.
+Absent terminals fail as incomplete in both the kernel and sequential runner. Byte chunks
+use a UTF-8 decoder; live usage polling leaves partial JSON lines intact.
+
+Usage snapshots replace earlier counters. Native model entries retain missing
+counters as null and measured echo zeroes as zero. Cache/reasoning inclusion is
+**unknown**: with zero cache and known input, normalized input is retained; output
+is null (unpriced) unless output is known and reasoning is explicitly zero. With
+nonzero or missing cache, or missing input, normalized usage is null. Native fields
+remain available from the collector and retained raw stream. Per-request
+usage, context size and served model remain unknown. Model labels in `run.usage`
+are retained as billed evidence, never served identity; requested comes from argv.
+The existing provider-independent invocation insertion stamps `haive_build`.
+
+**UNOBSERVED:** tool/MCP records, served-model reply records and failure/cancel
+terminal events. Open measurements: child terminal/usage records under the parent's
+command id, and whether `children_included: false` omits child calls from totals. The local-stub probe used `--provider local` and a loopback
+`--base-url` inside a network-none container; the CLI refused before HTTP because
+its local-model experiment was disabled. With that experiment switched on
+(`MUSE_EXPERIMENTAL_LOCAL_MODELS=1`, measured 2027-01-01 in the same container setup) it
+exits 1 with "not available on this platform or CPU": the local provider is an on-device
+model runtime, not a client for a loopback stub, so this route does not exist on Linux
+x86_64. The Meta provider with a loopback `--base-url` first asks for a model catalog
+(`GET /muse-code/models`); answering it would mean imitating Meta's private API, which is
+not attempted. Tool records wait for the approved signed-in measurement. Cancellation was not staged: exec rejects
+the delay flag, and root placement selected the TUI parser. Thus no local-stub or
+schema-derived fixtures are claimed. Failure/cancel tests are explicitly synthetic
+mutations of measured envelopes. The MSP export describes a different protocol;
+schema-only fields stay unknown. Native Muse tool/read coverage is `none`, including
+backfill; U3b registers no adapter and leaves provider activation to later units.

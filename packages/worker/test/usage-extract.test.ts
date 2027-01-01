@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { sumTokenUsage } from '../src/cli-executor/usage-extract.js';
+import {
+  sumTokenUsage,
+  museCodeUsageModels,
+  museCodeTokenUsage,
+} from '../src/cli-executor/usage-extract.js';
 
 const usage = (peak?: number) => ({
   inputTokens: 10,
@@ -92,4 +96,59 @@ it('preserves minimum percentage across sequential substeps without summing unit
   expect(sumTokenUsage(usage(), b)).toHaveProperty('autoCompactPercent', 70);
   expect(sumTokenUsage(a, b)).not.toHaveProperty('autoCompactWindow');
   expect(sumTokenUsage(usage(), usage())).not.toHaveProperty('autoCompactPercent');
+});
+
+describe('Muse measured usage fields', () => {
+  it('keeps actual zero and absent counters distinct', () => {
+    const models = museCodeUsageModels({
+      models: [
+        { input_tokens: 0, output_tokens: 0, cached_tokens: 0, reasoning_tokens: 0, calls: 1 },
+      ],
+    });
+    expect(museCodeTokenUsage(models)).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      cacheReadTokens: 0,
+    });
+    expect(museCodeUsageModels({ models: [{}] })?.[0]?.inputTokens).toBeNull();
+    expect(museCodeTokenUsage(museCodeUsageModels({ models: [{}] }))).toBeNull();
+  });
+  it.each([{ cached_tokens: 10, reasoning_tokens: 0 }])(
+    'does not invent inclusion semantics (%j)',
+    (fields) => {
+      const models = museCodeUsageModels({
+        models: [{ model: 'label', input_tokens: 20, output_tokens: 4, ...fields }],
+      });
+      expect(models?.[0]?.inputTokens).toBe(20);
+      expect(museCodeTokenUsage(models)).toBeNull();
+    },
+  );
+});
+
+// Synthetic counters: no captured Muse run reported reasoning, cached or missing counters.
+describe('Muse partial normalized usage', () => {
+  it.each([
+    { output_tokens: 4, reasoning_tokens: 2 },
+    { reasoning_tokens: 0 },
+    { output_tokens: 4 },
+  ])('keeps safe input with unknown output (%j)', (fields) => {
+    expect(
+      museCodeTokenUsage(
+        museCodeUsageModels({ models: [{ input_tokens: 20, cached_tokens: 0, ...fields }] }),
+      ),
+    ).toEqual({ inputTokens: 20, outputTokens: null, totalTokens: 20, cacheReadTokens: 0 });
+  });
+  it('keeps a mixed model snapshot output unknown', () => {
+    expect(
+      museCodeTokenUsage(
+        museCodeUsageModels({
+          models: [
+            { input_tokens: 20, output_tokens: 4, cached_tokens: 0, reasoning_tokens: 0 },
+            { input_tokens: 10, output_tokens: 3, cached_tokens: 0, reasoning_tokens: 2 },
+          ],
+        }),
+      ),
+    ).toEqual({ inputTokens: 30, outputTokens: null, totalTokens: 30, cacheReadTokens: 0 });
+  });
 });
