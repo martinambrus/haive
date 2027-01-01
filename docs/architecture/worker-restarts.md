@@ -493,10 +493,12 @@ removal of an issue checkout. They leave every branch in place and record kept t
 and nonzero Git exits in `dag_issue.worktree_cleanup` with `reason: level` and no stderr.
 Cancel discards edits in owned issue trees, prunes stale registrations even after an
 interrupted removal and uses `git branch -d` only for branches this task created.
-While the issue checkout still has its gitfile, level cleanup, Cancel and completion keep it
-if they cannot confirm that its initialized submodules' commits will survive removal.
-If removal stopped after the gitfile was deleted, Cancel finishes it as before without
-protecting submodule data. That case remains a follow-up task.
+Level cleanup, Cancel and completion keep issue checkouts with unretained or unreadable
+submodule history, including deinitialized submodules. Before a repository-wide prune,
+the worker locks each affected registration with `submodule_history` if its gitfile is gone.
+Cancel finishes interrupted removals with no submodule repositories or only retained history.
+Activity shows `dag_issue.worktree_cleanup` for kept issues and `worktree.cleanup_deferred`
+for a task worktree kept on Cancel.
 A recorded removal protects replacements on redelivery. Each `dag_issue.worktree_cleanup`
 event records directory and branch results separately. Removal failures report the path,
 error class and available code. A failed removal leaves the branch alone and does not prevent
