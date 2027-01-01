@@ -712,13 +712,12 @@ async function startIdeForward(
  *  code-server time to flush hot-exit backups) and remove it. The per-user
  *  extensions and per-task user-data volumes are intentionally left intact, so a
  *  later reopen restores extensions, settings, and unsaved buffers. Used by the
- *  idle-grace reaper. Returns true when a container was stopped. Throws
- *  `RunnerProbeError` when whether the container exists, or whose it is, cannot
- *  be read, so a caller keeps the session and its volumes for a later retry. */
+ *  idle-grace reaper. Only confirmed absence releases the session and volumes.
+ *  Strict replacement must abort if the old editor remains. */
 export async function stopIdeRunner(taskId: string, strict = false): Promise<boolean> {
   const name = ideRunnerName(taskId);
   const runner = await findTaskRunner(name, taskId);
-  if (!runner) return false;
+  if (!runner) return true;
   try {
     const { stdout } = await exec(
       'docker',
@@ -734,17 +733,24 @@ export async function stopIdeRunner(taskId: string, strict = false): Promise<boo
     // the idle-session key and repository user-data volume until a later retry.
     throw new RunnerProbeError(name, cause);
   }
-  if (strict) {
+  try {
     if (runner.running)
       await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', runner.id], { timeout: 30_000 });
-    if (await findTaskRunner(name, taskId))
-      throw new RunnerProbeError(name, new RunnerProbeDiagnosis('Editor remains'));
-    return true;
+    const args = strict ? ['rm', '-v', runner.id] : ['rm', '-f', '-v', runner.id];
+    await exec('docker', args, { timeout: 30_000 });
+  } catch (cause) {
+    // Another teardown can win the race. Only a fresh listing can prove absence.
+    if (!(await findTaskRunner(name, taskId))) return true;
+    if (strict) throw new RunnerProbeError(name, cause);
+    log.warn(
+      { taskId, container: name, ...runnerFailureDetails(cause) },
+      'ide runner teardown failed',
+    );
+    return false;
   }
-  await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 }).catch(() => {});
-  await exec('docker', ['rm', '-f', '-v', runner.id], { timeout: 30_000 }).catch(() => {});
-  log.info({ taskId, container: name }, 'ide runner stopped (idle grace)');
+  if (strict && (await findTaskRunner(name, taskId)))
+    throw new RunnerProbeError(name, new RunnerProbeDiagnosis('Editor remains'));
+  if (!strict) log.info({ taskId, container: name }, 'ide runner stopped (idle grace)');
   return true;
 }
 
@@ -796,7 +802,11 @@ function volumeRemoved(result: DockerVolumeOpResult): boolean {
 export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> {
   const sessionId = repoIdeSessionId(repositoryId);
   await inFlightIdeBoots.get(sessionId)?.catch(() => undefined);
-  await stopIdeRunner(sessionId);
+  if (!(await stopIdeRunner(sessionId)))
+    throw new RunnerProbeError(
+      ideRunnerName(sessionId),
+      new RunnerProbeDiagnosis('Editor remains'),
+    );
   const volume = ideUserDataVolumeName(sessionId);
   try {
     const removed = await defaultDockerRunner.volumeRemove(volume);

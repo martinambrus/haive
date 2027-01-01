@@ -47,6 +47,8 @@ const h = vi.hoisted(() => {
     pullTimeouts: [] as (number | undefined)[],
     registryRejects: false,
     runFails: false,
+    stopFails: false,
+    removal: 'ok' as 'ok' | 'failed' | 'raced',
     imagePresent: true,
     pullFails: false,
     prepFails: false,
@@ -111,14 +113,17 @@ const h = vi.hoisted(() => {
       return out(`${container.labels[label] ?? ''}\n`);
     }
     if (verb === 'stop') {
+      if (state.stopFails) throw new Error('stop timed out');
       state.calls.push(`stop ${rest[rest.length - 1]}`);
       const container = state.containers.get(rest[rest.length - 1]!);
       if (container) container.running = false;
       return out('');
     }
     if (verb === 'rm') {
+      if (state.removal === 'failed') throw new Error('removal timed out');
       for (const name of rest.filter((arg) => !arg.startsWith('-'))) {
         if (state.containers.delete(name)) state.calls.push(`rm ${name}`);
+        if (state.removal === 'raced') throw new Error('No such container');
       }
       return out('');
     }
@@ -275,6 +280,8 @@ beforeEach(() => {
   h.state.pullTimeouts.length = 0;
   h.state.registryRejects = false;
   h.state.runFails = false;
+  h.state.stopFails = false;
+  h.state.removal = 'ok';
   h.state.imagePresent = true;
   h.state.pullFails = false;
   h.state.debugFailure = null;
@@ -728,6 +735,39 @@ describe('editor inspect failures', () => {
       container: ideRunnerName(repositoryEditor.session),
     });
   });
+});
+
+it.each([true, false])('refuses an unremoved idle editor with stopFails=%s', async (stopFails) => {
+  seed(taskEditor, {});
+  h.state.stopFails = stopFails;
+  h.state.removal = 'failed';
+  await expect(stopIdeRunner(TASK)).resolves.toBe(false);
+  expect(h.state.containers.get(ideRunnerName(TASK))?.running).toBe(stopFails);
+});
+
+it.each(['stop', 'rm'])('reports a typed error when strict %s fails', async (verb) => {
+  seed(taskEditor, {});
+  h.state.stopFails = verb === 'stop';
+  h.state.removal = 'failed';
+  await expect(stopIdeRunner(TASK, true)).rejects.toBeInstanceOf(RunnerProbeError);
+  expect(h.state.containers.has(ideRunnerName(TASK))).toBe(true);
+});
+
+it('accepts a concurrent removal and an already absent editor', async () => {
+  seed(taskEditor, {});
+  h.state.removal = 'raced';
+  await expect(stopIdeRunner(TASK)).resolves.toBe(true);
+  await expect(stopIdeRunner(TASK)).resolves.toBe(true);
+});
+
+it('keeps repository editor data until container removal succeeds', async () => {
+  seed(repositoryEditor, {});
+  h.state.removal = 'failed';
+  await expect(killRepoIdeRunner(REPO)).rejects.toBeInstanceOf(RunnerProbeError);
+  expect(mutations()).toEqual([`stop ${ideRunnerName(repositoryEditor.session)}`]);
+  h.state.removal = 'ok';
+  await expect(killRepoIdeRunner(REPO)).resolves.toBe(true);
+  expect(mutations().at(-1)).toBe(`volume rm ${ideUserDataVolumeName(repositoryEditor.session)}`);
 });
 
 it('keeps the idle editor and its session when existence cannot be read', async () => {
