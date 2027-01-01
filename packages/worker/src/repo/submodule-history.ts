@@ -1,8 +1,8 @@
 import { relative, resolve } from 'node:path';
-import { lstatNoFollow } from '@haive/shared/fs-safe';
+import { lstatNoFollow, relUnder } from '@haive/shared/fs-safe';
 import { gitExec, gitRun } from './git-exec.js';
 import { protectPrunableWorktrees } from './git-workspace.js';
-import { unretainedRepositoryHistory } from './submodule-admin.js';
+import { unretainedAdminHistory, unretainedRepositoryHistory } from './submodule-admin.js';
 import { NESTED_ENV } from './nested-repository.js';
 
 /** Removing a worktree also drops its submodule admin dirs, including every ref, stash
@@ -15,6 +15,29 @@ export async function unretainedSubmoduleHistory(
   anchor: string,
   dir: string,
   opts: { tagsRetain: boolean },
+  env?: Record<string, string>,
+): Promise<string | null> {
+  const examined = new Set<string>();
+  const risk = await indexedHistory(anchor, dir, opts, examined, env);
+  if (risk) return risk;
+
+  // Deinit and index removal leave the repository behind. A staged no-change
+  // checkout also has a usable gitfile, even though its registered path moved.
+  const admin = await gitRun(dir, ['rev-parse', '--absolute-git-dir'], env);
+  if (admin.code !== 0 || !admin.stdout.trim()) return 'the submodule history is unreadable';
+  return unretainedAdminHistory(
+    anchor,
+    relUnder(anchor, admin.stdout.trimEnd()),
+    opts.tagsRetain,
+    examined,
+  );
+}
+
+async function indexedHistory(
+  anchor: string,
+  dir: string,
+  opts: { tagsRetain: boolean },
+  examined: Set<string>,
   env?: Record<string, string>,
 ): Promise<string | null> {
   const prefix = ['--no-optional-locks', `--work-tree=${dir}`];
@@ -37,7 +60,13 @@ export async function unretainedSubmoduleHistory(
     const childPrefix = ['--no-optional-locks', `--work-tree=${child}`];
     const risk = await unretainedRepositoryHistory(child, childPrefix, opts.tagsRetain);
     if (risk) return risk;
-    const nested = await unretainedSubmoduleHistory(anchor, child, opts, NESTED_ENV);
+    const admin = await gitRun(
+      child,
+      [...childPrefix, 'rev-parse', '--absolute-git-dir'],
+      NESTED_ENV,
+    );
+    if (admin.code === 0) examined.add(admin.stdout.trimEnd());
+    const nested = await indexedHistory(anchor, child, opts, examined, NESTED_ENV);
     if (nested) return nested;
   }
   return null;

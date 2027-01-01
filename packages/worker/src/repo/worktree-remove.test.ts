@@ -367,6 +367,32 @@ describe('removeTaskWorktree and submodule history', () => {
     }
   });
 
+  it.each(['unpushed', 'pushed', 'tag'] as const)(
+    'checks a deinitialized submodule (%s)',
+    async (state) => {
+      const { root, wt } = await setupRepoWithWorktree();
+      const sub = await addWorktreeSubmodule(wt, state);
+      try {
+        const admin = (await git(path.join(wt, 'mod'), ['rev-parse', '--absolute-git-dir'])).trim();
+        await git(wt, ['submodule', 'deinit', '-f', 'mod']);
+        expect(await exists(path.join(wt, 'mod/.git'))).toBe(false);
+        const db = mkDb({ worktreePath: wt, worktreeBranch: 'feat' }, root);
+        const result = await removeTaskWorktree(db, 'task1');
+        expect(result.removed).toBe(state !== 'unpushed');
+        if (state === 'unpushed') {
+          expect(
+            await git(root, [`--git-dir=${admin}`, '--work-tree=.', 'cat-file', '-t', sub.sha]),
+          ).toBe('commit\n');
+          await git(wt, ['rm', '--cached', 'mod']);
+          expect((await removeTaskWorktree(db, 'task1')).removed).toBe(false);
+        }
+      } finally {
+        await sub.cleanup();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('keeps the worktree and branch while a submodule holds an unpushed commit', async () => {
     const { root, wt } = await setupRepoWithWorktree();
     const sub = await addWorktreeSubmodule(wt, 'unpushed');

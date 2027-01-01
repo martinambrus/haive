@@ -1,5 +1,10 @@
 import { resolve } from 'node:path';
-import { openDirNoFollow, readdirNoFollow, readFileNoFollow } from '@haive/shared/fs-safe';
+import {
+  lstatNoFollow,
+  openDirNoFollow,
+  readdirNoFollow,
+  readFileNoFollow,
+} from '@haive/shared/fs-safe';
 import { gitRun } from './git-exec.js';
 import { NESTED_ENV } from './nested-repository.js';
 
@@ -44,12 +49,17 @@ export async function unretainedAdminHistory(
   root: string,
   admin: string,
   tagsRetain: boolean,
+  examined?: ReadonlySet<string>,
 ): Promise<string | null> {
-  const pending = [`${admin}/modules`];
+  const modules = `${admin}/modules`;
+  const entry = await lstatNoFollow(root, modules, { strict: true });
+  if (!entry) return null;
+  if (entry.kind !== 'directory') return unreadable;
+  const pending = [modules];
   while (pending.length) {
     const rel = pending.pop()!;
     const entries = await readdirNoFollow(root, rel, listing);
-    if (!entries) continue;
+    if (!entries) return unreadable;
     if (!entries.some((entry) => entry.name === 'HEAD' && entry.isFile())) {
       for (const entry of entries) {
         if (!entry.isDirectory()) return unreadable;
@@ -57,6 +67,8 @@ export async function unretainedAdminHistory(
       }
       continue;
     }
+    if (entries.some((child) => child.name === 'modules')) pending.push(`${rel}/modules`);
+    if (examined?.has(resolve(root, rel))) continue;
     // core.worktree may point at a directory the interrupted removal already deleted.
     const held = await openDirNoFollow(root, rel);
     try {
@@ -69,7 +81,6 @@ export async function unretainedAdminHistory(
     } finally {
       await held.close();
     }
-    pending.push(`${rel}/modules`);
   }
   return null;
 }
