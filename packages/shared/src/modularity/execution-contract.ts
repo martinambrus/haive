@@ -7,7 +7,7 @@ const moduleTargetId = z
   .string()
   .max(128)
   .regex(new RegExp(`^module\\.${MODULE_ID_PATTERN_SOURCE}\\.[a-z0-9][a-z0-9_-]*$`));
-const moduleLocalId = z
+export const modulePredicateIdSchema = z
   .string()
   .max(128)
   .regex(new RegExp(`^module\\.${MODULE_ID_PATTERN_SOURCE}\\.[a-z0-9_-]+$`));
@@ -26,7 +26,7 @@ export const executionContractSchema = z.strictObject({
         id,
         firstStepId: id,
         lastStepId: id,
-        predicateId: moduleLocalId,
+        predicateId: modulePredicateIdSchema,
         args: z.record(z.string(), json),
         /** Select the false branch of the same durable predicate decision. Omitted means true. */
         when: z.boolean().optional(),

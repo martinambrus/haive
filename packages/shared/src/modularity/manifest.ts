@@ -376,6 +376,7 @@ export type ModuleTaskTab = z.infer<typeof moduleTaskTabSchema>;
 /** Only register ids that readers can resolve back to the same module and local step. */
 export function moduleStepId(moduleId: string, localId: string): string | null {
   const id = `module.${moduleId}.${localId}`;
+  if (id.length > STEP_ID_MAX_LENGTH) return null;
   const parsed = parseStepId(id);
   return parsed?.kind === 'module' && parsed.moduleId === moduleId && parsed.localId === localId
     ? id
@@ -422,7 +423,7 @@ export const moduleManifestSchema = z
     { message: 'every widget endpoint must be /m/<id> or start with /m/<id>/', path: ['pages'] },
   )
   .refine((m) => (m.composableSteps ?? []).every((s) => moduleStepId(m.id, s.stepId) !== null), {
-    message: 'composable step ids must be local and start with a lowercase letter or digit',
+    message: `composable step ids must be local, start with a lowercase letter or digit and fit ${STEP_ID_MAX_LENGTH} characters after namespacing`,
     path: ['composableSteps'],
   })
   .refine((m) => isUnique((m.composableSteps ?? []).map((s) => s.stepId)), {
@@ -454,8 +455,7 @@ export const moduleManifestSchema = z
       });
     });
     for (const localId of Object.keys(m.miningSeats ?? {})) {
-      const stored = moduleStepId(m.id, localId);
-      if (stored === null || stored.length > STEP_ID_MAX_LENGTH) {
+      if (moduleStepId(m.id, localId) === null) {
         ctx.addIssue({
           code: 'custom',
           message: `mining seats step "${localId}" must be a local step id fitting ${STEP_ID_MAX_LENGTH} characters after namespacing`,

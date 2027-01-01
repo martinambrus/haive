@@ -1,5 +1,7 @@
-import { isCoreStepId } from './contracts.js';
-import type { ExecutionPredicateDeclaration } from './execution-contract.js';
+import {
+  modulePredicateIdSchema,
+  type ExecutionPredicateDeclaration,
+} from './execution-contract.js';
 
 /** Default export of a module's ./execution-predicates: local ids and schemas only.
  * Share each schema object with ./steps; never import the step graph here. */
@@ -25,9 +27,9 @@ export function moduleExecutionPredicates(
       typeof declaration.argsSchema?.safeParse !== 'function'
     )
       throw new Error(`Module ${moduleId} execution-predicates must be schema-only declarations`);
-    if (typeof declaration.id !== 'string' || !isCoreStepId(declaration.id))
+    const id = `module.${moduleId}.${String(declaration.id)}`;
+    if (typeof declaration.id !== 'string' || !modulePredicateIdSchema.safeParse(id).success)
       throw new Error(`Module ${moduleId} invalid local predicate id ${String(declaration.id)}`);
-    const id = `module.${moduleId}.${declaration.id}`;
     if (predicates.has(id)) throw new Error(`Module ${moduleId} duplicate predicate ${id}`);
     predicates.set(id, { argsSchema: declaration.argsSchema });
   }

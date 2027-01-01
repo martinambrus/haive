@@ -1,6 +1,12 @@
 import type { Redis } from 'ioredis';
 import { describe, expect, it } from 'vitest';
-import { MODULES_LOADED_WORKER_KEY, parseStepId } from '@haive/shared/modularity';
+import { schema } from '@haive/database';
+import {
+  MODULE_ID_MAX_LENGTH,
+  MODULES_LOADED_WORKER_KEY,
+  parseStepId,
+  STEP_ID_MAX_LENGTH,
+} from '@haive/shared/modularity';
 import {
   publishWorkerBootReport,
   registerModuleSteps,
@@ -51,6 +57,25 @@ describe('module step ids at registration', () => {
       localId: '1_x-y',
     });
   });
+
+  it.each(['x', 'm'.repeat(MODULE_ID_MAX_LENGTH)])(
+    'counts the namespace of %s against the storage limit',
+    (id) => {
+      expect(schema.taskSteps.stepId.getSQLType()).toBe(`varchar(${STEP_ID_MAX_LENGTH})`);
+      const prefix = `module.${id}.`;
+      const localId = 'a'.repeat(STEP_ID_MAX_LENGTH - prefix.length);
+      const entry = {
+        packageName: `@haive/module-${id}`,
+        manifest: { id, name: 'Fixture', version: '1', schemaVersion: 1 },
+      };
+      expect(load({ ...entry, steps: [step(localId)] })[0]!.stepIds).toEqual([prefix + localId]);
+      const registry = new StepRegistry();
+      expect(() =>
+        registerModuleSteps(registry, [{ ...entry, steps: [step(localId + 'a')] }]),
+      ).toThrow(`Module ${id} step "${localId}a" is not a valid local step id`);
+      expect(registry.all()).toEqual([]);
+    },
+  );
 });
 
 describe('module task type seeds at load', () => {

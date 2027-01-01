@@ -5,12 +5,12 @@ import type { Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import {
-  isCoreStepId,
   isModuleStepId,
   MODULE_RUNTIME_REASON_MAX,
   MODULES_LOADED_WORKER_KEY,
   moduleManifestSchema,
   modulePackageId,
+  modulePredicateIdSchema,
   moduleStepId,
   moduleExecutionPredicates,
   type ModuleExecutionPredicates,
@@ -146,7 +146,7 @@ export function registerModuleSteps(
       for (const [predicateId, predicate] of Object.entries(def.guardPredicates ?? {})) {
         const id = namespaced(moduleId, predicateId);
         if (
-          !isCoreStepId(predicateId) ||
+          !modulePredicateIdSchema.safeParse(id).success ||
           predicates.has(id) ||
           typeof predicate.evaluate !== 'function' ||
           typeof predicate.argsSchema?.safeParse !== 'function'
