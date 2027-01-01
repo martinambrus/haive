@@ -1,6 +1,6 @@
 # CLI adapter system
 
-`packages/worker/src/cli-adapters/base-adapter.ts` defines `BaseCliAdapter`. Implemented adapters: `claude-code`, `codex`, `gemini`, `amp`, `zai`, `antigravity`, `ollama`, `muse`, `grok`, `openrouter`. Each declares `supportsSubagents`, `supportsCliAuth`, `supportsMcp`, `supportsPlugins`, `defaultAuthMode` (`subscription` or `api_key`), and `apiKeyEnvName`. `supportsSteering` defaults to false; the Claude-family adapters (`claude-code`, `zai`, `ollama`, `muse`, `openrouter`) override it to true, and so do `amp` and `codex` — codex only through its app-server, and only once that is verified for the task (`steeringTransportReady`) — see [Steering](steering.md).
+`packages/worker/src/cli-adapters/base-adapter.ts` defines `BaseCliAdapter`. Implemented adapters: `claude-code`, `codex`, `gemini`, `amp`, `zai`, `antigravity`, `ollama`, `muse`, `grok`, `openrouter`, `muse-code`. Each declares `supportsSubagents`, `supportsCliAuth`, `supportsMcp`, `supportsPlugins`, `defaultAuthMode` (`subscription` or `api_key`), and `apiKeyEnvName`. `supportsSteering` defaults to false; the Claude-family adapters (`claude-code`, `zai`, `ollama`, `muse`, `openrouter`) override it to true, and so do `amp` and `codex` — codex only through its app-server, and only once that is verified for the task (`steeringTransportReady`) — see [Steering](steering.md).
 
 The prompt lists project MCP servers that the selected CLI can register. Codex and Grok accept
 only stdio entries with a string `command`. Registration and the prompt both use `isStdioMcpServer`
@@ -720,7 +720,7 @@ inputs; the versioned subprocess fixtures contain measured output.
 ## Native Muse Code availability and defaults
 
 `muse-code` is a compatibility floor: its enum, schema, public DTO and catalog metadata are
-registered, while adapter execution, MCP, plugins, LSP and agent definitions
+registered with a native execution adapter; MCP, plugins, LSP and agent definitions
 remain unsupported. The legacy `muse` catalog and adapter retain their behavior and effort scale.
 Native Muse Code has its own shipped-help effort vocabulary, ordered
 `none|minimal|low|medium|high|xhigh|max|ultra`, with `high` as Haive's explicit default.
@@ -753,12 +753,12 @@ refusal (`MuseCodeUnavailableError`) as a terminal CLI failure and resumes the s
 retrying for an unstarted invocation. A started redelivery throws the refusal and its queue job
 fails, but nothing records the refusal on the run: recovery ends it later with the generic lost-run
 message. Provider and task read errors rethrow for queue retry; a failed read of the gate's own
-settings still counts as a refusal, because the gate fails closed. Neither path is reachable while
-`muse-code` has no adapter, and both must be closed before one is registered. Dead-task
+settings still counts as a refusal, because the gate fails closed. Test and login-create jobs also check the persisted provider owner against the fresh gate
+before secrets, image preparation or containers. Their gate refusal is typed; login and auth
+probe commands remain unsupported pending U4. Dead-task
 cancellation wins before that check. Remembered task and recap
 choices return a null provider ID when gated. Fix-round options and submissions use the same gate,
-even when an adapter is registered. Persona attribution names no fallback for an explicit pick
-without an adapter. Malformed stored acceptance lists read as an empty, repairable list in
+even when an adapter is registered. Persona attribution names no fallback for an explicit gated pick and excludes gated implicit candidates. Malformed stored acceptance lists read as an empty, repairable list in
 the admin editor; writes still validate the UUID array.
 
 `defaultCliArgs: ['--contributor-mode', 'off']` is new-row metadata, persisted in
@@ -844,3 +844,38 @@ schema-derived fixtures are claimed. Failure/cancel tests are explicitly synthet
 mutations of measured envelopes. The MSP export describes a different protocol;
 schema-only fields stay unknown. Native Muse tool/read coverage is `none`, including
 backfill; U3b registers no adapter and leaves provider activation to later units.
+
+## Native Muse Code execution adapter (U5)
+
+`MuseCodeAdapter` runs the native `muse` binary and selects `muse-code-jsonl` for both
+executor and sequential collection. It agrees with the catalog: subscription by default,
+`META_API_KEY` for key rows (required before building), `muse-spark-1.2`, and the eight-level
+effort scale with `high` as default. An explicit effort wins over the row; invalid levels
+refuse. Keys stay in the environment, never command arguments or build-error messages.
+
+Argv starts with `exec`, then normalized persisted row arguments, then base flags and prompt
+delivery. The existing base merge removes exact duplicate flags/pairs and gives base flags
+last-value precedence. Contributor mode comes only from the editable row arguments; omitted
+and explicitly empty arrays add nothing. Large prompts use `deliverPrompt` and `--prompt-file`
+with a UTF-8 byte threshold. Model and effort use `--model` and `--reasoning-effort`.
+
+Captured exec help supports the noninteractive controls `--approval-mode never`,
+`--approval-judge off`, `--disable-request-user-input` and `--disable-reminders`; U5 selects
+those. It does not enable `--disable-sandbox` (nested sandbox behavior is unmeasured), `--yolo`
+or `--trust-workspace`. Workspace trust awaits U7 startup-source protection. Native children,
+plugins, MCP, LSP, all-tools-off and steering capabilities remain false. Mining tool denials,
+summary tools-off requests and transport policies refuse rather than claim a bounded run.
+No login command, auth mount change or default egress domains are added: U4/U6 own those.
+Both administrative gates retain their off defaults; registration does not grant access.
+
+Sequential emulation is test-only today and reuses the native collector and budget accounting.
+No production subagent dispatch input is introduced. Composed-LSP adoption still admits only
+`claude-code`, so Muse cannot adopt it regardless of registration.
+
+Failure interpretation bypasses text heuristics for native Muse. Exit 2 identifies invalid
+invocation; incomplete/missing terminal and synthetic failed terminal diagnoses come from the
+U3b collector. Exit zero does not establish that repository tests passed. Kill exits keep partial
+usage and use existing cancellation/timeout handling. Captured records do not establish auth,
+allowance/rate-limit, transient server or content-refusal classes; these stay unclassified,
+including diagnostics that happen to contain those words. Failed/cancelled terminal envelopes
+remain synthetic controls, not measured provider error-code evidence.
