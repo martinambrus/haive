@@ -438,6 +438,8 @@ be read.
 
 The spec audit (04a) sets `incomplete: true` for unreadable, repaired or mixed reports and keeps recovered findings. 05a shows the warning and waits for a person before gate 1, even on a revise round.
 
+The code simplifier (07a) sets `incomplete: true` when its simplifier or fixup report cannot be read, and keeps going: the edits stay in the worktree for the later review steps, and task history says the report could not be read rather than that nothing needed changing. Test management (08b) sets `incomplete: true` for an unreadable tester report and keeps it across that step's fix passes. Gate 2 shows the test row as a warning with its default unchanged, and the commit verification stamp reads an incomplete pass as `not_run`.
+
 ## Discovery and requirements data roles
 
 `haive.discovery@1` (03) declares `{summary: string, relevantKbIds: string[], source?: string}`.
