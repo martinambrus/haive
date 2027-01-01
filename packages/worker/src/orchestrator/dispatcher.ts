@@ -426,25 +426,31 @@ export async function resolveTaskDispatch(
   personaBudget = MAX_PERSONA_BODY_BYTES,
 ): Promise<DispatchPlan> {
   const availableProviders: CliProviderRecord[] = [];
+  // A saved pick the composed lock skips never runs, so passing it on lets resolveDispatch record
+  // the skip and go on with an allowed CLI, whatever its own access or adapter would have said.
+  const savedPickSkipped = async (): Promise<boolean> => {
+    if (!req.savedPreference) return false;
+    const { composedProviderIds } = await lspDispatchState(db, taskId, [], false);
+    const preferred = resolvePreferredProvider({
+      ...req,
+      composedLspProviderIds: composedProviderIds,
+    });
+    return preferred.kind === 'use' && preferred.skipped !== null;
+  };
   for (const provider of req.providers) {
     if (provider.name === 'muse-code') {
       try {
         await assertMuseCodeDispatchAvailable(db, taskId, provider.id);
       } catch (err) {
-        if (provider.id === req.preferredProviderId) throw err;
+        if (provider.id !== req.preferredProviderId) continue;
+        if (!(await savedPickSkipped())) throw err;
+        availableProviders.push(provider);
         continue;
       }
     }
     if (!cliAdapterRegistry.has(provider.name)) {
       if (provider.id === req.preferredProviderId) {
-        const { composedProviderIds } = req.savedPreference
-          ? await lspDispatchState(db, taskId, [], false)
-          : { composedProviderIds: null };
-        const preferred = resolvePreferredProvider({
-          ...req,
-          composedLspProviderIds: composedProviderIds,
-        });
-        if (preferred.kind === 'use' && preferred.skipped) {
+        if (await savedPickSkipped()) {
           availableProviders.push(provider);
           continue;
         }
