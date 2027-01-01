@@ -20,8 +20,7 @@ export function hasAnyKey(
 }
 
 /**
- * Parse an agent's raw step output into its validated shape, or null when the output
- * holds no such shape.
+ * Select an agent's last matching report, or null when the output holds no such shape.
  *
  * Agents fence JSON they did not author: a reviewer quotes `composer.json` as evidence,
  * an adversary fences its JSON exploit payload as proof, a validator shows the config it
@@ -30,8 +29,9 @@ export function hasAnyKey(
  * takes the LAST one `accept` approves, because the agent prompts all say "when finished
  * emit ONE JSON object": the answer is what it finishes with.
  *
- * `accept` must both shape-guard (see hasAnyKey) and schema-validate; returning null
- * rejects that candidate and moves on to the next.
+ * Use `accept` to identify the report by its keys (see hasAnyKey). Validate the schema
+ * after selection. Returning null for a malformed final report inside `accept` would
+ * leave an earlier clean draft in its place.
  *
  * The second argument tells the guard whether the parser repaired this candidate.
  * A repaired list can preserve real edits even when an empty one proves nothing.

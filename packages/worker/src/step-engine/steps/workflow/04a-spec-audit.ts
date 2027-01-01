@@ -120,10 +120,6 @@ function parseSpecAuditReport(raw: unknown): SpecAuditApply {
   return { findings, ...(incomplete ? { incomplete: true } : {}) };
 }
 
-export function parseSpecAuditFindings(raw: unknown): AuditFinding[] {
-  return parseSpecAuditReport(raw).findings;
-}
-
 export const specAuditStep: StepDefinition<SpecAuditDetect, SpecAuditApply> = {
   metadata: {
     id: '04a-spec-audit',
