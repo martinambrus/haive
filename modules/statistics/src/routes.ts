@@ -45,6 +45,7 @@ import {
   summarizeThroughput,
   summarizeVerificationStamps,
   TASK_CLASSES,
+  type RawTokenTotals,
   type ThroughputRun,
   type UnusedToolingRow,
   typesForClass,
@@ -335,14 +336,10 @@ async function effortOver(
  *  The order matters: codex and gemini report `input` INCLUSIVE of the cached prefix, so
  *  adding raw fields across providers and normalising once at the end mixes two different
  *  definitions of the same column. See `sumNormalizedTokens`. */
-function toRawTotals(
-  p: Pick<
-    TaskProviderUsage,
-    'provider' | 'inputTokens' | 'outputTokens' | 'cacheReadTokens' | 'cacheCreationTokens'
-  > & { outputUnknownRuns?: number },
-) {
+function toRawTotals(p: TaskProviderUsage): RawTokenTotals {
   return {
-    provider: p.provider,
+    provider: p.costBasis === 'unknown' ? null : p.provider,
+    storedTotal: p.storedTotal,
     inputTokens: p.inputTokens,
     outputTokens: p.outputTokens,
     outputUnknownRuns: p.outputUnknownRuns,
@@ -366,7 +363,10 @@ function normalizeBreakdown(breakdown: TaskProviderUsage[]) {
  *  codex at 45.8% cached where it is really 84.6%, because codex counts the cached prefix
  *  inside `input` and the rest of the providers do not. */
 function providerTokens(breakdown: TaskProviderUsage[]) {
-  return breakdown.map((p) => ({ ...p, tokens: normalizeTokens(toRawTotals(p)) }));
+  return breakdown.map((p) => {
+    const { storedTotal: _storedTotal, ...usage } = p;
+    return { ...usage, tokens: normalizeTokens(toRawTotals(p)) };
+  });
 }
 
 interface DayAccumulator {
@@ -377,8 +377,9 @@ interface DayAccumulator {
   /** Per provider, because the cache-inclusive reporters must be normalised BEFORE the
    *  providers are added together. */
   tokensByProvider: Map<
-    string,
+    string | null,
     {
+      storedTotal: number;
       inputTokens: number;
       outputTokens: number | null;
       outputUnknownRuns: number;
@@ -831,6 +832,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         inputTokens: sql<number>`coalesce((${tu} ->> 'inputTokens')::numeric, 0)::bigint`,
         cacheReadTokens: sql<number>`coalesce((${tu} ->> 'cacheReadTokens')::numeric, 0)::bigint`,
         cacheCreationTokens: sql<number>`coalesce((${tu} ->> 'cacheCreationTokens')::numeric, 0)::bigint`,
+        storedTotal: sql<number>`coalesce((${tu} ->> 'totalTokens')::double precision, 0)`,
         reportedOutputTokens: sql<number | null>`(${tu} ->> 'outputTokens')::double precision`,
         outputUnknown: outputUnknownRowSql(tu),
         apiMs: schema.cliInvocations.apiDurationMs,
@@ -874,14 +876,16 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         wallMs: row.endedAt ? row.endedAt.getTime() - row.startedAt.getTime() : null,
         apiMs: row.apiMs,
       });
-      const provider = row.provider ?? NO_PROVIDER_LABEL;
+      const provider = row.provider;
       const t = d.tokensByProvider.get(provider) ?? {
+        storedTotal: 0,
         inputTokens: 0,
         outputTokens: null as number | null,
         outputUnknownRuns: 0,
         cacheReadTokens: 0,
         cacheCreationTokens: 0,
       };
+      t.storedTotal += Number(row.storedTotal) || 0;
       t.inputTokens += Number(row.inputTokens) || 0;
       if (row.reportedOutputTokens !== null)
         t.outputTokens = (t.outputTokens ?? 0) + Number(row.reportedOutputTokens);
@@ -1225,6 +1229,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
           stepId: schema.taskSteps.stepId,
           provider: schema.cliProviders.name,
           inputTokens: tokenSumSql(tu, 'inputTokens'),
+          storedTotal: tokenSumSql(tu, 'totalTokens'),
           outputTokens: outputTokensSumSql(tu),
           outputUnknownRuns: outputUnknownRunsSql(tu),
           cacheReadTokens: tokenSumSql(tu, 'cacheReadTokens'),
@@ -1279,19 +1284,20 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       });
     }
 
-    // Normalise before summing because raw input has two definitions. Deleted providers
-    // use the same unknown-provider convention as /summary and /timeline.
-    const rawByStep = new Map<string, ReturnType<typeof toRawTotals>[]>();
+    // Normalise before summing because raw input has two definitions. Keep the null
+    // provider distinct so its stored total is used as on /summary and /timeline.
+    const rawByStep = new Map<string, RawTokenTotals[]>();
     for (const r of tokenRows) {
       const list = rawByStep.get(r.stepId);
-      const raw = toRawTotals({
-        provider: r.provider ?? NO_PROVIDER_LABEL,
+      const raw = {
+        provider: r.provider,
+        storedTotal: Number(r.storedTotal) || 0,
         inputTokens: Number(r.inputTokens) || 0,
         outputTokens: r.outputTokens === null ? null : Number(r.outputTokens),
         outputUnknownRuns: Number(r.outputUnknownRuns) || 0,
         cacheReadTokens: Number(r.cacheReadTokens) || 0,
         cacheCreationTokens: Number(r.cacheCreationTokens) || 0,
-      });
+      };
       if (list) list.push(raw);
       else rawByStep.set(r.stepId, [raw]);
     }

@@ -20,10 +20,10 @@ import { inputIncludesCache } from '../cli-providers/model-pricing.js';
  * inclusive providers' `input` contains the cache READ and nothing else.
  */
 export interface RawTokenTotals {
-  /** CliProviderName. An unknown or missing provider is treated as EXCLUSIVE — the shape
-   *  every provider but two uses, and the reading that under-reports the cache ratio rather
-   *  than inventing cache hits that were never reported. */
+  /** Without a stored total, unknown providers retain the exclusive-input fallback. */
   provider?: string | null;
+  /** A deleted provider loses its input convention, but its recorded total survives. */
+  storedTotal?: number;
   inputTokens: number;
   /** null: no run in the group reported an output (unknown is never 0). */
   outputTokens: number | null;
@@ -42,11 +42,10 @@ export interface NormalizedTokens {
   outputUnknownRuns: number;
   cacheReadTokens: number;
   cacheCreationTokens: number;
-  /** freshInput + output + cacheRead + cacheCreation, over the known buckets only. Comparable
-   *  across providers, which a raw sum of the reported fields is not. */
+  /** Sum of the known buckets, using the recorded total when the input convention is lost. */
   totalTokens: number;
   /** cacheRead / (freshInput + cacheRead): the share of the PROMPT side served from cache.
-   *  null when there was no prompt side at all — 0% and "nothing to measure" are different
+   *  Only providers with a known split contribute. Null and 0% are different
    *  claims and a KPI tile must not render them the same way. */
   cacheHitRatio: number | null;
   /** cacheCreation / (cacheCreation + cacheRead): the share of CACHED traffic that was
@@ -75,23 +74,30 @@ export function normalizeTokens(raw: RawTokenTotals): NormalizedTokens {
   const outputTokens = raw.outputTokens === null ? null : nonNegative(raw.outputTokens);
   const cacheReadTokens = nonNegative(raw.cacheReadTokens);
   const cacheCreationTokens = nonNegative(raw.cacheCreationTokens);
+  const storedTotal =
+    raw.provider === null && raw.storedTotal !== undefined ? nonNegative(raw.storedTotal) : null;
+  const cachedSide = cacheCreationTokens + cacheReadTokens;
 
+  // The missing-provider group can mix both conventions. Its recorded total less the
+  // other buckets keeps the bar additive without interpreting the raw input column.
   // Floored at 0: a provider that reports slightly less input than cache-read (rounding, or a
   // partial usage record) must not produce a negative "fresh" figure that then subtracts from
   // a cross-provider total.
-  const freshInputTokens = inputIncludesCache(raw.provider)
-    ? Math.max(0, input - cacheReadTokens)
-    : input;
+  const freshInputTokens =
+    storedTotal !== null
+      ? Math.max(0, storedTotal - (outputTokens ?? 0) - cachedSide)
+      : inputIncludesCache(raw.provider)
+        ? Math.max(0, input - cacheReadTokens)
+        : input;
 
-  const promptSide = freshInputTokens + cacheReadTokens;
-  const cachedSide = cacheCreationTokens + cacheReadTokens;
+  const promptSide = storedTotal === null ? freshInputTokens + cacheReadTokens : 0;
   return {
     freshInputTokens,
     outputTokens,
     outputUnknownRuns: nonNegative(raw.outputUnknownRuns),
     cacheReadTokens,
     cacheCreationTokens,
-    totalTokens: freshInputTokens + (outputTokens ?? 0) + cacheReadTokens + cacheCreationTokens,
+    totalTokens: storedTotal ?? freshInputTokens + (outputTokens ?? 0) + cachedSide,
     cacheHitRatio: promptSide > 0 ? cacheReadTokens / promptSide : null,
     cacheWriteShare: cachedSide > 0 ? cacheCreationTokens / cachedSide : null,
   };
@@ -108,8 +114,17 @@ export function sumNormalizedTokens(rows: RawTokenTotals[]): NormalizedTokens {
   let outputUnknownRuns = 0;
   let cacheReadTokens = 0;
   let cacheCreationTokens = 0;
+  let totalTokens = 0;
+  let promptSide = 0;
+  let hits = 0;
   for (const row of rows) {
     const n = normalizeTokens(row);
+    totalTokens += n.totalTokens;
+    // Both sides of the ratio must cover exactly the same measurable prompts.
+    if (n.cacheHitRatio !== null) {
+      promptSide += n.freshInputTokens + n.cacheReadTokens;
+      hits += n.cacheReadTokens;
+    }
     freshInputTokens += n.freshInputTokens;
     if (n.outputTokens !== null) {
       outputTokens += n.outputTokens;
@@ -119,7 +134,6 @@ export function sumNormalizedTokens(rows: RawTokenTotals[]): NormalizedTokens {
     cacheReadTokens += n.cacheReadTokens;
     cacheCreationTokens += n.cacheCreationTokens;
   }
-  const promptSide = freshInputTokens + cacheReadTokens;
   const cachedSide = cacheCreationTokens + cacheReadTokens;
   return {
     freshInputTokens,
@@ -127,8 +141,8 @@ export function sumNormalizedTokens(rows: RawTokenTotals[]): NormalizedTokens {
     outputUnknownRuns,
     cacheReadTokens,
     cacheCreationTokens,
-    totalTokens: freshInputTokens + outputTokens + cacheReadTokens + cacheCreationTokens,
-    cacheHitRatio: promptSide > 0 ? cacheReadTokens / promptSide : null,
+    totalTokens,
+    cacheHitRatio: promptSide > 0 ? hits / promptSide : null,
     cacheWriteShare: cachedSide > 0 ? cacheCreationTokens / cachedSide : null,
   };
 }
