@@ -78,3 +78,35 @@ it('stays unready if a successful connect does not establish membership', async 
   expect(await ensureDdevRegistryCache()).toBe(false);
   expect(h.exec).toHaveBeenCalled();
 });
+
+// Hold creation so a second caller arrives while the first attempt is in flight.
+it.each([false, true])('shares a concurrent registry creation (fail=%s)', async (fail) => {
+  vi.stubEnv('SANDBOX_NETWORK', '');
+  let release!: () => void;
+  let started!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const creating = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  h.exec.mockImplementation(async (_bin: string, args: string[]) => {
+    if (args[0] === 'run') {
+      started();
+      await held;
+      if (fail) throw new Error('create failed');
+    }
+    return { stdout: '', stderr: '' };
+  });
+  const { ensureDdevRegistryCache } = await import('../src/sandbox/ddev-runner.js');
+  const first = ensureDdevRegistryCache();
+  await creating;
+  const second = ensureDdevRegistryCache();
+  release();
+  expect(await Promise.all([first, second])).toEqual([!fail, !fail]);
+  expect(h.exec.mock.calls.filter(([, args]) => args[0] === 'run')).toHaveLength(1);
+  expect(h.exec.mock.calls.filter(([, args]) => args[0] === 'rm')).toHaveLength(1);
+  h.exec.mockClear().mockResolvedValue({ stdout: '', stderr: '' });
+  expect(await ensureDdevRegistryCache()).toBe(true);
+  expect(h.exec.mock.calls.filter(([, args]) => args[0] === 'run')).toHaveLength(fail ? 1 : 0);
+});

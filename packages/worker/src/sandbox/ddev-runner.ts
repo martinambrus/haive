@@ -982,6 +982,7 @@ const DDEV_REGISTRY_CONTAINER = `${dashPrefix()}ddev-registry`;
 const DDEV_REGISTRY_VOLUME = volumeName(SHARED_VOLUME.ddevRegistryCache);
 const DDEV_REGISTRY_PORT = 5000;
 let registryCacheReady = false;
+let registryCacheInFlight: Promise<boolean> | null = null;
 
 /** In-cluster URL the runners point their nested dockerd at; resolved by container
  *  name on the internal sandbox network (both the runner and the mirror join it). */
@@ -1035,8 +1036,17 @@ async function containerRunning(name: string): Promise<boolean> {
  *  registry-1.docker.io, then connected to the INTERNAL sandbox network so each
  *  egress-less runner resolves it by name. Best-effort — logs and returns on failure;
  *  the runner then just pulls direct from Docker Hub (today's behavior). */
-export async function ensureDdevRegistryCache(): Promise<boolean> {
-  if (registryCacheReady) return true;
+export function ensureDdevRegistryCache(): Promise<boolean> {
+  if (registryCacheReady) return Promise.resolve(true);
+  if (registryCacheInFlight) return registryCacheInFlight;
+  const tracked = ensureDdevRegistryCacheUnlocked().finally(() => {
+    if (registryCacheInFlight === tracked) registryCacheInFlight = null;
+  });
+  registryCacheInFlight = tracked;
+  return tracked;
+}
+
+async function ensureDdevRegistryCacheUnlocked(): Promise<boolean> {
   try {
     // Adopt a mirror a prior worker (or --restart) already brought up — don't
     // rm+recreate a healthy one (it would briefly drop in-flight pulls; the cache
