@@ -72,7 +72,7 @@ beforeEach(() => {
 it.each([true, false])(
   'classifies IDE volume creation failure with timedOut=%s',
   async (timedOut) => {
-    const output = randomBytes(16).toString('hex');
+    const output = 'no space left on device';
     vi.mocked(defaultDockerRunner.volumeCreate).mockResolvedValueOnce({
       ok: false,
       stderr: output,
@@ -80,9 +80,9 @@ it.each([true, false])(
     });
     const result = await ensure(task).catch((err: Error) => err);
     expect(result).toBeInstanceOf(Error);
-    expect(String(result)).not.toContain(output);
+    expect(serializeError(result)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
     expect(String(result)).toContain('IDE volume');
-    expect(String(result)).toContain(timedOut ? 'timed out' : 'failed');
+    expect(String(result)).toContain(timedOut ? 'timed out' : output);
     expect(h.run).not.toHaveBeenCalled();
   },
 );

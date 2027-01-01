@@ -1,3 +1,4 @@
+import { serializeError } from '@haive/shared/logger';
 import { MCP_MARKER_READ_LIMIT } from '../src/sandbox/volume-file-reader.js';
 import { volumeReaderFiles } from './support/volume-reader.js';
 import { CODEX_AUTH_MAX_BYTES } from '../src/sandbox/codex-credentials.js';
@@ -656,15 +657,15 @@ describe('ensureTaskAuthVolumes', () => {
     'classifies task auth volume creation failure with timedOut=%s',
     async (timedOut) => {
       const runner = makeRunner();
-      const output = randomBytes(16).toString('hex');
+      const output = 'no space left on device';
       runner.volumeCreate = async () => ({ ok: false, stderr: output, timedOut });
       const result = await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-666', runner).catch(
         (err: Error) => err,
       );
       expect(result).toBeInstanceOf(Error);
-      expect(String(result)).not.toContain(output);
+      expect(serializeError(result)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
       expect(String(result)).toContain('task auth volume');
-      expect(String(result)).toContain(timedOut ? 'timed out' : 'failed');
+      expect(String(result)).toContain(timedOut ? 'timed out' : output);
     },
   );
 

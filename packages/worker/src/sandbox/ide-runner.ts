@@ -231,7 +231,7 @@ async function ensureIdeVolume(name: string, task?: { db: Database; id: string }
   const created = await defaultDockerRunner.volumeCreate(name);
   if (!created.ok) {
     throw new ToolOutputError(
-      `Creating IDE volume ${name} ${created.timedOut ? 'timed out' : 'failed'}.`,
+      `Failed to create IDE volume ${name}: ${created.timedOut ? 'timed out' : created.stderr || 'unknown error'}`,
     );
   }
   return name;

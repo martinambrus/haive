@@ -1227,7 +1227,7 @@ async function makeTaskCopy(
   });
   if (!created.ok) {
     throw new ToolOutputError(
-      `Creating task auth volume ${taskVol} ${created.timedOut ? 'timed out' : 'failed'}.`,
+      `Failed to create task auth volume ${taskVol}: ${created.timedOut ? 'timed out' : created.stderr || 'unknown error'}`,
     );
   }
   warnedAuthCopies.delete(taskVol);
