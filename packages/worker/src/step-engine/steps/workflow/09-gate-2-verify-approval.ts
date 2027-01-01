@@ -1531,13 +1531,17 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           : []),
         ...(caCoverage ? ['', '## Coverage', `- ${caCoverage}`] : []),
       ].join('\n');
+      // A cut or partly unusable reply keeps what it recovered; say so rather than claim
+      // nothing could be read while the body lists findings.
       const incompleteDetail =
         cAudit.outputCompatible === false
           ? 'The stored audit output did not match its contract.'
-          : 'The audit reply could not be read. Retry the audit step.';
+          : cAudit.findings.length > 0
+            ? `${cAudit.findings.length} finding(s) recovered from a partial audit reply. Retry the audit step for a complete report.`
+            : 'The audit reply could not be read. Retry the audit step.';
       rows.push({
         label: 'Code audit (broad)',
-        // An unreadable reply holds the approval default. Partial coverage alone stays advisory.
+        // An unreadable or partial reply holds the approval default. Partial coverage alone stays advisory.
         status: cAudit.incomplete ? 'warn' : 'info',
         statusLabel: cAudit.incomplete ? 'INCOMPLETE' : caCoverage ? 'PARTIAL' : 'ADVISORY',
         detail: cAudit.incomplete

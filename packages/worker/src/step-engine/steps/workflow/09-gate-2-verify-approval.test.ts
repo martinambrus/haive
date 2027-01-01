@@ -2380,6 +2380,30 @@ describe('gate-2 verification results read from 08', () => {
     });
   });
 
+  it('counts the findings a partial audit reply recovered instead of calling it unreadable', async () => {
+    const output = {
+      audited: true,
+      incomplete: true,
+      findings: [{ severity: 'high', path: 'src/a.ts', issue: 'drops the row' }],
+      coverage: { listed: 1, total: 1, truncated: false },
+    };
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+      if (selectorId(id) === STEP_ROLES.codeAudit) return { output, outputCompatible: true };
+      if (selectorId(id) === '08-phase-5-verify')
+        return { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } };
+      return null;
+    });
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Code audit (broad)');
+    expect(row?.statusLabel).toBe('INCOMPLETE');
+    expect(row?.detail).toBe(
+      '1 finding(s) recovered from a partial audit reply. Retry the audit step for a complete report.',
+    );
+    expect(row?.body).toContain('drops the row');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+  });
+
   it.each(['08c-code-review', '08c2-code-audit'])(
     'shows malformed replacement %s as incomplete without a default approval',
     async (role) => {

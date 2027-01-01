@@ -151,8 +151,15 @@ function outcome(
   if (failedResult(step, output)) {
     return { message: 'Verification found failing checks.', tone: 'warning' };
   }
+  // A cut or partly unusable audit reply keeps the findings it recovered, so only an
+  // audit with none says the report could not be read.
   if (output.audited === true && output.incomplete === true) {
-    return { message: 'Audit incomplete. The report could not be read.', tone: 'warning' };
+    return {
+      message: found.length
+        ? `Audit incomplete; ${found.length} ${found.length === 1 ? 'finding' : 'findings'} recovered from a partial report.`
+        : 'Audit incomplete. The report could not be read.',
+      tone: 'warning',
+    };
   }
   if (
     output.reviewIncomplete === true ||

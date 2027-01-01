@@ -432,7 +432,9 @@ read the report without repair, as it does for the bypass stub. Repair can close
 truncated list before its first finding. A nonempty list must contain at least one
 entry with nonblank `issue` text. After repair, 08c2 keeps recovered findings and sets
 `incomplete: true` because later findings may be missing. A mixed list also sets the
-flag if any entry lacks nonblank `issue` text. 08c2 retains the object entries.
+flag if any entry lacks nonblank `issue` text. 08c2 retains the object entries. Gate 2
+and task history then count the recovered findings rather than say the report could not
+be read.
 
 ## Discovery and requirements data roles
 
