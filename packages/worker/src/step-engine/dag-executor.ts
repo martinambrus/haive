@@ -44,7 +44,7 @@ import {
   unregisteredGitlinks,
   unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
-import { and, asc, desc, eq, isNotNull, isNull, lt, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { schema, isUniqueViolation, type Database } from '@haive/database';
 import {
@@ -180,6 +180,7 @@ import {
 } from '@haive/shared/fs-safe';
 import { cleanupLevelWorktrees } from '../repo/dag-worktree-cleanup.js';
 import { withDagWorktree } from '../repo/dag-worktree-section.js';
+import { readUncommittedChanges } from '../repo/worktree-changes.js';
 import { ensureSandboxWritableTree } from '../repo/worktree-permissions.js';
 import { carryUntrackedForTask } from '../repo/carry-untracked.js';
 import { SANDBOX_WORKDIR } from '../sandbox/sandbox-runner.js';
@@ -319,6 +320,97 @@ async function checkIssueBranch(repo: string, dir: string, branch: string): Prom
   );
 }
 
+async function checkIssueAdoption(
+  pass: OwnedPass,
+  issue: DagIssueRow,
+  ctx: StepContext,
+  { worktreePath, branchName }: ReturnType<typeof issuePaths>,
+): Promise<void> {
+  const rel = relUnder(ctx.repoPath, worktreePath);
+  const dir = await lstatNoFollow(ctx.repoPath, rel, { strict: true, bigint: true });
+  if (dir?.kind !== 'directory') throw new Error('DAG worktree directory unavailable');
+  // The device number can change on remount. Cleanup keeps its stricter identity check
+  // and never uses an adoption record as permission to remove a checkout.
+  const checkout = {
+    issueId: issue.id,
+    issueKey: issue.issueKey,
+    branch: branchName,
+    worktreePath,
+    ino: String(dir.stats.ino),
+    birthtimeNs: String(dir.stats.birthtimeNs),
+  };
+  const history = await pass.db.query.taskEvents.findMany({
+    where: and(
+      eq(schema.taskEvents.taskId, ctx.taskId),
+      inArray(schema.taskEvents.eventType, [
+        'dag_issue.worktree_create',
+        'dag_issue.worktree_created',
+        'dag_issue.worktree_adopted',
+        'dag_issue.worktree_cleanup',
+      ]),
+    ),
+    columns: { eventType: true, payload: true },
+  });
+  const prior = history.filter(({ payload }) => payload?.branch === branchName);
+  const recorded = (type: string) =>
+    prior.some(
+      ({ eventType, payload }) =>
+        eventType === type &&
+        payload?.worktreePath === worktreePath &&
+        payload.issueKey === checkout.issueKey &&
+        payload.ino === checkout.ino &&
+        payload.birthtimeNs === checkout.birthtimeNs,
+    );
+  // After removal a redelivery has no authority over a replacement with the same name.
+  if (!prior.some(({ payload }) => payload?.removed === true)) {
+    if (
+      recorded('dag_issue.worktree_adopted') ||
+      (recorded('dag_issue.worktree_create') && recorded('dag_issue.worktree_created'))
+    )
+      return;
+
+    // Pre-journal coders can leave edits behind. Both resets supersede their runs
+    // but keep the step and title even when the issue loses its invocation pointer.
+    const coder = await pass.db.query.cliInvocations.findFirst({
+      where: and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        eq(schema.cliInvocations.taskStepId, pass.current.id),
+        eq(schema.cliInvocations.mode, 'dag_parallel'),
+        eq(schema.cliInvocations.agentTitle, issueAgentTitle(issue, 'Coder')),
+      ),
+      columns: { id: true },
+    });
+    if (coder) return;
+  }
+
+  // After the coder writes, the whole-tree commit cannot distinguish local edits from its work.
+  const changes = await readUncommittedChanges(worktreePath, 0);
+  if (changes?.count === 0) {
+    // Setup can leave untracked files even if the worker dies before publishing the path.
+    await ownedDagWrite(pass.db, pass.current.id, (tx) =>
+      tx.insert(schema.taskEvents).values({
+        taskId: ctx.taskId,
+        eventType: 'dag_issue.worktree_adopted',
+        payload: checkout,
+      }),
+    );
+    return;
+  }
+  const guidance = changes
+    ? 'It has uncommitted changes. Preserve any local work. Commit the changes or move the directory aside, then retry.'
+    : 'Cannot confirm that it is clean. Preserve any local work. Move the directory aside, then retry.';
+  const errorMessage =
+    `Cannot write to the DAG worktree at ${code(rel)} for issue ${code(issue.issueKey)}. ` +
+    guidance;
+  await ownedIssueWrite(pass.db, pass.current.id, issue.id, {
+    outcome: 'failed_unrecoverable',
+    errorMessage,
+    endedAt: new Date(),
+    updatedAt: new Date(),
+  });
+  throw new Error(errorMessage);
+}
+
 async function prepareIssueWorktree(
   pass: OwnedPass,
   issue: DagIssueRow,
@@ -339,12 +431,14 @@ async function createIssueWorktree(
   issue: DagIssueRow,
   ctx: StepContext,
   integration: IntegrationWorktree,
-  { worktreePath, branchName }: ReturnType<typeof issuePaths>,
+  paths: ReturnType<typeof issuePaths>,
 ): Promise<void> {
+  const { worktreePath, branchName } = paths;
   // Reclaim worktree metadata orphaned by a prior crash before (re)adding.
   await pruneWorktreesBeforeAdd(ctx.repoPath);
   if (await isWorktreeRegistered(ctx.repoPath, worktreePath)) {
     await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
+    await checkIssueAdoption(pass, issue, ctx, paths);
   } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
     const rel = relUnder(ctx.repoPath, worktreePath);
@@ -3862,9 +3956,9 @@ export async function resolveDagPhase(
         // hand, say): recreate it rather than send the coder into nothing.
         const own = issuePaths(ctx, integration, issue.issueKey);
         if (issue.worktreePath === own.worktreePath) {
-          if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath)))
+          if (await hasWorkspaceEntry(ctx.repoPath, relUnder(ctx.repoPath, own.worktreePath))) {
             await checkIssueBranch(ctx.repoPath, own.worktreePath, own.branchName);
-          else await prepareIssueWorktree({ db, current }, issue, ctx, integration);
+          } else await prepareIssueWorktree({ db, current }, issue, ctx, integration);
         }
         const issueSpec = await issueSpecText(specView, issue);
         // This path bypasses resolveLlmPhase's augmentation chain entirely, so the attachments

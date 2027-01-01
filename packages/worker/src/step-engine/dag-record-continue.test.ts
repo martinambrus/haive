@@ -33,6 +33,7 @@ import {
 } from '../queues/cli-exec/failure-class.js';
 import { StepSupersededError } from './step-ownership.js';
 import { resolveTaskDispatch } from '../orchestrator/dispatcher.js';
+import * as carry from '../repo/carry-untracked.js';
 import { gitRun } from '../repo/git-exec.js';
 import { recordLedgerEntry } from './task-ledger.js';
 import * as implementationChanges from './steps/workflow/_impl-changes.js';
@@ -220,7 +221,9 @@ function fixture(rows: Row[], review = false) {
   let fault: ((table: unknown, patch: Row) => void) | undefined;
   const checkpoints: string[] = [];
   const operations: { kind: 'lock' | 'write'; table: unknown }[] = [];
-  const history = vi.fn(async () => events);
+  const history = vi.fn(async (opts?: any) =>
+    events.filter((event) => !opts?.where || matches(opts.where, event)),
+  );
   const db: any = {
     transaction: async (fn: any) => {
       const snapshot = [...tables].map(([t, rs]) => [t, structuredClone(rs)] as const);
@@ -327,6 +330,7 @@ function fixture(rows: Row[], review = false) {
     insert: (table: unknown) => ({
       values: (v: Row) => {
         const apply = () => {
+          fault?.(table, v);
           const r = { id: `inv-${invocations.length}`, ...v };
           tables.get(table)!.push(r);
           return [r];
@@ -1286,9 +1290,23 @@ describe('DAG branches shadowed by tags', () => {
     await git('worktree', 'add', '-b', 'feature--B', adopted, integrationTip);
     const h = await startCoders();
     const shared = { ...h.rows[2], id: 'other', taskId: crypto.randomUUID() };
-    await taskFor([...h.rows, shared], 'running', h.events, [
+    const records = h.events.filter((e) => e.payload?.worktreePath === adopted);
+    expect.soft(records.map((e) => e.eventType)).toEqual(['dag_issue.worktree_adopted']);
+    const fake = await taskFor([...h.rows, shared], 'running', h.events, [
       { id: shared.taskId, status: 'running' },
     ]);
+    expect(fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({
+        eventType: 'dag_issue.worktree_cleanup',
+        payload: expect.objectContaining({
+          reason: 'cancelled',
+          worktreePath: adopted,
+          cause: 'unconfirmed_owner',
+          removed: false,
+          branchDeleted: false,
+        }),
+      }),
+    );
     const list = await git('worktree', 'list', '--porcelain');
     expect(list).not.toContain(h.rows[0]!.worktreePath);
     expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
@@ -1315,6 +1333,295 @@ describe('DAG branches shadowed by tags', () => {
   function freshIssue(key: string) {
     return issue(key, { outcome: 'pending', worktreePath: null, branchName: null });
   }
+
+  describe('DAG worktree adoption', () => {
+    async function existingCheckout() {
+      const dir = path.join(root, '.haive/worktrees/feature--A');
+      await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+      return dir;
+    }
+
+    it('refuses local edits before adoption and preserves both files', async () => {
+      const dir = await existingCheckout();
+      await writeFile(path.join(dir, 'earlier'), 'modified');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      const run = {
+        taskId: 'task',
+        taskStepId: 'step',
+        mode: 'dag_parallel',
+        agentTitle: 'A · Coder — A',
+        supersededAt: new Date(),
+      };
+      h.invocations.push(
+        { ...run, taskId: 'another-task' },
+        { ...run, taskStepId: 'another-step' },
+        { ...run, mode: 'cli' },
+        { ...run, agentTitle: 'B · Coder — B' },
+        { ...run, agentTitle: 'A · Reviewer — A' },
+      );
+      const refusal = /\.haive\/worktrees\/feature--A.*preserve.*commit.*move.*aside.*retry/i;
+      await expect(h.run()).rejects.toThrow(refusal);
+      expect(h.rows[0]).toMatchObject({
+        outcome: 'failed_unrecoverable',
+        errorMessage: expect.stringMatching(refusal),
+      });
+      expect(h.enqueued).toEqual([]);
+      expect(await git('-C', dir, 'status', '--porcelain')).toBe('M earlier\n?? local');
+      expect(await git('-C', dir, 'diff', '--cached', '--name-only')).toBe('');
+      expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('modified');
+      expect(await readFile(path.join(dir, 'local'), 'utf8')).toBe('untracked');
+      expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
+      expect(await git('rev-parse', 'HEAD')).toBe(integrationTip);
+    });
+
+    it('re-dispatches a killed coder with edits in its published pre-deploy checkout', async () => {
+      const dir = await existingCheckout();
+      const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+      h.ctx.repoPath = root;
+      await h.run();
+      await writeFile(path.join(dir, 'earlier'), 'partial');
+      Object.assign(h.invocations[0]!, {
+        startedAt: new Date(),
+        endedAt: new Date(),
+        exitCode: 137,
+      });
+      await h.run();
+      expect(h.enqueued).toHaveLength(2);
+      expect(await readFile(path.join(dir, 'earlier'), 'utf8')).toBe('partial');
+    });
+
+    async function acceptAndCheckCommits(retry: ReturnType<typeof fixture>) {
+      Object.assign(retry.invocations.at(-1)!, {
+        startedAt: new Date(),
+        endedAt: new Date(),
+        exitCode: 0,
+        parsedOutput: { issue_id: 'A', outcome: 'completed', files_modified: [] },
+      });
+      expect((await retry.run()).resolved).toBe(true);
+      expect(retry.rows[0]!.mergeStatus).toBe('clean');
+      for (const ref of ['refs/heads/feature--A', 'HEAD']) {
+        expect(await git('show', `${ref}:earlier`)).toBe('modified');
+        expect(await git('show', `${ref}:local`)).toBe('untracked');
+      }
+    }
+
+    it('keeps prior coder edits after the device number changes', async () => {
+      const first = fixture([freshIssue('A')]);
+      first.ctx.repoPath = root;
+      await first.run();
+      const dir = first.rows[0]!.worktreePath;
+      await writeFile(path.join(dir, 'earlier'), 'modified');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      const retry = fixture([freshIssue('A')]);
+      retry.ctx.repoPath = root;
+      for (const event of first.events) {
+        if (event.payload?.worktreePath === dir) event.payload.dev = '99999999';
+        retry.events.push(event);
+      }
+      await retry.run();
+      expect(retry.enqueued).toHaveLength(1);
+      await acceptAndCheckCommits(retry);
+    });
+
+    // A settled batch drops the published path on Retry. Exercise the real reset with
+    // UUIDs, then return the retained invocation and reopened issue to the executor fixture.
+    async function resetSettledIssue(h: ReturnType<typeof fixture>) {
+      const fake = createFakeDb({
+        tasks: schema.tasks,
+        taskSteps: schema.taskSteps,
+        cliInvocations: schema.cliInvocations,
+        taskStepAgentMinings: schema.taskStepAgentMinings,
+        taskDagPlans: schema.taskDagPlans,
+        taskDagLevels: schema.taskDagLevels,
+        taskDagIssues: schema.taskDagIssues,
+        dagAgentRuns: schema.dagAgentRuns,
+      });
+      const taskId = crypto.randomUUID();
+      const taskStepId = crypto.randomUUID();
+      const id = crypto.randomUUID();
+      const levelId = crypto.randomUUID();
+      fake.insert(schema.tasks, { id: taskId, orchestrationEpoch: 0 });
+      fake.insert(schema.taskSteps, {
+        id: taskStepId,
+        taskId,
+        stepId: 'custom.execute',
+        status: 'failed',
+        round: 0,
+        runSeq: 0,
+      });
+      const plan = fake.insert(schema.taskDagPlans, {
+        taskId,
+        executionBatch: { levelId, issueIds: [id], settledIssueIds: [id] },
+      });
+      fake.insert(schema.taskDagLevels, {
+        id: levelId,
+        dagPlanId: plan.id,
+        level: 0,
+        checkpointedAt: null,
+      });
+      const run = h.invocations[0]!;
+      const invocation = fake.insert(schema.cliInvocations, {
+        taskId,
+        taskStepId,
+        mode: run.mode,
+        agentTitle: run.agentTitle,
+        startedAt: new Date(),
+        endedAt: new Date(),
+        supersededAt: null,
+      });
+      fake.insert(schema.taskDagIssues, {
+        id,
+        taskId,
+        dagPlanId: plan.id,
+        level: 0,
+        issueKey: 'A',
+        title: 'A',
+        worktreePath: h.rows[0]!.worktreePath,
+        branchName: 'feature--A',
+        cliInvocationId: invocation.id,
+        outcome: 'failed_unrecoverable',
+        resolution: null,
+      });
+      await resetStepAndDownstream(
+        fake.db as never,
+        taskId,
+        'custom.execute',
+        0,
+        0,
+        false,
+        [],
+        null,
+      );
+      const reopened = fake.rows(schema.taskDagIssues)[0]!;
+      expect(reopened).toMatchObject({
+        outcome: 'pending',
+        worktreePath: null,
+        cliInvocationId: null,
+      });
+      const prior = fake.rows(schema.cliInvocations)[0]!;
+      expect(prior).toMatchObject({ taskId, taskStepId, supersededAt: expect.any(Date) });
+      const retry = fixture([
+        issue('A', {
+          outcome: reopened.outcome,
+          worktreePath: reopened.worktreePath,
+          branchName: reopened.branchName,
+          cliInvocationId: reopened.cliInvocationId,
+        }),
+      ]);
+      retry.ctx.repoPath = root;
+      retry.invocations.push({ ...prior, taskId: 'task', taskStepId: 'step' });
+      retry.events.push(...h.events);
+      return retry;
+    }
+
+    it.each(['pre-deploy', 'adopted'])(
+      'commits %s coder edits after a settled issue reset',
+      async (kind) => {
+        const dir = await existingCheckout();
+        const first = fixture([
+          kind === 'pre-deploy'
+            ? issue('A', { outcome: 'pending', worktreePath: dir })
+            : freshIssue('A'),
+        ]);
+        first.ctx.repoPath = root;
+        await first.run();
+        expect(first.enqueued).toHaveLength(1);
+        const journal = first.events.filter((e) => e.eventType.startsWith('dag_issue.worktree_'));
+        expect
+          .soft(journal.map((e) => e.eventType))
+          .toEqual(kind === 'pre-deploy' ? [] : ['dag_issue.worktree_adopted']);
+        await writeFile(path.join(dir, 'earlier'), 'modified');
+        await writeFile(path.join(dir, 'local'), 'untracked');
+        const retry = await resetSettledIssue(first);
+        await retry.run();
+        expect(retry.enqueued).toHaveLength(1);
+        await acceptAndCheckCommits(retry);
+      },
+    );
+
+    it('records adoption before carry so interrupted setup can resume without a coder', async () => {
+      const dir = await existingCheckout();
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      const copy = vi.spyOn(carry, 'carryUntrackedForTask').mockImplementationOnce(async () => {
+        await writeFile(path.join(dir, 'carried'), 'setup');
+        throw new Error('interrupted setup');
+      });
+      try {
+        await expect(h.run()).rejects.toThrow('interrupted setup');
+      } finally {
+        copy.mockRestore();
+      }
+      expect(h.rows[0]!.worktreePath).toBeNull();
+      expect(h.invocations).toEqual([]);
+      expect.soft(h.events).toContainEqual(
+        expect.objectContaining({
+          eventType: 'dag_issue.worktree_adopted',
+          payload: expect.objectContaining({
+            issueKey: 'A',
+            branch: 'feature--A',
+            worktreePath: dir,
+          }),
+        }),
+      );
+      await h.run();
+      expect(h.enqueued).toHaveLength(1);
+      expect(await readFile(path.join(dir, 'carried'), 'utf8')).toBe('setup');
+    });
+
+    it('stops before publication or dispatch if the adoption insert fails', async () => {
+      await existingCheckout();
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      h.fault((table, patch) => {
+        if (table === schema.taskEvents && patch.eventType === 'dag_issue.worktree_adopted')
+          throw new Error('adoption insert failed');
+      });
+      await expect(h.run()).rejects.toThrow('adoption insert failed');
+      expect(h.rows[0]!.worktreePath).toBeNull();
+      expect(h.enqueued).toEqual([]);
+    });
+
+    it('dispatches in a clean pre-deploy checkout without a journal', async () => {
+      const dir = path.join(root, '.haive/worktrees/feature--A');
+      await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+      const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+      h.ctx.repoPath = root;
+      await h.run();
+      expect(h.enqueued).toHaveLength(1);
+    });
+
+    it('refuses an untracked file in a replacement at the same path when no coder ran', async () => {
+      const first = fixture([freshIssue('A')]);
+      first.ctx.repoPath = root;
+      await first.run();
+      const dir = first.rows[0]!.worktreePath;
+      await git('worktree', 'move', dir, dir + '-old');
+      await git('-C', dir + '-old', 'switch', '--detach');
+      await git('worktree', 'add', dir, 'feature--A');
+      await writeFile(path.join(dir, 'local'), 'untracked');
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      // Only the journal carries over. A Coder invocation for the issue would be evidence
+      // that the edits are the task's own, and the replacement would then be accepted.
+      h.events.push(...first.events);
+      await expect(h.run()).rejects.toThrow(/preserve.*retry/i);
+      expect(h.enqueued).toEqual([]);
+    });
+
+    it('refuses adoption when Git cannot verify a tracked file', async () => {
+      const dir = path.join(root, '.haive/worktrees/feature--A');
+      await git('worktree', 'add', '-b', 'feature--A', dir, integrationTip);
+      await git('-C', dir, 'update-index', '--assume-unchanged', 'earlier');
+      const h = fixture([freshIssue('A')]);
+      h.ctx.repoPath = root;
+      await expect(h.run()).rejects.toThrow(/cannot confirm.*clean.*move.*aside.*retry/i);
+      expect(h.rows[0]!.errorMessage).not.toMatch(/commit/i);
+      expect(h.enqueued).toEqual([]);
+    });
+  });
 
   it('recovers ownership after a restart between Git add and path publication', async () => {
     const h = fixture([freshIssue('A')]);
