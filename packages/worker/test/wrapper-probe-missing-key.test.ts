@@ -167,3 +167,29 @@ describe('probeCliPath: wrapper CLI with no API key', () => {
     expect(ollamaProbe).not.toHaveBeenCalled();
   });
 });
+
+describe('native Muse Code key-mode Test', () => {
+  it.each([undefined, '', '   ', 'synthetic-key'])(
+    'requires a nonblank key only for api_key (%j)',
+    async (key) => {
+      const result = await probeCliPath(
+        db,
+        cliAdapterRegistry.get('muse-code'),
+        makeProvider({ name: 'muse-code' }),
+        key === undefined ? {} : { META_API_KEY: key },
+      );
+      expect(result.ok).toBe(!!key?.trim());
+      if (!key?.trim()) expect(result.error).toContain('META_API_KEY');
+      expect(result.authStatus).toBeUndefined();
+    },
+  );
+  it('keeps a subscription row outside the missing-key check', async () => {
+    const result = await probeCliPath(
+      db,
+      cliAdapterRegistry.get('muse-code'),
+      makeProvider({ name: 'muse-code', authMode: 'subscription' }),
+      {},
+    );
+    expect(result.ok).toBe(true);
+  });
+});
