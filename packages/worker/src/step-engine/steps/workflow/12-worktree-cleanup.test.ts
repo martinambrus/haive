@@ -8390,6 +8390,21 @@ it('a failed conflict listing never dispatches a fixer with no paths', async () 
 });
 
 describe('12 cleanup and submodule history (real git)', () => {
+  it('reports a foreign lock with the unlock command', async () => {
+    const { parent, wt } = await setupWorktree();
+    try {
+      await git(parent, ['worktree', 'lock', '--reason', 'user', wt]);
+      await expect(
+        mergeThenApply(parent, det(wt), { action: 'remove_only' }),
+      ).rejects.toMatchObject({
+        cause: 'locked',
+        message: expect.stringContaining("git worktree unlock '" + wt + "'"),
+      });
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])(
     'keeps a worktree whose submodule holds an unpushed commit (discardUncommitted %s)',
     async (discardUncommitted) => {

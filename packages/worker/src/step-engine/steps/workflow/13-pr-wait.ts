@@ -1,3 +1,4 @@
+import { withToolOutput } from '../../../tool-output-error.js';
 import { splitWorktreePath } from '../../../repo/worktree-paths.js';
 import { assertWorktreeRestored, keptForSharer } from '../../../repo/worktree-restore.js';
 import { eq } from 'drizzle-orm';
@@ -254,11 +255,14 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
     const res = await removeWorktreeDir(ctx.repoPath, d.worktreePath);
     if (!res.removed) {
       ctx.logger.error(
-        { err: res.error, worktreePath: d.worktreePath },
+        { cause: res.cause, ...res.details, worktreePath: d.worktreePath },
         'pr-wait worktree removal failed',
       );
-      throw new Error(
-        `removing the worktree at ${d.worktreePath} failed: ${res.error ?? 'unknown error'}`,
+      throw withToolOutput(
+        new Error(
+          `removing the worktree at ${d.worktreePath} failed: ${res.error ?? 'unknown error'}`,
+          { cause: res.cause },
+        ),
       );
     }
     ctx.logger.info({ prUrl: d.prUrl }, 'pr-wait finalized; worktree removed');

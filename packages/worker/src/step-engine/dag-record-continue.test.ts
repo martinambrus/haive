@@ -1318,6 +1318,28 @@ describe('DAG branches shadowed by tags', () => {
     },
   );
 
+  it('records a foreign lock and its remedy on cancel', async () => {
+    const h = await startCoders();
+    const dir = integrationFixture.path;
+    await git('worktree', 'lock', '--reason', 'user', dir);
+    const fake = await taskFor(h.rows, 'running', h.events);
+    expect(fake.rows(schema.taskEvents)).toContainEqual(
+      expect.objectContaining({
+        eventType: 'worktree.cleanup_deferred',
+        payload: expect.objectContaining({
+          taskEndReason: 'cancelled',
+          reason: 'locked',
+          lockReason: 'user',
+          message: expect.stringContaining("git worktree unlock '" + dir + "'"),
+          worktreePath: dir,
+          removed: false,
+          branchDeleted: false,
+        }),
+      }),
+    );
+    expect(await git('worktree', 'list', '--porcelain')).toContain('locked user');
+  });
+
   it('records the integration checkout kept for submodule history on cancel', async () => {
     const h = await startCoders();
     const dir = integrationFixture.path;
