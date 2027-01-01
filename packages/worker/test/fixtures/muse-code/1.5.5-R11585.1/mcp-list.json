@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "mcp", "list", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "muse mcp list — list the MCP servers that will load in the current folder\n\nUsage: muse mcp list [--user | --project] [--json]\n\nOptions:\n  --user     List only user-settings entries\n  --project  List only project entries (repository root down to the cwd)\n  --json     Emit the machine-readable servers envelope\n\nSecret values are always masked; only names are shown.\n\n",
+  "stderr": "",
+  "error": null
+}

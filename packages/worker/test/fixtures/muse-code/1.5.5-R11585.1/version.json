@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "--version"],
+  "status": 0,
+  "signal": null,
+  "stdout": "Muse Code 1.5.5 (1.5.5-R11585.1)\n",
+  "stderr": "",
+  "error": null
+}

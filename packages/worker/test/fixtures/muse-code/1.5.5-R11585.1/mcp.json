@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "mcp", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "muse mcp — log in to, out of, or inspect an MCP server\n\nUsage: muse mcp login <server> [--oauth-client-id <CLIENT_ID>] [--scope <SCOPE>]...\n                      [--headless] [--callback-port <PORT>]\n       muse mcp logout <server>\n       muse mcp list [--user | --project] [--json]\n       muse mcp get <name> [--json]\n       muse mcp add <name> --url <URL> [--bearer-token-env-var VAR] [-H \"K: V\"]... [--user|--project]\n       muse mcp add <name> [--env-var NAME]... [-e KEY=VALUE]... [--user|--project] -- <command> [args]...\n       muse mcp add-json <name> '<json>' [--user|--project]\n       muse mcp remove <name> [--user|--project]\n\n<server> is a streamable-HTTP entry under mcpServers in settings.json.\nRun `muse mcp login --help` or `muse mcp logout --help` for details.\nRun `muse mcp list --help` or `muse mcp get --help` for details.\nRun `muse mcp add --help`, `muse mcp add-json --help` or `muse mcp remove --help` for details.\n\n",
+  "stderr": "",
+  "error": null
+}

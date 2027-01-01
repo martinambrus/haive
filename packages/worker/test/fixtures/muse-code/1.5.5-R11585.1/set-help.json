@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "auth", "set", "--api-key-stdin", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "Save provider credentials. The API key is read from stdin via --api-key-stdin; it is never passed on the command line.\n\nUsage: muse auth set [OPTIONS]\n\nOptions:\n      --provider <provider>  Which provider the credential is for. Defaults to `meta`. [default: meta] [possible values: meta]\n      --api-key-stdin        Read the API key from stdin (the only accepted way to pass a secret).\n  -h, --help                 Print help\n\n",
+  "stderr": "",
+  "error": null
+}

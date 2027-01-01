@@ -1,0 +1,4 @@
+{
+  "routes": "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT                                                       \n",
+  "isolation": "Docker bridge disconnected before this process"
+}

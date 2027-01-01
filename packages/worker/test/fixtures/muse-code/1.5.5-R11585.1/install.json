@@ -1,0 +1,8 @@
+{
+  "command": ["bash", "/tmp/install.sh"],
+  "status": 0,
+  "signal": null,
+  "stdout": "Installed muse to ~/.local/bin/muse\n\nAdded ~/.local/bin to PATH in ~/.bashrc, ~/.profile.\nRestart your shell, or start in this one by running:\n  source ~/.bashrc\nThen run muse\n",
+  "stderr": "",
+  "error": null
+}

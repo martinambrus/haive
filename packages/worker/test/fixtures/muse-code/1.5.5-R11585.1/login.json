@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "login", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "usage: muse login\n\nLog in with your Meta account: approve a code in your browser.\nMETA_API_KEY always takes priority over the account login.\n",
+  "stderr": "",
+  "error": null
+}

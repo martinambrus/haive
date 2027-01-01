@@ -1,0 +1,2172 @@
+[
+  {
+    "path": ".bashrc",
+    "size": 79,
+    "mtime": "2027-01-01T18:28:08.600Z"
+  },
+  {
+    "path": ".config/muse/.settings.json.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.436Z"
+  },
+  {
+    "path": ".config/muse/settings.json",
+    "size": 143,
+    "mtime": "2027-01-01T18:28:10.438Z"
+  },
+  {
+    "path": ".local/bin/.muse-release-info.json",
+    "size": 256,
+    "mtime": "2027-01-01T18:28:09.568Z"
+  },
+  {
+    "path": ".local/bin/.muse-update-checked-at",
+    "size": 11,
+    "mtime": "2027-01-01T18:28:09.206Z"
+  },
+  {
+    "path": ".local/bin/.muse-version",
+    "size": 15,
+    "mtime": "2027-01-01T18:28:08.588Z"
+  },
+  {
+    "path": ".local/bin/muse",
+    "size": 33806,
+    "mtime": "2027-01-01T18:27:13.379Z"
+  },
+  {
+    "path": ".local/bin/muse-bin-1.5.5-R11585.1",
+    "size": 562870904,
+    "mtime": "2027-01-01T18:28:07.260Z"
+  },
+  {
+    "path": ".local/share/muse/local-tracing/bootstrap/cli-05cf44f5-019b-44df-94e1-eda286f9ff33.log",
+    "size": 9337,
+    "mtime": "2027-01-01T18:28:10.830Z"
+  },
+  {
+    "path": ".local/share/muse/local-tracing/bootstrap/cli-1f0209fe-28ad-45cc-a028-1b095c81fb54.log",
+    "size": 9337,
+    "mtime": "2027-01-01T18:28:11.145Z"
+  },
+  {
+    "path": ".local/share/muse/local-tracing/bootstrap/cli-84ac4926-4a5d-410d-bd92-d39b7f8bd571.log",
+    "size": 1897,
+    "mtime": "2027-01-01T18:28:10.400Z"
+  },
+  {
+    "path": ".local/share/muse/local-tracing/bootstrap/cli-8fd44459-163c-4c9b-836f-164c6aa980ed.log",
+    "size": 1897,
+    "mtime": "2027-01-01T18:28:10.428Z"
+  },
+  {
+    "path": ".local/share/muse/local-tracing/retention-scan.stamp",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.397Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/.89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.321Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/SKILL.md",
+    "size": 34587,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/animation.md",
+    "size": 8649,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/bpy-pitfalls.md",
+    "size": 7876,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/camera-and-geometry.md",
+    "size": 8166,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/construction-patterns.md",
+    "size": 19106,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/critic-loop.md",
+    "size": 19853,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/environments.md",
+    "size": 8569,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/failure-patterns.md",
+    "size": 7362,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/image-reconstruction.md",
+    "size": 19382,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/lighting-and-color.md",
+    "size": 7287,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/object-modeling.md",
+    "size": 12879,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/representation-guide.md",
+    "size": 6671,
+    "mtime": "2027-01-01T18:28:10.322Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/references/review-protocol.md",
+    "size": 10263,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/bpy_helpers.py",
+    "size": 67846,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/camera_solve.py",
+    "size": 10423,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/compare.py",
+    "size": 10691,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/contact_sheet.py",
+    "size": 6032,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/critic.py",
+    "size": 10494,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/critic_pack.py",
+    "size": 17024,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/motion_check.py",
+    "size": 6683,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/ref_check.py",
+    "size": 8708,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/render_evidence.py",
+    "size": 3941,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/scene_template.py",
+    "size": 11450,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/setup_reference.py",
+    "size": 8524,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/scripts/zoom.py",
+    "size": 3254,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/workflows/critic_loop.js",
+    "size": 19123,
+    "mtime": "2027-01-01T18:28:10.323Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/blender-skill/blender/89e400c6316a9cf54637455fed087736a19622fa641c1bb0a873591a7c4e84cd/workflows/critic_round.js",
+    "size": 8638,
+    "mtime": "2027-01-01T18:28:10.324Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-app-delivery/browser-app-delivery/.f329c363587ad76ad07fe1ccde41ce4a7a1186ed555c43859b372cf243fef1a1.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.326Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-app-delivery/browser-app-delivery/f329c363587ad76ad07fe1ccde41ce4a7a1186ed555c43859b372cf243fef1a1/SKILL.md",
+    "size": 14224,
+    "mtime": "2027-01-01T18:28:10.326Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-game/browser-game/.52d704261586528305e94da1a720cf5797795e8b5b0d4b514d9104b605d52c0a.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.327Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-game/browser-game/52d704261586528305e94da1a720cf5797795e8b5b0d4b514d9104b605d52c0a/SKILL.md",
+    "size": 18365,
+    "mtime": "2027-01-01T18:28:10.327Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-game/browser-game/52d704261586528305e94da1a720cf5797795e8b5b0d4b514d9104b605d52c0a/art-director.md",
+    "size": 3996,
+    "mtime": "2027-01-01T18:28:10.327Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-game/browser-game/52d704261586528305e94da1a720cf5797795e8b5b0d4b514d9104b605d52c0a/critic.md",
+    "size": 7071,
+    "mtime": "2027-01-01T18:28:10.327Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-game/browser-game/52d704261586528305e94da1a720cf5797795e8b5b0d4b514d9104b605d52c0a/scripts/sheet.py",
+    "size": 2104,
+    "mtime": "2027-01-01T18:28:10.327Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/browser-game/browser-game/52d704261586528305e94da1a720cf5797795e8b5b0d4b514d9104b605d52c0a/scripts/sprites.py",
+    "size": 36034,
+    "mtime": "2027-01-01T18:28:10.328Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/.604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.329Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/SKILL.md",
+    "size": 16583,
+    "mtime": "2027-01-01T18:28:10.329Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/cjk.md",
+    "size": 3309,
+    "mtime": "2027-01-01T18:28:10.329Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/delivery.md",
+    "size": 7220,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/new-style.md",
+    "size": 2282,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/overlay.md",
+    "size": 2775,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/reference-study.md",
+    "size": 2872,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/renderers/other.md",
+    "size": 6056,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/renderers/remotion.md",
+    "size": 7086,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/sound.md",
+    "size": 5375,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/troubleshooting.md",
+    "size": 4350,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/references/ui-capture.md",
+    "size": 2492,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/beatgrid.py",
+    "size": 12257,
+    "mtime": "2027-01-01T18:28:10.330Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/mix.py",
+    "size": 61142,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/new.py",
+    "size": 98216,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/package.json",
+    "size": 399,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/registers.json",
+    "size": 3863,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/render.mjs",
+    "size": 198580,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/sfx.py",
+    "size": 46661,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/style-cards.md",
+    "size": 47949,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/scripts/vqa.py",
+    "size": 337426,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/film.js",
+    "size": 3361,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/fonts/OFL.txt",
+    "size": 4526,
+    "mtime": "2027-01-01T18:28:10.331Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/fonts/inter-latin.woff2",
+    "size": 48432,
+    "mtime": "2027-01-01T18:28:10.332Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/fonts/jetbrainsmono-latin.woff2",
+    "size": 40480,
+    "mtime": "2027-01-01T18:28:10.332Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/index.html",
+    "size": 469,
+    "mtime": "2027-01-01T18:28:10.332Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/lib/README.md",
+    "size": 2726,
+    "mtime": "2027-01-01T18:28:10.332Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/lib/film.js",
+    "size": 32898,
+    "mtime": "2027-01-01T18:28:10.333Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/lib/look.js",
+    "size": 18839,
+    "mtime": "2027-01-01T18:28:10.333Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/lib/player.js",
+    "size": 4863,
+    "mtime": "2027-01-01T18:28:10.333Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/lib/time.js",
+    "size": 6616,
+    "mtime": "2027-01-01T18:28:10.333Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/html-starter/styles.css",
+    "size": 4580,
+    "mtime": "2027-01-01T18:28:10.333Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/code-to-video/code-to-video/604decfe9c66148cfd432f048444874d9fb933300a42fbcc1bccae4a8ce26ea4/templates/plan.md",
+    "size": 1171,
+    "mtime": "2027-01-01T18:28:10.333Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/create-plugin/create-plugin/.8c7b1fb50cd6d40f75a73d58115cdf2d011293785d5ad7e9f2223bf17697f523.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.336Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/create-plugin/create-plugin/8c7b1fb50cd6d40f75a73d58115cdf2d011293785d5ad7e9f2223bf17697f523/SKILL.md",
+    "size": 7344,
+    "mtime": "2027-01-01T18:28:10.336Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/create-plugin/create-plugin/8c7b1fb50cd6d40f75a73d58115cdf2d011293785d5ad7e9f2223bf17697f523/references/capability-examples.json",
+    "size": 23537,
+    "mtime": "2027-01-01T18:28:10.336Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/create-plugin/create-plugin/8c7b1fb50cd6d40f75a73d58115cdf2d011293785d5ad7e9f2223bf17697f523/references/native-plugin-contract.md",
+    "size": 4651,
+    "mtime": "2027-01-01T18:28:10.336Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/create-skill/create-skill/.b64c39beef180769f8e78c7462ba44ccff71c8525e8f08c5ac07cda56721047a.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.337Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/create-skill/create-skill/b64c39beef180769f8e78c7462ba44ccff71c8525e8f08c5ac07cda56721047a/SKILL.md",
+    "size": 5697,
+    "mtime": "2027-01-01T18:28:10.338Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/doctor-skill/doctor/.b9c58eadbf28d7f2ed7eb99a57ea00436ad9b94425379029e0cd9f826da60b7c.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.339Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/doctor-skill/doctor/b9c58eadbf28d7f2ed7eb99a57ea00436ad9b94425379029e0cd9f826da60b7c/SKILL.md",
+    "size": 14096,
+    "mtime": "2027-01-01T18:28:10.339Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/doctor-skill/doctor/b9c58eadbf28d7f2ed7eb99a57ea00436ad9b94425379029e0cd9f826da60b7c/scripts/session-evidence.py",
+    "size": 31029,
+    "mtime": "2027-01-01T18:28:10.339Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/durable-test-collateral/durable-test-collateral/.108d4215a9091cd8a3012fff2aad46f9836a51f706b9fcbdbd8a070e6a84535a.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.340Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/durable-test-collateral/durable-test-collateral/108d4215a9091cd8a3012fff2aad46f9836a51f706b9fcbdbd8a070e6a84535a/SKILL.md",
+    "size": 9731,
+    "mtime": "2027-01-01T18:28:10.341Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/.099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.341Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577/SKILL.md",
+    "size": 11320,
+    "mtime": "2027-01-01T18:28:10.342Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577/references/prd-template.md",
+    "size": 5455,
+    "mtime": "2027-01-01T18:28:10.342Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577/references/process.md",
+    "size": 15459,
+    "mtime": "2027-01-01T18:28:10.344Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577/references/studio-look.md",
+    "size": 3634,
+    "mtime": "2027-01-01T18:28:10.344Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577/scripts/tone_compare.py",
+    "size": 5238,
+    "mtime": "2027-01-01T18:28:10.344Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/game-3d-visuals/game-3d-visuals/099c033207de0af8000768182ed0b61a4c5bc1a6bb3295cc38466e535c66b577/scripts/visual_pipeline.js",
+    "size": 12036,
+    "mtime": "2027-01-01T18:28:10.344Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/git-skill/git/.1ae4d00d975f639c937a0edc98964b4a3cb4f54d0375f7cfa272c446772e8898.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.345Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/git-skill/git/1ae4d00d975f639c937a0edc98964b4a3cb4f54d0375f7cfa272c446772e8898/SKILL.md",
+    "size": 4803,
+    "mtime": "2027-01-01T18:28:10.346Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/git-skill/git/1ae4d00d975f639c937a0edc98964b4a3cb4f54d0375f7cfa272c446772e8898/scripts/workspace-recovery.sh",
+    "size": 7974,
+    "mtime": "2027-01-01T18:28:10.346Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/greenfield-project-scaffolding/greenfield-project-scaffolding/.22d11c18a4ffa76a908252352cf4456940b73c02b07878e2c9dc2152a0f352c7.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.347Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/greenfield-project-scaffolding/greenfield-project-scaffolding/22d11c18a4ffa76a908252352cf4456940b73c02b07878e2c9dc2152a0f352c7/SKILL.md",
+    "size": 6211,
+    "mtime": "2027-01-01T18:28:10.347Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/grill-skill/grill/.9d0d4b56ec68930b16ef3f2dcb6af077716b16e23eb5f529046382895d5d9bc7.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.348Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/grill-skill/grill/9d0d4b56ec68930b16ef3f2dcb6af077716b16e23eb5f529046382895d5d9bc7/SKILL.md",
+    "size": 8500,
+    "mtime": "2027-01-01T18:28:10.349Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/import-skill/import/.d6a29a85e80512bf57e788f607e2a27354df940ef4879122f2681a60d7ab9c34.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.350Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/import-skill/import/d6a29a85e80512bf57e788f607e2a27354df940ef4879122f2681a60d7ab9c34/SKILL.md",
+    "size": 14062,
+    "mtime": "2027-01-01T18:28:10.350Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/import-skill/import/d6a29a85e80512bf57e788f607e2a27354df940ef4879122f2681a60d7ab9c34/scripts/find-session.py",
+    "size": 18946,
+    "mtime": "2027-01-01T18:28:10.350Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/manage-settings/manage-settings/.bcfc714f27017a1062bfba24e78bb2b21dbfd30851671fff9c7b9127343112c8.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.351Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/manage-settings/manage-settings/bcfc714f27017a1062bfba24e78bb2b21dbfd30851671fff9c7b9127343112c8/SKILL.md",
+    "size": 13081,
+    "mtime": "2027-01-01T18:28:10.352Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/meta-3d-generation/3d-asset-generation/.67079215eb3090ae3bf00bd81d17d8673c2aaff660efb6dea38715834937d820.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.371Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/meta-3d-generation/3d-asset-generation/67079215eb3090ae3bf00bd81d17d8673c2aaff660efb6dea38715834937d820/SKILL.md",
+    "size": 4967,
+    "mtime": "2027-01-01T18:28:10.371Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/meta-aaa-game/gamedev/.8e91c1cda8f318fbbc303c5a84ce2735941515ecadf4eeb3477522cc2d25d952.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.375Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/meta-aaa-game/gamedev/8e91c1cda8f318fbbc303c5a84ce2735941515ecadf4eeb3477522cc2d25d952/SKILL.md",
+    "size": 16373,
+    "mtime": "2027-01-01T18:28:10.376Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/migrate-skill/migrate/.be0906054ffd18647732e02d0bd71bcff6284d29a46c333d3a74933212b12f22.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.352Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/migrate-skill/migrate/be0906054ffd18647732e02d0bd71bcff6284d29a46c333d3a74933212b12f22/SKILL.md",
+    "size": 16237,
+    "mtime": "2027-01-01T18:28:10.353Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/plan-skill/plan/.9125b01da6d9d8e5a8282b3518203a7289f4a5d700eb7d0379613b3930cef5b5.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.354Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/plan-skill/plan/9125b01da6d9d8e5a8282b3518203a7289f4a5d700eb7d0379613b3930cef5b5/SKILL.md",
+    "size": 28815,
+    "mtime": "2027-01-01T18:28:10.354Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/python-env/python-env/.775378b6ef6b3f1f40e60f280a6745c27b723c2ca98d1c138f6c4933fd755cbb.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.355Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/python-env/python-env/775378b6ef6b3f1f40e60f280a6745c27b723c2ca98d1c138f6c4933fd755cbb/SKILL.md",
+    "size": 3657,
+    "mtime": "2027-01-01T18:28:10.355Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/read-session/read-session/.dd0e0b86cc15013b8296f765b04db66dc484f34af1ac7987bc191c3bdbf26533.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.356Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/read-session/read-session/dd0e0b86cc15013b8296f765b04db66dc484f34af1ac7987bc191c3bdbf26533/SKILL.md",
+    "size": 11219,
+    "mtime": "2027-01-01T18:28:10.357Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/requirements-clarification/requirements-clarification/.2df53a8c5bfb7c5fe4021878b70be5bbc6cfb6c534a39840663d4e03501b4a5b.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.357Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/requirements-clarification/requirements-clarification/2df53a8c5bfb7c5fe4021878b70be5bbc6cfb6c534a39840663d4e03501b4a5b/SKILL.md",
+    "size": 3545,
+    "mtime": "2027-01-01T18:28:10.358Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/resume-claude/resume-claude/.9df9d8756818f62e9702b0f4005cee99929536dea6fa6563b2fa80af1b9cd54d.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.359Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/resume-claude/resume-claude/9df9d8756818f62e9702b0f4005cee99929536dea6fa6563b2fa80af1b9cd54d/SKILL.md",
+    "size": 2864,
+    "mtime": "2027-01-01T18:28:10.359Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/resume-codex/resume-codex/.30ddd55a24fd21ba171e36c74773673e0aca54f68eb4f00afc3d08239db27be3.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.360Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/resume-codex/resume-codex/30ddd55a24fd21ba171e36c74773673e0aca54f68eb4f00afc3d08239db27be3/SKILL.md",
+    "size": 2751,
+    "mtime": "2027-01-01T18:28:10.360Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/table-fit/table-fit/.d5d617f9d9dee669d2b2a7b36745c2c3cda4a0e968469bd8c06fb75fa71e8ae1.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.361Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/table-fit/table-fit/d5d617f9d9dee669d2b2a7b36745c2c3cda4a0e968469bd8c06fb75fa71e8ae1/SKILL.md",
+    "size": 6202,
+    "mtime": "2027-01-01T18:28:10.361Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/taste-skill/taste/.8b39a717a190f12a08e8e13d624f047ba69cbe7a65fce86830c60ef0b1bfb43c.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.362Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/taste-skill/taste/8b39a717a190f12a08e8e13d624f047ba69cbe7a65fce86830c60ef0b1bfb43c/SKILL.md",
+    "size": 2668,
+    "mtime": "2027-01-01T18:28:10.363Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/.44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.363Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/LICENSE",
+    "size": 1987,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/SKILL.md",
+    "size": 3939,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-animation.md",
+    "size": 12557,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-fundamentals.md",
+    "size": 11520,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-geometry.md",
+    "size": 13829,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-interaction.md",
+    "size": 16318,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-lighting.md",
+    "size": 12027,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-loaders.md",
+    "size": 14032,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-materials.md",
+    "size": 13418,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-postprocessing.md",
+    "size": 14427,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-shaders.md",
+    "size": 14056,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/threejs/threejs/44e6553ddef141e90d42ddfa9ec0a4162a163a0558e2b9c70ce526668b57459a/references/threejs-textures.md",
+    "size": 13643,
+    "mtime": "2027-01-01T18:28:10.364Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/visual-coding/visual-coding/.62206229b42ecc60735ab99ccc9615e61ada13e64b3ac2a78f824cf58f3d82ae.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.366Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/visual-coding/visual-coding/62206229b42ecc60735ab99ccc9615e61ada13e64b3ac2a78f824cf58f3d82ae/SKILL.md",
+    "size": 11034,
+    "mtime": "2027-01-01T18:28:10.366Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/.3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.367Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4/SKILL.md",
+    "size": 29220,
+    "mtime": "2027-01-01T18:28:10.367Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4/references/browser-harness.md",
+    "size": 15058,
+    "mtime": "2027-01-01T18:28:10.367Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4/references/defect-review.md",
+    "size": 7205,
+    "mtime": "2027-01-01T18:28:10.368Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4/references/webgpu-wgsl.md",
+    "size": 16516,
+    "mtime": "2027-01-01T18:28:10.368Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4/scripts/check_page.py",
+    "size": 91833,
+    "mtime": "2027-01-01T18:28:10.368Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/web3d-skill/web3d/3dc50c2253d8d0a32dffaa8cda8bf42f8a5631590b800263ca961b4a747832b4/scripts/wgsl_lint.py",
+    "size": 44940,
+    "mtime": "2027-01-01T18:28:10.368Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/workflow-authoring/workflow-authoring/.375b1de5096e39a7a2c2403dd32e7aa279c41e37ccb0f9e7c395c0ceccc3118c.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.369Z"
+  },
+  {
+    "path": ".local/share/muse/plugins/cache/builtin/workflow-authoring/workflow-authoring/375b1de5096e39a7a2c2403dd32e7aa279c41e37ccb0f9e7c395c0ceccc3118c/SKILL.md",
+    "size": 18777,
+    "mtime": "2027-01-01T18:28:10.370Z"
+  },
+  {
+    "path": ".local/share/muse/runtime/muse/.session-registry.mutation.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.667Z"
+  },
+  {
+    "path": ".local/share/muse/session-index.db",
+    "size": 118784,
+    "mtime": "2027-01-01T18:28:11.167Z"
+  },
+  {
+    "path": ".local/share/muse/session-index.db-journal",
+    "size": 70280,
+    "mtime": "2027-01-01T18:28:11.167Z"
+  },
+  {
+    "path": ".local/share/muse/sessions/2027/01/01/01a2d282-6489-7211-95a1-1214382f1854/.session.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:10.852Z"
+  },
+  {
+    "path": ".local/share/muse/sessions/2027/01/01/01a2d282-6489-7211-95a1-1214382f1854/cli-05cf44f5-019b-44df-94e1-eda286f9ff33.log",
+    "size": 5407,
+    "mtime": "2027-01-01T18:28:10.829Z"
+  },
+  {
+    "path": ".local/share/muse/sessions/2027/01/01/01a2d282-6489-7211-95a1-1214382f1854/session.jsonl",
+    "size": 94305,
+    "mtime": "2027-01-01T18:28:10.848Z"
+  },
+  {
+    "path": ".local/share/muse/sessions/2027/01/01/01a2d282-6609-72a3-8ef5-ca8348138f33/.session.lock",
+    "size": 0,
+    "mtime": "2027-01-01T18:28:11.168Z"
+  },
+  {
+    "path": ".local/share/muse/sessions/2027/01/01/01a2d282-6609-72a3-8ef5-ca8348138f33/cli-1f0209fe-28ad-45cc-a028-1b095c81fb54.log",
+    "size": 5405,
+    "mtime": "2027-01-01T18:28:11.144Z"
+  },
+  {
+    "path": ".local/share/muse/sessions/2027/01/01/01a2d282-6609-72a3-8ef5-ca8348138f33/session.jsonl",
+    "size": 94302,
+    "mtime": "2027-01-01T18:28:11.164Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/CREDITS.md",
+    "size": 8765,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/LICENSE",
+    "size": 10847,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/herdr_report.py",
+    "size": 24177,
+    "mtime": "2027-01-01T18:28:10.552Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/herdr_stack.py",
+    "size": 408,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/interrupt.py",
+    "size": 350,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/notification.py",
+    "size": 664,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/permission_request.py",
+    "size": 705,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/post_tool_use.py",
+    "size": 422,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/post_tool_use_failure.py",
+    "size": 652,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/session_fork.py",
+    "size": 6857,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/stop.py",
+    "size": 1174,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/tool_use_start.py",
+    "size": 610,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/hooks/user_prompt_submit.py",
+    "size": 265,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/prompts/herdr_env.md",
+    "size": 798,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/3d-asset-generation/SKILL.md",
+    "size": 4967,
+    "mtime": "2027-01-01T18:28:10.562Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/SKILL.md",
+    "size": 34587,
+    "mtime": "2027-01-01T18:28:10.536Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/animation.md",
+    "size": 8649,
+    "mtime": "2027-01-01T18:28:10.539Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/bpy-pitfalls.md",
+    "size": 7876,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/camera-and-geometry.md",
+    "size": 8166,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/construction-patterns.md",
+    "size": 19106,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/critic-loop.md",
+    "size": 19853,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/environments.md",
+    "size": 8569,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/failure-patterns.md",
+    "size": 7362,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/image-reconstruction.md",
+    "size": 19382,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/lighting-and-color.md",
+    "size": 7287,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/object-modeling.md",
+    "size": 12879,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/representation-guide.md",
+    "size": 6671,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/references/review-protocol.md",
+    "size": 10263,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/bpy_helpers.py",
+    "size": 67846,
+    "mtime": "2027-01-01T18:28:10.540Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/camera_solve.py",
+    "size": 10423,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/compare.py",
+    "size": 10691,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/contact_sheet.py",
+    "size": 6032,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/critic.py",
+    "size": 10494,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/critic_pack.py",
+    "size": 17024,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/motion_check.py",
+    "size": 6683,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/ref_check.py",
+    "size": 8708,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/render_evidence.py",
+    "size": 3941,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/scene_template.py",
+    "size": 11450,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/setup_reference.py",
+    "size": 8524,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/scripts/zoom.py",
+    "size": 3254,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/workflows/critic_loop.js",
+    "size": 19123,
+    "mtime": "2027-01-01T18:28:10.541Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/blender/workflows/critic_round.js",
+    "size": 8638,
+    "mtime": "2027-01-01T18:28:10.542Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/browser-app-delivery/SKILL.md",
+    "size": 14224,
+    "mtime": "2027-01-01T18:28:10.542Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/browser-game/SKILL.md",
+    "size": 18365,
+    "mtime": "2027-01-01T18:28:10.542Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/browser-game/art-director.md",
+    "size": 3996,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/browser-game/critic.md",
+    "size": 7071,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/browser-game/scripts/sheet.py",
+    "size": 2104,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/browser-game/scripts/sprites.py",
+    "size": 36034,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/SKILL.md",
+    "size": 16583,
+    "mtime": "2027-01-01T18:28:10.543Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/cjk.md",
+    "size": 3309,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/delivery.md",
+    "size": 7220,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/new-style.md",
+    "size": 2282,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/overlay.md",
+    "size": 2775,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/reference-study.md",
+    "size": 2872,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/renderers/other.md",
+    "size": 6056,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/renderers/remotion.md",
+    "size": 7086,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/sound.md",
+    "size": 5375,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/troubleshooting.md",
+    "size": 4350,
+    "mtime": "2027-01-01T18:28:10.544Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/references/ui-capture.md",
+    "size": 2492,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/beatgrid.py",
+    "size": 12257,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/mix.py",
+    "size": 61142,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/new.py",
+    "size": 98216,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/package.json",
+    "size": 399,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/registers.json",
+    "size": 3863,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/render.mjs",
+    "size": 198580,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/sfx.py",
+    "size": 46661,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/style-cards.md",
+    "size": 47949,
+    "mtime": "2027-01-01T18:28:10.545Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/scripts/vqa.py",
+    "size": 337426,
+    "mtime": "2027-01-01T18:28:10.546Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/film.js",
+    "size": 3361,
+    "mtime": "2027-01-01T18:28:10.546Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/fonts/OFL.txt",
+    "size": 4526,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/fonts/inter-latin.woff2",
+    "size": 48432,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/fonts/jetbrainsmono-latin.woff2",
+    "size": 40480,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/index.html",
+    "size": 469,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/lib/README.md",
+    "size": 2726,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/lib/film.js",
+    "size": 32898,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/lib/look.js",
+    "size": 18839,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/lib/player.js",
+    "size": 4863,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/lib/time.js",
+    "size": 6616,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/html-starter/styles.css",
+    "size": 4580,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/code-to-video/templates/plan.md",
+    "size": 1171,
+    "mtime": "2027-01-01T18:28:10.547Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/create-plugin/SKILL.md",
+    "size": 7344,
+    "mtime": "2027-01-01T18:28:10.548Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/create-plugin/references/capability-examples.json",
+    "size": 23537,
+    "mtime": "2027-01-01T18:28:10.548Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/create-plugin/references/native-plugin-contract.md",
+    "size": 4651,
+    "mtime": "2027-01-01T18:28:10.548Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/create-skill/SKILL.md",
+    "size": 5697,
+    "mtime": "2027-01-01T18:28:10.548Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/doctor/SKILL.md",
+    "size": 14096,
+    "mtime": "2027-01-01T18:28:10.549Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/doctor/scripts/session-evidence.py",
+    "size": 31029,
+    "mtime": "2027-01-01T18:28:10.549Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/durable-test-collateral/SKILL.md",
+    "size": 9731,
+    "mtime": "2027-01-01T18:28:10.549Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/game-3d-visuals/SKILL.md",
+    "size": 11320,
+    "mtime": "2027-01-01T18:28:10.550Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/game-3d-visuals/references/prd-template.md",
+    "size": 5455,
+    "mtime": "2027-01-01T18:28:10.550Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/game-3d-visuals/references/process.md",
+    "size": 15459,
+    "mtime": "2027-01-01T18:28:10.550Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/game-3d-visuals/references/studio-look.md",
+    "size": 3634,
+    "mtime": "2027-01-01T18:28:10.550Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/game-3d-visuals/scripts/tone_compare.py",
+    "size": 5238,
+    "mtime": "2027-01-01T18:28:10.550Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/game-3d-visuals/scripts/visual_pipeline.js",
+    "size": 12036,
+    "mtime": "2027-01-01T18:28:10.551Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/gamedev/SKILL.md",
+    "size": 16373,
+    "mtime": "2027-01-01T18:28:10.562Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/git/SKILL.md",
+    "size": 4803,
+    "mtime": "2027-01-01T18:28:10.551Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/git/scripts/workspace-recovery.sh",
+    "size": 7974,
+    "mtime": "2027-01-01T18:28:10.551Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/greenfield-project-scaffolding/SKILL.md",
+    "size": 6211,
+    "mtime": "2027-01-01T18:28:10.552Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/grill/SKILL.md",
+    "size": 8500,
+    "mtime": "2027-01-01T18:28:10.552Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/herdr/SKILL.md",
+    "size": 12820,
+    "mtime": "2027-01-01T18:28:10.554Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/herdr-core/SKILL.md",
+    "size": 5208,
+    "mtime": "2027-01-01T18:28:10.553Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/herdr-core/scripts/live_manual.py",
+    "size": 5355,
+    "mtime": "2027-01-01T18:28:10.554Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/import/SKILL.md",
+    "size": 14062,
+    "mtime": "2027-01-01T18:28:10.554Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/import/scripts/find-session.py",
+    "size": 18946,
+    "mtime": "2027-01-01T18:28:10.555Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/manage-settings/SKILL.md",
+    "size": 13081,
+    "mtime": "2027-01-01T18:28:10.555Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/migrate/SKILL.md",
+    "size": 16237,
+    "mtime": "2027-01-01T18:28:10.556Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/plan/SKILL.md",
+    "size": 28815,
+    "mtime": "2027-01-01T18:28:10.556Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/python-env/SKILL.md",
+    "size": 3657,
+    "mtime": "2027-01-01T18:28:10.556Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/read-session/SKILL.md",
+    "size": 11219,
+    "mtime": "2027-01-01T18:28:10.557Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/requirements-clarification/SKILL.md",
+    "size": 3545,
+    "mtime": "2027-01-01T18:28:10.557Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/resume-claude/SKILL.md",
+    "size": 2864,
+    "mtime": "2027-01-01T18:28:10.557Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/resume-codex/SKILL.md",
+    "size": 2751,
+    "mtime": "2027-01-01T18:28:10.558Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/table-fit/SKILL.md",
+    "size": 6202,
+    "mtime": "2027-01-01T18:28:10.558Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/taste/SKILL.md",
+    "size": 2668,
+    "mtime": "2027-01-01T18:28:10.558Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/LICENSE",
+    "size": 1987,
+    "mtime": "2027-01-01T18:28:10.559Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/SKILL.md",
+    "size": 3939,
+    "mtime": "2027-01-01T18:28:10.559Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-animation.md",
+    "size": 12557,
+    "mtime": "2027-01-01T18:28:10.559Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-fundamentals.md",
+    "size": 11520,
+    "mtime": "2027-01-01T18:28:10.559Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-geometry.md",
+    "size": 13829,
+    "mtime": "2027-01-01T18:28:10.559Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-interaction.md",
+    "size": 16318,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-lighting.md",
+    "size": 12027,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-loaders.md",
+    "size": 14032,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-materials.md",
+    "size": 13418,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-postprocessing.md",
+    "size": 14427,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-shaders.md",
+    "size": 14056,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/threejs/references/threejs-textures.md",
+    "size": 13643,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/visual-coding/SKILL.md",
+    "size": 11034,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/web3d/SKILL.md",
+    "size": 29220,
+    "mtime": "2027-01-01T18:28:10.560Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/web3d/references/browser-harness.md",
+    "size": 15058,
+    "mtime": "2027-01-01T18:28:10.561Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/web3d/references/defect-review.md",
+    "size": 7205,
+    "mtime": "2027-01-01T18:28:10.561Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/web3d/references/webgpu-wgsl.md",
+    "size": 16516,
+    "mtime": "2027-01-01T18:28:10.561Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/web3d/scripts/check_page.py",
+    "size": 91833,
+    "mtime": "2027-01-01T18:28:10.561Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/web3d/scripts/wgsl_lint.py",
+    "size": 44940,
+    "mtime": "2027-01-01T18:28:10.562Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~unavailable/skills/workflow-authoring/SKILL.md",
+    "size": 282,
+    "mtime": "2027-01-01T18:28:10.562Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/CREDITS.md",
+    "size": 8765,
+    "mtime": "2027-01-01T18:28:10.299Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/LICENSE",
+    "size": 10847,
+    "mtime": "2027-01-01T18:28:10.299Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/herdr_report.py",
+    "size": 24177,
+    "mtime": "2027-01-01T18:28:10.308Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/herdr_stack.py",
+    "size": 408,
+    "mtime": "2027-01-01T18:28:10.308Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/interrupt.py",
+    "size": 350,
+    "mtime": "2027-01-01T18:28:10.308Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/notification.py",
+    "size": 664,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/permission_request.py",
+    "size": 705,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/post_tool_use.py",
+    "size": 422,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/post_tool_use_failure.py",
+    "size": 652,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/session_fork.py",
+    "size": 6857,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/stop.py",
+    "size": 1174,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/tool_use_start.py",
+    "size": 610,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/hooks/user_prompt_submit.py",
+    "size": 265,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/prompts/herdr_env.md",
+    "size": 798,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/3d-asset-generation/SKILL.md",
+    "size": 4967,
+    "mtime": "2027-01-01T18:28:10.318Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/SKILL.md",
+    "size": 34587,
+    "mtime": "2027-01-01T18:28:10.292Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/animation.md",
+    "size": 8649,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/bpy-pitfalls.md",
+    "size": 7876,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/camera-and-geometry.md",
+    "size": 8166,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/construction-patterns.md",
+    "size": 19106,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/critic-loop.md",
+    "size": 19853,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/environments.md",
+    "size": 8569,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/failure-patterns.md",
+    "size": 7362,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/image-reconstruction.md",
+    "size": 19382,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/lighting-and-color.md",
+    "size": 7287,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/object-modeling.md",
+    "size": 12879,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/representation-guide.md",
+    "size": 6671,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/references/review-protocol.md",
+    "size": 10263,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/bpy_helpers.py",
+    "size": 67846,
+    "mtime": "2027-01-01T18:28:10.296Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/camera_solve.py",
+    "size": 10423,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/compare.py",
+    "size": 10691,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/contact_sheet.py",
+    "size": 6032,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/critic.py",
+    "size": 10494,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/critic_pack.py",
+    "size": 17024,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/motion_check.py",
+    "size": 6683,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/ref_check.py",
+    "size": 8708,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/render_evidence.py",
+    "size": 3941,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/scene_template.py",
+    "size": 11450,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/setup_reference.py",
+    "size": 8524,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/scripts/zoom.py",
+    "size": 3254,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/workflows/critic_loop.js",
+    "size": 19123,
+    "mtime": "2027-01-01T18:28:10.297Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/blender/workflows/critic_round.js",
+    "size": 8638,
+    "mtime": "2027-01-01T18:28:10.298Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/browser-app-delivery/SKILL.md",
+    "size": 14224,
+    "mtime": "2027-01-01T18:28:10.298Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/browser-game/SKILL.md",
+    "size": 18365,
+    "mtime": "2027-01-01T18:28:10.298Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/browser-game/art-director.md",
+    "size": 3996,
+    "mtime": "2027-01-01T18:28:10.298Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/browser-game/critic.md",
+    "size": 7071,
+    "mtime": "2027-01-01T18:28:10.298Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/browser-game/scripts/sheet.py",
+    "size": 2104,
+    "mtime": "2027-01-01T18:28:10.298Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/browser-game/scripts/sprites.py",
+    "size": 36034,
+    "mtime": "2027-01-01T18:28:10.299Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/SKILL.md",
+    "size": 16583,
+    "mtime": "2027-01-01T18:28:10.299Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/cjk.md",
+    "size": 3309,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/delivery.md",
+    "size": 7220,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/new-style.md",
+    "size": 2282,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/overlay.md",
+    "size": 2775,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/reference-study.md",
+    "size": 2872,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/renderers/other.md",
+    "size": 6056,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/renderers/remotion.md",
+    "size": 7086,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/sound.md",
+    "size": 5375,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/troubleshooting.md",
+    "size": 4350,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/references/ui-capture.md",
+    "size": 2492,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/beatgrid.py",
+    "size": 12257,
+    "mtime": "2027-01-01T18:28:10.300Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/mix.py",
+    "size": 61142,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/new.py",
+    "size": 98216,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/package.json",
+    "size": 399,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/registers.json",
+    "size": 3863,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/render.mjs",
+    "size": 198580,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/sfx.py",
+    "size": 46661,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/style-cards.md",
+    "size": 47949,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/scripts/vqa.py",
+    "size": 337426,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/film.js",
+    "size": 3361,
+    "mtime": "2027-01-01T18:28:10.301Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/fonts/OFL.txt",
+    "size": 4526,
+    "mtime": "2027-01-01T18:28:10.302Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/fonts/inter-latin.woff2",
+    "size": 48432,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/fonts/jetbrainsmono-latin.woff2",
+    "size": 40480,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/index.html",
+    "size": 469,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/lib/README.md",
+    "size": 2726,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/lib/film.js",
+    "size": 32898,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/lib/look.js",
+    "size": 18839,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/lib/player.js",
+    "size": 4863,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/lib/time.js",
+    "size": 6616,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/html-starter/styles.css",
+    "size": 4580,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/code-to-video/templates/plan.md",
+    "size": 1171,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/create-plugin/SKILL.md",
+    "size": 7344,
+    "mtime": "2027-01-01T18:28:10.303Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/create-plugin/references/capability-examples.json",
+    "size": 23537,
+    "mtime": "2027-01-01T18:28:10.304Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/create-plugin/references/native-plugin-contract.md",
+    "size": 4651,
+    "mtime": "2027-01-01T18:28:10.304Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/create-skill/SKILL.md",
+    "size": 5697,
+    "mtime": "2027-01-01T18:28:10.304Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/doctor/SKILL.md",
+    "size": 14096,
+    "mtime": "2027-01-01T18:28:10.304Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/doctor/scripts/session-evidence.py",
+    "size": 31029,
+    "mtime": "2027-01-01T18:28:10.305Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/durable-test-collateral/SKILL.md",
+    "size": 9731,
+    "mtime": "2027-01-01T18:28:10.305Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/game-3d-visuals/SKILL.md",
+    "size": 11320,
+    "mtime": "2027-01-01T18:28:10.305Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/game-3d-visuals/references/prd-template.md",
+    "size": 5455,
+    "mtime": "2027-01-01T18:28:10.306Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/game-3d-visuals/references/process.md",
+    "size": 15459,
+    "mtime": "2027-01-01T18:28:10.306Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/game-3d-visuals/references/studio-look.md",
+    "size": 3634,
+    "mtime": "2027-01-01T18:28:10.306Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/game-3d-visuals/scripts/tone_compare.py",
+    "size": 5238,
+    "mtime": "2027-01-01T18:28:10.306Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/game-3d-visuals/scripts/visual_pipeline.js",
+    "size": 12036,
+    "mtime": "2027-01-01T18:28:10.307Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/gamedev/SKILL.md",
+    "size": 16373,
+    "mtime": "2027-01-01T18:28:10.318Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/git/SKILL.md",
+    "size": 4803,
+    "mtime": "2027-01-01T18:28:10.307Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/git/scripts/workspace-recovery.sh",
+    "size": 7974,
+    "mtime": "2027-01-01T18:28:10.307Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/greenfield-project-scaffolding/SKILL.md",
+    "size": 6211,
+    "mtime": "2027-01-01T18:28:10.307Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/grill/SKILL.md",
+    "size": 8500,
+    "mtime": "2027-01-01T18:28:10.308Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/herdr/SKILL.md",
+    "size": 12820,
+    "mtime": "2027-01-01T18:28:10.310Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/herdr-core/SKILL.md",
+    "size": 5208,
+    "mtime": "2027-01-01T18:28:10.309Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/herdr-core/scripts/live_manual.py",
+    "size": 5355,
+    "mtime": "2027-01-01T18:28:10.310Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/import/SKILL.md",
+    "size": 14062,
+    "mtime": "2027-01-01T18:28:10.310Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/import/scripts/find-session.py",
+    "size": 18946,
+    "mtime": "2027-01-01T18:28:10.311Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/manage-settings/SKILL.md",
+    "size": 13081,
+    "mtime": "2027-01-01T18:28:10.311Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/migrate/SKILL.md",
+    "size": 16237,
+    "mtime": "2027-01-01T18:28:10.311Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/plan/SKILL.md",
+    "size": 28815,
+    "mtime": "2027-01-01T18:28:10.312Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/python-env/SKILL.md",
+    "size": 3657,
+    "mtime": "2027-01-01T18:28:10.312Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/read-session/SKILL.md",
+    "size": 11219,
+    "mtime": "2027-01-01T18:28:10.312Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/requirements-clarification/SKILL.md",
+    "size": 3545,
+    "mtime": "2027-01-01T18:28:10.313Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/resume-claude/SKILL.md",
+    "size": 2864,
+    "mtime": "2027-01-01T18:28:10.313Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/resume-codex/SKILL.md",
+    "size": 2751,
+    "mtime": "2027-01-01T18:28:10.313Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/table-fit/SKILL.md",
+    "size": 6202,
+    "mtime": "2027-01-01T18:28:10.314Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/taste/SKILL.md",
+    "size": 2668,
+    "mtime": "2027-01-01T18:28:10.314Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/LICENSE",
+    "size": 1987,
+    "mtime": "2027-01-01T18:28:10.314Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/SKILL.md",
+    "size": 3939,
+    "mtime": "2027-01-01T18:28:10.315Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-animation.md",
+    "size": 12557,
+    "mtime": "2027-01-01T18:28:10.315Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-fundamentals.md",
+    "size": 11520,
+    "mtime": "2027-01-01T18:28:10.315Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-geometry.md",
+    "size": 13829,
+    "mtime": "2027-01-01T18:28:10.315Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-interaction.md",
+    "size": 16318,
+    "mtime": "2027-01-01T18:28:10.315Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-lighting.md",
+    "size": 12027,
+    "mtime": "2027-01-01T18:28:10.315Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-loaders.md",
+    "size": 14032,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-materials.md",
+    "size": 13418,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-postprocessing.md",
+    "size": 14427,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-shaders.md",
+    "size": 14056,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/threejs/references/threejs-textures.md",
+    "size": 13643,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/visual-coding/SKILL.md",
+    "size": 11034,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/web3d/SKILL.md",
+    "size": 29220,
+    "mtime": "2027-01-01T18:28:10.316Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/web3d/references/browser-harness.md",
+    "size": 15058,
+    "mtime": "2027-01-01T18:28:10.317Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/web3d/references/defect-review.md",
+    "size": 7205,
+    "mtime": "2027-01-01T18:28:10.317Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/web3d/references/webgpu-wgsl.md",
+    "size": 16516,
+    "mtime": "2027-01-01T18:28:10.317Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/web3d/scripts/check_page.py",
+    "size": 91833,
+    "mtime": "2027-01-01T18:28:10.317Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/web3d/scripts/wgsl_lint.py",
+    "size": 44940,
+    "mtime": "2027-01-01T18:28:10.317Z"
+  },
+  {
+    "path": ".local/share/muse/skills/bundled/built-in~v1/skills/workflow-authoring/SKILL.md",
+    "size": 18777,
+    "mtime": "2027-01-01T18:28:10.317Z"
+  },
+  {
+    "path": ".profile",
+    "size": 79,
+    "mtime": "2027-01-01T18:28:08.603Z"
+  }
+]

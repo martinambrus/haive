@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "mcp", "add", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "muse mcp add — add an MCP server to user settings or the project file\n\nUsage: muse mcp add <name> --url <URL> [--bearer-token-env-var VAR] [-H \"K: V\"]... [--user|--project]\n       muse mcp add <name> [--env-var NAME]... [-e KEY=VALUE]... [--user|--project] -- <command> [args]...\n\nOptions:\n  --url <URL>                  Add a streamable-HTTP server at this URL\n  --bearer-token-env-var VAR   Send Authorization: Bearer ${VAR} (HTTP only; once)\n  -H \"K: V\"                    Add a literal HTTP header (repeatable; HTTP only)\n  --env-var NAME               Forward this variable by name (repeatable; stdio only)\n  -e KEY=VALUE                 Set a literal variable (repeatable; stdio only)\n  --user                       Write user settings (default)\n  --project                    Write <repository root>/.mcp.json (refuses outside a repository)\n\nA name that already exists in the target file is refused. With --project,\nliteral secret-looking values are refused: forward them by name instead.\n\n",
+  "stderr": "",
+  "error": null
+}

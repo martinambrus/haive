@@ -661,3 +661,44 @@ sends `thread/start.config` (a free object that could re-enable web) or any `con
 A stamped invocation never falls back from the app-server to `codex exec` automatically (the kernel
 treats a stamp as `fallbackPolicy: 'forbid'`). The exec form that `codexExecFallbackSpec` builds
 carries its own `codex-exec` stamp, so the denial of that builder is tested separately.
+
+## Native Muse Code contract
+
+The no-credential Linux x64 contract for **Muse Code 1.5.5 (1.5.5-R11585.1)** lives in
+`packages/worker/test/fixtures/muse-code/1.5.5-R11585.1/`. `source.json` records capture date,
+URLs, download manifest, provenance and individual fixture checksums; subprocess records retain
+argv, exit status, stdout and stderr. These fixtures do not register a native provider or change
+the existing Claude-based `muse` adapter.
+
+Measured SHA256 values (three different artifacts):
+
+- Installer: `5196d820127a241211c96cf38f0b2e30cff8506a82e9da9508cd5f826632a0ca`.
+- Launcher: `ffb95b823e2a71f49ce98f9ddcb7cd7c731b77615aae9f5f253819c69453079f`.
+- Native payload: `cd34211ca3e22a1847108c0ea2631a54f5e682b5c4ccda2312443685cde409af`.
+
+`bash packages/worker/scripts/probe-muse-code.sh /absolute/output/directory` is an explicit,
+manual probe, never a CI/test dependency. It uses a locally available public
+`node:24-bookworm-slim`, an empty HOME, no host mounts or forwarded credentials, and removes
+its exact named container on success, failure and handled signals. Installer and help bytes
+must match the frozen hashes. Help runs online; the HOME inventories include its writes.
+The probe disconnects Docker networking and checks the route table before offline operations.
+Every prompt is explicitly addressed to the local echo provider. The native payload hash is
+verified again after the offline checks. To format a capture deterministically, run
+`node packages/worker/scripts/format-muse-code-fixtures.mjs /absolute/output/directory /absolute/path/to/prettier`;
+it uses the installed Prettier, then regenerates manifest hashes and formats `source.json`.
+
+Offline, `exec --provider echo` succeeds without login, including with `--contributor-mode off`.
+That proves acceptance, not training-policy enforcement. `schema generate-json-schema` exports
+the embedded **MSP** schema; `skills list` succeeds and disabling a nonexistent user skill fails.
+Disabling a built-in skill shown as `on` (`browser-app-delivery` in 1.5.5) turns it `off` in a
+fresh listing. The probe requires a built-in skill shown as `on` before disabling it and `off`
+in a fresh listing before accepting a capture. The fixture retains export filenames and hashes, rather than treating
+that schema as the exec JSONL format. Invalid Contributor and effort values are rejected by
+the parser. Help advertises `none|minimal|low|medium|high|xhigh|max|ultra`, but echo rejects
+every explicit effort as unsupported. `--echo-delay-ms` is advertised only in root help;
+exec rejects it, and putting it before `exec` enters the root/TUI parser instead.
+
+Authentication, credential locations and refresh, real-model effort support, training-policy
+enforcement, model identity, usage responses, exec JSONL schemas and steering remain unmeasured.
+No sign-in or model call is part of this contract. The refusal controls use synthetic in-memory
+inputs; the versioned subprocess fixtures contain measured output.

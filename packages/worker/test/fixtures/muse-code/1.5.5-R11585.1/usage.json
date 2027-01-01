@@ -1,0 +1,8 @@
+{
+  "command": ["/tmp/muse-empty-home/.local/bin/muse", "usage", "--help"],
+  "status": 0,
+  "signal": null,
+  "stdout": "Show your subscription allowance (no model turn)\n\nUsage: muse usage [--json]\n\nOptions:\n  --json  Print one JSON object\n  -h, --help  Print help\n\n",
+  "stderr": "",
+  "error": null
+}

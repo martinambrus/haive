@@ -1,0 +1,37 @@
+[
+  {
+    "path": ".bashrc",
+    "size": 79,
+    "mtime": "2027-01-01T18:28:08.600Z"
+  },
+  {
+    "path": ".local/bin/.muse-release-info.json",
+    "size": 256,
+    "mtime": "2027-01-01T18:28:09.568Z"
+  },
+  {
+    "path": ".local/bin/.muse-update-checked-at",
+    "size": 11,
+    "mtime": "2027-01-01T18:28:09.206Z"
+  },
+  {
+    "path": ".local/bin/.muse-version",
+    "size": 15,
+    "mtime": "2027-01-01T18:28:08.588Z"
+  },
+  {
+    "path": ".local/bin/muse",
+    "size": 33806,
+    "mtime": "2027-01-01T18:27:13.379Z"
+  },
+  {
+    "path": ".local/bin/muse-bin-1.5.5-R11585.1",
+    "size": 562870904,
+    "mtime": "2027-01-01T18:28:07.260Z"
+  },
+  {
+    "path": ".profile",
+    "size": 79,
+    "mtime": "2027-01-01T18:28:08.603Z"
+  }
+]
