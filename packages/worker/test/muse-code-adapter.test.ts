@@ -88,8 +88,8 @@ it('selects model and effort and rejects an out-of-scale effort', () => {
   expect(spec.args.slice(spec.args.indexOf('--reasoning-effort') + 1)[0]).toBe('ultra');
   expect(() => build({}, { effortLevel: 'invalid' })).toThrow();
 });
-it('requires a key for key mode and never puts credentials in argv', () => {
-  expect(() => build({ authMode: 'api_key' })).toThrow();
+it('builds a key row before execution resolves its stored secrets', () => {
+  expect(build({ authMode: 'api_key' }).env.META_API_KEY).toBeUndefined();
   const secret = 'synthetic-key-do-not-log';
   const spec = build({ authMode: 'api_key' }, { extraEnv: { META_API_KEY: secret } });
   expect(spec.env.META_API_KEY).toBe(secret);

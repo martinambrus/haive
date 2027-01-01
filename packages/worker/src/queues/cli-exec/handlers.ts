@@ -4,6 +4,8 @@ import {
   MuseCodeUnavailableError,
 } from '../../orchestrator/muse-code-availability.js';
 import { toolFailureDetails } from '../../tool-output-error.js';
+import { ProviderBuildError } from '../../cli-adapters/prompt-delivery.js';
+import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { calculateInvocationCompletion } from './invocation-completion.js';
@@ -797,6 +799,13 @@ async function runCliExecJob(
     const gitEnv = await resolveGitEnv(db, { userId: payload.userId, taskId: payload.taskId });
     const secrets: Record<string, string> = { ...gitEnv, ...providerSecrets };
     inputsLoaded = true;
+    // Dispatch has no decrypted secrets; validate only once the execution env can be assembled.
+    if (row.cliProvider?.name === 'muse-code' && row.cliProvider.authMode === 'api_key') {
+      const env = { ...(payload.spec as CliCommandSpec).env, ...secrets };
+      if (!env.META_API_KEY?.trim()) {
+        throw new ProviderBuildError('muse-code', 'Muse Code API key is required');
+      }
+    }
     startedAt = Date.now();
     const result = await measureKnowledgeRun(db, payload, () =>
       executeByKind(db, payload, deps, secrets),

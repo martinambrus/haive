@@ -849,7 +849,7 @@ backfill; U3b registers no adapter and leaves provider activation to later units
 
 `MuseCodeAdapter` runs the native `muse` binary and selects `muse-code-jsonl` for both
 executor and sequential collection. It agrees with the catalog: subscription by default,
-`META_API_KEY` for key rows (required before building), `muse-spark-1.2`, and the eight-level
+`META_API_KEY` for key rows (required at execution after stored secrets merge, before spawn), `muse-spark-1.2`, and the eight-level
 effort scale with `high` as default. An explicit effort wins over the row; invalid levels
 refuse. Keys stay in the environment, never command arguments or build-error messages.
 

@@ -29,9 +29,6 @@ export class MuseCodeAdapter extends BaseCliAdapter {
       );
     }
     const env = this.mergedEnv(provider, opts);
-    if (provider.authMode === 'api_key' && !env.META_API_KEY?.trim()) {
-      throw new ProviderBuildError(this.providerName, 'Muse Code API key is required');
-    }
     const effort = this.resolveEffortLevel(provider, opts);
     if (effort === null)
       throw new ProviderBuildError(this.providerName, 'Unsupported Muse Code effort level');
