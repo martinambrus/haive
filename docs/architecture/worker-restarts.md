@@ -1293,8 +1293,8 @@ and errors from other hooks retain their existing behavior. This adds no polling
 chain or durable state; the winner's completion and the existing recovery sweep
 own the next advance. Revert module consumers before removing this host support.
 
-Singleton LLM, Retry-with-AI and both merge-fixer dispatches (`merge-resolver.ts`
-and the DAG level merge in `dag-executor.ts`) use `enqueueReservedInvocation` to
+Singleton LLM, Retry-with-AI, merge-fixer and DAG dispatches (including issue coders,
+reviewers, advisors, fix coders and the replanner) use `enqueueReservedInvocation` to
 release only their exact inserted reservation when enqueue throws, just as a
 `prepareWorkspace` failure does. They stamp `cli_invocations.superseded_at` before
 propagating the original queue error. Without that release the ghost row remains
@@ -1311,9 +1311,8 @@ Both merge fixers retain their saved `fixInvocationId`: recovery reads that exac
 superseded row as a run that never answered, consumes it, aborts/reopens the merge
 and refunds the conflict attempt before dispatching again under the ordinary
 retry/auto-resolve policy. Mining and recap retain their own release handlers.
-Other DAG issue/reviewer/advisor/fix-coder and replanner dispatches are outside
-this merge-fixer change; their enqueue-failure cleanup is not covered by this
-contract.
+The DAG keeps its issue, agent and replanner links so recovery can identify the
+superseded attempt. An enqueue failure leaves sibling reservations alone.
 
 ## Task scratch cleanup
 

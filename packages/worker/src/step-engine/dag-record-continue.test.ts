@@ -1181,23 +1181,34 @@ it('real git leaves a no-change branch unmerged while a sibling commit lands onc
   }
 });
 
-it('fails a DAG coder dispatch on 40P01 even with a task attempt left', async () => {
-  const h = fixture([issue('A', { outcome: 'pending' })]);
-  Object.assign(h.step, { taskId: 'task', stepId: 'custom.execute', detectOutput: {} });
-  const enqueue = vi
-    .spyOn(h.params.deps, 'enqueueCliInvocation')
-    .mockRejectedValueOnce(Object.assign(new Error('enqueue failed'), { code: '40P01' }));
-  const result = await advanceStep({
-    ...h.params,
-    db: h.db,
-    repoPath: '/repo',
-    stepDef: h.stepDef,
-    moduleDeactivation: null,
-    canRetry: true,
-  } as never);
-  expect(enqueue).toHaveBeenCalledOnce();
-  expect(result).toMatchObject({ status: 'failed', row: { status: 'failed' } });
-});
+it.each([
+  ['coder', { outcome: 'pending' }],
+  ['reviewer', {}],
+  ['issue advisor', failure],
+  ['replanner', { ...failure, lastAdvisorAction: 'ESCALATE_TO_REPLAN' }],
+] as const)(
+  'fails and releases a DAG %s dispatch on 40P01 even with a task attempt left',
+  async (_, patch) => {
+    const h = fixture([issue('A', patch)], true);
+    Object.assign(h.step, { taskId: 'task', stepId: 'custom.execute', detectOutput: {} });
+    const enqueue = vi
+      .spyOn(h.params.deps, 'enqueueCliInvocation')
+      .mockRejectedValueOnce(Object.assign(new Error('enqueue failed'), { code: '40P01' }));
+    const result = await advanceStep({
+      ...h.params,
+      db: h.db,
+      repoPath: '/repo',
+      stepDef: h.stepDef,
+      moduleDeactivation: null,
+      canRetry: true,
+    } as never);
+    expect(enqueue).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ status: 'failed', row: { status: 'failed' } });
+    expect(h.invocations).toMatchObject([
+      { id: enqueue.mock.calls[0]![0].invocationId, supersededAt: expect.any(Date) },
+    ]);
+  },
+);
 
 it.each([undefined, 'fail-step', 'record-and-continue'])(
   'apply publishes counts only for the opt-in policy (%s)',
