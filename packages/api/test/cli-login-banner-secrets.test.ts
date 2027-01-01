@@ -1,3 +1,8 @@
+import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { CLI_LOGIN_CLOSE_CODES, CLI_LOGIN_REFUSAL_CODES } from '@haive/shared/constants';
 vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
@@ -2392,4 +2397,76 @@ it('drops a lease whose initial write returns after the socket released authenti
   const calls = h.leaseEval.mock.calls.length;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(h.leaseEval).toHaveBeenCalledTimes(calls);
+});
+
+describe('antigravity credential layouts', () => {
+  it('keeps existing credentials as a first-read baseline until they change', async () => {
+    providerName = 'antigravity';
+    const baseline = randomBytes(16).toString('hex');
+    h.exec.mockResolvedValue({ exitCode: 0, stdout: baseline, stderr: '' });
+    await start();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(false);
+    h.exec.mockResolvedValue({ exitCode: 0, stdout: randomBytes(16).toString('hex'), stderr: '' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(true);
+  });
+
+  it('signs every file in fixed order, including empty session presence, and confirms a fresh pair', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'agy-signature-'));
+    try {
+      const dir = join(home, '.gemini', 'antigravity-cli');
+      await mkdir(dir, { recursive: true });
+      const old = join(dir, 'antigravity-oauth-token');
+      const unified = `${old}-unified`;
+      const session = `${unified}-session`;
+      providerName = 'antigravity';
+      h.exec.mockImplementation(async (_docker, _id, command: string[]) => ({
+        exitCode: 0,
+        stdout: execFileSync(command[0]!, command.slice(1), {
+          env: { PATH: process.env.PATH, HOME: home },
+          encoding: 'utf8',
+        }),
+        stderr: '',
+      }));
+      await start();
+      await vi.advanceTimersByTimeAsync(1000);
+      const command = h.exec.mock.calls.at(-1)![2] as string[];
+      const signature = () =>
+        execFileSync(command[0]!, command.slice(1), {
+          env: { PATH: process.env.PATH, HOME: home },
+          encoding: 'utf8',
+        });
+      const absent = signature();
+      expect(signature()).toBe(absent);
+      await writeFile(unified, JSON.stringify({ token: randomBytes(24).toString('hex') }));
+      const tokenOnly = signature();
+      expect(tokenOnly).not.toBe(absent);
+      await writeFile(session, '');
+      const pair = signature();
+      expect(pair).not.toBe(tokenOnly);
+      expect(signature()).toBe(pair);
+      await writeFile(unified, JSON.stringify({ token: randomBytes(24).toString('hex') }));
+      const refreshed = signature();
+      expect(refreshed).not.toBe(pair);
+      await writeFile(old, randomBytes(24).toString('hex'));
+      const withOld = signature();
+      expect(withOld).not.toBe(refreshed);
+      await writeFile(session, randomBytes(8).toString('hex'));
+      expect(signature()).not.toBe(withOld);
+      await Promise.all([old, unified, session].map((file) => rm(file)));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        false,
+      );
+      await writeFile(unified, JSON.stringify({ token: randomBytes(24).toString('hex') }));
+      await writeFile(session, '');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        true,
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
 });

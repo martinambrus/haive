@@ -213,8 +213,8 @@ interface BannerSession {
   timeout: NodeJS.Timeout;
   cleanedUp: boolean;
   credsPoller: NodeJS.Timeout | null;
-  // Content signature (md5) of agy's OAuth token file captured on the poller's
-  // first read, so a pre-existing token isn't mistaken for a fresh sign-in.
+  // Signature of agy's credential files captured on the poller's first read,
+  // so existing credentials are not mistaken for a fresh sign-in.
   credsBaseline: string | null;
   /** amp only: this session's CLI printed the paste-back login URL, so it reads
    *  a code on stdin rather than polling for a browser approval. Resolved from
@@ -977,8 +977,9 @@ async function runBannerSession(opts: RunBannerOpts): Promise<void> {
           startCaptureWatchdog(session);
         } else if (session.providerName === 'antigravity') {
           // agy reads the pasted authorization code on stdin and writes its OAuth
-          // token to ~/.gemini/antigravity-cli/antigravity-oauth-token on success.
-          // Poll for that file — the post-paste agy TUI output is unreliable.
+          // credentials under ~/.gemini/antigravity-cli/ on success: the old
+          // token or the unified token + session pair. Poll for file changes —
+          // the post-paste agy TUI output is unreliable.
           startAntigravityCredsPoller(session);
         }
       } else if (msg.type === 'ping') {
@@ -1269,14 +1270,16 @@ const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
 // min; the 10-min SESSION_TIMEOUT_MS is the hard backstop that tears the session
 // (and poller) down.
 const ANTIGRAVITY_POLL_MAX_TRIES = 540;
-// Content signature (md5) of agy's OAuth token file (path verified on agy 1.0.5),
-// or empty stdout when the file is missing. The poller baselines this on its
-// first read and fires only when the signature CHANGES, so a token already
-// present on the persistent auth volume is never mistaken for a fresh sign-in.
+// Content and presence signature of agy's old token and unified token/session
+// pair (agy 1.5.32). Fixed order includes the empty session marker. The first
+// read is the baseline, so existing credentials do not confirm a fresh sign-in.
 const ANTIGRAVITY_CREDS_SIGNATURE = [
   'sh',
   '-c',
-  'md5sum "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" 2>/dev/null | cut -d" " -f1',
+  'for name in antigravity-oauth-token antigravity-oauth-token-unified antigravity-oauth-token-unified-session; do ' +
+    'f="$HOME/.gemini/antigravity-cli/$name"; ' +
+    'if [ -f "$f" ]; then md5sum "$f"; else printf "%s absent\\n" "$name"; fi; ' +
+    'done | md5sum | cut -d" " -f1',
 ];
 
 /** Polls the login container for a change in amp's auth dirs. amp writes its
@@ -1353,9 +1356,9 @@ function startAmpCredsPoller(session: BannerSession): void {
   log.info({ providerId: session.providerId }, 'amp creds poller started');
 }
 
-/** Polls the login container for agy's OAuth token file after the user pastes
- *  the authorization code. Fires auth-success + runProbeAndSave when the file
- *  appears; errors out after ANTIGRAVITY_POLL_MAX_TRIES × interval. Idempotent. */
+/** Polls the login container for changes to agy's OAuth credential files.
+ *  Fires auth-success + runProbeAndSave when their signature changes; errors
+ *  out after ANTIGRAVITY_POLL_MAX_TRIES × interval. Idempotent. */
 function startAntigravityCredsPoller(session: BannerSession): void {
   if (session.cleanedUp) return;
   if (session.credsPoller) return;

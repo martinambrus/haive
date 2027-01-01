@@ -34,8 +34,10 @@ export function isCliSetupTokenSupported(name: CliProviderName): boolean {
  *    antigravity the cli-login-banner runs in terminal-passthrough mode and the
  *    login modal renders this TUI in an xterm terminal — the user completes the
  *    OAuth + code paste themselves, unhurried. The login container's headless env
- *    makes agy print the URL instead of opening a browser. Success = the token
- *    file ~/.gemini/antigravity-cli/antigravity-oauth-token, detected by the poller.
+ *    makes agy print the URL instead of opening a browser. The poller detects
+ *    changes under ~/.gemini/antigravity-cli/: antigravity-oauth-token, or
+ *    antigravity-oauth-token-unified + antigravity-oauth-token-unified-session
+ *    (agy 1.5.32), including the empty session marker.
  *  Other providers: throws CliSetupTokenUnsupportedError.
  */
 export function buildSetupTokenCommand(
