@@ -15,6 +15,7 @@ import {
   spawnFailureDetail,
   type CodexAppServerStage,
 } from '../cli-executor/codex-app-server.js';
+import { providerPrivateEnvNames } from './private-env.js';
 import type { BaseCliAdapter } from './base-adapter.js';
 import {
   codexAppServerVerdict,
@@ -334,6 +335,7 @@ async function probeAndRecord(
             command: spec.command,
             args: spec.args,
             env: spec.env,
+            privateEnvNames: providerPrivateEnvNames(spec.env, {}, spec.privateEnvNames),
             wrapperContent: provider.wrapperContent,
             interactive: true,
             onStdinWritable: io.onStdinWritable,
