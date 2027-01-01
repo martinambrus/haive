@@ -1593,7 +1593,7 @@ describe('DAG branches shadowed by tags', () => {
       expect(h.enqueued).toHaveLength(1);
     });
 
-    it('refuses an untracked file in a replacement at the same path and branch', async () => {
+    it('refuses an untracked file in a replacement at the same path when no coder ran', async () => {
       const first = fixture([freshIssue('A')]);
       first.ctx.repoPath = root;
       await first.run();
@@ -1604,6 +1604,8 @@ describe('DAG branches shadowed by tags', () => {
       await writeFile(path.join(dir, 'local'), 'untracked');
       const h = fixture([freshIssue('A')]);
       h.ctx.repoPath = root;
+      // Only the journal carries over. A Coder invocation for the issue would be evidence
+      // that the edits are the task's own, and the replacement would then be accepted.
       h.events.push(...first.events);
       await expect(h.run()).rejects.toThrow(/preserve.*retry/i);
       expect(h.enqueued).toEqual([]);
