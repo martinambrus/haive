@@ -42,6 +42,13 @@ describe('looksLikeMarkdown', () => {
     },
   );
 
+  it.each(['`code\\`', '`C:\\`', '`\\`', '`code\\\\`'])(
+    'keeps backslashes literal inside %s',
+    (body) => {
+      expect(looksLikeMarkdown(body)).toBe(true);
+    },
+  );
+
   it.each(['**bold\\**', '[docs\\](url)', '[docs]\\(url)', '[docs](url\\)'])(
     'ignores an escaped delimiter inside %s',
     (body) => {
@@ -51,8 +58,7 @@ describe('looksLikeMarkdown', () => {
 
   it('still finds real markup alongside escaped delimiters', () => {
     expect(looksLikeMarkdown('\\`literal\\`\nsee [a\\]b](url)')).toBe(true);
-    expect(looksLikeMarkdown('`code\\`')).toBe(true);
-    expect(looksLikeMarkdown('`code\\\\`')).toBe(true);
+    expect(looksLikeMarkdown('**a\\*b**')).toBe(true);
   });
 
   it('stays conservative on plain text that merely looks markedy', () => {
