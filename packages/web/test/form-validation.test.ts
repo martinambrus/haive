@@ -151,3 +151,23 @@ describe('validateRequired inside an accordion', () => {
     ).toBeNull();
   });
 });
+
+it('requires a nonempty bundle selection', () => {
+  const form = schema({
+    type: 'bundle-composer',
+    id: 'bundles',
+    label: 'Selection',
+    required: true,
+    initialBundles: [],
+    credentialOptions: [],
+    allowAddGit: true,
+    allowAddZip: true,
+  });
+  expect(validateRequired(form, { bundles: [] })).toBe('Selection is required');
+  expect(validateRequired(form, { bundles: [{ id: 'one' }] })).toBeNull();
+});
+
+it.each([Infinity, '42'])('refuses %s in a required number field', (n) => {
+  const form = schema({ type: 'number', id: 'n', label: 'Count', required: true });
+  expect(validateRequired(form, { n })).toBe('Count is required');
+});

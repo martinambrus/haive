@@ -496,6 +496,28 @@ export function fieldLengthIssue(field: FormField, value: unknown): string | nul
   return `${field.label} must be at most ${field.maxLength} ${field.maxLength === 1 ? 'character' : 'characters'}`;
 }
 
+/* Callers determine visibility and requiredness first. The server handles opaque
+ * file uploads separately, while the browser expects a nonblank string. */
+export function requiredValueIssue(field: FormField, value: unknown): string | null {
+  const missing = `${field.label} is required`;
+  switch (field.type) {
+    case 'checkbox':
+      return value === true ? null : 'Tick the box to continue';
+    case 'multi-select':
+    case 'directory-tree':
+    case 'bundle-composer':
+      return Array.isArray(value) && value.length > 0 ? null : missing;
+    case 'number':
+      return Number.isFinite(value) ? null : missing;
+    case 'note':
+    case 'global-kb-status':
+    case 'accordion':
+      return null;
+    default:
+      return typeof value === 'string' && value.trim() ? null : missing;
+  }
+}
+
 /** The required marker and both submit validators use the same live choices. */
 export function isFieldRequired(field: FormField, values: Record<string, unknown>): boolean {
   return (

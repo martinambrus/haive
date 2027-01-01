@@ -2,6 +2,7 @@ import {
   fieldLengthIssue,
   isFieldRequired,
   isFieldVisible,
+  requiredValueIssue,
   type FormField,
   type FormSchema,
 } from '../schemas/form.js';
@@ -21,6 +22,8 @@ type TextField = Extract<FormField, { type: 'text' }>;
 export function validateFormValues(
   schema: FormSchema,
   values: unknown,
+  // Worker presets and automatic submissions rely on the original presence check.
+  { strictRequired = false }: { strictRequired?: boolean } = {},
 ): FormValidationSuccess | FormValidationFailure {
   if (typeof values !== 'object' || values === null || Array.isArray(values)) {
     return { success: false, issues: ['form values must be an object'] };
@@ -30,17 +33,19 @@ export function validateFormValues(
   const data: Record<string, unknown> = {};
   const conditional: TextField[] = [];
   for (const field of schema.fields) {
-    processField(field, input, data, issues, conditional);
+    processField(field, input, data, issues, conditional, strictRequired);
   }
   // A sparse answer can take a select's default. Check after coercion, independent
   // of field order, but don't silently restore text the person explicitly cleared.
   for (const field of conditional) {
     const value = input[field.id] === undefined ? data[field.id] : input[field.id];
-    if (
-      isFieldRequired(field, data) &&
-      (value == null || (typeof value === 'string' && !value.trim()))
-    )
+    if (!isFieldRequired(field, data)) continue;
+    if (strictRequired) {
+      const issue = requiredValueIssue(field, value);
+      if (issue) issues.push(`${field.id}: ${issue}`);
+    } else if (value == null || (typeof value === 'string' && !value.trim())) {
       issues.push(`${field.label} is required`);
+    }
   }
   if (issues.length > 0) return { success: false, issues };
   return { success: true, data };
@@ -52,13 +57,14 @@ function processField(
   data: Record<string, unknown>,
   issues: string[],
   conditional: TextField[],
+  strictRequired: boolean,
   parentVisible = true,
 ): void {
   const visible = parentVisible && isFieldVisible(field, input);
   if (field.type === 'accordion') {
     for (const item of field.items) {
       for (const leaf of item.fields) {
-        processField(leaf, input, data, issues, conditional, visible);
+        processField(leaf, input, data, issues, conditional, strictRequired, visible);
       }
     }
     return;
@@ -72,12 +78,30 @@ function processField(
   // accepts an exact key set (translator tr-review) refused every submission.
   if (field.type === 'note' || field.type === 'global-kb-status') return;
   const raw = input[field.id];
-  const issue = fieldLengthIssue(field, raw);
-  if (issue) {
-    issues.push(issue);
+  const lengthIssue = fieldLengthIssue(field, raw);
+  if (lengthIssue) {
+    issues.push(strictRequired ? `${field.id}: ${lengthIssue}` : lengthIssue);
     return;
   }
-  if (visible && field.type === 'text' && field.requiredWhen) conditional.push(field);
+  if (
+    visible &&
+    field.type === 'text' &&
+    field.requiredWhen &&
+    !(strictRequired && field.required)
+  ) {
+    conditional.push(field);
+  } else if (
+    strictRequired &&
+    visible &&
+    field.type !== 'file-upload' &&
+    isFieldRequired(field, input)
+  ) {
+    const issue = requiredValueIssue(field, raw);
+    if (issue) {
+      issues.push(`${field.id}: ${issue}`);
+      return;
+    }
+  }
   const coerced = coerceField(field, raw, issues, visible);
   if (coerced !== undefined) data[field.id] = coerced;
 }
