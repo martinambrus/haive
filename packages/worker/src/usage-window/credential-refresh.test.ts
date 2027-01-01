@@ -24,6 +24,8 @@ vi.mock('@haive/database', async (original) => ({
   ...(await original<typeof import('@haive/database')>()),
   tryCliAuthLock: authLock.acquire,
 }));
+import { EventEmitter } from 'node:events';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { cliAuthTaskVolumeName, resolveCliAuthUserVolumeName } from '@haive/shared';
@@ -37,6 +39,10 @@ import { listTaskAuthVolumes } from '../sandbox/auth-volume-reaper.js';
 const credentialWrites = () =>
   vi.mocked(writeVolumeFile).mock.calls.filter((call) => call[1] === 'auth.json');
 
+vi.mock('node:child_process', async (original) => ({
+  ...(await original<typeof import('node:child_process')>()),
+  spawn: vi.fn(),
+}));
 vi.mock('./token-source.js', () => ({ readVolumeFile: vi.fn(), writeVolumeFile: vi.fn() }));
 vi.mock('../sandbox/auth-volume-reaper.js', () => ({ listTaskAuthVolumes: vi.fn() }));
 import { taskVolumesHoldProvider } from './credential-refresh.js';
@@ -143,6 +149,37 @@ describe('Grok refresh suppression and retry', () => {
     expect(authLock.release).toHaveBeenCalledOnce();
     await refreshExpiringCliCredentials(f.db, {} as DockerRunner);
     expect(readVolumeFile).toHaveBeenCalled();
+  });
+
+  it('does not renew when the real task-volume listing exits nonzero', async () => {
+    const f = refreshFixture();
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ access_token: randomBytes(24).toString('hex') }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const actual = await vi.importActual<typeof import('../sandbox/auth-volume-reaper.js')>(
+      '../sandbox/auth-volume-reaper.js',
+    );
+    vi.mocked(listTaskAuthVolumes).mockImplementationOnce(actual.listTaskAuthVolumes);
+    vi.mocked(spawn).mockImplementationOnce(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+      queueMicrotask(() => child.emit('close', 1, null));
+      return child as unknown as ReturnType<typeof spawn>;
+    });
+    await refreshExpiringCliCredentials(f.db, {} as DockerRunner);
+    expect(spawn).toHaveBeenCalledExactlyOnceWith('docker', [
+      'volume',
+      'ls',
+      '-q',
+      '--filter',
+      'name=haive_cli_auth_task_',
+    ]);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(readVolumeFile).not.toHaveBeenCalled();
+    expect(writeVolumeFile).not.toHaveBeenCalled();
+    expect(f.update).not.toHaveBeenCalled();
+    expect(authLock.release).toHaveBeenCalledOnce();
   });
 
   it('T994.57 identifies Grok on the best-effort login read', async () => {
