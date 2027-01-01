@@ -163,7 +163,7 @@ Members (their text stays in the parent blocks): T673 item 7 (the submit-state h
 
 ### T1061 · Parked audit bundle: provider sign-in guidance
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · in review #1990 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T747 item 9 (an API-key claude row is told to log in), T989 item 6 (an API-key row's failed Test says "please sign in"), T590 item 33 (Sign out missing on rows sharing a login), T553 item 4 (a disabled provider shows "usage not connected").
 
@@ -181,7 +181,7 @@ Members (their text stays in the parent blocks): T719 item 2 (boot reaper and fa
 
 ### T1060 · Parked audit bundle: terminal open lifecycle
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · in review #1991 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members: T568 (open request delivered after its reply timeout), T568 item 1 (PTY opened for a closed WebSocket), T568 item 2 (first open waits 15 s while the shell image builds for ~92 s), T661 item 5 (container created before the registry write).
 
@@ -2260,7 +2260,7 @@ status: parked: latent (2027-01-01; the main fix DONE #1987; no production path 
 
 ### T1056 · FNF[provider-catalog-followups] · provider metadata consumers: Antigravity egress defaults, detail page without catalog entry, agy served-model price key (+3)
 
-status: open, item 1 DONE 2027-01-01T18:57:24Z, merged #1982 (`e43da9021`, TASKS_02@ACTIVIT21; the web mirror lists Antigravity's five domains and a worker test compares every provider's mirror with its adapter; install: restart the web); item 3 back with TASKS_01 (it blocks the Antigravity arm: one benchmark-evidence change under T836 with the agy version source and served-model mapping; TASKS_02's partial diff is on branch `t1056-item3-wip`, no PR); item 2 in review #1989 (2027-01-01T21:04Z), TASKS_02; was taken by TASKS_02@ACTIVIT21 2027-01-01T20:51Z (T1055 U2 merged as #1984) · filed: 2027-01-01 by TASKS_01 · found: T1055 plan reviews 1-2 (Sonnet), T836 agy price research · kind: fix bundle (lows) · priority: P3
+status: open, item 1 DONE 2027-01-01T18:57:24Z, merged #1982 (`e43da9021`, TASKS_02@ACTIVIT21; the web mirror lists Antigravity's five domains and a worker test compares every provider's mirror with its adapter; install: restart the web); item 3 back with TASKS_01 (it blocks the Antigravity arm: one benchmark-evidence change under T836 with the agy version source and served-model mapping; TASKS_02's partial diff is on branch `t1056-item3-wip`, no PR); item 2 DONE 2027-01-01T21:45:48Z #1989 (`58e3efbc9`, Greptile 5/5, Codex clean, CI green; install api+web) (2027-01-01T21:04Z), TASKS_02; was taken by TASKS_02@ACTIVIT21 2027-01-01T20:51Z (T1055 U2 merged as #1984) · filed: 2027-01-01 by TASKS_01 · found: T1055 plan reviews 1-2 (Sonnet), T836 agy price research · kind: fix bundle (lows) · priority: P3
 
 - `packages/web/src/lib/api-client.ts` ~:516 `CLI_DEFAULT_EGRESS_DOMAINS.antigravity` is `[]` while the adapter declares five egress domains (`worker/src/cli-adapters/antigravity.ts` ~:104-110), so the provider form hides hosts that are allowed automatically. PRE-EXISTING, minor. Fix: mirror the adapter list, with a test that compares the two.
 - `packages/web/src/app/(app)/cli-providers/[id]/page.tsx` ~:82 (and ~:609) shows "Loading..." forever for a row whose provider type is missing from `GET /cli-providers/catalog`. PRE-EXISTING, minor (becomes reachable if a type is ever filtered or removed; T1055 U12 keeps metadata for that reason). Fix: an explicit "unknown provider type" state.
