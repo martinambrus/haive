@@ -401,3 +401,16 @@ it('says nothing about discarding edits when the task has no worktree', async ()
     body: expect.stringMatching(/cannot be committed here\.$/),
   });
 });
+
+it('logs the hidden path count and a sample when the Run app preview is refused', async () => {
+  const { repo, ctx } = await setup();
+  await writeFileNoFollow(repo, 'a.txt', 'changed');
+  await git(repo, ['add', 'a.txt']);
+  await git(repo, ['update-index', '--skip-worktree', 'a.txt']);
+  const detected = await runAppReadyStep.detect!(ctx);
+  expect(detected.commitPreviewError).toContain('skip-worktree');
+  expect(ctx.logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ hiddenPathCount: 1, hiddenPaths: ['a.txt'] }),
+    expect.stringContaining('failed to build commit diff artifact'),
+  );
+});
