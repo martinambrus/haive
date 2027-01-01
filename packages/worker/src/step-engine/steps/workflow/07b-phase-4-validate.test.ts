@@ -75,6 +75,12 @@ describe('parseValidatorOutput', () => {
     });
   });
 
+  it('keeps a valid report when a supplementary block follows it', () => {
+    expect(parseValidatorOutput('{"verdict":"VALID"}\n{"dimensions":[]}')).toMatchObject({
+      verdict: 'VALID',
+    });
+  });
+
   it('parses a report followed by the final fenced JSON', () => {
     const raw = [
       '## Validation report',

@@ -147,6 +147,13 @@ describe('parseBrowserTestOutput', () => {
     });
   });
 
+  it('keeps a valid report when a supplementary block follows it', () => {
+    const report = '{"passed":false,"failures":[{"description":"x"}]}';
+    expect(parseBrowserTestOutput(report + '\n{"screenshots":[]}')).toMatchObject({
+      passed: false,
+    });
+  });
+
   it('parses a fenced tester verdict', () => {
     const raw =
       'tested\n```json\n{"passed":false,"failures":[{"description":"button invisible","evidence":"a.tsx:10"}],"visual_verdict":"UNSTYLED","notes":"x"}\n```';
