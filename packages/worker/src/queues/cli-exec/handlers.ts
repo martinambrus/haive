@@ -445,11 +445,15 @@ async function admitCliExecJob(
 ): Promise<ExecutionOutcome | void> {
   const before = await readCliInvocation(db, payload.invocationId);
   if (!before?.row) return before?.outcome;
-  if (before.row.cliProvider?.name === 'muse-code') {
-    await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
-  }
-  // Checked before the fence too, so a dead task never holds a slot through an hour's wait.
+  // Checked before admission and the fence, so dead tasks keep their terminal disposition.
   if (await endedForDeadTask(db, before.row)) return;
+  if (before.row.cliProvider?.name === 'muse-code') {
+    try {
+      await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
+    } catch (err) {
+      return recordCliFailure(db, payload, err, 'Muse Code is not available for this task owner');
+    }
+  }
 
   // Every run waits out a runner replacement, summaries included (S27): `needsRuntime` gates the
   // owed-restore check inside, never this fence.

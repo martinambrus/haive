@@ -182,6 +182,7 @@ function fakeDb(opts: {
   finalized?: boolean;
   started?: boolean;
   codex?: boolean;
+  museCode?: boolean;
   /** The task returned with each read of the run. */
   task?: {
     status: string;
@@ -209,15 +210,18 @@ function fakeDb(opts: {
       cliInvocations: {
         findFirst: async ({ where }: { where: unknown }) => ({
           id: conditionValues(where)[0],
-          cliProvider: opts.codex
-            ? {
-                id: 'provider',
-                userId: 'user',
-                isolateAuth: false,
-                name: 'codex',
-                authMode: 'subscription',
-              }
-            : null,
+          taskId: base.taskId,
+          cliProvider: opts.museCode
+            ? { id: 'provider', name: 'muse-code', userId: base.userId }
+            : opts.codex
+              ? {
+                  id: 'provider',
+                  userId: 'user',
+                  isolateAuth: false,
+                  name: 'codex',
+                  authMode: 'subscription',
+                }
+              : null,
           startedAt: opts.started ? new Date() : null,
           endedAt: opts.finalized ? new Date() : null,
           ...ok,
@@ -252,7 +256,12 @@ function fakeDb(opts: {
           return opts.providerSecrets ?? [];
         },
       },
-      cliProviders: { findFirst: async () => ({ authMode: 'subscription' }) },
+      cliProviders: {
+        findFirst: async () =>
+          opts.museCode
+            ? { id: 'provider', name: 'muse-code', userId: base.userId }
+            : { authMode: 'subscription' },
+      },
     },
     update: (table: unknown) => ({
       set: (set: Record<string, unknown>) => ({
@@ -2053,3 +2062,44 @@ it.each(['checking', 'renewal'] as const)(
     }
   },
 );
+
+it('records Muse Code admission refusal without retrying or running the CLI', async () => {
+  const { db, writes } = fakeDb({ museCode: true });
+  const result = await handleCliExecJob(db, {
+    ...base,
+    kind: 'cli',
+    cliProviderId: 'provider',
+    agentMiningId: undefined,
+  });
+  expect(result).toBeUndefined();
+  expect(
+    runWrites(writes).some(
+      (w) =>
+        w.set.exitCode === -1 &&
+        w.set.endedAt instanceof Date &&
+        String(w.set.errorMessage).includes('Muse Code'),
+    ),
+  ).toBe(true);
+  expect(stubs.executeByKind).not.toHaveBeenCalled();
+  expect(stubs.resumeStepIfLinked).toHaveBeenCalled();
+});
+
+it('keeps the dead-task cancellation ahead of Muse Code gate refusal', async () => {
+  const { db, writes } = fakeDb({
+    museCode: true,
+    task: { status: 'running', deadAt: new Date() },
+    lockedRun: { id: RUN, supersededAt: null },
+  });
+  await handleCliExecJob(db, {
+    ...base,
+    kind: 'cli',
+    cliProviderId: 'provider',
+    agentMiningId: undefined,
+  });
+  expect(runWrites(writes)).toHaveLength(1);
+  expect(runWrites(writes)[0]!.set).toMatchObject({
+    exitCode: 137,
+    errorMessage: 'cancelled: the task is dead',
+  });
+  expect(stubs.executeByKind).not.toHaveBeenCalled();
+});
