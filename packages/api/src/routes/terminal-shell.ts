@@ -39,7 +39,12 @@ const WS_REPO_PATH_PREFIX = '/terminal-repo-shell/';
 const KEEPALIVE_INTERVAL_MS = 30_000;
 const OPEN_REPLY_TIMEOUT_MS = 15_000;
 // Allow one worker image build plus the usual attachment budget, measured from the initial open.
-const OPEN_BUILD_TIMEOUT_MS = 20 * 60_000 + OPEN_REPLY_TIMEOUT_MS;
+export const OPEN_BUILD_TIMEOUT_MS = 20 * 60_000 + OPEN_REPLY_TIMEOUT_MS;
+
+/** Time limits for one shell open. Tests pass small values; production uses the defaults. */
+export interface ShellOpenLimits {
+  buildTimeoutMs?: number;
+}
 
 interface TerminalShellWsOptions {
   path?: string;
@@ -194,8 +199,9 @@ export async function runShellSession(
   userId: string,
   taskId: string,
   cliProviderId: string,
+  limits: ShellOpenLimits = {},
 ): Promise<void> {
-  return runScopedShellSession(ws, userId, 'task', taskId, cliProviderId);
+  return runScopedShellSession(ws, userId, 'task', taskId, cliProviderId, limits);
 }
 
 export async function runScopedShellSession(
@@ -204,6 +210,7 @@ export async function runScopedShellSession(
   scope: 'task' | 'repo',
   scopeId: string,
   cliProviderId: string,
+  limits: ShellOpenLimits = {},
 ): Promise<void> {
   const correlationId = randomUUID();
   const replyChannel = `${TERMINAL_REPLY_CHANNEL_PREFIX}${correlationId}`;
@@ -298,6 +305,7 @@ export async function runScopedShellSession(
     scope,
     scopeId,
     cliProviderId,
+    buildTimeoutMs: limits.buildTimeoutMs ?? OPEN_BUILD_TIMEOUT_MS,
   }).catch((err) => {
     log.warn({ err, scope, scopeId, cliProviderId, correlationId }, 'open-session request failed');
     return { ok: false as const, error: safeErrorMessage(err) } satisfies TerminalOpenResult;
@@ -514,6 +522,7 @@ interface OpenSessionArgs {
   scope: 'task' | 'repo';
   scopeId: string;
   cliProviderId: string;
+  buildTimeoutMs: number;
 }
 
 function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
@@ -536,7 +545,7 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
         if ('status' in parsed && parsed.status === 'building') {
           const now = Date.now();
           if (settled || now >= deadline) return;
-          deadline = Math.min(now + OPEN_REPLY_TIMEOUT_MS, startedAt + OPEN_BUILD_TIMEOUT_MS);
+          deadline = Math.min(now + OPEN_REPLY_TIMEOUT_MS, startedAt + args.buildTimeoutMs);
           clearTimeout(timer);
           timer = setTimeout(timeout, deadline - now);
           if (!building) args.onBuilding();

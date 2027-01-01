@@ -209,7 +209,7 @@ vi.mock('../src/redis.js', () => ({
   closeRedis: async () => undefined,
 }));
 
-const { runShellSession, runScopedShellSession, resetStaleRefcounts } =
+const { runShellSession, runScopedShellSession, resetStaleRefcounts, OPEN_BUILD_TIMEOUT_MS } =
   await import('../src/routes/terminal-shell.js');
 
 beforeEach(() => {
@@ -567,16 +567,20 @@ describe('runShellSession refcount lifecycle', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps a 20-minute build allowance plus the open budget by default', () => {
+    expect(OPEN_BUILD_TIMEOUT_MS).toBe(20 * 60_000 + 15_000);
+  });
+
   it('bounds repeated build notices from the start of the open', async () => {
     vi.useFakeTimers();
     const ws = new FakeWs();
-    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1', { buildTimeoutMs: 75_000 });
     await vi.advanceTimersByTimeAsync(10_000);
     const sub = publisherFake.duplicates[0]!;
     const { replyChannel } = captureCorrelationId();
     const building = () =>
       sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
-    for (let elapsed = 0; elapsed < 20 * 60_000; elapsed += 10_000) {
+    for (let elapsed = 0; elapsed < 60_000; elapsed += 10_000) {
       building();
       await vi.advanceTimersByTimeAsync(10_000);
     }
