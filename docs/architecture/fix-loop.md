@@ -687,7 +687,8 @@ remains until normal expiry or eviction under the existing 30-day retention poli
 
 ## Sequential sub-agent timeouts and preemptions
 
-Sequential sub-agent failures keep the spawner's headline before the step ID so timeouts advance the ladder and preemptions spend no retry budget.
+Sequential sub-agent failures keep the spawner's headline before the step ID so timeouts advance
+the ladder and preemptions spend no retry budget.
 
 ## Optional partial DAG completion
 
