@@ -229,11 +229,12 @@ export function buildModelIdentity(input: ModelIdentityInput): ModelIdentity | n
 
   const unresolvedLabel =
     source === 'antigravity-log' && served === parseAntigravityModelLabel(input.antigravityLog);
+  const verdict = classifyModelMatch(requested, served);
   return {
     requested,
     served,
     billed,
     source,
-    match: unresolvedLabel ? 'unknown' : classifyModelMatch(requested, served),
+    match: unresolvedLabel && verdict === 'exact' ? 'unknown' : verdict,
   };
 }

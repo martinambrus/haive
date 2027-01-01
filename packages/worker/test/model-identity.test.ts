@@ -262,7 +262,7 @@ it('T836 resolves only the measured Antigravity label and retains an unknown lab
   });
   expect(identity('Gemini Helium (High)')).toMatchObject({
     served: 'Gemini Helium (High)',
-    match: 'unknown',
+    match: 'differs',
   });
 });
 
