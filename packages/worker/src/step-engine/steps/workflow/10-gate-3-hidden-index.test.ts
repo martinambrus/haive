@@ -54,6 +54,7 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     const form = gate3CommitStep.form!(ctx, detected)!;
     expect(gate3CommitStep.llm!.skipIf!({ detected, formValues: {} })).toBe(true);
     expect(form.fields.find((field) => field.id === 'commit')).toMatchObject({ default: false });
+    expect(form.description).toMatch(/Finalise.*fresh preview/i);
     expect(form.description).toContain('a.txt');
     expect(form.description).toContain('repository Terminal');
     expect(form.description).not.toContain('--git-dir=');
@@ -64,7 +65,14 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
         detected,
         formValues: { commit: true, commitMessage: 'retry' },
       } as never),
-    ).rejects.toBeInstanceOf(ReopenStepFormError);
+    ).rejects.toMatchObject({
+      constructor: ReopenStepFormError,
+      rerunPreForm: true,
+      reuseFormValues: false,
+    });
+    const refreshed = await gate3CommitStep.detect!(ctx);
+    expect(refreshed.diffArtifactPath).toBeTruthy();
+    expect(gate3CommitStep.llm!.skipIf!({ detected: refreshed, formValues: {} })).toBe(false);
     expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
   });
 

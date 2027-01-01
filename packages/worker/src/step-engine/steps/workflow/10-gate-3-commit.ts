@@ -799,7 +799,14 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       description: [
         `Workspace: ${detected.workspacePath}`,
         `Dirty files: ${detected.dirtyFiles}`,
-        ...(detected.commitPreviewError ? ['', detected.commitPreviewError] : []),
+        ...(detected.commitPreviewError
+          ? [
+              '',
+              detected.commitPreviewError,
+              '',
+              'After fixing the problem, select Finalise to get a fresh preview. This submission will neither commit nor skip your changes.',
+            ]
+          : []),
         ...(detected.excludedRepositories?.length
           ? [
               '',
@@ -919,7 +926,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       await stampSubmit('refused');
       throw new ReopenStepFormError(
         'Nothing was committed. Review the refreshed preview before deciding whether to commit.',
-        { notice: true },
+        { notice: true, rerunPreForm: true },
       );
     }
     const summary = args.detected.insightSummary?.totals.identities

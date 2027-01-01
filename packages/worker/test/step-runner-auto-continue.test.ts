@@ -15,6 +15,8 @@ import {
   FIX_LOOP_ACTION_FIELD,
   type FormSchema,
 } from '@haive/shared';
+import * as verificationStamps from '../src/step-engine/steps/workflow/_verification-stamps.js';
+import { gate3CommitStep } from '../src/step-engine/steps/workflow/10-gate-3-commit.js';
 import { syncBaseStep } from '../src/step-engine/steps/workflow/00a-sync-base.js';
 import { declareDepsStep } from '../src/step-engine/steps/env-replicate/01-declare-deps.js';
 import {
@@ -4190,6 +4192,47 @@ describe('approved apply pre-form continuation', () => {
       });
     return { state, def, enqueue, advance, providers };
   }
+
+  it('generates the skipped Gate 3 message before parking a repaired preview', async () => {
+    const h = fixture();
+    vi.spyOn(verificationStamps, 'recordGate3Tree').mockResolvedValue(undefined);
+    const stepId = gate3CommitStep.metadata.id;
+    const refreshed = {
+      hasGit: true,
+      workspacePath: '/tmp',
+      dirtyFiles: 1,
+      diffSummary: 'a.txt | 1 +',
+      diffArtifactPath: null,
+      changedFileCount: 1,
+      diffArtifactTruncated: false,
+    };
+    const refused = { ...refreshed, commitPreviewError: 'Hidden index entry' };
+    Object.assign(h.def, gate3CommitStep, { detect: vi.fn(async () => refreshed) });
+    Object.assign(h.state.taskRow!, { currentStepId: stepId });
+    Object.assign(h.state.taskStepRow, {
+      stepId,
+      detectOutput: refused,
+      formSchema: gate3CommitStep.form!({} as StepContext, refused),
+      formValues: null,
+    });
+    h.state.invocation = undefined;
+    h.state.invocations = [];
+    expect(await h.advance({ commit: false, commitMessage: '' })).toMatchObject({
+      status: 'waiting_cli',
+    });
+    expect(h.enqueue).toHaveBeenCalledOnce();
+    Object.assign(h.state.invocation!, {
+      endedAt: new Date(),
+      exitCode: 0,
+      rawOutput: JSON.stringify({ commitMessage: 'fix: restore a' }),
+    });
+    const result = await h.advance();
+    expect(result.status).toBe('waiting_form');
+    if (result.status !== 'waiting_form') throw new Error('expected fresh form');
+    expect(result.formSchema.fields).toContainEqual(
+      expect.objectContaining({ id: 'commitMessage', default: 'fix: restore a' }),
+    );
+  });
 
   function decisionFixture() {
     const h = fixture();

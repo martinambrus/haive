@@ -334,7 +334,8 @@ including rename sources. Before the real add, even on unattended and root-mode 
 check covers those paths plus the staged paths (staged only for older forms). Unrelated flags
 are left alone. The refusal gives two `git update-index` commands for the repository Terminal,
 targeting the linked worktree's own index when present. Submitting a refused preview always
-reopens the form for a fresh review, regardless of the commit box. Ordinary staging or committing
+reopens the form for a fresh review, regardless of the commit box. Once the preview succeeds,
+`rerunPreForm` runs the message generation skipped during refusal. Ordinary staging or committing
 in the terminal between park and submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
 it also lists the park, tmp and alias artifacts, so the re-check is a separate read.
 
