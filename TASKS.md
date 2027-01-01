@@ -2142,17 +2142,25 @@ status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-
 
 ### T1043 · fix · T957 (37a): reap report entry rows nothing reads any more (deep-analysis module)
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R26 review leftover (37a) · decided: owner decision 191 (2027-01-01) · kind: fix · priority: P3
+status: in review, module PR #48, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R26 review leftover (37a) · decided: owner decision 191 (2027-01-01) · kind: fix · priority: P3
 
 Superseded and unpublished report revisions, and reports of tasks whose repository was deleted, stay in `deep_analysis_report_entries` (module `src/report/store.ts` ~:133, ~:157); no route serves them. Decision: a reaper that runs on each publish, never touches the published revision, and gets its own review.
 
 Owner answer 2027-01-01 (asked directly by TASKS_02 after the xhigh review showed Haive never deletes tasks, it detaches them from a deleted repository): reports of tasks whose repository is gone ARE reaped; nobody can read them (the report routes require an owned repository). Rows of a task that still has a repository are never reaped, whatever its status.
+
+Leftovers (T1043 reviews, verified):
+
+- (1) The current-row fallback in the revision lookup (`src/report/store.ts` ~:202, `or(done, id = current step)`) lost its only control when the interrupted-stage test moved to the production shape; removing that branch fails no test. Test only, low.
+- (2) The repository-scope reader orders done report rows by end time (`src/report/routes.ts` ~:61-65), the task routes and the reaper by round. No path produces out-of-order end times today. PRE-EXISTING, minor.
+- (3) Deleting a repository leaves the module's other per-repository data (ignore entries and their audit, budget ledgers, scan targets); no module hook runs on repository delete. PRE-EXISTING, minor; some may be kept on purpose.
 
 ### T1044 · fix · T957 (32)(a): clear a finding whose file was removed (deep-analysis module)
 
 status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
 
 A finding whose file was deleted or renamed has no clearance path: `not-tracked` gives no location (module `src/verify/recheck.ts` ~:105-109), so the finding is carried into every later scan and triage never offers it. Decision: clear it with verdict `cleared`, reason `file removed` (git's tree is positive evidence).
+
+Design follow-up (T1044 review 3, 2027-01-01; needs an owner decision): scan history is branch-blind. `loadEarlier` joins on repository and user only (`src/history.ts` ~:110-124) and never reads the target branch (`src/targets/store.ts` ~:73-75), so a clearance on a feature-branch scan (a panel `false_positive` today) retires the claim for every later scan, the default branch included. Consequential, PRE-EXISTING. T1044 itself restricts its new removal clearance to full scans of the default branch (fix round 3). Options: (a) key history by branch, (b) let only default-branch scans clear, (c) keep as is.
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
