@@ -130,6 +130,12 @@ The owner chose new functionality first, with demonstrated operational bugs alon
 
 Verification fence: one short pass, at most three supported cases per candidate, normally 30 minutes without product/model runs. If no concrete consequence is established, record that and park; request a larger scope only for a new consequential finding. Implementation keeps the existing one-build/two-fix-round preference, fresh paired review, feature-level full-suite cadence and PR/main gates. T524 itself performed no fixes or live runs. On2026-11-01 the owner subsequently authorized T402 plus continued execution of the reconciled ready queue, preserving deliberate parks and bounded verification gates.
 
+### T1069 · Parked audit bundle: validation and runtime verification
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:07Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T601 item 9 (a `.ddev` path component anywhere triggers a reconcile round), T601 item 8 (a writable tool-only prompt step can edit after validation), T1003 item 26 remainder (an unsuccessful gate 2 verification probe can leave the browser marked available).
+
 ### T1068 · Parked audit bundle: statistics accuracy
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:47Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
