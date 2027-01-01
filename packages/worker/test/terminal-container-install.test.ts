@@ -67,7 +67,15 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
     },
   } as unknown as Database;
 
+  const onBuilding = vi.fn();
+  vi.mocked(resolveSandboxImageTag).mockImplementationOnce(
+    async (_db, _task, _provider, _runner, progress) => {
+      progress?.();
+      return 'tib-sandbox:test';
+    },
+  );
   await ensureShellContainer({
+    onBuilding,
     db,
     docker,
     userId: USER,
@@ -78,6 +86,7 @@ it.each(['task', 'repo'] as const)('stamps the install on a new %s shell', async
     mcpServers: [],
   });
 
+  expect(onBuilding).toHaveBeenCalledOnce();
   expect(create).toHaveBeenCalledWith(
     expect.objectContaining({
       Labels: expect.objectContaining({ [INSTALL_LABEL]: 'tib_second' }),

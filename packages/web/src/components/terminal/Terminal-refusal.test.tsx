@@ -47,6 +47,7 @@ class FakeWebSocket {
   static OPEN = 1;
   static instances: FakeWebSocket[] = [];
   readyState = 1;
+  onmessage: ((event: { data: string }) => void) | null = null;
   onclose: ((event: { code: number; reason: string }) => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(_url: string) {
@@ -143,4 +144,17 @@ it('offers explicit terminal reopen only after ready and never reconnects automa
   expect(FakeWebSocket.instances).toHaveLength(1);
   fireEvent.click(screen.getByRole('button', { name: 'Reopen terminal' }));
   expect(FakeWebSocket.instances).toHaveLength(2);
+});
+
+it('shows image build progress until the shell connects', () => {
+  vi.useFakeTimers();
+  render(<InteractiveShell taskId="task" cliProviderId="provider" />);
+  const ws = FakeWebSocket.instances[0]!;
+  act(() => ws.onmessage?.({ data: JSON.stringify({ type: 'building' }) }));
+  expect(screen.getByText('Building shell image')).toBeTruthy();
+  act(() =>
+    ws.onmessage?.({ data: JSON.stringify({ type: 'connected', containerName: 'shell' }) }),
+  );
+  expect(screen.queryByText('Building shell image')).toBeNull();
+  expect(screen.getByText('connected')).toBeTruthy();
 });

@@ -71,6 +71,7 @@ export async function withResolvedComposedImage<T>(
   composition: ResolvedSandboxImageComposition,
   use: (composition: ResolvedSandboxImageComposition) => Promise<T>,
   runner: DockerRunner = defaultDockerRunner,
+  onBuilding?: () => void,
 ): Promise<T> {
   return withImageTagLock(composition.tag, async () => {
     const inspected = await runner.inspect(composition.tag);
@@ -94,6 +95,7 @@ export async function withResolvedComposedImage<T>(
         { tag: composition.tag, hash: composition.hash },
         'composed image cache miss, building',
       );
+      onBuilding?.();
       await buildComposedImage(composition, runner);
       // The tag lock does not cover the environment tag, and docker resolves FROM by name
       // during the build: an environment that moved meanwhile may be the parent, so the

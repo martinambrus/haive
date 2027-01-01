@@ -616,6 +616,52 @@ it('also detaches when publishing a successful reply rejects', async () => {
   await h.mgr.stop();
 });
 
+it('reports one shared build to each opted-in opener, including late joiners', async () => {
+  const h = harness(null);
+  await h.mgr.start();
+  const { redis } = h.mgr as unknown as { redis: { publish: Mock } };
+  redis.publish.mockResolvedValue(1);
+  const gate = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  vi.mocked(ensureShellContainer)
+    .mockClear()
+    .mockImplementationOnce(async ({ onBuilding }) => {
+      onBuilding?.();
+      started.resolve();
+      await gate.promise;
+      return {
+        containerName: 'haive-shell-1',
+        containerId: 'shell-id',
+        shell: 'bash',
+        created: true,
+        imageTag: 'img',
+        cliName: 'codex',
+      };
+    });
+  const first = h.sendRequest({ ...repoRequest, supportsBuildStatus: true });
+  await started.promise;
+  const late = h.sendRequest({ ...repoRequest, correlationId: 'late', supportsBuildStatus: true });
+  const legacy = h.sendRequest({ ...repoRequest, correlationId: 'legacy' });
+  await new Promise((resolve) => setImmediate(resolve));
+  const progress = [...redis.publish.mock.calls];
+  gate.resolve();
+  await Promise.all([first, late, legacy]);
+  expect(ensureShellContainer).toHaveBeenCalledOnce();
+  expect(progress).toEqual(
+    ['repo-open', 'late'].map((id) => [
+      `${TERMINAL_REPLY_CHANNEL_PREFIX}${id}`,
+      JSON.stringify({ status: 'building' }),
+    ]),
+  );
+  expect(
+    h
+      .published()
+      .slice(2)
+      .map((raw) => JSON.parse(raw).ok),
+  ).toEqual([true, true, true]);
+  await h.mgr.stop();
+});
+
 describe('provider shell revocation', () => {
   it('closes every matching task/repo attachment, records the refusal for late subscribers and stops input', async () => {
     const h = harness(ROOT);

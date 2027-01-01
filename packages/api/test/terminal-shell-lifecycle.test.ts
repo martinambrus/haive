@@ -497,6 +497,66 @@ describe('runShellSession refcount lifecycle', () => {
     expect(refcountIncrements().map(({ delta }) => delta)).toEqual([1, -1]);
   });
 
+  it('keeps a cold open through a 92 s build and accepts the final reply', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(0);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    expect(JSON.parse(publisherFake.publishCalls[0]!.data)).toMatchObject({
+      supportsBuildStatus: true,
+    });
+    sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
+    await vi.advanceTimersByTimeAsync(92_000);
+    expect(ws.sent.map((raw) => JSON.parse(raw))).toEqual([{ type: 'building' }]);
+    expect(refcountIncrements()).toEqual([]);
+    sub.emitReply(replyChannel, {
+      ok: true,
+      sessionId: 'cold',
+      containerName: 'shell',
+      shell: 'bash',
+    });
+    await done;
+    expect(ws.sent.map((raw) => JSON.parse(raw).type)).toEqual(['building', 'connected']);
+    ws.close();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('bounds repeated build notices from the start of the open', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const sub = publisherFake.duplicates[0]!;
+    const { replyChannel } = captureCorrelationId();
+    const building = () =>
+      sub.emit('message', replyChannel, JSON.stringify({ status: 'building' }));
+    building();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    building();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(ws.readyState).toBe(FakeWs.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
+    expect(sub.quitCalled).toBe(true);
+    expect(ws.sent.map((raw) => JSON.parse(raw).type)).toEqual(['building', 'error']);
+  });
+
+  it('keeps the normal timeout for an older worker or an unrelated build', async () => {
+    vi.useFakeTimers();
+    const ws = new FakeWs();
+    const done = runShellSession(ws as never, 'u1', 't1', 'p1');
+    await vi.advanceTimersByTimeAsync(14_999);
+    publisherFake.duplicates[0]!.emit('message', 'other', JSON.stringify({ status: 'building' }));
+    expect(ws.readyState).toBe(FakeWs.OPEN);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(ws.closeArgs).toEqual([1011, 'open_failed']);
+  });
+
   it('open failure (worker reports error) sends error frame and never touches refcount', async () => {
     const ws = new FakeWs();
 

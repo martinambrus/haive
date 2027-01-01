@@ -22,6 +22,7 @@ import {
   isReadOnlyLocalRepo,
   terminalClientFrameSchema,
   type TerminalCloseRequest,
+  type TerminalOpenProgress,
   type TerminalOpenRequest,
   type TerminalOpenResult,
 } from '@haive/shared';
@@ -37,6 +38,8 @@ const WS_PATH_PREFIX = '/terminal-shell/';
 const WS_REPO_PATH_PREFIX = '/terminal-repo-shell/';
 const KEEPALIVE_INTERVAL_MS = 30_000;
 const OPEN_REPLY_TIMEOUT_MS = 15_000;
+// Allow one worker image build plus the usual attachment budget, measured from the initial open.
+const OPEN_BUILD_TIMEOUT_MS = 20 * 60_000 + OPEN_REPLY_TIMEOUT_MS;
 
 interface TerminalShellWsOptions {
   path?: string;
@@ -273,6 +276,7 @@ export async function runScopedShellSession(
 
   const reply = await openSession({
     subscriber,
+    onBuilding: () => sendJson(ws, { type: 'building' }),
     beginPublish: () => {
       awaitingReply = !cleanupRan && ws.readyState === WebSocket.OPEN;
       return awaitingReply;
@@ -495,6 +499,7 @@ function closeShell(sessionId: string): void {
 }
 
 interface OpenSessionArgs {
+  onBuilding: () => void;
   beginPublish: () => boolean;
   subscriber: ReturnType<typeof getPatientRedis>;
   correlationId: string;
@@ -509,16 +514,28 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
   const { subscriber, correlationId, replyChannel } = args;
   return new Promise<TerminalOpenResult>((resolve, reject) => {
     let settled = false;
-    const deadline = Date.now() + OPEN_REPLY_TIMEOUT_MS;
-    const timer = setTimeout(() => {
+    const startedAt = Date.now();
+    const deadline = startedAt + OPEN_REPLY_TIMEOUT_MS;
+    const timeout = () => {
       cleanup();
       reject(new Error('worker did not reply within timeout'));
-    }, OPEN_REPLY_TIMEOUT_MS);
+    };
+    let timer = setTimeout(timeout, OPEN_REPLY_TIMEOUT_MS);
+    let building = false;
 
     const onMessage = (channel: string, raw: string) => {
       if (channel !== replyChannel) return;
       try {
-        const parsed = JSON.parse(raw) as TerminalOpenResult;
+        const parsed = JSON.parse(raw) as TerminalOpenResult | TerminalOpenProgress;
+        if ('status' in parsed && parsed.status === 'building') {
+          if (settled || building || Date.now() >= deadline) return;
+          building = true;
+          clearTimeout(timer);
+          timer = setTimeout(timeout, startedAt + OPEN_BUILD_TIMEOUT_MS - Date.now());
+          args.onBuilding();
+          return;
+        }
+        if (!('ok' in parsed)) throw new Error('invalid shell open reply');
         if (settled) {
           if (parsed.ok) closeShell(parsed.sessionId);
           return;
@@ -554,6 +571,7 @@ function openSession(args: OpenSessionArgs): Promise<TerminalOpenResult> {
         }
         const payload: TerminalOpenRequest = {
           op: 'open',
+          supportsBuildStatus: true,
           correlationId,
           userId: args.userId,
           cliProviderId: args.cliProviderId,

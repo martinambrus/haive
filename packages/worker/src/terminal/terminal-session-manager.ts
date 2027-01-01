@@ -23,6 +23,7 @@ import {
   terminalSessionKey,
   logger,
   type TerminalControlFrame,
+  type TerminalOpenProgress,
   type TerminalOpenRequest,
   type TerminalOpenResult,
   type TerminalRequest,
@@ -30,8 +31,12 @@ import {
 } from '@haive/shared';
 import type { Redis } from 'ioredis';
 import { createRedisConnection } from '@haive/shared';
-import { scrubErrorPaths } from '@haive/shared/logger';
-import { ensureShellContainer, seedShellTrust } from './terminal-container.js';
+import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
+import {
+  ensureShellContainer,
+  seedShellTrust,
+  type EnsureShellContainerResult,
+} from './terminal-container.js';
 import { TerminalProviderDisabledError } from './provider-disabled-error.js';
 import {
   resolveRepoMount,
@@ -152,7 +157,7 @@ export class TerminalSessionManager {
    *  Cleared after the promise settles. */
   private readonly ensureInFlight = new Map<
     string,
-    Promise<Awaited<ReturnType<typeof ensureShellContainer>>>
+    { result: Promise<EnsureShellContainerResult>; building: Promise<void> }
   >();
   private started = false;
   private unregisterCheckoutCloser?: () => void;
@@ -519,9 +524,12 @@ export class TerminalSessionManager {
       scope === 'task' ? await taskShellMounts(repoMount, ptyWorkingDir, taskHasRepo) : null;
 
     const ensureKey = terminalSessionKey(req.userId, scope, scopeId, providerId);
-    let ensurePromise = this.ensureInFlight.get(ensureKey);
-    if (!ensurePromise) {
-      ensurePromise = ensureShellContainer({
+    let pending = this.ensureInFlight.get(ensureKey);
+    if (!pending) {
+      // A settled promise also signals an opener that joins after the cache miss.
+      const building = Promise.withResolvers<void>();
+      const result = ensureShellContainer({
+        onBuilding: building.resolve,
         db: this.db,
         docker: this.docker,
         userId: req.userId,
@@ -538,9 +546,24 @@ export class TerminalSessionManager {
       }).finally(() => {
         this.ensureInFlight.delete(ensureKey);
       });
-      this.ensureInFlight.set(ensureKey, ensurePromise);
+      pending = { result, building: building.promise };
+      this.ensureInFlight.set(ensureKey, pending);
     }
-    const ensured = await ensurePromise;
+    if (req.supportsBuildStatus === true) {
+      const { correlationId } = req;
+      const progress: TerminalOpenProgress = { status: 'building' };
+      void pending.building
+        .then(() =>
+          this.redis.publish(
+            `${TERMINAL_REPLY_CHANNEL_PREFIX}${correlationId}`,
+            JSON.stringify(progress),
+          ),
+        )
+        .catch((err) =>
+          log.warn({ ...safeErrorDetails(err), correlationId }, 'shell build notice failed'),
+        );
+    }
+    const ensured = await pending.result;
     await checkCheckout();
 
     // Each WS gets its own PTY exec, but the exec attaches to a single

@@ -161,6 +161,7 @@ export function buildShellContainerName(
 }
 
 export interface EnsureShellContainerOpts {
+  onBuilding?: () => void;
   db: Database;
   docker: Docker;
   userId: string;
@@ -287,13 +288,19 @@ export async function ensureShellContainer(
   // Resolve the same composed sandbox image cli-exec-queue uses so the
   // terminal sees the same toolchain (CLI binary + ripgrep + uv + env-template
   // packages) the orchestrator does. May trigger a build on first use.
-  const imageTag = await resolveSandboxImageTag(db, scope === 'task' ? scopeId : null, {
-    id: provider.id,
-    userId: provider.userId,
-    name: provider.name,
-    cliVersion: provider.cliVersion,
-    sandboxDockerfileExtra: provider.sandboxDockerfileExtra,
-  });
+  const imageTag = await resolveSandboxImageTag(
+    db,
+    scope === 'task' ? scopeId : null,
+    {
+      id: provider.id,
+      userId: provider.userId,
+      name: provider.name,
+      cliVersion: provider.cliVersion,
+      sandboxDockerfileExtra: provider.sandboxDockerfileExtra,
+    },
+    undefined,
+    opts.onBuilding,
+  );
   if (!imageTag) {
     throw new Error(`no sandbox image available for provider ${provider.name}`);
   }

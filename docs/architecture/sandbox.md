@@ -823,6 +823,13 @@ terminals resolve their image through `resolveSandboxImageTag`, whose plain path
 task with a composed image takes the composition path first), so their CLI pickers stay open; Sign
 out removes volumes and never needs the image.
 
+A terminal open normally waits 15 seconds for the worker. On a provider image miss or a new
+composed image build, the worker sends `{status:"building"}` on each waiting open's
+`terminal:reply:<correlationId>` channel if the API sent `supportsBuildStatus: true`. The panel
+shows "Building shell image" and that open waits at most 20 minutes plus 15 seconds from its
+start. The final reply stays the same. Older APIs get only that reply, and an older worker
+leaves the API on the ordinary deadline.
+
 **Log in builds a missing image the way Test does.** The image on the host, not the row's status,
 lets a login start. `handleLoginCreateJob` calls `ensureProviderSandboxImage`, the call Test makes
 with no wait budget, before it touches the auth volume. An image on the host is used whatever the

@@ -150,6 +150,15 @@ describe('launch: the core image is ensured only for a composition that names it
     expect(ensureSandboxCoreImage).not.toHaveBeenCalled();
     expect(tag).toBe(compose(plainBody, { environmentImage: env }).tag);
   });
+  it('reports a cold composed shell image and stays silent on reuse', async () => {
+    const db = database({}, plainBody, okRow);
+    const runner = dockerLike();
+    const building = vi.fn();
+    const tag = await resolveSandboxImageTag(db, 't', provider, runner, building);
+    expect(building).toHaveBeenCalledOnce();
+    expect(await resolveSandboxImageTag(db, 't', provider, runner, building)).toBe(tag);
+    expect(building).toHaveBeenCalledOnce();
+  });
   it('B2 a pasted body on another image', async () => {
     const tag = await resolveSandboxImageTag(
       database({}, nodeBody, { imageTag: null, builtImageId: ENV_ID }),
