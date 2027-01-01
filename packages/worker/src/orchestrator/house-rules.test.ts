@@ -165,6 +165,46 @@ describe('houseRulesFor', () => {
     },
   );
 
+  it('gives a module DAG coder write rules when its DAG requires file_write', () => {
+    const step = {
+      metadata: { id: 'module.deep-analysis.scan-remediate' },
+      dagExecute: { requiredCapabilities: ['tool_use', 'file_write'] },
+    };
+    expect(
+      houseRulesFor(step.metadata.id, 'coder', undefined, step.dagExecute.requiredCapabilities),
+    ).toEqual({ mode: 'write' });
+    expect(
+      houseRulesFor(step.metadata.id, 'coder', ['src/a.php'], step.dagExecute.requiredCapabilities),
+    ).toEqual({ mode: 'write', estimatedFiles: ['src/a.php'] });
+  });
+
+  it.each([undefined, [], ['tool_use']])(
+    'withholds module DAG coder rules without file_write (%j)',
+    (capabilities) => {
+      expect(
+        houseRulesFor('module.deep-analysis.scan-remediate', 'coder', undefined, capabilities),
+      ).toBeUndefined();
+    },
+  );
+
+  it.each(['default', 'reviewer', 'issue_advisor', 'replanner'])(
+    'keeps the module DAG %s exempt even with file_write',
+    (role) => {
+      expect(
+        houseRulesFor('module.deep-analysis.scan-remediate', role, undefined, ['file_write']),
+      ).toBeUndefined();
+    },
+  );
+
+  it('keeps core DAG coder policy independent of capabilities', () => {
+    for (const capabilities of [undefined, [], ['tool_use'], ['file_write']]) {
+      expect(houseRulesFor('06c-dag-execute', 'coder', ['src/a.php'], capabilities)).toEqual({
+        mode: 'write',
+        estimatedFiles: ['src/a.php'],
+      });
+    }
+  });
+
   it('gives an exempt or unknown (step, role) nothing', () => {
     expect(houseRulesFor('05-phase-0b5-spec-quality', 'reviewer')).toBeUndefined();
     expect(houseRulesFor('06c-dag-execute', 'reviewer')).toBeUndefined();

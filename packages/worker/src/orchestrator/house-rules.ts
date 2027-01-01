@@ -45,8 +45,10 @@ export function houseRulesFor(
   namedText?: string,
   pinnedFixConsumer = false,
 ): HouseRulesRequest | undefined {
-  if (pinnedFixConsumer && parseStepId(stepId)?.kind === 'module') {
-    return capabilities?.includes('file_write') ? { mode: 'write' } : undefined;
+  if ((pinnedFixConsumer || role === 'coder') && parseStepId(stepId)?.kind === 'module') {
+    return capabilities?.includes('file_write')
+      ? { mode: 'write', ...(estimatedFiles ? { estimatedFiles } : {}) }
+      : undefined;
   }
   if (parseStepId(stepId)?.kind === 'custom') {
     if (!capabilities?.includes('file_write')) return undefined;
