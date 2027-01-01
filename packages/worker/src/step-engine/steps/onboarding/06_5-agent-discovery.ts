@@ -851,7 +851,13 @@ function parseAgentBody(
   if (opts.rejectAllWrongShapes && !predefinedIsObject && !customIsArray) return null;
   return {
     predefined: predefinedIsObject ? (obj.predefined as Record<string, boolean>) : {},
-    custom: customIsArray ? (obj.custom as LlmAgentSuggestion[]) : [],
+    // Only object entries are suggestions; a null or string entry would break the merge.
+    custom: customIsArray
+      ? (obj.custom as unknown[]).filter(
+          (entry): entry is LlmAgentSuggestion =>
+            !!entry && typeof entry === 'object' && !Array.isArray(entry),
+        )
+      : [],
     skipped: parseSkipped(obj.skipped),
     declined: parseSkipped(obj.declined),
     kept: parseSkipped(obj.kept),
@@ -914,7 +920,9 @@ export function parseLlmAgentOutputWithDiagnostic(
     if (!candidate) continue;
     try {
       const result = parseAgentBody(JSON.parse(candidate), opts);
-      return { result, diagnostic: null };
+      // A quoted fragment of another shape (`{"type":"module"}` in prose) must not hide the
+      // answer in a later fence: under strict shapes, keep looking.
+      if (result || !opts.rejectAllWrongShapes) return { result, diagnostic: null };
     } catch (strictErr) {
       const message = strictErr instanceof Error ? strictErr.message : String(strictErr);
       const pos = parseInt((message.match(/position (\d+)/) ?? [])[1] ?? '0', 10);

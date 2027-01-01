@@ -152,6 +152,19 @@ describe('parseLlmAgentOutputWithDiagnostic — jsonrepair salvage', () => {
     );
   });
 
+  it('reads the fenced answer after a wrong-shape JSON fragment in the prose', () => {
+    const reply =
+      'The package sets {"type":"module"} already.\n```\n{"predefined":{"a":true},"custom":[]}\n```';
+    const { result } = parseLlmAgentOutputWithDiagnostic(reply, { rejectAllWrongShapes: true });
+    expect(result?.predefined).toEqual({ a: true });
+  });
+
+  it('drops custom entries that are not objects', () => {
+    const reply = '```json\n{"predefined":{},"custom":[null,"x",{"id":"y","label":"Y"}]}\n```';
+    const { result } = parseLlmAgentOutputWithDiagnostic(reply, { rejectAllWrongShapes: true });
+    expect(result?.custom).toEqual([{ id: 'y', label: 'Y' }]);
+  });
+
   it('clean body returns no diagnostic', () => {
     const clean = '```json\n{"predefined":{"a":true},"custom":[{"id":"x","label":"X"}]}\n```';
     const { result, diagnostic } = parseLlmAgentOutputWithDiagnostic(clean);
