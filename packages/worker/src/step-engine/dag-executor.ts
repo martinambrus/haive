@@ -100,7 +100,6 @@ import {
   openMerge,
   recordFixerLeftovers,
   relocateFixerChanges,
-  revParse,
   unmergedPaths,
   type FixBaseline,
   type FixBaselineUnavailable,
@@ -187,7 +186,6 @@ import {
   assertWorktreePathAvailable,
   isWorktreeRegistered,
   pruneWorktreesBeforeAdd,
-  worktreesHoldingBranch,
 } from '../repo/git-workspace.js';
 import { code } from './markdown-literal.js';
 
@@ -301,28 +299,15 @@ function branchRef(name: string): string {
   return `refs/heads/${name}`;
 }
 
-// A full revision in worktree add leaves HEAD detached. Switch requires a branch
-// and --no-guess prevents it from creating one from a remote if the local ref vanished.
-async function attachIssueBranch(dir: string, branch: string): Promise<void> {
-  const result = await gitRun(dir, ['switch', '--no-guess', '--', branch]);
-  if (result.code !== 0)
-    throw new Error(
-      `Could not attach the DAG worktree to ${branch} (git switch exit ${result.code}). Check git worktree list, then retry.`,
-    );
-}
-
-// A worker can stop between add and switch. Resume only at that exact branch tip,
-// so recovery cannot switch away from someone else's checkout or detached commits.
+// A reused checkout can be detached even at the issue tip. Commits there would
+// leave the branch unchanged, and switching it could disrupt someone's work.
 async function checkIssueBranch(repo: string, dir: string, branch: string): Promise<void> {
   const head = await gitRun(dir, ['symbolic-ref', '-q', 'HEAD']);
-  const ref = branchRef(branch);
-  if (head.code === 0 && head.stdout.trim() === ref) return;
-  if (head.code === 1 && (await isWorktreeRegistered(repo, dir))) {
-    const tip = await revParse(dir, ref);
-    if (tip && tip === (await revParse(dir, 'HEAD'))) return attachIssueBranch(dir, branch);
-  }
+  if (head.code === 0 && head.stdout.trim() === branchRef(branch)) return;
   throw new Error(
-    `Cannot confirm the DAG worktree is on ${branch}. Check git worktree list, preserve any local work and retry.`,
+    `Cannot confirm the branch in the DAG worktree at ${code(relUnder(repo, dir))}. ` +
+      'Preserve any local work and detached commits. Check `git worktree list`. ' +
+      `If listed, switch that worktree to ${code(branch)}. Otherwise move the directory aside. Then retry.`,
   );
 }
 
@@ -338,29 +323,33 @@ async function createIssueWorktree(
     await checkIssueBranch(ctx.repoPath, worktreePath, branchName);
   } else {
     await assertWorktreePathAvailable(ctx.repoPath, worktreePath);
+    const relative = code(relUnder(ctx.repoPath, worktreePath));
     const ref = branchRef(branchName);
     const exists = await gitRun(ctx.repoPath, ['show-ref', '--verify', '--quiet', ref]);
     if (exists.code !== 0 && exists.code !== 1)
-      throw new Error(`Cannot check DAG branch ${branchName} (git show-ref exit ${exists.code}).`);
-    // A detached add would otherwise populate a directory before switch refuses the holder.
-    if (exists.code === 0 && (await worktreesHoldingBranch(ctx.repoPath, ref)).length)
       throw new Error(
-        `DAG branch ${branchName} is already checked out. Check git worktree list, then retry.`,
+        `Cannot check the DAG branch for ${relative} (git show-ref exit ${exists.code}). ` +
+          `Check that Git can read ${code(ref)} in the repository before retrying.`,
       );
+    // Git attaches a local branch by short name even when a tag shares it.
+    // A full ref detaches HEAD, so use one only for the new branch's starting revision.
     const addArgs =
       exists.code === 0
-        ? ['worktree', 'add', '--detach', worktreePath, ref]
+        ? ['worktree', 'add', worktreePath, branchName]
         : ['worktree', 'add', '-b', branchName, worktreePath, branchRef(integration.branch)];
     const res = await gitRun(ctx.repoPath, addArgs);
     if (res.code !== 0) {
       throw withToolOutput(
         Object.assign(
-          new Error(`git worktree add failed for ${branchName}: ${res.stderr || res.stdout}`),
+          new Error(
+            `Cannot create the DAG worktree at ${relative} for ${code(branchName)} (git worktree add exit ${res.code}). ` +
+              'Check `git worktree list`. If another worktree holds the branch, finish any rebase or bisect there and switch it to another branch before retrying.\n' +
+              (res.stderr || res.stdout),
+          ),
           { code: res.code },
         ),
       );
     }
-    if (exists.code === 0) await attachIssueBranch(worktreePath, branchName);
   }
   // Always check reused worktrees too: retry/recovery can encounter one created
   // by an older worker and left root-owned.

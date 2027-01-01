@@ -1088,31 +1088,34 @@ describe('DAG branches shadowed by tags', () => {
   });
 
   it.each([true, false])(
-    'recovers an interrupted checkout only at the issue tip (matches=%s)',
-    async (matches) => {
+    'refuses a detached issue tip without switching it (path recorded=%s)',
+    async (recorded) => {
       const dir = path.join(root, '.haive/worktrees/feature--D');
-      await git('worktree', 'add', '--detach', dir, matches ? issueTip : integrationTip);
-      const h = fixture([issue('D', { outcome: 'pending', worktreePath: dir })]);
+      await git('worktree', 'add', '--detach', dir, issueTip);
+      const h = fixture([issue('D', { outcome: 'pending', worktreePath: recorded ? dir : null })]);
       h.ctx.repoPath = root;
-      if (matches) {
-        await expect(h.run()).resolves.toMatchObject({ result: { status: 'waiting_cli' } });
-        expect(await git('-C', dir, 'symbolic-ref', 'HEAD')).toBe('refs/heads/feature--D');
-      } else {
-        await expect(h.run()).rejects.toThrow('Cannot confirm the DAG worktree');
-        expect(h.enqueued).toEqual([]);
-        expect(await git('-C', dir, 'rev-parse', 'HEAD')).toBe(integrationTip);
-      }
+      await expect(h.run()).rejects.toThrow(/\.haive\/worktrees\/feature--D.*switch.*feature--D/i);
+      expect(h.enqueued).toEqual([]);
+      expect(await git('-C', dir, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('HEAD');
+      expect(await git('-C', dir, 'rev-parse', 'HEAD')).toBe(issueTip);
     },
   );
 
-  it('refuses a branch held elsewhere before creating a detached checkout', async () => {
-    await git('worktree', 'add', path.join(root, 'held'), 'feature--D');
-    const h = fixture([issue('D', { outcome: 'pending', worktreePath: null, branchName: null })]);
-    h.ctx.repoPath = root;
-    await expect(h.run()).rejects.toThrow('already checked out');
-    expect(await git('worktree', 'list', '--porcelain')).not.toContain('.haive/worktrees/');
-    expect(h.enqueued).toEqual([]);
-  });
+  it.each([false, true])(
+    'leaves no issue worktree when another checkout holds the branch (bisect=%s)',
+    async (bisect) => {
+      const holder = path.join(root, 'held');
+      await git('worktree', 'add', holder, 'feature--D');
+      if (bisect) await git('-C', holder, 'bisect', 'start', 'HEAD', 'HEAD~2');
+      const h = fixture([issue('D', { outcome: 'pending', worktreePath: null, branchName: null })]);
+      h.ctx.repoPath = root;
+      await expect
+        .soft(h.run())
+        .rejects.toThrow(/\.haive\/worktrees\/feature--D.*git worktree list/);
+      expect(await git('worktree', 'list', '--porcelain')).not.toContain('.haive/worktrees/');
+      expect(h.enqueued).toEqual([]);
+    },
+  );
 });
 
 it('real git leaves a no-change branch unmerged while a sibling commit lands once despite a tag', async () => {
