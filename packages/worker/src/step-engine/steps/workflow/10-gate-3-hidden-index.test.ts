@@ -74,7 +74,9 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     await git(dir, ['update-index', flag, '--', 'a.txt']);
     const index = await git(dir, ['ls-files', '-vs']);
     const head = await git(dir, ['rev-parse', 'HEAD']);
-    await expect(submit(flag === '--skip-worktree')).rejects.toThrow(/a\.txt/);
+    await expect(submit(flag === '--skip-worktree')).rejects.toBeInstanceOf(
+      GitPreviewHiddenEntriesError,
+    );
     expect(await git(dir, ['ls-files', '-vs'])).toBe(index);
     expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
   });
@@ -135,3 +137,43 @@ it('clears both flags from the repository Terminal in a linked worktree with a d
   }
   expect(await flags()).toBe('H ' + name + '\n');
 });
+
+it('refuses a root-mode unstaged edit hidden after review even when the index matches HEAD', async () => {
+  const { dir } = await template.copy();
+  await git(dir, ['restore', '--staged', 'a.txt']);
+  const ctx = gateContext(dir);
+  const detected = await gate3CommitStep.detect!(ctx);
+  expect(detected.tree).toBeUndefined();
+  expect(detected.diffArtifactPath).toBeTruthy();
+  const head = await git(dir, ['rev-parse', 'HEAD']);
+  await git(dir, ['update-index', '--skip-worktree', 'a.txt']);
+  await expect(
+    gate3CommitStep.apply(ctx, {
+      detected: structuredClone(detected),
+      formValues: { commit: true, commitMessage: 'test: root' },
+    } as never),
+  ).rejects.toBeInstanceOf(GitPreviewHiddenEntriesError);
+  expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+  expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+});
+
+it.each([false, true])(
+  'refreshes a refused preview after repair even with commit=%s and a blank message',
+  async (commit) => {
+    const { dir } = await template.copy();
+    const ctx = gateContext(dir);
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    await git(dir, ['update-index', '--assume-unchanged', 'a.txt']);
+    const detected = await gate3CommitStep.detect!(ctx);
+    expect(detected.commitPreviewError).toBeTruthy();
+    await git(dir, ['update-index', '--no-assume-unchanged', 'a.txt']);
+    await expect(
+      gate3CommitStep.apply(ctx, {
+        detected,
+        formValues: { commit, commitMessage: '' },
+      } as never),
+    ).rejects.toBeInstanceOf(ReopenStepFormError);
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
+  },
+);

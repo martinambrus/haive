@@ -329,10 +329,12 @@ HEAD while an ignore rule covers it (`git diff --cached --diff-filter=D` with th
 `git check-ignore`): `git rm --cached` of a tracked file that an
 ignore rule covers leaves its bytes unchanged, yet `git add -A` keeps the removal and the commit deletes
 it. A changed path marked assume-unchanged or skip-worktree can also keep its staged bytes.
-Gate 3 shares Run app's flag check before building the diff and checks the staged paths again
-before the real add, even on an unattended or older form. The refusal names the paths and gives
-the two `git update-index` commands to clear the flags. Unrelated flagged entries are left alone.
-Clearing the flags after a refused preview requires a fresh review. Ordinary staging or committing
+Gate 3 shares Run app's flag check before building the diff. Detect saves the previewed paths,
+including rename sources. Before the real add, even on unattended and root-mode submits, the
+check covers those paths plus the staged paths (staged only for older forms). Unrelated flags
+are left alone. The refusal gives two `git update-index` commands for the repository Terminal,
+targeting the linked worktree's own index when present. Submitting a refused preview always
+reopens the form for a fresh review, regardless of the commit box. Ordinary staging or committing
 in the terminal between park and submit does not change the fingerprint. `changeFingerprint` (the stamp fingerprint) is untouched:
 it also lists the park, tmp and alias artifacts, so the re-check is a separate read.
 

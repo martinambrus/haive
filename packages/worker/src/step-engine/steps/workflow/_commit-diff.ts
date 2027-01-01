@@ -280,18 +280,17 @@ export async function buildFileEntry(
   return redactCommitDiffFile(file);
 }
 
+export function commitPaths(entries: readonly { path: string; oldPath?: string }[]): string[] {
+  return entries.flatMap(({ path, oldPath }) => (oldPath ? [path, oldPath] : [path]));
+}
+
 export async function assertVisibleCommitPaths(
   workspace: string,
   run: GitRun,
-  entries?: PorcelainEntry[],
+  scope: { entries: PorcelainEntry[] } | { previewedPaths?: string[] },
 ): Promise<void> {
-  const paths = new Set<string>();
-  if (entries) {
-    for (const entry of entries) {
-      paths.add(entry.path);
-      if (entry.oldPath) paths.add(entry.oldPath);
-    }
-  } else {
+  const paths = new Set('entries' in scope ? commitPaths(scope.entries) : scope.previewedPaths);
+  if (!('entries' in scope)) {
     // At submit, even a staged gitlink suppressed by status belongs to the whole-index commit.
     const staged = await run(workspace, [
       'diff',
@@ -343,7 +342,7 @@ export async function buildCommitDiffArtifact(
       );
     }
     entries = parsePorcelainZ(statusRes.stdout);
-    await assertVisibleCommitPaths(workspacePath, gitRun, entries);
+    await assertVisibleCommitPaths(workspacePath, gitRun, { entries });
   } catch (error) {
     // Preserve the preview error even if clearing the stale artifact fails.
     await removeNoFollow(wa.anchor, `${wa.prefix}.haive/${COMMIT_DIFF_ARTIFACT_NAME}`).catch(

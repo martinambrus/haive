@@ -21,7 +21,7 @@ import { changeFingerprint } from '../../../orchestrator/house-rules-dispatch.js
 import { gate3CommitStep } from './10-gate-3-commit.js';
 import * as credentialScans from './_staged-credentials.js';
 import * as stepWarnings from '../../../project-state/branch-revert.js';
-import { TaskCancelledError } from '../../step-definition.js';
+import { ReopenStepFormError, TaskCancelledError } from '../../step-definition.js';
 import { failGit } from '../../../../test/support/fake-git.js';
 import { StepSupersededError } from '../../step-ownership.js';
 import type { StepContext } from '../../step-definition.js';
@@ -1422,7 +1422,8 @@ describe('gate-3 staged credential attention', () => {
         iteration: 0,
         previousIterations: [],
       }),
-    ).rejects.toThrow(/assume-unchanged/);
+    ).rejects.toBeInstanceOf(ReopenStepFormError);
+    expect(detected.commitPreviewError).toContain('assume-unchanged');
     expect(await git(repo, ['rev-parse', 'HEAD'])).toBe(head);
     expect(await git(repo, ['show', ':a.txt'])).toContain(staged);
   });

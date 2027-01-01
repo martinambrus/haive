@@ -61,6 +61,7 @@ import { GitPreviewIndexError } from '../../../repo/git-index-flags.js';
 import {
   assertVisibleCommitPaths,
   buildCommitDiffArtifact,
+  commitPaths,
   parsePorcelainZ,
 } from './_commit-diff.js';
 import { parseJsonLoose } from '../_fenced-json.js';
@@ -127,6 +128,8 @@ interface CommitGateDetect {
   diffArtifactPath: string | null;
   /** A rejected preview needs a fresh review even if the flags are cleared while parked. */
   commitPreviewError?: string;
+  /** Both sides of the previewed changes, absent on older forms. */
+  previewedPaths?: string[];
   changedFileCount: number;
   diffArtifactTruncated: boolean;
   /** Bounded evidence for message generation. Optional for already persisted detection. */
@@ -612,6 +615,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     let changedFileCount = 0;
     let diffArtifactTruncated = false;
     let commitPreviewError: string | undefined;
+    let previewedPaths: string[] | undefined;
     let messageContext: string | undefined;
     let policy: SecretMaskPolicy | null = null;
     try {
@@ -624,6 +628,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       try {
         const res = await buildCommitDiffArtifact(workspacePath, gitRun);
         diffArtifactPath = res.artifactPath;
+        previewedPaths = commitPaths(res.artifact.files);
         changedFileCount = res.changedFileCount;
         diffArtifactTruncated = res.truncated;
         try {
@@ -684,6 +689,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       diffArtifactTruncated,
       commitMessageContext: messageContext,
       ...(commitPreviewError ? { commitPreviewError } : {}),
+      previewedPaths,
       credentialScan,
       credentialBase,
       sensitivePaths: await loadGateAttention(ctx, worktreeOutput ?? null, {
@@ -908,6 +914,14 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         approvalRequired: true,
       };
     }
+    // A refused form never authorized a commit or a skip, even if the index was repaired.
+    if (args.detected.commitPreviewError) {
+      await stampSubmit('refused');
+      throw new ReopenStepFormError(
+        'Nothing was committed. Review the refreshed preview before deciding whether to commit.',
+        { notice: true },
+      );
+    }
     const summary = args.detected.insightSummary?.totals.identities
       ? {
           insightSummary: args.detected.insightSummary,
@@ -997,18 +1011,9 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       }
     }
     // Index flags can change without changing a single byte in the worktree fingerprint.
-    await assertVisibleCommitPaths(workspace, gitRun);
-    if (args.detected.commitPreviewError) {
-      if (args.autoSubmitted) throw new Error('Retry Gate 3 to rebuild the commit preview.');
-      await stampSubmit('refused');
-      throw new ReopenStepFormError(
-        'Nothing was committed. Review the refreshed diff before committing.',
-        {
-          notice: true,
-          reuseFormValues: true,
-        },
-      );
-    }
+    await assertVisibleCommitPaths(workspace, gitRun, {
+      previewedPaths: args.detected.previewedPaths,
+    });
     await stampSubmit('commit');
     // Both read before staging: the stamp's freshness compares the tree about to be committed.
     const verificationStamp = await loadVerificationStamp(ctx, currentFingerprint);
