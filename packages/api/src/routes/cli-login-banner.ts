@@ -1247,21 +1247,28 @@ const AMP_POLL_INTERVAL_MS = 1000;
 // first: MEASURED twice, `amp login` exits 1 after ~303s with "Login failed: The
 // login code expired", which detectAuthResult reports as an error.
 const AMP_POLL_MAX_TRIES = 540;
-// Content signature (md5) over every file in amp's two auth dirs — the same pair
+// Named content signatures (md5) over every file in amp's two auth dirs — the same pair
 // the provider mounts as authConfigPaths. A whole-dir signature rather than one
 // filename because the device flow's credential path is not documented and the
 // paste-back flow's $HOME/.local/share/amp/secrets.json cannot be assumed to
 // survive it; MEASURED on amp 0.0.1789200043, those dirs hold device-id.json
 // alone and do not change across 45s of device polling, so any change during a
 // session is the login writing its credential. Baselined on the first read and
-// fired only on a CHANGE, so a credential already on the persistent auth volume
+// fired only for new file content, so a credential already on the persistent auth volume
 // is never read as a fresh sign-in.
 const AMP_CREDS_SIGNATURE = [
   'sh',
   '-c',
-  'find "$HOME/.local/share/amp" "$HOME/.config/amp" -type f 2>/dev/null | sort | ' +
-    'xargs -r md5sum | md5sum | cut -d" " -f1',
+  'files=$(find "$HOME/.local/share/amp" "$HOME/.config/amp" -type f 2>/dev/null | sort); ' +
+    'if [ -z "$files" ]; then echo none; else printf "%s\\n" "$files" | xargs -r md5sum; fi',
 ];
+
+// Removal cannot confirm login, including removal of one layout while another
+// remains. Only content present now that the first readable baseline lacked does.
+function hasNewCredential(signature: string, baseline: string): boolean {
+  const previous = new Set(baseline.split('\n'));
+  return signature !== 'none' && signature.split('\n').some((line) => !previous.has(line));
+}
 
 const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
 // Interactive login: the user reads the URL and completes the whole OAuth (incl.
@@ -1270,16 +1277,18 @@ const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
 // min; the 10-min SESSION_TIMEOUT_MS is the hard backstop that tears the session
 // (and poller) down.
 const ANTIGRAVITY_POLL_MAX_TRIES = 540;
-// Content and presence signature of agy's old token and unified token/session
-// pair (agy 1.5.32). Fixed order includes the empty session marker. The first
-// read is the baseline, so existing credentials do not confirm a fresh sign-in.
+// A usable old token or complete unified pair contributes its named token hash.
+// Session presence enables the pair; session content is not a credential. With
+// no usable layout print none. Keep hashes separate so removal of one layout
+// cannot masquerade as new token content in the other layout.
 const ANTIGRAVITY_CREDS_SIGNATURE = [
   'sh',
   '-c',
-  'for name in antigravity-oauth-token antigravity-oauth-token-unified antigravity-oauth-token-unified-session; do ' +
-    'f="$HOME/.gemini/antigravity-cli/$name"; ' +
-    'if [ -f "$f" ]; then md5sum "$f"; else printf "%s absent\\n" "$name"; fi; ' +
-    'done | md5sum | cut -d" " -f1',
+  'd="$HOME/.gemini/antigravity-cli"; found=0; ' +
+    'if [ -s "$d/antigravity-oauth-token" ]; then md5sum "$d/antigravity-oauth-token"; found=1; fi; ' +
+    'if [ -s "$d/antigravity-oauth-token-unified" ] && [ -f "$d/antigravity-oauth-token-unified-session" ]; then ' +
+    'md5sum "$d/antigravity-oauth-token-unified"; found=1; fi; ' +
+    '[ "$found" = 1 ] || echo none',
 ];
 
 /** Polls the login container for a change in amp's auth dirs. amp writes its
@@ -1309,8 +1318,7 @@ function startAmpCredsPoller(session: BannerSession): void {
         }
         const signature = result.stdout.trim();
         if (!signature) {
-          // The pipeline always prints a hash, empty dirs included, so an empty
-          // read is the exec failing rather than an absent credential.
+          // The command prints none for empty dirs; empty stdout is unreadable.
           log.warn({ providerId: session.providerId, tries }, 'amp creds signature unreadable');
         } else if (session.credsBaseline === null) {
           // First read establishes the baseline. A credential already present at
@@ -1320,7 +1328,7 @@ function startAmpCredsPoller(session: BannerSession): void {
           // anything and the probe then runs against the same dead credential.
           session.credsBaseline = signature;
           log.info({ providerId: session.providerId }, 'amp creds baseline captured');
-        } else if (signature !== session.credsBaseline) {
+        } else if (hasNewCredential(signature, session.credsBaseline)) {
           clearInterval(poller);
           session.credsPoller = null;
           session.authSuccessSent = true;
@@ -1377,8 +1385,13 @@ function startAntigravityCredsPoller(session: BannerSession): void {
           session.credsPoller = null;
           return;
         }
-        const signature = result.stdout.trim() || 'ABSENT';
-        if (session.credsBaseline === null) {
+        const signature = result.stdout.trim();
+        if (!signature) {
+          log.warn(
+            { providerId: session.providerId, tries },
+            'antigravity creds signature unreadable',
+          );
+        } else if (session.credsBaseline === null) {
           // First read establishes the baseline. A token already present at
           // session start (already-authenticated provider on the persistent auth
           // volume, or a stale/expired token still on disk) must NOT be read as a
@@ -1386,10 +1399,10 @@ function startAntigravityCredsPoller(session: BannerSession): void {
           // before any OAuth URL, and re-login after expiry can never complete.
           session.credsBaseline = signature;
           log.info(
-            { providerId: session.providerId, present: signature !== 'ABSENT' },
+            { providerId: session.providerId, present: signature !== 'none' },
             'antigravity creds baseline captured',
           );
-        } else if (signature !== 'ABSENT' && signature !== session.credsBaseline) {
+        } else if (hasNewCredential(signature, session.credsBaseline)) {
           // Token file (re)written during this session = a genuine sign-in.
           clearInterval(poller);
           session.credsPoller = null;

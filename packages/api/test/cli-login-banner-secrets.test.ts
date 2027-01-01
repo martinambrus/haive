@@ -2412,7 +2412,14 @@ describe('antigravity credential layouts', () => {
     expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(true);
   });
 
-  it('signs every file in fixed order, including empty session presence, and confirms a fresh pair', async () => {
+  it.each([
+    'removal',
+    'session-only',
+    'unified-only',
+    'empty-read',
+    'remove-old-from-both',
+    'remove-pair-from-both',
+  ])('does not confirm %s; confirms a newly completed pair', async (mode) => {
     const home = await mkdtemp(join(tmpdir(), 'agy-signature-'));
     try {
       const dir = join(home, '.gemini', 'antigravity-cli');
@@ -2421,6 +2428,58 @@ describe('antigravity credential layouts', () => {
       const unified = `${old}-unified`;
       const session = `${unified}-session`;
       providerName = 'antigravity';
+      if (mode === 'removal' || mode.includes('both'))
+        await writeFile(old, randomBytes(24).toString('hex'));
+      if (mode.includes('both')) {
+        await writeFile(unified, randomBytes(24).toString('hex'));
+        await writeFile(session, '');
+      }
+      h.exec.mockImplementation(async (_docker, _id, command: string[]) => ({
+        exitCode: 0,
+        stdout: execFileSync(command[0]!, command.slice(1), {
+          env: { PATH: process.env.PATH, HOME: home },
+          encoding: 'utf8',
+        }),
+        stderr: '',
+      }));
+      if (mode === 'empty-read')
+        h.exec.mockResolvedValueOnce({ exitCode: 0, stdout: '', stderr: '' });
+      await start();
+      await vi.advanceTimersByTimeAsync(1000);
+      if (mode === 'removal' || mode === 'remove-old-from-both') await rm(old);
+      if (mode === 'remove-pair-from-both') await rm(session);
+      if (mode === 'session-only') await writeFile(session, '');
+      if (mode === 'unified-only') await writeFile(unified, randomBytes(24).toString('hex'));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        false,
+      );
+      if (mode === 'empty-read' || mode === 'session-only' || mode === 'unified-only') {
+        expect(
+          h.log.info.mock.calls.some(
+            ([data, msg]) =>
+              msg === 'antigravity creds baseline captured' && data.present === false,
+          ),
+        ).toBe(true);
+      }
+      await writeFile(unified, randomBytes(24).toString('hex'));
+      await writeFile(session, '');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
+        true,
+      );
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+  it('does not confirm Amp when its last file is removed', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'amp-signature-'));
+    try {
+      const dir = join(home, '.config', 'amp');
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, 'secrets.json');
+      await writeFile(file, randomBytes(24).toString('hex'));
+      providerName = 'amp';
       h.exec.mockImplementation(async (_docker, _id, command: string[]) => ({
         exitCode: 0,
         stdout: execFileSync(command[0]!, command.slice(1), {
@@ -2430,40 +2489,22 @@ describe('antigravity credential layouts', () => {
         stderr: '',
       }));
       await start();
-      await vi.advanceTimersByTimeAsync(1000);
-      const command = h.exec.mock.calls.at(-1)![2] as string[];
-      const signature = () =>
-        execFileSync(command[0]!, command.slice(1), {
-          env: { PATH: process.env.PATH, HOME: home },
-          encoding: 'utf8',
-        });
-      const absent = signature();
-      expect(signature()).toBe(absent);
-      await writeFile(unified, JSON.stringify({ token: randomBytes(24).toString('hex') }));
-      const tokenOnly = signature();
-      expect(tokenOnly).not.toBe(absent);
-      await writeFile(session, '');
-      const pair = signature();
-      expect(pair).not.toBe(tokenOnly);
-      expect(signature()).toBe(pair);
-      await writeFile(unified, JSON.stringify({ token: randomBytes(24).toString('hex') }));
-      const refreshed = signature();
-      expect(refreshed).not.toBe(pair);
-      await writeFile(old, randomBytes(24).toString('hex'));
-      const withOld = signature();
-      expect(withOld).not.toBe(refreshed);
-      await writeFile(session, randomBytes(8).toString('hex'));
-      expect(signature()).not.toBe(withOld);
-      await Promise.all([old, unified, session].map((file) => rm(file)));
+      // Amp arms its poller when it prints its approval URL.
+      stream.emit(
+        'data',
+        Buffer.from(
+          'https://auth.ampcode.com/device?user_code=' + randomBytes(8).toString('hex') + '\n\n',
+        ),
+      );
       await vi.advanceTimersByTimeAsync(2000);
+      expect(h.log.info.mock.calls.some(([, msg]) => msg === 'amp creds baseline captured')).toBe(
+        true,
+      );
+      await rm(file);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(h.exec).toHaveBeenCalled();
       expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
         false,
-      );
-      await writeFile(unified, JSON.stringify({ token: randomBytes(24).toString('hex') }));
-      await writeFile(session, '');
-      await vi.advanceTimersByTimeAsync(1000);
-      expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
-        true,
       );
     } finally {
       await rm(home, { recursive: true, force: true });
