@@ -727,7 +727,15 @@ metadata. The API gates create, clone-to-new and provider selection against the 
 owner before writes or enqueueing. Dispatch rechecks persisted task/provider ownership before
 snapshot preparation, and queue pickup rechecks the persisted invocation's provider before runtime
 preparation. An unavailable implicit candidate is excluded; an explicit choice refuses.
-Existing providers take their normal dispatch path.
+Existing providers take their normal dispatch path. An allowed explicit pick with no registered
+adapter returns a skip plan before snapshot preparation; an implicit candidate without an
+adapter is excluded. Onboarding step 07 reads rules-file metadata from the catalog, so a
+native-only account still gets AGENTS.md without an execution adapter. Repair options, implicit
+plan defaults and saved questioner/default preselection use the same fresh owner gate. A stale
+repair submission rechecks the gate before saving its choice. Queue admission records a gate
+refusal as a terminal CLI failure and resumes the step without retrying; dead-task cancellation
+wins before that check. Malformed stored acceptance lists read as an empty, repairable list in
+the admin editor; writes still validate the UUID array.
 
 `defaultCliArgs: ['--contributor-mode', 'off']` is new-row metadata, persisted in
 `cli_providers.cli_args` only when API create omits `cliArgs`. The create form seeds the same
