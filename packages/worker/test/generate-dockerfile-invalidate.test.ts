@@ -607,7 +607,7 @@ describe('legacy row other live tasks link: step 02 saves a different Dockerfile
       await w.db.update(schema.tasks).set({ status }).where(eq(schema.tasks.id, SHARER));
       const reaped = await reapOrphanEnvTemplates(w.db, w.docker.runner);
       expect(forkRow(w)).toBeDefined();
-      if (status === 'cancelled') {
+      if (status === 'completed' || status === 'cancelled') {
         expect(reaped).toBe(1);
         expect(w.docker.remove).toHaveBeenCalledWith(ENV_TAG);
         expect(templateIds(w)).not.toContain(ENV);

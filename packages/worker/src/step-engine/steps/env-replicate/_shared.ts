@@ -93,21 +93,25 @@ export function hashDockerfile(content: string): string {
 /** Task statuses whose `env_template_id` link is disposable — i.e. the only ones a
  *  sibling task's teardown may delete an env template out from under.
  *
- *  ONLY `cancelled` qualifies. A `failed` task auto-resumes via reset and a `completed`
- *  one is reopened by flipping `tasks.status`; both then read their template row again,
- *  and 09-gate-2-verify-approval derives `browserTesting` from it. The FK is
- *  `ON DELETE SET NULL`, so deleting a row either still points at nulls the link with no
- *  error and no event on the victim — the task comes back with its live-browser panel
+ *  Only `cancelled` qualifies. Retry resumes a failed task at its failed step.
+ *  Completed tasks also keep their environment when a sibling edits or cancels.
+ *  The FK is `ON DELETE SET NULL`, so deleting a shared row silently clears that
+ *  link. 09-gate-2-verify-approval derives `browserTesting` from the row, so a
+ *  failed task can come back with its live-browser panel
  *  silently gone while its runner is up and serving. Observed 2026-08-16: cancelling one
  *  task reaped the template a second, `failed` task shared, and that task's next gate
  *  round (after a reset-resume) rendered without the VNC browser. */
 export const DISPOSABLE_TASK_STATUSES = ['cancelled'] as const;
 
-/** True when a task in `status` still pins its env template (see
- *  {@link DISPOSABLE_TASK_STATUSES}). Boot and cancel cleanup must agree even when
- *  the task failed before its template was ready. */
+/** Whether a sibling task must preserve this task's template. */
 export function pinsEnvTemplate(status: string): boolean {
   return !(DISPOSABLE_TASK_STATUSES as readonly string[]).includes(status);
+}
+
+/** Boot only reaps non-ready rows. Completed tasks cannot retry, so those rows
+ *  can be collected even though sibling edits and teardown preserve the link. */
+export function pinsEnvTemplateAtBoot(status: string): boolean {
+  return status !== 'completed' && pinsEnvTemplate(status);
 }
 
 /** Ids of OTHER still-live tasks whose `env_template_id` points at `templateId`.
@@ -126,8 +130,7 @@ export function pinsEnvTemplate(status: string): boolean {
  *  template row, so a nulled link makes it false and the gate quietly stops offering its
  *  live browser on a task whose runner is up and serving.
  *
- *  This query uses the same disposable statuses as `pinsEnvTemplate` in cancel
- *  and boot cleanup, so a failed or completed task still counts. */
+ *  As in cancel cleanup, a failed or completed task still counts. */
 export async function liveTasksSharingEnvTemplate(
   db: Database,
   templateId: string,
