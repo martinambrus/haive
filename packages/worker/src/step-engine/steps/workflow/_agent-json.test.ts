@@ -219,11 +219,10 @@ describe('final workflow reports', () => {
     expect(parseValidatorOutput(`${blocking}\n{"verdict":"VALID","issues":[`)).toBeNull();
   });
 
-  it('08a accepts a balanced pass with an unescaped inch mark', () => {
+  it('08a rejects a pass when only escaping the inch mark closes the report', () => {
     expect(
-      parseBrowserTestOutput('{"passed":true,"failures":[],"notes":"the 12" banner renders"}')
-        ?.passed,
-    ).toBe(true);
+      parseBrowserTestOutput('{"passed":true,"failures":[],"notes":"the 12" banner renders"}'),
+    ).toBeNull();
   });
 
   it('08a rejects a cut pass after a failure', () => {

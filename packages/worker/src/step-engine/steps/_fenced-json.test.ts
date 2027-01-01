@@ -217,12 +217,12 @@ describe('agent report selection', () => {
     ['{"verdict":"APPROVE","findings":[', true],
     ['```json\n{"verdict":"APPROVE","findings":[\n```', true],
     ['{"verdict":"APPROVE",}', false],
-    [`{'verdict':'APPROVE','findings':[],'note':'a 12" pipe'}`, false],
-    ['{"verdict":"APPROVE","findings":[],"note":"a 12" pipe"}', false],
-    ['```json\n{"verdict":"APPROVE","findings":[],"note":"a 12" pipe"}\n```', false],
-    ['{"verdict":"APPROVE","summary":"the "{" char","findings":[]}', false],
-    ['{"verdict":"APPROVE" /* covers { */,"findings":[]}', false],
-    ['{"verdict":"APPROVE", // covers {\n"findings":[]}', false],
+    [`{'verdict':'APPROVE','findings':[],'note':'a 12" pipe'}`, true],
+    ['{"verdict":"APPROVE","findings":[],"note":"a 12" pipe"}', true],
+    ['```json\n{"verdict":"APPROVE","findings":[],"note":"a 12" pipe"}\n```', true],
+    ['{"verdict":"APPROVE","summary":"the "{" char","findings":[]}', true],
+    ['{"verdict":"APPROVE" /* covers { */,"findings":[]}', true],
+    ['{"verdict":"APPROVE", // covers {\n"findings":[]}', true],
     ['{"verdict":"APPROVE","note":"don\'t close } yet","findings":[', true],
     ["{'verdict':'APPROVE'}", false],
     [draft, false],
@@ -233,6 +233,22 @@ describe('agent report selection', () => {
       }),
     ).toEqual({ repaired: text !== draft, truncated: cut });
     expect(parseJsonLooseValidated(text, (...args) => args.length)).toBe(2);
+  });
+
+  it.each([
+    `{"verdict":"APPROVE","summary":"the "user's" page","findings":[{"severity":"low","issue":"the "admin's" box"}],"note":"cu`,
+    '{"verdict":"APPROVE","summary":"glob "src/*" is wide","findings":[{"severity":"low","issue":"use "**/x" instead"}],"note":"cu',
+    '{"verdict":"APPROVE","findings":[],"data":["ok" {"x":1}],"note":"cu',
+    '{"verdict":"APPROVE","summary":"ok" /* yes */,data:{msg:"hi"}',
+    '{"verdict":"APPROVE","note":"a 12" pipe","more": // }',
+    '{"verdict":"APPROVE","note":"hi" // here "}',
+    '{"verdict":"APPROVE","note":"hi" /* "}',
+  ])('keeps an approval cut when quote or comment handling hides a bracket (%#)', (text) => {
+    expect(
+      parseJsonLooseValidated(text, (value, _, cut = false) => ({ value, cut }), {
+        agentReport: true,
+      }),
+    ).toMatchObject({ value: { verdict: 'APPROVE' }, cut: true });
   });
 
   it('keeps the original repair path for a cut report without a draft', () => {

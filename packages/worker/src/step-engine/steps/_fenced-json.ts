@@ -23,36 +23,18 @@ import { jsonrepair } from 'jsonrepair';
  * always balanced within a valid JSON value, so it can be skipped.
  */
 export function findBalancedEnd(text: string, openIdx: number): number {
-  return scanBalancedEnd(text, openIdx, false);
-}
-
-// Only cut detection tolerates the extra syntax that jsonrepair can read.
-// Using it for candidate selection could change which report wins in replay.
-function scanBalancedEnd(text: string, openIdx: number, tolerant: boolean): number {
   const open = text[openIdx];
   const close = open === '[' ? ']' : '}';
   let depth = 0;
-  let quote = '';
+  let inString = false;
   for (let i = openIdx; i < text.length; i++) {
     const c = text[i];
-    if (quote) {
+    if (inString) {
       if (c === '\\') i++;
-      else if (c === quote) quote = '';
+      else if (c === '"') inString = false;
       continue;
     }
-    if (tolerant && c === '/') {
-      if (text[i + 1] === '/') {
-        while (i < text.length && text[i] !== '\n' && text[i] !== '\r') i++;
-        continue;
-      }
-      if (text[i + 1] === '*') {
-        const end = text.indexOf('*/', i + 2);
-        if (end < 0) return -1;
-        i = end + 1;
-        continue;
-      }
-    }
-    if (c === '"' || (tolerant && c === "'")) quote = c;
+    if (c === '"') inString = true;
     else if (c === open) depth++;
     else if (c === close) {
       depth--;
@@ -290,12 +272,9 @@ export function parseJsonLooseValidated<T>(
   if (options?.agentReport && loose.repairedFrom) {
     const slice = loose.repairedFrom;
     const open = slice.search(/[{\[]/);
-    if (
-      open >= 0 &&
-      findBalancedEnd(slice, open) < 0 &&
-      findBalancedEnd(escapeInnerQuotes(slice.slice(open)), 0) < 0 &&
-      scanBalancedEnd(slice, open, true) < 0
-    ) {
+    // Escaping a real closing quote can hide a nested opener and make the child's
+    // close look like the root's. Only the raw slice can establish completeness.
+    if (open < 0 || findBalancedEnd(slice, open) < 0) {
       return accept(loose.value, true, true);
     }
   }
