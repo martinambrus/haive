@@ -2198,7 +2198,7 @@ Owner decision 208 keeps T957 open until one targeted live batch, at most 30 rea
 
 ### T1056 · FNF[provider-catalog-followups] · provider metadata consumers: Antigravity egress defaults, detail page without catalog entry, agy served-model price key (+3)
 
-status: open · filed: 2027-01-01 by TASKS_01 · found: T1055 plan reviews 1-2 (Sonnet), T836 agy price research · kind: fix bundle (lows) · priority: P3
+status: open, items 1 and 3 claimed by TASKS_02@ACTIVIT21 2027-01-01T18:18Z (item 3 lands after TASKS_01's T836 r4 report; decision-217 price rows untouched, lookup side only); item 2 follows T1055 U2 (same page), then TASKS_02 takes it · filed: 2027-01-01 by TASKS_01 · found: T1055 plan reviews 1-2 (Sonnet), T836 agy price research · kind: fix bundle (lows) · priority: P3
 
 - `packages/web/src/lib/api-client.ts` ~:516 `CLI_DEFAULT_EGRESS_DOMAINS.antigravity` is `[]` while the adapter declares five egress domains (`worker/src/cli-adapters/antigravity.ts` ~:104-110), so the provider form hides hosts that are allowed automatically. PRE-EXISTING, minor. Fix: mirror the adapter list, with a test that compares the two.
 - `packages/web/src/app/(app)/cli-providers/[id]/page.tsx` ~:82 (and ~:609) shows "Loading..." forever for a row whose provider type is missing from `GET /cli-providers/catalog`. PRE-EXISTING, minor (becomes reachable if a type is ever filtered or removed; T1055 U12 keeps metadata for that reason). Fix: an explicit "unknown provider type" state.
