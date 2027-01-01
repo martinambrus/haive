@@ -157,7 +157,7 @@ Members (their text stays in the parent blocks): T814 item "degradedNote shows t
 
 ### T1077 · Parked audit bundle: historical time and cost accounting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · in review #2011 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T668 sub-item "per-provider rows drop stored costs after a provider is deleted" (`shared/src/stats-server/cost.ts` `if (!row.provider) continue;`, so the Money total and its rows disagree), T668 sub-item "waits parked at fix-loop escalation gates emit no `step.waiting_form`" (their waiting time is missing from the report).
 
@@ -175,7 +175,7 @@ Members (their text stays in the parent blocks): T687 item 22 (gate 3 offers the
 
 ### T1080 · Parked audit bundle: module step registration
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in review #2012 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T678 item 1 (a module's local step id is checked against the core pattern, not the namespaced one, so `_x` or `-x` registers), T678 item 2 (no length bound on a module's local step id, so one over 97 characters cannot be stored in `task_steps.step_id`).
 
@@ -187,7 +187,7 @@ Members (their text stays in the parent blocks): T657 item 5 (`11-final-review.t
 
 ### T1076 · Parked audit bundle: run app review recovery
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · in review #2010 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T595 item 2 (a `catch {}` hides database and git read failures behind a form reopen), T595 item 3 (each reopen re-runs the in-runner browser navigation and resets the user's browser to the app root), T595 item 10 (a branch switch found at the push seam gives a "push failed" note that says put-back stopped and to retry, though it already ran).
 
