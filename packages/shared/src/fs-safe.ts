@@ -243,7 +243,12 @@ async function walkDir(
       const code = errno(err);
       if (code === 'ENOENT' && create) {
         try {
-          await mkdir(at(fh.fd, seg));
+          // Created with the requested mode too, so a concurrent reader never sees it wider than
+          // asked before the chmod below sets the exact bits the umask masked off.
+          await mkdir(
+            at(fh.fd, seg),
+            create.mode === undefined ? undefined : { mode: create.mode & 0o777 },
+          );
           made = true;
         } catch (mkErr) {
           if (errno(mkErr) !== 'EEXIST') {
