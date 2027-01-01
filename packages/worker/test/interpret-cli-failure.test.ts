@@ -61,6 +61,25 @@ describe('interpretCliFailure', () => {
     expect(msg).not.toContain('API key');
   });
 
+  it('keeps the provider’s 403 explanation and caps it at 300 characters on a key row', () => {
+    const errorMessage = 'HTTP 403 Forbidden: model unavailable in your region. ' + 'x'.repeat(300);
+    const msg = interpretCliFailure(outcome({ errorMessage }), 'claude-code', 'api_key');
+    expect(msg).toContain(` (${errorMessage.slice(0, 300)}…)`);
+  });
+
+  it('removes only the conflicting /login advice from a key failure', () => {
+    const errorMessage = 'HTTP 403: missing model permission. Please run /login';
+    const msg = interpretCliFailure(outcome({ errorMessage }), 'claude-code', 'api_key');
+    expect(msg).toContain('(HTTP 403: missing model permission.)');
+    expect(msg).not.toContain('/login');
+  });
+
+  it('keeps the original credentials hint for a local Ollama daemon', () => {
+    expect(interpretCliFailure(outcome({ errorMessage: 'HTTP 403' }), 'ollama', 'api_key')).toBe(
+      "CLI authentication failed — check this provider's credentials on the Haive providers page and then retry this step. (HTTP 403)",
+    );
+  });
+
   it('keeps account actions ahead of key advice and preserves subscription login guidance', () => {
     const held = outcome({ streamFailureClass: 'auth', streamErrorCode: 'account_on_hold' });
     expect(interpretCliFailure(held, 'claude-code', 'api_key')).toContain('account action');

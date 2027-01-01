@@ -197,7 +197,7 @@ export function interpretCliFailure(
       return buildProviderFatalMessage(
         agy.class,
         providerName,
-        formatAuthDetail(agy.detail),
+        agy.detail,
         apiKeyHint(providerName, authMode, envVars),
       );
     }
@@ -252,7 +252,7 @@ export function interpretCliFailure(
   return buildProviderFatalMessage(
     fatalClass,
     providerName,
-    formatAuthDetail(existing),
+    existing,
     apiKeyHint(providerName, authMode, envVars),
     result.streamErrorCode,
   );
@@ -277,21 +277,29 @@ function buildModelCapabilityMessage(cls: ModelCapabilityClass, detail: string):
 }
 
 /** Build the headlined provider-fatal errorMessage for a class + detail. Shared by the
- *  exit-code path (interpretCliFailure) and the antigravity exit-0 diagnostic-log path.
- *  `detail` is the parenthesized excerpt already formatted by formatAuthDetail. */
+ *  exit-code path (interpretCliFailure) and the antigravity exit-0 diagnostic-log path. */
 function buildProviderFatalMessage(
   fatalClass: ProviderFatalClass,
   providerName: string | null,
-  detail: string,
+  message: string | null,
   keyHint: string | null,
   streamErrorCode?: string,
 ): string {
+  // Keep the provider's diagnosis (a 403 can name a model or region restriction).
+  // Strip the CLI's conflicting login instruction before capping the excerpt.
+  const detail = formatAuthDetail(
+    fatalClass === 'auth' && keyHint && message
+      ? message.replace(
+          /(?:·\s*)?\b(?:please\s+)?run\s+(?:claude\s+)?\/login\b(?: first| to authenticate)?\.?/gi,
+          '',
+        )
+      : message,
+  );
   if (fatalClass === 'auth') {
     const accountHint = accountActionHintFromStreamErrorCode(streamErrorCode);
-    // The CLI excerpt can itself tell a key user to run /login. Keep the specific
-    // account action when the stream identifies one, and omit that conflicting advice.
-    if (keyHint) {
-      return `${PROVIDER_FATAL_HEADLINES.auth} — ${accountHint ?? keyHint}, then retry this step.`;
+    // Ollama also uses key mode for local daemons with no key.
+    if (keyHint && providerName !== 'ollama') {
+      return `${PROVIDER_FATAL_HEADLINES.auth} — ${accountHint ?? keyHint}, then retry this step.${detail}`;
     }
     const override = providerName ? PROVIDER_AUTH_HINT_OVERRIDES[providerName] : null;
     const apiKeyName = providerName ? PROVIDER_API_KEY_HINTS[providerName] : null;
