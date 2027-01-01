@@ -1365,6 +1365,8 @@ All opt-in benchmark paths; no production caller. Verified against D2 HEAD by th
 
 - (T994 item 7 review 2, 2027-01-01, connected, PRE-EXISTING, minor) settle's carry-back copies a credential file back into the source when the source lost it during the lease, even if the run never changed it: the per-name fingerprints are taken at settle time, and the carry copies whenever the destination is absent (`benchmark/credential-broker-volume.ts` carry rule). So a sign-out on the source volume during a run is undone. It applies to the old agy token and Codex `auth.json`, and after T994 item 7 to the agy token pair and session marker. Fix direction: take the per-name fingerprints at acquire, so settle can tell a removal from a never-present file. Source volumes are operator-managed, so this is minor.
 
+- (T994 item 7 review 4, 2027-01-01, nit, coverage only) the non-regular half of the three carry guards, `|| { [ -e X ] && [ ! -f X ]; }` in `benchmark/credential-broker-volume.ts` (`checkCarry` and `carry`), has no case in `benchmark-credential-carry-shell.test.ts`: every case uses a symlink, which `[ -L ]` catches first. Fix direction: add a case with a directory in place of the home file and one in place of the source file.
+
 ### T861 · FNF[gate3-recheck-lows] · runner leftovers next to the gate 3 tree re-check (T817)
 
 status: [parked: diminishing returns] 2026-12-24 (open members: one bounded extra reopen after a crash redelivery of an auto-submitted gate 3, which the person resubmits, and a cosmetic log line; triaged by TASKS_02; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix bundle · found: T817 driver 2026-12-18 (PR #1501) · priority: P4
