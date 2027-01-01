@@ -78,6 +78,9 @@ const SPECS: Record<BrokerCli, Spec> = {
   codex: { mode: 'subscription', file: 'auth.json' },
   antigravity: { mode: 'subscription', file: 'antigravity-oauth-token' },
 };
+const AGY_TOKEN = 'antigravity-oauth-token';
+const AGY_UNIFIED = `${AGY_TOKEN}-unified`;
+const AGY_SESSION = `${AGY_UNIFIED}-session`;
 const PLACEHOLDER = 'ollama';
 const REF = /^cred_[a-z0-9]{8,32}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -113,6 +116,13 @@ const lockSchema = z.strictObject({
   state: z.enum(['held', 'carrying', 'blocked']),
   source: sourceSchema.optional(),
   preFp: z.string().optional(),
+  preFps: z
+    .strictObject({
+      [AGY_TOKEN]: z.string(),
+      [AGY_UNIFIED]: z.string(),
+      [AGY_SESSION]: z.string(),
+    })
+    .optional(),
   carried: z.boolean().optional(),
   /** The carry decision (carried, not newer or home absent) is final; later settles never touch the auth home again. */
   carryDone: z.boolean().optional(),
@@ -307,19 +317,47 @@ export class CredentialBroker {
         homes.push(await createOwnedVolume(this.opts.docker, journal, 'authhome'));
       const h = this.#helper(journal, leaseId);
       let seal: string[] = [];
+      let sealFile = spec.file ?? null;
       for (const [i, home] of homes.entries()) {
         const copy = spec.file !== undefined && i === 0;
-        const r = await runHelper(h, copy ? scripts.copyIn(spec.file!) : scripts.chown, {
-          src: copy ? entry.source!.volume : undefined,
-          dst: home,
-        });
-        if (r.exitCode === EXIT.absent) throw new BrokerRefusal('secret_missing');
-        if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
-        if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+        const files = copy
+          ? entry.cli === 'antigravity'
+            ? [AGY_TOKEN, AGY_UNIFIED, AGY_SESSION]
+            : [spec.file!]
+          : [null];
+        const copied = new Map<string, string>();
+        for (const file of files) {
+          const r = await runHelper(
+            h,
+            file ? scripts.copyIn(file, file === AGY_SESSION) : scripts.chown,
+            { src: copy ? entry.source!.volume : undefined, dst: home },
+          );
+          if (r.exitCode === EXIT.absent) {
+            if (entry.cli === 'antigravity') continue;
+            throw new BrokerRefusal('secret_missing');
+          }
+          if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
+          if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+          if (file) copied.set(file, r.stdout);
+        }
         if (copy) {
-          const values = sealValuesOf(r.stdout);
-          if (!values) throw new BrokerRefusal('seal_unavailable');
-          seal = values;
+          if (
+            entry.cli === 'antigravity' &&
+            !copied.has(AGY_TOKEN) &&
+            !(copied.has(AGY_UNIFIED) && copied.has(AGY_SESSION))
+          )
+            throw new BrokerRefusal('secret_missing');
+          for (const [file, text] of copied) {
+            if (file === AGY_SESSION) continue;
+            const values = sealValuesOf(text);
+            if (!values) throw new BrokerRefusal('seal_unavailable');
+            seal.push(...values);
+          }
+          // Apply the seal bounds to the combined tokens, too.
+          const combined = sealValuesOf(JSON.stringify(seal));
+          if (!combined) throw new BrokerRefusal('seal_unavailable');
+          seal = combined;
+          sealFile = copied.has(spec.file!) ? spec.file! : AGY_UNIFIED;
         }
       }
       const targets = paths.map((p) =>
@@ -335,7 +373,7 @@ export class CredentialBroker {
         targets,
         env,
         seal,
-        spec.file ?? null,
+        sealFile,
       );
     } catch (e) {
       const rep = await cleanupJournalled(journal, this.opts.docker);
@@ -515,7 +553,95 @@ export class CredentialBroker {
     const spec = SPECS[entry.cli];
     let carried = lock.carried === true;
     const src = lock.source;
-    if (spec.file && entry.source && src && !carried && lock.carryDone !== true) {
+    if (
+      entry.cli === 'antigravity' &&
+      entry.source &&
+      src &&
+      lock.carryDone !== true &&
+      (!carried || lock.preFps !== undefined)
+    ) {
+      if (
+        entry.source.volume !== src.volume ||
+        entry.source.generation !== src.generation ||
+        isLiveAuthVolume(src.volume, this.opts.liveInstallId)
+      )
+        return this.#block(ref, lock, 'carry_unverified', homes);
+      const h = this.#helper(journal, lock.leaseId);
+      const names = [AGY_TOKEN, AGY_UNIFIED, AGY_SESSION] as const;
+      const current = {} as Record<(typeof names)[number], string>;
+      for (const name of names) {
+        const fp = await runHelper(h, scripts.fingerprint(name), { src: src.volume });
+        if (fp.exitCode !== 0 || fp.stdout.trim() === '')
+          return this.#block(ref, lock, 'carry_unverified', homes);
+        current[name] = fp.stdout.trim();
+      }
+      if (!lock.preFps) {
+        // Legacy preFp describes only the old token. Persist every other name,
+        // including absence, before the first source write.
+        lock = {
+          ...lock,
+          state: 'carrying',
+          preFps: {
+            ...current,
+            [AGY_TOKEN]: lock.preFp ?? current[AGY_TOKEN],
+          },
+        };
+        await this.#putLock(ref, lock);
+      }
+      const home = homes[0];
+      const listed = home === undefined ? false : await this.#volumeExists(home);
+      if (listed === undefined) return this.#block(ref, lock, 'carry_unverified', homes);
+      const present = new Set<string>();
+      if (listed && home !== undefined) {
+        // Validate ALL home files before writing ANY source file. Empty session
+        // markers are expected; empty tokens block even when another layout works.
+        for (const name of names) {
+          const r = await runHelper(h, scripts.checkCarry(name, name === AGY_SESSION), {
+            src: home,
+          });
+          if (r.exitCode === 0) present.add(name);
+          else if (r.exitCode !== EXIT.homeAbsent)
+            return this.#block(ref, lock, 'carry_unverified', homes);
+        }
+      }
+      if (present.has(AGY_UNIFIED) !== present.has(AGY_SESSION)) {
+        logger.warn(
+          { ref, presentNames: names.filter((name) => present.has(name)) },
+          'incomplete Antigravity home pair skipped during carry',
+        );
+      }
+      for (const name of names) {
+        // A prior rename or independent source update decides this name only.
+        // Recovery must still consider every remaining name.
+        if (current[name] !== lock.preFps![name]) {
+          carried = true;
+          continue;
+        }
+        if (!present.has(name) || home === undefined) continue;
+        if (name !== AGY_TOKEN && !(present.has(AGY_UNIFIED) && present.has(AGY_SESSION))) continue;
+        const r = await runHelper(
+          h,
+          scripts.carry(name, this.#newId(), name === AGY_SESSION, lock.preFps![name]),
+          {
+            src: home,
+            dst: src.volume,
+          },
+        );
+        if (r.exitCode === 0 || r.exitCode === EXIT.sourceChanged) carried = true;
+        else if (r.exitCode !== EXIT.notNewer && r.exitCode !== EXIT.homeAbsent)
+          return this.#block(ref, lock, 'carry_unverified', homes);
+      }
+      lock = { ...lock, carryDone: true, ...(carried ? { carried: true } : {}) };
+      await this.#putLock(ref, lock);
+    }
+    if (
+      entry.cli !== 'antigravity' &&
+      spec.file &&
+      entry.source &&
+      src &&
+      !carried &&
+      lock.carryDone !== true
+    ) {
       if (entry.source.volume !== src.volume || entry.source.generation !== src.generation) {
         return this.#block(ref, lock, 'carry_unverified', homes);
       }

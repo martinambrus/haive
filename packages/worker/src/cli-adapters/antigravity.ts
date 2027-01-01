@@ -63,7 +63,9 @@ export class AntigravityAdapter extends BaseCliAdapter {
   // case for compile-completeness; it is unreachable while this is true.
   readonly supportsSubagents = true;
   // Subscription (Continue-with-Google) auth. Credentials persist as a copyable
-  // file at ~/.gemini/antigravity-cli/antigravity-oauth-token (no OS keyring),
+  // old antigravity-oauth-token or antigravity-oauth-token-unified +
+  // antigravity-oauth-token-unified-session under ~/.gemini/antigravity-cli/
+  // (agy 1.5.32; no OS keyring),
   // captured by the auth volume. Like zai/gemini, supportsCliAuth gates the
   // dispatcher's CLI execution path, so it must be true to run; assertUserAuthReady
   // short-circuits when authMode is api_key.

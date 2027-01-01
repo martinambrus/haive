@@ -307,8 +307,9 @@ export const CLI_PROVIDER_CATALOG: Record<CliProviderName, CliProviderMetadata> 
     apiKeyEnvName: null,
     defaultModel: null,
     supportsModelSelection: false,
-    // OAuth token persists as a file under this dir
-    // (antigravity-oauth-token); captured by the auth volume.
+    // OAuth credentials persist under this dir: antigravity-oauth-token, or
+    // antigravity-oauth-token-unified + antigravity-oauth-token-unified-session
+    // (agy 1.5.32); captured by the auth volume.
     authConfigPaths: ['~/.gemini/antigravity-cli'],
     docsUrl: 'https://antigravity.google/docs/cli-getting-started',
     effortScale: null,

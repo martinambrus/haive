@@ -1092,7 +1092,7 @@ deliberately leaky variant with the same scan.
 
 Credential broker (`credential-broker.ts`, `credential-broker-volume.ts`). A controller-owned registry
 directory (`registry.json`, `secrets/<ref>.json`, `locks/`) maps an opaque `credentialRef` to a CLI, an
-auth mode, a routing hash, the env names or the one credential file the CLI needs and, for a file, a
+auth mode, a routing hash, the env names or credential files the CLI needs and, for a file, a
 source volume with a generation; a source volume in the live CLI auth family (`haive_cli_auth_` or
 `<live install id>_cli_auth_`) is refused `registry_invalid`, and a finish or recover whose lock (written by an older
 install) names one blocks `carry_unverified` without mounting it. `acquire` takes the ref, the observation uuid, the CLI, the auth mode
@@ -1104,23 +1104,32 @@ the lease label and a private env: `delivery()` returns a fresh null-prototype c
 is private, so docker receives names and never values, and nothing serialises a value. Claude
 subscription is one env token (no credential file exists for it), Gemini one env key, Ollama one value
 under both `ANTHROPIC_*` names (the literal placeholder is refused), Codex `auth.json` and Antigravity
-`antigravity-oauth-token`, each copied by a throwaway root helper (offline, capability-dropped,
+`antigravity-oauth-token` or the `antigravity-oauth-token-unified` +
+`antigravity-oauth-token-unified-session` pair (agy 1.5.32), copied by a throwaway root helper (offline, capability-dropped,
 read-only, labelled and journalled before it runs) from the source volume, mounted read-only, into the
-empty home; a 0-byte source file is refused as `secret_blank`, like a blank env secret. The copy helper
-prints the copied file (it runs with `--log-driver none`, so the daemon keeps no copy) and the broker keeps, privately on
-the lease, the values the executor seal needs: every JSON string leaf of 16 or more characters, keys never consulted, or the
+empty home. Antigravity copies all three names that exist, without renaming or choosing precedence;
+without the old token or the complete pair it refuses `secret_missing`. A 0-byte token is refused as
+`secret_blank`, like a blank env secret; the session marker may be empty and contributes no seal values. The copy helper
+prints each copied token file (it runs with `--log-driver none`, so the daemon keeps no copy) and the broker keeps, privately on
+the lease, the values from every copied token file that the executor seal needs: every JSON string leaf of 16 or more characters, keys never consulted, or the
 whole trimmed text when the file is not JSON. None, more than 64, one over 8,192 characters or over 64 KiB in all is refused
 as `seal_unavailable`, and so is a file-login acquire while `DEBUG_CLI_STREAM_DIR` is set (that directory would keep the
-printed file). `toJSON()` counts nothing of them. The broker never
+printed file). The executor rereads both present Antigravity token files after the run to seal
+refreshed values, excluding the session marker. `toJSON()` counts nothing of them. The broker never
 reads the owner database, the owner secret stores, a live CLI home or
 Redis. `finish`, or `recover` after a controller death, proves that no container in any state still
-mounts a home or carries the lease label (an unknown listing is not proof), carries only the credential
+mounts a home or carries the lease label (an unknown listing is not proof), carries each credential
 file back when its content differs and the registered copy is not strictly newer (busybox `-nt` compares
 whole seconds, so a same-second rewrite with other content still carries; a temp file in the same
-directory and a rename; never the
-home, sessions or history), bumps the registry generation once however often it runs, and removes the
+directory and a rename). Antigravity carries all three names, including its allow-empty session marker,
+only carrying the unified pair when both home files exist. Every home file is validated before any source
+write; blank tokens block. Absent home names never delete source files. Per-name source fingerprints
+(including absence) are persisted before the first source write; recovery skips only names that changed
+from their own fingerprint, then decides the remaining names before checkpointing carryDone. Legacy
+single `preFp` locks still describe the old token only. It never carries the rest of the home or history.
+It bumps the registry generation once however often it runs, and removes the
 journalled homes. A home with no credential file, or whose volume an exact listing no longer finds (it is never mounted
-then; a listing that fails is `carry_unverified`), is released with nothing to carry; an empty, linked or
+then; a listing that fails is `carry_unverified`), is released with nothing to carry; an empty token, a linked or
 non-regular home file, a non-regular source path and anything unproven (`writer_alive`,
 `carry_unverified`, `cleanup_unverified`) block the entry and keep the home and the lock until
 `recover`; a `recover` of a blocked entry whose lock file is gone reports the blocked reason, never success. The registry
@@ -1792,8 +1801,10 @@ removes the secret it just created. Known limit: a SIGKILL between the secret wr
 `registry.lock` behind (never cleared by age); remove it by hand. The broker's own `registry.json` rewrites (a lease marking
 state) are not coordinated with the register lock (T860, cross-process locking).
 File-backed CLIs (Codex, Antigravity; T836c) register with `--source-volume <name>` instead of a secret: the named Docker
-volume holds the CLI's login file (`auth.json`, `antigravity-oauth-token`) at its root, which the broker copies at acquire
-and carries a refreshed copy back into (generation bump). The entry records `source: {volume, generation: 0}` and
+volume holds Codex's `auth.json`, or Antigravity's `antigravity-oauth-token`, or both
+`antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session`, at its root. The broker copies
+every present Antigravity credential file at acquire and carries refreshed files from either or both layouts
+back with per-name recovery checkpoints and one generation bump. Codex carries its refreshed `auth.json` back (generation bump). The entry records `source: {volume, generation: 0}` and
 `envNames: []`; no `secrets/` file is written and stdin is never read (a secret passed in code is `secret_unexpected`). The name
 must be a plain volume name (`source_volume_invalid`), and a volume in the live CLI auth family is refused `source_volume_live`
 through the broker's own predicate (`isLiveAuthVolume`); the live install id is the registering process's `HAIVE_INSTALL_ID`
