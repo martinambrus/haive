@@ -146,24 +146,32 @@ it('clears both flags from the repository Terminal in a linked worktree with a d
   expect(await flags()).toBe('H ' + name + '\n');
 });
 
-it('refuses a root-mode unstaged edit hidden after review even when the index matches HEAD', async () => {
-  const { dir } = await template.copy();
-  await git(dir, ['restore', '--staged', 'a.txt']);
-  const ctx = gateContext(dir);
-  const detected = await gate3CommitStep.detect!(ctx);
-  expect(detected.tree).toBeUndefined();
-  expect(detected.diffArtifactPath).toBeTruthy();
-  const head = await git(dir, ['rev-parse', 'HEAD']);
-  await git(dir, ['update-index', '--skip-worktree', 'a.txt']);
-  await expect(
-    gate3CommitStep.apply(ctx, {
-      detected: structuredClone(detected),
-      formValues: { commit: true, commitMessage: 'test: root' },
-    } as never),
-  ).rejects.toBeInstanceOf(GitPreviewHiddenEntriesError);
-  expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
-  expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
-});
+it.each(['root', 'worktree'])(
+  'names the flag on the first submit of a %s unstaged edit hidden after review',
+  async (mode) => {
+    const { dir } = await template.copy();
+    await git(dir, ['restore', '--staged', 'a.txt']);
+    const ctx = gateContext(dir, mode === 'worktree' ? 'main' : undefined);
+    const detected = await gate3CommitStep.detect!(ctx);
+    if (mode === 'worktree') expect(detected.tree?.fingerprint).toBeTruthy();
+    else expect(detected.tree).toBeUndefined();
+    expect(detected.diffArtifactPath).toBeTruthy();
+    const head = await git(dir, ['rev-parse', 'HEAD']);
+    await git(dir, ['update-index', '--skip-worktree', 'a.txt']);
+    await expect(
+      gate3CommitStep.apply(ctx, {
+        detected: structuredClone(detected),
+        formValues: { commit: true, commitMessage: 'test: edit' },
+      } as never),
+    ).rejects.toMatchObject({
+      constructor: GitPreviewHiddenEntriesError,
+      paths: ['a.txt'],
+      message: expect.stringContaining('skip-worktree'),
+    });
+    expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
+    expect(await git(dir, ['diff', '--cached', '--name-only'])).toBe('');
+  },
+);
 
 it.each([false, true])(
   'refreshes a refused preview after repair even with commit=%s and a blank message',

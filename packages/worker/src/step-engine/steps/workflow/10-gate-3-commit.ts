@@ -1014,6 +1014,16 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     await assertDependencyCommitSafe(ctx, workspace, excludedRepositories);
     const orphans = await unregisteredGitlinks(workspace, status.stdout, excludedRepositories);
     if (orphans.length) throw new Error(unregisteredGitlinksMessage(orphans));
+    // Check flags first. A hidden unstaged edit looks removed to the tree check, and a
+    // refreshed preview would then lose the path we need to diagnose it.
+    try {
+      await assertVisibleCommitPaths(workspace, gitRun, {
+        previewedPaths: args.detected.previewedPaths,
+      });
+    } catch (err) {
+      logIndexReadFailure(ctx, err);
+      throw err;
+    }
     // Skipped: a park from before the tree was recorded (legacy), one whose tree was unreadable at
     // form time (unknown), and a form the runner filled itself (unattended, nobody to re-ask).
     if (!args.autoSubmitted && args.detected.tree?.fingerprint != null) {
@@ -1023,15 +1033,6 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
         if (err instanceof ReopenStepFormError) await stampSubmit('refused');
         throw err;
       }
-    }
-    // Index flags can change without changing a single byte in the worktree fingerprint.
-    try {
-      await assertVisibleCommitPaths(workspace, gitRun, {
-        previewedPaths: args.detected.previewedPaths,
-      });
-    } catch (err) {
-      logIndexReadFailure(ctx, err);
-      throw err;
     }
     await stampSubmit('commit');
     // Both read before staging: the stamp's freshness compares the tree about to be committed.
