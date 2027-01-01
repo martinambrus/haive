@@ -45,23 +45,30 @@ export class GitPreviewIndexError extends ToolOutputError {
   }
 }
 
+const HIDDEN_PATH_LIMIT = 8;
+
 /** The scope holds assume-unchanged or skip-worktree entries whose staged bytes the diff cannot show. */
 export class GitPreviewHiddenEntriesError extends GitPreviewIndexError {
   constructor(
     readonly paths: string[],
     git: string | null = 'git',
+    limit = HIDDEN_PATH_LIMIT,
   ) {
-    const files = paths.map(argument).join(' ');
+    const shown = paths.slice(0, limit);
+    const more = paths.length - shown.length;
+    const files = shown.map(argument).join(' ');
     super(
       [
         'Cannot preview or commit these paths. Git keeps their staged contents because they are marked assume-unchanged or skip-worktree.',
-        ...paths.map((p) => '- ' + code(toolingDisplayJson(p))),
+        ...shown.map((p) => '- ' + code(toolingDisplayJson(p))),
+        ...(more ? [`- and ${more} more`] : []),
         '',
         ...(git
           ? [
               'In the repository Terminal, run both commands from the repository root to clear the flags.',
               code(git + ' update-index --no-assume-unchanged -- ' + files),
               code(git + ' update-index --no-skip-worktree -- ' + files),
+              ...(more ? ['Refresh the preview and repeat for the remaining paths.'] : []),
             ]
           : [
               'Could not locate the worktree index. Check the linked worktree in the repository Terminal before retrying.',

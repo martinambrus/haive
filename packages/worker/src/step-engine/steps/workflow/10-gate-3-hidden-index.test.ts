@@ -220,3 +220,12 @@ it('retains the failed staged-path read diagnosis at submit', async () => {
     expect.stringContaining('staged paths'),
   );
 });
+
+it('limits hidden path copy including the repair commands and counts the rest', () => {
+  const paths = Array.from({ length: 10 }, (_, i) => 'path-' + i);
+  const error = new GitPreviewHiddenEntriesError(paths);
+  expect(error.paths).toEqual(paths);
+  expect(error.message).toContain('path-7');
+  expect(error.message).not.toContain('path-8');
+  expect(error.message).toContain('and 2 more');
+});
