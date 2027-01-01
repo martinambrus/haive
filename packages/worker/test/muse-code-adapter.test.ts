@@ -1,3 +1,4 @@
+import { requestedFromSpec } from '../src/queues/cli-exec/model-identity.js';
 import { miningRequestFields } from '../src/step-engine/dispatch-request.js';
 import type { AgentMiningSpec, AgentMiningDispatch } from '@haive/shared/step';
 import { decideComposedLspProviderLock } from '@haive/shared/composed-lsp-provider-lock';
@@ -73,7 +74,8 @@ it('splices normalized stored exec args immediately after exec with base precede
   expect(args.slice(0, 5)).toEqual(['exec', '--contributor-mode', 'off', '--max-model-steps', '4']);
   expect(args.filter((x) => x === '--json')).toHaveLength(1);
   expect(args.filter((x) => x === 'selected')).toHaveLength(1);
-  expect(args.lastIndexOf('--model')).toBeGreaterThan(args.indexOf('old'));
+  expect(args.filter((x) => x === '--model')).toHaveLength(1);
+  expect(args).not.toContain('old');
 });
 it('uses a file for a large UTF-8 prompt', () => {
   const prompt = '界'.repeat(22000);
@@ -234,7 +236,7 @@ it.each(['claude-code', 'gemini'] as const)(
 );
 it.each([false, true])('marks only classified mining as requiring tools off (%s)', (classified) => {
   const fields = miningRequestFields(
-    { requiredCapabilities: [] } as AgentMiningSpec,
+    { requiredCapabilities: [], selectAgents: async () => [] } as AgentMiningSpec,
     {} as AgentMiningDispatch,
     {
       classified,
@@ -248,4 +250,82 @@ it.each([false, true])('marks only classified mining as requiring tools off (%s)
   expect(fields.invokeOpts.requireToolsOff).toBe(classified ? true : undefined);
   if (classified) expect(() => build({}, fields.invokeOpts)).toThrow('cannot enforce bounded');
   else expect(() => build({}, fields.invokeOpts)).not.toThrow();
+});
+
+it.each(['-x', 'hello'])('delimits the inline prompt %j', (prompt) => {
+  const spec = build({}, {}, prompt);
+  expect(spec.args.slice(-2)).toEqual(['--', prompt]);
+});
+it.each(['short prompt', '界'.repeat(22000)])(
+  'deduplicates stored/base flags for inline and file prompts (%#)',
+  (prompt) => {
+    const spec = build(
+      {
+        model: 'selected',
+        effortLevel: 'high',
+        cliArgs: [
+          '--model',
+          'old',
+          '--model=older',
+          '--reasoning-effort',
+          'low',
+          '--effort=medium',
+          '--approval-mode',
+          'on-request',
+          '--approval-mode',
+          'untrusted',
+          '--approval-judge',
+          'on',
+          '--contributor-mode',
+          'on',
+          '--contributor-mode',
+          'off',
+          '--disable-reminders',
+          '--disable-reminders',
+        ],
+      },
+      {},
+      prompt,
+    );
+    for (const [flag, expected] of [
+      ['--model', 'selected'],
+      ['--reasoning-effort', 'high'],
+      ['--approval-mode', 'never'],
+      ['--approval-judge', 'off'],
+      ['--contributor-mode', 'off'],
+    ]) {
+      expect(spec.args.filter((x) => x === flag)).toHaveLength(1);
+      expect(spec.args[spec.args.indexOf(flag!) + 1]).toBe(expected);
+    }
+    expect(spec.args.filter((x) => x === '--disable-reminders')).toHaveLength(1);
+    expect(spec.args).not.toContain('--effort=medium');
+    expect(spec.args).not.toContain('--model=older');
+    expect(spec.args.includes('--')).toBe(!spec.promptFile);
+  },
+);
+
+it('replaces a stored prompt-file option with Haive file delivery', () => {
+  const spec = build({ cliArgs: ['--prompt-file', '/other'] }, {}, '界'.repeat(22000));
+  expect(spec.args.filter((x) => x === '--prompt-file')).toHaveLength(1);
+  expect(spec.args.slice(-2)).toEqual(['--prompt-file', spec.promptFile?.containerPath]);
+  expect(spec.args).not.toContain('--');
+});
+
+it.each(['--model=quoted-prompt', '--model'])(
+  'does not read the inline prompt %j as the requested model',
+  (prompt) => {
+    const spec = build({ model: 'selected' }, {}, prompt);
+    expect(spec.args.slice(-2)).toEqual(['--', prompt]);
+    expect(requestedFromSpec(spec)).toBe('selected');
+  },
+);
+
+it('preserves requested-model capture for other transports with a literal -- option value', () => {
+  expect(
+    requestedFromSpec({
+      args: ['--append-system-prompt', '--', '--model', 'selected'],
+      env: {},
+      outputFormat: 'claude-stream-json',
+    }),
+  ).toBe('selected');
 });

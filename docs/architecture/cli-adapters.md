@@ -854,8 +854,13 @@ effort scale with `high` as default. An explicit effort wins over the row; inval
 refuse. Keys stay in the environment, never command arguments or build-error messages.
 
 Argv starts with `exec`, then normalized persisted row arguments, then base flags and prompt
-delivery. The existing base merge removes exact duplicate flags/pairs and gives base flags
-last-value precedence. Contributor mode comes only from the editable row arguments; omitted
+delivery. MEASURED on 1.5.5 with the local echo provider (2027-01-01): a repeated valued flag
+(`--reasoning-effort`, `--approval-mode`, `--contributor-mode`) exits 2, whereas repeated
+`--disable-reminders` is accepted. The Muse merge emits each nonrepeatable valued option once:
+base values win over conflicting stored values (including `--effort` and equals forms), and
+stored-only options keep their last occurrence. Repeatable config/image options stay repeatable;
+base boolean duplicates are removed. Inline prompts follow `--` so a leading dash stays prose; native requested-model capture also
+stops before that prompt. File delivery uses `--prompt-file` without the separator. Contributor mode comes only from the editable row arguments; omitted
 and explicitly empty arrays add nothing. Large prompts use `deliverPrompt` and `--prompt-file`
 with a UTF-8 byte threshold. Model and effort use `--model` and `--reasoning-effort`.
 
