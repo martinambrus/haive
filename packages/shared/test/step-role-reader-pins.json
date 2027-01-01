@@ -4844,7 +4844,7 @@
     "symbol": "completedTargets",
     "context": "EqualsEqualsEqualsToken",
     "value": "08c2-code-audit",
-    "count": 2,
+    "count": 3,
     "reason": "Physical identity of built-in checks and seats for observe-only attempt scoring; a replaced review or audit producer has no physical row and reads as not_checked, never not_re_raised."
   },
   {

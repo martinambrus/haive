@@ -306,7 +306,9 @@ const fixerOutputSchema = z.object({
 /** Keys naming each agent's own report. `notes` is in the fixer's gate because a
  *  fixer that changed nothing legitimately reports only notes. */
 const FIXER_KEYS = ['fixes_made', 'notes'] as const;
-const TESTER_KEYS = ['passed', 'failures', 'screenshots', 'visual_verdict', 'fix_scope'] as const;
+// Only the verdict keys mark a final report: a supplementary block after it, such as a
+// screenshot list, must not replace the report it follows.
+const TESTER_KEYS = ['passed', 'failures'] as const;
 
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse
  *  miss as a FAILED test so a broken tester never silently passes). */

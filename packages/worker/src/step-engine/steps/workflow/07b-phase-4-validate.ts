@@ -256,7 +256,9 @@ const fixerOutputSchema = z.object({
  *  quoted names neither. `notes` is in the gate because a fixer that changed nothing
  *  legitimately reports only notes. */
 const FIXER_KEYS = ['fixes_made', 'notes'] as const;
-const VALIDATOR_KEYS = ['verdict', 'issues', 'dimensions', 'rule_conflicts'] as const;
+// Only the verdict keys mark a final report: a supplementary block after it must not
+// replace the report it follows.
+const VALIDATOR_KEYS = ['verdict', 'issues'] as const;
 
 /** Parse the validator's final fenced JSON; null when unparseable (the step then
  *  records UNPARSEABLE — no fix loop, surfaced as a warning at gate-2). */

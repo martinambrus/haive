@@ -963,6 +963,29 @@ describe('advanceStep auto-continue', () => {
     expect((await run(state, step, { action: 'continue' })).status).toBe('done');
   });
 
+  it('still auto-submits a revise round whose audit is complete', async () => {
+    const state = freshState();
+    const id = resolveSpecWarningsStep.metadata.id;
+    state.taskStepRow.stepId = id;
+    state.taskRow = { id: 'task-1', autoContinue: false, preAnswers: null };
+    const step = {
+      ...resolveSpecWarningsStep,
+      shouldRun: async () => true,
+      detect: async () => ({
+        spec: 'Draft',
+        specFilePath: 'spec-review.md',
+        findings: [],
+        blockingCount: 0,
+        advisoryCount: 0,
+        hasAuditFindings: false,
+        revising: true,
+        auditIncomplete: false,
+      }),
+      apply: async () => ({}),
+    };
+    expect((await run(state, step as never)).status).toBe('done');
+  });
+
   it('always-wait steps require an explicit submission despite auto mode, pre-answers and defaults', async () => {
     const state = freshState();
     state.taskRow = {
