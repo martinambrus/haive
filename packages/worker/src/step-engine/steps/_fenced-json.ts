@@ -14,6 +14,7 @@
  * goes one step further and returns the parsed value, with a jsonrepair salvage pass.
  */
 
+import { scanFences } from '@haive/shared/markdown-fences';
 import { jsonrepair } from 'jsonrepair';
 
 /**
@@ -78,13 +79,90 @@ export function extractFencedJsonObjects(text: string): string[] {
   return Array.from(scanJsonObjects(text), ({ start, end }) => text.slice(start, end + 1));
 }
 
-function* scanJsonObjects(text: string, includeUnbalanced = false) {
+/** Exclude Markdown examples from both object selection and the loose fallback.
+ * Keep offsets intact so the scanner can still balance and read the original JSON. */
+function candidateText(text: string): string {
+  if (!text.includes('`') && !text.includes('~~~')) return text;
+  const lines = text.split('\n');
+  let offset = 0;
+  const starts = lines.map((line) => {
+    const start = offset;
+    offset += line.length + 1;
+    return start;
+  });
+  const parts: string[] = [];
+  let kept = 0;
+  const exclude = (start: number, end: number) => {
+    // Code without an opening bracket cannot supply a candidate. Leave it
+    // intact because it can be part of a string in a repairable reply.
+    if (!/[{\[]/.test(text.slice(start, end))) return;
+    parts.push(text.slice(kept, start), ' '.repeat(end - start));
+    kept = end;
+  };
+
+  function prose(start: number, end: number) {
+    // Pair equal-length backtick runs within a paragraph. Index the next match
+    // once so unmatched runs do not repeatedly search the rest of the reply.
+    const body = text.slice(start, end);
+    if (!body.includes('`')) return;
+    const runs = new Map<number, number>();
+    const closes = new Map<number, number>();
+    for (const match of body.matchAll(/`+|\n[ \t\r]*\n/g)) {
+      if (match[0][0] === '\n') {
+        runs.clear();
+        continue;
+      }
+      const size = match[0].length;
+      const previous = runs.get(size);
+      if (previous !== undefined) closes.set(previous, match.index + size);
+      runs.set(size, match.index);
+    }
+    const tokens = /\{\s*"|`+/g;
+    for (let match; (match = tokens.exec(body));) {
+      if (match[0][0] === '{') {
+        // Backticks inside a bare JSON string belong to the value. In particular,
+        // a stray backtick there must not pair with the start of the next example.
+        const close = findBalancedEnd(body, match.index);
+        if (close < 0) break;
+        tokens.lastIndex = close + 1;
+        continue;
+      }
+      let slash = match.index;
+      while (body[slash - 1] === '\\') slash--;
+      if ((match.index - slash) % 2) continue;
+      const close = closes.get(match.index);
+      if (close === undefined) continue;
+      exclude(start + match.index, start + close);
+      tokens.lastIndex = close;
+    }
+  }
+
+  let start = 0;
+  for (const fence of scanFences(lines)) {
+    const open = starts[fence.open]!;
+    prose(start, open);
+    start = fence.close === null ? text.length : (starts[fence.close + 1] ?? text.length);
+    if (fence.lang.toLowerCase() !== 'json') exclude(open, start);
+  }
+  prose(start, text.length);
+  return kept ? parts.join('') + text.slice(kept) : text;
+}
+
+function* scanJsonObjects(
+  text: string,
+  candidates = candidateText(text),
+  includeUnbalanced = false,
+) {
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
   while (cursor < text.length) {
     candidateRe.lastIndex = cursor;
     const m = candidateRe.exec(text);
     if (!m) break;
+    if (candidates[m.index] !== '{') {
+      cursor = candidateRe.lastIndex;
+      continue;
+    }
     const end = findBalancedEnd(text, m.index);
     if (end < 0 && !includeUnbalanced) break;
     yield { start: m.index, end };
@@ -218,7 +296,7 @@ export interface AgentReportOptions {
  *
  * `accept` returns the parsed value on a match and null to reject. Falls back to
  * parseJsonLoose's deeper salvage — truncated tails, single quotes, unescaped inner
- * quotes — when no scanned candidate is accepted, so nothing it recovers is lost.
+ * quotes — when no scanned candidate is accepted and recovery cannot select a quoted example.
  */
 export function parseJsonLooseValidated<T>(
   text: string,
@@ -249,7 +327,8 @@ export function parseJsonLooseValidated<T>(
     return !recovered || Array.isArray(recovered.value) || accept(recovered.value, true) !== null;
   };
   let last: T | null = null;
-  const objects = scanJsonObjects(text, options?.agentReport);
+  const candidates = candidateText(text);
+  const objects = scanJsonObjects(text, candidates, options?.agentReport);
   for (const { start, end } of objects) {
     if (end < 0) {
       if (last === null) break;
@@ -267,7 +346,20 @@ export function parseJsonLooseValidated<T>(
     if (accepted !== null) last = accepted;
   }
   if (last !== null) return last;
-  const loose = parseLooseCandidate(text);
+  // The loose parser can also anchor on a quoted opener. Without its fence
+  // delimiter it has just one possible start, so check that offset and keep
+  // code inside repaired strings verbatim. With competing fence anchors only
+  // salvage an unchanged tail, since repair can pick a different slice.
+  let fallback = text;
+  if (text !== candidates) {
+    const tail = rawJsonTail(text);
+    if (!tail || candidates[text.length - tail.length] === ' ') return null;
+    if (text.includes('```')) {
+      if (tail !== rawJsonTail(candidates)) return null;
+      fallback = candidates;
+    }
+  }
+  const loose = parseLooseCandidate(fallback);
   if (loose === null || loose.value === null) return null;
   // Only report readers ask whether repair supplied the closing bracket. Check the
   // winning slice, since an earlier example can have different balance.

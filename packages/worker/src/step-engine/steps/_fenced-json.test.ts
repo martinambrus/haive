@@ -148,6 +148,62 @@ describe('agent report selection', () => {
   const report = (text: string) => parseJsonLooseValidated(text, accept, { agentReport: true });
   const clean = { value: JSON.parse(draft), repaired: false };
 
+  it.each([
+    'Returns `{"findings":[]}` when empty.',
+    'Use ``a ` and {"findings":[]}`` here.',
+    'Example: `returns\n{"findings":[]}\nwhen empty`.',
+    '```ts\nreturn {"findings":[]};\n```',
+    '~~~~text\n```json\n{"findings":[]}\n```\n~~~~',
+    '```\n{"findings":[]}\n```',
+    '~~~js\n{"findings":[]}',
+  ])('ignores a quoted report even during loose recovery (%#)', (example) => {
+    const real = { findings: [{ issue: 'lost update' }] };
+    const text = JSON.stringify(real) + '\n' + example;
+    for (const select of [report, (s: string) => parseJsonLooseValidated(s, accept)]) {
+      expect(select(text)).toEqual({ value: real, repaired: false });
+      expect(select(example)).toBeNull();
+    }
+  });
+
+  it('reads bare and JSON-fenced answers after examples without editing strings', () => {
+    const final = { findings: [{ issue: 'bad `call`', snippet: '~~~ts\ncode\n~~~' }] };
+    const raw = JSON.stringify(final);
+    for (const answer of [raw, '```json\n' + raw + '\n```', '~~~JSON\n' + raw + '\n~~~']) {
+      expect(report([draft, 'Example: `{"findings":[`', answer].join('\n'))).toEqual({
+        value: final,
+        repaired: false,
+      });
+    }
+  });
+
+  it('does not admit quoted single-key repairs or let a report string open a span', () => {
+    expect(report("Returns `{'findings':[]}` when empty.")).toBeNull();
+    const real = { findings: [{ issue: 'stray `' }] };
+    expect(report(JSON.stringify(real) + '\nReturns `{"findings":[]}` when empty.')).toEqual({
+      value: real,
+      repaired: false,
+    });
+  });
+
+  it.each([
+    ["{'findings':[{'issue':'bad `call`'}]}", false],
+    ["{'findings':[{'issue':'bad `array[0]`'}]}", false],
+    ["{'findings':[{'issue':'bad `call`'}]", true],
+    ["{'findings':[{'issue':'bad call'}]} See `x`.", false],
+    ['{"findings":[{"issue":"bad call"}]\n~~~ts\nexample\n~~~', true],
+  ] as const)(
+    'keeps the original repair when code is part of the issue or follows it (%#)',
+    (text, cut) => {
+      const selected = parseJsonLooseValidated(text, (value, _, cut = false) => ({ value, cut }), {
+        agentReport: true,
+      });
+      expect(selected).toEqual({ value: parseJsonLoose(text), cut });
+      expect(selected?.value).toMatchObject({
+        findings: [{ issue: expect.stringContaining('bad') }],
+      });
+    },
+  );
+
   it('only returns the default selection or null across seeded combinations', () => {
     const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"x"}]}';
     const fragments = [
