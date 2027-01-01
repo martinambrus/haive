@@ -182,6 +182,22 @@ const FP_UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 
 const FP_DIGITS_RE = /\d+/g;
 
+/** Split a `path:line` or `path:line:col` reference into its parts. Reviewers that
+ *  carry no separate line field (07b's `file`, 08d's `location`) pack it in here.
+ *  A location that is a URL rather than a file keeps its whole value as the path.
+ *  The worker's review-findings writer takes a row's path from here before
+ *  `findingFingerprint`, so a module reading a reviewer's output uses the same split. */
+export function splitLocation(location: string | undefined | null): {
+  path: string;
+  lines: string | null;
+} {
+  const raw = (location ?? '').trim();
+  if (!raw || /^https?:\/\//i.test(raw)) return { path: raw, lines: null };
+  const matched = raw.match(/^(.*?):(\d+(?:-\d+)?)(?::\d+)?$/);
+  if (!matched?.[1]) return { path: raw, lines: null };
+  return { path: matched[1], lines: matched[2] ?? null };
+}
+
 /** Stable signature of a finding, namespaced by the reviewer that raised it.
  *
  *  Unlike `fixLoopFingerprint`, this KEEPS the path: there, the path is incidental
