@@ -167,6 +167,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · kind: 
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1081 · Parked audit bundle: custom workflow admission
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:46Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T687 item 22 (gate 3 offers the insight pick when 08e is present but gate 2 is absent, then refuses every submit), T679 item 18 (removing a base step at the change-list cap silently does nothing), T563 item 1 (the Start gate does not check the custom-tool signing key, which the worker checks before the step runs).
+
 ### T1080 · Parked audit bundle: module step registration
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -175,7 +181,7 @@ Members (their text stays in the parent blocks): T678 item 1 (a module's local s
 
 ### T1078 · Parked audit bundle: onboarding reset ownership
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:22Z · in review #2009 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T657 item 5 (`11-final-review.ts` writes `.claude/onboarding-review.md`, which no onboarding commit stages, so the reset says Haive has no record of writing it), T657 item 6 (the reset says "quarantined agents" for `skills-legacy` too).
 
@@ -3898,7 +3904,7 @@ Reviews in `.claude/tmp/codex-run/DGL-S/review-1.md` and `review-2.md`. The defa
 
 ### T687 · FNF[insight-loop] · insight loop lows, after #1215 (+30)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open (lows; bundle with the next insight-loop change or park; owner decided 2026-11-16: item 19 gate 3 PARKS after a human gate-2 re-approval of a picked-insight cycle (presets ignored), item 24 all-`not_applied` gate-3 batches SHORT-CIRCUIT the checks with a recorded reason; both DONE 2026-11-16 in #1233 b457672e7; remaining items stay lows) · kind: fix · found: #1215 reviews 2026-11-15 · priority: P3
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open (lows; bundle with the next insight-loop change or park; owner decided 2026-11-16: item 19 gate 3 PARKS after a human gate-2 re-approval of a picked-insight cycle (presets ignored), item 24 all-`not_applied` gate-3 batches SHORT-CIRCUIT the checks with a recorded reason; both DONE 2026-11-16 in #1233 b457672e7; remaining items stay lows) · kind: fix · found: #1215 reviews 2026-11-15 · priority: P3 · item 22 taken in T1081 (parked audit)
 
 Reviews in `.claude/tmp/codex-run/INS3B-S/` (review-4.md, review-5.md).
 
@@ -3955,7 +3961,7 @@ The step SDK seam (prerequisite 2) continues regardless, because deep analysis n
 
 ### T679 · FNF[derived-types] · derived task type evaluator lows and PR3 decisions, after #1186, #1190, #1191, #1208 and #1211 (+35)
 
-status: parked (items 1-6 resolved 2026-11-14 in #1190 (96b261c5d); items 10 and 11 resolved 2026-11-15 in #1195; the rest parked: diminishing returns (2026-11-14)) · kind: fix · found: #1186 and DT2 reviews 2026-11-14 · priority: P3 (resolve inside derived types PR3)
+status: parked (items 1-6 resolved 2026-11-14 in #1190 (96b261c5d); items 10 and 11 resolved 2026-11-15 in #1195; the rest parked: diminishing returns (2026-11-14)) · kind: fix · found: #1186 and DT2 reviews 2026-11-14 · priority: P3 (resolve inside derived types PR3) · item 18 taken in T1081 (parked audit)
 
 Reviews in `.claude/tmp/codex-run/DTY-S/review-1.md` and `DT2-S/review-1.md`.
 
@@ -4451,7 +4457,7 @@ status: done 2026-11-27, merged #1386 (0f5aafb1b): did not reproduce; #1246 (716
 
 ### T563 · FNF[custom-tool-start-gate] · start gate leftovers from the T346 build (+1)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: T346 run · priority: P3
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: T346 run · priority: P3 · item 1 taken in T1081 (parked audit)
 
 1. The Start gate does not check `CONFIG_ENCRYPTION_KEY`, which the runner does (worker step-runner.ts:621; api lib/custom-tools-start-check.ts:43-50). PRE-EXISTING scope gap.
 2. The refusal names only the first failing step, in string-id order rather than run order (custom-tools-start-check.ts:19-21, 30-42). Cosmetic.
