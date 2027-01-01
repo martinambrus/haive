@@ -53,6 +53,7 @@ const metadata: CliProviderCatalogEntry = {
   versionPinnable: true,
   installSupported: true,
   versionCache: null,
+  artifactVersion: null,
 };
 const entry: CliPackageVersionsEntry = {
   name: 'claude-code',

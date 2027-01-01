@@ -578,6 +578,7 @@ cliProviderRoutes.get('/catalog', async (c) => {
       createAvailable: p.name !== 'muse-code' || museCodeAvailable,
       versionPinnable: meta.versionPinnable,
       installSupported: meta.install.kind !== 'unsupported',
+      artifactVersion: meta.install.kind === 'versioned-artifact' ? meta.install.version : null,
       versionCache: versionMap.get(name) ?? null,
     };
   });
