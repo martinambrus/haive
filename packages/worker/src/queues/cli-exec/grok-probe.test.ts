@@ -12,6 +12,7 @@ const f = vi.hoisted(() => ({
   credential: '',
   fence: 'none',
   refusal: null as string | null,
+  failAuthRead: null as null | (() => boolean),
   spawn: vi.fn(),
   release: vi.fn(),
   acquire: vi.fn(),
@@ -30,8 +31,10 @@ vi.mock('@haive/database', async (original) => ({
   tryCliAuthLock: f.acquire,
 }));
 vi.mock('../../usage-window/token-source.js', () => ({
-  readVolumeFile: async (_vol: string, path: string) =>
-    path === 'auth.json' ? f.credential : f.fence,
+  readVolumeFile: async (_vol: string, path: string) => {
+    if (path === 'auth.json' && f.failAuthRead?.()) throw new Error('helper timed out');
+    return path === 'auth.json' ? f.credential : f.fence;
+  },
   writeVolumeFile: (...args: unknown[]) => f.write(...args),
 }));
 vi.mock('../../sandbox/auth-volume-reaper.js', () => ({
@@ -100,6 +103,7 @@ beforeEach(() => {
   f.held = false;
   f.liveCopy = false;
   f.refusal = null;
+  f.failAuthRead = null;
   f.fence = 'none';
   f.credential = credential();
   f.inspect.mockResolvedValue({ exists: true });
@@ -175,6 +179,18 @@ it.each(['busy', 'held', 'failed'])('leaves row status alone when renewal is %s'
   expect(
     JSON.stringify(warnings).includes(JSON.parse(f.credential)['issuer::client'].refresh_token),
   ).toBe(false);
+});
+it('a failed read after auth_expired is inconclusive, never a stored auth_expired', async () => {
+  let reads = 0;
+  f.failAuthRead = () => ++reads === 2;
+  f.spawn.mockImplementation(async (spec) => (spec.args[0] === '--version' ? success : expired));
+  const result = await probe();
+  expect(result.ok).toBe(false);
+  expect(result.authStatus).toBeUndefined();
+  expect(f.set).not.toHaveBeenCalled();
+  expect(f.acquire).not.toHaveBeenCalled();
+  expect(f.fetch).not.toHaveBeenCalled();
+  expect(f.warn.mock.calls.filter(([details]) => details.reason === 'failed')).toHaveLength(1);
 });
 it('C1 Test during a fenced poller grant is inconclusive without a row write', async () => {
   let entered!: () => void;

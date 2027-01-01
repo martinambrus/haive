@@ -349,12 +349,6 @@ export async function probeCliPath(
   const before = await read().catch(() => null);
   const result = await run();
   if (refused || result.authStatus !== 'auth_expired') return result;
-  const after = await read().catch(() => null);
-  // The poller (or CLI) may have replaced the file while the probe read the old login.
-  // Retry once without holding a scope lock across either CLI command.
-  if (before && after && before.fingerprint !== after.fingerprint) return run();
-  const cred = after?.raw ? parseGrokAuthFile(after.raw) : null;
-  if (!cred || !grokTokenNeedsRefresh(cred.expiresAtMs)) return result;
   const inconclusive = (reason: 'busy' | 'held' | 'failed', err: unknown = new Error(reason)) => {
     log.warn(
       { providerId: provider.id, reason, err: safeErrorDetails(err) },
@@ -366,6 +360,18 @@ export async function probeCliPath(
         "Grok's sign-in is due for renewal and could not be renewed right now; try Test again in a few minutes.",
     };
   };
+  let afterError: unknown = null;
+  const after = await read().catch((err: unknown) => {
+    afterError = err;
+    return null;
+  });
+  // Without the stored login the verdict cannot be checked: never store auth_expired on a failed read.
+  if (!after) return inconclusive('failed', afterError);
+  // The poller (or CLI) may have replaced the file while the probe read the old login.
+  // Retry once without holding a scope lock across either CLI command.
+  if (before && before.fingerprint !== after.fingerprint) return run();
+  const cred = after.raw ? parseGrokAuthFile(after.raw) : null;
+  if (!cred || !grokTokenNeedsRefresh(cred.expiresAtMs)) return result;
   try {
     const release = await tryCliAuthLock(db, cliAuthScope(provider));
     if (!release) return inconclusive('busy');
