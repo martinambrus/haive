@@ -1385,7 +1385,7 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
     return dir;
   }
 
-  it.each([false, true, 'replay', 'moved-replay', 'two-hand-merges', 'head-refused'])(
+  it.each([false, true, 'replay', 'moved-replay', 'two-hand-merges', 'head-refused', 'no-match'])(
     'puts back issue projections before a level merge (retry=%s), without a fixer',
     async (retry) => {
       const integrationDir = await mkdtemp(path.join(tmpdir(), 'dag-projection-'));
@@ -1440,14 +1440,19 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
         });
         const realGitRun = hostGit.gitRun;
         const headProbe =
-          retry === 'head-refused'
-            ? vi
-                .spyOn(hostGit, 'gitRun')
-                .mockImplementation(async (...args) =>
-                  args[1].includes('rev-list')
+          retry === 'head-refused' || retry === 'no-match'
+            ? vi.spyOn(hostGit, 'gitRun').mockImplementation(async (...args) =>
+                !args[1].includes('rev-list')
+                  ? realGitRun(...args)
+                  : retry === 'head-refused'
                     ? { code: 128, stdout: '', stderr: 'read refused' }
-                    : realGitRun(...args),
-                )
+                    : // A merge of some other branch: no line has this tip as second parent.
+                      {
+                        code: 0,
+                        stdout: `${'d'.repeat(40)} ${preIssueHead} ${'e'.repeat(40)}\n`,
+                        stderr: '',
+                      },
+              )
             : null;
         const pending = resolveDagPhase(
           h.db as never,

@@ -847,7 +847,7 @@ async function putBackIssueProjections(m: MergeArgs, issue: DagIssueRow): Promis
 async function landedIssueHead(dir: string, branch: string, issueKey: string): Promise<string> {
   const refusal = () =>
     new Error(
-      `Could not prove landed DAG issue ${issueKey} (${branch}). Restore the intended issue branch tip or finish a two-parent merge of that branch in the integration checkout, then choose Retry. Receipt search is limited to 1000 merges and 5 seconds per Git read.`,
+      `Could not prove landed DAG issue ${issueKey} (${branch}). Restore the intended issue branch tip or finish a two-parent merge of that branch in the integration checkout (if the integration branch was fast-forwarded onto it, move it back first and merge with --no-ff), then choose Retry. Receipt search is limited to 1000 merges and 5 seconds per Git read.`,
     );
   const io = { timeout: 5000, maxBuffer: 1024 * 1024 };
   const target = await gitRun(dir, ['rev-parse', '--verify', `${branch}^{commit}`], undefined, io);
