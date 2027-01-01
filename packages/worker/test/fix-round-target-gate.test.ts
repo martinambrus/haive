@@ -436,12 +436,14 @@ const llm = phase2ImplementStep.llm;
 const stub = (id: string, workflowType: string, extra: object = {}) =>
   plainStep(id, workflowType, extra);
 const legacyStep = (eligible: boolean) => stub(LEGACY, 'workflow', eligible ? { llm } : {});
-const customStep = (eligible: boolean) =>
-  stub(CUSTOM, 'module.epoch-fix', {
+const customStep = (eligible: boolean) => {
+  const step = stub(CUSTOM, 'module.epoch-fix', {
     fixConsumer: { version: 1 },
     editsCodeOrTests: true,
     ...(eligible ? { llm } : {}),
   });
+  return { ...step, metadata: { ...step.metadata, title: 'Repair the catalog' } };
+};
 const withSteps = (legacyEligible: boolean, customEligible: boolean) => {
   stepRegistry.override(legacyStep(legacyEligible));
   stepRegistry.override(customStep(customEligible));
@@ -552,6 +554,12 @@ describe.each<Gate>(['cap', 'oscillation'])('the %s gate, legacy parity', (gate)
 });
 
 describe.each<Gate>(['cap', 'oscillation'])('the %s gate, pinned custom target', (gate) => {
+  it('names the pinned step in the CLI field', async () => {
+    withSteps(false, true);
+    await raiseGate(gate, pin(CUSTOM));
+    expectTargetCopy();
+  });
+
   it('lists the provider when the pinned step is eligible and the implementation step is not', async () => {
     withSteps(false, true);
     await raiseGate(gate, pin(CUSTOM));
@@ -737,6 +745,11 @@ describe('a refused round CLI choice', () => {
     },
   );
 
+  it('names the pinned step again on the refreshed CLI field', async () => {
+    await submit(instruction);
+    expectTargetCopy();
+  });
+
   it('clears stale failure and completion fields in the waiting task write', async () => {
     await submit(instruction);
     expect(h.state.landedTaskPatches).toMatchObject([
@@ -758,3 +771,11 @@ describe('a refused round CLI choice', () => {
     expect(h.state.add).not.toHaveBeenCalled();
   });
 });
+
+function expectTargetCopy() {
+  const patch = h.state.stepPatches.find((p) => p.status === 'waiting_form');
+  const field = (patch?.formSchema as FormSchema).fields.find((f) => f.id === FIX_ROUND_CLI_FIELD);
+  expect(field?.label).toContain('Repair the catalog');
+  expect(field?.description).toContain('Repair the catalog');
+  expect(field?.description).not.toContain('implementation');
+}

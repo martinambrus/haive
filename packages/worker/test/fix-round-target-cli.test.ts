@@ -5,6 +5,7 @@ import { schema, type Database } from '@haive/database';
 import { ExecutionContractError } from '@haive/shared/modularity';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
+import { stepRegistry } from '../src/step-engine/registry.js';
 import { resolvePreferredCli } from '../src/step-engine/step-runner.js';
 import { phase2ImplementStep } from '../src/step-engine/steps/workflow/07-phase-2-implement.js';
 import {
@@ -517,4 +518,29 @@ describe('fixRoundTargetDef', () => {
   ])('returns undefined, never the implementation step, for %s', async (_n, contract, registry) => {
     expect(await targetDef(contract, registry)).toBeUndefined();
   });
+});
+
+describe('recovery for an unavailable custom fix CLI', () => {
+  it.each([
+    ['deleted', null, []],
+    ['missing', picked.id, []],
+    ['disabled', picked.id, [provider(picked.id, { enabled: false })]],
+  ] as const)(
+    'names the registered step card for a %s provider',
+    async (_state, providerId, providers) => {
+      const target = customStep();
+      stepRegistry.override({
+        ...target,
+        metadata: { ...target.metadata, title: 'Repair the catalog' },
+      });
+      const { db } = callLoggingDb({
+        rows: [roundRow(CUSTOM, providerId)],
+        contract: pin(CUSTOM),
+        providers: [...providers],
+      });
+      await expect(resolveFixRoundCli(db, USER, TASK, CUSTOM, 'default', 2)).rejects.toThrow(
+        /Repair the catalog.*card/,
+      );
+    },
+  );
 });

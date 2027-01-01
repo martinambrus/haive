@@ -161,14 +161,18 @@ describe('next-round CLI', () => {
 
   it('explains when no enabled provider is eligible', () => {
     expect(fixRoundCliField({ round: 2, providers: [] }).description).toBe(
-      'No enabled CLI is eligible for the next fix round; your existing CLI choice will be used.',
+      'No enabled CLI is eligible for the fix step in the next fix round. Your existing CLI choice will be used.',
     );
   });
 
   it.each(['cap', 'oscillation'])(
     'offers the same scope and eligible options at the %s gate',
     (gate) => {
-      const options = { round: 2, providers: [picked] };
+      const options = {
+        round: 2,
+        targetTitle: phase2ImplementStep.metadata.title,
+        providers: [picked],
+      };
       const form =
         gate === 'cap'
           ? buildFixLoopEscalationSchema('check', 'defect', 5, undefined, false, options)
@@ -193,10 +197,10 @@ describe('next-round CLI', () => {
         ],
       });
       expect(field?.description).toContain(
-        'the implementation step in the next fix round of this task',
+        `${options.targetTitle} in the next fix round of this task`,
       );
       expect(field?.description).not.toMatch(/07-phase-2-implement|default|role|round 2/);
-      expect(field?.label).toBe('CLI for the next implementation fix');
+      expect(field?.label).toBe(`CLI for ${options.targetTitle} in the next fix round`);
     },
   );
 

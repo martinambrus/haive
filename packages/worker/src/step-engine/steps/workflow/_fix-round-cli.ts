@@ -12,6 +12,7 @@ import type { CliProviderRecord } from '../../../cli-adapters/types.js';
 import { ProviderBuildError } from '../../../cli-adapters/prompt-delivery.js';
 import { resolveDispatch } from '../../../orchestrator/dispatcher.js';
 import { fixLoopTargetStepId, parseStepId } from '@haive/shared/modularity';
+import { stepRegistry } from '../../registry.js';
 import type { StepDefinition } from '../../step-definition.js';
 import {
   FIX_LOOP_TARGET_STEP_ID,
@@ -111,21 +112,23 @@ async function loadRoundProvider(
   db: Pick<Database, 'query'>,
   userId: string,
   providerId: string | null,
+  targetTitle: string | undefined,
 ): Promise<CliProviderRecord> {
+  const card = targetTitle ? `the “${targetTitle}” step card` : 'the fix step card';
   if (!providerId)
     throw new FixRoundCliUnavailable(
-      'Next fix round CLI was deleted; choose another CLI on the implementation step card or at the escalation gate.',
+      `Next fix round CLI was deleted. Choose another CLI on ${card} or at the escalation gate.`,
     );
   const provider = await db.query.cliProviders.findFirst({
     where: and(eq(schema.cliProviders.id, providerId), eq(schema.cliProviders.userId, userId)),
   });
   if (!provider || provider.userId !== userId)
     throw new FixRoundCliUnavailable(
-      'Next fix round CLI is not available or owned by you; choose another CLI on the implementation step card or at the escalation gate.',
+      `Next fix round CLI is unavailable or belongs to another user. Choose another CLI on ${card} or at the escalation gate.`,
     );
   if (!provider.enabled)
     throw new FixRoundCliUnavailable(
-      `Next fix round CLI "${provider.label}" is disabled; enable it or choose another CLI on the implementation step card.`,
+      `Next fix round CLI "${provider.label}" is disabled. Enable it or choose another CLI on ${card}.`,
     );
   return provider;
 }
@@ -157,7 +160,12 @@ export async function resolveFixRoundCli(
     columns: { executionContract: true },
   });
   if (fixLoopTargetStepId(task?.executionContract) !== stepId) return;
-  return loadRoundProvider(db, userId, choice.cliProviderId);
+  return loadRoundProvider(
+    db,
+    userId,
+    choice.cliProviderId,
+    stepRegistry.get(stepId)?.metadata.title,
+  );
 }
 
 /** Called only inside the gate's existing fenced close/round-transition transaction. */
@@ -182,10 +190,10 @@ export async function recordFixRoundCliChoice(
       );
     return;
   }
-  const provider = await loadRoundProvider(db, userId, providerId);
+  const provider = await loadRoundProvider(db, userId, providerId, target.metadata.title);
   if ((await eligibleFixRoundProviders(userId, [provider], target)).length === 0)
     throw new FixRoundCliUnavailable(
-      `Next fix round CLI "${provider.label}" cannot run ${target.metadata.id}; choose another CLI.`,
+      `Next fix round CLI "${provider.label}" cannot run ${target.metadata.title}. Choose another CLI.`,
     );
   await withComposedLspTransaction(db, (tx) =>
     writeLockedStepCliChoice(tx, {

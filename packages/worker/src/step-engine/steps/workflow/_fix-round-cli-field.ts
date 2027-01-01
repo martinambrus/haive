@@ -15,18 +15,20 @@ export const fixRoundCliRole = (round: number): string => `fix:${round}:default`
 
 export interface FixRoundCliOptions {
   round: number;
+  targetTitle?: string;
   providers: Pick<CliProviderRecord, 'id' | 'label'>[];
 }
 
 export function fixRoundCliField(options?: FixRoundCliOptions): FormSchema['fields'][number] {
+  const target = options?.targetTitle ?? 'the fix step';
   return {
     type: 'select',
     id: FIX_ROUND_CLI_FIELD,
-    label: 'CLI for the next implementation fix',
+    label: `CLI for ${target} in the next fix round`,
     description: options?.providers.length
-      ? 'Applies only to the implementation step in the next fix round of this task. ' +
+      ? `Applies only to ${target} in the next fix round of this task. ` +
         'Your worktree is kept. Later rounds use your existing CLI choices.'
-      : 'No enabled CLI is eligible for the next fix round; your existing CLI choice will be used.',
+      : `No enabled CLI is eligible for ${target} in the next fix round. Your existing CLI choice will be used.`,
     default: 'same',
     options: [
       { value: 'same', label: 'The same CLI' },
