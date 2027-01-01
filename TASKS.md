@@ -2094,6 +2094,18 @@ PRE-EXISTING, minor. `packages/api/src/modules/loader.ts` ~:209-217 mounts every
 
 Leftover from the T1040 reviews (not in #1953), minor, test only: `packages/api/test/module-mining-seats.test.ts` ~:7 spreads `configService` into its mock, which drops prototype methods such as `getNumber`, so the calls at ~:230 and ~:233 log `configService.getNumber is not a function` from `routes/tasks/_helpers.ts` ~:326 (the tests still pass; the log is noise that could hide a real failure).
 
+### T1041 · fix · a cut or unusual final agent report still lets an earlier draft win (shared candidate scan)
+
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:48Z · filed: 2027-01-01T07:48Z by TASKS_02@ACTIVIT21 · found: T1037 parked notes (c), (d), (e) and T1038 leftover (g) (the T1038 reviews rate it medium) · kind: fix · priority: P3
+
+`parseJsonLooseValidated` (`packages/worker/src/step-engine/steps/_fenced-json.ts` ~:214-223) keeps the LAST candidate the caller's `accept` approves, so a reviewer's or producer's final report supersedes earlier drafts (T1036, T1037, T1038). The candidate scan (`extractFencedJsonObjects` ~:84-97) still loses the final report in three shapes, and then the earlier clean draft is used:
+
+- (d) the final report is cut (output limit) and has no balanced close: the scan stops at it and the draft stays selected; the loose fallback that could repair the tail runs only when no candidate was accepted.
+- (c) the final report's first key is unquoted or single-quoted (`{verdict: ...}`, `{'verdict': ...}`): the scan matches only `{` followed by `"`, so it is not a candidate.
+- (e) when nothing is accepted, the loose fallback parses an earlier ` ```json ` fence strictly first (~:241-256), so a quoted config there hides a cut report's recovered findings.
+
+Fix direction: after the scan, try the text after the last accepted candidate (a cut tail, through the same repair chain) and let it supersede when `accept` approves it, passing `repaired: true` so the readers that mark repaired reports incomplete (08c2, 04a) do so; widen the candidate start to unquoted and single-quoted keys, still gated by `accept`. Every reviewer and producer reads through this, so it gets an xhigh review.
+
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
 status: in review, PR #1955, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:27Z · filed: 2027-01-01T06:41Z by TASKS_02@ACTIVIT21 · found: T957 R27 build and review (Codex reproduced it; Sonnet confirmed by reading) · kind: fix · priority: P3
