@@ -5,7 +5,14 @@ import { ownershipLabels, type DockerPort, type ResourceJournal } from './resour
 
 export const LEASE_LABEL = 'haive.benchmark.lease';
 export const HELPER_IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
-export const EXIT = { notNewer: 3, absent: 4, notRegular: 5, emptyHome: 6, homeAbsent: 7 } as const;
+export const EXIT = {
+  notNewer: 3,
+  absent: 4,
+  notRegular: 5,
+  emptyHome: 6,
+  homeAbsent: 7,
+  sourceChanged: 8,
+} as const;
 
 export const BROKER_REFUSAL_CODES = [
   'ref_malformed',
@@ -45,7 +52,7 @@ const PS_TIMEOUT_MS = 15_000;
 const HELPER_CAPS = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER'] as const;
 const OWNER = `${SANDBOX_UID}:${SANDBOX_GID}`;
 
-/** The three scripts mount the credential-bearing side `:ro` at /src; only /dst is ever written. */
+/** The scripts mount the credential-bearing side `:ro` at /src; only /dst is ever written. */
 export const scripts = {
   chown: `chown ${OWNER} /dst`,
   /** Prints the copy, which the broker takes its output seal from. */
@@ -61,12 +68,24 @@ export const scripts = {
       `install -m 600 -o ${SANDBOX_UID} -g ${SANDBOX_GID} "$f" "$t"; mv "$t" ${d}; cat ${d}`
     );
   },
+  /** Validate all home names before the first carry writes a source name. */
+  checkCarry: (rel: string, allowEmpty = false): string =>
+    `# carry-check\nf=${shellQuote(`/src/${rel}`)}; ` +
+    `if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.emptyHome}; fi; ` +
+    `[ -e "$f" ] || exit ${EXIT.homeAbsent}; ` +
+    (allowEmpty ? '' : `[ -s "$f" ] || exit ${EXIT.emptyHome}; `) +
+    'exit 0',
   /** busybox -nt has one-second resolution, so a same-second rewrite with other content must still carry. */
-  carry: (rel: string, id: string): string =>
+  carry: (rel: string, id: string, allowEmpty = false, preFp?: string): string =>
     `set -e; f=${shellQuote(`/src/${rel}`)}; d=${shellQuote(`/dst/${rel}`)}; ` +
     `if [ -L "$d" ] || { [ -e "$d" ] && [ ! -f "$d" ]; }; then exit ${EXIT.notRegular}; fi; ` +
     `if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.emptyHome}; fi; ` +
-    `[ -e "$f" ] || exit ${EXIT.homeAbsent}; [ -s "$f" ] || exit ${EXIT.emptyHome}; ` +
+    `[ -e "$f" ] || exit ${EXIT.homeAbsent}; ` +
+    (allowEmpty ? '' : `[ -s "$f" ] || exit ${EXIT.emptyHome}; `) +
+    (preFp === undefined
+      ? ''
+      : `now=absent; if [ -f "$d" ]; then now=$(md5sum "$d" | cut -c1-32); fi; ` +
+        `[ "$now" = ${shellQuote(preFp)} ] || exit ${EXIT.sourceChanged}; `) +
     `if [ -e "$d" ]; then if cmp -s "$f" "$d" || [ "$d" -nt "$f" ]; then exit ${EXIT.notNewer}; fi; fi; ` +
     `t=${shellQuote(`/dst/${rel}.haive-tmp-${id}`)}; trap 'rm -f -- "$t"' EXIT; ` +
     `cp "$f" "$t"; chown ${OWNER} "$t"; chmod 600 "$t"; mv "$t" "$d"`,

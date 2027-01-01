@@ -94,7 +94,7 @@ interface Call {
   args: string[];
   env?: Record<string, string>;
 }
-type Kind = 'copyin' | 'carry' | 'fp' | 'chown';
+type Kind = 'copyin' | 'carry' | 'fp' | 'chown' | 'check';
 
 class FakeDocker {
   vols = new Map<string, FVol>();
@@ -218,13 +218,15 @@ class FakeDocker {
     const src = mounts.find((m) => m.endsWith(':/src:ro'))?.split(':')[0];
     const dst = mounts.find((m) => m.endsWith(':/dst'))?.split(':')[0];
     this.helpers.push({ name: args[args.indexOf('--name') + 1]!, labels, src, dst, script, image });
-    const kind: Kind = script.includes('install -m')
-      ? 'copyin'
-      : script.includes('haive-tmp')
-        ? 'carry'
-        : script.includes('md5sum')
-          ? 'fp'
-          : 'chown';
+    const kind: Kind = script.includes('# carry-check')
+      ? 'check'
+      : script.includes('install -m')
+        ? 'copyin'
+        : script.includes('haive-tmp')
+          ? 'carry'
+          : script.includes('md5sum')
+            ? 'fp'
+            : 'chown';
     if (kind in this.exits) return res(this.exits[kind]!);
     const rel = /\/(?:src|dst)\/([\w.-]+)/.exec(script)?.[1] ?? '';
     const from = src ? this.vols.get(src) : undefined;
@@ -247,9 +249,13 @@ class FakeDocker {
       return { ...res(0, f.data), outputLimited: this.printFault === 'limited' };
     }
     if (!f) return res(EXIT.homeAbsent);
-    if (f.data === '') return res(EXIT.emptyHome);
+    if (f.data === '' && script.includes('[ -s')) return res(EXIT.emptyHome);
+    if (kind === 'check') return res(0);
     const cur = to!.files.get(rel);
-    if (cur && (!(f.mtime > cur.mtime) || cur.data === f.data)) return res(3);
+    const expectedFp = /\[ "\$now" = '([^']+)' \]/.exec(script)?.[1];
+    if (expectedFp !== undefined && expectedFp !== (cur ? md5(cur.data) : 'absent'))
+      return res(EXIT.sourceChanged);
+    if (cur && (cur.mtime > f.mtime || cur.data === f.data)) return res(3);
     to!.files.set(rel, { data: f.data, mtime: (this.clock += 1) });
     return res(0);
   }
@@ -1875,4 +1881,133 @@ describe('antigravity credential layouts', () => {
       expect(await lockFiles(w)).toEqual([]);
     },
   );
+});
+
+describe('Antigravity carry review controls', () => {
+  const old = 'antigravity-oauth-token';
+  const unified = `${old}-unified`;
+  const session = `${unified}-session`;
+  async function setup(layout: string, wrap?: Parameters<typeof world>[0]) {
+    const w = await world(wrap);
+    const source = `src_${hex(4)}`;
+    w.fake.seed(
+      source,
+      layout === 'old'
+        ? { [old]: hex(24) }
+        : {
+            ...(layout === 'both' ? { [old]: hex(24) } : {}),
+            [unified]: hex(24),
+            [session]: '',
+          },
+    );
+    const { ref, req } = await addRef(w, { cli: 'antigravity', authMode: 'subscription', source });
+    const lease = await w.broker.acquire(req);
+    return { w, source, ref, lease, home: lease.ownedVolumes[0]! };
+  }
+  it.each(['pair', 'both'])('carries refreshed %s layout', async (layout) => {
+    const { w, source, lease, home } = await setup(layout);
+    const token = hex(24);
+    w.fake.write(home, unified, token);
+    expect(await w.broker.finish(lease)).toEqual({ ok: true, carried: true, generation: 1 });
+    expect(w.fake.data(source, unified) === token).toBe(true);
+    expect(w.fake.data(source, session)).toBe('');
+  });
+  it('leaves old-only unchanged', async () => {
+    const { w, lease } = await setup('old');
+    expect(await w.broker.finish(lease)).toEqual({ ok: true, carried: false, generation: 0 });
+  });
+  it('blocks a blank refreshed token before carrying any name', async () => {
+    const { w, source, lease, home } = await setup('both');
+    const before = w.fake.data(source, old);
+    w.fake.write(home, old, hex(24));
+    w.fake.write(home, unified, '');
+    expect(await w.broker.finish(lease)).toMatchObject({ ok: false, reason: 'carry_unverified' });
+    expect(w.fake.data(source, old) === before).toBe(true);
+  });
+  it('retains the single preFp meaning in an old Antigravity lock', async () => {
+    const { w, ref, source } = await setup('old');
+    const lock = await readLock(w, ref);
+    const prior = w.fake.data(source, old)!;
+    await writeFile(
+      join(w.dir, 'locks', `${ref}.lock`),
+      JSON.stringify({ ...lock, state: 'carrying', preFp: md5(prior) }),
+    );
+    const concurrent = hex(24);
+    w.fake.write(source, old, concurrent);
+    expect(await w.broker.recover(ref)).toEqual({ ok: true, carried: true, generation: 1 });
+    expect(w.fake.data(source, old) === concurrent).toBe(true);
+  });
+  it.each(['missing-token', 'missing-session'])(
+    'does not write a %s partial pair or delete source names',
+    async (mode) => {
+      const { w, lease, home, source } = await setup('pair');
+      const original = w.fake.data(source, unified);
+      w.fake.write(home, unified, hex(24));
+      w.fake.vols.get(home)!.files.delete(mode === 'missing-token' ? unified : session);
+      expect(await w.broker.finish(lease)).toEqual({ ok: true, carried: false, generation: 0 });
+      expect(w.fake.data(source, unified) === original).toBe(true);
+      expect(w.fake.data(source, session)).toBe('');
+    },
+  );
+  it.each(['same-second', 'source-newer'])(
+    'uses content and one-second ordering (%s)',
+    async (mode) => {
+      const { w, lease, home, source } = await setup('pair');
+      const original = w.fake.data(source, unified);
+      const refreshed = hex(24);
+      w.fake.write(home, unified, refreshed);
+      const homeFile = w.fake.vols.get(home)!.files.get(unified)!;
+      w.fake.vols.get(source)!.files.get(unified)!.mtime =
+        homeFile.mtime + (mode === 'source-newer' ? 1 : 0);
+      expect(await w.broker.finish(lease)).toMatchObject({
+        ok: true,
+        carried: mode === 'same-second',
+      });
+      expect(w.fake.data(source, unified) === (mode === 'same-second' ? refreshed : original)).toBe(
+        true,
+      );
+    },
+  );
+  it('does not overwrite a source updated after the fingerprint snapshot', async () => {
+    let update: (() => void) | undefined;
+    const { w, lease, home, source } = await setup('pair', (port) => async (args, opts) => {
+      if (args.at(-1)?.includes('haive-tmp') && update) {
+        const run = update;
+        update = undefined;
+        run();
+      }
+      return port(args, opts);
+    });
+    w.fake.write(home, unified, hex(24));
+    const concurrent = hex(24);
+    update = () => w.fake.write(source, unified, concurrent);
+    expect(await w.broker.finish(lease)).toMatchObject({ ok: true, carried: true, generation: 1 });
+    expect(w.fake.data(source, unified) === concurrent).toBe(true);
+  });
+  it('recovers between renames and preserves a concurrently changed source name', async () => {
+    let carries = 0;
+    let interrupted = false;
+    const { w, source, ref, lease, home } = await setup('old', (port) => async (args, opts) => {
+      if (args.at(-1)?.includes('haive-tmp') && ++carries === 2) {
+        interrupted = true;
+        return { exitCode: 1, stdout: '', stderr: '', timedOut: false };
+      }
+      return port(args, opts);
+    });
+    const values = [hex(24), hex(24)];
+    w.fake.write(home, old, values[0]!);
+    w.fake.write(home, unified, values[1]!);
+    w.fake.write(home, session, '');
+    expect(await w.broker.finish(lease)).toMatchObject({ ok: false, reason: 'carry_unverified' });
+    expect(interrupted).toBe(true);
+    const lock = await readLock(w, ref);
+    expect(lock.preFps).toMatchObject({ [unified]: 'absent', [session]: 'absent' });
+    const concurrent = hex(24);
+    w.fake.write(source, old, concurrent);
+    expect(await w.broker.recover(ref)).toEqual({ ok: true, carried: true, generation: 1 });
+    expect(w.fake.data(source, old) === concurrent).toBe(true);
+    expect(w.fake.data(source, unified) === values[1]).toBe(true);
+    expect(w.fake.data(source, session)).toBe('');
+    expect(await w.broker.recover(ref)).toMatchObject({ ok: true, generation: 1 });
+  });
 });

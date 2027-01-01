@@ -1118,13 +1118,18 @@ printed file). The executor rereads both present Antigravity token files after t
 refreshed values, excluding the session marker. `toJSON()` counts nothing of them. The broker never
 reads the owner database, the owner secret stores, a live CLI home or
 Redis. `finish`, or `recover` after a controller death, proves that no container in any state still
-mounts a home or carries the lease label (an unknown listing is not proof), carries only the credential
+mounts a home or carries the lease label (an unknown listing is not proof), carries each credential
 file back when its content differs and the registered copy is not strictly newer (busybox `-nt` compares
 whole seconds, so a same-second rewrite with other content still carries; a temp file in the same
-directory and a rename; never the
-home, sessions or history), bumps the registry generation once however often it runs, and removes the
+directory and a rename). Antigravity carries all three names, including its allow-empty session marker,
+only carrying the unified pair when both home files exist. Every home file is validated before any source
+write; blank tokens block. Absent home names never delete source files. Per-name source fingerprints
+(including absence) are persisted before the first source write; recovery skips only names that changed
+from their own fingerprint, then decides the remaining names before checkpointing carryDone. Legacy
+single `preFp` locks still describe the old token only. It never carries the rest of the home or history.
+It bumps the registry generation once however often it runs, and removes the
 journalled homes. A home with no credential file, or whose volume an exact listing no longer finds (it is never mounted
-then; a listing that fails is `carry_unverified`), is released with nothing to carry; an empty, linked or
+then; a listing that fails is `carry_unverified`), is released with nothing to carry; an empty token, a linked or
 non-regular home file, a non-regular source path and anything unproven (`writer_alive`,
 `carry_unverified`, `cleanup_unverified`) block the entry and keep the home and the lock until
 `recover`; a `recover` of a blocked entry whose lock file is gone reports the blocked reason, never success. The registry
@@ -1798,8 +1803,8 @@ state) are not coordinated with the register lock (T860, cross-process locking).
 File-backed CLIs (Codex, Antigravity; T836c) register with `--source-volume <name>` instead of a secret: the named Docker
 volume holds Codex's `auth.json`, or Antigravity's `antigravity-oauth-token`, or both
 `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session`, at its root. The broker copies
-every present Antigravity credential file at acquire. Refresh carry-back still uses the old Antigravity token
-filename; unified-only refresh carry-back is not supported. Codex carries its refreshed `auth.json` back (generation bump). The entry records `source: {volume, generation: 0}` and
+every present Antigravity credential file at acquire and carries refreshed files from either or both layouts
+back with per-name recovery checkpoints and one generation bump. Codex carries its refreshed `auth.json` back (generation bump). The entry records `source: {volume, generation: 0}` and
 `envNames: []`; no `secrets/` file is written and stdin is never read (a secret passed in code is `secret_unexpected`). The name
 must be a plain volume name (`source_volume_invalid`), and a volume in the live CLI auth family is refused `source_volume_live`
 through the broker's own predicate (`isLiveAuthVolume`); the live install id is the registering process's `HAIVE_INSTALL_ID`

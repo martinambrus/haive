@@ -116,6 +116,13 @@ const lockSchema = z.strictObject({
   state: z.enum(['held', 'carrying', 'blocked']),
   source: sourceSchema.optional(),
   preFp: z.string().optional(),
+  preFps: z
+    .strictObject({
+      [AGY_TOKEN]: z.string(),
+      [AGY_UNIFIED]: z.string(),
+      [AGY_SESSION]: z.string(),
+    })
+    .optional(),
   carried: z.boolean().optional(),
   /** The carry decision (carried, not newer or home absent) is final; later settles never touch the auth home again. */
   carryDone: z.boolean().optional(),
@@ -546,7 +553,89 @@ export class CredentialBroker {
     const spec = SPECS[entry.cli];
     let carried = lock.carried === true;
     const src = lock.source;
-    if (spec.file && entry.source && src && !carried && lock.carryDone !== true) {
+    if (
+      entry.cli === 'antigravity' &&
+      entry.source &&
+      src &&
+      lock.carryDone !== true &&
+      (!carried || lock.preFps !== undefined)
+    ) {
+      if (
+        entry.source.volume !== src.volume ||
+        entry.source.generation !== src.generation ||
+        isLiveAuthVolume(src.volume, this.opts.liveInstallId)
+      )
+        return this.#block(ref, lock, 'carry_unverified', homes);
+      const h = this.#helper(journal, lock.leaseId);
+      const names = [AGY_TOKEN, AGY_UNIFIED, AGY_SESSION] as const;
+      const current = {} as Record<(typeof names)[number], string>;
+      for (const name of names) {
+        const fp = await runHelper(h, scripts.fingerprint(name), { src: src.volume });
+        if (fp.exitCode !== 0 || fp.stdout.trim() === '')
+          return this.#block(ref, lock, 'carry_unverified', homes);
+        current[name] = fp.stdout.trim();
+      }
+      if (!lock.preFps) {
+        // Legacy preFp describes only the old token. Persist every other name,
+        // including absence, before the first source write.
+        lock = {
+          ...lock,
+          state: 'carrying',
+          preFps: {
+            ...current,
+            [AGY_TOKEN]: lock.preFp ?? current[AGY_TOKEN],
+          },
+        };
+        await this.#putLock(ref, lock);
+      }
+      const home = homes[0];
+      const listed = home === undefined ? false : await this.#volumeExists(home);
+      if (listed === undefined) return this.#block(ref, lock, 'carry_unverified', homes);
+      const present = new Set<string>();
+      if (listed && home !== undefined) {
+        // Validate ALL home files before writing ANY source file. Empty session
+        // markers are expected; empty tokens block even when another layout works.
+        for (const name of names) {
+          const r = await runHelper(h, scripts.checkCarry(name, name === AGY_SESSION), {
+            src: home,
+          });
+          if (r.exitCode === 0) present.add(name);
+          else if (r.exitCode !== EXIT.homeAbsent)
+            return this.#block(ref, lock, 'carry_unverified', homes);
+        }
+      }
+      for (const name of names) {
+        // A prior rename or independent source update decides this name only.
+        // Recovery must still consider every remaining name.
+        if (current[name] !== lock.preFps![name]) {
+          carried = true;
+          continue;
+        }
+        if (!present.has(name) || home === undefined) continue;
+        if (name !== AGY_TOKEN && !(present.has(AGY_UNIFIED) && present.has(AGY_SESSION))) continue;
+        const r = await runHelper(
+          h,
+          scripts.carry(name, this.#newId(), name === AGY_SESSION, lock.preFps![name]),
+          {
+            src: home,
+            dst: src.volume,
+          },
+        );
+        if (r.exitCode === 0 || r.exitCode === EXIT.sourceChanged) carried = true;
+        else if (r.exitCode !== EXIT.notNewer && r.exitCode !== EXIT.homeAbsent)
+          return this.#block(ref, lock, 'carry_unverified', homes);
+      }
+      lock = { ...lock, carryDone: true, ...(carried ? { carried: true } : {}) };
+      await this.#putLock(ref, lock);
+    }
+    if (
+      entry.cli !== 'antigravity' &&
+      spec.file &&
+      entry.source &&
+      src &&
+      !carried &&
+      lock.carryDone !== true
+    ) {
       if (entry.source.volume !== src.volume || entry.source.generation !== src.generation) {
         return this.#block(ref, lock, 'carry_unverified', homes);
       }
