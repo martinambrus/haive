@@ -473,6 +473,9 @@ step fence with the issue key, branch, path, whether Git must create the branch,
 empty directory's device, inode and birth time. It records `dag_issue.worktree_created`
 after a successful add. Creation, level cleanup and task-end cleanup take turns per path in
 the single worker. If Cancel wins the publication fence, cleanup can still find the checkout by intent.
+Before dispatch, a new or reopened issue can adopt an existing checkout only if Git confirms
+it is clean, since acceptance stages the whole tree. Retry and restart keep prior coder edits
+when both creation events match this task, issue key, branch, path and directory identity.
 
 `releaseDagWorktrees` matches this task's issue rows and events by branch across restarts
 and replacement plans. It keeps and reports legacy rows without intent, adopted worktrees,
