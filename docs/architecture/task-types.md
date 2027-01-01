@@ -447,21 +447,14 @@ inner quotes could make a later configuration fence look like the tail and leave
 approval in place. This also makes a complete report followed by narration such as
 `Mind the {"a": "the "{" char"` unreadable.
 
-05 and 05a prefer the last report with `amendedSpec` or `scopeQuestions` over a separate
-`accepted` and `rejected` pair. A cut correction or a cut trailing pair holds the amendment.
-As on the base, a complete report followed by `{"accepted":["a"` still applies its amendment
-because the tail ends before `rejected` identifies the pair.
+A cut corrector reply never replaces the spec, even if the amendment ends before the cut.
 An unescaped quote in a value such as `12" pipe` can make a complete amendment look cut,
-so 05 and 05a keep the previous spec in that case too. A complete reply containing only
-`accepted` and `rejected` lists leaves the spec unchanged without marking the correction incomplete.
+so 05 and 05a keep the previous spec in that case too. 05 and 05a prefer the last report with
+`amendedSpec` or `scopeQuestions` over a separate `accepted` and `rejected` pair. A complete
+reply containing only those two lists leaves the spec unchanged without marking the correction
+incomplete. As on the base, a complete report followed by `{"accepted":["a"` still applies its
+amendment, because the tail ends before `rejected` identifies the pair.
 
-07b, 08c and 08d require nonblank issue text for each finding. In 08c, `description` and
-`title` can supply a missing or blank `issue`. A textless finding makes the report unreadable
-while a re-roll remains. On the final attempt the steps drop it, keep the other findings
-and mark the report incomplete. 07b has no parse re-roll, so it applies this final-attempt
-rule even to a cut `ISSUES_FOUND` report. A nonempty list with no usable findings
-takes the unreadable path. In 08d, `issue`, `description` and `title` can supply a missing
-`impact` before the ledger falls back to `category`.
 On a cut report, 08c and 08d discard an invalid verdict and keep complete findings.
 Complete reports still require a valid verdict when one is present.
 

@@ -94,27 +94,6 @@ export function cutFindings<T>(item: z.ZodType<T>) {
   return cutList(item).refine((findings) => findings.length > 0);
 }
 
-/**
- * A textless finding cannot justify a fix, but its siblings still can. Keep
- * other schema errors strict and leave a wholly unusable list on the existing
- * unreadable path so it cannot turn into a clean empty list.
- */
-export function filterFindingText(
-  candidate: Record<string, unknown>,
-  field: 'issues' | 'findings',
-  textKeys: readonly string[],
-) {
-  const entries = candidate[field];
-  if (!Array.isArray(entries)) return { candidate, incomplete: false };
-  const kept = entries.filter((entry) => {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true;
-    return textKeys.some((key) => typeof entry[key] === 'string' && entry[key].trim());
-  });
-  if (kept.length === entries.length) return { candidate, incomplete: false };
-  if (!kept.length) return null;
-  return { candidate: { ...candidate, [field]: kept }, incomplete: true };
-}
-
 /** A review names a verdict or a findings list. Anything else is not one. */
 const REVIEW_KEYS = ['verdict', 'findings'] as const;
 
@@ -138,19 +117,14 @@ export function selectReviewReport(raw: unknown) {
  */
 export function parseReviewJson<T>(
   raw: unknown,
-  accept: (candidate: Record<string, unknown>, cut: boolean, incomplete: boolean) => T | null,
-  isFinalAttempt = true,
-  textKeys: readonly string[] = ['issue', 'description', 'title'],
+  accept: (candidate: Record<string, unknown>, cut: boolean) => T | null,
 ): T | null {
   const report = selectReviewReport(raw);
   if (!report) return null;
   const { candidate, cut } = report;
-  const filtered = filterFindingText(candidate, 'findings', textKeys);
-  // A dropped entry may have been the only blocker. Give the reviewer
-  // its remaining attempt before settling for the readable findings.
-  if (!filtered || (filtered.incomplete && !isFinalAttempt)) return null;
+  if (!cut) return accept(candidate, false);
   // A cut reply can establish a finding, never its absence. Each reviewer
   // checks entries against its own schema before accepting the report.
-  if (cut && (!Array.isArray(candidate.findings) || !candidate.findings.length)) return null;
-  return accept(filtered.candidate, cut, cut || filtered.incomplete);
+  if (!Array.isArray(candidate.findings) || !candidate.findings.length) return null;
+  return accept(candidate, true);
 }

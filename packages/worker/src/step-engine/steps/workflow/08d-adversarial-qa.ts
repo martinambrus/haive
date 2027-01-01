@@ -221,31 +221,17 @@ const adversaryOutputSchema = z.object({
   verdict: z.enum(['PASS', 'NEEDS_FIXES', 'FAIL']).optional(),
   findings: z
     .array(
-      z
-        .object({
-          severity: z
-            .unknown()
-            .optional()
-            .transform((v) => coerceReviewSeverity(v, 'low')),
-          category: z.string().optional(),
-          location: z.string().optional(),
-          poc: z.string().optional(),
-          impact: z.string().optional(),
-          issue: z.unknown().optional(),
-          description: z.unknown().optional(),
-          title: z.unknown().optional(),
-          fix: z.string().optional(),
-        })
-        // The ledger and gate describe a finding by its impact or category.
-        // Keep explicit issue text from agents using the peer review vocabulary.
-        .transform(({ issue, description, title, ...finding }) => {
-          if (finding.impact?.trim()) return finding;
-          const impact = [issue, description, title].find(
-            (value): value is string => typeof value === 'string' && !!value.trim(),
-          );
-          return { ...finding, impact };
-        })
-        .refine((finding) => !!(finding.impact ?? finding.category)?.trim()),
+      z.object({
+        severity: z
+          .unknown()
+          .optional()
+          .transform((v) => coerceReviewSeverity(v, 'low')),
+        category: z.string().optional(),
+        location: z.string().optional(),
+        poc: z.string().optional(),
+        impact: z.string().optional(),
+        fix: z.string().optional(),
+      }),
     )
     .default([]),
 });
@@ -260,17 +246,12 @@ export function parseAdversaryOutput(raw: unknown): AdversarialFinding[] | null 
   return parseAdversaryReport(raw)?.findings ?? null;
 }
 
-export function parseAdversaryReport(raw: unknown, isFinalAttempt = true) {
-  return parseReviewJson(
-    raw,
-    (candidate, cut, incomplete) => {
-      const parsed = (cut ? cutAdversaryOutputSchema : adversaryOutputSchema).safeParse(candidate);
-      if (!parsed.success) return null;
-      return { findings: parsed.data.findings, incomplete };
-    },
-    isFinalAttempt,
-    ['impact', 'issue', 'description', 'title', 'category'],
-  );
+export function parseAdversaryReport(raw: unknown) {
+  return parseReviewJson(raw, (candidate, cut) => {
+    const parsed = (cut ? cutAdversaryOutputSchema : adversaryOutputSchema).safeParse(candidate);
+    if (!parsed.success) return null;
+    return { findings: parsed.data.findings, incomplete: cut };
+  });
 }
 
 /* --------------------------------------------------------------------------- */
@@ -1177,7 +1158,7 @@ export const adversarialQaStep: StepDefinition<AdversarialDetect, AdversarialApp
     }[] = [];
     for (const r of results) {
       const raw = r.status === 'done' ? (r.output ?? r.rawOutput) : null;
-      const parsed = raw == null ? null : parseAdversaryReport(raw, args.isFinalMiningAttempt);
+      const parsed = raw == null ? null : parseAdversaryReport(raw);
       if (parsed == null) {
         // The adversary reported nothing usable. Two causes, one consequence: it RAN and
         // emitted output the jsonrepair salvage could not read, or it was KILLED before it

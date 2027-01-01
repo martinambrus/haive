@@ -214,7 +214,6 @@ export function completedTargets(
       if (o.testsPassed === false || (o.testsPassed === true && o.incomplete !== true))
         add('check', s.stepId);
     } else if (s.stepId === '07b-phase-4-validate') {
-      if (o.incomplete === true) continue;
       if (['VALID', 'ISSUES_FOUND'].includes(String(o.verdict)) && o.source !== 'stub') {
         add('check', s.stepId);
         add('reviewer', 'validator');
