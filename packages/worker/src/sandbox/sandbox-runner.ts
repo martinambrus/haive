@@ -1,5 +1,4 @@
-import { createReadStream } from 'node:fs';
-import { collectCapturedLog, CAPTURE_CHUNK_BYTES, type CaptureLogLimits } from './captured-log.js';
+import { readCapturedLog, type CaptureLogLimits } from './captured-log.js';
 import { privateHomeCopyPrelude, codexCredentialLinksPrelude } from './private-home-preparation.js';
 import { releaseCodexClaim, refreshCodexCredentials } from './codex-credentials.js';
 import { codexMcpPrelude } from './codex-mcp.js';
@@ -625,14 +624,8 @@ export async function runInSandbox(
     let capturedModelLog: string | null = null;
     if (captureHostDir && spec.captureDir) {
       try {
-        const chunkBytes = options.captureLogLimits?.chunkBytes ?? CAPTURE_CHUNK_BYTES;
-        if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1)
-          throw new RangeError('Invalid capture chunk limit');
-        const captured = await collectCapturedLog(
-          createReadStream(join(captureHostDir, spec.captureDir.fileName), {
-            encoding: 'utf8',
-            highWaterMark: chunkBytes,
-          }) as AsyncIterable<string>,
+        const captured = await readCapturedLog(
+          join(captureHostDir, spec.captureDir.fileName),
           options.captureLogLimits,
         );
         capturedLog = captured.capturedLog;
