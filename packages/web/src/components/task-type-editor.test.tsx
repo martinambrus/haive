@@ -266,6 +266,30 @@ beforeEach(() => {
 });
 
 describe('TaskTypeEditor save', () => {
+  it('marks a cleared Sort order dirty, resets Saved, and keeps it empty on draft load', async () => {
+    const row = { ...ROW, sortOrder: 7 };
+    api.getAdminTaskType.mockResolvedValue({
+      taskType: row,
+      availability: AVAILABLE,
+      compositionIssues: [],
+    });
+    api.updateTaskType.mockResolvedValue({ taskType: row });
+    const view = await mount();
+    const values = { ...FLAT, displayName: row.displayName, sortOrder: 7 };
+    view.edit(values);
+    await view.save(values);
+    expect(view.text()).toContain('Saved.');
+    expect(guard.dirty.at(-1)).toBe(false);
+
+    const { sortOrder: _cleared, ...cleared } = values;
+    view.edit(cleared);
+    expect(guard.dirty.at(-1)).toBe(true);
+    expect(view.text()).not.toContain('Saved.');
+
+    view.load(promptDraft('tt-x'));
+    expect(view.form().props.initialValues.sortOrder).toBe('');
+  });
+
   it('sends the updatedAt of the row it loaded as the precondition', async () => {
     api.updateTaskType.mockResolvedValue({ taskType: { ...ROW, displayName: 'Mine' } });
     const view = await mount();
