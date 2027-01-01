@@ -1,3 +1,4 @@
+import { runGrokMerge } from './support/grok-merge.js';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,8 +15,8 @@ it.each(['grok', 'gemini'] as const)(
   async (provider) => {
     const root = mkdtempSync(join(tmpdir(), 'inherited-mcp-'));
     try {
-      const home = join(root, 'home');
-      mkdirSync(home);
+      const home = provider === 'grok' ? join(root, 'cli-home', '.grok') : join(root, 'home');
+      mkdirSync(home, { recursive: true });
       mkdirSync(join(root, 'bin'));
       writeFileSync(join(root, 'bin/runuser'), '#!/bin/sh\nshift 3\nexec "$@"\n', { mode: 0o755 });
       writeFileSync(join(root, 'bin/chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -42,11 +43,15 @@ fs.writeFileSync(file, sections.filter(s => !s.startsWith('[mcp_servers.' + args
       const runner = {
         volumeExists: async () => true,
         run: async (opts: DockerRunOpts) => {
-          const script = opts.cmd[2]!.replaceAll('/home/node/.grok', home).replaceAll('/vol', home);
-          const done = spawnSync('sh', ['-c', script], {
-            encoding: 'utf8',
-            env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
-          });
+          const env = { ...process.env, PATH: `${root}/bin:${process.env.PATH}` };
+          const done =
+            provider === 'grok'
+              ? runGrokMerge(opts, root, env)
+              : spawnSync('sh', ['-c', opts.cmd[2]!.replaceAll('/vol', home)], {
+                  encoding: 'utf8',
+                  input: opts.stdinPrompt,
+                  env,
+                });
           return {
             exitCode: done.status,
             stdout: done.stdout,

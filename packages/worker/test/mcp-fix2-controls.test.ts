@@ -1,3 +1,4 @@
+import { runGrokMerge } from './support/grok-merge.js';
 import { volumeReaderFiles } from './support/volume-reader.js';
 import { afterEach, expect, it } from 'vitest';
 import { mkdtempSync, mkdirSync, symlinkSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -65,12 +66,14 @@ it('T994.58 ignores linked Codex marker names in the private home', () => {
 });
 it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own', async () => {
   let script = '';
+  let input = '';
   const task = 'fix2-gemini';
   clearTaskAuthPreparationState(task);
   const runner = {
     volumeExists: async () => true,
     run: async (opts: DockerRunOpts) => {
       script = opts.cmd[2]!;
+      input = opts.stdinPrompt!;
       return { exitCode: 0 };
     },
   } as unknown as DockerRunner;
@@ -83,6 +86,10 @@ it('D5 T994.37 Gemini removes managed servers atomically and preserves user-own'
   const pending = new Map<string, string>();
   const renamed: string[] = [];
   const fs = {
+    readFileSync: (fd: number) => {
+      expect(fd).toBe(0);
+      return Buffer.from(input);
+    },
     ...volumeReaderFiles(
       new Map([
         ['/vol/settings.json', JSON.stringify(settings)],
@@ -163,7 +170,7 @@ it.each(['cli', 'catch'])(
 
 it('D5 Grok preserves user TOML bytes and removes terminal git and marker names', async () => {
   const { root } = fixture();
-  const home = join(root, 'home');
+  const home = join(root, 'cli-home');
   mkdirSync(join(home, '.grok'), { recursive: true });
   const config = join(home, '.grok/config.toml');
   const own =
@@ -196,10 +203,9 @@ it('D5 Grok preserves user TOML bytes and removes terminal git and marker names'
   const runner = {
     volumeExists: async () => true,
     run: async (opts: DockerRunOpts) => {
-      const script = opts.cmd[2]!.replaceAll('/home/node', home);
-      const done = spawnSync('sh', ['-c', script], {
-        encoding: 'utf8',
-        env: { ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH },
+      const done = runGrokMerge(opts, root, {
+        ...process.env,
+        PATH: join(root, 'bin') + ':' + process.env.PATH,
       });
       return {
         exitCode: done.status,

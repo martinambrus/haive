@@ -1,3 +1,4 @@
+import { runGrokMerge } from './support/grok-merge.js';
 import { serializeError } from '@haive/shared/logger';
 import { MCP_MARKER_READ_LIMIT } from '../src/sandbox/volume-file-reader.js';
 import { volumeReaderFiles } from './support/volume-reader.js';
@@ -70,7 +71,7 @@ vi.mock('@haive/shared', async (original) => {
 });
 import type { Database } from '@haive/database';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
-import type { McpServerSpec } from '../src/sandbox/mcp-config.js';
+import { managedMcpServerNames, type McpServerSpec } from '../src/sandbox/mcp-config.js';
 import { CORE_IDENTITY_LABEL, sandboxCoreIdentity } from '../src/sandbox/sandbox-core-image.js';
 import type { CliProviderName } from '@haive/shared';
 import type {
@@ -1368,7 +1369,7 @@ describe('mergeCliMcpIntoTaskVolume', () => {
       mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', servers, runner);
     logged.warn.mockClear();
     expect(await prepare([valid, ...skipped])).toBe(true);
-    const script = runner.runCalls[0]!.cmd[2]!;
+    const script = runner.runCalls[0]!.stdinPrompt!;
     expect(script).not.toContain('private-');
     expect(script).toContain("'add' '-s' 'user' 'Acme_Tool-2' 'node'");
     expect(script).toContain(`printf '%s\\n' 'Acme_Tool-2' > "$next_marker"`);
@@ -1384,6 +1385,15 @@ describe('mergeCliMcpIntoTaskVolume', () => {
     expect(JSON.stringify(logged.warn.mock.calls)).not.toContain('private-');
   });
 
+  it('refuses a NUL in a Grok argument before running any commands', async () => {
+    const runner = makeRunner({ preExistingVolumes: [taskVol] });
+    const server = { ...RAG, args: ['one\0two'] };
+    await expect(
+      mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [server], runner),
+    ).rejects.toThrow(TypeError);
+    expect(runner.runCalls).toHaveLength(0);
+  });
+
   it('repairs ownership as root but runs the CLI as the sandbox user', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [RAG], runner);
@@ -1397,16 +1407,18 @@ describe('mergeCliMcpIntoTaskVolume', () => {
     expect(call.mounts).toEqual([{ source: taskVol, target: '/home/node/.grok', readOnly: false }]);
     // ...but the CLI itself runs as uid 1000, so no config file is root-owned while a
     // sibling agent is booting against it.
-    expect(call.cmd[2]).toContain(`$AS_NODE env HOME='/home/node' 'grok' 'mcp' 'add' '-s' 'user'`);
-    expect(call.cmd[2]).toContain('AS_NODE="runuser -u node --"');
+    expect(call.stdinPrompt).toContain(
+      `$AS_NODE env HOME='/home/node' 'grok' 'mcp' 'add' '-s' 'user'`,
+    );
+    expect(call.stdinPrompt).toContain('AS_NODE="runuser -u node --"');
     // Repair before the payload, safety net after.
-    expect(call.cmd[2]?.match(/chown -R 1000:1000/g)).toHaveLength(2);
+    expect(call.stdinPrompt?.match(/chown -R 1000:1000/g)).toHaveLength(2);
   });
 
   it('removes everything the previous run registered before adding the current set', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [RAG], runner);
-    const script = runner.runCalls[0]!.cmd[2]!;
+    const script = runner.runCalls[0]!.stdinPrompt!;
 
     expect(script).toContain("mcp remove 'git'");
     expect(script).toContain('done <');
@@ -1417,7 +1429,7 @@ describe('mergeCliMcpIntoTaskVolume', () => {
   it('publishes an empty marker when the surface drops to no servers', async () => {
     const runner = makeRunner({ preExistingVolumes: [taskVol] });
     await mergeCliMcpIntoTaskVolume('taskmcp-0000', 'grok', 'img:tag', [], runner);
-    const script = runner.runCalls[0]!.cmd[2]!;
+    const script = runner.runCalls[0]!.stdinPrompt!;
     expect(script).toContain(`: > "$next_marker"`);
     expect(script).not.toContain('mcp add');
   });
@@ -1570,24 +1582,21 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   };
   const logged = (name: string): string[] =>
     readFileSync(join(root, name), 'utf8').split('\n').filter(Boolean);
-  const marker = (): string => join(root, 'home', '.grok', '.haive-mcp-managed');
+  const marker = (): string => join(root, 'cli-home', '.grok', '.haive-mcp-managed');
 
-  const shellRunner = (): ReturnType<typeof makeRunner> =>
+  const shellRunner = (deliver = (payload: string) => payload): ReturnType<typeof makeRunner> =>
     makeRunner({
       preExistingVolumes: [taskVol],
       runHandler: (call) => {
-        const done = spawnSync(
-          '/bin/sh',
-          ['-c', call.cmd[2]!.replaceAll('/home/node', join(root, 'home'))],
+        const done = runGrokMerge(
+          call,
+          root,
           {
-            env: {
-              PATH: `${root}/bin:${root}/tools`,
-              TMPDIR: root,
-              STUB_DIR: root,
-              STUB_FAIL: failing,
-            },
-            encoding: 'utf8',
+            PATH: `${root}/bin:${root}/tools`,
+            STUB_DIR: root,
+            STUB_FAIL: failing,
           },
+          deliver,
         );
         const result = {
           exitCode: done.status ?? 1,
@@ -1620,10 +1629,10 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     clearTaskAuthPreparationState(TASK);
     root = mkdtempSync(join(tmpdir(), 'haive-mcp-merge-'));
     mkdirSync(join(root, 'bin'));
-    mkdirSync(join(root, 'home', '.grok'), { recursive: true });
+    mkdirSync(join(root, 'cli-home', '.grok'), { recursive: true });
     // Grok can run on a base image without Node. Expose only the shell utilities it needs.
     mkdirSync(join(root, 'tools'));
-    for (const tool of ['env', 'dd', 'head', 'wc', 'mktemp', 'mv', 'rm'])
+    for (const tool of ['sh', 'cat', 'env', 'dd', 'head', 'wc', 'mktemp', 'mv', 'rm'])
       symlinkSync('/usr/bin/' + tool, join(root, 'tools', tool));
     stub('runuser', ['shift 3', 'exec "$@"']);
     stub('chown', ['echo "$@" >> "$STUB_DIR/chown.log"']);
@@ -1642,6 +1651,84 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+  it.each([0, 1])(
+    'T994.93 replays exact Grok argv with stdin at EOF and exits %i',
+    async (status) => {
+      const server = {
+        name: 'fixture-server',
+        command: 'fixture-command',
+        args: ['--header', "Authorization: it's a fixture", 'two words', ''],
+        env: { TOKEN: "tok'é$()", KEY: 'one\ntwo' },
+      };
+      writeFileSync(marker(), 'retired\n');
+      stub('grok', [
+        'cat >> "$STUB_DIR/consumed"',
+        'printf \'%s\\0\' "$@" >> "$STUB_DIR/argv"',
+        'if [ "$2" = add ] && [ "$6" = "$STUB_FAIL" ]; then exit 7; fi',
+        'exit 0',
+      ]);
+      failing = status ? 'TOKEN=' + server.env.TOKEN : 'none';
+      const applied = await mergeCliMcpIntoTaskVolume(
+        TASK,
+        'grok',
+        'img:tag',
+        [server, CUSTOM],
+        shellRunner(),
+        diagnostics,
+      );
+      expect(results[0]!.exitCode).toBe(status);
+      expect(applied).toBe(status === 0);
+      expect(diagnostics.failedNames).toEqual(status ? [server.name] : []);
+      expect(readFileSync(join(root, 'consumed'), 'utf8')).toBe('');
+      const argv = readFileSync(join(root, 'argv'), 'utf8').split('\0');
+      expect(argv).toEqual([
+        ...managedMcpServerNames().flatMap((name) => ['mcp', 'remove', name]),
+        'mcp',
+        'remove',
+        'retired',
+        'mcp',
+        'add',
+        '-s',
+        'user',
+        '-e',
+        'TOKEN=' + server.env.TOKEN,
+        '-e',
+        'KEY=' + server.env.KEY,
+        server.name,
+        server.command,
+        '--',
+        ...server.args,
+        'mcp',
+        'add',
+        '-s',
+        'user',
+        CUSTOM.name,
+        CUSTOM.command,
+        '--',
+        ...CUSTOM.args,
+        '',
+      ]);
+      expect(readFileSync(marker(), 'utf8')).toBe('fixture-server\nhaive-custom\n');
+      expect(logged('chown.log')).toHaveLength(2);
+    },
+  );
+
+  it.each(['empty', 'short', 'oversized'])(
+    'T994.93 refuses %s Grok stdin before any merge work',
+    async (kind) => {
+      const runner = shellRunner((payload) =>
+        kind === 'empty' ? '' : kind === 'short' ? payload.slice(0, -1) : payload + '\n',
+      );
+      expect(await merge(runner)).toBe(false);
+      expect(results[0]!.exitCode).toBe(2);
+      expect(diagnostics.failedNames).toEqual([]);
+      expect(existsSync(join(root, 'grok.log'))).toBe(false);
+      expect(existsSync(join(root, 'chown.log'))).toBe(false);
+      expect(readdirSync(join(root, 'cli-home', '.grok'))).toEqual([]);
+      expect(readdirSync(root).sort()).toEqual(['bin', 'cli-home', 'tools']);
+    },
+  );
+
   it('T994.42 removes a leading-dash name from the previous Grok marker as a positional argument', async () => {
     writeFileSync(marker(), '-Tool\n');
     expect(await merge(shellRunner())).toBe(true);
@@ -1658,7 +1745,7 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
         await mergeCliMcpIntoTaskVolume(TASK, 'grok', 'img:tag', empty ? [] : [RAG], runner),
       ).toBe(false);
       expect(readFileSync(marker(), 'utf8')).toBe('previous\n');
-      expect(readdirSync(join(root, 'home', '.grok'))).toEqual(['.haive-mcp-managed']);
+      expect(readdirSync(join(root, 'cli-home', '.grok'))).toEqual(['.haive-mcp-managed']);
     },
   );
 
@@ -1718,7 +1805,7 @@ describe('mergeCliMcpIntoTaskVolume when an mcp add fails', () => {
     expect(await merge(shellRunner())).toBe(true);
     expect(results[0]!.stderr).toContain('haive-mcp: marker_non_regular');
     expect(readFileSync(marker(), 'utf8')).toBe('haive-rag\nhaive-custom\n');
-    const dir = join(root, 'home', '.grok');
+    const dir = join(root, 'cli-home', '.grok');
     const saved = readdirSync(dir).find((name) => name.endsWith('.directory'));
     expect(readFileSync(join(dir, saved!, 'keep'), 'utf8')).toBe('private');
   });
@@ -1825,10 +1912,14 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const files = typeof initial === 'string' ? new Map([[settings, initial]]) : initial;
     const runner = makeRunner({
       preExistingVolumes: [taskVol],
-      runHandler: ({ cmd }) => {
+      runHandler: ({ cmd, stdinPrompt }) => {
         const program = cmd[2]!.split("node -e '")[1]!.split("\n'")[0]!.replaceAll("'\\''", "'");
         const fs = {
           ...volumeReaderFiles(files),
+          readFileSync: (fd: number) => {
+            expect(fd).toBe(0);
+            return Buffer.from(stdinPrompt!);
+          },
           writeFileSync: (path: string, value: string) => {
             attempts.push(path.startsWith(marker) ? 'write marker' : 'write');
             files.set(path, value);
@@ -1914,12 +2005,16 @@ describe('mergeGeminiMcpIntoSettings', () => {
       } else writeFileSync(file, isMarker ? 'own\n'.repeat(10) : '{}' + ' '.repeat(32));
       const runner = makeRunner({
         preExistingVolumes: [taskVol],
-        runHandler: ({ cmd }) => {
+        runHandler: ({ cmd, stdinPrompt }) => {
           const script = cmd[2]!
             .replaceAll('/vol', dir)
             .replaceAll('$AS_NODE node', 'node')
             .replaceAll('chown ', 'true ');
-          const result = spawnSync('sh', ['-c', script], { encoding: 'utf8', timeout: 2000 });
+          const result = spawnSync('sh', ['-c', script], {
+            input: stdinPrompt,
+            encoding: 'utf8',
+            timeout: 2000,
+          });
           return {
             exitCode: result.status,
             stdout: result.stdout,

@@ -465,6 +465,7 @@ before chown 1000:1000, chmod 600 and rename; credential JSON never enters the h
 command arguments. The whole-file MCP volume writer also delivers its configuration through
 stdin, checks the byte count in a temporary file, and renames only a complete write. Both
 writers remove the temporary file and fail on a length mismatch, preserving the live file.
+The Grok MCP helper receives its script on stdin and checks the exact byte count outside the auth volume before running it with stdin redirected to `/dev/null`.
 
 Rollback of fix 9 restores uncapped retries and UUID archive retention. Removed older/partial
 archives cannot be restored by reverting code. No schema rollback is needed; keep fix 7's
