@@ -549,6 +549,24 @@ function liteCheck(c?: StoredCheck): LiteCheck | null {
   };
 }
 
+const NAVIGATION_CAUSE_CHARS = 200;
+
+function navigationFailureDetail(failure: string | undefined): string | undefined {
+  const firstLine = failure?.match(/^Navigation failed: (.*)/)?.[1];
+  if (!firstLine || firstLine.startsWith('net::ERR_')) return;
+
+  // Drop entire URL-like tokens before truncation, including bare hosts and queries.
+  const detail = firstLine
+    .replace(/\S+/gu, (word) =>
+      /[/\\?@#=]|:\S|[\p{L}\d]\.[\p{L}\d]|\blocalhost\b/iu.test(word) ? '' : word,
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ at$/, '');
+  const safe = scrubBootOutput(detail);
+  return headWithNote(safe, NAVIGATION_CAUSE_CHARS, 'navigation cause')?.head ?? safe;
+}
+
 function liveBrowserAfterNavigation(
   ctx: StepContext,
   nav: RunnerExecResult & { timedOut?: boolean; killed?: boolean; complete?: boolean },
@@ -602,10 +620,12 @@ function liveBrowserAfterNavigation(
     report.httpStatus === 0 ||
     (!report.passed && !report.httpStatus && !consoleErrors.length && !networkErrors.length)
   ) {
-    // Puppeteer can append the full URL. Only carry the Chromium error code.
+    // Keep diagnostics in the gate and rejection. Only a Chromium code goes in the log.
     const failure = report.navigation === 'failed' ? consoleErrors[0] : legacyFailure;
     const code = failure?.match(/^Navigation failed: (net::ERR_[A-Z0-9_]{1,80})\b/)?.[1];
-    const cause = navigationTimedOut ? 'no response within the navigation timeout' : code;
+    const cause = navigationTimedOut
+      ? 'no response within the navigation timeout'
+      : (code ?? navigationFailureDetail(failure));
     ctx.logger.warn(
       { taskId: ctx.taskId, exitCode: nav.exitCode, code },
       'gate-2 browser navigation failed',

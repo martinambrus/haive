@@ -283,7 +283,7 @@ function navigationControls(exec: typeof m.runnerExec) {
       JSON.stringify({
         passed: false,
         httpStatus: null,
-        consoleErrors: ['Navigation failed: private detail'],
+        consoleErrors: ['Navigation failed: https://private.invalid/?q=secret'],
         networkErrors: ['private detail'],
       }),
     ],
@@ -303,7 +303,9 @@ function navigationControls(exec: typeof m.runnerExec) {
         default: 'reject',
       });
       expect((await rejectGate(detected)).runtimeErrors).toBe('');
-      expect(JSON.stringify([browser, warn.mock.calls])).not.toContain('private detail');
+      expect(JSON.stringify([browser, warn.mock.calls])).not.toMatch(
+        /private detail|private\.invalid|secret/,
+      );
     },
   );
 
@@ -335,6 +337,47 @@ function navigationControls(exec: typeof m.runnerExec) {
       expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
         default: 'reject',
       });
+    },
+  );
+
+  it.each([
+    [
+      'failed',
+      'Navigating frame was detached at https://user:secret@private.invalid/?id=42\nsecond line',
+      'Navigating frame was detached',
+    ],
+    [
+      undefined,
+      'Protocol error (Page.navigate): Target closed //private.invalid/path ?key=secret\rsecond line',
+      'Protocol error',
+    ],
+    ['failed', 'Protocol error ' + 'x'.repeat(220), 'Protocol error ' + 'x'.repeat(185)],
+  ] as const)(
+    'keeps a bounded first line without URLs for a load failure (case %#)',
+    async (navigation, message, cause) => {
+      exec.mockResolvedValueOnce({
+        exitCode: 0,
+        output: JSON.stringify({
+          navigation,
+          passed: false,
+          httpStatus: null,
+          consoleErrors: [`Navigation failed: ${message}`],
+          networkErrors: ['https://private.invalid/?id=42'],
+        }),
+      });
+      const detected = await detect();
+      const form = formWithPassingChecks(detected);
+      const { runtimeErrors } = await rejectGate(detected);
+      expect.soft(form.infoSections?.[0]?.body).toContain(cause);
+      expect.soft(runtimeErrors).toContain(cause);
+      expect(
+        JSON.stringify([
+          detected.liveBrowser?.reason,
+          form.infoSections,
+          runtimeErrors,
+          warn.mock.calls,
+        ]),
+      ).not.toMatch(/second line|private\.invalid|secret|\?id=|https:|x{186}/);
     },
   );
 
