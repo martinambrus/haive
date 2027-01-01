@@ -83,25 +83,27 @@ describe('a provider secret on its way to docker', () => {
   });
 });
 
-it.each(['Test', 'sequential'])(
-  'carries explicit provider names through the %s spawner',
-  async () => {
+it('carries explicit provider names through the sandbox spawner', async () => {
+  const value = hex();
+  const spawn = createSandboxSpawner(null);
+  await spawn(
+    { command: 'claude', args: ['-p'], env: { FOO: value }, privateEnvNames: ['FOO'] },
+    { timeoutMs: 5_000 },
+  );
+  const call = runCall()!;
+  expect(call.args).toContain('FOO');
+  expect(call.args.join('\0')).not.toContain(value);
+  expect(call.env.FOO).toBe(value);
+});
+
+it.each(['HTTPS_PROXY', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR'])(
+  'refuses stored client name %s with its refusal code',
+  async (name) => {
     const value = hex();
-    const spawn = createSandboxSpawner(null);
-    await spawn(
-      { command: 'claude', args: ['-p'], env: { FOO: value }, privateEnvNames: ['FOO'] },
-      { timeoutMs: 5_000 },
+    const spec = { command: 'claude', args: ['-p'], env: {} };
+    await expect(executeCliSpec(spec, defaultDeps, 5_000, { [name]: value })).rejects.toMatchObject(
+      { code: 'DOCKER_PRIVATE_ENV_REFUSED' },
     );
-    const call = runCall()!;
-    expect(call.args).toContain('FOO');
-    expect(call.args.join('\0')).not.toContain(value);
-    expect(call.env.FOO).toBe(value);
+    expect(runCall()).toBeUndefined();
   },
 );
-
-it('refuses a stored docker client name without a secret-like word', async () => {
-  const value = hex();
-  const spec = { command: 'claude', args: ['-p'], env: {} };
-  await executeCliSpec(spec, defaultDeps, 5_000, { DOCKER_HOST: value }).catch(() => undefined);
-  expect(runCall()).toBeUndefined();
-});
