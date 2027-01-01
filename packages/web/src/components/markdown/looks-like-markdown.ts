@@ -21,10 +21,10 @@ export function looksLikeMarkdown(text: string): boolean {
 
   // Consume backslash pairs before a leftover backslash can escape a delimiter.
   // A placeholder keeps escaped text inside spans without joining adjacent markers.
-  const inline = text.replace(/\\[\\`*[\]()]/g, 'x');
-  return (
-    /`[^`\n]+`/.test(inline) ||
-    /\*\*[^\n]+?\*\*/.test(inline) ||
-    /\[[^\]\n]+\]\([^)\s]+\)/.test(inline)
-  );
+  let code = false;
+  const inline = text.replace(/\\[\\`*[\]()]|`[^`\n]+`/g, (match) => {
+    if (match[0] === '`') code = true;
+    return 'x';
+  });
+  return code || /\*\*[^\n]+?\*\*/.test(inline) || /\[[^\]\n]+\]\([^)\s]+\)/.test(inline);
 }
