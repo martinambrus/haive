@@ -501,7 +501,8 @@ these locks even after gitfile repair and release them once history is retained.
 stay in place. When the ownership checks pass and no lock remains,
 Cancel finishes interrupted removals with no submodule repositories or only retained history.
 Activity shows `dag_issue.worktree_cleanup` for kept issues and `worktree.cleanup_deferred`
-for a task worktree kept on Cancel.
+when submodule history or a foreign lock prevents task worktree removal on Cancel
+or on completion of `run_app` or a custom task without a cleanup step.
 A recorded removal protects replacements on redelivery. Each `dag_issue.worktree_cleanup`
 event records directory and branch results separately. Removal failures report the path,
 error class and available code. A failed removal leaves the branch alone and does not prevent
