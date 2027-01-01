@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   load: vi.fn(),
   fetches: [] as string[],
   providers: [] as unknown[],
+  hangProviders: false,
 }));
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: h.route }),
@@ -45,7 +46,9 @@ vi.mock('@/components/terminal/BrowserVncPanel', () => ({ BrowserVncPanel: () =>
 vi.mock('@/components/terminal/BrowserDirectPanel', () => ({ BrowserDirectPanel: () => null }));
 vi.mock('@/components/terminal/DatabaseAccessPanel', () => ({ DatabaseAccessPanel: () => null }));
 vi.mock('@/components/terminal/InteractiveShell', () => ({
-  InteractiveShell: () => null,
+  InteractiveShell: ({ cliProviderId }: { cliProviderId: string }) => (
+    <div data-shell-provider={cliProviderId} />
+  ),
   ShellUnavailable: () => null,
 }));
 
@@ -83,6 +86,7 @@ beforeEach(() => {
   h.hold = null;
   h.fetches = [];
   h.providers = [];
+  h.hangProviders = false;
   seen.length = 0;
   mounted.length = 0;
   unmounted.length = 0;
@@ -93,6 +97,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (input: unknown) => {
     const path = new URL(String(input), 'http://localhost').pathname;
     h.fetches.push(path);
+    if (path === '/cli-providers' && h.hangProviders) return new Promise(() => {});
     if (/^\/tasks\/[ab]$/.test(path)) {
       if (h.hold) return h.hold;
       return {
@@ -109,6 +114,7 @@ beforeEach(() => {
       status: 200,
       json: async () => ({
         providers: h.providers,
+        defaultProviderId: 'p1',
         events: [],
         claims: [],
         categories: [],
@@ -267,4 +273,25 @@ it('says in the Terminal tab that git commands that write fail there', async () 
   await render();
   await click('Terminal');
   expect(container.textContent).toContain('Git commands that write (commit, checkout) fail here.');
+});
+
+it('opens the last good shell when the Terminal entry refresh never settles', async () => {
+  h.status = 'failed';
+  h.providers = [{ id: 'p1', name: 'codex', label: 'Codex', enabled: true }];
+  await render();
+  h.hangProviders = true;
+  await click('Terminal');
+  await act(() => vi.advanceTimersByTimeAsync(2_999));
+  expect(container.textContent).toContain('Loading CLI providers…');
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(container.querySelector('[data-shell-provider="p1"]')).not.toBeNull();
+});
+
+it('leaves loading when no provider list ever arrives', async () => {
+  h.status = 'failed';
+  h.hangProviders = true;
+  await render();
+  await click('Terminal');
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
+  expect(container.textContent).toContain('No CLI providers configured.');
 });

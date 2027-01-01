@@ -192,6 +192,7 @@ import { ScreenshotGallery } from '@/components/browser/screenshot-gallery';
 import { BrowserDirectPanel } from '@/components/terminal/BrowserDirectPanel';
 import { DatabaseAccessPanel } from '@/components/terminal/DatabaseAccessPanel';
 import { InteractiveShell, ShellUnavailable } from '@/components/terminal/InteractiveShell';
+import { waitForTerminalProviders } from '@/lib/terminal-provider-refresh';
 import {
   autoScrollTerminalsEnabled,
   scrollToNewestActiveTerminal,
@@ -3133,15 +3134,10 @@ function TerminalTab({
 }: TerminalTabProps) {
   // A stale list can start a container that the entry refresh immediately replaces.
   const [ready, setReady] = useState(false);
-  useEffect(() => {
-    let active = true;
-    void refreshProviders().then(() => {
-      if (active) setReady(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, [refreshProviders]);
+  useEffect(
+    () => waitForTerminalProviders(refreshProviders, () => setReady(true)),
+    [refreshProviders],
+  );
 
   const usableProviders = providers.filter((p) => p.enabled);
   const selected =
