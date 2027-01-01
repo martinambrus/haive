@@ -69,12 +69,8 @@ export async function submoduleHistoryAtRisk(
     const rel = relative(anchor, worktreePath);
     if (!(await lstatNoFollow(anchor, rel, { strict: true }))) return null;
     if (!(await lstatNoFollow(anchor, '.git', { strict: true }))) return null;
-    // Without its own gitfile Git could silently read the parent checkout's index.
-    const gitfile = await lstatNoFollow(anchor, `${rel}/.git`, { strict: true });
-    if (gitfile?.kind !== 'file' && gitfile?.kind !== 'directory')
-      return 'the worktree gitfile is unreadable';
     // A gitfile an agent repointed would read as unreadable; removal repairs it the same way.
-    if (gitfile.kind === 'file')
+    if ((await lstatNoFollow(anchor, `${rel}/.git`))?.kind === 'file')
       await gitExec(['-C', anchor, 'worktree', 'repair', worktreePath]).catch(() => undefined);
     return await unretainedSubmoduleHistory(anchor, worktreePath, { tagsRetain: true });
   } catch {

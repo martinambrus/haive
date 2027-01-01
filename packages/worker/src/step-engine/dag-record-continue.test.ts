@@ -1211,15 +1211,13 @@ describe('DAG branches shadowed by tags', () => {
     expect(replay).not.toContain(locked.worktreePath);
   });
 
-  it.each(['cancel', 'completion', 'checkpoint', 'missing gitfile', 'sibling prune'] as const)(
+  it.each(['cancel', 'completion', 'checkpoint'] as const)(
     'keeps unpushed submodule history during DAG cleanup (%s)',
     async (scenario) => {
-      const h = fixture(
-        scenario === 'sibling prune' ? [freshIssue('B'), freshIssue('A')] : [freshIssue('A')],
-      );
+      const h = fixture([freshIssue('A')]);
       h.ctx.repoPath = root;
       await h.run();
-      const row = h.rows.at(-1)!;
+      const row = h.rows[0]!;
       const dir = row.worktreePath;
       const sub = await addWorktreeSubmodule(dir, 'unpushed');
       try {
@@ -1227,17 +1225,13 @@ describe('DAG branches shadowed by tags', () => {
         const admin = await git('-C', path.join(dir, 'mod'), 'rev-parse', '--absolute-git-dir');
         const object = () => gitRun(root, [`--git-dir=${admin}`, 'cat-file', '-t', sub.sha]);
         expect((await object()).stdout.trim()).toBe('commit');
-        if (scenario === 'sibling prune') await rm(h.rows[0]!.worktreePath, { recursive: true });
-        if (scenario === 'missing gitfile' || scenario === 'sibling prune')
-          await rm(path.join(dir, '.git'));
         if (scenario === 'checkpoint') {
           Object.assign(row, { outcome: 'completed', mergeStatus: 'clean', mergedAt: new Date() });
           h.levels[0].checkpointedAt = new Date();
           expect((await h.run()).resolved).toBe(true);
           expect.soft((await object()).stdout.trim()).toBe('commit');
         }
-        const status =
-          scenario === 'completion' || scenario === 'checkpoint' ? 'completed' : 'running';
+        const status = scenario === 'cancel' ? 'running' : 'completed';
         const fake = await taskFor(h.rows, status, h.events);
         expect.soft((await object()).stdout.trim()).toBe('commit');
         expect.soft(await git('worktree', 'list', '--porcelain')).toContain(dir);
@@ -1259,17 +1253,14 @@ describe('DAG branches shadowed by tags', () => {
     },
   );
 
-  it('keeps issues with an unreadable index or a nested checkout after losing the gitfile', async () => {
-    const h = fixture([freshIssue('A'), freshIssue('B')]);
+  it('keeps an issue with an unreadable index without recording Git stderr', async () => {
+    const h = fixture([freshIssue('A')]);
     h.ctx.repoPath = root;
     await h.run();
-    const [unreadable, partial] = h.rows as [Row, Row];
-    await mkdir(path.join(partial.worktreePath, 'mod', '.git'), { recursive: true });
-    await rm(path.join(partial.worktreePath, '.git'));
-    await git('worktree', 'prune');
+    const { worktreePath, branchName } = h.rows[0]!;
     const real = vi.mocked(gitRun).getMockImplementation()!;
     vi.mocked(gitRun).mockImplementation(async (...args) =>
-      args[0] === unreadable.worktreePath && args[1].includes('--stage')
+      args[0] === worktreePath && args[1].includes('--stage')
         ? { ...success, code: 128, stderr: 'private stderr' }
         : real(...args),
     );
@@ -1277,17 +1268,12 @@ describe('DAG branches shadowed by tags', () => {
     const events = fake
       .rows(schema.taskEvents)
       .filter((e) => e.eventType === 'dag_issue.worktree_cleanup');
-    expect(events).toHaveLength(2);
+    expect(events).toMatchObject([
+      { payload: { cause: 'submodule_history', removed: false, branchDeleted: false } },
+    ]);
     expect(JSON.stringify(events)).not.toContain('private stderr');
-    for (const { worktreePath, branchName } of h.rows) {
-      expect(await readFile(path.join(worktreePath, 'earlier'), 'utf8')).toBe('old');
-      expect(await git('branch', '--list', branchName)).toContain(branchName);
-    }
-    expect(events).toMatchObject(
-      h.rows.map(() => ({
-        payload: { cause: 'submodule_history', removed: false, branchDeleted: false },
-      })),
-    );
+    expect(await readFile(path.join(worktreePath, 'earlier'), 'utf8')).toBe('old');
+    expect(await git('branch', '--list', branchName)).toContain(branchName);
   });
 
   it('keeps an adopted branch, an adopted checkout and a shared issue tree on cancel', async () => {

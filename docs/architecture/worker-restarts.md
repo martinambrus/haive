@@ -482,7 +482,10 @@ registration corroborate an interrupted add. Only a successful creation record p
 finishing removal without a gitfile or deleting a branch after the directory is gone.
 Cancel discards edits in owned issue trees, prunes stale registrations even after an
 interrupted removal and uses `git branch -d` only for branches this task created.
-Level cleanup, Cancel and completion keep the issue checkout when they cannot confirm that its submodule commits will survive removal.
+While the issue checkout still has its gitfile, level cleanup, Cancel and completion keep it
+if they cannot confirm that its initialized submodules' commits will survive removal.
+If removal stopped after the gitfile was deleted, Cancel finishes it as before without
+protecting submodule data. That case remains a follow-up task.
 A recorded removal protects replacements on redelivery. Each `dag_issue.worktree_cleanup`
 event records directory and branch results separately. Removal failures report the path,
 error class and available code. A failed removal leaves the branch alone and does not prevent

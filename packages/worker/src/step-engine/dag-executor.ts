@@ -1416,7 +1416,13 @@ async function cleanupLevelWorktrees(ctx: StepContext, issues: DagIssueRow[]): P
     if (!issue.worktreePath) continue;
     // A checkpoint preserves the parent commit only. Leave uncertain checkouts
     // for task-end cleanup to recheck and report, including on checkpoint replay.
-    if (await submoduleHistoryAtRisk(ctx.repoPath, issue.worktreePath)) continue;
+    if (await submoduleHistoryAtRisk(ctx.repoPath, issue.worktreePath)) {
+      logger.warn(
+        { taskId: ctx.taskId, issueKey: issue.issueKey, worktreePath: issue.worktreePath },
+        'DAG level cleanup kept the issue worktree because removal could lose submodule commits',
+      );
+      continue;
+    }
     await gitRun(ctx.repoPath, ['worktree', 'remove', '--force', issue.worktreePath]);
   }
 }

@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { lstatNoFollow, readdirNoFollow, readFileNoFollow, relUnder } from '@haive/shared/fs-safe';
+import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
 import { withDagWorktree } from './dag-worktree-section.js';
 import { loadRepositoryRoot } from './task-worktree.js';
@@ -65,28 +65,6 @@ async function sharedPath(db: Database, taskId: string, path: string): Promise<b
   return false;
 }
 
-// Prune is repository-wide. After an interrupted removal a missing gitfile makes
-// even a sibling's submodule object store prunable. Repair could write a gitfile
-// into a replacement directory, so verify the surviving links without changing them.
-async function pruneRisksSubmodules(root: string): Promise<boolean> {
-  const admins = await readdirNoFollow(root, '.git/worktrees', {
-    strict: true,
-    strictNames: true,
-    maxEntries: 4096,
-  });
-  for (const entry of admins ?? []) {
-    const admin = `.git/worktrees/${entry.name}`;
-    if (!(await lstatNoFollow(root, `${admin}/modules`, { strict: true }))) continue;
-    const link = await readFileNoFollow(root, `${admin}/gitdir`, { strict: true, maxBytes: 4096 });
-    if (!link || link.truncated) return true;
-    const gitfile = link.data.toString('utf8').trimEnd();
-    if (!gitfile.startsWith(`${root}/`) || !gitfile.endsWith('/.git')) return true;
-    if ((await lstatNoFollow(root, relUnder(root, gitfile), { strict: true }))?.kind !== 'file')
-      return true;
-  }
-  return false;
-}
-
 async function releaseIssue(
   db: Database,
   taskId: string,
@@ -129,7 +107,6 @@ async function releaseIssue(
   if (!dir) {
     // A crash between the last rmdir and prune leaves the branch checked out in Git.
     if (reason === 'completed') return;
-    if (await pruneRisksSubmodules(root)) return kept('submodule_history');
     await pruneWorktreesBeforeAdd(root);
   } else {
     if (dir.kind !== 'directory') return kept('checkout_changed');
@@ -151,15 +128,6 @@ async function releaseIssue(
         !(await canFinishWorktreeRemoval(root, worktreePath, ref))
       )
         return kept('checkout_changed');
-      // Git would read the parent index. A flat remainder cannot contain an
-      // embedded submodule, but prune could still delete its separate Git data.
-      const entries = await readdirNoFollow(root, split.rel, { strict: true });
-      if (
-        !entries ||
-        entries.some((entry) => entry.isDirectory()) ||
-        (await pruneRisksSubmodules(root))
-      )
-        return kept('submodule_history');
     } else if (
       !(await isWorktreeRegistered(root, worktreePath)) ||
       !(await worktreesHoldingBranch(root, ref)).includes(worktreePath)
