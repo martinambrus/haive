@@ -268,16 +268,25 @@ export async function ensureIdeVolumes(
     { source: extVolume, target: '/ext', readOnly: false },
     { source: udataVolume, target: '/udata', readOnly: false },
   ];
-  const seedScript =
-    'mkdir -p /udata/User && printf %s "$IDE_SETTINGS" > /udata/User/settings.json && ' +
-    `chown -R ${IDE_UID} /ext /udata`;
+  // Check the whole stdin payload before replacing the previous settings on a reused volume.
+  const seedScript = [
+    'set -e',
+    'mkdir -p /udata/User',
+    'tmp=$(mktemp /udata/User/.settings.XXXXXX)',
+    `trap 'rm -f -- "$tmp"' EXIT`,
+    'cat > "$tmp"',
+    'size=$(wc -c < "$tmp")',
+    `[ "$size" -eq ${Buffer.byteLength(settingsJson)} ]`,
+    `chown -R ${IDE_UID} /ext /udata`,
+    'mv -fT -- "$tmp" /udata/User/settings.json',
+  ].join('\n');
   const result = await defaultDockerRunner.run({
     image: HELPER_IMAGE,
     cmd: ['bash', '-c', seedScript],
     mounts,
     entrypoint: '',
     user: 'root',
-    env: { IDE_SETTINGS: settingsJson },
+    stdinPrompt: settingsJson,
     timeoutMs: HELPER_TIMEOUT_MS,
   });
   if (result.exitCode !== 0) {

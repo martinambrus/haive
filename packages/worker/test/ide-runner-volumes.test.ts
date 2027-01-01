@@ -1,3 +1,7 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { serializeError } from '@haive/shared/logger';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -67,6 +71,33 @@ beforeEach(() => {
   h.remove.mockClear();
   h.warn.mockClear();
   h.run.mockClear();
+});
+
+it('T994.93 sends the editor settings to the volume helper on stdin', async () => {
+  const settings = JSON.stringify({ 'fixture.key': randomBytes(24).toString('hex') + 'é' });
+  await ensureIdeVolumes(task, 'user', settings, db);
+  const call = vi.mocked(defaultDockerRunner.run).mock.calls[0]![0];
+  expect(call.cmd.join('\0').includes(settings)).toBe(false);
+  expect(call.env === undefined).toBe(true);
+  expect(call.stdinPrompt === settings).toBe(true);
+  const root = mkdtempSync(join(tmpdir(), 'ide-seed-'));
+  try {
+    const dir = join(root, 'User');
+    mkdirSync(dir);
+    const file = join(dir, 'settings.json');
+    writeFileSync(file, 'previous');
+    const script = call.cmd[2]!.replaceAll('/udata', root).replaceAll('chown ', 'true ');
+    const seed = (input: string) => spawnSync('bash', ['-c', script], { input }).status;
+    for (const input of ['', settings.slice(0, -1), settings + '\n']) {
+      expect(seed(input)).not.toBe(0);
+      expect(readFileSync(file, 'utf8')).toBe('previous');
+      expect(readdirSync(dir)).toEqual(['settings.json']);
+    }
+    expect(seed(call.stdinPrompt!)).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(settings);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it.each([true, false])(
