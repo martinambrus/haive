@@ -326,7 +326,10 @@ export async function completeSecretSweep(args: {
   llmInvocationId: string | null;
 }) {
   const d = args.detected as SecretSweepDetect;
-  const report = parseSweepReport(args.llmOutput);
+  const selected = selectCheckReport(args.llmOutput, SWEEP_KEYS);
+  const report = parseSelectedSweepReport(selected);
+  // A mixed findings list still warrants a warning, but missing verdicts can be pursued.
+  const unreadable = report.incomplete && (selected?.cut || report.findings.length === 0);
   // Bypass runs have no real invocation, and must not request paid follow-ups.
   if (!args.llmInvocationId) return { llmOutput: report, continueRequested: false };
   // Reusing an already completed invocation skips llm.prepare. Older parked
@@ -351,7 +354,7 @@ export async function completeSecretSweep(args: {
     progress.report = mergeSweepReports(progress.report, report);
     progress.processedInvocations.push(args.llmInvocationId);
     progress.pending = [];
-  } else if (report.incomplete && !progress.report.incomplete) {
+  } else if (unreadable && !progress.report.incomplete) {
     // Older checkpoints accepted cut dismissals and stored unreadable replies as
     // empty. They have no dismissal attribution, so only their findings are safe.
     progress.report = mergeSweepReports(
@@ -363,11 +366,7 @@ export async function completeSecretSweep(args: {
   const unruled = new Set(sweepUnruled(d, progress.report));
   // A focused pass cannot replace a missing sweep. Leave the unmatched locations
   // unruled and offer a fresh sweep once the pre-form retries are spent.
-  if (
-    !progress.report.incomplete &&
-    progress.pending.length === 0 &&
-    progress.passes < MAX_FOLLOWUP_PASSES
-  ) {
+  if (!unreadable && progress.pending.length === 0 && progress.passes < MAX_FOLLOWUP_PASSES) {
     const candidates = [...(d.opaquePaths ?? []), ...credentialHits(d)].filter(safeCandidate);
     const unique = new Map(
       candidates.map((h) => [`${h.file}:${h.line}`, { file: h.file, line: h.line }]),
@@ -460,7 +459,10 @@ function sweepLine(value: unknown): number | undefined {
  *  already carries `findings`, so the guard that stops a JSON fixture being read as the
  *  sweeper's own report covers it too. */
 export function parseSweepReport(raw: unknown): SweepReport {
-  const selected = selectCheckReport(raw, SWEEP_KEYS);
+  return parseSelectedSweepReport(selectCheckReport(raw, SWEEP_KEYS));
+}
+
+function parseSelectedSweepReport(selected: ReturnType<typeof selectCheckReport>): SweepReport {
   if (!selected || !Array.isArray(selected.candidate.findings)) {
     return { incomplete: true, findings: [], dismissed: [] };
   }
@@ -504,11 +506,7 @@ export function parseSweepReport(raw: unknown): SweepReport {
     .filter((d) => d.path.trim() !== '' && d.reason.trim() !== '');
   // Completion passes its merged report back through this reader on form and apply.
   const incomplete =
-    cut ||
-    candidate.incomplete === true ||
-    parsedFindings.length !== findings.length ||
-    dismissed.length !== rawDismissed.length ||
-    (candidate.dismissed !== undefined && !Array.isArray(candidate.dismissed));
+    cut || candidate.incomplete === true || parsedFindings.length !== findings.length;
   return { findings: parsedFindings, dismissed, ...(incomplete ? { incomplete: true } : {}) };
 }
 

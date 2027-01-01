@@ -647,9 +647,29 @@ describe('focused secret-sweep completion', () => {
     expect(unruledCandidates(d.credentialScan.hits, replay.llmOutput)).toHaveLength(2);
   });
 
-  it('treats a malformed dismissal as incomplete without coercing an object to a line', () => {
-    const raw = { findings: [], dismissed: [{ path: 'a', line: { toString: 1 } }] };
-    expect(parseSweepReport(raw)).toEqual({ ...empty, incomplete: true });
+  it.each([
+    { dismissed: null },
+    { dismissed: [{ path: 'file-0.js', line: 1 }] },
+    { dismissed: [{ path: 'file-0.js', line: { toString: 1 } }] },
+  ])(
+    'drops a bad dismissal and requests a verdict for its candidate (%#)',
+    async ({ dismissed }) => {
+      const d: Detection = detection(1);
+      const raw = { findings: [], dismissed };
+      expect(parseSweepReport(raw)).toEqual(empty);
+      expect((await complete(d, 'first', raw)).continueRequested).toBe(true);
+      expect(d.completion!.pending).toEqual([{ file: 'file-0.js', line: 1 }]);
+    },
+  );
+
+  it('keeps mixed findings incomplete while following up on missing verdicts', async () => {
+    const d: Detection = detection(2);
+    const raw = { findings: [null, { path: 'file-0.js', line: 1, issue: 'token' }] };
+    const first = await complete(d, 'first', raw);
+    expect(first.llmOutput).toMatchObject({ incomplete: true, findings: [{ path: 'file-0.js' }] });
+    expect(first.continueRequested).toBe(true);
+    expect(d.completion!.pending).toEqual([{ file: 'file-1.js', line: 2 }]);
+    expect((await complete(d, 'second', empty)).continueRequested).toBe(true);
   });
 
   it('lets a readable empty report pass without a warning or form', async () => {

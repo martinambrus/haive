@@ -111,7 +111,11 @@ the step keeps them immediately because a retry would consume the reply before
 completion could save them. An ambiguous draft follows the shared
 [`selectCheckReport` rules](task-types.md#successful-output-contracts).
 
-If the report remains incomplete, completion stops requesting batches and keeps
+A complete reply can omit dismissals or contain invalid ones. The reader drops
+invalid dismissals and requests missing verdicts. A mix of usable and invalid
+findings still marks the report incomplete but allows focused follow-ups.
+
+If the sweep remains unreadable or cut, completion stops requesting batches and keeps
 unmatched locations unruled. The form offers **Retry** or **Continue** alongside any
 findings. Continuing records `swept: false`, `incomplete: true` and an incomplete
 coverage summary. Task history flags the gap and counts any recovered findings.
