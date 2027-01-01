@@ -49,13 +49,15 @@ const OWNER = `${SANDBOX_UID}:${SANDBOX_GID}`;
 export const scripts = {
   chown: `chown ${OWNER} /dst`,
   /** Prints the copy, which the broker takes its output seal from. */
-  copyIn: (rel: string): string => {
+  copyIn: (rel: string, allowEmpty = false): string => {
     const f = shellQuote(`/src/${rel}`);
     const t = `${shellQuote(`/dst/${rel}.tmp.`)}$$`;
     const d = shellQuote(`/dst/${rel}`);
     return (
       `set -e; f=${f}; if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit ${EXIT.notRegular}; fi; ` +
-      `[ -f "$f" ] || exit ${EXIT.absent}; [ -s "$f" ] || exit ${EXIT.emptyHome}; chown ${OWNER} /dst; t=${t}; ` +
+      `[ -f "$f" ] || exit ${EXIT.absent}; ` +
+      (allowEmpty ? '' : `[ -s "$f" ] || exit ${EXIT.emptyHome}; `) +
+      `chown ${OWNER} /dst; t=${t}; ` +
       `install -m 600 -o ${SANDBOX_UID} -g ${SANDBOX_GID} "$f" "$t"; mv "$t" ${d}; cat ${d}`
     );
   },

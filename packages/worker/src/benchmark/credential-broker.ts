@@ -78,6 +78,9 @@ const SPECS: Record<BrokerCli, Spec> = {
   codex: { mode: 'subscription', file: 'auth.json' },
   antigravity: { mode: 'subscription', file: 'antigravity-oauth-token' },
 };
+const AGY_TOKEN = 'antigravity-oauth-token';
+const AGY_UNIFIED = `${AGY_TOKEN}-unified`;
+const AGY_SESSION = `${AGY_UNIFIED}-session`;
 const PLACEHOLDER = 'ollama';
 const REF = /^cred_[a-z0-9]{8,32}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -307,19 +310,47 @@ export class CredentialBroker {
         homes.push(await createOwnedVolume(this.opts.docker, journal, 'authhome'));
       const h = this.#helper(journal, leaseId);
       let seal: string[] = [];
+      let sealFile = spec.file ?? null;
       for (const [i, home] of homes.entries()) {
         const copy = spec.file !== undefined && i === 0;
-        const r = await runHelper(h, copy ? scripts.copyIn(spec.file!) : scripts.chown, {
-          src: copy ? entry.source!.volume : undefined,
-          dst: home,
-        });
-        if (r.exitCode === EXIT.absent) throw new BrokerRefusal('secret_missing');
-        if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
-        if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+        const files = copy
+          ? entry.cli === 'antigravity'
+            ? [AGY_TOKEN, AGY_UNIFIED, AGY_SESSION]
+            : [spec.file!]
+          : [null];
+        const copied = new Map<string, string>();
+        for (const file of files) {
+          const r = await runHelper(
+            h,
+            file ? scripts.copyIn(file, file === AGY_SESSION) : scripts.chown,
+            { src: copy ? entry.source!.volume : undefined, dst: home },
+          );
+          if (r.exitCode === EXIT.absent) {
+            if (entry.cli === 'antigravity') continue;
+            throw new BrokerRefusal('secret_missing');
+          }
+          if (r.exitCode === EXIT.emptyHome) throw new BrokerRefusal('secret_blank');
+          if (r.exitCode !== 0) throw new BrokerRefusal('helper_failed');
+          if (file) copied.set(file, r.stdout);
+        }
         if (copy) {
-          const values = sealValuesOf(r.stdout);
-          if (!values) throw new BrokerRefusal('seal_unavailable');
-          seal = values;
+          if (
+            entry.cli === 'antigravity' &&
+            !copied.has(AGY_TOKEN) &&
+            !(copied.has(AGY_UNIFIED) && copied.has(AGY_SESSION))
+          )
+            throw new BrokerRefusal('secret_missing');
+          for (const [file, text] of copied) {
+            if (file === AGY_SESSION) continue;
+            const values = sealValuesOf(text);
+            if (!values) throw new BrokerRefusal('seal_unavailable');
+            seal.push(...values);
+          }
+          // Apply the seal bounds to the combined tokens, too.
+          const combined = sealValuesOf(JSON.stringify(seal));
+          if (!combined) throw new BrokerRefusal('seal_unavailable');
+          seal = combined;
+          sealFile = copied.has(spec.file!) ? spec.file! : AGY_UNIFIED;
         }
       }
       const targets = paths.map((p) =>
@@ -335,7 +366,7 @@ export class CredentialBroker {
         targets,
         env,
         seal,
-        spec.file ?? null,
+        sealFile,
       );
     } catch (e) {
       const rep = await cleanupJournalled(journal, this.opts.docker);

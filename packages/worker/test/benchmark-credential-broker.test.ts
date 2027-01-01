@@ -240,6 +240,7 @@ class FakeDocker {
     const f = from?.files.get(rel);
     if (kind === 'copyin') {
       if (!f) return res(4);
+      if (f.data === '' && script.includes('[ -s')) return res(EXIT.emptyHome);
       to!.chowned = true;
       to!.files.set(rel, { data: f.data, mtime: (this.clock += 1) });
       if (this.printFault === 'silent') return res(0);
@@ -1821,4 +1822,57 @@ describe('T836c writer to source-volume controls', () => {
       expect(w.fake.data(source, file)).toBe(refreshed);
     });
   }
+});
+
+describe('antigravity credential layouts', () => {
+  const old = 'antigravity-oauth-token';
+  const unified = `${old}-unified`;
+  const session = `${unified}-session`;
+  it.each(['pair', 'old', 'both', 'old-unified', 'old-session'])(
+    '%s copies every present credential and seals every token',
+    async (layout) => {
+      const w = await world();
+      const values = [hex(24), hex(24)];
+      const files: Record<string, string> = {};
+      if (layout !== 'pair') files[old] = JSON.stringify({ token: values[0] });
+      if (['pair', 'both', 'old-unified'].includes(layout))
+        files[unified] = JSON.stringify({ nested: { token: values[1] } });
+      if (['pair', 'both', 'old-session'].includes(layout)) files[session] = '';
+      const source = `src_${hex(4)}`;
+      w.fake.seed(source, { ...files, unrelated: hex(16) });
+      const added = await addRef(w, { cli: 'antigravity', authMode: 'subscription', source });
+      const lease = await w.broker.acquire(added.req);
+      const copied = w.fake.vols.get(lease.ownedVolumes[0]!)!.files;
+      expect([...copied.keys()].sort()).toEqual(Object.keys(files).sort());
+      for (const [name, data] of Object.entries(files))
+        expect(copied.get(name)?.data === data).toBe(true);
+      const expected = [
+        ...(old in files ? [values[0]] : []),
+        ...(unified in files ? [values[1]] : []),
+      ];
+      expect(lease.sealValues().length).toBe(expected.length);
+      expect(expected.every((v) => lease.sealValues().includes(v!))).toBe(true);
+      expect(lease.sealFile).toBe(old in files ? old : unified);
+      expect(await w.broker.finish(lease)).toMatchObject({ ok: true });
+    },
+  );
+  it.each(['unified-only', 'session-only', 'empty', 'blank-unified', 'blank-old'])(
+    '%s refuses incomplete or blank credentials and cleans up',
+    async (layout) => {
+      const w = await world();
+      const files: Record<string, string> = {};
+      if (layout === 'unified-only') files[unified] = JSON.stringify({ token: hex(24) });
+      if (layout === 'session-only' || layout === 'blank-unified') files[session] = '';
+      if (layout === 'blank-unified') files[unified] = '';
+      if (layout === 'blank-old') files[old] = '';
+      const source = `src_${hex(4)}`;
+      w.fake.seed(source, files);
+      const added = await addRef(w, { cli: 'antigravity', authMode: 'subscription', source });
+      expect(await codeOf(w.broker.acquire(added.req))).toBe(
+        layout.startsWith('blank') ? 'secret_blank' : 'secret_missing',
+      );
+      expect(w.fake.owned([source])).toEqual([]);
+      expect(await lockFiles(w)).toEqual([]);
+    },
+  );
 });

@@ -232,11 +232,25 @@ async function readLeaseSeal(
     { supervision },
   );
   try {
+    const antigravity = ['antigravity-oauth-token', 'antigravity-oauth-token-unified'].includes(
+      read.file,
+    );
+    const command = antigravity
+      ? [
+          '-c',
+          'set -e; for f do ' +
+            'if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then exit 1; fi; ' +
+            'if [ -f "$f" ]; then cat "$f"; printf "\\0"; fi; done',
+          'sh',
+          `${SEAL_DIR}/antigravity-oauth-token`,
+          `${SEAL_DIR}/antigravity-oauth-token-unified`,
+        ]
+      : ['-c', '[ -f "$1" ] && [ ! -L "$1" ] && cat "$1"', 'sh', `${SEAL_DIR}/${read.file}`];
     const result = await helper.run({
       image: frame.image,
       entrypoint: 'sh',
       // The run could have left a link or a FIFO under the file's name.
-      cmd: ['-c', '[ -f "$1" ] && [ ! -L "$1" ] && cat "$1"', 'sh', `${SEAL_DIR}/${read.file}`],
+      cmd: command,
       user: `${SANDBOX_UID}:${SANDBOX_GID}`,
       mounts: [{ source: frame.authMounts![0]!.source, target: SEAL_DIR, readOnly: true }],
       logDriver: 'none',
@@ -244,7 +258,16 @@ async function readLeaseSeal(
       maxOutputBytes: SEAL_READ_MAX_BYTES,
     });
     if (result.exitCode !== 0 || result.timedOut || result.error) return null;
-    return sealValuesOf(result.stdout);
+    if (!antigravity) return sealValuesOf(result.stdout);
+    const tokens = result.stdout.split('\0');
+    if (tokens.pop() !== '') return null;
+    const values: string[] = [];
+    for (const token of tokens) {
+      const sealed = sealValuesOf(token);
+      if (!sealed) return null;
+      values.push(...sealed);
+    }
+    return sealValuesOf(JSON.stringify(values));
   } catch {
     return null;
   }

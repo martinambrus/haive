@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -1263,6 +1264,52 @@ describe('the login file is read again after the run', () => {
     expect(result).toMatchObject({ status: 'failed', code: 'seal_unavailable' });
     expect(await filesUnder(ctx.scopeDir)).toEqual([]);
     expectValid(result);
+  });
+
+  it.each(['old', 'unified'])(
+    'seals both refreshed Antigravity tokens (%s selected)',
+    async (selected) => {
+      const [old, unified] = [hex(24), hex(24)];
+      const run = prints(
+        `${JSON.stringify({ token: old })}\0${JSON.stringify({ token: unified })}\0`,
+      );
+      says(`x ${unified} y`);
+      const frame = loginFrame(hex(24));
+      frame.leaseSealRead!.file = `antigravity-oauth-token${selected === 'unified' ? '-unified' : ''}`;
+      const ctx = await makeCtx();
+      const result = await runBenchmarkInvocation(frame, ctx);
+      expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+      expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+      expect(run.mock.calls[0]![0].cmd.join(' ')).toContain('antigravity-oauth-token-unified');
+    },
+  );
+
+  it('runs the Antigravity seal command over both generated token files', async () => {
+    const [old, unified] = [hex(24), hex(24)];
+    const dir = path.join(root, `agy-seal-${hex(4)}`);
+    await mkdir(dir);
+    try {
+      const files = ['antigravity-oauth-token', 'antigravity-oauth-token-unified'].map((f) =>
+        path.join(dir, f),
+      );
+      await writeFile(files[0]!, JSON.stringify({ token: old }));
+      await writeFile(files[1]!, JSON.stringify({ token: unified }));
+      spies.helperBase = {
+        run: vi.fn(async (opts: any) => ({
+          ...ran(),
+          stdout: execFileSync('sh', [...opts.cmd.slice(0, -2), ...files], { encoding: 'utf8' }),
+        })),
+      };
+      says(`x ${unified} y`);
+      const frame = loginFrame(hex(24));
+      frame.leaseSealRead!.file = 'antigravity-oauth-token-unified';
+      const ctx = await makeCtx();
+      const result = await runBenchmarkInvocation(frame, ctx);
+      expect(result).toMatchObject({ status: 'failed', code: 'secret_in_output' });
+      expect(await filesUnder(ctx.scopeDir)).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('reads nothing for an env login', async () => {
