@@ -2180,9 +2180,17 @@ Every R30 live run after the first stopped on the kit, not on the module. Correc
 
 ### T1049 · fix · cancelling a DAG task leaves an issue worktree and branch, and the DAG issue row stays `running` (verify first)
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T13:06Z · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 L4 (task 449339cb, cancelled 2027-01-01T12:31Z while one coder ran) · kind: fix · priority: P3
+status: in review #1972 (TASKS_02@ACTIVIT21, opened 2027-01-01T13:57Z; item 3, clearing the integration path, INVALID: the kept path is audit history) · filed: 2027-01-01T13:05Z by TASKS_01 · found: T957 R30 L4 (task 449339cb, cancelled 2027-01-01T12:31Z while one coder ran) · kind: fix · priority: P3
 
 After the application's cancel finished (`task.cancel_finished` recorded), the DAG issue's worktree and branch (`r30-l4-refusal--r0-...`) were still on disk in the upload, the issue row still read `running`, and the task kept its removed integration path. `task-queue.ts:1443-1458` removes worktrees best-effort before `:5580` records the cancel as finished. Consequence: leftover worktrees and branches in the repository, and a `running` issue on a cancelled task. Verify on a throwaway task first (cancel while a DAG coder runs), then reconcile task-owned DAG worktrees, branches and issue states on cancel, or report what was kept. The L4 leftover stays as evidence until this is looked at.
+
+Filed from the T1049 reviews (LOW, err toward keeping; a later bundle): (a) a branch the task created is kept and reported `pre_existing_branch` when the worker dies between `git worktree add` and the `dag_issue.worktree_created` insert (`dag-executor.ts` ~:404-408); fix direction: on adoption, record `worktree_created` when the directory matches one of this task's intents. (b) A completed task with pre-deploy or adopted rows logs a "retained work" warning and an `unconfirmed_owner` event for a directory level cleanup already removed (`repo/dag-worktree-cleanup.ts` ~:93-108); fix direction: for `completed`, return first when the directory is absent. (c) No control pins the identity check for a registered replacement directory (`repo/dag-worktree-cleanup.ts` ~:117; `dag-record-continue.test.ts` ~:1201, ~:1316). Pre-existing, consequential, own task: T1051.
+
+### T1051 · fix · DAG level cleanup force-removes an adopted issue checkout without an ownership check
+
+status: open · filed: 2027-01-01T13:58Z by TASKS_02@ACTIVIT21 · found: T1049 review 2 (verified in code) · kind: fix · priority: P3
+
+`cleanupLevelWorktrees` (`packages/worker/src/step-engine/dag-executor.ts` ~:1413-1418, called at ~:3708, ~:3785, ~:4554) runs `git worktree remove --force` on every recorded issue checkout when a level finishes, ignoring a nonzero exit. It does not consult the creation journal T1049 added (`dag_issue.worktree_create` / `worktree_created`), so a checkout the task adopted (`~:345-346`: the tree or branch already existed) loses its uncommitted and untracked files; commits stay on the branch. A task in flight at deploy loses an adopted tree the same way before T1049's protection applies. Normal runs are unaffected (the task created its own trees). PRE-EXISTING. Fix direction: apply the T1049 ownership rule to level cleanup (remove only trees this task created; keep and report adopted ones), check the exit code, and add real-git controls for an adopted tree with uncommitted edits.
 
 ### T1050 · fix · 186 invocation rows that never started stay open on finished tasks (verify first, low)
 
