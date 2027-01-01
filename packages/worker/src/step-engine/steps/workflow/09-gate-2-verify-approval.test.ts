@@ -72,6 +72,7 @@ vi.mock('../../../sandbox/_browser-access.js', async (importOriginal) => ({
 vi.mock('./_screenshots.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_screenshots.js')>()),
   resolveScreenshotRoot: m.resolveScreenshotRoot,
+  buildScreenshotManifest: async () => ({ count: 1, artifactPath: 'screenshots.json' }),
 }));
 vi.mock('./_fix-test-store.js', () => ({ loadFixTestRecords: m.loadFixTestRecords }));
 vi.mock('./_similar-sites.js', async (importOriginal) => ({
@@ -99,6 +100,7 @@ import { recurrenceKey } from './_review-findings.js';
 import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
 import { adversarialQaReviewStep, formatQaFixDiagnosis } from './08d2-adversarial-qa-review.js';
 import { buildGateDirectiveDiagnosis, excerptDiagnosis } from './_fix-loop.js';
+import { browserVerifyStep } from './08a-browser-verify.js';
 import { phase4ValidateStep } from './07b-phase-4-validate.js';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 
@@ -2038,6 +2040,38 @@ describe('gate-2 verification results read from 08', () => {
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     m.loadGateHouseRules.mockReset().mockResolvedValue(null);
     m.changeFingerprint.mockReset().mockResolvedValue(null);
+  });
+
+  it.each([
+    ['inch mark', '{"passed":true,"failures":[],"notes":"the 12" banner renders"}'],
+    ['truncated list', '{"passed":true,"failures":['],
+  ])('holds a cut browser pass for review without a repair (%s)', async (_, llmOutput) => {
+    const output = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput,
+    } as never);
+    expect
+      .soft(output)
+      .toMatchObject({ passed: false, verificationIncomplete: true, fixScope: null });
+    expect.soft(browserVerifyStep.fixLoop!.evaluate(output)).toBeNull();
+    expect(
+      browserVerifyStep.loop!.shouldContinue({ iteration: 0, applyOutput: output } as never),
+    ).toBe(false);
+
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+      if (selectorId(id) === '08-phase-5-verify')
+        return { output: { test: passedRun, lint: passedRun, typecheck: passedRun, passed: true } };
+      return selectorId(id) === '08a-browser-verify' ? { output } : null;
+    });
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const form = gate2VerifyApprovalStep.form!(ctx, detected)!;
+    const row = form.statusSummary?.find((r) => r.label === 'Browser testing');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'reject' });
+    expect.soft(row).toMatchObject({ status: 'warn', statusLabel: 'NOT VERIFIED' });
+    expect(row?.body).toMatch(/tester.*report.*(cut off|unreadable)/i);
   });
 
   it.each([

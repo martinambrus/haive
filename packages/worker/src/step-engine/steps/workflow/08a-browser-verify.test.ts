@@ -689,6 +689,10 @@ describe('08a app-health probe after a tester pass', () => {
       visualVerdict: 'STYLED',
       failures: [{ description: 'save button' }],
     });
+    expect(out.verificationIncomplete).toBe(false);
+    expect(
+      browserVerifyStep.loop!.shouldContinue({ iteration: 0, applyOutput: out } as never),
+    ).toBe(true);
     expect(m.recordLedgerEntry).toHaveBeenCalledWith(
       expect.anything(),
       'task-1',
@@ -699,6 +703,19 @@ describe('08a app-health probe after a tester pass', () => {
     expect(parseBrowserTestOutput(start + '],}')).toEqual(parseBrowserTestOutput(start + ']}'));
   });
 
+  it('keeps the implementation diagnosis when the tester returns no report', async () => {
+    const out = await browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: 'No report available.',
+    } as never);
+    expect(out).toMatchObject({ passed: false, fixScope: 'implementation' });
+    expect(out.verificationIncomplete).toBeUndefined();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('could not be parsed');
+  });
+
   it('keeps failures from a cut browser pass without trusting the verdict', async () => {
     const out = await browserVerifyStep.apply(ctx, {
       detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
@@ -707,7 +724,9 @@ describe('08a app-health probe after a tester pass', () => {
       previousIterations: [],
       llmOutput: '{"passed":true,"failures":[{"description":"missing button"}',
     } as never);
-    expect(out.passed).toBe(false);
+    expect(out).toMatchObject({ passed: false, fixScope: 'implementation' });
+    expect(out.verificationIncomplete).toBeUndefined();
+    expect(browserVerifyStep.fixLoop!.evaluate(out)?.diagnosis).toContain('missing button');
     expect(out.failures).toContainEqual({ description: 'missing button' });
     expect(out.failures).toContainEqual({
       description: expect.stringContaining('could not be parsed'),

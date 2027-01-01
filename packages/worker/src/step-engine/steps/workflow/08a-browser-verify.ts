@@ -243,9 +243,9 @@ interface BrowserVerifyApply {
   /** Absolute path of the gallery manifest, or null when no screenshot was written.
    *  The task page reads this off `task_steps.output` to render the 08a gallery. */
   screenshotsArtifactPath: string | null;
-  /** The runtime could not be acquired for verification, or the tester reported a PASS
-   *  without screenshot evidence. Only the latter keeps the tester's `passed` flag.
-   *  Neither warrants an automatic repair.
+  /** The runtime was unavailable, a cut pass yielded no failures, or the tester reported
+   *  a PASS without screenshot evidence. Only the last case keeps the tester's `passed`
+   *  flag. None warrants an automatic repair.
    *  Gate 2 reads it the way it reads `reviewIncomplete`: no silent approve.
    *
    *  MEASURED on task de2b313d: method=mcp, passed=true, screenshots=0, with the tester's
@@ -1407,22 +1407,31 @@ async function applyMcp(
           return [evidence === undefined ? { description } : { description, evidence }];
         })
       : [];
-    ctx.logger.warn('browser tester output unparseable — treating as failed');
+    // A cut pass cannot verify the app. Without a recovered failure there is
+    // also no defect to send back to implementation.
+    const cutPassWithoutFailures =
+      selected?.cut && selected.candidate.passed === true && failures.length === 0;
+    const description = cutPassWithoutFailures
+      ? "The tester's report was cut off or unreadable."
+      : 'Tester output could not be parsed; review the raw report.';
+    ctx.logger.warn(
+      cutPassWithoutFailures
+        ? 'browser tester report cut off — verification incomplete'
+        : 'browser tester output unparseable — treating as failed',
+    );
     // Captions are lost with the unparseable report, but the files it wrote are real —
     // scan anyway so the reviewer still sees what the tester saw.
     return {
       ...base,
-      failures: [
-        { description: 'Tester output could not be parsed; review the raw report.' },
-        ...failures,
-      ],
+      failures: [{ description }, ...failures],
       visualVerdict: null,
       checklistMarkdown: null,
       fixesApplied: fixesSoFar,
       screenshots: shotsSoFar,
       screenshotsArtifactPath: await manifest(shotsSoFar),
       passed: false,
-      fixScope: 'implementation',
+      fixScope: cutPassWithoutFailures ? null : 'implementation',
+      ...(cutPassWithoutFailures ? { verificationIncomplete: true } : {}),
       output: typeof args.llmOutput === 'string' ? args.llmOutput.slice(-2000) : '',
       source: 'tester',
     };
