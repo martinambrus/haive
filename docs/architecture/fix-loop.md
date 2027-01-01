@@ -685,6 +685,11 @@ No backfill rewrites legacy blob rows or already-built form snapshots. Live lega
 blob reads are rechecked, including the whole-blob binary/NUL rule; stored old content
 remains until normal expiry or eviction under the existing 30-day retention policy.
 
+## Sequential sub-agent timeouts and preemptions
+
+Sequential sub-agent failures keep the spawner's headline before the step ID so timeouts advance
+the ladder and preemptions spend no retry budget.
+
 ## Optional partial DAG completion
 
 `DagExecuteSpec.failurePolicy` is a code-hook option only: omitted or `fail-step`

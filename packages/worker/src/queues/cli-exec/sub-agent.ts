@@ -13,7 +13,12 @@ import { assembleNativePrompt } from '../../sub-agent-emulator/native-mode.js';
 import { type CliExecDeps, type ExecutionOutcome } from './_shared.js';
 import type { InvocationGitBoundary } from './gitfile-mask.js';
 import { createSandboxSpawner, executeCliSpec } from './exec-core.js';
-import { buildOutputTruncationMessage, isOutputTruncationMessage } from './failure-class.js';
+import {
+  buildOutputTruncationMessage,
+  isCliPreemptionFailure,
+  isCliTimeoutFailure,
+  isOutputTruncationMessage,
+} from './failure-class.js';
 import { createStreamJsonCollector } from './stream.js';
 import { resolveAppReach } from './app-reach.js';
 import {
@@ -241,9 +246,14 @@ export async function executeSubAgentSequential(
       ),
   );
 
-  const failed = result.exitCode !== 0;
+  const last = result.trace.at(-1);
+  // As for a plain CLI run, a spawner-stamped kill is a failure even on exit 0.
+  const killed = isSubAgentKill(last?.error);
+  const failed = result.exitCode !== 0 || killed;
   return {
-    exitCode: result.exitCode,
+    // The script maps a null exit to 1. Restore the kill signal so partial output cannot
+    // override the spawner's diagnosis in interpretCliFailure's provider error scan.
+    exitCode: last?.exitCode === null && killed ? null : result.exitCode,
     rawOutput: JSON.stringify(result.trace),
     parsedOutput: { collected: result.collected, synthesis: result.synthesis },
     errorMessage: failed ? describeFailedSubAgent(result) : null,
@@ -269,9 +279,17 @@ export function extractClaudeStreamSubStep(stdout: string) {
   };
 }
 
+function isSubAgentKill(errorMessage: string | undefined): boolean {
+  return isCliTimeoutFailure({ errorMessage }) || isCliPreemptionFailure({ errorMessage });
+}
+
 export function describeFailedSubAgent(result: SubAgentRunResult): string {
   const failedEntry = result.trace.find((t) => (t.exitCode ?? 0) !== 0 || t.error);
   if (!failedEntry) return 'sub-agent script exited non-zero';
+  // Only the spawner can identify a kill. Keep its headline first for the retry counters.
+  if (isSubAgentKill(failedEntry.error)) {
+    return `${failedEntry.error} [sub-agent step ${failedEntry.id}]`;
+  }
   if (failedEntry.outputLimit !== undefined) {
     return buildOutputTruncationMessage(
       `sub-agent step ${failedEntry.id}, codex turn failed: ${failedEntry.outputLimit}`,
