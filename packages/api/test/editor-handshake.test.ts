@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { eq } from 'drizzle-orm';
 import { createServer, type Server } from 'node:http';
 import net, { type AddressInfo, type Socket } from 'node:net';
@@ -463,6 +464,22 @@ function wsHandshake(port: number, cookie: string, path = `/ide/${ID}/`) {
   return { client, result };
 }
 describe('editor WebSocket sessions', () => {
+  it('keeps the editor job failure text out of the upgrade warning', async () => {
+    const { cookie } = await issued();
+    const port = await editorWsRig();
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const sentinel = 'ide-volume-stderr-sentinel';
+    h.ensure.mockResolvedValueOnce({
+      waitUntilFinished: vi.fn().mockRejectedValue(new Error(sentinel)),
+    });
+    expect(await wsHandshake(port, cookie).result).toBe(503);
+    expect(inspect(warn.mock.calls, { depth: null })).not.toContain(sentinel);
+    expect(warn).toHaveBeenCalledWith(
+      { sessionId: ID, cause: { name: 'Error' } },
+      expect.any(String),
+    );
+  });
+
   it.each(['tasks', 'repos'])(
     'accepts scoped editor credentials with a rewritten Host (%s)',
     async (kind) => {

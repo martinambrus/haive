@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfigUnavailableError, configService, logger } from '@haive/shared';
@@ -76,6 +77,19 @@ describe('reset-time branch observation', () => {
       expect(warn).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('keeps a failed branch observation unknown without logging the job text', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const sentinel = 'branch-stderr-sentinel';
+    h.add.mockResolvedValue({ waitUntilFinished: h.wait });
+    h.wait.mockRejectedValue(new Error(sentinel));
+    expect(await observeCheckoutBranchForReset(REPO, USER)).toBeNull();
+    expect(inspect(warn.mock.calls, { depth: null })).not.toContain(sentinel);
+    expect(warn).toHaveBeenCalledWith(
+      { repositoryId: REPO, cause: { name: 'Error' } },
+      expect.any(String),
+    );
+  });
 
   it('returns a detached checkout as unknown without a warning', async () => {
     h.add.mockResolvedValue({ waitUntilFinished: h.wait });

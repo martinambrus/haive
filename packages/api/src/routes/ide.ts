@@ -11,6 +11,7 @@ import {
   ideRunnerName,
   ideSessionKey,
   logger,
+  safeErrorDetails,
 } from '@haive/shared';
 import {
   ideTarget,
@@ -319,7 +320,7 @@ export function installIdeWebSocket(server: Server): void {
           .then((r) => r?.ok === true)
           .catch((err) => {
             log.warn(
-              { sessionId: target.sessionId, err },
+              { sessionId: target.sessionId, cause: safeErrorDetails(err) },
               'ide ensure for ws did not complete in time',
             );
             return false;
