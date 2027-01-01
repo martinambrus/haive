@@ -16,7 +16,7 @@ vi.mock('react', async (importOriginal) => ({
   ...(await import('../../../../../test/render-tree')).reactHooks,
 }));
 vi.mock('next/navigation', () => ({
-  useParams: () => ({ id: 't1' }),
+  useParams: () => ({ id: net.routeId }),
   useRouter: () => ({ replace: () => {}, push: () => {} }),
   useSearchParams: () => new URLSearchParams(),
 }));
@@ -55,6 +55,7 @@ vi.mock('@/components/terminal/InteractiveShell', () => ({
 }));
 
 const net = vi.hoisted(() => ({
+  routeId: 't1',
   detail: {} as Record<string, unknown>,
   providers: null as unknown[] | null,
   defaultProviderId: null as string | null,
@@ -148,7 +149,7 @@ const stepRow = () => ({
 async function fakeFetch(input: unknown) {
   const path = new URL(String(input), 'http://localhost').pathname;
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-  if (path === '/tasks/t1') return json(structuredClone(net.detail));
+  if (path === `/tasks/${net.routeId}`) return json(structuredClone(net.detail));
   if (path === '/cli-providers') {
     net.providerRequests++;
     if (net.failProviders) throw new Error('offline');
@@ -445,11 +446,29 @@ describe('terminal provider refresh', () => {
   }
 
   afterEach(() => {
+    net.routeId = 't1';
     net.providers = null;
     net.defaultProviderId = null;
     net.failProviders = false;
     net.delayProviders = null;
     vi.stubGlobal('document', eventTarget());
+  });
+
+  it('does not reuse the previous shell pick when the task changes without unmounting', async () => {
+    const view = await openTerminal();
+    net.routeId = 't2';
+    net.detail.task = taskRow({ id: 't2', type: 'onboarding', cliProviderId: first.id });
+
+    // The route changes before the second task's details arrive.
+    expect
+      .soft(findAll(view.draw(), (h) => h.props['data-shell-provider'] != null))
+      .toHaveLength(0);
+    await view.flush();
+    await view.flush();
+    expect(picker(view).props.value).toBe(first.id);
+    expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] === first.id)).toHaveLength(
+      1,
+    );
   });
 
   it('keeps the automatic shell when the task CLI is re-enabled on visibility return', async () => {

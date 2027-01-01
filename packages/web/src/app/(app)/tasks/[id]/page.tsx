@@ -910,7 +910,13 @@ export default function TaskDetailPage() {
     message: string;
   } | null>(null);
   const [providers, setProviders] = useState<CliProvider[]>([]);
-  const [terminalPick, setTerminalPick] = useState<string | null>(null);
+  const [terminalPick, setTerminalPick] = useState<{ taskId: string; providerId: string } | null>(
+    null,
+  );
+  const selectTerminalProvider = useCallback(
+    (providerId: string) => setTerminalPick({ taskId: id, providerId }),
+    [id],
+  );
   const [defaultCliProviderId, setDefaultCliProviderId] = useState<string | null>(null);
   const [stepProviderBusy, setStepProviderBusy] = useState<string | null>(null);
   const [stepProviderError, setStepProviderError] = useState<{
@@ -1423,7 +1429,9 @@ export default function TaskDetailPage() {
     appliedProviderRequest.current = request;
     setProviders((prev) => keepUnchangedRows(prev, data.providers));
     setDefaultCliProviderId(data.defaultProviderId ?? null);
-    setTerminalPick((id) => (data.providers.some((p) => p.id === id && p.enabled) ? id : null));
+    setTerminalPick((pick) =>
+      pick && data.providers.some((p) => p.id === pick.providerId && p.enabled) ? pick : null,
+    );
   }, []);
 
   useEffect(() => {
@@ -1441,8 +1449,9 @@ export default function TaskDetailPage() {
 
   // The list and task arrive independently. Prefer the task CLI until Terminal opens
   // a shell, then keep that selection (automatic or manual) while it remains enabled.
+  const pickedProviderId = terminalPick?.taskId === id ? terminalPick.providerId : null;
   const terminalCliProviderId =
-    [terminalPick, task?.cliProviderId, defaultCliProviderId].find((id) =>
+    [pickedProviderId, task?.cliProviderId, defaultCliProviderId].find((id) =>
       providers.some((p) => p.id === id && p.enabled),
     ) ?? null;
 
@@ -2780,7 +2789,7 @@ export default function TaskDetailPage() {
         />
       )}
 
-      {tab === 'terminal' && (
+      {tab === 'terminal' && task.id === id && (
         <TerminalTab
           taskId={id}
           disabled={terminalDisabled}
@@ -2789,7 +2798,7 @@ export default function TaskDetailPage() {
           repositoryName={task.repository?.name ?? null}
           providers={providers}
           selectedCliProviderId={terminalCliProviderId}
-          onSelectCliProvider={setTerminalPick}
+          onSelectCliProvider={selectTerminalProvider}
           refreshProviders={refreshProviders}
         />
       )}
