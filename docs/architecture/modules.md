@@ -1170,7 +1170,10 @@ the literal named paths to `readScanLineDiff` with base M^1 and target M. All ex
 path/file/aggregate/time bounds and per-path statuses remain in force. Missing receipts,
 missing objects, invalid commits and oversized commit metadata explicitly refuse;
 a refusal or a non-ready file never establishes a successful comment-only assertion.
-Commit metadata has a 1 MiB ceiling and the entire scan section a 300 s deadline.
+Commit metadata defaults to a 1 MiB ceiling (`DAG_MERGE_METADATA_MAX_BYTES`, injectable
+in the host factory). The caller's `timeoutMs` deadline starts before receipt lookup;
+each metadata and diff Git read receives only its remaining time, and exhaustion
+refuses the whole read. The entire scan section also has a 300 s deadline.
 There is no network fetch: the scan store borrows the managed checkout's objects,
 including linked-worktree merges, through its validated alternate. Git's accepted
 borrowed-object mtime freshening still applies. Source refs and current worktree bytes
@@ -1182,6 +1185,8 @@ successful merge status. Normal landings record HEAD; Retry after a hand merge, 
 second hand merge or a commit on top records the original lower merge and its original
 first parent. Two Git reads are used: the branch tip and a first-parent merge listing
 of `<tip>..HEAD` (nearest first, at most 1000 merges, 1 MiB output and 5 s per read).
+These defaults are exported as `LANDED_ISSUE_LIMITS`; `landedIssueHead` accepts
+optional overrides so tests can prove each bound with small inputs.
 An unreadable tip/history or absent matching merge fails the write, naming the issue,
 branch and recovery action. No partial or unrelated receipt is recorded.
 The shared issue failure reset clears the receipt

@@ -68,12 +68,16 @@ function captureRef({ kind, name }: ScanRef): ScanRef {
   return { kind, name };
 }
 
+export const DAG_MERGE_METADATA_MAX_BYTES = 1024 * 1024;
+
 export function createStepHostServices(
   context: StepContext,
   registry: Pick<StepRegistry, 'get'> = stepRegistry,
+  options: { dagMergeMetadataMaxBytes?: number } = {},
 ): StepHostServices {
   // Capture identity: mutating a consumer's context cannot retarget these capabilities.
   const ctx = { ...context };
+  const metadataMaxBytes = options.dagMergeMetadataMaxBytes ?? DAG_MERGE_METADATA_MAX_BYTES;
   let boundWorktree: string | undefined;
   async function verifyIdentity() {
     checkHostCancellation(ctx);
@@ -253,7 +257,7 @@ export function createStepHostServices(
       },
     };
     const raw = await workspace.run(['cat-file', 'commit', target], {
-      maxBuffer: 1024 * 1024,
+      maxBuffer: metadataMaxBytes,
     });
     if (raw.code !== 0)
       throw new ScanGitRefusalError('DAG merge receipt object is unavailable or exceeds bounds');

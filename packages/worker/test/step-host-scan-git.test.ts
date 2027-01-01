@@ -464,6 +464,48 @@ it('runs a real owner line diff and propagates cancellation to its Git command',
   }
 });
 
+it.each(['tree', 'line'] as const)(
+  'injects the DAG metadata byte bound for %s reads',
+  async (kind) => {
+    const f = setup();
+    const oid = 'a'.repeat(40);
+    Object.assign(f.ctx.db.query, {
+      taskDagPlans: { findFirst: async () => ({ id: 'plan' }) },
+      taskDagIssues: {
+        findMany: async () => [{ issueKey: 'ISSUE', mergeStatus: 'clean', mergeCommit: oid }],
+      },
+    });
+    const run = vi.fn(async (_args: readonly string[], io?: { maxBuffer?: number }) =>
+      io?.maxBuffer === 1
+        ? { code: 1, stdout: '', stderr: '', noExit: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }
+        : { code: 0, stdout: `tree ${oid}\nparent ${oid}\nparent ${oid}\n\nmerge`, stderr: '' },
+    );
+    vi.mocked(withScanGitWorkspace).mockImplementationOnce(async (_o, use) =>
+      use({ run } as never),
+    );
+    const host = createStepHostServices(f.ctx, undefined, { dagMergeMetadataMaxBytes: 1 });
+    const spy =
+      kind === 'tree'
+        ? vi.mocked(diffReads.readScanTreeDiff)
+        : vi.mocked(diffReads.readScanLineDiff);
+    const previous = spy.getMockImplementation();
+    spy.mockImplementationOnce(async () => []);
+    try {
+      const input = { issueKey: 'ISSUE', paths: ['text'] };
+      expect(
+        await (kind === 'tree'
+          ? host.readDagIssueMergeTreeDiff(input)
+          : host.readDagIssueMergeLineDiff(input)),
+      ).toEqual({ ok: false, reason: 'DAG merge receipt object is unavailable or exceeds bounds' });
+      expect(run.mock.calls[0]?.[1]).toMatchObject({ maxBuffer: 1 });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockReset();
+      if (previous) spy.mockImplementation(previous as never);
+    }
+  },
+);
+
 describe('DAG merge read deadline', () => {
   it.each(['tree', 'line'] as const)(
     'charges receipt time to the %s diff deadline',

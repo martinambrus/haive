@@ -842,14 +842,26 @@ async function putBackIssueProjections(m: MergeArgs, issue: DagIssueRow): Promis
   );
 }
 
+export const LANDED_ISSUE_LIMITS = {
+  timeoutMs: 5000,
+  maxBytes: 1024 * 1024,
+  maxMerges: 1000,
+};
+
 /** Read after Git commits, inside the success transaction. Two bounded reads also
  * cover hand merges and commits made on top before Retry. Never invent a receipt. */
-async function landedIssueHead(dir: string, branch: string, issueKey: string): Promise<string> {
+export async function landedIssueHead(
+  dir: string,
+  branch: string,
+  issueKey: string,
+  options: Partial<typeof LANDED_ISSUE_LIMITS> = {},
+): Promise<string> {
+  const limits = { ...LANDED_ISSUE_LIMITS, ...options };
   const refusal = () =>
     new Error(
-      `Could not prove landed DAG issue ${issueKey} (${branch}). Restore the intended issue branch tip or finish a two-parent merge of that branch in the integration checkout (if the integration branch was fast-forwarded onto it, move it back first and merge with --no-ff), then choose Retry. Receipt search is limited to 1000 merges and 5 seconds per Git read.`,
+      `Could not prove landed DAG issue ${issueKey} (${branch}). Restore the intended issue branch tip or finish a two-parent merge of that branch in the integration checkout (if the integration branch was fast-forwarded onto it, move it back first and merge with --no-ff), then choose Retry. Receipt search is limited to ${limits.maxMerges} merges and ${limits.timeoutMs / 1000} seconds per Git read.`,
     );
-  const io = { timeout: 5000, maxBuffer: 1024 * 1024 };
+  const io = { timeout: limits.timeoutMs, maxBuffer: limits.maxBytes };
   const target = await gitRun(dir, ['rev-parse', '--verify', `${branch}^{commit}`], undefined, io);
   const tip = target.stdout.trim();
   const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -858,7 +870,14 @@ async function landedIssueHead(dir: string, branch: string, issueKey: string): P
   // a no-op --no-ff merge may leave a later hand merge or ordinary commit at HEAD.
   const history = await gitRun(
     dir,
-    ['rev-list', '--first-parent', '--merges', '--parents', '--max-count=1000', `${tip}..HEAD`],
+    [
+      'rev-list',
+      '--first-parent',
+      '--merges',
+      '--parents',
+      `--max-count=${limits.maxMerges}`,
+      `${tip}..HEAD`,
+    ],
     undefined,
     io,
   );
