@@ -1362,10 +1362,10 @@ describe('08a automatic repair for a measured environment failure', () => {
   });
   const prepare = (detected: unknown) =>
     browserVerifyStep.llm!.prepare!({ ctx, detected, formValues: {} } as never);
-  const apply = (detected: unknown, report: object, previousIterations: unknown[] = []) =>
+  const apply = (detected: unknown, report: object | string, previousIterations: unknown[] = []) =>
     browserVerifyStep.apply(ctx, {
       detected,
-      llmOutput: { screenshots, ...report },
+      llmOutput: typeof report === 'string' ? report : { screenshots, ...report },
       formValues: {},
       previousIterations,
       iteration: previousIterations.length,
@@ -1526,6 +1526,52 @@ describe('08a automatic repair for a measured environment failure', () => {
     appRunnerMode: true,
     preparation: { httpStatus: 503, identifier: 'a'.repeat(64), referencesProse: false },
   });
+  it.each([
+    ['implementation', 'bootstrap.php', 'base_reproduced'],
+    ['trivial', 'README.md', 'prose_only_5xx'],
+  ] as const)(
+    'requires a complete tester report to stop %s repair (%s, %s)',
+    async (scope, file, reason) => {
+      const runtime = eligible();
+      const detected = {
+        ...runtime,
+        implementationFiles: scan(file),
+        preparation: { ...runtime.preparation, httpStatus: 500 },
+      };
+      const failure = JSON.stringify({ ...request, status: 500 });
+      const fixScope = scope === 'trivial' ? '"fix_scope":"trivial",' : '';
+      const start = `{"passed":false,${fixScope}"failures":[${failure}`;
+      m.inspect.mockClear();
+      m.runReplay.mockClear().mockResolvedValue({
+        kind: 'reproduced',
+        httpStatus: 500,
+        baseSha: 'a'.repeat(40),
+      });
+
+      const cut = await apply(detected, start + ',{"kind":"assertion"');
+      expect.soft(m.inspect).not.toHaveBeenCalled();
+      expect.soft(m.runReplay).not.toHaveBeenCalled();
+      expect.soft(cut.environmentFailure).toBeUndefined();
+      expect.soft(cut).toMatchObject({
+        passed: false,
+        fixScope: scope,
+        failures: [{ description: blocked.description }],
+      });
+      expect.soft(await local(cut)).toBe(scope === 'trivial');
+      expect.soft(repair(cut)).toMatchObject({
+        blocking: true,
+        diagnosis: expect.stringContaining(blocked.description),
+      });
+
+      m.runReplay.mockClear();
+      const complete = await apply(detected, start + ']}');
+      expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
+      expect(complete.environmentFailure?.reason).toBe(reason);
+      expect(await local(complete)).toBe(false);
+      expect(repair(complete)).toBeNull();
+    },
+  );
+
   it.each([
     'original failure not confirmed',
     'task probe unavailable or original failure not confirmed',

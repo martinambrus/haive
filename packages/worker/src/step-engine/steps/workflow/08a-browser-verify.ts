@@ -1487,8 +1487,11 @@ async function applyMcp(
   // the old list available to the prompt, never to the classifier.
   const files =
     args.iteration === 0 ? detected.implementationFiles : fixerFiles(args.previousIterations).files;
+  // A cut report can omit an independent assertion even when the environment
+  // explains every recovered failure. Neither check can rule that out.
+  const canCheckEnvironment = !passed && !selected?.cut;
   const candidate =
-    passed ||
+    !canCheckEnvironment ||
     visualFail ||
     verdict.visualVerdict === 'NEEDS_POLISH' ||
     (verdict.passed && verdict.failures.length > 0)
@@ -1513,7 +1516,8 @@ async function applyMcp(
       ? candidate
       : null;
   failures.push(...health.failures);
-  const replay = !passed && !environmentFailure ? replayCandidate(detected, verdict, health) : null;
+  const replay =
+    canCheckEnvironment && !environmentFailure ? replayCandidate(detected, verdict, health) : null;
   if (replay?.kind === 'skipped') {
     await recordReplay(ctx, null, replay);
   } else if (replay) {
