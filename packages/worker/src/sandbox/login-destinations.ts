@@ -231,7 +231,10 @@ export async function prepareLoginVolumes(
         }
         const wanted = JSON.stringify(madeFor);
         const created = await runner.volumeCreate(volume, { [LOGIN_DESTINATIONS_LABEL]: wanted });
-        if (!created.ok) return `${row.name}: the login volume could not be created.`;
+        if (!created.ok)
+          return created.timedOut
+            ? `${row.name}: creating the login volume timed out. Try logging in again.`
+            : `${row.name}: the login volume could not be created.`;
         // A helper mounting the volume meanwhile makes it first, and an existing one keeps its labels.
         if (
           runner.volumeLabel &&

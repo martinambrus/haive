@@ -196,6 +196,23 @@ describe('logging in through a row', () => {
     expect(login.create).not.toHaveBeenCalled();
   });
 
+  it('reports a timeout creating the login volume', async () => {
+    const output = randomBytes(16).toString('hex');
+    const create = vi.spyOn(docker.runner, 'volumeCreate').mockImplementationOnce(async () => ({
+      ok: false,
+      timedOut: true,
+      stderr: output,
+    }));
+    try {
+      const result = await attempt(row(GATEWAY));
+      expect(JSON.stringify(result)).not.toContain(output);
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('timed out') });
+      expect(login.create).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
   it('is refused when something made the volume again before it could be labelled', async () => {
     stored(vendorLogin);
     // A helper mounting a volume that is gone creates it, with no label.

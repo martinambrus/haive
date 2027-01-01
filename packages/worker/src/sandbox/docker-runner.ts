@@ -824,8 +824,9 @@ export const defaultDockerRunner: DockerRunner = {
       timeoutMs: 15_000,
     });
     return {
-      ok: result.exitCode === 0,
+      ok: result.exitCode === 0 && !result.timedOut,
       exitCode: result.exitCode,
+      timedOut: result.timedOut,
       stderr: result.stderr,
       error: result.error,
     };

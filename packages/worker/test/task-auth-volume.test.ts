@@ -345,7 +345,14 @@ describe('ensureTaskAuthVolumes', () => {
     });
     runner.volumeRemove = async () => ({ ok: false, stderr: 'volume is in use', stdout: '' });
 
-    await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-busy', runner);
+    vi.useFakeTimers();
+    try {
+      const pending = ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-busy', runner);
+      await vi.runAllTimersAsync();
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
     // It waited rather than reusing on the first poll, and every wait probe carried the source.
     expect(probes).toBeGreaterThan(1);
     const waits = runner.runCalls.filter((c) => c.cmd[2]?.includes('/x/.haive-ready'));
@@ -595,7 +602,14 @@ describe('ensureTaskAuthVolumes', () => {
       runner.readyVolumes.add(name); // sibling's helper finished → now ready
       return { ok: false, stderr: 'Error response from daemon: remove: volume is in use - [abc]' };
     };
-    await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-777', runner);
+    vi.useFakeTimers();
+    try {
+      const pending = ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-777', runner);
+      await vi.runAllTimersAsync();
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
     expect(runner.removeCalls).toEqual([taskVol]); // tried once, then waited + reused
     expect(runner.createCalls).toEqual([]); // NOT recreated — reused the sibling's volume
   });
@@ -638,13 +652,21 @@ describe('ensureTaskAuthVolumes', () => {
       );
   });
 
-  it('throws when volumeCreate fails', async () => {
-    const runner = makeRunner();
-    runner.volumeCreate = async () => ({ ok: false, stderr: 'no space' });
-    await expect(ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-666', runner)).rejects.toThrow(
-      /Failed to create task auth volume .*: no space/,
-    );
-  });
+  it.each([true, false])(
+    'classifies task auth volume creation failure with timedOut=%s',
+    async (timedOut) => {
+      const runner = makeRunner();
+      const output = randomBytes(16).toString('hex');
+      runner.volumeCreate = async () => ({ ok: false, stderr: output, timedOut });
+      const result = await ensureTaskAuthVolumes(ctx('abc', 'codex'), 'task-666', runner).catch(
+        (err: Error) => err,
+      );
+      expect(result).toBeInstanceOf(Error);
+      expect(String(result)).not.toContain(output);
+      expect(String(result)).toContain('task auth volume');
+      expect(String(result)).toContain(timedOut ? 'timed out' : 'failed');
+    },
+  );
 
   it('throws when copy helper exits non-zero', async () => {
     const runner = makeRunner({

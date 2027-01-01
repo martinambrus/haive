@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { ideRunnerName, ideUserDataVolumeName, volumeName } from '@haive/shared';
+import { defaultDockerRunner } from '../src/sandbox/docker-runner.js';
 import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 import { ensureIdeVolumes, killTaskIdeContainers } from '../src/sandbox/ide-runner.js';
 
@@ -42,10 +43,10 @@ vi.mock('../src/sandbox/docker-runner.js', async (original) => ({
   defaultDockerRunner: {
     volumeExists: h.exists,
     volumeLabel: h.label,
-    volumeCreate: async (name: string) => {
+    volumeCreate: vi.fn(async (name: string) => {
       h.volumes.set(name, null);
-      return { ok: true };
-    },
+      return { ok: true, stderr: '' };
+    }),
     volumeRemove: h.remove,
     run: h.run,
   },
@@ -67,6 +68,24 @@ beforeEach(() => {
   h.warn.mockClear();
   h.run.mockClear();
 });
+
+it.each([true, false])(
+  'classifies IDE volume creation failure with timedOut=%s',
+  async (timedOut) => {
+    const output = randomBytes(16).toString('hex');
+    vi.mocked(defaultDockerRunner.volumeCreate).mockResolvedValueOnce({
+      ok: false,
+      stderr: output,
+      timedOut,
+    });
+    const result = await ensure(task).catch((err: Error) => err);
+    expect(result).toBeInstanceOf(Error);
+    expect(String(result)).not.toContain(output);
+    expect(String(result)).toContain('IDE volume');
+    expect(String(result)).toContain(timedOut ? 'timed out' : 'failed');
+    expect(h.run).not.toHaveBeenCalled();
+  },
+);
 
 it('prepares different user data for tasks sharing all twelve legacy digits', async () => {
   const first = await ensure(task);

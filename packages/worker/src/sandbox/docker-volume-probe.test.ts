@@ -99,6 +99,14 @@ it('strict volume probe throws on a timeout', async () => {
   expect(await result).toBe(true);
 });
 
+it('reports a volume creation timeout', async () => {
+  vi.useFakeTimers();
+  respond(null, '', undefined, true);
+  const result = defaultDockerRunner.volumeCreate('copy');
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(await result).toMatchObject({ ok: false, timedOut: true });
+});
+
 it('best-effort volume callers keep false on inspect failure', async () => {
   respond(1);
   expect(await defaultDockerRunner.volumeExists('copy')).toBe(false);
