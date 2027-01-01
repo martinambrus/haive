@@ -466,12 +466,25 @@ The CANCEL teardown releases the task's `merge_dir_claims` rows once `cleanupTas
 
 After terminal reap and a clean sandbox listing, Cancel removes the task's worktrees
 before reporting surviving merges. A staged no-change cleanup still defers its integration
-directory until the backup check. `releaseDagWorktrees` reads only this task's issue rows.
-A first checkout that reused an existing branch or worktree records `dag_issue.worktree_reused`
-before publishing its paths. Cancel keeps those resources, shared paths and locked or changed
-checkouts. It discards uncommitted issue edits and uses the integration branch's safe deletion
-policy (`git branch -d`). Each `dag_issue.worktree_cleanup` event records the directory and
-branch results separately. A failed removal leaves the branch alone and does not prevent
+directory until the backup check.
+
+Before `git worktree add`, the DAG executor commits `dag_issue.worktree_create` under the
+step fence with the issue key, branch, path, whether Git must create the branch, and the
+empty directory's device, inode and birth time. It records `dag_issue.worktree_created`
+after a successful add. Creation and task-end cleanup take turns per path in the single
+worker. If Cancel wins the publication fence, cleanup can still find the checkout by intent.
+
+`releaseDagWorktrees` matches this task's issue rows and events by branch across restarts
+and replacement plans. It keeps and reports legacy rows without intent, adopted worktrees,
+changed or locked checkouts and paths another task still holds. Completed tasks and cancelled
+tasks with `task.cancel_finished` release their paths. A matching directory and branch
+registration corroborate an interrupted add. Only a successful creation record permits
+finishing removal without a gitfile or deleting a branch after the directory is gone.
+Cancel discards edits in owned issue trees, prunes stale registrations even after an
+interrupted removal and uses `git branch -d` only for branches this task created.
+A recorded removal protects replacements on redelivery. Each `dag_issue.worktree_cleanup`
+event records directory and branch results separately. Removal failures report the path,
+error class and available code. A failed removal leaves the branch alone and does not prevent
 `task.cancel_finished`. Completion retries clean issue directories left behind by a failed
 level removal and leaves branch decisions to workflow cleanup. Stop keeps everything for Retry.
 
@@ -766,10 +779,10 @@ that a reviewer's run was read, is owned the same way (`ownedIssueWrite`): a Ret
 failed issues, and a pass reading that level from before would otherwise fail, accept, split or charge
 one of them again. An advisor's decision and its effect are one such write, and so is a run marked read
 with the resolution it decides, or a `fix_required` one with the fix coder it sends: a run read without
-either reaches the next pass as a stalled review instead of the reply it carries. Left
-unfenced: an issue's worktree paths and its coder claim (deterministic, or guarded on `pending`), the
-step's learned timeout (evidence meant to outlive a Retry), and writes to a pass's own runs. A level's
-worktrees are removed only after its checkpoint (a claim batch's after it settles, where `dag-reset.ts`
+either reaches the next pass as a stalled review instead of the reply it carries. After setup,
+`ownedIssueWrite` publishes the worktree paths. The coder claim (guarded on `pending`), the
+step's learned timeout (evidence meant to outlive a Retry) and writes to a pass's own runs
+remain unfenced. The executor removes level worktrees only after checkpointing (a claim batch's after it settles, where `dag-reset.ts`
 already drops the path of a settled issue it reopens), so a refused pass removes nothing; the pass that
 finds every level checkpointed removes what a pass that died in between left.
 The `waiting_cli` hand-off runs outside any pass, so it parks in
@@ -1086,7 +1099,8 @@ statement scans them, each hold one row and want the other's (40P01). `lockStepR
 every other writer but not with the KEY SHARE a pass's run insert holds on the row (a FOR UPDATE would). The takers are
 `resetRowsForRerun` (the whole task), `retryTaskAtStep`, a Stop (`supersedeLiveRuns`), `settleActiveSteps`,
 `reofferParkedSteps` (its parked rows), the loop Resume, `retry_ai`, Skip and a CLI switch when a row is left
-active (`lockRowsForMove`: the sweep, the batch, then the DAG reset, before the clicked row is written), the cancel core below, and on the worker `resetStepAndDownstream` (its reset rows) and `foldOtherTaskParks` (its
+active (`lockRowsForMove`: the sweep, the batch, then the DAG reset, before the clicked row is written), the cancel core below, and on the worker
+`markTaskCancelled` (the whole task), `resetStepAndDownstream` (its reset rows) and `foldOtherTaskParks` (its
 parked rows, in a transaction opened only when a plain read finds one). The CANCEL job's step sweep takes its
 open rows through `lockStepRows` in a short transaction of its own, then runs the same UPDATE; no task row is
 held there, since `markTaskCancelled` committed before it. The batch goes behind the transaction's sweeps of
