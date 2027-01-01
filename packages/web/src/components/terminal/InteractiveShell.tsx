@@ -30,6 +30,7 @@ interface InteractiveShellProps {
   /** Required for repo scope. */
   repositoryId?: string;
   cliProviderId: string;
+  onProviderDisabled?: () => void;
   fill?: boolean;
 }
 
@@ -50,7 +51,7 @@ function parseWorkdirMismatch(value: unknown): WorkdirMismatch | null {
 }
 
 export function InteractiveShell(props: InteractiveShellProps) {
-  const { cliProviderId, fill = false } = props;
+  const { cliProviderId, onProviderDisabled, fill = false } = props;
   const scope = props.scope ?? 'task';
   const scopeId = scope === 'repo' ? props.repositoryId : props.taskId;
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -286,6 +287,7 @@ export function InteractiveShell(props: InteractiveShellProps) {
     ws.onclose = (ev) => {
       if (disposed) return;
       if (ev.code === TERMINAL_CLOSE_CODES.REPOSITORY_REBUILT) setRepositoryRebuilt(true);
+      if (ev.code === TERMINAL_CLOSE_CODES.PROVIDER_DISABLED) onProviderDisabled?.();
       const refusal = terminalRefusalMessage(ev.code);
       if (refusal) {
         setState('error');
@@ -331,7 +333,7 @@ export function InteractiveShell(props: InteractiveShellProps) {
       }
       term.dispose();
     };
-  }, [scope, scopeId, cliProviderId, attachCopy, cliClipboard, connectNonce]);
+  }, [scope, scopeId, cliProviderId, onProviderDisabled, attachCopy, cliClipboard, connectNonce]);
 
   function restartShell() {
     setConfirmRestart(false);

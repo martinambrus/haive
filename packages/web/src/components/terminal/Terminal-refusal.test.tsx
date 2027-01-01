@@ -175,3 +175,18 @@ it('drops the previous container name while switching and after a refused switch
   expect(screen.getByText('error')).toBeTruthy();
   expect(screen.queryByText('first-shell')).toBeNull();
 });
+
+it('reports a disabled provider only for the current socket and only by close code', () => {
+  const refresh = vi.fn();
+  const shell = (id: string) => (
+    <InteractiveShell taskId="task" cliProviderId={id} onProviderDisabled={refresh} />
+  );
+  const view = render(shell('first'));
+  view.rerender(shell('second'));
+  act(() => FakeWebSocket.instances[0]!.onclose?.({ code: 4425, reason: '' }));
+  act(() => FakeWebSocket.instances[1]!.onclose?.({ code: 1011, reason: 'provider disabled' }));
+  expect(refresh).not.toHaveBeenCalled();
+  view.rerender(shell('third'));
+  act(() => FakeWebSocket.instances[2]!.onclose?.({ code: 4425, reason: '' }));
+  expect(refresh).toHaveBeenCalledOnce();
+});

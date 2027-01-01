@@ -910,7 +910,7 @@ export default function TaskDetailPage() {
     message: string;
   } | null>(null);
   const [providers, setProviders] = useState<CliProvider[]>([]);
-  const [terminalCliProviderId, setTerminalCliProviderId] = useState<string | null>(null);
+  const [terminalPick, setTerminalPick] = useState<string | null>(null);
   const [defaultCliProviderId, setDefaultCliProviderId] = useState<string | null>(null);
   const [stepProviderBusy, setStepProviderBusy] = useState<string | null>(null);
   const [stepProviderError, setStepProviderError] = useState<{
@@ -1407,40 +1407,43 @@ export default function TaskDetailPage() {
     setHistoryStepToFocus(null);
   }, [historyStepToFocus, tab]);
 
-  useEffect(() => {
-    api
+  const providerRequest = useRef(0);
+  const refreshProviders = useCallback(() => {
+    const request = ++providerRequest.current;
+    void api
       .get<CliProvidersResponse>('/cli-providers')
       .then((data) => {
-        setProviders(data.providers);
+        // A slow picker request can predate a refusal that already refreshed the list.
+        if (request !== providerRequest.current) return;
+        setProviders((prev) => keepUnchangedRows(prev, data.providers));
         setDefaultCliProviderId(data.defaultProviderId ?? null);
+        setTerminalPick((id) => (data.providers.some((p) => p.id === id && p.enabled) ? id : null));
       })
-      .catch(() => setProviders([]));
+      // A transient failure must not tear down an attached shell.
+      .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    refreshProviders();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') refreshProviders();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      providerRequest.current++;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [refreshProviders]);
 
   // Default terminal CLI to the task's bound provider when enabled, else the server
   // default. User can switch via the dropdown above the shell.
   //
-  // The list and task arrive independently. Only a user pick is sticky; an automatic
+  // The list and task arrive independently. Only a still-enabled user pick is sticky; an automatic
   // selection follows the task's provider once it arrives, else the server default.
-  const terminalCliPickedRef = useRef(false);
-  useEffect(() => {
-    if (terminalCliPickedRef.current) return;
-    const taskProvider = task?.cliProviderId ?? null;
-    if (taskProvider && providers.some((p) => p.id === taskProvider && p.enabled)) {
-      setTerminalCliProviderId(taskProvider);
-      return;
-    }
-    setTerminalCliProviderId(
-      providers.some((p) => p.id === defaultCliProviderId && p.enabled)
-        ? defaultCliProviderId
-        : null,
-    );
-  }, [providers, task?.cliProviderId, defaultCliProviderId]);
-
-  const selectTerminalCliProvider = useCallback((nextId: string) => {
-    terminalCliPickedRef.current = true;
-    setTerminalCliProviderId(nextId);
-  }, []);
+  const terminalCliProviderId =
+    [terminalPick, task?.cliProviderId, defaultCliProviderId].find((id) =>
+      providers.some((p) => p.id === id && p.enabled),
+    ) ?? null;
 
   // The single step (if any) currently blocked on user input. Its focused-and-
   // visible time is tracked as "user active time"; everything else pauses.
@@ -2785,7 +2788,8 @@ export default function TaskDetailPage() {
           repositoryName={task.repository?.name ?? null}
           providers={providers}
           selectedCliProviderId={terminalCliProviderId}
-          onSelectCliProvider={selectTerminalCliProvider}
+          onSelectCliProvider={setTerminalPick}
+          refreshProviders={refreshProviders}
         />
       )}
 
@@ -3103,6 +3107,7 @@ interface TerminalTabProps {
   providers: CliProvider[];
   selectedCliProviderId: string | null;
   onSelectCliProvider: (id: string) => void;
+  refreshProviders: () => void;
 }
 
 function TerminalTab({
@@ -3114,7 +3119,11 @@ function TerminalTab({
   providers,
   selectedCliProviderId,
   onSelectCliProvider,
+  refreshProviders,
 }: TerminalTabProps) {
+  useEffect(() => {
+    refreshProviders();
+  }, [refreshProviders]);
   const usableProviders = providers.filter((p) => p.enabled);
 
   if (disabled) {
@@ -3148,6 +3157,7 @@ function TerminalTab({
           CLI environment
           <select
             value={selectedCliProviderId ?? ''}
+            onPointerDown={refreshProviders}
             onChange={(e) => onSelectCliProvider(e.target.value)}
             className="rounded border border-neutral-700 bg-neutral-900 px-2 py-1 text-sm text-neutral-100"
           >
@@ -3164,7 +3174,11 @@ function TerminalTab({
         </span>
       </div>
       {selectedCliProviderId && usableProviders.some((p) => p.id === selectedCliProviderId) && (
-        <InteractiveShell taskId={taskId} cliProviderId={selectedCliProviderId} />
+        <InteractiveShell
+          taskId={taskId}
+          cliProviderId={selectedCliProviderId}
+          onProviderDisabled={refreshProviders}
+        />
       )}
     </div>
   );

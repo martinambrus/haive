@@ -1290,7 +1290,11 @@ files remain outside the observation.
 
 A task or repository shell uses the provider named in its WebSocket URL; it need not be the
 task's configured CLI. The task page initially selects that CLI only when enabled, otherwise
-the server's enabled default, and offers enabled providers only. Opening a shell checks
+the server's enabled default, and offers enabled providers only. It refreshes the list on
+opening the Terminal tab, pressing the picker, returning to the browser tab and receiving a
+provider-disabled close. An enabled manual choice survives a refresh. A disabled or deleted
+choice falls back to the same initial selection rule. Each connection clears the previous
+container name until the new shell identifies itself. Opening a shell checks
 provider ownership before eligibility. A disabled provider is refused with
 `TERMINAL_CLOSE_CODES.PROVIDER_DISABLED` (4425), mapped by both terminal clients to
 "The CLI provider is disabled. Enable it before opening a terminal." The worker also checks

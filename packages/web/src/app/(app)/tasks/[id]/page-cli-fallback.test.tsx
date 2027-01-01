@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import TaskDetailPage from './page';
 import { refreshUsageWindow } from '@/lib/use-usage-window';
 import {
   buttons,
+  controls,
   createRenderer,
   findAll,
   fire,
@@ -39,8 +40,16 @@ vi.mock('@/components/terminal/BrowserVncPanel', () => ({ BrowserVncPanel: () =>
 vi.mock('@/components/terminal/BrowserDirectPanel', () => ({ BrowserDirectPanel: () => null }));
 vi.mock('@/components/terminal/DatabaseAccessPanel', () => ({ DatabaseAccessPanel: () => null }));
 vi.mock('@/components/terminal/InteractiveShell', () => ({
-  InteractiveShell: ({ cliProviderId }: { cliProviderId: string }) => (
-    <div data-shell-provider={cliProviderId} />
+  InteractiveShell: ({
+    cliProviderId,
+    onProviderDisabled,
+  }: {
+    cliProviderId: string;
+    onProviderDisabled?: () => void;
+  }) => (
+    <button data-shell-provider={cliProviderId} onClick={() => onProviderDisabled?.()}>
+      Refuse provider
+    </button>
   ),
   ShellUnavailable: () => null,
 }));
@@ -50,6 +59,7 @@ const net = vi.hoisted(() => ({
   providers: null as unknown[] | null,
   defaultProviderId: null as string | null,
   usageStatus: 'ok',
+  delayProviders: null as Promise<void> | null,
 }));
 
 const NOW = '2026-10-15T09:00:00.000Z';
@@ -138,13 +148,15 @@ async function fakeFetch(input: unknown) {
   const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
   if (path === '/tasks/t1') return json(structuredClone(net.detail));
   if (path === '/cli-providers') {
-    return json({
+    const response = json({
       defaultProviderId: net.defaultProviderId,
       providers: net.providers ?? [
         providerRow('p-claude', 'claude-code', 'Claude'),
         providerRow('p-codex', 'codex', 'Codex'),
       ],
     });
+    if (net.delayProviders) await net.delayProviders;
+    return response;
   }
   if (path === '/usage-window') {
     return json({ snapshots: [snapshot('p-claude', 'claude-code'), snapshot('p-codex', 'codex')] });
@@ -401,6 +413,76 @@ it('does not open a terminal when the task-bound provider is the only provider a
   } finally {
     net.providers = null;
   }
+});
+
+describe('terminal provider refresh', () => {
+  const first = providerRow('first', 'codex', 'First');
+  const second = providerRow('second', 'codex', 'Second');
+  const picker = (view: Renderer) => controls(view.tree(), 'cli environment')[0]!;
+
+  async function openTerminal() {
+    net.providers = [first, second];
+    net.defaultProviderId = first.id;
+    const view = await mount({ type: 'onboarding', cliProviderId: first.id });
+    fire.click(buttons(view.tree(), 'terminal')[0]!);
+    await view.flush();
+    await view.flush();
+    fire.type(picker(view), second.id);
+    await view.flush();
+    expect(picker(view).props.value).toBe(second.id);
+    return view;
+  }
+
+  afterEach(() => {
+    net.providers = null;
+    net.defaultProviderId = null;
+    net.delayProviders = null;
+    vi.stubGlobal('document', eventTarget());
+  });
+
+  it.each(['visibility', 'picker', 'refusal'])(
+    'replaces a disabled manual pick on %s',
+    async (trigger) => {
+      const doc = Object.assign(new EventTarget(), { visibilityState: 'visible', cookie: '' });
+      vi.stubGlobal('document', doc);
+      const view = await openTerminal();
+      net.providers = [first, { ...second, enabled: false }];
+      if (trigger === 'visibility') doc.dispatchEvent(new Event('visibilitychange'));
+      if (trigger === 'picker') (picker(view).props.onPointerDown as () => void)?.();
+      if (trigger === 'refusal') fire.click(buttons(view.tree(), 'refuse provider')[0]!);
+      await view.flush();
+      expect(findAll(picker(view), (h) => h.tag === 'option').map((h) => h.props.value)).toEqual([
+        first.id,
+      ]);
+      expect(picker(view).props.value).toBe(first.id);
+      expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] === first.id)).toHaveLength(
+        1,
+      );
+    },
+  );
+
+  it('keeps an enabled manual pick when the provider list changes', async () => {
+    const view = await openTerminal();
+    net.providers = [{ ...first, label: 'Renamed' }, second];
+    (picker(view).props.onPointerDown as () => void)?.();
+    await view.flush();
+    expect(picker(view).props.value).toBe(second.id);
+    expect(textOf(picker(view))).toContain('Renamed');
+  });
+
+  it('ignores a stale list that arrives after a refusal refresh', async () => {
+    const view = await openTerminal();
+    const delayed = Promise.withResolvers<void>();
+    net.delayProviders = delayed.promise;
+    (picker(view).props.onPointerDown as () => void)?.();
+    net.delayProviders = null;
+    net.providers = [first];
+    fire.click(buttons(view.tree(), 'refuse provider')[0]!);
+    await view.flush();
+    delayed.resolve();
+    await view.flush();
+    expect(textOf(picker(view))).not.toContain('Second');
+  });
 });
 
 const REMOVED_ROUND_CLI =
