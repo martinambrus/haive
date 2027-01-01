@@ -626,9 +626,8 @@ function primaryRecovery(
         title: BIZ_REQ_RERUN_TITLE,
       };
   }
-  // Same rule as the card: never resume a step the run has moved past. This path can target a
-  // non-frontier row — the caller picks the FIRST failed step while the frontier is the LAST —
-  // so it needs its own guard rather than inheriting the card's.
+  // Like the card, never resume a step the run has moved past. An active or parked
+  // step can put the frontier beyond even the latest failed row.
   const isPast = frontier != null && isBeforeFrontier(failedStep, frontier);
   if (!isPast && isResumableStep(failedStep))
     return {
@@ -1914,7 +1913,7 @@ export default function TaskDetailPage() {
   // stalls on the still-failed step without re-executing it. Fall back to the
   // task-level retry only when nothing is marked failed (e.g. an orchestrator-
   // level failure before any step ran).
-  const failedStep = steps.find((s) => s.status === 'failed');
+  const failedStep = steps.findLast((s) => s.status === 'failed');
   // Mirror the failed step's own primary button (primaryRecovery) instead of hardcoding
   // `retry`: on a multi-pass step that is Resume, so the header no longer discards passes
   // the CLIs already delivered.
@@ -1924,7 +1923,7 @@ export default function TaskDetailPage() {
   const currentStep =
     steps.findLast(
       (s) => s.status === 'waiting_form' || s.status === 'running' || s.status === 'waiting_cli',
-    ) ?? steps.findLast((s) => s.status === 'failed');
+    ) ?? failedStep;
 
   // Fixed-header badge text. Served by the API (derived from the task's own current-step
   // pointer, with the rejection-round / in-place-pass suffix already applied) and rendered
