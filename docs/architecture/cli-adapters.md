@@ -170,7 +170,8 @@ ChatGPT login, and a run with no key refuses. `CODEX_API_KEY` with `openai_base_
 the app-server ignores `CODEX_API_KEY` and sends a stored ChatGPT login to the gateway. A row whose
 `cliArgs` set `model_provider` keeps its own. Only a routed row's Test sends a request through
 the gateway. With an explicit provider or no base URL, Test uses `codex login status`, the UI
-offers Log in when needed and the row remains eligible for a ChatGPT usage window.
+offers Log in when needed and the row remains eligible for a ChatGPT usage window. Such a row's
+runs use a stored ChatGPT login if there is one, as any other unrouted Codex run does.
 Haive also skips gateway routing for Codex run by hand in the web terminal and for a base URL
 that an older version stored as a secret.
 
