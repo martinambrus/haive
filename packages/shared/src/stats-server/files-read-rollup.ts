@@ -113,6 +113,7 @@ export async function rollupFilesRead(
       (count(*) filter (where ${weighted}))::int as weighted,
       ${sumOver(observable, fileReadsPart('fileReads', 'reads'))} as file_reads,
       ${sumOver(observable, fileReadsPart('fileReads', 'chars'))} as file_chars,
+      ${sumOver(weighted, fileReadsPart('fileReads', 'reads'))} as weighted_file_reads,
       ${sumOver(weighted, fileReadsPart('fileReads', 'weightedChars'))} as weighted_chars,
       ${sumOver(observable, numOr0(sql`(${reads} -> 'overflow' -> 'omitted')`))} as overflow_omitted,
       (count(*) filter (where ${observable}
@@ -165,6 +166,7 @@ export async function rollupFilesRead(
     weighted: num(r.weighted),
     fileReads: num(r.file_reads),
     fileChars: num(r.file_chars),
+    weightedFileReads: num(r.weighted_file_reads),
     weightedChars: num(r.weighted_chars),
     overflowOmitted: num(r.overflow_omitted),
     overflowRuns: num(r.overflow_runs),

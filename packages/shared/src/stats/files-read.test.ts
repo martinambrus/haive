@@ -19,6 +19,7 @@ function group(over: Partial<FilesReadGroupRow> = {}): FilesReadGroupRow {
     weighted: 0,
     fileReads: 0,
     fileChars: 0,
+    weightedFileReads: 0,
     weightedChars: 0,
     overflowOmitted: 0,
     overflowRuns: 0,
@@ -64,6 +65,7 @@ const weightedGroup = (w: number, over: Partial<FilesReadGroupRow> = {}) =>
     weighted: w,
     fileReads: 10,
     fileChars: 1000,
+    weightedFileReads: 10,
     weightedChars: 800,
     ...over,
   });
@@ -156,6 +158,38 @@ describe('buildFilesRead estimates and shares', () => {
 });
 
 describe('buildFilesRead unknown weight', () => {
+  it('withholds the headline when all reads came from runs without a known weight', () => {
+    const out = buildFilesRead(
+      rollup(
+        [],
+        [
+          group({ runs: 36, recorded: 36, observable: 36, weighted: 36 }),
+          group({
+            provider: 'codex',
+            runs: 31,
+            recorded: 31,
+            observable: 31,
+            fileReads: 69,
+            fileChars: 353_368,
+          }),
+        ],
+      ),
+    );
+    expect(out.coverage).toMatchObject({ weighted: 36, observable: 67 });
+    expect(out.totals).toEqual({ fileReads: 69, fileChars: 353_368, estimatedTokens: null });
+  });
+
+  it('keeps a genuine zero for a weighted read alongside unweighted reads in the same group', () => {
+    const g = weightedGroup(1, {
+      runs: 2,
+      recorded: 2,
+      observable: 2,
+      weightedFileReads: 1,
+      weightedChars: 0,
+    });
+    expect(buildFilesRead(rollup([], [g])).totals.estimatedTokens).toBe(0);
+  });
+
   it('gives dashes, not zeros, when no run has a known weight', () => {
     const g = group({
       runs: 3,

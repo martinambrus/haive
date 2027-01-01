@@ -67,7 +67,8 @@ export interface FilesReadGroupRow {
   /** Over `observable`: `fileReads.reads` and `.chars`. */
   fileReads: number;
   fileChars: number;
-  /** Over `weighted`: `fileReads.weightedChars`. */
+  /** Over `weighted`: `fileReads.reads` and `.weightedChars`. */
+  weightedFileReads: number;
   weightedChars: number;
   /** Over `observable`: `overflow.omitted` (paths one run left off its list), and the runs that had any. */
   overflowOmitted: number;
@@ -264,6 +265,9 @@ export function buildFilesRead(
   const multiWeighted = sum((g) => g.multiFileWeightedChars);
   const fileReads = sum((g) => g.fileReads);
   const fileChars = sum((g) => g.fileChars);
+  // A read can spend zero turns in context, so only the read count tells us whether
+  // the weighted runs cover any of the reads beside the headline estimate.
+  const onlyUnweightedReads = fileReads > 0 && !groups.some((g) => g.weightedFileReads > 0);
   const rowSum = (pick: (r: FilesReadPathRow) => number | null): number =>
     ranked.reduce((acc, r) => acc + (pick(r) ?? 0), 0);
 
@@ -330,7 +334,7 @@ export function buildFilesRead(
 
   return {
     coverage: { ...coverage, byProvider },
-    totals: { fileReads, fileChars, estimatedTokens: estimate(T) },
+    totals: { fileReads, fileChars, estimatedTokens: onlyUnweightedReads ? null : estimate(T) },
     files: {
       rows: fileRows,
       count: rollup.paths.count,
