@@ -2065,7 +2065,7 @@ status: DONE #1940 (merged 2026-12-31T21:05:03Z, 0406b0454; TASKS_02, T1031u: a 
 
 ### T1032 · FNF[host-form-contract] · host form schema, renderer and server validation disagree in three places (+2)
 
-status: items 1-3 DONE, merged #1944 (686cbd29b, 2026-12-31T23:20:38Z) (TASKS_02@ACTIVIT21, T1032a; Codex build, Sonnet review, session fixes for four note bodies or labels that would show twice; install: libs, then api, worker, web) · item 4 [parked: design] 2026-12-31 by TASKS_02 (T1032b's audit-first Codex run stopped before any change: the browser's stricter required rule on the server would refuse working custom auto-submit presets, reproduced through apply: `00a-sync-base` `base` blank, `04-verify-environment` `selectedChecks` empty, `01-declare-deps` `runtimes` empty; recommendation: validate HUMAN submits strictly in the api (item 5) and keep worker auto-submit and presets on today's rule; resume with item 5) · items 5-6 open · filed 2026-12-31 by TASKS_01 from the T957 R14 review (triage form); each item checked in the code by TASKS_01. The R14 module form works around all three.
+status: items 1-3 DONE, merged #1944 (686cbd29b, 2026-12-31T23:20:38Z) (TASKS_02@ACTIVIT21, T1032a; Codex build, Sonnet review, session fixes for four note bodies or labels that would show twice; install: libs, then api, worker, web) · items 4+5 claimed by TASKS_02@ACTIVIT21 2027-01-01 (T1032b; owner decision 187: strict api validation of HUMAN submits, a 400 naming the field, automatic submits and presets unchanged; one PR with item 5) · item 4 was [parked: design] 2026-12-31 by TASKS_02 (T1032b's audit-first Codex run stopped before any change: the browser's stricter required rule on the server would refuse working custom auto-submit presets, reproduced through apply: `00a-sync-base` `base` blank, `04-verify-environment` `selectedChecks` empty, `01-declare-deps` `runtimes` empty; recommendation: validate HUMAN submits strictly in the api (item 5) and keep worker auto-submit and presets on today's rule; resume with item 5) · items 5-6 open · filed 2026-12-31 by TASKS_01 from the T957 R14 review (triage form); each item checked in the code by TASKS_01. The R14 module form works around all three.
 
 1. PRE-EXISTING, latent (no host form gates an accordion today). Server validation recurses into an accordion's leaves without testing the accordion's own `visibleWhen` (`packages/shared/src/step-engine/schemas.ts` ~:55-61); the browser validator does test it (`packages/web/src/components/form-validation.ts` ~:22). A required leaf with no `visibleWhen` of its own inside a hidden accordion passes the browser and then fails the step on the server. Fix: skip a hidden accordion's leaves in `processField` as the browser does, with a test on both validators.
 2. PRE-EXISTING, minor. A `note` field's `label` is never rendered, only its `body` (`packages/web/src/components/form-renderer.tsx` ~:567-579), so a step that puts a heading in the label shows a bare paragraph. Fix: render the label as the note's heading, or drop `label` from the note schema and move existing labels into bodies.
@@ -2118,6 +2118,26 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (f) A bare-key final report (`{verdict: ...}`) and a cut report behind an earlier config fence still leave the draft or nothing (the parked (c) and (e)). Minor.
 - (g) Benchmark native replay keeps the default selection, so replay and an opted-in 08c/08d step can disagree on a cut reply (`benchmark/native-replay.ts:33-35`; benchmark code is off limits). REGRESSION in parity, minor.
 - (h) `01e-external-kb-sync.ts:112` and `plan/_plan-prompt.ts:155` read `repaired` but keep the default selection. Minor.
+
+### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
+
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T1041 reviews, leftovers (a), (d), (e) · decided: owner decisions 189 and 190 (2027-01-01) · kind: fix · priority: P2
+
+- (189, T1041 (d)) Gate 2 keeps its default at Approve when 08b's tester report is incomplete: `testsOk` reads only `testsPassed` and `notRun` (`workflow/09-gate-2-verify-approval.ts` ~:1152). Decision: default Reject when 08b is incomplete, as gate 2 already does for 08c2.
+- (189, T1041 (e)) An unreadable 05 review records a stub with no findings, and gate 1 then defaults to Approve (`workflow/05-phase-0b5-spec-quality.ts` ~:851, `workflow/06-gate-1-spec-approval.ts` ~:434). Decision: default Reject when the last 05 review was a stub.
+- (190, T1041 (a)) A reviewer reply that is only a cut-off approval (`{"verdict":"APPROVE","findings":[`, no earlier report) is repaired into a clean approval through the loose fallback. Decision: the parser flags a repaired cut-off tail, and 08c, 08d and 05 treat that approval as incomplete, never as a clean approve. Starts after #1956 (T1041) merges: same parser file (`steps/_fenced-json.ts`).
+
+### T1043 · fix · T957 (37a): reap report entry rows nothing reads any more (deep-analysis module)
+
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R26 review leftover (37a) · decided: owner decision 191 (2027-01-01) · kind: fix · priority: P3
+
+Superseded and unpublished report revisions, and reports of tasks whose repository was deleted, stay in `deep_analysis_report_entries` (module `src/report/store.ts` ~:133, ~:157); no route serves them. Decision: a reaper that runs on each publish, never touches the published revision, and gets its own review.
+
+### T1044 · fix · T957 (32)(a): clear a finding whose file was removed (deep-analysis module)
+
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T08:56Z · filed: 2027-01-01T08:56Z by TASKS_02@ACTIVIT21 · found: T957 R13 review leftover (32)(a) · decided: owner decision 188 (2027-01-01) · kind: fix · priority: P2
+
+A finding whose file was deleted or renamed has no clearance path: `not-tracked` gives no location (module `src/verify/recheck.ts` ~:105-109), so the finding is carried into every later scan and triage never offers it. Decision: clear it with verdict `cleared`, reason `file removed` (git's tree is positive evidence).
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
