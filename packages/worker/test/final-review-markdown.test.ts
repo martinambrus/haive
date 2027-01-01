@@ -1,7 +1,34 @@
-import { describe, expect, it } from 'vitest';
-import { llmReviewMarkdown } from '../src/step-engine/steps/onboarding/11-final-review.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { normalizeContent, sha256Hex } from '@haive/shared';
+import type { StepContext } from '../src/step-engine/step-definition.js';
+import {
+  finalReviewStep,
+  llmReviewMarkdown,
+} from '../src/step-engine/steps/onboarding/11-final-review.js';
 
 const FALLBACK = '# fallback\n';
+
+it.each([
+  { source: 'template', llmOutput: undefined },
+  { source: 'llm', llmOutput: 'First line  \r\nNext line' },
+])('records the normalized hash of the $source review it wrote', async ({ llmOutput }) => {
+  const repoPath = await mkdtemp(path.join(tmpdir(), 'final-review-'));
+  onTestFinished(() => rm(repoPath, { recursive: true, force: true }));
+  const ctx = { repoPath, logger: { info: vi.fn() } } as unknown as StepContext;
+  const output = await finalReviewStep.apply(ctx, {
+    detected: { counts: { knowledgeBase: 1, skills: 1, agents: 1 }, findings: [] },
+    formValues: { acknowledged: true, reviewerNotes: 'Some notes  \r\nMore notes' },
+    llmOutput,
+    iteration: 0,
+    previousIterations: [],
+  });
+  const review = await readFile(path.join(repoPath, '.claude/onboarding-review.md'), 'utf8');
+  expect(normalizeContent(review)).not.toBe(review);
+  expect(output.reviewHash).toBe(sha256Hex(normalizeContent(review)));
+});
 
 describe('llmReviewMarkdown', () => {
   it('does not truncate a ```markdown-wrapped review that contains inner code blocks', () => {

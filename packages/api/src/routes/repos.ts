@@ -1217,9 +1217,8 @@ function onboardingResetDirs(haiveDirs: ReadonlySet<string>): {
   return { remove: [...remove], candidates };
 }
 
-/** The two onboarding steps that RECORD what they wrote. 07's apply output carries `wroteFiles`
- *  — the paths it actually wrote, skipped ones excluded — and 09_5's carries
- *  `written[].mirroredDirs` plus each skill's id. */
+/** 07's apply output carries `wroteFiles` for the paths it actually wrote, skipped ones
+ *  excluded. 09_5's carries `written[].mirroredDirs` plus each skill's id. */
 const AGENT_TARGETS_STEP_ID = '07-generate-files';
 const SKILL_MIRROR_STEP_ID = '09_5-skill-generation';
 /** `09_5b-skill-repair` CLEARS and rebuilds a failing skill's tree in the repo root, so 09_5's
@@ -1236,6 +1235,8 @@ const SKILL_MIRROR_STEP_ID = '09_5-skill-generation';
  *  out is that a skill a workflow generated is quarantined rather than removed: clutter, in the
  *  direction that loses nothing. */
 const SKILL_REPAIR_STEP_ID = '09_5b-skill-repair';
+const FINAL_REVIEW_STEP_ID = '11-final-review';
+const FINAL_REVIEW_PATH = '.claude/onboarding-review.md';
 /** `11d-skill-sync` mirrors skills during a WORKFLOW run, into that task's WORKTREE — so its
  *  record describes the repository root ONLY once the work was merged. `12-worktree-cleanup`
  *  records that verdict as `merged`, set on the `merge_remove` path and only when the merge
@@ -1257,6 +1258,7 @@ const PROVENANCE_STEP_IDS = [
   AGENT_TARGETS_STEP_ID,
   SKILL_MIRROR_STEP_ID,
   SKILL_REPAIR_STEP_ID,
+  FINAL_REVIEW_STEP_ID,
   ...WORKTREE_PAIR_STEP_IDS,
 ];
 
@@ -1675,6 +1677,15 @@ export function collectWrittenCliContent(
       // What a run of 07 before a Retry wrote, and the last one only skipped.
       const earlier = (step.output as { earlierWrites?: unknown } | null)?.earlierWrites;
       for (const [rel, hash] of Object.entries(hashTable(earlier))) claimPath(rel, hash);
+    } else if (step.stepId === FINAL_REVIEW_STEP_ID) {
+      // Each completed review replaces the file. Older outputs carry only an absolute path,
+      // which cannot prove the current bytes or preserve an earlier run's claim.
+      const hash = (step.output as { reviewHash?: unknown } | null)?.reviewHash;
+      if (typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) {
+        claimPath(FINAL_REVIEW_PATH, hash);
+      } else {
+        entries.delete(FINAL_REVIEW_PATH);
+      }
     } else if (step.stepId === WORKFLOW_SKILL_STEP_ID) {
       // Only for a task whose worktree was MERGED — until then these writes live in the
       // worktree and the repository root still holds what onboarding put there.

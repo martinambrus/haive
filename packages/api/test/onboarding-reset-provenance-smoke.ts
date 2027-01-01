@@ -24,7 +24,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { and, eq, isNull } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import { LEGACY_RTK_MD_BODY, LEGACY_RTK_MD_PATHS, SKILL_WRITES_EVENT, logger } from '@haive/shared';
+import {
+  LEGACY_RTK_MD_BODY,
+  LEGACY_RTK_MD_PATHS,
+  SKILL_WRITES_EVENT,
+  logger,
+  sha256Hex,
+} from '@haive/shared';
 import { initDatabase, getDb } from '../src/db.js';
 import { loadOnboardingTaskFacts, resolveOnboardingVerdict } from '../src/lib/onboarding-state.js';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
@@ -802,6 +808,20 @@ async function main(): Promise<void> {
     const editedRtk = `${LEGACY_RTK_MD_BODY}\nOur own note.\n`;
     await writeFile(join(rtkRoot, '.claude/RTK.md'), editedRtk, 'utf8');
 
+    const review = '.claude/onboarding-review.md';
+    const reviewBody = '# Final review\n';
+    const reviewPath = join(rtkRoot, review);
+    await writeFile(reviewPath, reviewBody);
+    await db.insert(schema.taskSteps).values({
+      taskId: rtkTaskId,
+      stepId: '11-final-review',
+      stepIndex: 15,
+      title: 'Final review',
+      status: 'done',
+      output: { reviewPath, reviewHash: sha256Hex(reviewBody) },
+      endedAt: AFTER_RESET,
+    });
+
     const rtkSteps = await loadProvenanceSteps(db, rtkRepoId, null);
     const rtkWritten = collectWrittenCliContent(rtkSteps, [], resolveMergedTasks(rtkSteps, null));
     const rtkReset = await resetOnboardingArtifacts(rtkRoot, {
@@ -814,6 +834,11 @@ async function main(): Promise<void> {
         (text) => text,
         () => null,
       );
+    check(
+      'the provenance query loads the completed final review for reset',
+      rtkReset.removed.includes(review) && (await present(review)) === null,
+      rtkReset.removed,
+    );
     check(
       'a legacy RTK.md still holding what 07 wrote is taken back',
       (await present('RTK.md')) === null && (await present('.gemini/RTK.md')) === null,
