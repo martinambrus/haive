@@ -266,10 +266,12 @@ it('aborts a blocked boot and releases the reservation after teardown', async ()
   expect(release).toHaveBeenCalledOnce();
 });
 
-it.each(['comparison', 'live', 'timeout', 'redirect'])(
+it.each(['comparison', 'live', 'timeout', 'redirect', 'missing export'])(
   'runs the shipped probe in %s mode and only takes the human tab for live visits',
   async (mode) => {
     const comparison = mode === 'comparison';
+    const missingExport = mode === 'missing export';
+    const timesOut = mode === 'timeout' || mode === 'redirect' || missingExport;
     const url = 'http://localhost:3000/install';
     const close = vi.fn(),
       recordHumanTab = vi.fn(),
@@ -302,14 +304,16 @@ it.each(['comparison', 'live', 'timeout', 'redirect'])(
         if (event === 'response') response = handler;
       },
       goto: async () => {
-        if (mode === 'timeout' || mode === 'redirect') {
+        if (timesOut) {
           response?.({ request: () => request, status: () => (mode === 'redirect' ? 302 : 200) });
           response?.({ request: () => ({ ...request, frame: () => ({}) }), status: () => 404 });
           response?.({
             request: () => ({ ...request, isNavigationRequest: () => false }),
             status: () => 502,
           });
-          throw new TimeoutError('Navigation timeout of 30000 ms exceeded');
+          const error = new TimeoutError('Navigation timeout of 30000 ms exceeded');
+          if (missingExport) error.name = 'TimeoutError';
+          throw error;
         }
         intercept?.({ ...request, method: () => 'POST' });
         intercept?.(request);
@@ -346,12 +350,12 @@ it.each(['comparison', 'live', 'timeout', 'redirect'])(
         console: { log, error: vi.fn() },
         require: (name: string) =>
           name === 'puppeteer-core'
-            ? { TimeoutError, connect: async () => browser }
+            ? { ...(missingExport ? {} : { TimeoutError }), connect: async () => browser }
             : { recordHumanTab },
       });
       return JSON.parse(log.mock.lastCall![0]);
     };
-    if (mode === 'timeout' || mode === 'redirect') {
+    if (timesOut) {
       expect(await run('/repos/task')).toMatchObject({
         navigation: 'timeout',
         httpStatus: mode === 'redirect' ? null : 200,

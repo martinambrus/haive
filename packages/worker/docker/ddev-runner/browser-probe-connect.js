@@ -106,7 +106,11 @@ async function run() {
         !resp.request().redirectChain().length &&
         page.url() === new URL(url).href;
     } catch (err) {
-      navigation = err instanceof puppeteer.TimeoutError ? 'timeout' : 'failed';
+      const timedOut =
+        typeof puppeteer.TimeoutError === 'function'
+          ? err instanceof puppeteer.TimeoutError
+          : err.name === 'TimeoutError';
+      navigation = timedOut ? 'timeout' : 'failed';
       if (navigation === 'timeout') httpStatus = documentStatus;
       // Keep the cause even when the page already filled the console error budget.
       consoleMessages.unshift({ level: 'error', text: 'Navigation failed: ' + err.message });
