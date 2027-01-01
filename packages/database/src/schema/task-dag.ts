@@ -229,6 +229,8 @@ export const taskDagIssues = pgTable(
       .$type<{ path: string; lines?: string; reason: string }[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
+    /** Integration merge commit; nullable for historical and unlanded issues. */
+    mergeCommit: text('merge_commit'),
   },
   (table) => [
     index('task_dag_issues_plan_id_idx').on(table.dagPlanId),

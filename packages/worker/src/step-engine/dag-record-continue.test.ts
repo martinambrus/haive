@@ -403,7 +403,11 @@ beforeEach(() => {
     .mockImplementation(async (_cwd, args) => ({
       ...success,
       code: args.includes('diff-tree') ? 1 : 0,
-      stdout: args.includes('show') ? `${String(args.at(-1)).split('--').at(-1)}: done` : '',
+      stdout: args.includes('rev-parse')
+        ? 'a'.repeat(40)
+        : args.includes('show')
+          ? `${String(args.at(-1)).split('--').at(-1)}: done`
+          : '',
     }));
   vi.mocked(openMerge)
     .mockReset()

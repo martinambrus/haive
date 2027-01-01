@@ -39,6 +39,7 @@ describe('partial DAG retry cursor', () => {
         level: 0,
         outcome: 'failed_unrecoverable',
         resolution: 'failed_unrecoverable',
+        mergeCommit: crypto.randomUUID().replaceAll('-', '').padEnd(40, '0'),
       });
       await expect(
         fake.db.transaction((tx) => resetDagCurrentLevelForRetry(tx as never, taskId, true)),
@@ -46,6 +47,7 @@ describe('partial DAG retry cursor', () => {
       expect(fake.rows(schema.taskDagIssues).find((r) => r.id === failed.id)).toMatchObject({
         outcome: 'pending',
         resolution: null,
+        mergeCommit: null,
       });
     },
   );

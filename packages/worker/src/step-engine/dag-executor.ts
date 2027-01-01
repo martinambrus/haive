@@ -842,6 +842,24 @@ async function putBackIssueProjections(m: MergeArgs, issue: DagIssueRow): Promis
   );
 }
 
+/** Read after Git commits, inside the success transaction. A failed read cannot leave
+ * a successful row without its receipt. Re-entry after hand-back uses the existing HEAD. */
+async function landedIssueHead(dir: string, branch: string): Promise<string> {
+  const result = await gitRun(dir, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  const head = result.stdout.trim();
+  if (result.code !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head))
+    throw new Error('Could not read the landed DAG issue commit.');
+  // --no-ff still succeeds without a commit for an incorporated branch. Accept a
+  // replay only while HEAD is that issue's merge, never another issue's later tip.
+  const [parent, target] = await Promise.all([
+    gitRun(dir, ['rev-parse', '--verify', `${head}^2`]),
+    gitRun(dir, ['rev-parse', '--verify', `${branch}^{commit}`]),
+  ]);
+  if (parent.code !== 0 || target.code !== 0 || parent.stdout.trim() !== target.stdout.trim())
+    throw new Error('DAG issue landing is not proven by the integration merge tip.');
+  return head;
+}
+
 /** Recreate the live conflict for `target` and dispatch one merge-fix agent into
  *  the integration worktree. Returns 'waiting' (agent in flight), 'halt', or, when
  *  the conflict no longer reproduces, the rest of the level merge's result. Shared
@@ -877,10 +895,15 @@ async function startConflictFix(
   if (opened.kind === 'merged') {
     // The conflict is gone (a branch merged since changed the integration branch): record it and
     // carry on with the rest of the level.
-    await ownedDagWrite(m.db, m.current.id, (tx) =>
+    await ownedDagWrite(m.db, m.current.id, async (tx) =>
       tx
         .update(schema.taskDagIssues)
-        .set({ mergeStatus: 'clean', mergedAt: new Date(), updatedAt: new Date() })
+        .set({
+          mergeStatus: 'clean',
+          mergeCommit: await landedIssueHead(m.integration.path, target.branchName!),
+          mergedAt: new Date(),
+          updatedAt: new Date(),
+        })
         .where(eq(schema.taskDagIssues.id, target.id)),
     );
     target.mergeStatus = 'clean';
@@ -1135,10 +1158,15 @@ async function runLevelMerge(
         runFinishedCleanly(inv) &&
         (await completeMergeHostSide(integration.path, gitEnv, target.branchName!));
       if (committed) {
-        await ownedDagWrite(db, m.current.id, (tx) =>
+        await ownedDagWrite(db, m.current.id, async (tx) =>
           tx
             .update(schema.taskDagIssues)
-            .set({ mergeStatus: 'resolved', mergedAt: new Date(), updatedAt: new Date() })
+            .set({
+              mergeStatus: 'resolved',
+              mergeCommit: await landedIssueHead(integration.path, target.branchName!),
+              mergedAt: new Date(),
+              updatedAt: new Date(),
+            })
             .where(eq(schema.taskDagIssues.id, target.id)),
         );
         target.mergeStatus = 'resolved';
@@ -1193,10 +1221,15 @@ async function runLevelMerge(
     const opened = await openMerge(integration.path, issue.branchName!, ['--no-edit'], gitEnv);
     if (opened.kind === 'refused') return haltRefused(m, issue.branchName!, opened.detail);
     if (opened.kind === 'merged') {
-      await ownedDagWrite(db, m.current.id, (tx) =>
+      await ownedDagWrite(db, m.current.id, async (tx) =>
         tx
           .update(schema.taskDagIssues)
-          .set({ mergeStatus: 'clean', mergedAt: new Date(), updatedAt: new Date() })
+          .set({
+            mergeStatus: 'clean',
+            mergeCommit: await landedIssueHead(integration.path, issue.branchName!),
+            mergedAt: new Date(),
+            updatedAt: new Date(),
+          })
           .where(eq(schema.taskDagIssues.id, issue.id)),
       );
       issue.mergeStatus = 'clean';
