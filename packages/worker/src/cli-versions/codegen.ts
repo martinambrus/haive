@@ -76,9 +76,10 @@ export function buildProviderInstallLines(
       `RUN test "$(uname -s)/$(uname -m)" = 'Linux/x86_64' || ` +
         `{ echo 'Native artifact requires Linux x86_64' >&2; exit 1; }`,
     );
+    // Allow slow links 25 minutes for the large payload within the worker's 30-minute build limit.
     lines.push(
       `RUN mkdir -p ${quote(install.installDir)} && ` +
-        `curl -fsSL --max-time 300 ${quote(install.url)} -o ${quote(payload)} && ` +
+        `curl -fsSL --max-time 1500 ${quote(install.url)} -o ${quote(payload)} && ` +
         `printf '%s\\n' ${quote(`${install.sha256}  ${payload}`)} | sha256sum -c - && ` +
         `test "$(stat -c %s ${quote(payload)})" = ${quote(String(install.size))} && ` +
         `chmod 0755 ${quote(payload)} && ` +
