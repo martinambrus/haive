@@ -73,11 +73,29 @@ function fixture() {
   const tables: Record<string, PgTable> = {};
   for (const [name, table] of Object.entries(schema)) if (is(table, PgTable)) tables[name] = table;
   const fake = createFakeDb(tables);
+  const withGenerationDefault = (handle: Pick<typeof fake.db, 'insert'>) => {
+    const insert = handle.insert;
+    vi.spyOn(handle, 'insert').mockImplementation((table) => {
+      const builder = insert(table);
+      if (table === schema.taskSteps) {
+        const values = builder.values;
+        builder.values = (rows) =>
+          values(
+            Array.isArray(rows)
+              ? rows.map((row) => ({ rerunGeneration: 0, ...row }))
+              : { rerunGeneration: 0, ...rows },
+          );
+      }
+      return builder;
+    });
+  };
+  withGenerationDefault(fake.db);
   // This fixture never seeds releases. Substitute the empty-ledger read on the
   // transaction handle too; createFakeDb makes a fresh query API for each transaction.
   const transaction = fake.db.transaction;
   vi.spyOn(fake.db, 'transaction').mockImplementation((work) =>
     transaction(async (tx) => {
+      withGenerationDefault(tx);
       vi.spyOn(tx.query.taskClaimReleases!, 'findFirst').mockImplementation(async () => {
         expect(fake.rows(schema.taskClaimReleases)).toEqual([]);
         return undefined;
@@ -122,18 +140,6 @@ function fixture() {
     round: 0,
     status: 'done',
     rerunGeneration: 0,
-  });
-  // PostgreSQL supplies this default when the runner creates the next row; the fake does not.
-  fake.insert(schema.taskSteps, {
-    taskId: TASK,
-    stepId: G3,
-    round: 1,
-    status: 'pending',
-    rerunGeneration: 0,
-    runSeq: 7,
-    stepIndex: 10,
-    idleMs: 0,
-    iterationCount: 0,
   });
   fake.insert(schema.taskSteps, {
     taskId: TASK,
@@ -298,6 +304,9 @@ describe('deferred QA approval through the following gate 3', () => {
       expect(t.fake.rows(schema.taskEvents).filter((e) => e.eventType === 'insight.check')).toEqual(
         [],
       );
+      expect(
+        t.fake.rows(schema.taskSteps).filter((row) => row.stepId === G3 && row.round === 1),
+      ).toEqual([]);
       const gate3 = await t.advance(G3);
       expect(gate3.status).toBe('waiting_form');
       expect(t.apply3).not.toHaveBeenCalled();
