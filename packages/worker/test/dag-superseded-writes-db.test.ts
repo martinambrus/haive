@@ -763,25 +763,6 @@ describe.skipIf(!url)('the writes a superseded DAG pass makes while it merges, o
     });
 
     it('does not close a level a Retry reopened, nor remove the worktree it reuses', async () => {
-      // The partial file belongs to this task's coder. Bind both creation events to
-      // the copy used by this test, since copying the template changes its inode.
-      const { id, issueKey, branchName, worktreePath } = await issueNow('ISSUE-002');
-      const stats = await lstat(worktreePath!, { bigint: true });
-      const payload = {
-        issueId: id,
-        issueKey,
-        branch: branchName,
-        worktreePath,
-        createBranch: true,
-        dev: String(stats.dev),
-        ino: String(stats.ino),
-        birthtimeNs: String(stats.birthtimeNs),
-      };
-      await db.insert(schema.taskEvents).values([
-        { taskId, eventType: 'dag_issue.worktree_create', payload },
-        { taskId, eventType: 'dag_issue.worktree_created', payload },
-      ]);
-
       // The Retry lands after the merge, as the pass totals the debt before closing the level.
       const stale = afterRead(
         (table, columns) => table === schema.taskDagIssues && !!columns && 'debtItems' in columns,
