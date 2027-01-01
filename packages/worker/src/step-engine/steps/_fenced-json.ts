@@ -187,6 +187,9 @@ function parseCandidate(slice: string): JsonCandidate | null {
   }
 }
 
+/** Unbalanced objects after an accepted report that an agent report reader checks. */
+export const MAX_UNBALANCED_CHECKS = 8;
+
 /**
  * Parse the LAST JSON object in `text` that the CALLER accepts — not merely the first
  * one that is syntactically JSON.
@@ -222,11 +225,16 @@ export function parseJsonLooseValidated<T>(
       ? null
       : accept(candidate.value, candidate.repaired);
   };
-  // An unbalanced object counts as a report when it cannot be repaired, or when
-  // its repair passes the guard.
+  // An unbalanced object counts as a report when it cannot be repaired, when its
+  // repair glues it to the values after it (an array, since it starts with `{`), or
+  // when its repair passes the guard. Each check repairs the whole remaining tail, so
+  // past MAX_UNBALANCED_CHECKS the reply is unreadable rather than parsed in
+  // quadratic time on the worker's thread.
+  let checks = 0;
   const readsAsReport = (start: number) => {
+    if (++checks > MAX_UNBALANCED_CHECKS) return true;
     const recovered = repairCandidates([], text.slice(start));
-    return !recovered || accept(recovered.value, true) !== null;
+    return !recovered || Array.isArray(recovered.value) || accept(recovered.value, true) !== null;
   };
   let last: T | null = null;
   const objects = scanJsonObjects(text, options?.agentReport);

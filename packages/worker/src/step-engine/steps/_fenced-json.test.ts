@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseJsonLoose, parseJsonLooseValidated } from './_fenced-json.js';
+import { MAX_UNBALANCED_CHECKS, parseJsonLoose, parseJsonLooseValidated } from './_fenced-json.js';
 
 describe('parseJsonLoose', () => {
   it('parses a clean ```json fenced block', () => {
@@ -249,6 +249,24 @@ describe('agent report selection', () => {
     const text = [draft, '{"notes":[', cut].join('\n');
     expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
     expect(report(text)).toBeNull();
+  });
+
+  it('rejects a draft when a cut report is followed by another value on a new line', () => {
+    const final = '{"verdict":"REQUEST_CHANGES","findings":[{"issue":"x"}]';
+    for (const after of ['{"config":true}', '["a.ts"]']) {
+      const text = [draft, final, after].join('\n');
+      expect(parseJsonLooseValidated(text, accept)).toEqual(clean);
+      expect(report(text)).toBeNull();
+    }
+  });
+
+  it('stops checking unbalanced objects after a draft past the cap', () => {
+    // Each line repairs, with the lines after it nested inside, into one rejected object.
+    const lines = (n: number) => Array.from({ length: n }, (_, i) => `{"notes":[${i},`);
+    expect(report([draft, ...lines(3)].join('\n'))).toEqual(clean);
+    const many = [draft, ...lines(MAX_UNBALANCED_CHECKS + 1)].join('\n');
+    expect(parseJsonLooseValidated(many, accept)).toEqual(clean);
+    expect(report(many)).toBeNull();
   });
 
   it('rejects a draft when a cut report contains a complete nested finding', () => {
