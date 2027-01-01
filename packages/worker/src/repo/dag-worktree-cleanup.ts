@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, ne, or } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { lstatNoFollow } from '@haive/shared/fs-safe';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
+import { withDagWorktree } from './dag-worktree-section.js';
 import { loadRepositoryRoot } from './task-worktree.js';
 import { gitRun } from './git-exec.js';
 import {
@@ -195,14 +196,8 @@ export async function releaseDagWorktrees(db: Database, taskId: string, reason: 
     const prior = history.filter(({ payload }) => payload?.branch === issue.branchName);
     // After removal a redelivery has no authority over a replacement with the same name.
     if (prior.some(({ payload }) => payload?.removed === true)) continue;
-    const result = await releaseIssue(
-      db,
-      taskId,
-      reason,
-      root,
-      task.worktreeBranch,
-      issue,
-      prior,
+    const result = await withDagWorktree(issue.worktreePath ?? issue.id, () =>
+      releaseIssue(db, taskId, reason, root, task.worktreeBranch, issue, prior),
     ).catch((err: unknown) => ({
       removed: false,
       branchDeleted: false,

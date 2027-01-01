@@ -361,12 +361,17 @@ it('records a retained issue before finishing cancellation when ownership cannot
       payload: expect.objectContaining({ issueId: 'issue', removed: false, branchDeleted: false }),
     }),
   );
+  expect(h.calls.indexOf('dag_issue.worktree_cleanup')).toBeGreaterThan(
+    h.calls.indexOf('listCliSandboxesForTask'),
+  );
   expect(h.calls.at(-1)).toBe('task.cancel_finished');
 });
 
 it('does not discard or release claims while sandbox absence is unknown', async () => {
   h.sandboxes = null;
+  const readIssues = vi.spyOn(h.db.query.taskDagIssues, 'findMany');
   await expect(processTaskJob(job)).rejects.toThrow('docker could not list them');
+  expect(readIssues).not.toHaveBeenCalled();
   expect(h.calls).not.toContain('discardJournalRead');
   expect(h.calls).not.toContain('releaseTaskMergeClaims');
   expect(h.calls).not.toContain('task.cancel_finished');

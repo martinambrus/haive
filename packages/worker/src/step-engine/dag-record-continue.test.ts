@@ -1324,6 +1324,56 @@ describe('DAG branches shadowed by tags', () => {
     await expect(readFile(path.join(partial, 'earlier'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('records a fresh checkout for a reopened issue whose path survived removal', async () => {
+    const dir = path.join(root, '.haive/worktrees/feature--A');
+    await git('branch', 'feature--A', integrationTip);
+    const h = fixture([issue('A', { outcome: 'pending', worktreePath: dir })]);
+    h.ctx.repoPath = root;
+    await h.run();
+    expect(h.rows[0]!.outcome).toBe('running');
+    expect(await git('worktree', 'list', '--porcelain')).toContain(dir);
+    await taskFor(h.rows, 'running', h.events);
+    expect(await git('worktree', 'list', '--porcelain')).not.toContain(dir);
+    expect(await git('rev-parse', 'feature--A')).toBe(integrationTip);
+  });
+
+  it('refuses late publication and lets cancellation find the interrupted add from its intent', async () => {
+    const h = fixture([freshIssue('A')]);
+    h.ctx.repoPath = root;
+    const real = vi.mocked(gitRun).getMockImplementation()!;
+    const section = await import('../repo/dag-worktree-section.js');
+    const enter = section.withDagWorktree;
+    const queued = Promise.withResolvers<void>();
+    let cancellation: Promise<unknown> | undefined;
+    vi.mocked(gitRun).mockImplementation(async (...args) => {
+      if (args[1].includes('worktree') && args[1].includes('add')) {
+        // Hold Git until cancellation has read the intent and queued behind the add.
+        h.step.status = 'failed';
+        const spy = vi.spyOn(section, 'withDagWorktree').mockImplementation((path, use) => {
+          queued.resolve();
+          return enter(path, use);
+        });
+        try {
+          cancellation = taskFor([], 'running', h.events);
+          await Promise.race([
+            queued.promise,
+            cancellation.then(() => {
+              throw new Error('Cancel finished before add');
+            }),
+          ]);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+      return real(...args);
+    });
+    await expect(h.run()).rejects.toBeInstanceOf(StepSupersededError);
+    expect(h.rows[0]!.worktreePath).toBeNull();
+    expect(h.enqueued).toEqual([]);
+    await cancellation;
+    expect(await git('branch', '--list', 'feature--A')).toBe('');
+  });
+
   it('retries a missed level removal on completion and respects the integration keep choice', async () => {
     const h = await startCoders();
     const dir = h.rows[0]!.worktreePath;
