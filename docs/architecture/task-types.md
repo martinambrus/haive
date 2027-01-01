@@ -430,7 +430,8 @@ coverage. Task history warns that the report could not be read. The `incomplete`
 is optional in `haive.code-audit@1`. An empty list leaves it absent only if the parser
 read the report without repair, as it does for the bypass stub. Repair can close a
 truncated list before its first finding. A nonempty list must contain at least one
-entry with nonblank `issue` text. If it does, 08c2 keeps the findings even after repair.
+entry with nonblank `issue` text. After repair, 08c2 keeps recovered findings and sets
+`incomplete: true` because later findings may be missing.
 
 ## Discovery and requirements data roles
 

@@ -150,6 +150,21 @@ describe('contracts on actual producer apply returns', () => {
     expect(safeParseStepOutput(review, value).success).toBe(true);
   });
   it.each([
+    ['cut reply', '{"findings":[{"issue":"minor"}', true],
+    ['complete reply', '{"findings":[{"issue":"minor"}]}', false],
+  ] as const)('keeps the usable audit finding from a %s', async (_case, llmOutput, incomplete) => {
+    const value = await codeAuditStep.apply(ctx, {
+      detected,
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+      llmOutput,
+    } as never);
+    expect(value.findings).toMatchObject([{ issue: 'minor' }]);
+    expect(value.incomplete).toBe(incomplete ? true : undefined);
+    expect(safeParseStepOutput(audit, value).success).toBe(true);
+  });
+  it.each([
     JSON.stringify({
       findings: [
         { severity: 'high', path: 'src/a.ts', lines: '2', issue: 'bug', fix: 'fix' },

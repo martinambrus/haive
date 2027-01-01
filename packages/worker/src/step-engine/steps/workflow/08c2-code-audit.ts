@@ -85,6 +85,14 @@ export function parseCodeAuditFindings(raw: unknown): AuditFinding[] {
 
 /** The validated report, or null when the audit reply is unreadable. */
 export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
+  return parseCodeAuditResult(raw)?.findings ?? null;
+}
+
+// Fix-attempt scoring reads recovered findings. Gate 2 also needs to know whether
+// the parser had to repair a reply that may have lost later findings.
+function parseCodeAuditResult(
+  raw: unknown,
+): { findings: AuditFinding[]; incomplete: boolean } | null {
   const selected = parseAgentJson(raw, (candidate, repaired) => {
     if (!hasAnyKey(candidate, AUDIT_KEYS)) return null;
     const findings = candidate.findings;
@@ -93,7 +101,8 @@ export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
   // Repair can close a cut list before its first entry. Check after selection so an
   // earlier clean draft cannot stand in for the final report.
   if (!selected) return null;
-  if (!selected.findings.length) return selected.repaired ? null : [];
+  if (!selected.findings.length)
+    return selected.repaired ? null : { findings: [], incomplete: false };
   const findings = selected.findings
     .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
     .map((f) => ({
@@ -106,7 +115,8 @@ export function parseCodeAuditReport(raw: unknown): AuditFinding[] | null {
       fix: typeof f.fix === 'string' ? f.fix : undefined,
     }));
   // Keep mixed reports intact when at least one entry can be recorded as a finding.
-  return findings.some((f) => f.issue?.trim()) ? findings : null;
+  if (!findings.some((f) => f.issue?.trim())) return null;
+  return { findings, incomplete: selected.repaired };
 }
 
 export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
@@ -193,8 +203,8 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
   },
 
   async apply(ctx, args): Promise<CodeAuditApply> {
-    const report = parseCodeAuditReport(args.llmOutput);
-    const findings = report ?? [];
+    const report = parseCodeAuditResult(args.llmOutput);
+    const findings = report?.findings ?? [];
     // Report-only step: nothing here blocks, so every finding records blocking:false.
     await recordReviewFindings(
       ctx,
@@ -215,7 +225,7 @@ export const codeAuditStep: StepDefinition<CodeAuditDetect, CodeAuditApply> = {
     );
     return {
       audited: true,
-      ...(report === null ? { incomplete: true } : {}),
+      ...(!report || report.incomplete ? { incomplete: true } : {}),
       findings,
       coverage: fileCoverage(args.detected.implementationFiles),
     };
