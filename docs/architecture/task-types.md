@@ -442,6 +442,23 @@ The code simplifier (07a) sets `incomplete: true` when its simplifier or fixup r
 
 When a workflow reader picks one report out of a reply that holds several JSON objects (`parseAgentReport`, `workflow/_agent-json.ts`), it takes the last one its guard accepts. After an accepted report, an unfinished object is ambiguous: its repair can drop findings, and an object inside it can look like a later report. The reply is then unreadable, neither the earlier report nor the cut one, when the unfinished object cannot be repaired, repairs into an array (it was glued to the values after it), repairs into something the guard accepts, or is followed by an object the guard accepts, or by another unfinished object that cannot be repaired or repairs into an array. Otherwise the earlier report stands, as it does for a report cut before its first key the guard knows. The result is always what the default selection returns, or nothing; a fixed-seed property test in `_fenced-json.test.ts` pins that. Each check repairs the rest of the reply, so past eight checks, or a rest longer than 65,536 characters, the reply is unreadable too. An unreadable reply takes the reader's existing path: 08c's reviewers and 08d's adversaries re-roll and then mark the review incomplete, an unreadable refuter or verifier leaves its finding standing, 05's review records a stub (gate 1 explains the gap and defaults to Reject until a real review supersedes it), 07b reads `UNPARSEABLE`, 08a's tester fails, and 07a, 04a and 08c2 mark their report incomplete. With no accepted draft, the winning repaired slice counts as cut unless the raw scan finds a balanced end for its first `{` or `[`. The scan tracks double-quoted strings and escapes only. Single quotes and comments get no special treatment. Escaping inner quotes can recover a value but cannot establish that the reply was complete. A trailing comma alone does not count. A cut reply can add problems but cannot approve a check or dismiss a finding. 07b keeps `ISSUES_FOUND`, 08a keeps `passed: false` (a cut report skips the base replay and the environment check, so it always keeps automatic repair), and 05 keeps revision requests and stops for a person on `BLOCKING_AMBIGUITY`. Cut approvals take the unreadable path except when 08a recovers `passed: true` without any failures. Then 08a marks verification incomplete and skips automatic repair. Gate 2 explains why and defaults to Reject. 08c and 08d keep recovered findings and mark the review incomplete. The spec corrector (05, 05a) keeps the previous spec on a cut or unreadable reply. An ambiguous draft can supply scope questions only. Both spec roles carry the optional `incomplete` flag. An incomplete correction ends the 05 loop and gate 1 explains that questions may be missing and defaults to Reject. Test management (08b) keeps available paths for the selective run, including draft paths if a cut final report makes selection ambiguous, and marks a cut list incomplete even when some tests ran. Benchmark replay and the other `parseAgentJson` callers keep the default selection too.
 
+If direct repair of an unfinished tail fails, the reader rejects the ambiguous draft. Escaping
+inner quotes could make a later configuration fence look like the tail and leave an earlier
+approval in place. This also makes a complete report followed by narration such as
+`Mind the {"a": "the "{" char"` unreadable.
+
+A cut corrector reply never replaces the spec, even if the amendment ends before the cut.
+An unescaped quote in a value such as `12" pipe` can make a complete amendment look cut,
+so 05 and 05a keep the previous spec in that case too. A complete reply containing only
+`accepted` and `rejected` lists leaves the spec unchanged without marking the correction incomplete.
+
+07b, 08c and 08d require nonblank issue text for each finding. They drop a textless finding,
+keep the others and mark the report incomplete. A nonempty list with no usable findings
+takes the unreadable path. In 08d, `issue`, `description` and `title` can supply a missing
+`impact` before the ledger falls back to `category`.
+On a cut report, 08c and 08d discard an invalid verdict and keep complete findings.
+Complete reports still require a valid verdict when one is present.
+
 ## Discovery and requirements data roles
 
 `haive.discovery@1` (03) declares `{summary: string, relevantKbIds: string[], source?: string}`.
