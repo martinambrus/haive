@@ -635,3 +635,4 @@ unknown is never zero. `writers` retains the existing started-step snapshot, sup
 ones included, without splitting the diff or substituting a requested model for a null served model.
 It does not cover per-round or per-issue sizes, attribution of hand edits, changes after gate 3,
 implementation reverts, older tasks or commits a reused branch already held.
+A failed fork lookup leaves a clean skip declined or nothing to commit, since an unknown fork point does not prove a delivery.

@@ -635,3 +635,32 @@ it.each(['fork lookup', 'setup read'] as const)(
   },
   1000,
 );
+
+it.each(['declined', 'nothing_to_commit'] as const)(
+  'keeps %s unaccepted on a clean tree when the fork lookup fails',
+  async (outcome) => {
+    const { ctx, events } = context();
+    await change();
+    await commitAll();
+    const fork = await import('../../../orchestrator/fork-point-personas.js');
+    vi.spyOn(fork, 'resolveForkPoint').mockResolvedValue(null);
+    // Use this module instance after the parser-failure controls reset the module cache.
+    const { recordDeliveredSize: record } = await import('./_change-size.js');
+    const prepared = await record(ctx, state.root, { outcome });
+    expect(prepared.outcome).toBe(outcome);
+    await finalizeDelivery(
+      ctx.db,
+      {
+        id: ctx.taskStepId,
+        taskId: ctx.taskId,
+        stepId: '10-gate-3-commit',
+        rerunGeneration: 0,
+        round: 0,
+        output: { committed: false, commitSha: null, message: 'commit skipped' },
+        endedAt: new Date(),
+      },
+      prepared,
+    );
+    expect(events[0]!.payload).toMatchObject({ outcome, accepted: false, terminal: true });
+  },
+);
