@@ -180,6 +180,28 @@ export function buildSmokeChecks(deps: DeclaredDepsShape): SmokeCheck[] {
   return checks;
 }
 
+export const MAX_OTHER_CHECK_FAILURES = 10;
+
+export function otherCheckFailures(
+  reports: readonly (
+    | Pick<VerifyEnvironmentReport, 'id' | 'label' | 'passed' | 'exitCode' | 'timedOut'>
+    | Pick<ComposedLspReport, 'server' | 'passed' | 'skipped'>
+  )[],
+  limit = MAX_OTHER_CHECK_FAILURES,
+): string {
+  const failed = reports.filter((r) => !r.passed && !('id' in r && r.id === 'php-modules'));
+  if (!failed.length) return '';
+  const lines = failed
+    .slice(0, limit)
+    .map((r) =>
+      'server' in r
+        ? `LSP ${r.server} (skipped=${r.skipped})`
+        : `${r.label} (exit ${r.exitCode}, timedOut=${r.timedOut})`,
+    );
+  if (failed.length > limit) lines.push(`and ${failed.length - limit} more`);
+  return '\nOther failed checks\n- ' + lines.join('\n- ');
+}
+
 export function createVerifyEnvironmentStep(
   runner: DockerRunner,
   phase: 'bootstrap' | 'final' = 'bootstrap',
@@ -279,7 +301,7 @@ export function createVerifyEnvironmentStep(
       const selectedSet = new Set(selected);
       const reports: VerifyEnvironmentReport[] = [];
       // Finish the remaining smoke and composed probes before failing the step.
-      let moduleFailure: ToolOutputError | undefined;
+      let moduleFailure: string | undefined;
 
       const image = composed ? environmentImage!.imageId! : args.detected.imageRef;
       async function runCheck(check: SmokeCheck, requiredModule?: string) {
@@ -295,12 +317,11 @@ export function createVerifyEnvironmentStep(
             : `Could not verify required PHP module ${requiredModule}. ` +
               `If Docker failed or timed out, retry Verify environment (04); if PHP itself is missing, ` +
               `the image also needs the php<version>-cli package.`;
-          moduleFailure = new ToolOutputError(
+          moduleFailure =
             `${diagnosis} On a failed task, use Retry on Generate Dockerfile (02): it adds the driver to a generated apt install line. ` +
-              `For any other Dockerfile, add the driver package in that step's form before rebuilding. ` +
-              `php -m (exit ${result.exitCode}, timedOut=${result.timedOut}` +
-              `${result.error ? `, error=${safeErrorMessage(result.error)}` : ''}), stderr: ${result.stderr.slice(-500) || '(empty)'}`,
-          );
+            `For any other Dockerfile, add the driver package in that step's form before rebuilding. ` +
+            `php -m (exit ${result.exitCode}, timedOut=${result.timedOut}` +
+            `${result.error ? `, error=${safeErrorMessage(result.error)}` : ''}), stderr: ${result.stderr.slice(-500) || '(empty)'}`;
         }
         reports.push({
           id: check.id,
@@ -429,8 +450,8 @@ export function createVerifyEnvironmentStep(
           runner,
         );
         if (!evidence) throw new Error('No composed environment decision for verification');
-        if (moduleFailure) throw moduleFailure;
         const all = [...reports, ...evidence.entries.flatMap((e) => e.reports)];
+        if (moduleFailure) throw new ToolOutputError(moduleFailure + otherCheckFailures(all));
         return {
           envTemplateId: args.detected.envTemplateId,
           passed: all.filter((r) => r.passed).length,
@@ -462,7 +483,7 @@ export function createVerifyEnvironmentStep(
             : {}),
         };
       }
-      if (moduleFailure) throw moduleFailure;
+      if (moduleFailure) throw new ToolOutputError(moduleFailure + otherCheckFailures(reports));
       const passed = reports.filter((r) => r.passed).length;
       const failed = reports.length - passed;
       if (failed === 0 && reports.length > 0) {

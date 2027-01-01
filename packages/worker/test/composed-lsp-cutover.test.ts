@@ -575,6 +575,25 @@ describe('per-run final checks and retained ownership', () => {
     },
   );
 
+  it('names failed smoke and composed LSP checks after the missing driver diagnosis', async () => {
+    const f = await phpFixture();
+    f.run
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce(success)
+      .mockResolvedValueOnce({ ...success, exitCode: 124, timedOut: true })
+      .mockResolvedValueOnce({ ...probeResult(), exitCode: 1 });
+    const step = createVerifyComposedLspStep(f.runner);
+    const result = step.apply(f.ctx, {
+      detected: await step.detect!(f.ctx),
+      formValues: {},
+      iteration: 0,
+      previousIterations: [],
+    });
+    await expect(result).rejects.toThrow('Required PHP module pdo_sqlite is missing');
+    await expect(result).rejects.toThrow('Shell (exit 124, timedOut=true)');
+    await expect(result).rejects.toThrow('LSP gopls (skipped=false)');
+  });
+
   it('includes the PHP module report in a verified final verification', async () => {
     const f = await phpFixture();
     f.run

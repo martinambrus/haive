@@ -9,6 +9,8 @@ import { createBuildImageStep } from '../src/step-engine/steps/env-replicate/03-
 import {
   buildSmokeChecks,
   createVerifyEnvironmentStep,
+  MAX_OTHER_CHECK_FAILURES,
+  otherCheckFailures,
   type SmokeCheck,
 } from '../src/step-engine/steps/env-replicate/04-verify-environment.js';
 import type {
@@ -501,6 +503,48 @@ describe('PHP database verification', () => {
       expect(updates).toEqual([]);
     },
   );
+
+  it('caps the additional failures across smoke and composed reports', () => {
+    expect(MAX_OTHER_CHECK_FAILURES).toBe(10);
+    const smoke = { id: 'node', label: 'Node.js', passed: false, exitCode: null, timedOut: true };
+    const lsp = { server: 'gopls', passed: false, skipped: true };
+    expect(
+      otherCheckFailures([
+        { ...smoke, id: 'php-modules' },
+        { ...smoke, passed: true },
+      ]),
+    ).toBe('');
+    const summary = otherCheckFailures([smoke, lsp, { ...lsp, server: 'vtsls' }], 1);
+    expect(summary).toContain('Node.js (exit null, timedOut=true)');
+    expect(summary).toContain('and 2 more');
+    expect(summary).not.toMatch(/gopls|vtsls/);
+  });
+
+  it('names a failing Node check after the missing driver diagnosis', async () => {
+    const { ctx } = makeStubCtx();
+    const step = createVerifyEnvironmentStep(
+      fakeDockerRunner({
+        run: async ({ cmd }) => ({
+          exitCode: cmd[0] === 'node' ? 17 : 0,
+          stdout: '',
+          stderr: cmd[0] === 'node' ? 'private output' : '',
+          timedOut: false,
+          durationMs: 1,
+        }),
+      }),
+    );
+    const checks = buildSmokeChecks({ runtimes: ['node', 'php'], database: { kind: 'sqlite' } });
+    const result = step.apply(ctx, {
+      iteration: 0,
+      previousIterations: [],
+      detected: { envTemplateId, imageRef: 'image', checks },
+      formValues: { selectedChecks: checks.map((c) => c.id) },
+    });
+    await expect(result).rejects.toThrow(
+      /^Required PHP module pdo_sqlite is missing[\s\S]*Node\.js \(exit 17, timedOut=false\)/,
+    );
+    await expect(result).rejects.not.toThrow(/private output|Shell|PHP module pdo_sqlite \(exit/);
+  });
 
   it('fails a declared database when PHP itself is absent', async () => {
     const { result, calls } = verify('mysql', '', {
