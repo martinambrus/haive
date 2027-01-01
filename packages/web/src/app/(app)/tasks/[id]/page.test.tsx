@@ -119,6 +119,7 @@ const net = vi.hoisted(() => ({
     killConfirmed?: boolean;
   },
   submits: [] as Record<string, unknown>[],
+  clarifications: [] as unknown[],
   submitFailure: null as { status: number; error: string; code?: string } | null,
   detailFetches: 0,
 }));
@@ -165,6 +166,10 @@ async function fakeFetch(input: unknown, init?: { body?: string; method?: string
       status: 200,
       json: async () => ({ ok: true, started: true, status: 'queued' }),
     };
+  }
+  if (path === '/tasks/t1/steps/07-implement/clarify' && init?.method === 'POST') {
+    net.clarifications.push(JSON.parse(init.body ?? '{}'));
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
   }
   if (path === '/tasks/t1/steps/07-implement/submit' && init?.method === 'POST') {
     net.submits.push(JSON.parse(init.body ?? '{}') as Record<string, unknown>);
@@ -244,6 +249,7 @@ beforeEach(() => {
   net.routeId = 't1';
   net.heldDetail = null;
   net.submits = [];
+  net.clarifications = [];
   net.submitFailure = null;
   net.integrationSnapshot = { categories: [], choices: [], grants: [] };
 });
@@ -1138,7 +1144,7 @@ it('hides the step view toggle when the task has no steps', async () => {
   expect(buttons(view.tree(), /^canvas$/)).toHaveLength(0);
 });
 
-describe('task page: a refused answer to a re-parked form', () => {
+describe('task page: submitting a parked form', () => {
   const P1 = '2026-10-15T09:00:00.000Z';
   const P2 = '2026-10-15T09:05:00.000Z';
   const parked = (stamp: string, label: string) => ({
@@ -1155,6 +1161,30 @@ describe('task page: a refused answer to a re-parked form', () => {
     (form.props.onSubmit as (e: unknown) => void)({ preventDefault() {} });
     for (let i = 0; i < 5; i += 1) await view.flush();
   };
+
+  it.each([
+    ['guidance', 'textarea'],
+    ['mergeGuidance', 'text'],
+  ])('posts the answer from %s to the clarification route', async (id, type) => {
+    const field = { id, type, label: 'How should this be resolved?', required: true };
+    const note = { id: 'context', type: 'note', body: 'Merge conflict' };
+    const view = await mount({ pausedAt: null, currentStepId: '07-implement' }, [
+      {
+        ...stepRow(),
+        status: 'waiting_form',
+        formSchema: {
+          submitAction: 'clarify',
+          fields: type === 'textarea' ? [field] : [note, field],
+        },
+      },
+    ]);
+    const answer = 'Keep both changes';
+    fire.type(findAll(view.tree(), (h) => h.props.id === id)[0]!, answer);
+    await view.flush();
+    await submit(view);
+    expect(net.clarifications).toEqual([{ answer }]);
+    expect(net.submits).toEqual([]);
+  });
 
   it('sends the row and park it rendered, then reloads the current form on a stale refusal', async () => {
     const view = await mount({ pausedAt: null, currentStepId: '07-implement' }, [
