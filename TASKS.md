@@ -2088,7 +2088,7 @@ PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/
 
 ### T1040 · fix · module routes' host-side refusals carry no `Cache-Control: private, no-store`
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01 06:55Z · filed: 2027-01-01T06:55Z by TASKS_02@ACTIVIT21 · found: T957 R27a review (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P3
+status: in review, PR #1953, claimed by TASKS_02@ACTIVIT21 2027-01-01 06:55Z · filed: 2027-01-01T06:55Z by TASKS_02@ACTIVIT21 · found: T957 R27a review (Sonnet xhigh), checked in the code by TASKS_02 · kind: fix · priority: P3
 
 PRE-EXISTING, minor. `packages/api/src/modules/loader.ts` ~:209-217 mounts every module's routes behind `requireAuth`, `requireAdmin` (when `apiRequiresAdmin`) and the deactivated-module check, all before the module's own middleware. So their 401, forced-password-change 403 and deactivated 404 answers go out without the `Cache-Control: private, no-store` that the deep-analysis routes set on every response, errors included. The bodies carry no user data, so the exposure is a cacheable refusal, not a leak. Fix direction: one `sub.use('*', ...)` ahead of the others in the loader that sets `Cache-Control: private, no-store` on every module response, plus a test in the api's module-loader tests for each of the three refusals.
 
