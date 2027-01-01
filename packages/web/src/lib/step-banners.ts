@@ -437,6 +437,25 @@ export function upgradeAttemptBanner(
   };
 }
 
+export const CANCEL_FINISHED = 'task.cancel_finished';
+
+/** The filtered task events arrive oldest first. */
+export function latestCancelFinish(events: readonly LeftMergeEventRow[]) {
+  return events.findLast((event) => event.eventType === CANCEL_FINISHED);
+}
+
+export function cancelCleanupBanner(
+  events: readonly LeftMergeEventRow[],
+  opts: { taskStatus: string; pollExpired: boolean },
+): { text: string } | null {
+  if (opts.taskStatus !== 'cancelled' || !opts.pollExpired) return null;
+  return {
+    text: latestCancelFinish(events)
+      ? 'Merge recovery is still pending. Reload later for an update.'
+      : 'Cancellation cleanup is still running. Reload later for an update.',
+  };
+}
+
 /** A cancelled task's landed-merge report is structural evidence, independent of step copy. */
 export function leftCommittedMergeBanner(
   events: readonly LeftMergeEventRow[],

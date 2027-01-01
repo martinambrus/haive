@@ -2,17 +2,17 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TaskLeftMergeBanner } from './task-left-merge-banner';
+import { CANCEL_POLL_LIMIT_MS, TaskLeftMergeBanner } from './task-left-merge-banner';
 
 const h = vi.hoisted(() => ({
   viewer: 'owner',
+  readEvents: vi.fn(),
   post: vi.fn(),
   events: [] as { eventType: string; payload: Record<string, unknown> }[],
 }));
 vi.mock('@/lib/api-client', () => ({
   api: {
-    get: async (url: string) =>
-      url === '/auth/me' ? { user: { id: h.viewer } } : { events: h.events },
+    get: async (url: string) => (url === '/auth/me' ? { user: { id: h.viewer } } : h.readEvents()),
     post: h.post,
   },
 }));
@@ -35,6 +35,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.useFakeTimers();
   h.viewer = 'owner';
+  h.readEvents.mockReset().mockImplementation(() => ({ events: h.events }));
   h.post.mockReset();
   h.post.mockResolvedValue({ queued: true });
   h.events = [
@@ -52,9 +53,16 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-const render = () =>
+const render = (pollLimitMs = 7500, taskId = 'task') =>
   act(async () => {
-    root.render(<TaskLeftMergeBanner taskId="task" taskStatus="cancelled" ownerId="owner" />);
+    root.render(
+      <TaskLeftMergeBanner
+        taskId={taskId}
+        taskStatus="cancelled"
+        ownerId="owner"
+        pollLimitMs={pollLimitMs}
+      />,
+    );
   });
 const button = (label: string) =>
   [...document.querySelectorAll('button')].find((b) => b.textContent === label);
@@ -63,6 +71,63 @@ const click = (label: string) =>
     expect(button(label)).toBeDefined();
     button(label)!.click();
   });
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+it('allows five minutes for cancellation feedback by default', () => {
+  expect(CANCEL_POLL_LIMIT_MS).toBe(300_000);
+});
+
+it('bounds missing cleanup even without a merge and starts fresh for another task', async () => {
+  h.events = [];
+  await render();
+  await advance(6000);
+  expect(h.readEvents).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toBe('');
+  await advance(1500);
+  expect(container.textContent).toMatch(/cleanup is still running.*reload later/i);
+  await advance(30_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(3);
+  await render(7500, 'next');
+  expect(container.textContent).toBe('');
+  expect(h.readEvents).toHaveBeenCalledTimes(4);
+});
+
+it('bounds failed event reads without needing a successful response', async () => {
+  h.readEvents.mockRejectedValue(new Error('Unavailable'));
+  await render();
+  await advance(30_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toMatch(/reload later/i);
+});
+
+it.each(['Abort merge', 'Undo merge'])(
+  'bounds a missing %s outcome after cleanup',
+  async (action) => {
+    if (action === 'Abort merge') {
+      h.events[0] = {
+        eventType: 'merge.left_open',
+        payload: { dir: '/repo', ref: 'feature', head: 'h1', mergeHead: 'm1' },
+      };
+    }
+    await render();
+    await advance(10_000);
+    expect(container.textContent).not.toMatch(/reload later/i);
+    await click(action);
+    const confirm = [...document.querySelector('[role="dialog"]')!.querySelectorAll('button')].find(
+      (b) => b.textContent === action,
+    )!;
+    await act(async () => confirm.click());
+    const reads = h.readEvents.mock.calls.length;
+    await advance(6000);
+    expect(h.readEvents).toHaveBeenCalledTimes(reads + 2);
+    await advance(30_000);
+    expect(h.readEvents).toHaveBeenCalledTimes(reads + 2);
+    expect(container.textContent).toMatch(/reload later/i);
+  },
+);
 
 it('shows Undo only to the owner', async () => {
   h.viewer = 'other';
@@ -146,6 +211,22 @@ const oweResync = () =>
     eventType: 'merge.left_committed_settled',
     payload: { ...payload, outcome: 'undone', reason: 'Restored main' },
   });
+it('bounds owed re-sync and gives Retry a fresh window to observe completion', async () => {
+  oweResync();
+  await render();
+  await advance(30_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(3);
+  expect(container.textContent).toMatch(/reload later/i);
+  await click('Retry');
+  expect(container.textContent).not.toMatch(/reload later/i);
+  h.events = [...h.events, { eventType: 'merge.left_committed_resynced', payload }];
+  await advance(3000);
+  expect(button('Retry')).toBeUndefined();
+  const reads = h.readEvents.mock.calls.length;
+  await advance(30_000);
+  expect(h.readEvents).toHaveBeenCalledTimes(reads);
+  expect(container.textContent).not.toMatch(/reload later/i);
+});
 it('offers Retry for owed re-sync, keeps it available, and observes completion while polling', async () => {
   oweResync();
   await render();

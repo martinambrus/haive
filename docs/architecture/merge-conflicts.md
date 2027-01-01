@@ -424,8 +424,10 @@ baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step stat
   whose re-sync did not finish, fails the job, which is retried rather than settled, so the report
   stays open until the owner and mode go back. A cancel that finds such a merge already
   gone reports nothing but puts the files back the same way at once. A failure while recording a
-  report throws, so the cancel is re-driven before `task.cancel_finished`; the page polls until that
-  event is in and no abort it sent is still waiting. A resolver that clears a stale
+  report throws, so the cancel is re-driven before `task.cancel_finished`. The task page polls
+  every three seconds for that event and any pending Abort, Undo or re-sync outcome. After
+  five minutes it stops and asks the viewer to reload later. Each accepted merge action
+  starts a fresh five-minute wait. A resolver that clears a stale
   merge before opening its own first moves that task's fixer changes aside under its report
   (`relocateLeftOpenFixers`, halting instead while the index still holds what the fixer staged),
   then (`peekOpenMerge` before the abort, `noteAbortedByNext` after) settles
