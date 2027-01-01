@@ -213,6 +213,16 @@ describe('offline contestant CLI version', () => {
     expect(ev?.version).toBeNull();
     expect(w.fake.isEmpty()).toBe(true);
   });
+  it('keeps the first failure when cleanup is then unverified', async () => {
+    const w = world();
+    w.fake.attach = () => ({ stdout: 'agy 2.0\n' });
+    w.fake.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail' });
+    const ev = await probeCliVersion(w.input);
+    expect(ev).toMatchObject({ version: null, failure: 'format_mismatch' });
+    w.fake.hooks.length = 0;
+    for (const c of [...w.fake.containers]) await w.fake.port(['rm', '-f', '-v', c.id]);
+    expect(w.fake.isEmpty()).toBe(true);
+  });
   it('unverified cleanup invalidates the measurement and retains the journal intent', async () => {
     const w = world();
     w.fake.hooks.push({ match: (a) => a[0] === 'rm', action: 'fail' });

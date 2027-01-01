@@ -13,7 +13,8 @@ import {
 /** VOLATILE per agy release: measured numeric agy --version format; re-measure after a bump. */
 export const AGY_VERSION_OUTPUT = /^([0-9]+\.[0-9]+\.[0-9]+)\n$/;
 export const CLI_VERSION_PROBE_BYTES = 256;
-// Five offline create/start measurements peaked at 734 ms (848 ms including removal); >3x total.
+// Five offline create/start measurements peaked at 734 ms (848 ms including removal). A timeout
+// refuses the run, so the deadline is about 6x that total to ride out a busy Docker daemon.
 export const CLI_VERSION_PROBE_MS = 5_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 const CONTAINER_ID = /^[0-9a-f]{64}$/;
@@ -196,12 +197,13 @@ export async function probeCliVersion(input: Input): Promise<CliVersionProbeEvid
       input.cleanup,
       inflight,
     );
+    // Keep the first failure: an unverified cleanup or a late abort must not hide a format change.
     if (cleanup.status !== 'verified-absent') {
       // A valid binary version cannot certify a probe whose owned resource is still unverified.
-      evidence.failure = 'cleanup_unverified';
+      evidence.failure ??= 'cleanup_unverified';
       evidence.version = null;
     } else if (input.signal?.aborted) {
-      evidence.failure = 'cancelled';
+      evidence.failure ??= 'cancelled';
       evidence.version = null;
     }
   }
