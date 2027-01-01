@@ -60,6 +60,7 @@ const net = vi.hoisted(() => ({
   defaultProviderId: null as string | null,
   usageStatus: 'ok',
   providerRequests: 0,
+  failProviders: false,
   delayProviders: null as Promise<void> | null,
 }));
 
@@ -150,6 +151,7 @@ async function fakeFetch(input: unknown) {
   if (path === '/tasks/t1') return json(structuredClone(net.detail));
   if (path === '/cli-providers') {
     net.providerRequests++;
+    if (net.failProviders) throw new Error('offline');
     const response = json({
       defaultProviderId: net.defaultProviderId,
       providers: net.providers ?? [
@@ -445,6 +447,7 @@ describe('terminal provider refresh', () => {
   afterEach(() => {
     net.providers = null;
     net.defaultProviderId = null;
+    net.failProviders = false;
     net.delayProviders = null;
     vi.stubGlobal('document', eventTarget());
   });
@@ -523,6 +526,37 @@ describe('terminal provider refresh', () => {
     press({ currentTarget: select });
     await view.flush();
     expect(net.providerRequests).toBe(before + 3);
+  });
+
+  it('accepts a slow initial list after a newer entry refresh fails', async () => {
+    const delayed = Promise.withResolvers<void>();
+    net.providers = [first, second];
+    net.defaultProviderId = first.id;
+    net.delayProviders = delayed.promise;
+    const view = await mount({ type: 'onboarding', cliProviderId: second.id });
+    net.delayProviders = null;
+    net.failProviders = true;
+    const before = net.providerRequests;
+    fire.click(buttons(view.tree(), 'terminal')[0]!);
+    await view.flush();
+    await view.flush();
+    expect(net.providerRequests).toBe(before + 1);
+    delayed.resolve();
+    await view.flush();
+    expect(findAll(view.tree(), (h) => h.props['data-shell-provider'] === second.id)).toHaveLength(
+      1,
+    );
+  });
+
+  it('retains the last good list and shell on a failed refresh', async () => {
+    const view = await openTerminal();
+    net.failProviders = true;
+    const before = net.providerRequests;
+    fire.click(buttons(view.tree(), 'refuse provider')[0]!);
+    await view.flush();
+    expect(net.providerRequests).toBe(before + 1);
+    expect(picker(view).props.value).toBe(second.id);
+    expect(textOf(picker(view))).toContain('First');
   });
 
   it.each(['visibility', 'picker', 'refusal'])(

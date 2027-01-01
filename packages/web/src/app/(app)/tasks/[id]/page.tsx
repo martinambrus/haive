@@ -1408,6 +1408,7 @@ export default function TaskDetailPage() {
   }, [historyStepToFocus, tab]);
 
   const providerRequest = useRef(0);
+  const appliedProviderRequest = useRef(0);
   const refreshProviders = useCallback(async () => {
     const request = ++providerRequest.current;
     let data: CliProvidersResponse;
@@ -1417,8 +1418,9 @@ export default function TaskDetailPage() {
       // A transient failure must not tear down an attached shell.
       return;
     }
-    // A slow picker request can predate a refusal that already refreshed the list.
-    if (request !== providerRequest.current) return;
+    // A newer success supersedes a slow response. A newer failure leaves it useful.
+    if (request <= appliedProviderRequest.current) return;
+    appliedProviderRequest.current = request;
     setProviders((prev) => keepUnchangedRows(prev, data.providers));
     setDefaultCliProviderId(data.defaultProviderId ?? null);
     setTerminalPick((id) => (data.providers.some((p) => p.id === id && p.enabled) ? id : null));
@@ -1431,7 +1433,8 @@ export default function TaskDetailPage() {
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
-      providerRequest.current++;
+      // Ignore every outstanding response from this mount.
+      appliedProviderRequest.current = providerRequest.current;
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [refreshProviders]);
