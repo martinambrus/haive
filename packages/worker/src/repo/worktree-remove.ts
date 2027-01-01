@@ -6,7 +6,8 @@ import { lstatNoFollow, removeNoFollow, type FileIdentity } from '@haive/shared/
 import { findWorktreePathClaimant } from './worktree-claims.js';
 import { splitWorktreePath, WORKTREE_SUBDIR } from './worktree-paths.js';
 import {
-  isWorktreeLocked,
+  historyLock,
+  worktreeLockReason,
   protectPrunableWorktrees,
   pruneWorktreesBeforeAdd,
 } from './git-workspace.js';
@@ -187,10 +188,13 @@ export async function removeWorktreeDir(
     if (await lstatNoFollow(split.anchor, '.git', { strict: true })) {
       // The anchored delete bypasses Git's own refusal to remove a locked checkout.
       const gitfile = await lstatNoFollow(split.anchor, `${split.rel}/.git`, { strict: true });
-      if (
-        (!gitfile && (await protectPrunableWorktrees(split.anchor, worktreePath))) ||
-        (await isWorktreeLocked(split.anchor, worktreePath))
-      )
+      let lock = gitfile ? await worktreeLockReason(split.anchor, worktreePath) : undefined;
+      if (!gitfile || lock === historyLock) {
+        const risk = await protectPrunableWorktrees(split.anchor, worktreePath);
+        if (risk) return { removed: false, worktreePath, method: null, error: risk };
+        lock = await worktreeLockReason(split.anchor, worktreePath);
+      }
+      if (lock !== undefined)
         return { removed: false, worktreePath, method: null, error: 'The worktree is locked.' };
       // A CLI agent can repoint the gitfile at a container-side path, which leaves git unable to
       // resolve the worktree. Repair it — but only when it IS a regular file: a link or a directory

@@ -1145,7 +1145,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         'worktree kept: removing it could lose submodule commits',
       );
       return keepWorktree(
-        `worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+        `worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push the commits to the submodule's remote or fix the unreadable history, then Retry.`,
       );
     }
 

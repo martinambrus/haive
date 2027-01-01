@@ -7,6 +7,7 @@ import { loadRepositoryRoot } from './task-worktree.js';
 import { gitRun } from './git-exec.js';
 import {
   canFinishWorktreeRemoval,
+  historyLock,
   protectPrunableWorktrees,
   worktreeLockReason,
   isWorktreeRegistered,
@@ -107,7 +108,7 @@ async function releaseIssue(
   if (await sharedPath(db, taskId, expectedPath)) return kept('shared');
 
   const lock = await worktreeLockReason(root, worktreePath);
-  if (lock !== undefined) return kept(lock === 'submodule_history' ? lock : 'checkout_changed');
+  if (lock !== undefined) return kept(lock === historyLock ? lock : 'checkout_changed');
 
   const dir = await lstatNoFollow(root, split.rel, { strict: true, bigint: true });
   if (!dir) {

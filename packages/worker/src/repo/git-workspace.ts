@@ -121,7 +121,7 @@ export class UnusableWorktreeError extends Error {
   }
 }
 
-const historyLock = 'submodule_history';
+export const historyLock = 'submodule_history';
 
 async function worktreeRecords(root: string) {
   const list = await gitRun(root, ['worktree', 'list', '--porcelain', '-z']);
@@ -135,7 +135,8 @@ function lockField(record: string) {
 
 /** A sibling can prune this registration before its owner even starts cleanup.
  * Check each prunable Haive checkout independently, and refuse the sweep if Git
- * cannot protect one. An existing lock belongs to whoever placed it. */
+ * cannot protect one. Git omits the prunable flag on locked registrations,
+ * so our locks need a fresh check even after repair restores a gitfile. */
 export async function protectPrunableWorktrees(
   root: string,
   target?: string,
@@ -145,20 +146,32 @@ export async function protectPrunableWorktrees(
     const [first, ...fields] = record.split('\0');
     if (!first?.startsWith('worktree ')) continue;
     const checkout = first.slice('worktree '.length);
+    const lock = lockField(record);
+    const ours = lock === `locked ${historyLock}`;
+    if (lock && !ours) continue;
     if (target !== undefined) {
       if (checkout !== target) continue;
     } else if (
       splitWorktreePath(checkout)?.anchor !== root ||
-      !fields.some((field) => field === 'prunable' || field.startsWith('prunable '))
+      (!ours && !fields.some((field) => field === 'prunable' || field.startsWith('prunable ')))
     )
       continue;
-    const lock = lockField(record);
-    if (lock) {
-      if (target && lock === `locked ${historyLock}`)
-        return 'the registration is locked to preserve submodule history';
+    const risk = await registrationHistoryAtRisk(root, checkout);
+    if (ours) {
+      if (risk) {
+        if (target) return risk;
+        continue;
+      }
+      // Checking history can take time. Another cleanup may have released our
+      // lock and a user may have taken a different one while we were reading.
+      if ((await worktreeLockReason(root, checkout)) !== historyLock) continue;
+      const unlock = await gitRun(root, ['worktree', 'unlock', checkout]);
+      if (unlock.code !== 0 && (await worktreeLockReason(root, checkout)) === historyLock)
+        throw Object.assign(new Error('Could not release the submodule history lock.'), {
+          code: unlock.code,
+        });
       continue;
     }
-    const risk = await registrationHistoryAtRisk(root, checkout);
     if (!risk) continue;
     const result = await gitRun(root, ['worktree', 'lock', '--reason', historyLock, checkout]);
     if (result.code !== 0) {

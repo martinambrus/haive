@@ -235,7 +235,7 @@ export const prWaitStep: StepDefinition<PrWaitDetect, PrWaitApply> = {
         'pr-wait worktree kept: removing it could lose submodule commits',
       );
       return keepWorktree(
-        `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push them to the submodule's remote, or remove the worktree by hand, then Retry.`,
+        `finalized; worktree kept at ${d.worktreePath}: removing it could lose submodule commits (${atRisk}). Push the commits to the submodule's remote or fix the unreadable history, then Retry.`,
       );
     }
     // Finalize: remove the worktree (keep the local branch — the merge is on the remote).
