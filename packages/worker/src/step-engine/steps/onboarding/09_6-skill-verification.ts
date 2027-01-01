@@ -484,7 +484,9 @@ export const skillVerificationStep: StepDefinition<
       columns: { id: true, name: true, label: true, enabled: true, createdAt: true },
     });
     // Shared priority compares Date milliseconds, including SQL timestamps finer than that.
-    const museAllowed = await canUseMuseCode(ctx.userId, (key) => configService.getFresh(key));
+    const museAllowed =
+      providerRows.some((p) => p.name === 'muse-code') &&
+      (await canUseMuseCode(ctx.userId, (key) => configService.getFresh(key)));
     const cliOptions = orderByDefaultPriority(
       providerRows.filter((p) => p.name !== 'muse-code' || museAllowed),
     ).map((p) => ({

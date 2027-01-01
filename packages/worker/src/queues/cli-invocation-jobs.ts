@@ -71,6 +71,10 @@ export async function whileInvocationHeld<T>(
  *  nothing. */
 export const invocationHeld = (invocationId: string): boolean => heldInvocations.has(invocationId);
 
+/** Called inside whileInvocationHeld: a redelivery must not settle a sibling pickup's run. */
+export const invocationHasOtherHolder = (invocationId: string): boolean =>
+  (heldInvocations.get(invocationId) ?? 0) > 1;
+
 /** Every invocation a handler of this process is on. */
 export const heldInvocationIds = (): string[] => [...heldInvocations.keys()];
 

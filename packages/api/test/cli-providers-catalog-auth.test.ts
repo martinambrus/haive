@@ -21,6 +21,8 @@ import {
   CLI_POLLABLE_JOB_OPTS,
   VERSION_REFRESH_JOB_ID,
   secretsService,
+  configService,
+  CONFIG_KEYS,
 } from '@haive/shared';
 import { ACCESS_COOKIE } from '../src/auth/cookies.js';
 import { signAccessToken } from '../src/auth/jwt.js';
@@ -56,6 +58,9 @@ describe('the CLI catalog routes require a session', () => {
     h.getJobs.mockReset();
     h.getJobs.mockResolvedValue([]);
     h.getJob.mockClear();
+    vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+      key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+    );
     vi.spyOn(secretsService, 'getJwtSecret').mockResolvedValue('cd'.repeat(32));
   });
   afterEach(() => {

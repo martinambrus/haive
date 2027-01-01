@@ -191,7 +191,11 @@ import {
   whileTaskRunnersBusy,
 } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
-import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
+import {
+  heldInvocationIds,
+  invocationHasOtherHolder,
+  whileInvocationHeld,
+} from '../cli-invocation-jobs.js';
 
 /** The auth volume a provider row owns. Both users here (the pre-login chown and sign-out)
  *  must agree with what a task actually mounts, so they resolve it through the same shared
@@ -466,8 +470,15 @@ async function admitCliExecJob(
       await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
     } catch (err) {
       if (!(err instanceof MuseCodeUnavailableError)) throw err;
-      if (before.row.startedAt) throw err;
-      return recordCliFailure(db, payload, err, err.message);
+      if (before.row.startedAt && invocationHasOtherHolder(payload.invocationId)) throw err;
+      return recordCliFailure(
+        db,
+        payload,
+        err,
+        err.message,
+        undefined,
+        before.row.startedAt ?? undefined,
+      );
     }
   }
 
@@ -1034,6 +1045,7 @@ async function recordCliFailure(
   err: unknown,
   message: string,
   run?: { durationMs: number; assignedAgentIds: string[] },
+  refusedStart?: Date,
 ): Promise<void> {
   const { invocationId } = payload;
   log.error({ err, invocationId }, 'cli exec failed');
@@ -1054,8 +1066,18 @@ async function recordCliFailure(
     else {
       // Stop, Retry or another pickup may have won while we waited. Only the winner
       // may close the stream, fail the mining row and resume the step.
+      if (refusedStart && invocationHasOtherHolder(invocationId)) return false;
       const [ended] = await failure
-        .where(unstartedInvocation(invocationId))
+        .where(
+          refusedStart
+            ? and(
+                eq(schema.cliInvocations.id, invocationId),
+                eq(schema.cliInvocations.startedAt, refusedStart),
+                isNull(schema.cliInvocations.endedAt),
+                isNull(schema.cliInvocations.supersededAt),
+              )
+            : unstartedInvocation(invocationId),
+        )
         .returning({ id: schema.cliInvocations.id });
       if (!ended) return false;
     }

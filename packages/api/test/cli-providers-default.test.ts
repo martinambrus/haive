@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const USER = vi.hoisted(() => '00000000-0000-4000-8000-0000000000a1');
 const h = vi.hoisted(() => ({
@@ -23,6 +24,13 @@ import { createFakeDb } from '@haive/database/testing';
 import { cliProviderRoutes } from '../src/routes/cli-providers.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
 import type { AppEnv } from '../src/context.js';
+
+beforeEach(() => {
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+  );
+});
+afterEach(() => vi.restoreAllMocks());
 
 const app = new Hono<AppEnv>();
 app.route('/', cliProviderRoutes);

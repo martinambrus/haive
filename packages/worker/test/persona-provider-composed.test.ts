@@ -67,6 +67,9 @@ it.each([true, false])(
 );
 
 it('names no substitute persona provider when the explicit native pick will refuse', async () => {
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+  );
   const fake = createFakeDb({
     tasks: schema.tasks,
     cliProviders: schema.cliProviders,

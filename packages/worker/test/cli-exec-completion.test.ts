@@ -2168,14 +2168,53 @@ it('allows an acceptance-listed task owner through Muse admission to execution',
   expect(stubs.executeByKind).toHaveBeenCalled();
   vi.restoreAllMocks();
 });
-it('fails a refused started native redelivery instead of completing it', async () => {
+it('records a refused started native redelivery when no other pickup holds it', async () => {
   const error = new museAdmission.MuseCodeUnavailableError();
   vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable').mockRejectedValue(error);
-  const { db } = fakeDb({ museCode: true, started: true });
-  await expect(handleCliExecJob(db, base)).rejects.toBe(error);
-  expect(stubs.executeByKind).not.toHaveBeenCalled();
+  const { db, writes } = fakeDb({ museCode: true, started: true });
+  try {
+    await handleCliExecJob(db, base);
+    const ended = runWrites(writes).find((w) => w.set.exitCode === -1);
+    expect(ended?.set.errorMessage).toBe(error.message);
+    expect(ended?.set.endedAt).toBeInstanceOf(Date);
+    const sql = new PgDialect().sqlToQuery(ended!.where as SQL);
+    expect(sql.sql).toContain('"started_at" =');
+    expect(sql.sql).toContain('"ended_at" is null');
+    expect(sql.sql).toContain('"superseded_at" is null');
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.resumeStepIfLinked).toHaveBeenCalledOnce();
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
-
+it('leaves a refused started redelivery alone while another pickup holds it', async () => {
+  const { whileInvocationHeld } = await import('../src/queues/cli-invocation-jobs.js');
+  const error = new museAdmission.MuseCodeUnavailableError();
+  vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable').mockRejectedValue(error);
+  const { db, writes } = fakeDb({ museCode: true, started: true });
+  try {
+    await whileInvocationHeld(base.invocationId, async () => {
+      await expect(handleCliExecJob(db, base)).rejects.toBe(error);
+    });
+    expect(runWrites(writes)).toHaveLength(0);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+it('retries a real settings outage on Muse admission without recording a refusal', async () => {
+  const error = new Error('config read failed');
+  vi.spyOn(configService, 'getFresh').mockRejectedValueOnce(error).mockResolvedValue('[]');
+  const { db, writes } = fakeDb({ museCode: true });
+  try {
+    await expect(handleCliExecJob(db, base)).rejects.toBe(error);
+    expect(runWrites(writes)).toHaveLength(0);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
 it.each([undefined, '', '   ', 'synthetic-muse-key'])(
   'validates Muse key mode after stored-secret resolution (%j)',
   async (key) => {
