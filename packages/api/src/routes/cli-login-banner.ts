@@ -1266,11 +1266,19 @@ const AMP_CREDS_SIGNATURE = [
 // Removal cannot confirm login, including removal of one layout while another
 // remains. Only content present now that the first readable baseline lacked does.
 function hasNewCredential(signature: string, baseline: string, requireUsable = false): boolean {
-  if (requireUsable && !signature.split('\n').includes('usable')) return false;
+  const lines = signature.split('\n');
+  if (requireUsable && !lines.includes('usable')) return false;
   const previous = new Set(baseline.split('\n'));
-  return signature
-    .split('\n')
-    .some((line) => line !== 'none' && line !== 'usable' && !previous.has(line));
+  return lines.some(
+    (line) =>
+      line !== 'none' &&
+      line !== 'usable' &&
+      line !== 'unified-ready' &&
+      (!requireUsable ||
+        !line.endsWith('/antigravity-oauth-token-unified') ||
+        lines.includes('unified-ready')) &&
+      !previous.has(line),
+  );
 }
 
 const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
@@ -1281,8 +1289,9 @@ const ANTIGRAVITY_POLL_INTERVAL_MS = 1000;
 // (and poller) down.
 const ANTIGRAVITY_POLL_MAX_TRIES = 540;
 // Every non-empty token contributes its named hash, even before its session
-// marker exists. Usability is a separate line, so completing a stale pair cannot
-// masquerade as new token content. Session content is not a credential.
+// marker exists. Pair readiness has its own line: an old token cannot make an
+// incomplete pair ready, and completing a stale pair is not new token content.
+// Session content is not a credential.
 const ANTIGRAVITY_CREDS_SIGNATURE = [
   'sh',
   '-c',
@@ -1290,7 +1299,7 @@ const ANTIGRAVITY_CREDS_SIGNATURE = [
     'if [ -s "$d/antigravity-oauth-token" ]; then md5sum "$d/antigravity-oauth-token"; usable=1; fi; ' +
     'if [ -s "$d/antigravity-oauth-token-unified" ]; then ' +
     'md5sum "$d/antigravity-oauth-token-unified"; ' +
-    '[ ! -f "$d/antigravity-oauth-token-unified-session" ] || usable=1; fi; ' +
+    'if [ -f "$d/antigravity-oauth-token-unified-session" ]; then echo unified-ready; usable=1; fi; fi; ' +
     'if [ "$usable" = 1 ]; then echo usable; else echo none; fi',
 ];
 

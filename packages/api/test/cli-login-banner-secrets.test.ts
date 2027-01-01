@@ -2420,6 +2420,7 @@ describe('antigravity credential layouts', () => {
     'removal',
     'session-only',
     'unified-only',
+    'old-unified-only',
     'empty-read',
     'remove-old-from-both',
     'remove-pair-from-both',
@@ -2461,7 +2462,8 @@ describe('antigravity credential layouts', () => {
       if (mode === 'removal' || mode === 'remove-old-from-both') await rm(old);
       if (mode === 'remove-pair-from-both') await rm(session);
       if (mode === 'session-only' || mode.includes('marker')) await writeFile(session, '');
-      if (mode === 'unified-only') await writeFile(unified, randomBytes(24).toString('hex'));
+      if (mode === 'unified-only' || mode === 'old-unified-only')
+        await writeFile(unified, randomBytes(24).toString('hex'));
       await vi.advanceTimersByTimeAsync(2000);
       expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
         false,
@@ -2474,7 +2476,8 @@ describe('antigravity credential layouts', () => {
           ),
         ).toBe(true);
       }
-      await writeFile(unified, randomBytes(24).toString('hex'));
+      // For the old-token control, complete the same pending token with only its marker.
+      if (mode !== 'old-unified-only') await writeFile(unified, randomBytes(24).toString('hex'));
       await writeFile(session, '');
       await vi.advanceTimersByTimeAsync(1000);
       expect(ws.send.mock.calls.some(([raw]) => JSON.parse(raw).type === 'auth-success')).toBe(
