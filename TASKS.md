@@ -2198,7 +2198,7 @@ Owner decision 208 keeps T957 open until one targeted live batch, at most 30 rea
 
 ### T1054 · fix · accepting a DAG issue commits an adopted checkout's own local edits
 
-status: open · filed: 2027-01-01T15:53Z by TASKS_02@ACTIVIT21 · found: T1051 build (Codex) and review (verified in code) · kind: fix · priority: P3
+status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T16:08Z · filed: 2027-01-01T15:53Z by TASKS_02@ACTIVIT21 · found: T1051 build (Codex) and review (verified in code) · kind: fix · priority: P3
 
 An accepted issue stages with `git add -A` (`packages/worker/src/step-engine/dag-executor.ts` ~:705, `stageAllArgs()`) and commits the result, which then merges before level cleanup. In a checkout the task adopted (the tree already existed, `dag_issue.worktree_created` absent; T1049/T1051 keep such trees at cleanup), any uncommitted or untracked edits that were there before the coder ran are committed into the issue's commit and land on the integration branch. PRE-EXISTING. Fix direction: refuse to adopt a dirty checkout (keep it, report it, create a fresh path), or stage only the changes the coder made (a baseline taken at adoption). Real-git control: an adopted checkout with a pre-existing untracked file, then accept the issue and assert the file is not in the commit.
 
