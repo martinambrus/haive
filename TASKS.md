@@ -2155,9 +2155,14 @@ Leftovers (T1042 reviews, verified): (1) a cut 08a pass that also says `visual_v
 
 ### T1047 · fix · an unreadable secret-sweep reply reads as "no findings"
 
-status: open, claimed by TASKS_02@ACTIVIT21 2027-01-01T13:04Z · filed: 2027-01-01T13:04Z by TASKS_02@ACTIVIT21 · found: T1041b reviews (both the Codex report and the xhigh review, verified in code) · kind: fix · priority: P2
+status: in review #1970 (TASKS_02@ACTIVIT21, opened 2027-01-01T13:40Z) · filed: 2027-01-01T13:04Z by TASKS_02@ACTIVIT21 · found: T1041b reviews (both the Codex report and the xhigh review, verified in code) · kind: fix · priority: P2
 
 `parseSweepReport` (`packages/worker/src/step-engine/steps/onboarding/07_7-secret-sweep.ts` ~:440-480) falls back to `{ findings: [], dismissed: [] }` when the sweeper's reply cannot be read (`?? { findings: [], dismissed: [] }` ~:479). Every other reviewer marks an unreadable reply incomplete, and its gate defaults to Reject (T1036-T1042). Here an unreadable reply has the same shape as a clean sweep. `unruledCandidates` then lists every deterministic hit as unruled, which may be the only signal, and a sweep with no deterministic hits shows nothing. PRE-EXISTING, consequential. Validate first: what the 07_7 form and its gate show for an unreadable reply, with and without candidates. Direction: carry an `unreadable` flag (or null) so the form says the sweep could not be read and offers Retry, as 06_5 does; never render it as a clean sweep. See `docs/architecture/secret-sweep.md` before changing it.
+
+Filed from the last review (both LOW, from the fix round's own change; left for a later bundle per the round budget):
+
+1. The whole-tree re-run goes through the pre-form continuation (`markCompletedInvocationConsumed`, `step-runner.ts` ~:4854), so it writes no `step.reply_rejected` event and sets no "Attempt N of 3 was rejected" warning. `rejectedReplyCount` stays 0 and the "re-ran automatically" banner never shows, against `docs/architecture/step-summaries.md` ~:85-92. Fix direction: the completion result flags a rejected reply; the runner then calls `markLatestInvocationConsumed` and appends the warning. REGRESSION vs round 0 of the branch, minor.
+2. No control pins that `detect_output.unreadableSweeps` is saved (`07_7-secret-sweep.ts` ~:361): the sweep tests reuse one detection object and the runner mock returns the row itself. Without the write the count would stay at 1 in production and the whole-tree retry would not stop. Fix direction: spy on `set` in the sweep test `context()` and assert the saved count after the first unreadable reply. Coverage only.
 
 ### T1048 · fix · T957 R30 operator kit corrections (deep-analysis `live/`), before any rerun of the unverified units
 
