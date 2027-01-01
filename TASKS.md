@@ -243,7 +243,7 @@ Leftovers (found in review, not fixed; PRE-EXISTING, minor): the api form submit
 
 ### T1061 · Parked audit bundle: provider sign-in guidance
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · in review #1990 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-01, merged #1990 a4d350f9f 23:28:23Z (install: libs, then api, worker, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T747 item 9 (an API-key claude row is told to log in), T989 item 6 (an API-key row's failed Test says "please sign in"), T590 item 33 (Sign out missing on rows sharing a login), T553 item 4 (a disabled provider shows "usage not connected").
 
