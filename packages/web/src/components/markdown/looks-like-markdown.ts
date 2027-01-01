@@ -15,7 +15,7 @@ import { scanFences } from '@haive/shared/markdown-fences';
  *  a false answer only means the soft-break plugin runs, so plain text keeps its
  *  newlines while hard-wrapped markdown prose still reflows to the column width. */
 export function looksLikeMarkdown(text: string): boolean {
-  if (/^\s*(?:\\\\)*#{1,6}\s+\S/m.test(text) || scanFences(text.split('\n')).length > 0) {
+  if (/^ {0,3}#{1,6}\s+\S/m.test(text) || scanFences(text.split('\n')).length > 0) {
     return true;
   }
 

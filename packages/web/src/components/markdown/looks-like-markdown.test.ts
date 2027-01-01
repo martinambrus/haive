@@ -20,7 +20,19 @@ describe('looksLikeMarkdown', () => {
     expect(looksLikeMarkdown(note)).toBe(false);
   });
 
-  it.each(['`code`', '**bold**', '[docs](url)', '## Heading'])(
+  it.each([0, 1, 2, 3, 4])('checks for a heading after %i backslashes', (count) => {
+    expect(looksLikeMarkdown('note\n' + '\\'.repeat(count) + '# x')).toBe(count === 0);
+  });
+
+  it.each([
+    ['   # x', true],
+    ['    # x', false],
+    ['\t# x', false],
+  ] as const)('checks heading indentation in %j', (body, expected) => {
+    expect(looksLikeMarkdown(body)).toBe(expected);
+  });
+
+  it.each(['`code`', '**bold**', '[docs](url)'])(
     'recognizes %s only after an even number of backslashes',
     (signal) => {
       for (const count of [0, 1, 2, 3, 4]) {
