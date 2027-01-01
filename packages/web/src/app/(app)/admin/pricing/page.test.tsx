@@ -600,7 +600,8 @@ it('shows owners and links only the viewer’s own invocations with an accessibl
     findAll(view.tree(), (host) => host.tag === 'span' && host.props.title === runId)[0]!;
   const otherRun = runSpan(other);
   const unreadableRun = runSpan(unreadable);
-  expect(textOf(otherRun)).toContain(other.slice(0, 8));
+  expect(textOf(otherRun)).toBe(other);
+  expect(otherRun.props.tabIndex).toBe(0);
   expect(textOf(links[0]!.parent!)).toContain('Ada');
   expect(textOf(otherRun.parent!)).toContain('bob@example.test');
   expect(textOf(unreadableRun.parent!)).toContain(

@@ -411,8 +411,13 @@ export default function PricingPage() {
                   {run.id.slice(0, 8)}
                 </Link>
               ) : (
-                <span className="font-mono text-neutral-300" title={run.id}>
+                <span
+                  className="group font-mono text-neutral-300 [overflow-wrap:anywhere]"
+                  title={run.id}
+                  tabIndex={0}
+                >
                   {run.id.slice(0, 8)}
+                  <span className="sr-only group-focus:not-sr-only">{run.id.slice(8)}</span>
                 </span>
               )}
               <span className="text-neutral-400 [overflow-wrap:anywhere]">
