@@ -11,7 +11,7 @@ import {
 } from '../_untrusted-repo.js';
 import { updateOwnedStep } from '../../step-ownership.js';
 import { scanForCredentials, type CredentialScan } from './_credential-scan.js';
-import { hasAnyKey, parseAgentJson } from '../workflow/_agent-json.js';
+import { selectCheckReport } from '../workflow/_agent-json.js';
 import { recordReviewFindings } from '../workflow/_review-findings.js';
 import { resolveConfirmedProject } from './_helpers.js';
 import { readComposerJson } from './_scope.js';
@@ -37,6 +37,7 @@ import { gitExec } from '../../../repo/git-exec.js';
 // and 13-onboarding-push pushes `.claude/` artifacts, so routing sweep output through
 // either would commit the very secret being reported.
 
+const MAX_SWEEP_ATTEMPTS = 3;
 const SWEEP_TIMEOUT_MS = 30 * 60 * 1000;
 
 /** Enough to show the user the shape of the problem; the durable rows carry them all. */
@@ -77,6 +78,8 @@ export interface DismissedCandidate {
 }
 
 export interface SweepReport {
+  /** A cut or unreadable reply cannot establish coverage, even when it yielded findings. */
+  incomplete?: true;
   findings: SecretFinding[];
   dismissed: DismissedCandidate[];
 }
@@ -109,6 +112,7 @@ interface SweepCompletion {
 
 export interface SecretSweepApply {
   swept: boolean;
+  incomplete?: true;
   findings: SecretFinding[];
   counts: { critical: number; high: number; total: number };
   summary?: string;
@@ -307,7 +311,11 @@ export function mergeSweepReports(prior: SweepReport, next: SweepReport): SweepR
   for (const f of [...prior.dismissed, ...next.dismissed]) {
     if (!locations.has(locationKey(f))) dismissed.set(locationKey(f), f);
   }
-  return { findings: [...findings.values()], dismissed: [...dismissed.values()] };
+  return {
+    findings: [...findings.values()],
+    dismissed: [...dismissed.values()],
+    ...(prior.incomplete || next.incomplete ? { incomplete: true } : {}),
+  };
 }
 
 /** Checkpoint before the runner consumes the invocation. Replayed ids cannot spend a batch twice. */
@@ -343,9 +351,23 @@ export async function completeSecretSweep(args: {
     progress.report = mergeSweepReports(progress.report, report);
     progress.processedInvocations.push(args.llmInvocationId);
     progress.pending = [];
+  } else if (report.incomplete && !progress.report.incomplete) {
+    // Older checkpoints accepted cut dismissals and stored unreadable replies as
+    // empty. They have no dismissal attribution, so only their findings are safe.
+    progress.report = mergeSweepReports(
+      { findings: progress.report.findings, dismissed: [] },
+      report,
+    );
+    progress.pending = [];
   }
   const unruled = new Set(sweepUnruled(d, progress.report));
-  if (progress.pending.length === 0 && progress.passes < MAX_FOLLOWUP_PASSES) {
+  // A focused pass cannot replace a missing sweep. Leave the unmatched locations
+  // unruled and offer a fresh sweep once the pre-form retries are spent.
+  if (
+    !progress.report.incomplete &&
+    progress.pending.length === 0 &&
+    progress.passes < MAX_FOLLOWUP_PASSES
+  ) {
     const candidates = [...(d.opaquePaths ?? []), ...credentialHits(d)].filter(safeCandidate);
     const unique = new Map(
       candidates.map((h) => [`${h.file}:${h.line}`, { file: h.file, line: h.line }]),
@@ -429,55 +451,65 @@ export function parseSecretFindings(raw: unknown): SecretFinding[] {
   return parseSweepReport(raw).findings;
 }
 
+function sweepLine(value: unknown): number | undefined {
+  const line = typeof value === 'string' ? Number(value) : value;
+  return typeof line === 'number' && Number.isSafeInteger(line) && line > 0 ? line : undefined;
+}
+
 /** Both halves come off ONE accepted object: `dismissed` is read only from a payload that
  *  already carries `findings`, so the guard that stops a JSON fixture being read as the
  *  sweeper's own report covers it too. */
 export function parseSweepReport(raw: unknown): SweepReport {
-  return (
-    parseAgentJson(raw, (candidate): SweepReport | null => {
-      if (!hasAnyKey(candidate, SWEEP_KEYS)) return null;
-      const findings = candidate.findings;
-      if (!Array.isArray(findings)) return null;
-      const parsedFindings = findings
-        .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
-        .map((f) => {
-          const line = Number(f.line);
-          return {
-            // An unrecognised severity lands on high, not medium: this sweeper reports
-            // one kind of thing, and the cost of under-rating a live key is unbounded
-            // while the cost of over-rating an inert one is a line the user scrolls past.
-            severity: coerceReviewSeverity(f.severity, 'high'),
-            path: typeof f.path === 'string' ? f.path : '',
-            line: Number.isFinite(line) && line > 0 ? line : undefined,
-            symbol: typeof f.symbol === 'string' ? f.symbol : undefined,
-            kind: typeof f.kind === 'string' ? f.kind : undefined,
-            cwe: normalizeCweId(f.cwe) ?? undefined,
-            // A sha and nothing else: the field exists to be checked with `git show`, so a
-            // sentence in it would be worse than an absent one.
-            commit:
-              typeof f.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(f.commit.trim())
-                ? f.commit.trim()
-                : undefined,
-            issue: typeof f.issue === 'string' ? f.issue : '',
-            fix: typeof f.fix === 'string' ? f.fix : undefined,
-          };
-        })
-        .filter((f) => f.path !== '' && f.issue !== '');
-      const rawDismissed = Array.isArray(candidate.dismissed) ? candidate.dismissed : [];
-      const dismissed = rawDismissed
-        .filter((d): d is Record<string, unknown> => typeof d === 'object' && d !== null)
-        .map((d) => {
-          const line = Number(d.line);
-          return {
-            path: typeof d.path === 'string' ? d.path : '',
-            line: Number.isFinite(line) && line > 0 ? line : undefined,
-            reason: typeof d.reason === 'string' ? d.reason : '',
-          };
-        })
-        .filter((d) => d.path !== '' && d.reason !== '');
-      return { findings: parsedFindings, dismissed };
-    }) ?? { findings: [], dismissed: [] }
-  );
+  const selected = selectCheckReport(raw, SWEEP_KEYS);
+  if (!selected || !Array.isArray(selected.candidate.findings)) {
+    return { incomplete: true, findings: [], dismissed: [] };
+  }
+  const { candidate, cut } = selected;
+  const findings = selected.candidate.findings;
+  const parsedFindings = findings
+    .filter((f): f is Record<string, unknown> => typeof f === 'object' && f !== null)
+    .map((f) => {
+      return {
+        // An unrecognised severity lands on high, not medium: this sweeper reports
+        // one kind of thing, and the cost of under-rating a live key is unbounded
+        // while the cost of over-rating an inert one is a line the user scrolls past.
+        severity: coerceReviewSeverity(f.severity, 'high'),
+        path: typeof f.path === 'string' ? f.path : '',
+        line: sweepLine(f.line),
+        symbol: typeof f.symbol === 'string' ? f.symbol : undefined,
+        kind: typeof f.kind === 'string' ? f.kind : undefined,
+        cwe: normalizeCweId(f.cwe) ?? undefined,
+        // A sha and nothing else: the field exists to be checked with `git show`, so a
+        // sentence in it would be worse than an absent one.
+        commit:
+          typeof f.commit === 'string' && /^[0-9a-f]{7,40}$/i.test(f.commit.trim())
+            ? f.commit.trim()
+            : undefined,
+        issue: typeof f.issue === 'string' ? f.issue : '',
+        fix: typeof f.fix === 'string' ? f.fix : undefined,
+      };
+    })
+    .filter((f) => f.path.trim() !== '' && f.issue.trim() !== '');
+  // A cut reply can add evidence, but no dismissal from it can rule out a candidate.
+  const rawDismissed = !cut && Array.isArray(candidate.dismissed) ? candidate.dismissed : [];
+  const dismissed = rawDismissed
+    .filter((d): d is Record<string, unknown> => typeof d === 'object' && d !== null)
+    .map((d) => {
+      return {
+        path: typeof d.path === 'string' ? d.path : '',
+        line: sweepLine(d.line),
+        reason: typeof d.reason === 'string' ? d.reason : '',
+      };
+    })
+    .filter((d) => d.path.trim() !== '' && d.reason.trim() !== '');
+  // Completion passes its merged report back through this reader on form and apply.
+  const incomplete =
+    cut ||
+    candidate.incomplete === true ||
+    parsedFindings.length !== findings.length ||
+    dismissed.length !== rawDismissed.length ||
+    (candidate.dismissed !== undefined && !Array.isArray(candidate.dismissed));
+  return { findings: parsedFindings, dismissed, ...(incomplete ? { incomplete: true } : {}) };
 }
 
 /** Candidates the report accounts for in neither list, as `file:line`.
@@ -612,6 +644,13 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
     // The findings ARE the form, so the sweep runs before it (see the lifecycle note in
     // LlmInvocationSpec.preForm).
     preForm: true,
+    // The runner consumes rejected replies before completion can checkpoint them.
+    // Keep a partial report with findings, and never retry an unrelated apply failure.
+    retry: { maxAttempts: MAX_SWEEP_ATTEMPTS, retryOn: () => false },
+    shouldRetryPreForm: (raw) => {
+      const report = parseSweepReport(raw);
+      return report.incomplete === true && report.findings.length === 0;
+    },
     // Old parked detect_output predates the pre-scan. Persist its hydrated locations so
     // the completion/form pass checks accountability against the same list the CLI saw.
     prepare: async ({ ctx, detected }) => {
@@ -627,6 +666,7 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
   },
 
   form(_ctx, detected, llmOutput): FormSchema | null {
+    if (!detected.scannable) return null;
     const report = mergeSweepReports(
       detected.completion?.report ?? { findings: [], dismissed: [] },
       parseSweepReport(llmOutput ?? null),
@@ -634,12 +674,37 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
     const findings = report.findings;
     // Candidate bookkeeping stays in detect_output and logs. The person receives
     // actionable findings, with no claim of exhaustive coverage when none were found.
-    if (findings.length === 0) return null;
+    if (findings.length === 0 && !report.incomplete) return null;
+    // Focused passes share the runner's attempt count. A partial reply with a
+    // finding also goes straight to the form without exhausting that budget.
+    const attempts =
+      findings.length || detected.completion?.passes ? '' : ` after ${MAX_SWEEP_ATTEMPTS} attempts`;
+    const warning = report.incomplete
+      ? `Haive could not read the full secret sweep report${attempts}. Choose **Retry** to run the sweep again, or **Continue** to record incomplete coverage and proceed with onboarding.`
+      : '';
+    if (findings.length === 0) {
+      return {
+        title: 'Committed secret sweep',
+        description: warning,
+        fields: [
+          {
+            id: 'incomplete',
+            type: 'note',
+            variant: 'warning',
+            label: 'Incomplete coverage',
+            body: 'The sweep could not determine whether the repository contains committed credentials.',
+          },
+        ],
+        submitLabel: 'Continue',
+      };
+    }
     const shown = findings.slice(0, MAX_LISTED_IN_FORM);
     const hidden = findings.length - shown.length;
     return {
       title: 'Committed secrets',
+      ...(warning ? { submitLabel: 'Continue' } : {}),
       description:
+        (warning ? warning + '\n\n' : '') +
         'These credentials appear to be committed to the repository. Rotate anything real — removing the file is not enough, since the value stays in git history and may already have been cloned. Onboarding continues either way.',
       fields: [
         ...shown.map((f, i) => ({
@@ -720,18 +785,20 @@ export const secretSweepStep: StepDefinition<SecretSweepDetect, SecretSweepApply
         'secret sweep: candidates the agent ruled on neither way',
       );
     }
-    ctx.logger.info(
-      { ...counts, dismissed: report.dismissed.length, unruled: unruled.length },
-      'committed-secret sweep complete',
-    );
+    const stats = { ...counts, dismissed: report.dismissed.length, unruled: unruled.length };
+    if (report.incomplete) ctx.logger.warn(stats, 'committed-secret sweep incomplete');
+    else ctx.logger.info(stats, 'committed-secret sweep complete');
+    const summary = report.incomplete
+      ? ['Secret sweep coverage is incomplete because the full report could not be read.']
+      : [];
+    if (findings.length > 0)
+      summary.push(`Reported ${findings.length} potential committed credential(s).`);
     return {
-      swept: true,
+      swept: !report.incomplete,
+      ...(report.incomplete ? { incomplete: true } : {}),
       findings,
       counts,
-      summary:
-        findings.length > 0
-          ? `Reported ${findings.length} potential committed credential(s).`
-          : 'The sweep reported no credentials.',
+      summary: summary.join(' ') || 'The sweep reported no credentials.',
       ...(report.dismissed.length > 0 ? { dismissed: report.dismissed } : {}),
     };
   },

@@ -104,9 +104,25 @@ invocation, including submitted-form continuations. Completion runs on those
 continuations too, so an upgraded legacy form cannot bypass inventory hydration;
 if new verdicts are needed, the previous form and its answers are cleared.
 
-Retries are bounded to three focused attempts per candidate and 32 follow-up
-passes. Remaining gaps stay in internal detection records and worker logs, never
-in the results form, apply output or recap. The user receives actionable findings
+An unreadable reply with no usable findings gets up to three total attempts through
+`shouldRetryPreForm`. The runner counts focused calls against that same retry budget.
+A cut reply can add findings but cannot dismiss a candidate. When it yields findings,
+the step keeps them immediately because a retry would consume the reply before
+completion could save them. An ambiguous draft follows the shared
+[`selectCheckReport` rules](task-types.md#successful-output-contracts).
+
+If the report remains incomplete, completion stops requesting batches and keeps
+unmatched locations unruled. The form offers **Retry** or **Continue** alongside any
+findings. Continuing records `swept: false`, `incomplete: true` and an incomplete
+coverage summary. Only actual findings enter `review_findings`. The warning never
+quotes the unreadable reply. When the same invocation replays against an older
+checkpoint that lost this distinction, its findings survive. Dismissals in that
+checkpoint lack invocation attribution, so they cannot safely rule out candidates.
+
+For readable reports, focused follow-ups are bounded to three attempts per
+candidate and 32 passes. Remaining candidate gaps stay in internal detection
+records and worker logs, never in the results form, apply output or recap.
+The user receives actionable findings
 and an optional acknowledgment. An empty report flows through without claiming
 the whole repository is clean. The curated summary describes credentials
 reported, preventing the recap model from turning internal candidate bookkeeping
