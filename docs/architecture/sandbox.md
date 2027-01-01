@@ -1318,9 +1318,13 @@ disabled, and fails it if any close already removed the session; it never subscr
 session's channels. Only the provider-disabled refusal carries `closeCode` 4425, so the api
 closes that socket as it closes a live revocation; every other failed open closes with 1011.
 
-This detaches the clients, preserving the normal two-minute tmux/container grace. A publication
-failure is logged after commit and does not fail the PATCH or DELETE; existing sessions can then
-remain open, while the connect gate still refuses new attachments to a disabled or deleted row.
+This detaches the clients, preserving the normal two-minute tmux/container grace. Neither PATCH
+nor DELETE waits for publication. When Redis reports zero subscribers, the API warns and tries
+again after successive delays of 250 ms, 1 s and 2 s. Before each retry it checks whether the
+owner has re-enabled the provider and stops if so. A publish error is logged without retry
+because the command may have landed. Delivery is best effort. If publication fails or the worker
+misses every attempt, existing sessions can remain open while the connect gate still refuses
+new attachments to a disabled or deleted row.
 
 ## Terminal MCP servers
 

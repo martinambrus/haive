@@ -6,6 +6,7 @@ import {
   QueueOutcomeUnknownError,
 } from '../lib/queue-bounded.js';
 import { CLI_SIGN_OUT_AUTH_WAIT_MS, CLI_SIGN_OUT_EXPIRED_MESSAGE } from '@haive/shared/constants';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
@@ -516,17 +517,45 @@ async function enqueueOllamaProvisionForProvider(
 export const cliProviderRoutes = new Hono<AppEnv>();
 const log = logger.child({ module: 'cli-providers' });
 
+export const PROVIDER_CLOSE_RETRY_MS = [250, 1000, 2000] as const;
+
 /** State and audit have already committed; a transport outage must not undo their answer. */
-async function closeProviderShells(userId: string, providerId: string): Promise<void> {
+export async function closeProviderShells(
+  userId: string,
+  providerId: string,
+  retryDelays: readonly number[] = PROVIDER_CLOSE_RETRY_MS,
+): Promise<void> {
   const request: TerminalCloseProviderRequest = {
     op: 'close-provider',
     userId,
     cliProviderId: providerId,
   };
   try {
-    await getRedis().publish(TERMINAL_REQUEST_CHANNEL, JSON.stringify(request));
+    const payload = JSON.stringify(request);
+    for (let attempt = 0; ; attempt++) {
+      const receivers = await getRedis().publish(TERMINAL_REQUEST_CHANNEL, payload);
+      if (receivers !== 0) return;
+      const delayMs = retryDelays[attempt];
+      log.warn(
+        { userId, providerId, receivers, attempt: attempt + 1, delayMs },
+        'provider shell closure had no subscribers',
+      );
+      if (delayMs === undefined) return;
+      await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+
+      // A late close could detach shells opened after the owner re-enabled this provider.
+      const current = await getDb().query.cliProviders.findFirst({
+        where: and(eq(schema.cliProviders.id, providerId), eq(schema.cliProviders.userId, userId)),
+        columns: { enabled: true },
+      });
+      if (current?.enabled) return;
+    }
   } catch (err) {
-    log.warn({ err, userId, providerId }, 'could not publish provider shell closure');
+    // Only zero receivers proves non-delivery. A timed-out publish may have landed.
+    log.warn(
+      { ...safeErrorDetails(err), userId, providerId },
+      'could not publish provider shell closure',
+    );
   }
 }
 
@@ -1278,7 +1307,7 @@ cliProviderRoutes.patch('/:id', async (c) => {
     }),
   );
   const updatedRow = updated.rows[0]!;
-  if (body.enabled === false) await closeProviderShells(userId, id);
+  if (body.enabled === false) void closeProviderShells(userId, id);
   if (updated.event) logAuditEvent(updated.event);
   if (secretEvent) logAuditEvent(secretEvent);
   for (const e of clearEvents) logAuditEvent(e);
@@ -1327,7 +1356,7 @@ cliProviderRoutes.delete('/:id', async (c) => {
     return result;
   });
   logAuditEvent(event);
-  await closeProviderShells(userId, id);
+  void closeProviderShells(userId, id);
   const imageTag = result[0]!.imageTag;
   if (imageTag) {
     const payload: SandboxImageRemoveJobPayload = { providerId: id, imageTag };
