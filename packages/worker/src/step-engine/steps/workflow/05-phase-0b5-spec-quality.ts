@@ -349,7 +349,9 @@ function latestSpec(originalSpec: string, previous: StepLoopPassRecord[]): strin
 
 /** Most recent REVIEW (or stub) pass, whose verdict/findings the corrector acts
  *  on and carries forward until the next review re-scores. */
-function latestReview(previous: StepLoopPassRecord[]): SpecQualityApply | null {
+export function latestReview(
+  previous: readonly { applyOutput?: unknown }[],
+): SpecQualityApply | null {
   for (let i = previous.length - 1; i >= 0; i -= 1) {
     const out = previous[i]?.applyOutput as SpecQualityApply | undefined;
     if (out && (out.source === 'review' || out.source === 'stub')) return out;
