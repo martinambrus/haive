@@ -490,6 +490,14 @@ describe('approved runtime plan', () => {
     expect(result.plan.cohort.images.retrieval).toBe(runtime.images.retrieval);
   });
 
+  it('still plans Antigravity retrieval-off', async () => {
+    const s = await setup();
+    const runtime = withTransport(s, 'antigravity');
+    const result = await buildRuntimePlan(s.pack, s.input, runtime, s.vendorDir);
+    expect(result.plan.runtime!.retrieval).toBe(false);
+    expect(result.plan.runtime!.transport).toBe('antigravity');
+  });
+
   it('covers every unsupported retrieval transport', () => {
     expect(unsupportedRetrievalTransports).toEqual(
       expect.arrayContaining(['codex-exec', 'codex-app-server', 'gemini']),
