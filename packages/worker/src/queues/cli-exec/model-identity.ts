@@ -47,7 +47,7 @@ export function isPlaceholderModel(value: string): boolean {
   return PLACEHOLDER_MODEL_RE.test(value.trim());
 }
 
-/** Every label observed in the retained diagnostic, in wire order. */
+/** Every label in the supplied evidence; captured logs supply distinct whole-log matches in first-seen order. */
 export function parseAntigravityModelLabels(log: string): string[] {
   return [...log.matchAll(new RegExp(AGY_MODEL_LABEL_RE.source, 'gi'))]
     .map((match) => match[1]?.trim() ?? '')
