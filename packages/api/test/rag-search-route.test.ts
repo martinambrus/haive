@@ -14,6 +14,7 @@ type Hit = { sourcePath: string; rrf: number; sourceType: string };
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
   recorded: [] as unknown[],
+  warn: vi.fn(),
   localEmbed: {} as Embed,
   globalEmbed: {} as Embed,
   localHits: [] as Hit[],
@@ -74,6 +75,15 @@ vi.mock('postgres', () => ({
 }));
 
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
+vi.mock('@haive/shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@haive/shared')>();
+  const child = (bindings: { module: string }) => {
+    const log = actual.logger.child(bindings);
+    if (bindings.module === 'rag-routes') log.warn = h.warn;
+    return log;
+  };
+  return { ...actual, logger: Object.create(actual.logger, { child: { value: child } }) };
+});
 vi.mock('@haive/shared/global-kb', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@haive/shared/global-kb')>();
   return {
@@ -198,7 +208,12 @@ it('returns the safe global DSN refusal alongside local playground results', asy
   });
   for (const hidden of [password, 'db.invalid', 'postgres://', '/private/file']) {
     expect(JSON.stringify(body)).not.toContain(hidden);
+    expect(JSON.stringify(h.warn.mock.calls)).not.toContain(hidden);
   }
+  expect(h.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ diagnosis: expect.stringContaining('"sslkey"') }),
+    'global KB search failed; returning local-only',
+  );
   expect(h.recorded).toEqual([]);
 });
 
@@ -314,6 +329,7 @@ beforeEach(() => {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', SECRET);
   h.stores.clear();
   h.recorded = [];
+  h.warn.mockClear();
   h.db = {
     query: {
       cliInvocations: { findFirst: h.invocation },
@@ -441,6 +457,26 @@ afterEach(async () => {
 });
 
 describe('rag_search, the global half', () => {
+  it.each([
+    ['unbound', {}, 'Global KB query failed'],
+    ['bound', { parameters: ['private-value'], code: '22000' }, 'Database operation failed'],
+  ] as const)(
+    'logs a bounded diagnosis for a %s query without driver text',
+    async (_, fields, diagnosis) => {
+      const driver = Object.assign(new Error('private driver text ' + h.connectionString), fields);
+      h.search.mockRejectedValueOnce(driver);
+      expect(await executeRagSearch('task-1', 'q', 3, 'global')).toEqual([]);
+      expect(h.warn).toHaveBeenCalledWith(
+        {
+          taskId: 'task-1',
+          cause: { name: 'Error', ...('code' in fields ? { code: fields.code } : {}) },
+          diagnosis,
+        },
+        'global KB search failed; returning local-only',
+      );
+    },
+  );
+
   it('searches lexical-only, with no vector, when its query embed fails', async () => {
     h.globalEmbed = { fail: true };
 

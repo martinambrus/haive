@@ -1,8 +1,15 @@
 import { Hono } from 'hono';
 import { eq } from 'drizzle-orm';
 import { isUndefinedTable, schema } from '@haive/database';
-import { CONFIG_KEYS, configService, logger, safeErrorDetails } from '@haive/shared';
-import { UserPostgresDsnError } from '@haive/shared/egress';
+import {
+  CONFIG_KEYS,
+  boundQueryError,
+  configService,
+  logger,
+  safeErrorDetails,
+  safeErrorMessage,
+} from '@haive/shared';
+import { UserPostgresDsnError, userPostgresErrorMessage } from '@haive/shared/egress';
 import {
   DEFAULT_RAG_SEARCH_CONFIG,
   RUNBOOK_BOOST_BUGFIX,
@@ -443,17 +450,21 @@ export async function executeRagSearch(
   let globalBodies = new Map<string, GlobalKbEntryBody>();
   const globalEnabled = scope !== 'local' && (await resolveGlobalKbEnabled(configService));
   if (globalEnabled) {
+    let stage = 'settings lookup';
     try {
       const embedSettings = await resolveGlobalKbSettings();
+      stage = 'query embedding';
       const gvec = await embedQueryOrNull(query, {
         ollamaUrl: embedSettings.ollamaUrl,
         model: embedSettings.embedModel,
         dimensions: embedSettings.embeddingDimensions,
       });
+      stage = 'connection';
       const result = await withGlobalKb(
         db,
         async ({ conn, settings }) =>
           conn.pg.begin(async (tx) => {
+            stage = 'query';
             // As the dispatch reads do: the server stops a statement the deadline gave up on.
             await tx.unsafe(`SET LOCAL statement_timeout = '${RAG_SEARCH_STATEMENT_TIMEOUT_MS}ms'`);
             // Same rule as the local half: no query vector means full text only, never a hash vector.
@@ -473,6 +484,7 @@ export async function executeRagSearch(
             // does not depend on array-type inference.
             const bodies = new Map<string, GlobalKbEntryBody>();
             if (scoped.length > 0) {
+              stage = 'article lookup';
               const paths = scoped.map((h) => h.sourcePath);
               const placeholders = paths.map((_, i) => `$${i + 2}`).join(', ');
               const rows = (await tx.unsafe(
@@ -506,8 +518,15 @@ export async function executeRagSearch(
           ` PostgreSQL connection parameter "${err.parameter}" is not allowed. ` +
           'Ask an admin to replace the connection string in Settings > Global KB without this parameter.';
       }
+      // An unbound error's message can include the DSN. Use the operation for
+      // codeless failures and the probe's fixed guidance for connection errors.
+      let diagnosis = `Global KB ${stage} failed`;
+      if (boundQueryError(err)) diagnosis = safeErrorMessage(err);
+      else if (stage === 'connection' || err instanceof UserPostgresDsnError) {
+        diagnosis = userPostgresErrorMessage(err);
+      }
       log.warn(
-        { cause: safeErrorDetails(err), taskId },
+        { cause: safeErrorDetails(err), taskId, diagnosis },
         'global KB search failed; returning local-only',
       );
       globalHits = [];
