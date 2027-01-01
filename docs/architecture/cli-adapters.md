@@ -513,8 +513,8 @@ retained diagnostic labels are `label`, and absent identity remains absent. Neit
 nor an unmeasured selected human label proves a served-model binding. Antigravity labels
 resolve only through the provider-scoped VOLATILE `SERVED_MODEL_LABEL_IDS` table
 ([Model pricing](model-pricing.md)); every raw label stays in evidence. Production
-also stores the labels, in wire order, on optional `model_identity.rawLabels` in the
-existing jsonb, alongside the resolved `served` value. The sandbox streams the whole diagnostic log once in 16 KiB chunks, keeping up to 128 distinct identity lines of at most 4,096 characters in `capturedModelLog` for the resolver while `capturedLog` keeps its unchanged 32,768-character diagnostic tail; an overlong line or excess identity lines warns and leaves identity unknown rather than trusting partial evidence. A log with no labels,
+also stores the distinct labels, in the order first seen, on optional `model_identity.rawLabels` in the
+existing jsonb, alongside the resolved `served` value. The sandbox streams the whole diagnostic log once in 16 KiB chunks, keeping one line for each of up to 128 distinct labels in `capturedModelLog` for the resolver while `capturedLog` keeps its unchanged 32,768-character diagnostic tail. Each line is examined on its first 4,096 characters only (a label cut there does not match), and a repeated label counts once although agy's timestamped lines differ; more than 128 distinct labels warns and leaves identity unknown rather than trusting partial evidence. A log with no labels,
 or a run that captured no log, has `rawLabels: []`; older rows and other providers omit the key. Readers keep using
 `served` and `match`, so no migration or historical rewrite is needed. Production
 inspects every label in that whole-log evidence: an unresolved label takes precedence over mapped ones, and
