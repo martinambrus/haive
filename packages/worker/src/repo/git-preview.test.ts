@@ -68,14 +68,15 @@ it.each([128, gitExec.GIT_TIMED_OUT])(
   async (code) => {
     const run = vi
       .spyOn(gitExec, 'gitRun')
-      .mockResolvedValueOnce({ code, stdout: '', stderr: 'private diagnostic' })
+      .mockResolvedValueOnce({ code, stdout: '', stderr: 'fatal: git diagnostic' })
       .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
       .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' });
     const preview = gitPreview('/repo');
     await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
     expect(run).not.toHaveBeenCalledWith('/repo', expect.arrayContaining(['show-ref']));
     await expect(preview).rejects.toThrow(`cannot read HEAD (rev-parse code ${code})`);
-    await expect(preview).rejects.not.toThrow('private diagnostic');
+    // The owner's diagnosis keeps git's own line; ToolOutputError keeps it out of the logs.
+    await expect(preview).rejects.toThrow('fatal: git diagnostic');
   },
 );
 
@@ -85,11 +86,13 @@ it.each([0, gitExec.GIT_NO_EXIT, gitExec.GIT_TIMED_OUT, 128])(
     vi.spyOn(gitExec, 'gitRun')
       .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' })
       .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
-      .mockResolvedValueOnce({ code, stdout: '', stderr: 'private diagnostic' });
+      .mockResolvedValueOnce({ code, stdout: '', stderr: 'fatal: git diagnostic' });
     const preview = gitPreview('/repo');
     await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
-    if (code !== 0) await expect(preview).rejects.toThrow(`show-ref code ${code}`);
-    await expect(preview).rejects.not.toThrow('private diagnostic');
+    if (code !== 0) {
+      await expect(preview).rejects.toThrow(`show-ref code ${code}`);
+      await expect(preview).rejects.toThrow('fatal: git diagnostic');
+    }
   },
 );
 

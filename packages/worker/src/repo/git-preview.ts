@@ -73,11 +73,12 @@ export async function gitPreview(
         if (branch.code === 1) throw new GitPreviewUnbornHeadError();
         if (branch.code !== 0)
           throw new ToolOutputError(
-            `git preview failed: cannot verify the HEAD branch (show-ref code ${branch.code})`,
+            `git preview failed: cannot verify the HEAD branch (show-ref code ${branch.code}): ${branch.stderr || branch.stdout}`,
           );
       }
+      // ToolOutputError keeps git's own line in the owner's diagnosis and out of the logs.
       throw new ToolOutputError(
-        `git preview failed: cannot read HEAD (rev-parse code ${tip.code})`,
+        `git preview failed: cannot read HEAD (rev-parse code ${tip.code}): ${tip.stderr || tip.stdout}`,
       );
     }
     const head = tip.stdout.trim();
