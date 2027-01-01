@@ -271,7 +271,7 @@ function validatorVerdict(report: ReturnType<typeof selectCheckReport>): {
   dimensions: DimensionResult[];
   ruleConflicts: RuleConflict[];
 } | null {
-  if (report?.cut) return null;
+  if (report?.cut && report.candidate.verdict !== 'ISSUES_FOUND') return null;
   const parsed = validatorOutputSchema.safeParse(report?.candidate);
   if (!parsed.success) return null;
   const { rule_conflicts: ruleConflicts, ...rest } = parsed.data;

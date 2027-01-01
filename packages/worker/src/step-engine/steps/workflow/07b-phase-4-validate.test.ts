@@ -1357,6 +1357,21 @@ describe('phase4ValidateStep.apply: house rule fields', () => {
     expect(out.ruleConflicts).toEqual([]);
   });
 
+  it('keeps a cut ISSUES_FOUND on the validator and repair paths', async () => {
+    const start =
+      '{"verdict":"ISSUES_FOUND","issues":[{"severity":"critical","file":"src/a.ts","description":"missing guard"}';
+    const out = await runApply(ruleWorld({}).ctx, start);
+    expect(out).toMatchObject({
+      source: 'validator',
+      verdict: 'ISSUES_FOUND',
+      issues: [{ severity: 'critical', description: 'missing guard' }],
+    });
+    expect(await continues(out)).toBe(true);
+    expect(phase4ValidateStep.fixLoop!.evaluate(out)?.diagnosis).toContain('missing guard');
+    expect(parseValidatorOutput(start)).toEqual(parseValidatorOutput(start + ']}'));
+    expect(parseValidatorOutput(start + '],}')).toEqual(parseValidatorOutput(start + ']}'));
+  });
+
   it('keeps issues from a cut VALID without granting a validation pass', async () => {
     const out = await runApply(
       ruleWorld({}).ctx,

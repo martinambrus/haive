@@ -93,6 +93,17 @@ const rows: [string, Partial<VerificationInputs>, VerificationCheck, Verificatio
   ],
   ['no row', {}, 'qa', 'none'],
   [
+    'validation with reported issues even when coverage is incomplete',
+    {
+      validation: source('07b-phase-4-validate', {
+        verdict: 'ISSUES_FOUND',
+        exhaustedBudget: true,
+      }),
+    },
+    'validation',
+    'failed',
+  ],
+  [
     'validation over the whole change',
     { validation: validation({ listed: 3, total: 3 }) },
     'validation',
