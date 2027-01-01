@@ -1,11 +1,10 @@
 import { toolFailureDetails } from '../tool-output-error.js';
-import { and, eq, inArray, isNotNull, notInArray } from 'drizzle-orm';
+import { eq, inArray, isNotNull } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { logger } from '@haive/shared';
+import { pinsEnvTemplate } from '../step-engine/steps/env-replicate/_shared.js';
 import { defaultDockerRunner, type DockerRunner } from './docker-runner.js';
 
-// Tasks in these states no longer need their env template.
-const TERMINAL_STATUSES = ['completed', 'failed', 'cancelled'] as const;
 // Template states that never produced a reusable image. 'ready' is the
 // dockerfile-hash reuse cache and is NEVER reaped here — only repo-delete GCs a
 // ready template (handleCleanupRepoResources).
@@ -47,20 +46,15 @@ export async function reapOrphanEnvTemplates(
     .where(inArray(schema.envTemplates.status, [...REAPABLE_STATUSES]));
   if (candidates.length === 0) return 0;
 
-  // Template ids referenced by a still-live task — keep those (a running
-  // env-replicate prelude is mid-build).
-  const liveRefs = await db
-    .select({ envTemplateId: schema.tasks.envTemplateId })
+  // Retry resumes at the failed step, which can still need a template that never built.
+  const refs = await db
+    .select({ envTemplateId: schema.tasks.envTemplateId, status: schema.tasks.status })
     .from(schema.tasks)
-    .where(
-      and(
-        isNotNull(schema.tasks.envTemplateId),
-        notInArray(schema.tasks.status, [...TERMINAL_STATUSES]),
-      ),
-    );
-  const liveTemplateIds = new Set(
-    liveRefs.map((r) => r.envTemplateId).filter((x): x is string => x !== null),
-  );
+    .where(isNotNull(schema.tasks.envTemplateId));
+  const liveTemplateIds = new Set<string>();
+  for (const ref of refs) {
+    if (ref.envTemplateId && pinsEnvTemplate(ref.status)) liveTemplateIds.add(ref.envTemplateId);
+  }
 
   // Image refs a 'ready' template still uses — never remove these even if an
   // orphan row happens to point at the same image.

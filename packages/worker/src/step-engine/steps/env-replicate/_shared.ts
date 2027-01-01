@@ -89,8 +89,8 @@ export function hashDockerfile(content: string): string {
 export const DISPOSABLE_TASK_STATUSES = ['cancelled'] as const;
 
 /** True when a task in `status` still pins its env template (see
- *  {@link DISPOSABLE_TASK_STATUSES}). Pure so both reference counts — the cancel reap in
- *  task-queue and the dedupe delete in 02-generate-dockerfile — apply one rule. */
+ *  {@link DISPOSABLE_TASK_STATUSES}). Boot and cancel cleanup must agree even when
+ *  the task failed before its template was ready. */
 export function pinsEnvTemplate(status: string): boolean {
   return !(DISPOSABLE_TASK_STATUSES as readonly string[]).includes(status);
 }
@@ -111,11 +111,8 @@ export function pinsEnvTemplate(status: string): boolean {
  *  template row, so a nulled link makes it false and the gate quietly stops offering its
  *  live browser on a task whose runner is up and serving.
  *
- *  Same reference count `cleanupTaskEnvImage` (task-queue.ts) applies before reaping a
- *  template; both share `DISPOSABLE_TASK_STATUSES`, so a `failed` or `completed` task
- *  still counts — it can resume or be reopened. `reapOrphanEnvTemplates` keeps its own
- *  wider dead-set, which is sound because it only ever sweeps rows that never reached
- *  `ready`; a kept row of that kind is still collected at the next worker boot. */
+ *  This query uses the same disposable statuses as `pinsEnvTemplate` in cancel
+ *  and boot cleanup, so a failed or completed task still counts. */
 export async function liveTasksSharingEnvTemplate(
   db: Database,
   templateId: string,

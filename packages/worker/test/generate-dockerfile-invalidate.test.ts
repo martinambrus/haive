@@ -593,23 +593,37 @@ describe('legacy row other live tasks link: step 02 saves a different Dockerfile
     expect(taskRow(w, SHARER).envTemplateId).toBe(ENV);
   });
 
-  it('the row the editor left is not reaped while its sharer lives', async () => {
-    const w = world(LEGACY_DEPS, { sharer: {} });
-    await save(w, BODY_Y);
-    expect(forkRow(w)).toBeDefined();
-    // A build that failed makes the row reapable.
-    await w.db
-      .update(schema.envTemplates)
-      .set({ status: 'failed' })
-      .where(eq(schema.envTemplates.id, ENV));
-    await reapOrphanEnvTemplates(w.db, w.docker.runner);
-    expect(templateIds(w)).toContain(ENV);
-    // The same sweep takes it once no live task links it.
-    await w.db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, SHARER));
-    await reapOrphanEnvTemplates(w.db, w.docker.runner);
-    expect(templateIds(w)).not.toContain(ENV);
-    expect(forkRow(w)).toBeDefined();
-  });
+  it.each(['running', 'failed', 'completed', 'cancelled'] as const)(
+    'checks the template pin of a %s sharer after the editor forks',
+    async (status) => {
+      const w = world(LEGACY_DEPS, { sharer: {} });
+      await save(w, BODY_Y);
+      expect(forkRow(w)).toBeDefined();
+      // A build that failed makes the row reapable.
+      await w.db
+        .update(schema.envTemplates)
+        .set({ status: 'failed' })
+        .where(eq(schema.envTemplates.id, ENV));
+      await w.db.update(schema.tasks).set({ status }).where(eq(schema.tasks.id, SHARER));
+      const reaped = await reapOrphanEnvTemplates(w.db, w.docker.runner);
+      expect(forkRow(w)).toBeDefined();
+      if (status === 'cancelled') {
+        expect(reaped).toBe(1);
+        expect(w.docker.remove).toHaveBeenCalledWith(ENV_TAG);
+        expect(templateIds(w)).not.toContain(ENV);
+        return;
+      }
+      expect(reaped).toBe(0);
+      expect(w.docker.remove).not.toHaveBeenCalled();
+      // Retry resumes at 03, so it must still be able to read the saved body.
+      const build = createBuildImageStep(w.docker.runner);
+      await expect(build.detect!({ ...w.ctx, taskId: SHARER })).resolves.toMatchObject({
+        envTemplateId: ENV,
+        dockerfile: BODY_X,
+        status: 'failed',
+      });
+    },
+  );
 });
 
 describe('contract 2 row other live tasks link: step 02 saves a different Dockerfile', () => {
