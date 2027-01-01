@@ -85,6 +85,13 @@ export function hasReviewShape(value: unknown): value is Record<string, unknown>
   return hasAnyKey(value, REVIEW_KEYS);
 }
 
+/** Select by shape before validating so an unusable final report supersedes a clean draft. */
+export function selectReviewReport(raw: unknown) {
+  return parseAgentReport(raw, (candidate, _, cut = false) =>
+    hasReviewShape(candidate) ? { candidate, cut } : null,
+  );
+}
+
 /**
  * parseAgentJson with the reviewer shape gate applied. Null is the caller's signal to
  * re-roll that agent (agentMining.retry) and, once its budget is spent, to degrade to a
@@ -94,10 +101,7 @@ export function parseReviewJson<T>(
   raw: unknown,
   accept: (candidate: Record<string, unknown>, cut: boolean) => T | null,
 ): T | null {
-  // Select by shape before validating so an unusable final report supersedes a clean draft.
-  const report = parseAgentReport(raw, (candidate, _, cut = false) =>
-    hasReviewShape(candidate) ? { candidate, cut } : null,
-  );
+  const report = selectReviewReport(raw);
   if (!report) return null;
   const { candidate, cut } = report;
   if (!cut) return accept(candidate, false);

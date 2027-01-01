@@ -325,6 +325,28 @@ describe('converted stage consumers use their original fallback operators', () =
     expect(/review.*could not be read/i.test(summary!.body)).toBe(decision === 'reject');
   });
 
+  it('gate 1 holds a cut revision request after a correction', async () => {
+    const { ctx, put, fake } = fixture();
+    const corrected = {
+      source: 'correct',
+      spec: 'checked',
+      verdict: 'NEEDS_REVISION',
+      score: 4,
+      findings: [],
+    };
+    const id = put(SPEC_ROLES.checked, corrected);
+    fake.patch(schema.taskSteps, id, {
+      iterations: [
+        { iteration: 0, applyOutput: { ...corrected, source: 'review', incomplete: true } },
+        { iteration: 1, applyOutput: corrected },
+      ],
+    });
+    const form = gate1SpecApprovalStep.form!(ctx, await gate1SpecApprovalStep.detect!(ctx))!;
+    expect(form.fields.find((field) => field.id === 'decision')).toMatchObject({
+      default: 'reject',
+    });
+  });
+
   it('gate 1 retains quality findings, scores, questions, iterations and draft impact', async () => {
     const { ctx, put, fake } = fixture();
     const impact = { named: [], reached: [], truncated: null, diagrams: [] };

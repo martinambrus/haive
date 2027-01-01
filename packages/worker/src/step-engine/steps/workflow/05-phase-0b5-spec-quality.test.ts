@@ -212,6 +212,40 @@ describe('parseSpecQualityOutput', () => {
     expect(parseSpecQualityOutput(start + '],}')?.verdict).toBe('APPROVED');
   });
 
+  it.each([
+    '',
+    ',"score":3,"findings":[',
+    ',"score":3,"findings":[{"severity":"high","comment":"which role?"}',
+  ])('stops for a person on a cut BLOCKING_AMBIGUITY (%#)', async (tail) => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 0,
+      previousIterations: [],
+      formValues: {},
+      llmOutput: '{"verdict":"BLOCKING_AMBIGUITY"' + tail,
+    } as never);
+    expect(out).toMatchObject({ source: 'review', verdict: 'BLOCKING_AMBIGUITY' });
+    if (tail.includes('which role?'))
+      expect(out.findings).toMatchObject([{ comment: 'which role?' }]);
+    expect(
+      await phase0b5SpecQualityStep.loop!.shouldContinue({
+        applyOutput: out,
+        iteration: 0,
+      } as never),
+    ).toBe(false);
+  });
+
+  it('keeps a cut revision request incomplete even after an earlier approval', async () => {
+    const out = await phase0b5SpecQualityStep.apply(ctx, {
+      detected: { spec: 'Original' },
+      iteration: 2,
+      previousIterations: [{ applyOutput: review({ verdict: 'APPROVED' }) }],
+      formValues: {},
+      llmOutput: '{"verdict":"NEEDS_REVISION","score":4,"findings":[',
+    } as never);
+    expect(out).toMatchObject({ source: 'review', verdict: 'NEEDS_REVISION', incomplete: true });
+  });
+
   it('parses a valid JSON review', () => {
     const raw =
       '```json\n{"verdict":"NEEDS_REVISION","score":6,"findings":[{"dimension":"x","severity":"error","comment":"c"}]}\n```';

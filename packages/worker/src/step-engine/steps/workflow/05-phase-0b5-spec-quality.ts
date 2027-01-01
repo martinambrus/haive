@@ -18,7 +18,7 @@ import { loadOutstandingSpecFeedback } from './_spec-feedback.js';
 import { coerceReviewSeverity, isBlockingSeverity } from '@haive/shared/review';
 import type { ReviewSeverity } from '@haive/shared/review';
 import { briefFromTaskMeta, hydrateTaskBrief } from './_spec-artifact.js';
-import { parseReviewJson, selectAgentReport } from './_agent-json.js';
+import { selectAgentReport, selectReviewReport } from './_agent-json.js';
 
 interface SpecQualityDetect {
   taskBrief?: string;
@@ -68,6 +68,8 @@ interface QualityFinding {
 type SpecVerdict = 'APPROVED' | 'NEEDS_REVISION' | 'BLOCKING_AMBIGUITY';
 
 export interface SpecQualityApply {
+  /** A recovered rejection still holds the gate if the review loop runs out of passes. */
+  incomplete?: true;
   scopeQuestions?: string[];
   /** Reviewer verdict driving the loop + gate 1: APPROVED stops as done,
    *  NEEDS_REVISION continues the review/correct loop, BLOCKING_AMBIGUITY stops
@@ -119,6 +121,7 @@ function coerceSeverity(value: unknown): ReviewSeverity {
 }
 
 export interface SpecQualityParseResult {
+  stub?: true;
   incomplete?: true;
   verdict: SpecVerdict;
   score: number;
@@ -130,27 +133,36 @@ export interface SpecQualityParseResult {
  *  findings. amendedSpec is accepted (and ignored by review apply) for
  *  backward compatibility. */
 export function parseSpecQualityOutput(raw: unknown): SpecQualityParseResult | null {
-  return parseReviewJson(raw, (report, cut) => {
-    if (!Array.isArray(report.findings)) return null;
-    if (cut) {
-      const { score } = stubSpecQuality();
-      const { findings } = normaliseResult(score, report.findings, null, 'NEEDS_REVISION');
-      return {
-        verdict: 'NEEDS_REVISION' as const,
-        score,
-        findings,
-        amendedSpec: null,
-        incomplete: true as const,
-      };
-    }
-    if (typeof report.score !== 'number') return null;
-    return normaliseResult(
-      report.score,
-      report.findings,
-      typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+  // A blocking verdict alone requires clarification, even when the reply
+  // ends before the findings list that other review readers require.
+  const selected = selectReviewReport(raw);
+  if (!selected) return null;
+  const { candidate: report, cut } = selected;
+  if (cut) {
+    const findings = Array.isArray(report.findings) ? report.findings : [];
+    const result = normaliseResult(
+      typeof report.score === 'number' ? report.score : stubSpecQuality().score,
+      findings,
+      null,
       report.verdict,
     );
-  });
+    if (result.verdict !== 'APPROVED') return { ...result, incomplete: true };
+    if (!findings.length) return null;
+    return {
+      ...result,
+      verdict: 'NEEDS_REVISION',
+      score: stubSpecQuality().score,
+      incomplete: true,
+      stub: true,
+    };
+  }
+  if (!Array.isArray(report.findings) || typeof report.score !== 'number') return null;
+  return normaliseResult(
+    report.score,
+    report.findings,
+    typeof report.amendedSpec === 'string' ? report.amendedSpec : null,
+    report.verdict,
+  );
 }
 
 /** A correction and its scope decisions must come from the same report. Older
@@ -394,7 +406,7 @@ function bestPriorReview(previous: StepLoopPassRecord[]): SpecQualityApply | nul
   for (const p of previous) {
     const out = p.applyOutput as SpecQualityApply | undefined;
     if (!out || typeof out.score !== 'number' || typeof out.verdict !== 'string') continue;
-    if (out.source !== 'review') continue;
+    if (out.source !== 'review' || out.incomplete) continue;
     if (!best || iterationRank(out) > iterationRank(best)) best = out;
   }
   return best;
@@ -409,7 +421,7 @@ function bestPriorReview(previous: StepLoopPassRecord[]): SpecQualityApply | nul
 const STALL_REVIEWS = 2;
 export function reviewScorePlateaued(outs: (SpecQualityApply | undefined)[]): boolean {
   const ranks = outs
-    .filter((o): o is SpecQualityApply => !!o && o.source === 'review')
+    .filter((o): o is SpecQualityApply => !!o && o.source === 'review' && !o.incomplete)
     .map(iterationRank);
   if (ranks.length <= STALL_REVIEWS) return false;
   const recent = ranks.slice(-STALL_REVIEWS);
@@ -422,13 +434,14 @@ export function reviewScorePlateaued(outs: (SpecQualityApply | undefined)[]): bo
  *  no real reason. It must NEVER roll back the corrected spec body or hide a genuinely
  *  new error/blocking finding (the bug that reverted a corrector's amended spec). So we
  *  borrow the prior (higher) verdict+score ONLY when the current review carries no hard
- *  signal — no error finding and not BLOCKING_AMBIGUITY — and even then we keep the
+ *  signal — a complete review with no error finding or blocking ambiguity — and even then we keep the
  *  current corrected spec and current findings. */
 export function resolveReviewResult(
   current: SpecQualityApply,
   best: SpecQualityApply | null,
 ): SpecQualityApply {
   const hasHardSignal =
+    current.incomplete ||
     current.findings.some((f) => isBlockingSeverity(f.severity)) ||
     current.verdict === 'BLOCKING_AMBIGUITY';
   if (!hasHardSignal && best && iterationRank(best) > iterationRank(current)) {
@@ -823,8 +836,9 @@ export const phase0b5SpecQualityStep: StepDefinition<SpecQualityDetect, SpecQual
     // REVIEW pass: assess the working spec (never amends). Regression guard keeps
     // the higher-ranked prior REVIEW so a worse re-review can't lose better work.
     const parsed = parseSpecQualityOutput(args.llmOutput ?? null);
-    if (parsed && !parsed.incomplete) {
+    if (parsed && !parsed.stub) {
       const current: SpecQualityApply = {
+        ...(parsed.incomplete ? { incomplete: true } : {}),
         verdict: parsed.verdict,
         score: parsed.score,
         findings: parsed.findings,

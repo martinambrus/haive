@@ -343,7 +343,8 @@ export const gate1SpecApprovalStep: StepDefinition<SpecGateDetect, SpecGateApply
       stages.checked.producer === null ? [] : stages.checked.iterations
     ) as IterationEntry[];
     // A final correction carries the preceding assessment forward, even when it was a stub.
-    const reviewIncomplete = latestReview(iterations)?.source === 'stub';
+    const review = latestReview(iterations);
+    const reviewIncomplete = review?.source === 'stub' || review?.incomplete === true;
     const exhaustedBudget = iterations.some((entry) => entry.exhaustedBudget === true);
     const [task] = await ctx.db
       .select({ repositoryId: schema.tasks.repositoryId })
