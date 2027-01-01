@@ -256,6 +256,7 @@ export interface DockerRemoveResult {
 
 export interface DockerVolumeOpResult {
   exitCode?: number | null;
+  timedOut?: boolean;
   ok: boolean;
   stderr: string;
   error?: string;
@@ -880,6 +881,7 @@ export const defaultDockerRunner: DockerRunner = {
     return {
       ok: result.exitCode === 0,
       exitCode: result.exitCode,
+      timedOut: result.timedOut,
       stderr: result.stderr,
       error: result.error,
     };
