@@ -2136,6 +2136,11 @@ Leftovers (T1041 reviews, verified; PRE-EXISTING unless marked):
 - (k) (same review) Minor shapes: a cut 07a simplifier report reads as "nothing to change" without `incomplete` (`07a-code-simplify.ts` ~:89); a bare-key `{verdict:"APPROVE",findings:[]}` example, then prose, then a cut report reads as a clean APPROVE with `cut: false` (`_fenced-json.ts` ~:301-345).
 - (l) (T1042 reviews 2-3) The raw candidate scan counts a `}` that `jsonrepair` reads as string or comment text, so it can close a report early and accept a shortened approval: an unescaped inner quote before `}` (`"a "}" mark"`), a `/* } */` comment, or a single-quoted `'a }'` (`_fenced-json.ts` ~:31-52, ~:88). PRE-EXISTING against main, minor (rare shapes).
 - (m) (T1042 review 3, accepted fail-safe costs of the raw-only cut rule) A complete reply with unescaped inner quotes reads as cut: 07b loses its house-rule escalation on such a VALID (`07b-phase-4-validate.ts` ~:1144-1155 vs ~:1235-1258), 05 may run the corrector after such an APPROVED (~:150-157), and 08c keeps a finding whose complete refutation read as cut (~:636). Gate defaults stay Reject. Low.
+- (n) From the T1042 reviews: an 08d adversarial finding with only a `severity` (no issue text) satisfies the schema and counts as blocking (`08d-adversarial-qa.ts` ~:225-234, ~:1224). PRE-EXISTING, consequential. Direction: require the issue text, and treat a finding without it as unreadable rather than blocking or clean.
+- (o) From the T1042 reviews: the cut 08c/08d schemas keep the strict `verdict` enum, so a reply cut inside the verdict word (`..."verdict":"REQ`) nulls the whole report, complete findings included, and the re-roll budget ends in only the "unreadable" finding (`08c-code-review.ts` ~:177, ~:199, ~:230; `08d-adversarial-qa.ts` ~:221). PRE-EXISTING, minor. Direction: on a cut report, drop an invalid verdict and keep the complete findings (a cut report never approves after T1042).
+
+Next bundle, once #1960 (T1042) merges: (b), (c), (j), (n), (o).
+
 - Next: (b), (c) and (j) as one bundle after T1042 merges (same parser and 05 code).
 
 ### T1042 · fix · an unreadable test report or spec review no longer defaults a gate to Approve; a cut-off approval reads as incomplete
