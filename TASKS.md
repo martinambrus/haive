@@ -2108,7 +2108,7 @@ Fix direction: after the scan, try the text after the last accepted candidate (a
 
 ### T1039 · fix · `@haive/web-kit/ui` cannot be imported under plain Node (extensionless `next/link`)
 
-status: in review, PR #1955, claimed by TASKS_02@ACTIVIT21 2027-01-01 07:27Z · filed: 2027-01-01T06:41Z by TASKS_02@ACTIVIT21 · found: T957 R27 build and review (Codex reproduced it; Sonnet confirmed by reading) · kind: fix · priority: P3
+status: DONE 2027-01-01, MERGED 2027-01-01T07:56:41Z as #1955 (`e89edcead`; session-written, one Sonnet review, Greptile success and Codex clean on head; Turbopack build byte-identical with either spelling; install: `pnpm docker libs`, then restart web), claimed by TASKS_02@ACTIVIT21 2027-01-01 07:27Z · filed: 2027-01-01T06:41Z by TASKS_02@ACTIVIT21 · found: T957 R27 build and review (Codex reproduced it; Sonnet confirmed by reading) · kind: fix · priority: P3
 
 PRE-EXISTING, minor. `packages/web-kit/src/ui.tsx` ~:1 imports `next/link` with no extension, and tsc (Bundler resolution) keeps it as written in `dist/ui.js`, so a plain Node ESM import of `@haive/web-kit/ui` fails with `ERR_MODULE_NOT_FOUND`. Next's bundler resolves it, so the app is unaffected. A module's `scripts/check-package.mjs` imports every export under Node, though, so module web parts avoid the shared `Button` and style native buttons with `@haive/web-kit/cn` (the deep-analysis report tab and ignores page both do). Fix direction: import `next/link.js` (check that types still resolve under Bundler resolution and that web's build and tests pass), or move the `Link`-using primitive to its own subpath; then a module can use `Button`. Run `pnpm docker libs` after the change.
 
