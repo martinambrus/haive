@@ -5,8 +5,10 @@ import { scanFences } from '@haive/shared/markdown-fences';
  *  `[text](url)`. Stays conservative on bare "- " lists and single `*`/`_` emphasis
  *  (which collide with plain text — bullet-looking prose, arithmetic, snake_case
  *  names) to avoid false positives; paired backticks / `**bold**` / a full link with
- *  parens are specific enough to be safe signals. An odd run of backslashes
- *  escapes a heading or inline delimiter. An even run leaves it active.
+ *  parens are specific enough to be safe signals. Outside a code span, an odd run of
+ *  backslashes escapes an inline delimiter. Inside a code span, backslashes are
+ *  literal. A heading must start with `#` after at most three spaces, so any
+ *  backslash before the `#` rules it out.
  *
  *  This decides the LINE-BREAK POLICY, nothing else. It used to gate whether a body
  *  was rendered as markdown at all, which made an identical block of prose jump
