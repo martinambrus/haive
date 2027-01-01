@@ -176,7 +176,7 @@ All low unless marked. Code in `worker/src/project-state/task-end-rules.ts` and 
 5. Tooling save and conflict resolve owe no rules-region render (`tooling-upgrades.ts` ~:855-861, `resolve.ts` ~:609). PRE-EXISTING.
 6. Reset and repository delete clearing the intent have no test; the uncommitted re-render may trip a later `--ff-only` refresh; `sync.ts` and `task-end-rules.ts` import each other.
 7. Carried from earlier rounds, not re-verified: an `''` override leaves an empty AGENTS.md region; `loadCliRulesRenderHashes` ignores `backfill` rows; rollback availability after a backfill row.
-8. Any successful sync caller may now write AGENTS.md when it drains a ready intent; confirm no caller runs while a checkout write it does not own is in flight.
+8. FIXED (parked audit 2027-01-01). Any successful sync caller may now write AGENTS.md when it drains a ready intent; confirm no caller runs while a checkout write it does not own is in flight.
 
 ### T600 · FNF[rag-accent-followups] · accent-insensitive lexical search follow-ups (+8)
 
@@ -190,7 +190,7 @@ All low unless marked. Code in `shared/src/rag/lexical-config.ts` and the RAG sc
 5. `RAG_TSV_BACKFILL_PREDICATE` scans the whole table each pass (no index can serve it).
 6. Restamping every row churns the HNSW and GIN indexes on large stores.
 7. Global-store refusal coverage (0A000/58P01/42501) is fake-connection only; no Postgres control.
-8. The test of the identifier stamp inside prose checks only the parser, not a stored vector.
+8. FIXED (parked audit 2027-01-01). The test of the identifier stamp inside prose checks only the parser, not a stored vector.
 
 ### T601 · FNF[revalidation-followups] · validation order, revalidation and 06 in custom types follow-ups (+12)
 
@@ -198,7 +198,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 All low unless marked. Code in `worker/src/queues/validation-recheck.ts`, `07b-phase-4-validate.ts`, `task-queue.ts` and `06-run-config`.
 
 1. 06 reads stored defaults back as presets: answers 06 wrote itself cannot be told apart from a type's presets, so a Retry shows the previous run's stored answers as defaults.
-2. 08a's setup and verify answers collapse into one value in the preset mapping.
+2. OBSOLETE (parked audit 2027-01-01). 08a's setup and verify answers collapse into one value in the preset mapping.
 3. The API pin of 06's catalog entry is not a red control.
 4. The merge fixer can run before the env prelude.
 5. A fix-loop Accept does not re-run the revalidation hand-off (`task-queue.ts` ~:2702).
@@ -208,7 +208,7 @@ All low unless marked. Code in `worker/src/queues/validation-recheck.ts`, `07b-p
 9. `.ddev` is matched as any path component (`07b-phase-4-validate.ts` ~:1062), so `docs/.ddev/` or `vendor/x/.ddev/` costs a reconcile round.
 10. Persisted 07b outputs from before the snapshot field turn the first fixer pass after upgrade into one extra 07c + 07b round (transitional); a missing before-snapshot writes the whole change list into the event payload.
 11. The no-07c PG controls prove only the cap-escalation arm (`handle-result-lost-db.test.ts` ~:499 seeds `maxFixRounds: 0`); the `unreadable` arm returns before reading a snapshot, so it does not exercise a read failure.
-12. `ValidationSnapshotError` is reused for the missing-07c configuration error (naming only); `step.done` is no longer written before a snapshot failure of the same hand-off.
+12. OBSOLETE (parked audit 2027-01-01). `ValidationSnapshotError` is reused for the missing-07c configuration error (naming only); `step.done` is no longer written before a snapshot failure of the same hand-off.
 
 ### T602 · FNF[repair-recovery-followups] · repair-needed checkout recovery follow-ups (+18)
 
@@ -231,8 +231,8 @@ Low unless marked. Code in `worker/src/project-state/refresh.ts`, `worker/src/qu
 14. Settle lstat errors are not wrapped.
 15. The final revival test matrix was only partly shown red.
 16. Fence PG race control missing; the mirror holds the task key.
-17. Doubled "but" in a refusal message.
-18. CI budget: the gated Postgres step is at 134 of 138 rows its 26-minute limit holds; measure before the next raise (`docs/architecture/ci-smokes.md`).
+17. FIXED (parked audit 2027-01-01). Doubled "but" in a refusal message.
+18. OBSOLETE (parked audit 2027-01-01). CI budget: the gated Postgres step is at 134 of 138 rows its 26-minute limit holds; measure before the next raise (`docs/architecture/ci-smokes.md`).
 
 19. (T602 review) The recovery's publication transaction holds the tasks, project-state, plan-mirror and plan-patch keys and the row for the whole restore; an ancestry-changing plan edit holding the patch key past its 1 s bound makes the recovery fail retryably (replacement kept), and plan edits answer busy meanwhile. Take the patch key only when plan rows exist, or retry it.
 20. (T602 review) No control covers plan bases after a death between rename and commit; the repair runs through best-effort importers (`completePreparationImports`), so a failed import leaves old bases with a warning until a later sweep.
@@ -299,7 +299,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 9. (#1096) The fake database rejects a conflict `setWhere` built from an `excluded.*` SQL fragment (loud by design); a test needing it uses a real database. Minor.
 10. (T606 3, 5, 12, report-only) Refresh run ordering uses the worker clock; skipped sources are recorded only for prices and shown as raw tokens; probe and sign-out results are not durable.
 11. (#1097) For a standing re-sync reason, the first caller's flow name is the one logged; a later route with the same reason stays silent (intended). T608 items 5 (copied-map judged entry) and 6 (no lifetime bound, 0644 heuristic, design) stay open.
-12. Flaky: `worker/test/project-state-write-bounds.test.ts` "writes a ledger of 4,090 claims" timed out at 120 s in two full suite runs under load; passes alone in about 35 s. Fix direction: raise its own timeout or shrink the fixture.
+12. FIXED (parked audit 2027-01-01). Flaky: `worker/test/project-state-write-bounds.test.ts` "writes a ledger of 4,090 claims" timed out at 120 s in two full suite runs under load; passes alone in about 35 s. Fix direction: raise its own timeout or shrink the fixture.
 
 ### T612 · FNF[web-origin-proxy-followups] · cross-host web-origin proxy follow-ups (+1)
 
@@ -610,8 +610,8 @@ status: [parked: diminishing returns] 2026-12-25 (re-triaged on main by TASKS_02
 17. #1173 Killed-run output undercount (item 10) is not quantified by the replay (~:266). Minor.
 18. (#1198 driver, Connected) PRE-EXISTING, consequential: a killed run's output tokens are unobservable when its retained assistant events report output 0 (`worker/src/queues/cli-exec/stream.ts` ~:405); only the missing result event carries them. Needs a source for output usage on a kill (or mark the run's output unknown rather than 0).
 19. (#1198 review) The manual `POST /prices` route (`api/src/routes/cli-pricing.ts`) takes no advisory lock, so a manual write can race a refresh on `cli_model_prices_live_idx`.
-20. (#1198 review) The browser and Ruby version refreshers swallow a failed error-record write without logging.
-21. (#1198 review) New refresh error entries reuse source names, so `refresh-failures.tsx` can show "price:database, price:database". Cosmetic, admin-only.
+20. FIXED (parked audit 2027-01-01). (#1198 review) The browser and Ruby version refreshers swallow a failed error-record write without logging.
+21. FIXED (parked audit 2027-01-01). (#1198 review) New refresh error entries reuse source names, so `refresh-failures.tsx` can show "price:database, price:database". Cosmetic, admin-only.
 
 ### T666 · FNF[human-time-lows] · idle-aware human time lows, after #1163 and #1165 (+10)
 
@@ -639,7 +639,7 @@ status: parked (items 5 and 10 resolved 2026-11-15 in #1200; the rest parked: di
 5. User Postgres DSN guard (`@haive/shared` egress/user-postgres-dsn.ts): a stored DSN already carrying a refused parameter is hidden on RAG search and re-embed rather than reported, and is not refused at save time in every path. PRE-EXISTING rows, new guard.
 6. `userPostgresErrorMessage` collapses distinct error classes into one message. Low.
 7. Red evidence was shown on earlier control versions only, not the final ones. Evidence only.
-8. `error-diagnostics.md`: the DSN guard's scope (admin vs global KB settings) is not stated. Docs.
+8. FIXED (parked audit 2027-01-01). `error-diagnostics.md`: the DSN guard's scope (admin vs global KB settings) is not stated. Docs.
 9. `worker/scripts/rekey-global-kb.mts` reflow noise. Cosmetic.
 10. Nothing fails if a future ^4 release adds another file-reading connection parameter (the guard is a fixed refuse-list). Add a test that diffs postgres.js's parsed option keys against the known set.
 11. Third-party record: Node 26 `Socket.end` type mismatch in postgres.js v4 typings (worked around locally). Third-party, needs approval to report.
@@ -647,19 +647,19 @@ status: parked (items 5 and 10 resolved 2026-11-15 in #1200; the rest parked: di
 13. E2E helpers were missed by the first `sql.array` inventory (packages/ only); a future inventory must include `tests/`. Process note.
 14. (#1200) The generic note shown for every global-KB failure has no test of its own. LOW.
 15. (#1200) The RAG playground says nothing when the global DSN is refused; results just lack global hits. LOW.
-16. (#1200) Admin copy for a refused global DSN could name the refused parameter. NIT.
-17. (#1200) A refused local (per-repository) DSN still answers 400/500 depending on path rather than one status. LOW.
+16. FIXED (parked audit 2027-01-01). (#1200) Admin copy for a refused global DSN could name the refused parameter. NIT.
+17. FIXED (parked audit 2027-01-01). (#1200) A refused local (per-repository) DSN still answers 400/500 depending on path rather than one status. LOW.
 18. (#1200) The re-embed "rebuild" flag stays set after a refused DSN aborts it, so the next save retries. LOW.
 
 ### T662 · FNF[relink-reconcile-lows] · remote relink reconcile lows, after #1158 (+8)
 
 status: parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change); owner 2026-11-14: items 1-3 relink races parked; item 4 resolved 2026-11-15 in #1200 · kind: fix · found: #1158 reviews and Codex bot 2026-11-14 · priority: P3
 
-1. The sweep's own reconcile is not a registered writer, and the relink route does not wait for an in-process writer before its Git writes (`api/lib/remote-reconcile.ts` `reconcileRemote` ~:110-150, `api/routes/repos.ts` relink). A reconcile whose database connection drops during its Git calls keeps writing the old remote after the row lock is released; a concurrent relink can commit and clear a newer remote first, leaving Git on the older one with no intent left. Needs a connection drop inside a few ms of Git calls plus a concurrent relink of the same repository; the next relink repairs it. Fix direction: register the reconcile callback as a writer through its settlement, and have the route await outstanding writers for the repository before its own Git writes. Codex bot P2 on cbb25ae10.
-2. Window between committing the intent and taking the writer fence in the route (the fence begins before the relink transaction, the intent row is written earlier); a sweep tick in between acts on a live request's intent on a folder import. The request answers 409 and a retry restores the origin.
-3. Relink vs relink after a dropped connection: the second request takes the released lock while the first's Git writes may still run; the fence only stops the sweep.
+1. FIXED (parked audit 2027-01-01). The sweep's own reconcile is not a registered writer, and the relink route does not wait for an in-process writer before its Git writes (`api/lib/remote-reconcile.ts` `reconcileRemote` ~:110-150, `api/routes/repos.ts` relink). A reconcile whose database connection drops during its Git calls keeps writing the old remote after the row lock is released; a concurrent relink can commit and clear a newer remote first, leaving Git on the older one with no intent left. Needs a connection drop inside a few ms of Git calls plus a concurrent relink of the same repository; the next relink repairs it. Fix direction: register the reconcile callback as a writer through its settlement, and have the route await outstanding writers for the repository before its own Git writes. Codex bot P2 on cbb25ae10.
+2. FIXED (parked audit 2027-01-01). Window between committing the intent and taking the writer fence in the route (the fence begins before the relink transaction, the intent row is written earlier); a sweep tick in between acts on a live request's intent on a folder import. The request answers 409 and a retry restores the origin.
+3. FIXED (parked audit 2027-01-01). Relink vs relink after a dropped connection: the second request takes the released lock while the first's Git writes may still run; the fence only stops the sweep.
 4. No log line when the sweep skips a fenced or locked repository; a repository stuck behind a leaked fence would be invisible.
-5. `server.close()` is never called in the relink test's fixture server (`api/test/git-relink-probes.test.ts`).
+5. FIXED (parked audit 2027-01-01). `server.close()` is never called in the relink test's fixture server (`api/test/git-relink-probes.test.ts`).
 6. A partial `git remote add` (origin added, pushurl write failed) is reconciled only on the next tick; covered by the intent but untested.
 7. No real-PostgreSQL probe for the sweep-vs-request race itself (the PG probe covers the lock skip only).
 8. Naming: the `skipLocked` option of `reconcileRemote` also means "skip fenced repositories"; rename to `sweep` or split.
@@ -923,7 +923,7 @@ The sibling `<dir>.extension-lock` (`docker/desktop-extension/bridge/main.go` ~:
 
 Follow-ups found by the #1317 driver:
 
-1. A lost lease is silent: `docker/desktop-extension/bridge/stack_lock.go` ~:195 sets `lost`, ~:230 stops the heartbeat, nothing is logged; now also for the window lease. Documented in `release.md`. PRE-EXISTING, low.
+1. FIXED (parked audit 2027-01-01). A lost lease is silent: `docker/desktop-extension/bridge/stack_lock.go` ~:195 sets `lost`, ~:230 stops the heartbeat, nothing is logged; now also for the window lease. Documented in `release.md`. PRE-EXISTING, low.
 2. On Windows `beat()` truncates the lease file (~:198) with no no-follow flag (`stack_lock_windows.go` ~:3) after the ownership read (~:172), so a symlink swapped in between would be followed; the window lease adds a second site beside the install directory. Same-user only, unverified on real Windows. PRE-EXISTING pattern, low.
 
 A killed bridge can leave a Compose or installer child running while both leases lapse after 60 s (the old window folder never lapsed); `release.md` names Start, Stop and Install. Tracked under T744.
@@ -1062,7 +1062,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 status: done (#1329 3c14e71c8, deployed 2026-11-23: items 1, 3, 6, 7, 8 and 9's unpinned half fixed; item 4 stale; item 5 recovered by the stalled re-drive, control added; item 2 and 9's pinned half moved to T766 now that PR7b is merged) · kind: fix · found: T741 review 2026-11-23 · priority: P3
 
-1. `packages/worker/src/queues/task-queue.ts` ~:2660 (oscillation) / ~:2742 (cap): parking the row, `recordFixLoopRequest`, `markTaskWaiting` and the `fix_loop.escalated` event are four awaits outside one transaction. A crash after the park leaves a gate with no recorded next-round request and no event; since the duplicate guard refuses a replay at a parked gate, nothing completes the hand-off, and Continue enters a round with no diagnosis. PRE-EXISTING, by code reading (probe first). Fix direction: one transaction under the existing fences.
+1. FIXED (parked audit 2027-01-01). `packages/worker/src/queues/task-queue.ts` ~:2660 (oscillation) / ~:2742 (cap): parking the row, `recordFixLoopRequest`, `markTaskWaiting` and the `fix_loop.escalated` event are four awaits outside one transaction. A crash after the park leaves a gate with no recorded next-round request and no event; since the duplicate guard refuses a replay at a parked gate, nothing completes the hand-off, and Continue enters a round with no diagnosis. PRE-EXISTING, by code reading (probe first). Fix direction: one transaction under the existing fences.
 2. `packages/worker/test/custom-fix-recovery-db.test.ts` ~:441 skips the pinned custom-target leg for the Continue reset (`if (!leg.pin)`); the pinned path is only unit-stubbed (`fix-consumer-router.test.ts` ~:614-628). Minor; dormant while the custom-fix fence is closed (T689 PR7b).
 3. `packages/worker/src/queues/insight-continuation.ts` ~:120: the `tx as unknown as Database` cast is redundant now that `resetStepAndDownstream` takes `Database | DbTx`. Minor.
 4. `task-queue.ts` ~:3201-3221 `reopen(target, nextRound, record, true)`: bare boolean; a named option reads better. Minor.
@@ -1118,7 +1118,7 @@ All PRE-EXISTING.
 2. Minor: the RAG writers update `task_steps` with a bare `ctx.db.update(taskSteps)` and no ownership fence (`_rag-index.ts` ~:647,1024, `10-rag-populate.ts` ~:443,814,1007), against `worker-restarts.md` (every pass write goes through `updateOwnedStep`). A superseded RAG pass can write its banner onto a retried row.
 3. Minor: `stepWarningAppend` (`worker/src/step-engine/step-ownership.ts` ~:92-95) dedups by substring (`strpos`), so a distinct shorter note contained in an earlier one is dropped. Retry notes carry their attempt number, so a clash is unlikely; dedup on whole notes if it bites. #1327's driver found no whole-note rule that keeps the existing append contract (notes are space-joined, so boundaries are lost); a fix needs a separator change and its tests.
 4. Low, test: `worker/test/rag-step-warning-db.test.ts` (~:94-100) proves the SET side on real Postgres only for the two degraded onboarding sites; the workflow sites assert only the clear.
-5. Low, test: no history control that a note alone yields no entry (`web/src/lib/task-history.test.ts` ~:88-116; the `entry()` helper's default 07 step always matches the fix-pass branch).
+5. FIXED (parked audit 2027-01-01). Low, test: no history control that a note alone yields no entry (`web/src/lib/task-history.test.ts` ~:88-116; the `entry()` helper's default 07 step always matches the fix-pass branch).
 
 ### T763 · Flaky tests: global KB empty-body e2e (+1)
 
@@ -1721,7 +1721,7 @@ status: parked 2027-01-01T19:17Z by TASKS_02@ACTIVIT21 (every item merged or par
 7. [parked: owner decision 2026-12-26; 48 random bits, a collision is practically impossible on one install, and a rename risks lost logins] (T1005 reviews) IDE extension volumes keep 12 hex characters of the user id (`packages/shared/src/constants/index.ts` ~:1030); CLI credential volumes keep shortened user, provider or task ids, and the task copy carries no task-id label (`packages/shared/src/cli-providers/auth-volume.ts` ~:16,86,95, `worker/src/sandbox/task-auth-volume.ts` ~:1128). PRE-EXISTING, minor by odds (effect would be shared extensions or credentials).
 8. [parked: diminishing returns; needs a colliding name held by a stopped shell of another owner first] (same) Boot and shutdown reapers list only running shells (`worker/src/sandbox/cli-container-reaper.ts` ~:66-69): a stopped unregistered shell holding a colliding name is now refused rather than recreated, until removed by hand. PRE-EXISTING, minor.
 9. FIXED in #1802. (same) Repository deletion leaves a failed task's editor container and user-data volume (`worker/src/queues/task-queue.ts` ~:5489-5495); the PR-wait shed removes editor user data, hot-exit backups included, although the task can be reopened (`13-pr-wait.ts` ~:81-85); a failed full-id volume removal at teardown is silent (`ide-runner.ts` ~:778). PRE-EXISTING, minor.
-10. [parked: diminishing returns; a narrow window between volume preparation and docker run] (same) A cold editor launch is not fenced against teardown (`worker/src/queues/ide-ensure-queue.ts` ~:44-50): a removal between volume preparation and `docker run` leaves Docker recreating an empty named volume. PRE-EXISTING race class, minor (narrow window).
+10. FIXED (parked audit 2027-01-01). [parked: diminishing returns; a narrow window between volume preparation and docker run] (same) A cold editor launch is not fenced against teardown (`worker/src/queues/ide-ensure-queue.ts` ~:44-50): a removal between volume preparation and `docker run` leaves Docker recreating an empty named volume. PRE-EXISTING race class, minor (narrow window).
 11. [parked: diminishing returns 2026-12-26; needs a Docker that never answers; the retry is a bounded 10-minute tick; resume on a user report or a change in the same code] (T1005b reviews) Repository cleanup refunds a runner probe error without limit, so a Docker that never answers retries the row every 10 minutes forever (`stalled-redrive.ts` ~:1094, `task-queue.ts` repo cleanup); the workspace can be removed while an unresolved task editor still mounts it. PRE-EXISTING, minor.
 12. [parked: diminishing returns 2026-12-26; a leaked volume after a failed removal, logged; resume on a user report or a change in the same code] (same) `killRepoIdeRunner` ignores a failed volume removal and the cleanup drops its row (`ide-runner.ts` ~:761); `docker rm -f` errors are swallowed and the count is of containers selected (~:787); a volume removal that times out returns no `timedOut` flag, so the warning can carry an empty reason (`docker-runner.ts` ~:840). PRE-EXISTING, minor.
 13. [parked: diminishing returns 2026-12-26; test only, a caught log line; resume on a user report or a change in the same code] (same, Codex) `ide-terminal-mounts.test.ts` ~:301's fake database omits `users`, so git identity resolution logs a caught `TypeError`. PRE-EXISTING, test only.
@@ -1881,7 +1881,7 @@ Leftovers from T1018a (2026-12-27; #1843):
 11. A waiting ensure inherits another boot's non-abort failure, so a 07c rename refusal can surface in a concurrent Browser or access ensure, and the reverse (`sandbox/ddev-boot-cancellation.ts` ~:68, ~:109). PRE-EXISTING, minor.
 12. The empty-database guard before a rename does not call `explicitlyOmitsDatabase` first; a project left with an old database container after its new config omits `db` was not checked. Minor.
 13. The combined rename-plus-version refusal says to change `.ddev/config.yaml`, while the name may come from a `config.*.yaml` (now detected). Trivial.
-14. MERGED #1843 (fix round 4: the old project is started under the override before the backup, and DDEV refuses a database that differs from its volume). Was parked an hour earlier.
+14. FIXED (parked audit 2027-01-01). MERGED #1843 (fix round 4: the old project is started under the override before the backup, and DDEV refuses a database that differs from its volume). Was parked an hour earlier.
 15. [parked: diminishing returns] (T1018a review 5) The rename guard now counts tables after starting the old project, so a post-start hook that creates a table hides an empty database from the empty-database guard while a durability snapshot exists. The snapshot stays on disk. Conditional, minor.
 16. [parked: diminishing returns] (T1018a review 5) A broken new config now fails at the old-project start, whose refusal keeps an 800-character tail instead of the 1500 the new start got, and says "Retry the step" although a retry fails the same way. Minor.
 17. [parked: diminishing returns] (T1018a review 5) The rename-plus-database refusal does not say which `.ddev/config*.yaml` to look in or to Retry after reverting. Trivial.
@@ -1915,7 +1915,7 @@ status: items 1-4 DONE #1849 (merged 2026-12-27T18:40:42Z, 353961d6c; TASKS_02, 
 
 7. [parked: diminishing returns] 2026-12-28 by TASKS_03 (minor PRE-EXISTING, built and reverted once in #1858, depends on the unbuilt single-branch tracking-ref item; resume with that item or on a user report) · REVERTED in #1858 (T1019b review 1 D8-D10: the abort needed the dispatch baseline, so several Haive-opened conflicts were never aborted; an ended fixer's stray edits were not relocated; a base-sync merge finished by hand was not recorded) · (same, minor) Unticking push during a conflicted `base-sync` halt only changes the flag; the resolver keeps merging `origin/<base>` into the base for a push no longer wanted (`merge-resolver.ts` ~:1608-1617). Not in T1019a.
 
-8. (same, minor, narrow) An earlier-step rerun during an unfinished squash (`squashing`, base reset, changes staged) replaces the state the squash would resume from (`merge-resolver.ts` ~:1452-1461). Not in T1019a.
+8. FIXED (parked audit 2027-01-01). (same, minor, narrow) An earlier-step rerun during an unfinished squash (`squashing`, base reset, changes staged) replaces the state the squash would resume from (`merge-resolver.ts` ~:1452-1461). Not in T1019a.
 
 9. (same, Connected, PRE-EXISTING, minor) The reopen path of a `resolving` merge never recreates a removed base worktree (`ensureBaseWorktree` is called only at ~:558, ~:1705, ~:1788), so a `merge_remove` Retry that keeps such a state cannot succeed. Not in T1019a.
 
@@ -1937,7 +1937,7 @@ status: items 1-4 DONE #1849 (merged 2026-12-27T18:40:42Z, 353961d6c; TASKS_02, 
 
 18. (review 12 of T1019a, narrow, small harm) A step 13 merge that git landed but whose state save was lost (stop between the two) is `pending` with no pre-merge tip, because only squashable steps save it ahead of the merge (`merge-resolver.ts` ~:1897). If the root was switched, the root-branch halt releases the claim although the merge is landed and unpushed. A Retry on the base still merges as a no-op and pushes. Fix direction: record the pre-merge tip for any step with `pushAfterMerge`, or keep the claim on a `pending` halt where landing cannot be ruled out (without bringing back a held claim on a first open over a switched root).
 
-19. (review 14 of T1019a, minor, exotic, traced only) 00a and 13 now merge the recorded remote-tracking commit, but `mergeOpenFor` (`git-merge.ts` ~:133-136), `mergeCommitted` (~:68) and `abortOtherMerge` (~:468-479) still resolve `origin/<base>` by name, and git tries `refs/heads` first: a local branch literally named `origin/<base>` makes the resolver treat its own conflict as another merge (abort and reopen; a host checkout halts) and can spend an attempt. Fix direction: compare with the recorded `incomingSha`.
+19. FIXED (parked audit 2027-01-01). (review 14 of T1019a, minor, exotic, traced only) 00a and 13 now merge the recorded remote-tracking commit, but `mergeOpenFor` (`git-merge.ts` ~:133-136), `mergeCommitted` (~:68) and `abortOtherMerge` (~:468-479) still resolve `origin/<base>` by name, and git tries `refs/heads` first: a local branch literally named `origin/<base>` makes the resolver treat its own conflict as another merge (abort and reopen; a host checkout halts) and can spend an attempt. Fix direction: compare with the recorded `incomingSha`.
 
 20. DONE #1863 (merged 2026-12-28T09:02:58Z, 0f14ed357; TASKS_04, T1019e; Codex build and fix round, two Sonnet reviews, session cancel-report fix; with two connected PRE-EXISTING claim fixes: the halt and the cancel report count the recorded incoming commit as the step's own merge; install: `pnpm docker libs`, restart worker when no task sits in a 00a, 12 or 13 merge; leftover, minor, PRE-EXISTING: step 12's clarification form still puts raw branch names into Markdown, `12-worktree-cleanup.ts` ~:319, where 00a and 13 now use code spans) · REVERTED in #1858 (MEASURED 2026-12-27: git 2.56.1, the worker's, and 2.43 both ignore `GITHEAD_<sha>` for these labels, so the only working fix rewrote conflict-marker lines in the repository's files; out of proportion. Direction: name `<sha> = origin/<base>` in the conflict fixer prompt and the halt text instead) · (review 14 of T1019a, minor) Conflict markers in 00a and 13 now name the incoming commit id instead of `origin/<base>`, because the merge is of the recorded commit. Fix direction: set `GITHEAD_<sha>=origin/<base>` in the merge's environment so git labels the side by name.
 
@@ -2356,7 +2356,7 @@ status: open [parked: diminishing returns] 2026-12-26 by TASKS_02@ACTIVIT21 afte
 6. PRE-EXISTING, minor: an API-key row's failed Test still says "please sign in" (`FRIENDLY_MESSAGES`, ~:115-124, returned by `queues/cli-exec/images.ts`).
 7. PRE-EXISTING, minor: a vendor-address row can lack the exclusion note after a custom-address paste (`packages/api/src/lib/cli-login-secret.ts` ~:54).
 8. PRE-EXISTING, minor: the exclusion check uses `some` across token holders (`cli-login-secret.ts` ~:81-85).
-9. (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIXED: merged 2026-12-26 as PR #1784 (`6a33f21ce`), a separate copy PR outside the parked bundle.
+9. FIXED (parked audit 2027-01-01). (TASKS_01 T985 live check, 2026-12-26) REGRESSION of PR 1770, minor: the effort help said Codex gets `-c model_reasoning_effort`, but codex 0.180.0 and later get `--effort` (`packages/web/src/components/cli-provider-form.tsx` ~:1569). FIXED: merged 2026-12-26 as PR #1784 (`6a33f21ce`), a separate copy PR outside the parked bundle.
 10. (TASKS_01 T985 live check) PRE-EXISTING, minor: an API-key row offers "Log in" after a failed Test, beside Test and in the list's Actions menu (`cliLoginOffered`, `packages/web/src/lib/usage-reconnect.ts` ~:104).
 11. (TASKS_01 T985 live check) PRE-EXISTING, minor: a claude API-key row against a gateway that answers 401 reports "auth probe timed out": Claude Code sent 6 requests and ran past the 25 s limit. (TASKS_01's third item, a 401 on an API-key row that says "please sign in", is item 6 above.)
 
@@ -2458,14 +2458,14 @@ Added from the PR 1755 reviews (r5-r7), 2026-12-26. These are follow-ups to the 
 5. FIXED in #1775 (checked 2026-12-29 by TASKS_04, T986Q: `queues/cli-exec/handlers.ts` checks the durable owed restore before a CLI run starts and fails it without deferral; `test/cli-exec-completion.test.ts` covers a restart; nothing to build) · REGRESSION of PR 1755, consequential: after a worker restart during a replacement, a requeued CLI run starts before the owed restore. The fence is in-process. Boot requeues active INVOKE jobs at once (`queues/boot-requeue.ts` ~:18-23, `index.ts` ~:152) but not the access job. `ddevExec` (`sandbox/ddev-runner.ts` ~:1462-1469) has no durable `owedDatabaseRestore` check. The agent then works against an empty or partial database, and app writes stop the automatic restore. The saved snapshot is kept. Fix direction: a durable owed-restore check where a CLI run is admitted, which fails the invocation (never defers it).
 6. [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] REGRESSION of PR 1755, minor: sites that re-dispatch a never-started run do so at once, without the fence, while the restore is still owed. These are the DAG fix coder, advisor, replanner and merge fixers (`dag-executor.ts` ~:1091, :1801, :2634, :3153; `merge-resolver.ts` ~:1835), and the claim revisit. The step stays `waiting_cli`, so the restore retry stays refused.
 7. [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] REGRESSION of PR 1755, minor: the app runner's fence ends before the app is installed and relaunched (`queues/runtime-access-queue.ts` ~:321-338). Do not simply widen it: a step holding the app turn would deadlock with it.
-8. [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] Coverage of PR 1755, minor: nothing fails if `beginRunnerReplacement` is removed on the recovery paths (`ddev-runner.ts` ~:2395, :2406, :2412; `app-runner.ts` ~:429), or the `.catch(runnerWaitFailure)` on `ddevExec`. The failure test fake ignores the `isNull` guards of the unstarted-invocation update (`packages/worker/test/cli-exec-completion.test.ts` ~:166-175).
-9. [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] Minor: the ddev-control API waits (60 s, 140 s, 20 min) are shorter than the one-hour replacement fence, so a call during a replacement times out while the fence holds.
+8. FIXED (parked audit 2027-01-01). [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] Coverage of PR 1755, minor: nothing fails if `beginRunnerReplacement` is removed on the recovery paths (`ddev-runner.ts` ~:2395, :2406, :2412; `app-runner.ts` ~:429), or the `.catch(runnerWaitFailure)` on `ddevExec`. The failure test fake ignores the `isNull` guards of the unstarted-invocation update (`packages/worker/test/cli-exec-completion.test.ts` ~:166-175).
+9. FIXED (parked audit 2027-01-01). [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] Minor: the ddev-control API waits (60 s, 140 s, 20 min) are shorter than the one-hour replacement fence, so a call during a replacement times out while the fence holds.
 10. FIXED in #1779 (checked 2026-12-29 by TASKS_04, T986R: the repaired warm start goes through the common table count and recovery check in `sandbox/ddev-runner.ts`; `ddev-runner-reconcile.test.ts` covers it; nothing to build) · PRE-EXISTING, consequential: a warm start that succeeds after the version repair skips the empty-database check (`ddev-runner.ts` ~:2497).
-11. [parked: diminishing returns 2027-01-01 by TASKS_02@ACTIVIT21: minor or PRE-EXISTING; resume on a user report, a measured failure or a change in the same code] Minor, a deliberate trade-off in PR 1755: a DAG level coder or reviewer whose run never started, because the runner wait failed, ends `failed_unrecoverable` as if the agent had failed (`step-engine/dag-executor.ts` ~:1934-1941, ~:3841-3884). It is bounded and visible. Classing it transient made it re-dispatch free forever, because a never-started run is charged to no budget. Fix direction: charge such a row against the DAG infrastructure budget at those two sites only.
+11. FIXED (parked audit 2027-01-01). [parked: diminishing returns 2027-01-01 by TASKS_02@ACTIVIT21: minor or PRE-EXISTING; resume on a user report, a measured failure or a change in the same code] Minor, a deliberate trade-off in PR 1755: a DAG level coder or reviewer whose run never started, because the runner wait failed, ends `failed_unrecoverable` as if the agent had failed (`step-engine/dag-executor.ts` ~:1934-1941, ~:3841-3884). It is bounded and visible. Classing it transient made it re-dispatch free forever, because a never-started run is charged to no budget. Fix direction: charge such a row against the DAG infrastructure budget at those two sites only.
 12. DONE #1886 (merged 2026-12-29T10:48:10Z, 2b3b1a6f2; TASKS_04, T986R; a completion record written in the runner after exit 0 settles a started restore when the event and snapshot match, the lock is free and the database has tables; 0 tables still replays; install: worker restart) · PRE-EXISTING, consequential, found by the part A driver (PR 1775): a `ddev snapshot restore` that finishes inside a surviving runner after the worker died is never settled (`sandbox/ddev-runner.ts` ~:2960-2969). The restore stays owed over a restored database, so the next CLI pickup finds tables and refuses until Rebuild DDEV. Fix direction: record the restore as started, with its snapshot name, before the command. On recovery, if that snapshot's restore is recorded as started and the runner's lifecycle lock is free, verify that the database is non-empty, and settle it.
 13. FIXED in #1788 (checked 2026-12-29 by TASKS_04, T986Q: `06a-db-migrate.ts` refuses a non-zero probe exit before reading its output; `test/db-migrate-step.test.ts` covers exits 1, 124 and 125; nothing to build) · (T998 follow-up review) A failed `docker exec` (a probe fault) on the Drupal check makes 06a skip the migration and report `passed: true` (`packages/worker/src/step-engine/steps/workflow/06a-db-migrate.ts` ~:220-232 keys on the output, not the exit code). PRE-EXISTING on main, consequential (a skipped migration reads as passed).
 14. FIXED in #1788 (checked by TASKS_04 2026-12-29 on origin/main while building T986S; nothing to build) · (same) A fault on 07c's marker read runs snapshot and migrate again (`07c-ddev-reconcile.ts` ~:452-455). PRE-EXISTING, minor.
-15. [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] (same) A fault on `ddevSafeRename`'s snapshot renames with no restore owed (`packages/worker/src/sandbox/ddev-runner.ts` ~:2090-2106); the old volume is kept until the task ends. PRE-EXISTING, minor.
+15. FIXED (parked audit 2027-01-01). [parked: diminishing returns; triaged 2026-12-31 by TASKS_02: minor, PRE-EXISTING since PR 1755 merged, and a safe change needs a recovery or concurrency review in a bundle that has had more than 20 PRs; resume on a user report, a measured failure or a change in the same code] (same) A fault on `ddevSafeRename`'s snapshot renames with no restore owed (`packages/worker/src/sandbox/ddev-runner.ts` ~:2090-2106); the old volume is kept until the task ends. PRE-EXISTING, minor.
 16. DONE 2026-12-27 #1807 · (T986 part C review) 07c ignores a failed migration-marker write (`packages/worker/src/step-engine/steps/workflow/07c-ddev-reconcile.ts` ~:490), and a worker death between the migration and the `touch` has the same effect: a later failed restart plus Retry migrates again. Throwing on the `touch` does not help (Retry still finds no marker), and `apply_receipt` does not survive Retry. Fix needs a record that survives Retry, or a live read of the database's version. PRE-EXISTING, consequential but narrow.
 17. FIXED in #1801. (same review) `utility migrate-database` is outside the lifecycle-lock regex in `buildDdevCommand` and has no in-runner deadline (`packages/worker/src/sandbox/ddev-runner.ts`). A host kill at 1800 s leaves it running in the runner with no marker, and Retry can start a second one. PRE-EXISTING, consequential.
 18. FIXED in #1801. (same review) A restart's host deadline is 1815 s (`buildDdevLockedCommand`), above the api's 1200 s ddev-control wait (`packages/api/src/routes/ddev-control.ts` ~:30-34). PRE-EXISTING, minor.
@@ -3430,7 +3430,7 @@ status: done 2026-11-26, #1346 (e8a0fa2d4, deployed with `pnpm docker libs`); ow
 
 `validateFormValues` (`shared/src/step-engine/schemas.ts`) gave every note the page did not send a `null` value, so saved answers gained a key per note and per reopen notice. `parseApproval` in the translator's `tr-review` accepts an exact key set, so every submission came back as "Submit the form as shown". Nothing was recorded, no paid call was spent.
 
-1. Notes and `global-kb-status` fields never enter the answers. After deploy the owner submits the parked review form again.
+1. FIXED (parked audit 2027-01-01). Notes and `global-kb-status` fields never enter the answers. After deploy the owner submits the parked review form again.
 
 ### T721 · The Claude usage grant reaches sandbox environments
 
@@ -3484,7 +3484,7 @@ All PRE-EXISTING, none blocking the replacement series. Paths are under `package
 9. A template delete whose `docker image rm` fails because the image is already gone leaves the row behind (`worker/src/queues/task-queue.ts` ~:5011-5019, `worker/src/sandbox/docker-runner.ts` ~:440-448), and the reference count and the delete are not atomic (`task-queue.ts` ~:5001-5021). PRE-EXISTING, found with #1288.
 10. 02's relink onto a row with the same hash deletes the row it leaves without removing that row's built image (`worker/src/step-engine/steps/env-replicate/02-generate-dockerfile.ts` ~:171-176), and the env-template reaper lists no images, so the image stays with no row.
 11. 04 marks the row ready by id alone (`env-replicate/04-verify-environment.ts` ~:410-413), with no guard that the hash or image it verified is still the row's; a body 02 saved in between would be marked ready on the old image. Narrow.
-12. 03 detect probes a ready row's image only when `builtImageId` is set (`env-replicate/03-build-image.ts` ~:78-89); a ready row with a null `builtImageId` is trusted without an existence or identity check.
+12. OBSOLETE (parked audit 2027-01-01). 03 detect probes a ready row's image only when `builtImageId` is set (`env-replicate/03-build-image.ts` ~:78-89); a ready row with a null `builtImageId` is trusted without an existence or identity check.
 13. PRE-EXISTING, the harm #1295 closes for 02: an unchanged re-declare of a shared row in 01 still resets it in place (`pending`, hash and `imageTag` null), so its other tasks lose readiness and their tag (`env-replicate/01-declare-deps.ts` ~:1087-1102; `sharedWith` is computed only when `staleDockerfile` is true, ~:1076-1079). Fix: skip the reset when the row is shared and unchanged.
 14. Narrow race: the sharer check in 02 (~:214, :221, :260 after #1295) and in 01 is not under a lock with the fork or the in-place write, so a task that relinks onto the row inside that window still has it rewritten; two tasks saving the same new body at once hit `UNIQUE (userId, dockerfileHash)`, and Retry resolves it.
 15. TEST-ONLY: the hand-rolled db mock in `worker/test/env-replicate-build.test.ts` ~:173 answers every `envTemplates.findFirst` with the row, so 03's held-tag query sees `defaultTagHeld` true there and nothing asserts it.
@@ -3616,7 +3616,7 @@ status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; 
 2. `describeIssue` (`api/src/lib/task-type-definition.ts`) prints only kind and step id, dropping a data-edge issue's `message`. Unreachable until the api supplies predicates; print the message then.
 3. No data-level control puts a pinned producer and consumer on opposite `when` branches of one predicate, and the scan fixture has no cross-span pinned data edge (only a synthetic control covers `requiresSpan` for data). Add both.
 4. A span skipped on every feasible path (`when: false` plus `requiresSpan` on the true branch of the same predicate) validates. Consider refusing it.
-5. Guard decision bounds (review of #1249): `limits` accepts any positive safe integer; above 2147483647 ms Node clamps the predicate deadline to 1 ms and Postgres rejects the `statement_timeout` with a raw error. Both fail closed. Bound it to 2147483647 and fail as `invalid-deadline`. When the guard runtime is wired, treat raw 55P03/57014 timeouts from the lock batch as retryable like `GuardDecisionError`, and add a control that a predicate writing through its handle after the deadline is refused.
+5. FIXED (parked audit 2027-01-01). Guard decision bounds (review of #1249): `limits` accepts any positive safe integer; above 2147483647 ms Node clamps the predicate deadline to 1 ms and Postgres rejects the `statement_timeout` with a raw error. Both fail closed. Bound it to 2147483647 and fail as `invalid-deadline`. When the guard runtime is wired, treat raw 55P03/57014 timeouts from the lock batch as retryable like `GuardDecisionError`, and add a control that a predicate writing through its handle after the deadline is refused.
 
 ### T701 · Admin unpriced-run inventory links to tasks the admin may not own
 
@@ -3629,12 +3629,6 @@ The admin pricing page lists every invocation whose prompt tier is unknown, acro
 status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: review of #1243 · priority: P4
 
 The submodule history check accepts any commit reachable from `refs/remotes/*`. That proves the commit reached another store only if the remote is one. A remote URL of `.`, a path inside the worktree or inside `.git/worktrees/<id>/modules/…`, a relative `.gitmodules` URL resolving into the worktree, or a hand-run `git update-ref refs/remotes/...` leaves the only copy in the store that pruning deletes. It needs deliberate setup: the sandbox masks `.git` and the worker creates no such remote. Fix when touched: for each remote, read `git remote get-url --all` (and `--push`); resolve a local path or `file://` URL against the submodule and realpath it; refuse when it lies inside the worktree, its staged path or the common dir's `worktrees/` tree, or cannot be resolved. Control: `remote set-url origin .` with a pushed local branch is refused.
-
-### T699 · No-change cleanup does not check a deinitialized submodule's history
-
-status: parked: diminishing returns (2026-11-17, owner rule: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: review of #1243 · priority: P4
-
-The cleanup's submodule history check skips a submodule with no `.git` in the checkout. After `git submodule deinit`, its administrative directory still lives under `.git/worktrees/<id>/modules/<name>` and can hold unpushed refs, and `git worktree prune` removes it with the worktree. Reaching it needs a no-change task that committed inside a submodule and then deinitialized it. Fix when touched: also read `.git/worktrees/<id>/modules/*` directly and apply the same retention check, with a real-git control. A submodule pinned to a commit only a remote tag reaches is refused permanently (documented); negating the base gitlink there is unsafe while that commit may exist only in the worktree's own module directory.
 
 ### T698 · Change-size measurement edge cases: a git spawn ENOENT read as a deleted file, an invalid nested-repo key freezing the measurement, untested real abort path (+1)
 
@@ -3941,11 +3935,11 @@ Review in `.claude/tmp/codex-run/RBP-S/review-1.md`; installer items in `IN6-S/r
 
 From #1181 (updater reads the bundle), reviews in `.claude/tmp/codex-run/RBR-S/review-{1,2,3}.md`:
 
-6. `setEnvVar` (updater) rewrites `.env` non-atomically, unlike `envkeys.ts`, which writes a temp file and renames it. Use the same exclusive temp + fsync + rename.
-7. The dry plan (`--check`) and the real run compute their classification separately; extract one plan function both call.
-8. Transport errors (DNS, TLS, reset) while fetching the manifest or bundle surface as refusals; they should be retryable failures, not policy refusals.
-9. Writes under the install dir follow links in intermediate components; resolve held descriptors per component as fs-safe does.
-10. A symlinked `.env` is replaced by a regular file on rename; refuse a linked `.env` or write through its resolved target.
+6. FIXED (parked audit 2027-01-01). `setEnvVar` (updater) rewrites `.env` non-atomically, unlike `envkeys.ts`, which writes a temp file and renames it. Use the same exclusive temp + fsync + rename.
+7. FIXED (parked audit 2027-01-01). The dry plan (`--check`) and the real run compute their classification separately; extract one plan function both call.
+8. FIXED (parked audit 2027-01-01). Transport errors (DNS, TLS, reset) while fetching the manifest or bundle surface as refusals; they should be retryable failures, not policy refusals.
+9. FIXED (parked audit 2027-01-01). Writes under the install dir follow links in intermediate components; resolve held descriptors per component as fs-safe does.
+10. FIXED (parked audit 2027-01-01). A symlinked `.env` is replaced by a regular file on rename; refuse a linked `.env` or write through its resolved target.
 11. `composeStop` now inherits the 32 MiB `maxBuffer`; harmless, but stop output needs no capture.
 12. A third-party Compose error that echoes `.env` fragments reaches the journal through the restored pull/up/stop diagnostics; scrub or bound it.
 13. `envkeys.ts` parses only `KEY=`; Docker's env-file syntax also accepts `KEY: value`, so `R=abc` then `R: ${X:-}` passes the interpolation check. Widen to `[=:]` with a test.
@@ -4002,7 +3996,7 @@ Reviews in `.claude/tmp/codex-run/NRC-S/`.
 3. The api hard-codes the gate step id and the round slot format with no parity constant shared with the worker.
 4. The gate header's meter (review-3, low).
 5. The fence regex at `07-phase-2-implement.ts` ~:174-179 is hand-rolled; use `scanFences`.
-6. Weak assertions in the round-choice tests; an upsert error in the `.catch` (`task-queue.ts`) masks `FixRoundCliUnavailable`.
+6. OBSOLETE (parked audit 2027-01-01). Weak assertions in the round-choice tests; an upsert error in the `.catch` (`task-queue.ts`) masks `FixRoundCliUnavailable`.
 7. `steps.find` in the submit-state helpers matches the first row of a step id across rounds.
 8. A preset's `appliedValues` can override values after a re-park.
 9. Owed live check: the gate UI picks a next-round CLI on a real escalation.
@@ -4031,7 +4025,7 @@ Reviews in `.claude/tmp/codex-run/TC2-S/` (review-2.md, review-3.md).
 
 1. The aggregate tile hint prints "0 passed · 0 failed · 0 not run · 0 incomplete" when the window holds only tasks from before recording began (statistics `time-cost-report.tsx` ~:85); show only the "Recording began" clause.
 2. Row JSON for an unrecorded task carries `testSuiteRuns: 0` and all-zero `testCheckCounts`, so "no rows" and "recorded zero" look the same in the data. No other consumer today.
-3. The failed-write warning path (L5) has no test asserting `logger.warn` was called.
+3. FIXED (parked audit 2027-01-01). The failed-write warning path (L5) has no test asserting `logger.warn` was called.
 4. No committed concurrency test for two replays taking over the same row (a scratch test passed 7/7); step ownership makes it unsupported today.
 5. `statement_timeout` is per statement: the start block runs three statements, so the worst case is about 15 s, not the 5 s the comment implies (`_check-runs.ts` ~:9-17). Reword, or add `SET LOCAL lock_timeout`.
 6. No test for a 57014 cancel on the finalization write, and the SET-before-write order is not asserted.
@@ -4057,7 +4051,7 @@ status: parked: diminishing returns (2026-11-15, owner rule: trivial lows park; 
 Reviews in `.claude/tmp/codex-run/P5B-S/` (review-1a.md, review-1b.md, review-2.md).
 
 1. The transient-fault classifier (`worker/src/repo/committed-snapshot.ts` ~:55-75) wraps issue and resolve, which touch no database: a git-child `EPIPE`/`ECONNRESET` is rethrown raw without the `SNAPSHOT_INVALID:` text, so the barrier misses it, and the class depends on which event wins a race. It also misses postgres.js `CONNECT_TIMEOUT` and SQLSTATEs 53300, 40001, 40P01, 57014. Fix: classify only around the two `db.query` lookups, drop process codes, add `CONNECT_TIMEOUT`, one control each. REGRESSION, low.
-2. `runTool` rejects at once on spawn error, abort or stdin error, so `withObjects` closes the `.git` and owner fds while `use` may still run one fs-safe call on `/proc/self/fd/<n>` (`committed-snapshot.ts` ~:167-226, `tool-spawn.ts` ~:102-126). Fix: await the `use` promise's settlement before closing handles. REGRESSION, low.
+2. FIXED (parked audit 2027-01-01). `runTool` rejects at once on spawn error, abort or stdin error, so `withObjects` closes the `.git` and owner fds while `use` may still run one fs-safe call on `/proc/self/fd/<n>` (`committed-snapshot.ts` ~:167-226, `tool-spawn.ts` ~:102-126). Fix: await the `use` promise's settlement before closing handles. REGRESSION, low.
 3. The dispatcher-level clamp (`orchestrator/dispatcher.ts` ~:355-362) has no control: the mining-retry test mocks the resolver to null. Fix: one dispatcher test with a pinned view and no `toolProfile`, asserting `mcpSurface.ragOnly`. Test gap.
 4. `scripts/test/ci-gated-list.test.mjs` ~:200-209 hardcodes `SNAPSHOT_SANDBOX_TEST_IMAGE` instead of deriving it from the test's guard via `gatedEnvironment`; a renamed guard leaves the CI step green and the control skipped. Also the `module-source-pin` exemption still says "smokes" though it runs in `compose-boot` (PRE-EXISTING wording).
 5. The `dispatch failed before the agent was queued:` prefix is written in `step-runner.ts` ~:2508 and matched in `committed-snapshot.ts` ~:44 as two literals; a shared constant would make the pair explicit (the writer test pins it today).
@@ -4254,7 +4248,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 2. Own change, cosmetic. After a refused delete the page shows the 403 but keeps the Delete button until a reload (`page.tsx` ~:1144); a non-admin owner also gets no explanation for a missing Delete on a lapsed or paused row.
 3. PRE-EXISTING, minor. Re-scoping an entry and deleting one rewrite `supersedes_entry_id` on entries of other owners, which that actor may not change (`routes/global-kb.ts` ~:1217, ~:1324). Fix direction: decide whether link repair is exempt from the change rule, and say so in `docs/architecture/global-kb.md`.
 4. Coverage. The activation target's `FOR UPDATE` row lock is not pinned by a test: the fake DB ignores it. The advisory lock serializes API writers, so no live race is known.
-5. PRE-EXISTING, minor. PATCH and DELETE call `enqueueSync` after the store (and, for an admin lapse, the audit row) committed; a Redis failure there answers 500 for a change that applied (`routes/global-kb.ts` PATCH ~:1357, DELETE ~:1408). Fix direction: log and let the worker reconciler repair, as the comment already says for upserts.
+5. FIXED (parked audit 2027-01-01). PRE-EXISTING, minor. PATCH and DELETE call `enqueueSync` after the store (and, for an admin lapse, the audit row) committed; a Redis failure there answers 500 for a change that applied (`routes/global-kb.ts` PATCH ~:1357, DELETE ~:1408). Fix direction: log and let the worker reconciler repair, as the comment already says for upserts.
 6. From #1148 review, PRE-EXISTING, low: the task-end reconciler's delete of a kb_author entry (`_global-kb-promote.ts` ~:770) removes only the row, while the API delete route also removes its `ai_rag_embeddings` and re-links `supersedes_entry_id` in one transaction (`routes/global-kb.ts` ~:1405-1426). Reach: an entry that held vectors and was demoted by a step retry's detect, effectively legacy only. An orphan chunk stays retrievable. Fix: delete the vectors in the reconciler's transaction as the route does.
 7. Coverage. `smoke:house-rules-enforcement` races PATCH, DELETE and activation but asserts nothing about `audit_events` (one `global_kb.house_rule.lapse` row per lapse). From the T492 review.
 
@@ -4272,11 +4266,11 @@ PRE-EXISTING, minor. `configSchema` (api routes/global-kb.ts ~:292-293) accepts 
 
 status: parked · reason: diminishing returns (owner triage 2026-11-10); resume on a user report, a measured failure, or a change in the same code · kind: fix · found: T347 run · priority: P3
 
-1. api test/task-integration-admission-db.test.ts is hard-wired to 127.0.0.1:45553 (or CI with localhost:5432), so a generic scratch beside the dev stack cannot run it. PRE-EXISTING.
+1. FIXED (parked audit 2027-01-01). api test/task-integration-admission-db.test.ts is hard-wired to 127.0.0.1:45553 (or CI with localhost:5432), so a generic scratch beside the dev stack cannot run it. PRE-EXISTING.
 2. `scripts/test/ci-gated-list.test.mjs` is the only definition of "gated"; add `pnpm test:scripts` to the review and feature gates whenever a test file or ci.yml changes (it caught a `pathname !==` guard the list did not recognise). Process.
 3. The backwards-clock throttle control in shared test/probe-egress-log.test.ts passes on unchanged source (a guard, not a red-able test). NEW-LIMIT (hygiene).
-4. AGENTS.md is 32767 of 32768 bytes and its topic index lacks api-auth.md; needs an equal cut to add it. PRE-EXISTING (docs, session).
-5. worker test/upgrade-cli-addition-db.test.ts fails 7/28 against a scratch database; not in the CI gated list, so CI never runs it. PRE-EXISTING.
+4. FIXED (parked audit 2027-01-01). AGENTS.md is 32767 of 32768 bytes and its topic index lacks api-auth.md; needs an equal cut to add it. PRE-EXISTING (docs, session).
+5. FIXED (parked audit 2027-01-01). worker test/upgrade-cli-addition-db.test.ts fails 7/28 against a scratch database; not in the CI gated list, so CI never runs it. PRE-EXISTING.
 
 ### T560 · FNF[postgresjs-closed-rejections] · patched postgres.js leaves unattributed CONNECTION_CLOSED rejections (third-party, needs approval)
 
@@ -4318,8 +4312,8 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 7. Refusal copy says "start the task" / "create a new task" on a full-Retry refusal too; the switch refusal text is duplicated in api and worker (custom-tools-start-check.ts:39, 47; step-runner.ts:616-619; resolvers.ts:283; custom-mcp.ts:195). Copy only.
 8. The admin PUT `saveConfig` tuple carries its own default `true` (api routes/admin.ts:1673). PRE-EXISTING.
 9. `start-entry-points.test.ts` catches only known writer shapes of `status = 'queued'`, not raw SQL.
-10. [verify-first] Can an admin type reuse a builtin slug and carry `custom_steps` on plan, kb or upgrade tasks (task-types.ts:246, 272)? The plan-link refusal (spawn-plan-task.ts:71) is code-read only.
-11. A CLI that prints a line exactly `haive-mcp: add X failed` is listed as a failed server (worker sandbox/task-auth-volume.ts ~1098-1105). Diagnostic text only.
+10. OBSOLETE (parked audit 2027-01-01). [verify-first] Can an admin type reuse a builtin slug and carry `custom_steps` on plan, kb or upgrade tasks (task-types.ts:246, 272)? The plan-link refusal (spawn-plan-task.ts:71) is code-read only.
+11. FIXED (parked audit 2027-01-01). A CLI that prints a line exactly `haive-mcp: add X failed` is listed as a failed server (worker sandbox/task-auth-volume.ts ~1098-1105). Diagnostic text only.
 12. The admin "Custom tools" card still says "Off: a step that declares tools fails with a clear reason" (web app/(app)/admin/page.tsx:2651-2653); since T346, Start (and full Retry) is refused first. Copy only; found in the T346 browser check.
 
 ### T564 · per-tool optional flag for custom tools (design)
@@ -4428,7 +4422,7 @@ Worker `sandbox/login-container-reaper.ts` and shared `cli-login-lease.ts` unles
 4. A legacy container with no labels whose `containers` row is gone (provider deleted) or was never inserted is never reaped. PRE-EXISTING.
 5. `onLost` fires on the first heartbeat after the local deadline, up to 20 s after credential writes are already refused; the abort and socket close lag by that much.
 6. The lease relies on its caller's Redis command timeout (its only caller, the api's bounded client, has 2 s); an unbounded client would let a stalled renewal hang `stop()` and login teardown. Latent.
-7. Each timed-out reaper pass leaves one MGET in the worker client's unbounded offline queue while Redis stalls (worker-wide pattern).
+7. FIXED (parked audit 2027-01-01). Each timed-out reaper pass leaves one MGET in the worker client's unbounded offline queue while Redis stalls (worker-wide pattern).
 8. Coverage: the reaper's Redis-outage test models a rejection, not the worker client's hang; the fresh-login test never drives the api or auth lock; the lease's catch-past-deadline branch is untested; `login-container.ts` imports `@haive/shared` twice (nit).
 
 ### T637 · FNF[undo-resync-lows] · Undo re-sync Retry lows (+7)
@@ -4453,7 +4447,7 @@ Worker `sandbox/runtime-runner-ownership.ts`, `queues/task-queue.ts` unless name
 2. An unlabeled pre-label runner whose task is gone is kept forever and needs manual cleanup; nothing lists them for an admin.
 3. The cancel sweep (`killSandboxContainersByTaskLabel`) uses `docker ps` without `-a`, so exited task containers are never removed there. PRE-EXISTING.
 4. Admission counts every runner on the daemon while the reaper can now reclaim only its own, so on a shared daemon a waiter can park behind the other install's runners (documented in runtime-capacity.md).
-5. Coverage: no control for an exited runner, nor for the real `docker ps` rendering of a missing label (mocked as ''). The real two-install S4 check is pending (docs/plans/solitary-partitioning-lampson.md).
+5. FIXED (parked audit 2027-01-01). Coverage: no control for an exited runner, nor for the real `docker ps` rendering of a missing label (mocked as ''). The real two-install S4 check is pending (docs/plans/solitary-partitioning-lampson.md).
 
 ### T639 · sandbox `.git` boundary reads every other failed lookup as no `.git`
 
@@ -4607,7 +4601,7 @@ status: parked · kind: design · was modular #146 · reason: diminishing return
 
 1. The rag and ddev tokens carry a per-second exp inside their MCP server env (worker orchestrator/mcp-surface.ts:108, :186), so the codex/grok/gemini merge key (task-auth-volume.ts:889-905) changes on every invocation. Measure first, then move the tokens to the token file.
 2. The step-summary pass skips MCP wiring, so the auth volume keeps listing per-run servers until the next wiring.
-3. The cli-merge helper's marker write does not reach its exit status.
+3. FIXED (parked audit 2027-01-01). The cli-merge helper's marker write does not reach its exit status.
 4. The rag and ddev routes parse the bearer header by hand; use the shared parse in lib/task-call-auth.ts.
 5. Per-run `<uuid>` dirs in the wrappers volume are removed only by runInSandbox's finally. Add a boot or periodic sweep.
 
@@ -4771,7 +4765,7 @@ status: parked · was modular #257 · reason: diminishing returns (2026-11-01 sc
 
 1. Readers in set-aside.ts:168-184 and :1066-1078, _commit-diff.ts:97-128, merge-prior.ts:50-69 and projection-merge.ts:129. The `:(literal)` helper is copied 4 times.
 2. A duplicate runGit exists in advance-bundle-items.ts and reset-bundle-to-commit.ts.
-3. set-aside.ts ~:250 headOid, ~:1113 headEntry and projection-merge.ts ~:32 readBlob count a failed read as absent.
+3. FIXED (parked audit 2027-01-01). set-aside.ts ~:250 headOid, ~:1113 headEntry and projection-merge.ts ~:32 readBlob count a failed read as absent.
 4. git-merge.ts ~:632, :636, :1356, :1373, :1419: resolvingPaths and `rev-list --parents` failures.
 5. (T375 review) _commit-diff.ts checkedOutCommit ~:133-161 is one more gitlink reader with its own failure contract.
 6. (T425 run, 2026-11-09) worker `_gitlink-registration.ts` is one more gitlink and index reader, fail-closed.
@@ -4791,7 +4785,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 1. `providerNameFor` in the persona start check (packages/worker/src/queues/task-queue.ts ~:2737) takes the first `dispatchCandidates(...)` entry. It ignores subagent and MCP eligibility, and since PR #1025 also a first implicit candidate that fails to build while dispatch lands on the next one. Advisory only (records an unresolved-persona event). PRE-EXISTING. Fix direction: resolve the provider through `resolveDispatch` or share its candidate filter.
 2. `resolveTaskDispatch` calls `resolveDispatch` a second time with the codex extras (packages/worker/src/orchestrator/dispatcher.ts ~:436), so the new "provider could not build a command" warning logs twice per dispatch for the same implicit candidate. REGRESSION (log volume only). Fix direction: warn only on the outer call, or dedupe by provider id.
-3. The pick it names ignores the composed-LSP lock: on a locked task it names a saved CLI that dispatch skips since #1297 (`worker/src/queues/task-queue.ts` ~:3256-3269). Advisory and documented; resolving through the dispatcher (item 1's direction) fixes both. PRE-EXISTING.
+3. FIXED (parked audit 2027-01-01). The pick it names ignores the composed-LSP lock: on a locked task it names a saved CLI that dispatch skips since #1297 (`worker/src/queues/task-queue.ts` ~:3256-3269). Advisory and documented; resolving through the dispatcher (item 1's direction) fixes both. PRE-EXISTING.
 
 ### T394 · FNF[stop-noop-missing-current] · Stop still answers 0 when the current row is missing, finished, or an unparked answered form
 
@@ -4821,8 +4815,8 @@ status: parked · kind: design · was modular #291 · reason: diminishing return
 
 status: parked · area: modular-haive-plan owns merge-resolver.ts landing sections — heads-up first · (T396 landed as PR #884) · was modular #292 · reason: diminishing returns (2026-11-01 scan): Crash-window recovery and reopen hardening lack a demonstrated current failure; resume when resume when recovery loses a requested squash or cannot reopen · priority: P4
 
-1. merge-resolver.ts ~:1320-1322, ~:1362: persist baseShaBefore before the merge.
-2. reopen (~:1642) never calls ensureBaseWorktree.
+1. FIXED (parked audit 2027-01-01). merge-resolver.ts ~:1320-1322, ~:1362: persist baseShaBefore before the merge.
+2. FIXED (parked audit 2027-01-01). reopen (~:1642) never calls ensureBaseWorktree.
 
 ### T834 · FNF[attachment-prompt-bound] · the attachments notice in every step prompt has no character bound
 
@@ -4892,7 +4886,7 @@ From the T445 review (2026-10-31; was T445 item 2). PRE-EXISTING.
 1. A checkout value the sync refuses (over its cap, holding a region marker) is only logged (worker project-state/sync.ts ~:953, names only); since T445 a first sync's replaced units are only logged too. No api route serves `project_state_sync`, and project-state-conflicts.ts (~:59-77) lists pending two-answer questions only. Proposed by the T445 driver: one nullable jsonb column, declared last, on `project_state_sync` holding the refused units with their reasons (from `SettingCheck.reason`, which `intakeSettings`, shared settings.ts ~:253-286, drops today), written in the sync's own upsert (~:983-1004) and cleared by the next clean sync, served beside `conflicts` and shown as one banner gated on the array being non-empty. A replaced value is an event rather than a state, so it may stay log-only unless an acknowledged notice is wanted. Needs a migration, api and web tests and wording.
 2. Minor: the sync's warns (~:933, ~:953, and T445's first-sync warn) are emitted before the writer that called the sync may roll back (worker project-state/write.ts ~:818, throws at ~:848 and ~:850): one extra line for a sync that did not commit, repeated by the retry. A stored notice would replace them.
 3. Minor: shared plan/projection-merge.ts ~:289, the other `mergeProjectState` caller, drops `merge.overwritten` for a plan merge with no merge base (`--allow-unrelated-histories`, plan/merge.ts ~:232), per that resolver's documented "takes theirs" rule.
-4. (T466 review, 2026-10-31) PRE-EXISTING, minor: `project_state_outbox.last_error` is written (worker project-state/refresh.ts ~:24-42: a deferred, moved or missing checkout, a refused newer format) but nothing in api, web or shared reads it, so a held record is invisible to a person; the same notice could carry it.
+4. FIXED (parked audit 2027-01-01). (T466 review, 2026-10-31) PRE-EXISTING, minor: `project_state_outbox.last_error` is written (worker project-state/refresh.ts ~:24-42: a deferred, moved or missing checkout, a refused newer format) but nothing in api, web or shared reads it, so a held record is invisible to a person; the same notice could carry it.
 
 ### T464 · FNF[ssr-controlled-values] [design] · controlled inputs a page renders on the server lose what is typed before hydration
 
@@ -4911,15 +4905,6 @@ Decide whether the class is worth a general mechanism (copy DOM values into stat
 
 status: parked · reason: diminishing returns (2026-11-01 scan): Minor conservative rollback refusal depends on retired legacy import markers; resume when resume when a retired marker blocks a needed rollback · priority: P4
 From the T421 review (2026-10-31). PRE-EXISTING, minor, conservative direction. worker/api onboarding-admission.ts `ledgerImportedSince` (~:128-144) counts every import marker imported after an upgrade, path-blind and including the superseded ones, so a marker at a git-data path that T421's boot migration retired still blocks that upgrade's rollback. Decide whether a retired git-data marker should count (it was never a real import) or the conservative block stays.
-
-### T475 · FNF[ci-unit-tests-job] [design] · a format or typecheck failure skips the unit tests in lint-typecheck-test
-
-status: parked · reason: diminishing returns (2026-11-01 scan): Earlier CI failures already make the gate red; remaining issue is diagnostic completeness; resume when resume when skipped diagnostics materially delay resolving CI failures · priority: P4
-From the T470 review (2026-10-31). PRE-EXISTING, minor to moderate.
-
-`lint-typecheck-test` (ci.yml ~:55-110) runs Format check, Typecheck, Unit tests, Module scripts, Shellcheck and Installer boot-failure paths with no `if:`, so a 41 s format error hides the 591 s unit tests, and shellcheck and the installer test need only the checkout. A guard there would hold the job's red verdict until the unit tests end; the alternative is giving Unit tests their own job, which renames a required check (a decision for the owner). The e2e job's "Typecheck the suite" (~:677) before the stack boot is deliberate and stays.
-
-Notes (T474 review, 2026-10-31; PRE-EXISTING): `lint-typecheck-test` has a 20-minute limit (ci.yml ~:38, pinned at ci-browser-budget.test.mjs ~:44) against a slowest green run of 1017 s, leaving 183 s; and Module scripts, Shellcheck and Installer boot (~:71, ~:93, ~:108) run after the slow unit tests, so guarding only them would not delay the red verdict.
 
 ### T477 · FNF[sweep-held-slots] [design] · held outbox and mirror rows still take the sweep's 25 slots; the two sweeps share one job
 
@@ -5003,13 +4988,13 @@ Reconciled 2026-11-01: item2 is RESOLVED by T397: failedAfterMove names the kept
 status: parked 2026-11-13 (VERIFIED, MSC probe on 6d5854b19: item 1 already fixed, `repos.ts` ~:2744 redacts URLs and scrubs paths, real-git controls pass; item 7 already fixed, `bundle-composer.tsx` ~:47 shows the API reason, 44 controls pass; item 9 not reproducible, every current origin/fetch/push producer redacts userinfo (`git-push.ts` ~:68, ~:342, `merge.ts` ~:124) though the snapshot sink itself does not; items 2-6 and 8 are path-only or unreachable and stay under the fence. Resume on a credential-bearing transport or a misleading operational failure) · priority: P2
 From the T478 fix rounds (2026-10-31). PRE-EXISTING, minor. T478 added `scrubErrorPaths` (@haive/shared logger) and passed the plan snapshot error, the plan Save/Pull 409 bodies, `repositories.status_message` and 12's plan-mirror warning through it.
 
-1. The set-remote responses keep raw filesystem and git diagnostics (api routes/repos.ts ~:2752); found from source, not exercised.
+1. FIXED (parked audit 2027-01-01). The set-remote responses keep raw filesystem and git diagnostics (api routes/repos.ts ~:2752); found from source, not exercised.
 2. Other step failure and warning sinks keep paths: worker step-engine/step-runner.ts ~:3722 and 12-post-onboarding.ts ~:808; found from source, not exercised.
 3. Stored 12 warnings in `task_steps.output` from before T478 keep their paths (not repaired; the task page shows them behind "Show output").
 4. The scrubber's known misses (errors.ts ~:73): it replaces `/proc/self/fd` in fs-safe's refusal text, HTTP route paths and glob tails, drops a sentence's final period with an unquoted path, and leaks the tail of an unquoted path with a space and a second path directly after a colon. Accepted for T478; revisit if a surface shows one.
 5. (T478 review 3) READY repositories keep server paths in `repositories.status_message`: the refresh job stores its refusal text with `status: 'ready'` (`persistDetection`, repo/clone.ts ~:251, called at repo/refresh.ts ~:306, ~:328, ~:341, ~:359): `git remote get-url origin failed in <checkout path>`, a HEAD read's git stderr, `... it was kept at <absolute aside path>.` (deliberate, so scrubbing it is a product decision) and `the checkout could not be examined (...)`; the repos page renders the column for every status. Item 1 is now verified by reading (repos.ts ~:2688-2795: `lstat` text and `git rev-parse`, `git remote add` and `git config` stderr in the 409).
 6. (T365 review 4, by reading) Upload and import routes put a filesystem failure's own message into a 500 reply with no `scrubErrorPaths`: api routes/bundles.ts ~:576, ~:668, routes/repos.ts ~:674, ~:873, routes/db-dumps.ts ~:223, routes/tasks/attachments.ts ~:313, routes/user-settings.ts ~:419. error-diagnostics.md says a filesystem failure shown to a person goes through it. PRE-EXISTING, minor.
-7. (T365 review 4) The bundle composer's other failure branches (web components/bundle-composer.tsx ~:303, ~:321, ~:348, ~:364, ~:372, ~:414, ~:455, ~:471, ~:479) throw `<what> failed (<status>)` and drop the answer's reason, so "archive exceeds N bytes limit" (api bundles.ts ~:453, ~:776) reads "upload init failed (413)" and "an import of this bundle is already running" (~:956) reads "resync failed (409)". Show the reason as T365 does for the file listing (trimmed, status fallback), but only after item 6, so no unscrubbed path reaches the page. PRE-EXISTING, minor.
+7. FIXED (parked audit 2027-01-01). (T365 review 4) The bundle composer's other failure branches (web components/bundle-composer.tsx ~:303, ~:321, ~:348, ~:364, ~:372, ~:414, ~:455, ~:471, ~:479) throw `<what> failed (<status>)` and drop the answer's reason, so "archive exceeds N bytes limit" (api bundles.ts ~:453, ~:776) reads "upload init failed (413)" and "an import of this bundle is already running" (~:956) reads "resync failed (409)". Show the reason as T365 does for the file listing (trimmed, status fallback), but only after item 6, so no unscrubbed path reaches the page. PRE-EXISTING, minor.
 8. (T397 fix round 6, latent) `safeErrorForTransport` (shared logger/index.ts ~:33-38) turns any error with a bound-query error in its cause chain into a plain `Error`, so an `UnrecoverableError` with such a cause would lose its class and be retried. Unreachable on every current `UnrecoverableError` path. Keep the class (or the name) when rewrapping. Minor.
 9. (T120 PR1b fix round 1) The plan snapshot error (api routes/plan.ts ~:435) is path-scrubbed but not URL-redacted, while the Haive data status now passes the same columns through `redactGitText(scrubErrorPaths(x))`; a git error naming a remote with userinfo reaches the plan page as is. PRE-EXISTING, minor.
 
@@ -5042,7 +5027,7 @@ From the T397 review (2026-10-31). Same class as T397 (git's exit code, never it
 1. 03-upgrade-commit.ts ~:91 (`headLacksImport`) and ~:114 (`agentsRulesVerdict`): any non-zero `rev-parse --verify -q HEAD` except no-answer reads as "no HEAD" and stages the whole file, taking unrelated edits; only exit 1 means no HEAD.
 2. 10-gate-3-commit.ts ~:200: a failed `show --name-only` (non-zero, not no-answer) yields `[]`, so `task.changedPaths` silently misses the commit's files.
 3. [verify-first] _dependency-policy.ts ~:159 and ~:214: `git show <base>:<file>` exit 128 means absent or failed; a failure drops the baseline Drupal protection and `ownedPaths`. `rev-parse -q --verify <base>:<path>` (exit 1) tells absent apart.
-4. [verify-first] project-state/set-aside.ts ~:264-267 (`headOid`) and ~:1147-1152 (`headEntry`): a failed read reads as "HEAD lacks the path" (used for `untracked` ~:519 and in `putBackIndex` ~:1251); guarded by earlier successful reads in the same transaction.
+4. FIXED (parked audit 2027-01-01). [verify-first] project-state/set-aside.ts ~:264-267 (`headOid`) and ~:1147-1152 (`headEntry`): a failed read reads as "HEAD lacks the path" (used for `untracked` ~:519 and in `putBackIndex` ~:1251); guarded by earlier successful reads in the same transaction.
 5. [verify-first] plan/projection-merge.ts ~:34-37 `readBlob` returns null for every failure, and set-aside.ts ~:621 (`restoreFromHead`) and ~:1038 (`putBackProjections`) read null as "HEAD lacks the path": a failed `cat-file` removes the pending working file instead of restoring HEAD's bytes, and the put-back's create-exclusive hits EEXIST (swallowed). The raised marks let the sweep reconcile. From the T397 follow-up review.
 6. git-merge.ts ~:256 `handBackWritten`: `lstatNoFollow(plan.anchor, rel).catch(() => null)` skips a changed path whose stat failed even when `strict` is true (project-state/branch-revert.ts ~:282, ~:476 pass `true`), while a failed chown throws; the same shape T397 removed from `handBackPlan`. From the T397 third review.
 7. git-merge.ts ~:970-973 (fixer leftovers): `lstatNoFollow(..., { strict: true }).catch(() => null)` leaves `owner` undefined, so the `if (owner)` branches (~:1090, ~:1101) skip giving restored files back to the sandbox user. From the T397 third review.
@@ -5054,7 +5039,7 @@ From the T397 review (2026-10-31). Same class as T397 (git's exit code, never it
 12. T397 final review: git-merge.ts revParse (~:86-94) accepts GIT_NO_EXIT/ENOENT as absence when its lenient lstatNoFollow returns null, including non-absence filesystem failures. PRE-EXISTING, connected; the prior doc claim that this was a strict probe was corrected. Fix direction: strict stat with a missing-anchor proof, preserving genuine absent-worktree behavior. No change to the current seven-task scope.
 
 13. #1129 review: `_dependency-policy.ts` ~:140 absent probe `rev-parse -q --verify <base>:<path>` exits 1 also for a missing commit or tree object (measured), not only an absent path. Normal repos (new file, base without it, shallow clone) behave; an `ls-tree` listing, as item 5 uses, is the stronger probe. PRE-EXISTING, low.
-14. #1129 review: `project-state/set-aside.ts` ~:298 `headOid` and ~:1412 `headEntry` still map any non-zero exit to absent (item 4); now mostly shielded because `readBlob` throws first on an unreadable HEAD. Low.
+14. FIXED (parked audit 2027-01-01). #1129 review: `project-state/set-aside.ts` ~:298 `headOid` and ~:1412 `headEntry` still map any non-zero exit to absent (item 4); now mostly shielded because `readBlob` throws first on an unreadable HEAD. Low.
 15. #1129 review: eight more sites read quiet `rev-parse HEAD` exit 1 as unborn (list in the review: .claude/tmp/codex-run/FRA-S/review.md); a broken branch ref exits 1 too. Apply `provesUnbornHead` (repo/unborn-head.ts) where the answer drives a write. Untraced.
 
 Reconciled 2026-11-01: item9's failed-HEAD-read defect is RESOLVED by T397 (current _stage-paths.ts344-349 permits only exit0/1); remaining open-operation helper duplication is refactoring and stays parked with T379. Failed-read candidates imported from T379 require deduplication and a current supported reproduction before repair. No full twelve-item audit by default.
@@ -5108,7 +5093,7 @@ From the T489 review (2026-10-31). PRE-EXISTING, minor to moderate.
 1. No step-level `timeout-minutes` in lint-typecheck-test (ci.yml ~:35, 20 min), browser-runtime (~:114, 20), compose-boot (~:581, 30), e2e (~:721, 45), cli-adapters-arm64 (platform-checks.yml ~:39, 60) and macos-boot (~:116, 45): a hang costs the job limit. Size each from measured run times, as T489 did for four jobs, and extend the pin.
 2. The swallowed-failure pin reads workflow `run` texts only; the helper scripts they call (packages/database/scripts/schema-parity.sh, scripts/ci-retry.sh, scripts/check-web-image.mjs) are never scanned (schema-parity.sh ~:34 has a legitimate `|| true` in an EXIT trap, so a scan needs an allowance).
 3. Redis pub/sub is not database-scoped, so T489's database split does not isolate channels: module-activation-watch.test.ts ~:85, ~:93 publishes `haive:module-activated` in a later step and api modules/loader.ts ~:79 publishes it from app code a gated row may reach. Use a per-run channel prefix in tests, or check no gated row publishes it. From the T489 reviews.
-4. The smokes job's Postgres-gated step is 2 rows from its modelled budget: the GATED list has 131 rows since #1062 and `scripts/test/ci-step-independence.test.mjs` (~:62-66, 120 s + 7.5 s a row x 1.5 against the step's 25 min, ci.yml ~:427) fails at 133. The next gated test must raise the step and job limits together. Found T590 review 2026-11-10. Minor.
+4. OBSOLETE (parked audit 2027-01-01). The smokes job's Postgres-gated step is 2 rows from its modelled budget: the GATED list has 131 rows since #1062 and `scripts/test/ci-step-independence.test.mjs` (~:62-66, 120 s + 7.5 s a row x 1.5 against the step's 25 min, ci.yml ~:427) fails at 133. The next gated test must raise the step and job limits together. Found T590 review 2026-11-10. Minor.
 
 ### T503 · FNF[plan-chat-start-race] · a chat remounted during a pending start stays blind to the conversation it started
 
@@ -5160,7 +5145,7 @@ Execution fence 2026-11-01: Start with a named current caller that mistakes a re
 status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: fenced scope done 2026-11-27, merged #1382 (febfbcc4c, libs; user-supplied endpoint bodies: Ollama tags/show 8 MiB, embed 32 MiB, error bodies 64 KiB with a 200-char excerpt, unread streams cancelled; 21 loopback controls red on main). Deferred by the fence: fixed-vendor hosts, helper dedup, wording; parked: OpenRouter mid-body 400 read (reproduced only below the bound); not reproduced: `ollama-provision.ts` (fixed in-stack URL only) · gate: bounded verification · user decision: recheck risk-bearing members, 2026-11-01 · priority: P2
 From the T365 fix round 1 (2026-10-31), verified against cx-365. PRE-EXISTING, memory only (no secret path). See also T496 (vendor-call deadlines).
 
-1. User-supplied Ollama URLs: api routes/tooling.ts ~:89 and ~:191 (`resp.json()` of `/api/tags`, `/api/show`, bounded in time only); shared rag/embed.ts ~:108 (`resp.text()` then a cut), ~:111, ~:179, ~:210 (`resp.json()`); worker cli-adapters/ollama-probe.ts ~:107 (`resp.text()` of the error body).
+1. FIXED (parked audit 2027-01-01). User-supplied Ollama URLs: api routes/tooling.ts ~:89 and ~:191 (`resp.json()` of `/api/tags`, `/api/show`, bounded in time only); shared rag/embed.ts ~:108 (`resp.text()` then a cut), ~:111, ~:179, ~:210 (`resp.json()`); worker cli-adapters/ollama-probe.ts ~:107 (`resp.text()` of the error body).
 2. Fixed vendor hosts: claude-oauth.ts ~:158-162, grok-oauth.ts ~:140-145, usage-window/fetchers/claude-code.ts ~:54 and codex.ts ~:75, cli-versions/model-prices.ts ~:96, cli-versions/ruby-versions.ts ~:94, sandbox/integrations-mcp-server.ts ~:51/~:76, sandbox/rag-mcp-server.ts ~:71-74.
 3. Two private chunked bounded-read copies (shared forge/base-forge.ts ~:106, api lib/module-vendor-client.ts ~:102) beside the exported `readForgeJson` and `readForgeErrorExcerpt` that T365 adds.
 4. Fix direction: reuse T365's `readForgeJson` / `readForgeErrorExcerpt` everywhere (bounded read, stream cancelled past the bound, fixed message without the body), after T365 lands.
@@ -5177,11 +5162,11 @@ From the T498 builder and the T365 fix round 2 (2026-10-31). PRE-EXISTING, minor
 1. `computeBuildStamp outside a checkout` ("with a release version", "with a release candidate", worker test/build-stamp.test.ts ~:312) answer `unknown` instead of `release:0.2.0` / `release:0.3.0-rc.1` on this host, on the unchanged base too and with the default TMPDIR (T498 evidence `buildstamp-BASE-unchanged-code.log`); CI is green. Find what the host differs in (a git checkout above the temporary directory, an environment variable) and make the test independent of it.
 2. api test/onboardable-source.test.ts ~:8 and test/repo-artifact-reset.test.ts ~:1829, ~:1849 create `mkdtemp` directories they never remove (seventeen left after one run). Remove them in `afterEach`.
 3. (T376 seventh review) `answeredWithin` has six copies (api test/auth-throttle.test.ts ~:211, repo-link-remote.test.ts ~:72, repository-security-audit-db.test.ts ~:66, integration-mcp-db.test.ts ~:514, integration-mcp-module-db.test.ts ~:407, integration-mcp-module-extras-db.test.ts ~:359); move it into the shared gated helper (`security-audit-db.ts`). Minor.
-4. (T498 fix round 1) worker test/project-state-write-bounds.test.ts ~:145 (4,090 claims) takes 55-97 s alone and hit its 120 s timeout in 3 of 3 full worker runs at default parallelism on a host at load average 30-47; it passes alone. Not yet shown failing on unchanged code under the same load. Shrink the fixture or give the file its own timeout. Minor.
+4. FIXED (parked audit 2027-01-01). (T498 fix round 1) worker test/project-state-write-bounds.test.ts ~:145 (4,090 claims) takes 55-97 s alone and hit its 120 s timeout in 3 of 3 full worker runs at default parallelism on a host at load average 30-47; it passes alone. Not yet shown failing on unchanged code under the same load. Shrink the fixture or give the file its own timeout. Minor.
 
 5. T376's concurrent allow-list PUT bound control (api repository-security-audit-db.test.ts) failed once under load and passed alone/later; its 2000/300/1000ms wall budgets are timing-sensitive. PRE-EXISTING test limit, reproduce before changing deadlines.
 
-6. From T364 item8: worker repo/worktree-changes.test.ts:191 failed once in a full run under load (expected 1, got 0); 65 replays could not reproduce. Flake, cause unknown.
+6. OBSOLETE (parked audit 2027-01-01). From T364 item8: worker repo/worktree-changes.test.ts:191 failed once in a full run under load (expected 1, got 0); 65 replays could not reproduce. Flake, cause unknown.
 
 7. From T364 item17: (T119 review, 2026-10-30) PRE-EXISTING, minor: worker scripts upgrade-claims-smoke.ts ~:382,387,392,781 find the conflict radio by its human label, because `conflictFieldId` (02-upgrade-apply.ts ~:402) is not exported; export it and key the smoke on the id. Item 16's upload-reaper timeout also showed in T119's full worker run.
 
@@ -5193,12 +5178,12 @@ From the T498 builder and the T365 fix round 2 (2026-10-31). PRE-EXISTING, minor
 
 11. From T364 item22: (T448 review, 2026-10-30) PRE-EXISTING, minor: the UI-login e2e specs click submit right after `fill` with no hydration signal (tests/e2e/auth/forms.spec.ts ~:32,69,99,124 and harness/session-recovery/session-ordering.spec.ts); a click that beats hydration is a native navigation (a POST since T448), so the race remains. Wait for a hydration marker before submitting. Since T449 (PR #946) only a click that beats hydration remains, and its helpers `holdScripts`, `reactAttached` and `waitForReact` (tests/e2e/auth/prehydration-submit.spec.ts ~:89-107) now live in tests/e2e/helpers/hydration.ts (moved by T454) for this fix to import.
 
-12. From T364 item23: (main CI on 02a25e357, 2026-10-30) PRE-EXISTING since T118, flaky: worker test/onboarding-recorded-membership.test.ts `tree()` (~:287) reads every file under the fixture repository, `.git` included, right after the fixture's `git commit` (~:340-345, ~:442-445), and the detached `git maintenance run --auto` that commit starts creates and removes `.git/objects/maintenance.lock` in between: `ENOENT ... open '.../.git/objects/maintenance.lock'` (run 41136606433). Give the fixture's git calls `-c maintenance.auto=false` (or skip that lock in the walk), and grep the other tests that walk a git fixture after a commit for the same race.
+12. FIXED (parked audit 2027-01-01). From T364 item23: (main CI on 02a25e357, 2026-10-30) PRE-EXISTING since T118, flaky: worker test/onboarding-recorded-membership.test.ts `tree()` (~:287) reads every file under the fixture repository, `.git` included, right after the fixture's `git commit` (~:340-345, ~:442-445), and the detached `git maintenance run --auto` that commit starts creates and removes `.git/objects/maintenance.lock` in between: `ENOENT ... open '.../.git/objects/maintenance.lock'` (run 41136606433). Give the fixture's git calls `-c maintenance.auto=false` (or skip that lock in the walk), and grep the other tests that walk a git fixture after a commit for the same race.
 
 13. From T364 item27: (T454 review, 2026-10-31) PRE-EXISTING, minor, dev hosts only: tests/e2e/repos/create.spec.ts ~:17 `findFirstGitDir` counts hidden git directories while the UI hides them, so the local_path case fails on a host with e.g. `~/.nvm` (identical before T454).
 
 14. From T364 item31: (T376 sixth review, PRE-EXISTING, test hygiene) eight older gated files create a refusal trigger with a plain `CREATE TRIGGER`, no `DROP TRIGGER IF EXISTS` and no leftover guard in `beforeAll`: admin-security-audit-db.test.ts ~:42, admin-config-pool-db.test.ts ~:212, integrations-audit-db.test.ts ~:76/~:92, maintenance-routes-db.test.ts ~:145, repo-credentials-audit-db.test.ts ~:40, tooling-app-auth-atomic-db.test.ts ~:53, integrations-broker.test.ts ~:1352, module-deactivation-db.test.ts ~:1181 (global-kb's `refuse_store_write` is dropped only in `afterEach`). A killed run fails the next run once in a persistent database; T376 fixed its five files with `CREATE OR REPLACE FUNCTION` plus `DROP TRIGGER IF EXISTS`.
-15. `tests/e2e/settings/global-kb-edit.spec.ts:227` "rejects an empty body and preserves corrections when saving fails" failed on both attempts of one CI run (#1288, run 44674787606 attempt 1: "The article body cannot be empty." never shown after `editor.fill('')` on the contenteditable) and passed on the re-run; the spec is unchanged since 2026-11-09 and the PR changed no web code. Likely the fill lands before the editor's input handler is attached, so `bodyEdit` keeps its text. Fix direction: wait for the editor to be editable and clear it with select-all plus Delete, then assert the body text is empty before Save.
+15. FIXED (parked audit 2027-01-01). `tests/e2e/settings/global-kb-edit.spec.ts:227` "rejects an empty body and preserves corrections when saving fails" failed on both attempts of one CI run (#1288, run 44674787606 attempt 1: "The article body cannot be empty." never shown after `editor.fill('')` on the contenteditable) and passed on the re-run; the spec is unchanged since 2026-11-09 and the PR changed no web code. Likely the fill lands before the editor's input handler is attached, so `bodyEdit` keeps its text. Fix direction: wait for the editor to be editable and clear it with select-all plus Delete, then assert the body text is empty before Save.
 
 ### T514 · FNF[sweep-redrive-budget] [design] · the stalled sweep re-drives a step with nothing live every cutoff, with no budget
 
@@ -5212,7 +5197,7 @@ From the T498 review (2026-10-31). PRE-EXISTING, minor. Same class as T498 item 
 
 1. api routes/tasks/index.ts ~:1210-1225: the auto-continue toggle queues an advance for the current form step with no epoch; `advanceChainHasMoved` (worker task-queue.ts ~:2772) drops one whose pointer moved, not one a Retry of the same step made stale.
 2. worker queues/_step-reset.ts ~:222-400 `autoResumeFailedStep` reopens a failed task without bumping the epoch, while every api reopen does (`moveTaskToStep`, api steps.ts ~:356), although its header says it mirrors them. A same-epoch job left from before the failure is not made stale by the auto-resume. Fix direction: bump the epoch with the reopen (and return it, so the poller's T498 stamp need not read it back).
-3. (T471 fix round 1) A second submit to a parked form whose wait is already closed (`waiting_form`, NULL marker, not yet picked up) is accepted: it writes its form values over the first answer's and queues another advance (pinned as accepted by T471's control C3). PRE-EXISTING, minor. Fix direction: an answered marker the submit can test, or refuse when the step already has form values for this round.
+3. FIXED (parked audit 2027-01-01). (T471 fix round 1) A second submit to a parked form whose wait is already closed (`waiting_form`, NULL marker, not yet picked up) is accepted: it writes its form values over the first answer's and queues another advance (pinned as accepted by T471's control C3). PRE-EXISTING, minor. Fix direction: an answered marker the submit can test, or refuse when the step already has form values for this round.
 4. (T498 fix round 1) The PR-wait auto-finalize advance (worker queues/pr-poll-queue.ts ~:276) carries no epoch either; since T498 it is at least retried in the process. PRE-EXISTING, minor.
 
 Executable verification scope: Current epoch/stale-submit producers and accepted-answer race. User decided first accepted answer stands; identical retries are harmless and conflicting replacements are refused. No automatic full-bundle repair: prove a supported current consequence, then scope the fix; park the remainder.
@@ -5265,7 +5250,7 @@ status: parked · reason: diminishing returns (owner triage 2026-11-10); resume 
 Queued connected findings from T376 review10, verified with synthetic pure-node inputs on both parent and final shared dist. PRE-EXISTING, low; neither measured git2.43.0 nor2.54.0 emits the whitespace placeholder shape. No broader implementation authorization.
 
 1. shared schemas/git-url.ts ~:252-270: an ordinary prefix ending in colon followed by whitespace/quotes or a placeholder with inner whitespace can keep username and trailing query text. Structural ambiguity with prose needs a caller-backed design; do not match a literal placeholder word.
-2. Authority search ends at slash/next scheme but not ?/#, so a pathless URL with @ in its query can misidentify the host and show a query suffix as host. Terminate authority at URL grammar boundaries. Existing git remotes in measured paths carry a path; establish actual caller reach before a new fix round.
+2. FIXED (parked audit 2027-01-01). Authority search ends at slash/next scheme but not ?/#, so a pathless URL with @ in its query can misidentify the host and show a query suffix as host. Terminate authority at URL grammar boundaries. Existing git remotes in measured paths carry a path; establish actual caller reach before a new fix round.
 
 ### T523 · FNF[git-config-environment] · API readers and worker writers do not share one explicit ambient Git configuration policy
 
@@ -5318,7 +5303,7 @@ Split from T364 items1/13/14, 2026-11-01. This is three candidate ways validatio
 
 2. From T364 item13: (T306 review) PRE-EXISTING, minor to moderate (class hazard): database testing/fake-db.ts ~:169 throws a plain Error for a table the fake was not given, which a route turns into a 500 or a caught failure, so a test that expects a throw or a 500 can pass on the miss (proven for revive-beside-live, fixed in T306; not scanned for others). Fix: a sentinel error class and an afterEach check of misses.
 
-3. From T364 item14: (T363 review) PRE-EXISTING, consequential: scripts/test/ci-gated-list.test.mjs ~:12 recognises a Postgres-gated test only by `pathname.startsWith(` or `CREATE|DROP DATABASE`, so a gated file with another guard idiom is invisible to the "every gated file has a GATED row" check and skips green in CI for ever (T363's DB file was the live case, fixed there). Fix: detect by `skipIf` plus a `*_URL` env var.
+3. FIXED (parked audit 2027-01-01). From T364 item14: (T363 review) PRE-EXISTING, consequential: scripts/test/ci-gated-list.test.mjs ~:12 recognises a Postgres-gated test only by `pathname.startsWith(` or `CREATE|DROP DATABASE`, so a gated file with another guard idiom is invisible to the "every gated file has a GATED row" check and skips green in CI for ever (T363's DB file was the live case, fixed there). Fix: detect by `skipIf` plus a `*_URL` env var.
 
 ### T529 · FNF[metadata-comment-polish] · stale worker metadata explanation after task-level route retirement
 
@@ -5347,7 +5332,7 @@ Owner decision 2026-11-12: item 4: gate 4 refuses when the repository already ha
 5. DONE #1092. `repository.scope.update` from the worker reports `addedCount` 0 when a null list becomes `[]`. Nit.
 6. Two inline `audit_events` inserts remain outside `@haive/shared/audit`: module drain, and the private-endpoint seed (in a transaction by design). Minor.
 7. Gate 4's remote update emits no event when nothing changed; the api remote route emits one with empty `fields`. Nit.
-8. (PRE-EXISTING) api `routes/tasks/index.ts` ~:805 calls the unmapped `initializeTaskDatabaseState`, so a lock timeout there surfaces raw. Minor.
+8. FIXED (parked audit 2027-01-01). (PRE-EXISTING) api `routes/tasks/index.ts` ~:805 calls the unmapped `initializeTaskDatabaseState`, so a lock timeout there surfaces raw. Minor.
 9. Nothing stops a new step from importing the unmapped `initializeTaskDatabaseState` instead of the lock-mapped wrapper. Fix: a lint or ratchet test.
 10. After a gate 4 refusal (or any `pushed:false`), `12-worktree-cleanup.ts` ~:908 pushes the branch again ("pushed at 11a") through `taskRemoteUrl`, which reads `formValues.push === true`; nothing records that 11a did not push. PRE-EXISTING, harmless today; key it on 11a's output. Found by the T588-4 review.
 11. DONE #1111. `LinkOriginDialog` (web `components/.../link-origin-dialog.tsx` ~:59-61, :76) cannot clear a saved credential: "None" omits `credentialsId` and `POST /repositories/:id/remote` (api repos.ts ~:2800) keeps the stored one; it also preselects a GitHub OAuth credential, so a re-point can silently swap the saved credential (only the audit's `credentialsChanged` records it). PRE-EXISTING; reachable for repositories with a remote since Change remote (T588-4). Fix: an explicit keep / change / clear choice, no preselect when a credential is saved.
@@ -5401,7 +5386,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 DECIDED by the owner 2026-11-11: all remaining groups approved (lock correctness 4, 6, 7, 15; sign-out flow 8, 9, 10, 14, 18; web UI 16, 17; tests and minor 11, 12, 13). Item 2 stays accepted and documented. Overnight run authorized.
 
 1. DONE #1062. `DELETE /:providerId/usage-auth` and `DELETE /:providerId/secrets/:secretName` (api cli-providers.ts ~:1165-1230) take no auth lock, so a usage refresh that read the secret before the delete can write it back. PRE-EXISTING, moderate. Fix: take the lock (`withCliAuthLock`) like the writers.
-2. A task's sync-back waits 30 s for the lock, then the task copy is removed (worker sandbox/task-auth-volume.ts ~:1312-1323); an open login dialog on the same CLI (up to 10 min) loses the token the task rotated. Accepted and documented (sandbox.md); waits are sequential per provider inside a step-summary slot. REGRESSION, minor.
+2. FIXED (parked audit 2027-01-01). A task's sync-back waits 30 s for the lock, then the task copy is removed (worker sandbox/task-auth-volume.ts ~:1312-1323); an open login dialog on the same CLI (up to 10 min) loses the token the task rotated. Accepted and documented (sandbox.md); waits are sequential per provider inside a step-summary slot. REGRESSION, minor.
 3. DONE #1062. The web stops polling a sign-out after 10 min (web lib/cli-jobs.ts ~:37) while the job's contention cap is 30 min, so the failure text never reaches the page and "Still queued behind running CLI jobs" is not the reason. PRE-EXISTING window, minor.
 4. DONE #1088. No lock-loss detection on the dedicated lock connection (database cli-auth-lock.ts): after a PG restart or `pg_terminate_backend` during a long login the holder still believes it holds the scope; migrate/lock.ts re-asserts the backend pid. REGRESSION, minor.
 5. DONE #1062. A busy scope answers the login WebSocket upgrade with 409, which the modal shows as "WebSocket error" (web components/cli-auth-banner-modal.tsx ~:234). New triggers: a second tab, a quick retry during teardown, a sign-out executing. REGRESSION, minor.
@@ -5423,17 +5408,17 @@ DECIDED by the owner 2026-11-11: all remaining groups approved (lock correctness
 21. DONE #1089. A usage reconnect refused with 409 tells the user to "Retry", but the OAuth code is single-use and was already spent; the copy should say to reconnect again. Minor, copy.
 22. The usage-token refresh is re-posted on every tick, and one catch swallows its error unlogged (worker usage-poll-queue.ts). Minor.
 23. DONE #1089. `move-secret-env` reads the scope before taking the lock (worker secrets/move-secret-env.ts). PRE-EXISTING, minor.
-24. A refresh token the provider rotated during a refresh is lost when the lock is lost before the write. Minor; the next reconnect recovers it.
+24. FIXED (parked audit 2027-01-01). A refresh token the provider rotated during a refresh is lost when the lock is lost before the write. Minor; the next reconnect recovers it.
 25. The volume-login flag path in the login banner is untested (api cli-login-banner.ts). Minor, coverage.
 26. A `releaseAuth` rejection in the banner cleanup skips the post-release usage tick. Minor.
 27. DONE #1089. The `releasePending` half of the lock-watch guard (`abort.aborted || releasePending`) has no test. Minor, coverage.
 28. DONE #1089. A resumed sign-out that reaches the retry cap still says "Nothing was removed" although credentials may already be gone (worker cli-exec/handlers.ts ~:1270). REGRESSION, minor. Fix: use the scope-changed sentence when `signOutStarted`.
 29. The superseded-job return runs before the resumed scope compare (handlers.ts). PRE-EXISTING ordering, minor. Also: one over-long line in docs/architecture/sandbox.md (sign-out section).
-30. Sync-back reads the scope from its caller rather than re-reading it under the lock (worker sandbox/task-auth-volume.ts). PRE-EXISTING, minor (found #1089 review).
+30. FIXED (parked audit 2027-01-01). Sync-back reads the scope from its caller rather than re-reading it under the lock (worker sandbox/task-auth-volume.ts). PRE-EXISTING, minor (found #1089 review).
 31. Two stale code comments left by #1089 (move-secret-env.ts copy phase, cli-auth-lock.ts wait helper). Cosmetic.
 32. For a CLI whose login is a file in the shared auth volume (codex, amp, antigravity, grok), a login or a Test writes `auth_status` only on the row it ran on (worker cli-exec/handlers.ts ~:755-772), while a sign-out resets every row sharing the volume (~:1451-1472). Rows the login never ran on stay `unknown` in the database though the shared login works (seen: 5 never-checked `codex` rows beside 11 `ok` ones). The providers pages now read the shared status (#1280); the stored rows and the usage route's per-row `ok` check (api usage-window.ts ~:117) still do not. PRE-EXISTING, minor. Fix direction: write an `ok` probe to the rows sharing the volume, with the auth generation fences reviewed. `claude-code` is different, see T720.
 33. Sign out is offered only on a row whose own stored status is `ok` (web cli-providers/page.tsx `showSignOut`), though for a volume-login CLI any row sharing the auth volume signs the same login out; siblings of the logged-in row offer neither Sign out nor Log in. PRE-EXISTING, cosmetic. Fix: read `storedLoginStatus`, or fix item 32.
-34. A sign-out whose volume removal failed has already deleted the login token but skips the status reset, and nothing retries it (worker cli-exec/handlers.ts ~:1436-1451, ~:1477): the row reads `ok` with no token until the sign-out is run again. PRE-EXISTING, minor. The shared Claude login (T720) widens the token delete to every row of the set, so the gap then covers the set.
+34. FIXED (parked audit 2027-01-01). A sign-out whose volume removal failed has already deleted the login token but skips the status reset, and nothing retries it (worker cli-exec/handlers.ts ~:1436-1451, ~:1477): the row reads `ok` with no token until the sign-out is run again. PRE-EXISTING, minor. The shared Claude login (T720) widens the token delete to every row of the set, so the gap then covers the set.
 35. `assertUserAuthReady` flips `ok` to `unknown` with a plain update by id: no auth lock, no compare on the generation or check stamp, and a millisecond JS date as the stamp (worker cli-exec/resolvers.ts ~:1123-1131). A login that lands between its read and its write is overwritten. PRE-EXISTING, minor.
 36. The sharing predicate keeps two more copies after T720 folds the SQL ones into one helper: the web's display copy (web lib/usage-reconnect.ts `storedLoginStatus`) and the grok grouping (worker usage-window/credential-refresh.ts ~:100-113). PRE-EXISTING, duplication.
 37. A volume login's audit trail is best-effort and writes one row event for a generation advance that covers the whole set (api routes/cli-login-banner.ts ~:1388-1401). PRE-EXISTING, minor.
@@ -5452,15 +5437,15 @@ PRE-EXISTING, minor.
 status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: G (#270, #497) reviews 2026-11-10/11 · priority: P4
 All low unless marked.
 
-1. Update-only patches write `version = readVersion + 1` with no version predicate in the update `where` (`shared/src/plan/apply-patch.ts` ~:856): two concurrent update-only patches, or one beside a move, can both write the same version. PRE-EXISTING. Fix: add the read version to the `where` and retry or refuse on a miss.
-2. Legacy mirror rows with no base take the outbox row before the node rows (`convergePlanQuestions` `worker/src/plan/mirror.ts` ~:1004; no-op reconcile `seedBaseFrom` then converge ~:1081-1086): same inversion as the one fixed in the flush, rare, can 40P01. PRE-EXISTING. Fix: take the converge node locks before the outbox row.
+1. FIXED (parked audit 2027-01-01). Update-only patches write `version = readVersion + 1` with no version predicate in the update `where` (`shared/src/plan/apply-patch.ts` ~:856): two concurrent update-only patches, or one beside a move, can both write the same version. PRE-EXISTING. Fix: add the read version to the `where` and retry or refuse on a miss.
+2. FIXED (parked audit 2027-01-01). Legacy mirror rows with no base take the outbox row before the node rows (`convergePlanQuestions` `worker/src/plan/mirror.ts` ~:1004; no-op reconcile `seedBaseFrom` then converge ~:1081-1086): same inversion as the one fixed in the flush, rare, can 40P01. PRE-EXISTING. Fix: take the converge node locks before the outbox row.
 3. `patch-lock.ts` ~:32 `SET LOCAL lock_timeout = DEFAULT` clobbers a bound a caller set earlier in the same transaction; no current caller sets one. Latent. Fix: save and restore the previous value.
-4. `worker/test/checkout-watch-postgres.test.ts` ~:282 expects `held` but the guard throws `GitOperationUnreadableError` (gated PG test, fails on main). PRE-EXISTING. Fix the expectation or the guard's classification.
+4. FIXED (parked audit 2027-01-01). `worker/test/checkout-watch-postgres.test.ts` ~:282 expects `held` but the guard throws `GitOperationUnreadableError` (gated PG test, fails on main). PRE-EXISTING. Fix the expectation or the guard's classification.
 5. `writePlanMirror` still maps any 40001 to `PlanMirrorHeldError` (`mirror.ts` ~:300, `hasPgCode` import ~:15); nothing at READ COMMITTED raises it, so it can only mislabel another failure. Remove.
 6. Test `commits an automatic reconcile before the flush writes files` (`worker/test/plan-mirror-gone-checkout-db.test.ts` ~:583-599) never asserts its `fsSafe` spies were hit, so it can pass vacuously. Add `toHaveBeenCalled`.
 7. Op-set coverage of the lock: no case for `delete` and `depends_on` taking it, nor for `affects`/`unlink`/an ordinal-only upsert not taking it. The retry in `completePlanNodesForTask` (`worker/src/plan/task-link.ts` ~:68) can no longer fire (its patch is update-only); keep or drop.
 8. Failed-merge notice edges (display only): cancelling the newest failed conversation surfaces an older failed one; the notice persists after Save/Pull discards its worktree; two reads in `Promise.all` can show one task as both `merge` and `failedMerge` for one poll.
-9. `lockPlanPatch` is typed `DbOrTx`, so a pool handle would silently drop the xact lock; the re-entrant call in `reconcilePlanLocked` is redundant; the busy test's 800-2500 ms window can flake on a loaded runner.
+9. FIXED (parked audit 2027-01-01). `lockPlanPatch` is typed `DbOrTx`, so a pool handle would silently drop the xact lock; the re-entrant call in `reconcilePlanLocked` is redundant; the busy test's 800-2500 ms window can flake on a loaded runner.
 
 - T667 FNF[learning-reconcile-lows]: step 11 reconcile event follow-ups (+6)
   - Replay or Retry inserts a suffixed duplicate learning (`11-phase-8-learning.ts` resolveInsertId ~:763). PRE-EXISTING, consequential: duplicates learnings and inflates the event's insert counts on retried runs.
@@ -5552,11 +5537,13 @@ Leftovers from T994e (2026-12-27; #1818):
 51. MERGED #1833 · (T994f reviews, 2026-12-27) `.haive-mcp-managed` is written in place after the gemini settings rename (`task-auth-volume.ts` ~:1790); an interruption between the two leaves the marker stale. PRE-EXISTING, minor.
 52. [parked: diminishing returns] 2026-12-27 (needs coordination with a live CLI the worker cannot lock; resume on a reported lost trust entry) · (same) The terminal reattach trust update can run while `claude` is live in the tmux shell (`terminal/terminal-session-manager.ts` ~:591); the worker lock does not cover the CLI, so one of the two `.claude.json` writes can be lost. PRE-EXISTING, minor.
 53. MERGED #1833 · (same) Still unbounded credential reads outside admission: the usage poller (`usage-window/token-source.ts` ~:139-146) and the grok refresh of `auth.json` and its fence (`usage-window/credential-refresh.ts` ~:218-226; grok terminals can write that volume). PRE-EXISTING, minor.
-54. [parked: diminishing returns] 2026-12-27 (two shells opening within the same moment on the permanent login; resume on a reported lost MCP entry) · (same) The codex terminal `config.toml` merge is atomic but unlocked (`terminal/terminal-container.ts` ~:848-853, `terminal-mcp-toml.ts` ~:136-141): two shells opening together on the permanent login can lose an update. PRE-EXISTING, minor.
+54. OBSOLETE (parked audit 2027-01-01). [parked: diminishing returns] 2026-12-27 (two shells opening within the same moment on the permanent login; resume on a reported lost MCP entry) · (same) The codex terminal `config.toml` merge is atomic but unlocked (`terminal/terminal-container.ts` ~:848-853, `terminal-mcp-toml.ts` ~:136-141): two shells opening together on the permanent login can lose an update. PRE-EXISTING, minor.
 55. MERGED #1833 · (same) An oversized or non-regular user gemini `settings.json` in RTK preparation still reports as a worker Docker access problem (`gemini-settings.ts` ~:110-111). PRE-EXISTING, minor.
 
 ## Done
 
+- **T699** No-change cleanup does not check a deinitialized submodule's history: CLOSED 2027-01-01T21:00Z, parked audit found it already fixed (the no-change cleanup scans retained submodule histories after deinit, with a real-Git test).
+- **T475** FNF[ci-unit-tests-job] [design] · a format or typecheck failure skips the unit tests in lint-typecheck-test: CLOSED 2027-01-01T21:00Z, parked audit found it already fixed (unit tests run as their own matrix job, independent of format and typecheck).
 - **T1000** Host fast-forwards honour a repository's `merge.autoStash`, so a conflicting reapplied stash can pass as success: DONE 2026-12-26T19:39Z #1796 (`b79b68676`, CI all pass, Greptile 5/5, Codex clean; one Codex build, one Codex fix round plus session fixes, two Sonnet xhigh reviews; image Git 2.56.1 measured by the session; install: worker restart). Leftovers in T1014 and T1015; T1002 item 9 unblocked.
 - **T998** DDEV runner names use only the first 8 characters of the task id, so two tasks can share one runner: DONE 2026-12-26T19:11Z #1786 (`a67a51e1a`, CI all pass, Greptile 5/5 and Codex clean after two main merges; one Codex build, one Codex fix round, two Sonnet xhigh reviews; install: worker and api restart; no shared or database change). Leftovers in T1005.
 - **T1010** 08a setup leftovers after T1008: presets and same-round Retry (+2): DONE 2026-12-26T18:41Z #1793 (`daf80eb8a`, CI all pass, Greptile 5/5 and Codex clean; one Codex build, one Sonnet review, its LOW fixed by the session; install: worker restart). Its one leftover (06's unfenced `tasks` update) is T1013.
