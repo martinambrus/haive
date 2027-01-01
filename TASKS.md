@@ -2082,7 +2082,7 @@ PRE-EXISTING, consequential for any radio meant to stay unanswered. The web rend
 
 ### T1034 · FNF[md-line-breaks] · escaped Markdown delimiters switch soft line breaks off
 
-status: open · filed 2026-12-31 by TASKS_01 from the T957 R14 review 3; checked in the code by TASKS_01.
+status: in progress 2027-01-01 by TASKS_02@ACTIVIT21 · filed 2026-12-31 by TASKS_01 from the T957 R14 review 3; checked in the code by TASKS_01.
 
 PRE-EXISTING, minor. `looksLikeMarkdown` (`packages/web/src/components/markdown/looks-like-markdown.ts` ~:16-24) decides the line-break policy of every `MarkdownView` body, and its inline-code and bold tests (``/`[^`\n]+`/`` and `/\*\*[^\n]+?\*\*/`) also match backslash-escaped delimiters. A body whose producer escaped repository text (the T957 triage form does, and any step that escapes before display) is then treated as Markdown: the soft-break plugin is skipped and a multi-line check or note reflows to one line. Fix direction: ignore a delimiter preceded by an odd run of backslashes, with a test for an escaped body that keeps its newlines and one for a real code span that still reflows. Callers: `markdown-view.tsx`~:147,`plan-detail-panel.tsx`~:665,`settings/global-kb/page.tsx` ~:2538.
 
