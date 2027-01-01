@@ -116,9 +116,10 @@ describe.skipIf(!url)('tier inventories and spend queries on migrated PostgreSQL
       expect(stats).not.toHaveProperty('unknownTierCosts');
       expect(stats).not.toHaveProperty('unknownTierCount');
       expect(UNKNOWN_TIER_INVOCATION_LIMIT).toBe(50);
+      const owner = { ownerId: userId, ownerName: null, ownerEmailEncrypted: 'test' };
       expect(await loadUnknownTierInvocations(scoped)).toEqual([
-        { id: ids[2], taskId: task!.id, modelKey: 'model', tier: costs[2]!.tier },
-        { id: ids[3], taskId: task!.id, modelKey: 'model', tier: costs[3]!.tier },
+        { id: ids[2], taskId: task!.id, modelKey: 'model', tier: costs[2]!.tier, ...owner },
+        { id: ids[3], taskId: task!.id, modelKey: 'model', tier: costs[3]!.tier, ...owner },
       ]);
       expect((await loadUnknownTierInvocations(scoped, 1)).map((r) => r.id)).toEqual([ids[2]]);
       await tx

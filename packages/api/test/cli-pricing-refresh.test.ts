@@ -15,7 +15,13 @@ vi.mock('../src/queues.js', () => ({
 import { Hono } from 'hono';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { CLI_EXEC_JOB_NAMES, CLI_POLLABLE_JOB_OPTS, secretsService } from '@haive/shared';
+import {
+  CLI_EXEC_JOB_NAMES,
+  CLI_POLLABLE_JOB_OPTS,
+  configService,
+  encryptEmail,
+  secretsService,
+} from '@haive/shared';
 import { ACCESS_COOKIE } from '../src/auth/cookies.js';
 import { signAccessToken } from '../src/auth/jwt.js';
 import { errorHandler } from '../src/middleware/error-handler.js';
@@ -41,6 +47,7 @@ async function refresh(path = '/pricing/refresh', role: 'admin' | 'user' | null 
 }
 
 let fake: ReturnType<typeof createFakeDb>;
+let inventory: Record<string, unknown>[];
 beforeEach(() => {
   fake = createFakeDb({
     users: schema.users,
@@ -50,15 +57,17 @@ beforeEach(() => {
   });
   fake.insert(schema.users, { id: ADMIN, role: 'admin', status: 'active', tokenVersion: 0 });
   fake.insert(schema.users, { id: USER, role: 'user', status: 'active', tokenVersion: 0 });
-  // Pricing-history tests use the stateful fake. The new JSON tier inventory has
-  // separate PostgreSQL verification; it is empty in these write/read fixtures.
+  // The JSON tier query has separate PostgreSQL verification. These tests supply its rows.
+  inventory = [];
+  const tiers = {
+    innerJoin: () => tiers,
+    where: () => ({ orderBy: () => ({ limit: async () => inventory }) }),
+  };
   h.db = {
     ...fake.db,
     select: (fields?: Parameters<typeof fake.db.select>[0]) => ({
       from: (table: typeof schema.cliInvocations) =>
-        table === schema.cliInvocations
-          ? { where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }
-          : fake.db.select(fields).from(table),
+        table === schema.cliInvocations ? tiers : fake.db.select(fields).from(table),
     }),
   };
   h.add.mockReset().mockResolvedValue({ id: '1' });
@@ -288,6 +297,33 @@ describe('manual context tiers', () => {
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
   }
+  it('identifies owned tasks and returns only the display label for each owner', async () => {
+    const key = '11'.repeat(32);
+    vi.spyOn(configService, 'getEncryptionKey').mockResolvedValue(key);
+    inventory = [
+      {
+        id: 'a',
+        ownerId: ADMIN,
+        ownerName: 'Ada',
+        ownerEmailEncrypted: encryptEmail('ada@example.test', key),
+      },
+      {
+        id: 'b',
+        ownerId: USER,
+        ownerName: null,
+        ownerEmailEncrypted: encryptEmail('bob@example.test', key),
+      },
+      { id: 'c', ownerId: 'other', ownerName: ' ', ownerEmailEncrypted: 'unreadable' },
+    ];
+    const response = await request('GET', undefined, '/pricing');
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { unknownTierInvocations: Record<string, unknown>[] };
+    expect(body.unknownTierInvocations).toEqual([
+      { id: 'a', isOwner: true, ownerLabel: 'Ada' },
+      { id: 'b', isOwner: false, ownerLabel: 'bob@example.test' },
+      { id: 'c', isOwner: false, ownerLabel: null },
+    ]);
+  });
   it('round trips complete tiers through manual writes, reads and replacement history', async () => {
     const body = { provider: 'codex', modelKey: 'Tiered', rates: { ...rates, tiers: [tier] } };
     const saved = await request('POST', body);
