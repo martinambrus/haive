@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ReplyError } from 'ioredis';
 import { DelayedError } from 'bullmq';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { schema } from '@haive/database';
 import {
   CLI_EXEC_JOB_NAMES,
@@ -15,6 +16,15 @@ let poolFull = false;
 let runningAgents = 0;
 let budgetHeld = false;
 let budgetUnreadable = false;
+let budgetError: Error = new Error('usage unavailable');
+let eventWriteFails = false;
+let eventAckFails = false;
+const budgetEvents = new Map<string, Record<string, unknown>>();
+const insertEvent = vi.fn(async (value: Record<string, unknown>) => {
+  if (eventWriteFails) throw new Error('event store unavailable');
+  if (!budgetEvents.has(String(value.id))) budgetEvents.set(String(value.id), value);
+  if (eventAckFails) throw new Error('event acknowledgement lost');
+});
 const fakeRedis = {
   hset: async () => 1,
   hdel: async () => 1,
@@ -41,10 +51,17 @@ vi.mock('../../redis.js', async (importOriginal) => ({
 vi.mock('../../db.js', () => ({
   getDb: () => ({
     query: { cliInvocations: { findFirst: findInvocation } },
+    insert: (table: unknown) => {
+      expect(table).toBe(schema.taskEvents);
+      return {
+        values: (value: Record<string, unknown>) => ({
+          onConflictDoNothing: () => insertEvent(value),
+        }),
+      };
+    },
     select: () => ({
       from: (table: unknown) => {
-        if (table === schema.cliInvocations && budgetUnreadable)
-          throw new Error('usage unavailable');
+        if (table === schema.cliInvocations && budgetUnreadable) throw budgetError;
         return {
           where: () =>
             Object.assign(Promise.resolve([{ n: runningAgents }]), {
@@ -103,6 +120,11 @@ beforeEach(async () => {
   runningAgents = 0;
   budgetHeld = false;
   budgetUnreadable = false;
+  budgetError = new Error('usage unavailable');
+  eventWriteFails = false;
+  eventAckFails = false;
+  budgetEvents.clear();
+  insertEvent.mockClear();
   readsFail('', 'getBoolean', plain());
   await startCliExecWorker();
 });
@@ -235,5 +257,105 @@ describe('a defer the store refuses is retried before the job is let through', (
     expect(await runFor(DEFER_RETRY_WINDOW_MS + 5_000)).toBe('ran');
     expect(moveToDelayed).toHaveBeenCalledTimes(DEFER_RETRY_WINDOW_MS / 1_000 + 1);
     expect(findInvocation).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('unreadable budget hold episodes', () => {
+  function durableJob() {
+    const queued = {
+      ...job(),
+      data: { taskId: 't', invocationId: 'inv-7' } as Record<string, unknown>,
+      updateData: vi.fn(async (data: Record<string, unknown>) => {
+        queued.data = data;
+      }),
+    };
+    return queued;
+  }
+  async function held(queued: ReturnType<typeof durableJob>) {
+    await expect(processor(queued, 'tok')).rejects.toBeInstanceOf(DelayedError);
+  }
+  it('records one event over persistent failing polls and durable redelivery', async () => {
+    budgetUnreadable = true;
+    const queued = durableJob();
+    await held(queued);
+    await held(queued);
+    await held({ ...queued, data: JSON.parse(JSON.stringify(queued.data)) });
+    expect(budgetEvents.size).toBe(1);
+    expect([...budgetEvents.values()][0]).toMatchObject({
+      taskId: 't',
+      taskStepId: null,
+      eventType: 'task.budget_unreadable',
+      payload: { version: 1, invocationId: 'inv-7', error: 'usage unavailable' },
+    });
+    expect(moveToDelayed).toHaveBeenCalledTimes(3);
+    expect(findInvocation).not.toHaveBeenCalled();
+  });
+  it('starts a new episode only after successful admission', async () => {
+    budgetUnreadable = true;
+    const queued = durableJob();
+    await held(queued);
+    // Another reason to hold must not reset the budget episode.
+    budgetHeld = true;
+    budgetUnreadable = false;
+    await held(queued);
+    budgetHeld = false;
+    await processor(queued, 'tok');
+    expect(findInvocation).toHaveBeenCalledTimes(1);
+    budgetUnreadable = true;
+    await held(queued);
+    await held(queued);
+    expect(budgetEvents.size).toBe(2);
+    expect(moveToDelayed).toHaveBeenCalledTimes(4);
+  });
+  it('still defers and retries observation when the event store fails', async () => {
+    budgetUnreadable = true;
+    eventWriteFails = true;
+    const queued = durableJob();
+    await held(queued);
+    expect(budgetEvents.size).toBe(0);
+    eventWriteFails = false;
+    await held(queued);
+    await held(queued);
+    expect(budgetEvents.size).toBe(1);
+    expect(moveToDelayed).toHaveBeenCalledTimes(3);
+    expect(findInvocation).not.toHaveBeenCalled();
+  });
+  it('does not duplicate an event whose commit acknowledgement was lost', async () => {
+    budgetUnreadable = true;
+    eventAckFails = true;
+    const queued = durableJob();
+    await held(queued);
+    expect(budgetEvents.size).toBe(1);
+    eventAckFails = false;
+    await held(queued);
+    expect(budgetEvents.size).toBe(1);
+    expect(moveToDelayed).toHaveBeenCalledTimes(2);
+    expect(findInvocation).not.toHaveBeenCalled();
+  });
+  it('still defers when job metadata cannot be persisted', async () => {
+    budgetUnreadable = true;
+    const queued = durableJob();
+    queued.updateData.mockImplementation(async (data) => {
+      queued.data = data;
+      throw new Error('metadata unavailable');
+    });
+    await held(queued);
+    expect(moveToDelayed).toHaveBeenCalledTimes(1);
+    expect(findInvocation).not.toHaveBeenCalled();
+    expect(queued.data.budgetUnreadableEventId).toBeUndefined();
+    queued.updateData.mockImplementation(async (data) => {
+      queued.data = data;
+    });
+    await held(queued);
+    expect(budgetEvents.size).toBe(1);
+  });
+  it('stores safe error text rather than bound query values', async () => {
+    budgetUnreadable = true;
+    budgetError = new DrizzleQueryError('select $1', ['private-value'], new Error('private-value'));
+    await held(durableJob());
+    expect([...budgetEvents.values()][0]).toMatchObject({
+      payload: { error: 'Database operation failed' },
+    });
+    expect(JSON.stringify([...budgetEvents.values()])).not.toContain('private-value');
   });
 });

@@ -2590,7 +2590,7 @@ async function enforcePauseGate(
   token: string | undefined,
 ): Promise<void> {
   if (!token) return;
-  const pause = await resolvePause(db, payload.taskId, payload.invocationId);
+  const pause = await resolvePause(db, payload.taskId, payload.invocationId, job);
   if (!pause) return;
   // Budget deferral is strict: never use manual pause's failure-open fallback.
   if (pause === 'budget' || pause === 'budget_unreadable')

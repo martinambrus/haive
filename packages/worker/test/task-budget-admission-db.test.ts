@@ -12,6 +12,8 @@ import {
 import { loadTaskBudgetUsage, reconcileTaskBudget } from '@haive/shared/stats-server';
 import { handleCliExecJob } from '../src/queues/cli-exec/handlers.js';
 import { processTaskJob } from '../src/queues/task-queue.js';
+import * as budgetReconciliation from '@haive/shared/stats-server';
+import { resolvePause } from '../src/orchestrator/pause.js';
 import { stepRegistry } from '../src/step-engine/registry.js';
 import type { StepDefinition } from '../src/step-engine/step-definition.js';
 
@@ -137,6 +139,41 @@ describe.skipIf(!url)('budget admission and reconciliation on PostgreSQL', () =>
       async (_key, fallback) => fallback ?? 0,
     );
     vi.spyOn(configService, 'getFresh').mockResolvedValue('normal');
+  });
+  it('deduplicates unreadable hold events across redelivery and starts a new episode after admission', async () => {
+    const { id: taskId } = await task();
+    const invocationId = randomUUID();
+    const job = {
+      data: {} as Record<string, unknown>,
+      updateData: async (data: Record<string, unknown>) => {
+        job.data = data;
+      },
+    };
+    const reconciliation = vi.spyOn(budgetReconciliation, 'reconcileTaskBudget');
+    try {
+      reconciliation.mockRejectedValue(new Error('usage unavailable'));
+      expect(await resolvePause(db, taskId, invocationId, job)).toBe('budget_unreadable');
+      const firstId = job.data.budgetUnreadableEventId;
+      expect(firstId).toBeTypeOf('string');
+      job.data = JSON.parse(JSON.stringify(job.data));
+      expect(await resolvePause(db, taskId, invocationId, job)).toBe('budget_unreadable');
+      const events = () =>
+        db.query.taskEvents.findMany({ where: eq(schema.taskEvents.taskId, taskId) });
+      expect(await events()).toHaveLength(1);
+      expect((await events())[0]).toMatchObject({
+        id: firstId,
+        eventType: 'task.budget_unreadable',
+        payload: { version: 1, invocationId, error: 'usage unavailable' },
+      });
+      reconciliation.mockResolvedValue(false);
+      expect(await resolvePause(db, taskId, invocationId, job)).toBeNull();
+      expect(job.data.budgetUnreadableEventId).toBeUndefined();
+      reconciliation.mockRejectedValue(new Error('usage unavailable again'));
+      expect(await resolvePause(db, taskId, invocationId, job)).toBe('budget_unreadable');
+      expect(await events()).toHaveLength(2);
+    } finally {
+      reconciliation.mockRestore();
+    }
   });
   beforeEach(() => {
     h.execute.mockReset().mockResolvedValue(ok);

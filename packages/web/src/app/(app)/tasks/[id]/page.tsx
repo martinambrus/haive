@@ -59,7 +59,7 @@ import {
 } from '@/components/ddev-rebuild-dialog';
 import { StepPortView } from '@/components/step-port-view';
 import { TaskHistoryBell, TaskHistoryPanel, useTaskHistory } from '@/components/task-history';
-import { activityEvents } from '@/lib/activity-events';
+import { activityEventLabel, activityEvents } from '@/lib/activity-events';
 import {
   emptyActivityPages,
   mergeEventPage,
@@ -2807,7 +2807,9 @@ export default function TaskDetailPage() {
           {visibleActivityEvents.map((ev) => (
             <Card key={ev.id} className="flex flex-col gap-1 p-4">
               <div className="flex items-center justify-between">
-                <span className="text-sm font-medium text-neutral-100">{ev.eventType}</span>
+                <span className="text-sm font-medium text-neutral-100">
+                  {activityEventLabel(ev.eventType)}
+                </span>
                 <span className="text-xs text-neutral-500">
                   {new Date(ev.createdAt).toLocaleString()}
                 </span>

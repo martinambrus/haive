@@ -610,6 +610,12 @@ tasks are exempt from the budget gate. Late summaries on completed/cancelled tas
 run; queued invocations on failed tasks remain refused, including summaries. See
 [Task budget](model-pricing.md#task-budget) for coverage and rollback.
 
+Unreadable queued budget admissions record `task.budget_unreadable` for Activity.
+The job's durable `budgetUnreadableEventId` is the event primary key, so poll and
+restart redelivery cannot duplicate that invocation's hold episode. Successful
+admission clears it; observation failures still defer. See the task-budget topic
+for payload and banner semantics.
+
 **START claims the task, or does nothing.** `claimTaskStart` moves only a `queued` task to
 `running` (a stray START leaves a `created` draft alone), pointed at its first step, in one statement fenced on the epoch START read, and writes the generation's `task.running` event in the same
 transaction, so a claimed START always has the marker that scopes its fix-round requests ([Fix loop](fix-loop.md)). A START that
