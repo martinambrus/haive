@@ -266,7 +266,7 @@ it('aborts a blocked boot and releases the reservation after teardown', async ()
   expect(release).toHaveBeenCalledOnce();
 });
 
-it.each(['comparison', 'live', 'timeout'])(
+it.each(['comparison', 'live', 'timeout', 'redirect'])(
   'runs the shipped probe in %s mode and only takes the human tab for live visits',
   async (mode) => {
     const comparison = mode === 'comparison';
@@ -302,8 +302,8 @@ it.each(['comparison', 'live', 'timeout'])(
         if (event === 'response') response = handler;
       },
       goto: async () => {
-        if (mode === 'timeout') {
-          response?.({ request: () => request, status: () => 200 });
+        if (mode === 'timeout' || mode === 'redirect') {
+          response?.({ request: () => request, status: () => (mode === 'redirect' ? 302 : 200) });
           response?.({ request: () => ({ ...request, frame: () => ({}) }), status: () => 404 });
           response?.({
             request: () => ({ ...request, isNavigationRequest: () => false }),
@@ -351,10 +351,10 @@ it.each(['comparison', 'live', 'timeout'])(
       });
       return JSON.parse(log.mock.lastCall![0]);
     };
-    if (mode === 'timeout') {
+    if (mode === 'timeout' || mode === 'redirect') {
       expect(await run('/repos/task')).toMatchObject({
         navigation: 'timeout',
-        httpStatus: 200,
+        httpStatus: mode === 'redirect' ? null : 200,
         passed: false,
         directGet: false,
       });

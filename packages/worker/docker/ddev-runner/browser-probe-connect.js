@@ -89,7 +89,9 @@ async function run() {
     page.on('response', (response) => {
       const request = response.request();
       if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
-        documentStatus = response.status();
+        // A redirect can be the last response if its target never answers.
+        const status = response.status();
+        if (status < 300 || status >= 400) documentStatus = status;
       }
     });
     let navigation = 'settled';
