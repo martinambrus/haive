@@ -82,9 +82,10 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     await git(dir, ['update-index', flag, '--', 'a.txt']);
     const index = await git(dir, ['ls-files', '-vs']);
     const head = await git(dir, ['rev-parse', 'HEAD']);
-    await expect(submit(flag === '--skip-worktree')).rejects.toBeInstanceOf(
-      GitPreviewHiddenEntriesError,
-    );
+    await expect(submit(flag === '--skip-worktree')).rejects.toMatchObject({
+      constructor: GitPreviewHiddenEntriesError,
+      message: expect.stringContaining('press Retry'),
+    });
     expect(await git(dir, ['ls-files', '-vs'])).toBe(index);
     expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
   });
@@ -114,7 +115,7 @@ it('refuses a failed flag read before staging', async () => {
       ? { code: 128, stdout: '', stderr: 'private detail' }
       : run(...args),
   );
-  await expect(submit()).rejects.toThrow(/index flags/i);
+  await expect(submit()).rejects.toThrow(/index flags.*press Retry/i);
   expect(await git(dir, ['show', ':a.txt'])).toBe('staged\n');
 });
 
@@ -236,6 +237,11 @@ it('limits hidden path copy including the repair commands and counts the rest', 
   expect(error.message).toContain('path-7');
   expect(error.message).not.toContain('path-8');
   expect(error.message).toContain('and 2 more');
+  expect(error.message).toContain("git ls-files -v | grep '^[hSs]'");
+  const git = 'git --git-dir=.git/worktrees/topic1 --work-tree=.haive/worktrees/topic';
+  expect(new GitPreviewHiddenEntriesError(paths, git).message).toContain(
+    git + " ls-files -v | grep '^[hSs]'",
+  );
 });
 
 it.each(['capped', 'failed'])(

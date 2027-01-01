@@ -1028,6 +1028,8 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
       });
     } catch (err) {
       logIndexReadFailure(ctx, err);
+      if (err instanceof GitPreviewIndexError)
+        err.message += ' After fixing the problem, press Retry to refresh the preview.';
       throw err;
     }
     // Skipped: a park from before the tree was recorded (legacy), one whose tree was unreadable at

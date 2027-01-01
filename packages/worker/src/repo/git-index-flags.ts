@@ -68,7 +68,13 @@ export class GitPreviewHiddenEntriesError extends GitPreviewIndexError {
               'In the repository Terminal, run both commands from the repository root to clear the flags.',
               code(git + ' update-index --no-assume-unchanged -- ' + files),
               code(git + ' update-index --no-skip-worktree -- ' + files),
-              ...(more ? ['Refresh the preview and repeat for the remaining paths.'] : []),
+              ...(more
+                ? [
+                    'This command lists all flagged paths in this worktree, including unrelated ones.',
+                    code(git + " ls-files -v | grep '^[hSs]'"),
+                    'Add the remaining affected paths to both commands above. Leave unrelated flags alone.',
+                  ]
+                : []),
             ]
           : [
               'Could not locate the worktree index. Check the linked worktree in the repository Terminal before retrying.',

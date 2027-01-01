@@ -347,8 +347,8 @@ of insights (the last three return before staging). Unattended means the runner 
 itself and passes `autoSubmitted: true` to `apply` (task pre-answer, prior-task values, zero
 fields, step defaults, all one branch of `step-runner.ts`). Gate 3 declares no
 `autoSubmitDefaults`, `reuseLastCompletedFormValues` or `alwaysWaitForUser`, so
-`tasks.preAnswers['10-gate-3-commit']` is the only source it can receive. A reopen of an
-unattended gate would park a form nobody reads, so it never reopens; a redelivery after a crash
+`tasks.preAnswers['10-gate-3-commit']` is the only source it can receive. An unattended submit skips
+the tree re-check but reopens a refused preview. A redelivery after a crash
 loses the flag and can reopen at most once. Fail closed: known at form
 time and unreadable at submit refuses with a notice and commits nothing; if the refreshed
 detect cannot read either, it stores `fingerprint: null` and the next submit proceeds.
@@ -357,8 +357,8 @@ Limits: what neither fingerprint reads (uncommitted edits inside a nested reposi
 commit does not record), past the budget what follows a file's first 8 MiB, the window between the
 re-check and `git add`, and one more full change read per gate-3 detect and per submit. A submit writes one observation stamp
 (`recordGate3Tree`) whose `apply` says what it did: `commit` (it went on to stage, whether or not a
-commit landed), `refused` (this re-check), `skip`, `picks` or `approval_required`. A page flip,
-and a submit that fails any other check, write none. The stamp and the trailer share one read of the
+commit landed), `refused` (tree re-check or refused preview, including a page flip), `skip`, `picks` or `approval_required`.
+Other page flips and failed checks write none. The stamp and the trailer share one read of the
 change.
 
 ## Sensitive-path attention at the gates
