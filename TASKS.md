@@ -2166,7 +2166,7 @@ Filed from the last review (both LOW, from the fix round's own change; left for 
 
 ### T1048 · fix · T957 R30 operator kit corrections (deep-analysis `live/`), before any rerun of the unverified units
 
-status: in progress, claimed by TASKS_01 2027-01-01T13:09Z (Codex build, module branch t1048-kit) · filed: 2027-01-01T13:05Z by TASKS_01 · found: R30 live batch runs 1-5 (2027-01-01) · kind: fix (docs and the read-only watcher, module repo) · priority: P3
+status: in progress, claimed by TASKS_01 2027-01-01T13:09Z (Codex build, module branch t1048-kit; review 1 NOT READY, fix round 1 closed all 7, review 2 two minor wording + one consequential L3 watcher gap (08b park), fix round 2 done, review 3 running) · OWNER DECISION 207 (2027-01-01): after this lands, rerun L3 + L4 only, at most 53 real calls (30 left of decision 179 + 23), targets R21 + R22 · filed: 2027-01-01T13:05Z by TASKS_01 · found: R30 live batch runs 1-5 (2027-01-01) · kind: fix (docs and the read-only watcher, module repo) · priority: P3
 
 Every R30 live run after the first stopped on the kit, not on the module. Correct `external-modules/deep-analysis/live/` in one module PR:
 
