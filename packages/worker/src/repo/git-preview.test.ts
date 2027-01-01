@@ -63,14 +63,33 @@ it('pins an ordinary edit and new file while preserving a staged deletion', asyn
   expect(preview.tree).toBe((await git(repo, ['write-tree'])).trim());
 });
 
-it.each([0, gitExec.GIT_NO_EXIT])(
+it.each([128, gitExec.GIT_TIMED_OUT])(
+  'keeps a HEAD read error even if the branch would be absent (code %i)',
+  async (code) => {
+    const run = vi
+      .spyOn(gitExec, 'gitRun')
+      .mockResolvedValueOnce({ code, stdout: '', stderr: 'private diagnostic' })
+      .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
+      .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' });
+    const preview = gitPreview('/repo');
+    await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
+    expect(run).not.toHaveBeenCalledWith('/repo', expect.arrayContaining(['show-ref']));
+    await expect(preview).rejects.toThrow(`cannot read HEAD (rev-parse code ${code})`);
+    await expect(preview).rejects.not.toThrow('private diagnostic');
+  },
+);
+
+it.each([0, gitExec.GIT_NO_EXIT, gitExec.GIT_TIMED_OUT, 128])(
   'keeps a failed HEAD read when the branch lookup does not confirm absence (exit %i)',
   async (code) => {
     vi.spyOn(gitExec, 'gitRun')
       .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' })
       .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
-      .mockResolvedValueOnce({ code, stdout: '', stderr: '' });
-    await expect(gitPreview('/repo')).rejects.toBeInstanceOf(ToolOutputError);
+      .mockResolvedValueOnce({ code, stdout: '', stderr: 'private diagnostic' });
+    const preview = gitPreview('/repo');
+    await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
+    if (code !== 0) await expect(preview).rejects.toThrow(`show-ref code ${code}`);
+    await expect(preview).rejects.not.toThrow('private diagnostic');
   },
 );
 

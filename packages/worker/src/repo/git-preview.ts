@@ -71,9 +71,13 @@ export async function gitPreview(
       if (tip.code === 1 && ref.startsWith('refs/heads/')) {
         const branch = await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref]);
         if (branch.code === 1) throw new GitPreviewUnbornHeadError();
+        if (branch.code !== 0)
+          throw new ToolOutputError(
+            `git preview failed: cannot verify the HEAD branch (show-ref code ${branch.code})`,
+          );
       }
       throw new ToolOutputError(
-        `git preview failed: ${tip.stderr || tip.stdout || 'cannot read HEAD'}`,
+        `git preview failed: cannot read HEAD (rev-parse code ${tip.code})`,
       );
     }
     const head = tip.stdout.trim();
