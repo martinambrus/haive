@@ -11,7 +11,7 @@ const m = vi.hoisted(() => ({
   appExec: vi.fn(),
   gitWorkspaceStatus: vi.fn(),
   gitRun: vi.fn(),
-  detectOrigin: vi.fn(),
+  pushOriginSnapshot: vi.fn(),
 }));
 
 vi.mock('../onboarding/_helpers.js', async (importOriginal) => ({
@@ -33,7 +33,7 @@ vi.mock('../../../repo/git-workspace.js', async (importOriginal) => ({
 vi.mock('../../../repo/git-push.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../repo/git-push.js')>()),
   gitRun: m.gitRun,
-  detectOrigin: m.detectOrigin,
+  pushOriginSnapshot: m.pushOriginSnapshot,
 }));
 
 vi.mock('../../../sandbox/_browser-access.js', () => ({
@@ -90,7 +90,7 @@ describe('run-app ready gate runtime bring-up', () => {
     m.appExec.mockReset();
     m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
     m.gitRun.mockReset();
-    m.detectOrigin.mockReset().mockResolvedValue(false);
+    m.pushOriginSnapshot.mockReset().mockResolvedValue({ originUrl: null });
     warn.mockClear();
   });
 
@@ -330,7 +330,7 @@ describe('run-app ready gate runtime bring-up', () => {
 
     it('keeps serving and withholds the push when the origin read fails', async () => {
       goodRuntime();
-      m.detectOrigin.mockRejectedValueOnce(
+      m.pushOriginSnapshot.mockRejectedValueOnce(
         new Error('git remote get-url origin failed in /w: boom'),
       );
 
@@ -367,7 +367,7 @@ describe('run-app ready gate runtime bring-up', () => {
 
     it('offers the push when origin is readable', async () => {
       goodRuntime();
-      m.detectOrigin.mockResolvedValue(true);
+      m.pushOriginSnapshot.mockResolvedValue({ originUrl: 'https://example.test/repo' });
 
       const detected = await detect();
 
@@ -396,7 +396,7 @@ describe('run-app ready gate app address', () => {
     m.ensureAppServing.mockReset();
     m.gitWorkspaceStatus.mockReset().mockResolvedValue('absent');
     m.gitRun.mockReset();
-    m.detectOrigin.mockReset().mockResolvedValue(false);
+    m.pushOriginSnapshot.mockReset().mockResolvedValue({ originUrl: null });
   });
 
   it('defers a direct access configuration outage before starting the runtime', async () => {

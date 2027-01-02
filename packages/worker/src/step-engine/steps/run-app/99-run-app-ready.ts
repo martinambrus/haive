@@ -32,7 +32,15 @@ import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { buildCommitDiffArtifact } from '../workflow/_commit-diff.js';
 import { resolveGitEnv } from '../../../secrets/user-git-identity.js';
 import { readCheckoutBranch, recordedBranch } from '../../../repo/checkout-head.js';
-import { detectOrigin, gitRun, pushBranch } from '../../../repo/git-push.js';
+import { pushOriginNote, pushDestination } from '../../push-preview.js';
+import {
+  approvedOrigin,
+  pushOriginSnapshot,
+  savedTaskRemote,
+  type PushOriginSnapshot,
+  gitRun,
+  pushBranch,
+} from '../../../repo/git-push.js';
 import {
   unregisteredGitlinks,
   unregisteredGitlinksMessage,
@@ -157,7 +165,7 @@ async function recoverSessionCommit(
   return recorded;
 }
 
-export interface RunAppReadyDetect {
+export interface RunAppReadyDetect extends Partial<PushOriginSnapshot> {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
@@ -368,7 +376,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     const hasGit = gitStatus === 'ok';
 
     let branch: string | null = null;
-    let hasOrigin = false;
+    let origin: PushOriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     let branchError: string | null = null;
     let dirtyFiles = 0;
@@ -388,11 +396,11 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         );
       }
       try {
-        hasOrigin = await detectOrigin(workspacePath);
+        origin = await pushOriginSnapshot(workspacePath, await savedTaskRemote(ctx));
       } catch (err) {
-        originError = err instanceof Error ? err.message : String(err);
+        originError = safeErrorMessage(err);
         ctx.logger.warn(
-          { err, workspacePath },
+          { ...safeErrorDetails(err), taskId: ctx.taskId },
           'run-app-ready: origin remote unreadable; push not offered',
         );
       }
@@ -473,7 +481,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       workspacePath,
       hasGit,
       branch,
-      hasOrigin,
+      ...origin,
+      hasOrigin: origin.originUrl !== null,
       originError,
       branchError,
       dirtyFiles,
@@ -572,10 +581,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       });
     }
     if (detected.hasOrigin && !detected.branchError) {
-      fields.push({
+      fields.push(...pushOriginNote(detected), {
         type: 'checkbox',
         id: 'push',
-        label: `Push ${detected.branch ?? 'this branch'} to origin before finishing`,
+        label: `Push ${detected.branch ?? 'this branch'} to origin${pushDestination(detected)} before finishing`,
         default: false,
       });
     }
@@ -767,6 +776,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           ctx.logger.warn({ taskId: ctx.taskId }, 'run-app-ready: branch changed before push');
         } else {
           await pushBranch({
+            approvedOrigin: await approvedOrigin(detected),
             cwd: workspace,
             branch: pushTo,
             setUpstream: true,

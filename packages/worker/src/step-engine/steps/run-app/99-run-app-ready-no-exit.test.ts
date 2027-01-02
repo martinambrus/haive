@@ -1,5 +1,5 @@
 import { validateFormValues } from '@haive/shared';
-import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
+import { fixtureBase, httpOrigin, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -227,6 +227,7 @@ describe('run-app ready gate apply when a push is asked for', () => {
       workspacePath: repo,
       hasGit: true,
       hasOrigin: true,
+      originUrl: git(repo, ['remote', 'get-url', 'origin']).toString().trim(),
       branch: null,
       dirtyFiles: 1,
       diffArtifactPath: null,
@@ -288,6 +289,32 @@ describe('run-app ready gate apply when a push is asked for', () => {
 
     expect(out).toMatchObject({ committed: false, pushed: false, message: 'nothing to commit' });
     expect(warning()).toContain('not made');
+  });
+
+  it('T1124 shows both push URLs and refuses a different destination at Finish', async () => {
+    const repo = await makeRepo(true, false);
+    const other = await mkdtemp(path.join(fixtureBase, 'other-'));
+    dirs.push(other);
+    git(other, ['init', '--bare', '-b', 'main']);
+    const first = git(repo, ['remote', 'get-url', 'origin']).toString().trim();
+    git(repo, ['config', '--add', 'remote.origin.pushurl', first]);
+    git(repo, ['config', '--add', 'remote.origin.pushurl', httpOrigin(other) + '?secret-query']);
+    m.loadPreviousStepOutput.mockImplementation(async (_db: unknown, _id: string, step: string) =>
+      step === '01-worktree-setup' ? { output: { worktreePath: repo } } : null,
+    );
+    m.ensureAppServing.mockResolvedValue({ mode: 'host', url: 'http://app.local' });
+    const detected = await runAppReadyStep.detect!(ctx);
+    const form = runAppReadyStep.form!(ctx, detected);
+    expect.soft(JSON.stringify(form)).toContain(`Push: \`${first}\`, \`${httpOrigin(other)}\``);
+    expect.soft(JSON.stringify([form, detected])).not.toContain('secret-query');
+    git(repo, ['config', '--replace-all', 'remote.origin.pushurl', httpOrigin(other)]);
+    const { out } = await apply(repo, { ...detected }, { commit: false, push: true });
+    expect.soft(out).toMatchObject({
+      finished: true,
+      pushed: false,
+      message: expect.stringContaining('Every fetch and push address'),
+    });
+    expect(git(other, ['for-each-ref']).toString()).toBe('');
   });
 
   it('pushes the detected branch tip when a tag has the same name', async () => {
