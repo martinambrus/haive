@@ -88,6 +88,14 @@ it('shows unknown and excluded populations as counts and discloses overlapping a
   expect(screen.getByText(/php.*counter unknown.*runtime unknown.*grammar unknown/)).toBeTruthy();
   expect(screen.queryByText(/median churn 0/)).toBeNull();
 });
+it('shows tasks with files outside the measured languages apart from the excluded tasks', () => {
+  const report = empty();
+  report.excluded.outside_measured_languages = 5;
+  report.excluded.partial = 1;
+  render(card(report));
+  expect(screen.getByText(/Excluded tasks: partial: 1\./)).toBeTruthy();
+  expect(screen.getByText(/no measured language.*still count\): 5/)).toBeTruthy();
+});
 it('keeps zero net valid, negative net signed, and every row beside its samples and fix rounds', () => {
   const { container } = render(
     card(

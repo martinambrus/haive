@@ -83,8 +83,9 @@ export function DeliveredChangeSize({
         report.caveat,
         'Ranked by median churn; signed median net is shown numerically. Sizes count implementation units, not lines. Each language and counter/runtime/grammar version is a separate population. n counts task-language observations, not unique tasks across panels.',
         'Median fix rounds counts captured outer fix-loop rounds, with its own n. Unknown lifecycle coverage stays unknown; DAG inner coder repairs are not outer fix rounds. Low samples below five remain visible and muted. These unpaired task mixes do not establish causal CLI or model performance.',
-        `Excluded tasks: ${counts(Object.fromEntries(Object.entries(report.excluded).filter(([reason]) => !['not_recorded', 'unclassified'].includes(reason))))}.`,
+        `Excluded tasks: ${counts(Object.fromEntries(Object.entries(report.excluded).filter(([reason]) => !['not_recorded', 'unclassified', 'outside_measured_languages'].includes(reason))))}.`,
         `Attribution counts (also included in numeric rows; not excluded tasks): ${counts({ not_recorded: report.excluded.not_recorded, unclassified: report.excluded.unclassified })}.`,
+        `Tasks that also changed files in no measured language (their measured languages still count): ${report.excluded.outside_measured_languages ?? 0}.`,
         `All-history records (not tasks; outside window/provider facets): ${counts(report.excludedRecords)}.`,
         ...report.excludedPanels.map(
           (panel) => `Panel exclusions · ${identity(panel)}: ${counts(panel.excluded)}.`,
