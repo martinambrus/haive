@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
+import * as fsSafe from '@haive/shared/fs-safe';
 import { schema, type Database } from '@haive/database';
 import * as gitExec from '../src/repo/git-exec.js';
 import { sweepReverts, REVERT_LIMITS } from '../src/queues/outcome-reverts.js';
@@ -493,6 +494,41 @@ it('orders the revert by ancestry even when it predates the forge observation', 
   expect([...writes.values()]).toMatchObject([
     { createdAt: time(2), payload: { revertingSha: reverted } },
   ]);
+});
+
+it('starts each complete sweep at the next repository', async () => {
+  const { events, pushes, run } = fixture();
+  pushes.length = 0;
+  const ids = ['a', 'b', 'c'];
+  const task = events[0]!;
+  events.length = 0;
+  for (const id of ids) events.push({ ...task, repositoryId: id, storagePath: id });
+  const open = vi.spyOn(fsSafe, 'openDirNoFollow').mockRejectedValue(new Error('unavailable'));
+  for (const id of ids) {
+    open.mockClear();
+    await run();
+    expect(open).toHaveBeenCalledTimes(3);
+    expect(open.mock.calls[0]?.[0]).toBe(id);
+  }
+});
+
+it('resumes at the third repository when the first two exhaust the budget', async () => {
+  const third = await checkoutAt(undone);
+  try {
+    const { events, pushes, run } = fixture();
+    events.length = 0;
+    pushes.length = 1;
+    pushes.push({ ...pushes[0]!, repositoryId: 'second', taskId: 'second' });
+    pushes.push({ ...pushes[0]!, repositoryId: 'third', taskId: 'third', storagePath: third });
+    const open = vi.spyOn(fsSafe, 'openDirNoFollow');
+    await run(5, 2);
+    expect(open).toHaveBeenCalledTimes(2);
+    open.mockClear();
+    await run(5, 2);
+    expect(open.mock.calls[0]?.[0]).toBe(third);
+  } finally {
+    await rm(third, { recursive: true, force: true });
+  }
 });
 
 it('rotates repositories under one global slot even when the first still has work', async () => {

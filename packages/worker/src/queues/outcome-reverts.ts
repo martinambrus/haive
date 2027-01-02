@@ -448,14 +448,19 @@ export async function sweepReverts(
     for (const id of rotation.cursors.keys()) if (!active.has(id)) rotation.cursors.delete(id);
     let left = limits.commits;
     const signal = AbortSignal.timeout(gitLimits.sweepMs);
-    // Divide the remaining slots fairly. Rotate even if a slow repository
-    // exhausts the time budget or there are fewer slots than repositories.
+    if (!groups.length) return;
+    // Rotate after a full pass so every repository can inherit unused slots.
+    // A shortened pass instead resumes with the first unvisited repository.
     const start = rotation.start;
-    for (let i = 0; i < groups.length && left > 0 && !signal.aborted; i++) {
+    rotation.start = (start + 1) % groups.length;
+    for (let i = 0; i < groups.length; i++) {
+      if (left <= 0 || signal.aborted) {
+        rotation.start = (start + i) % groups.length;
+        break;
+      }
       const repo = groups[(start + i) % groups.length]!;
       const quota = Math.ceil(left / (groups.length - i));
       const budget = { left: quota };
-      rotation.start = (start + i + 1) % groups.length;
       try {
         await scan(db, repo, budget, rotation.cursors, signal, gitLimits);
       } catch (error) {
