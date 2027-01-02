@@ -264,7 +264,7 @@ Requirements added to `aide2-harness-lessons` P8, built on the frozen input harn
 
 ### T1122 · verification-lessons P8-P10: learning provenance and occurrence bar, prune by use, a feature map
 
-status: open · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P8, P9, P10; lower priority, build in that order)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:40Z · P8 design map · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P8, P9, P10; lower priority, build in that order)
 
 P8: optional provenance fields on global-KB entries, step guidance and repo learnings, and an occurrence bar (two tasks or a detecting replay) for suggesting a house-rule promotion. P9: prune by use. P10: a feature map and richer 08a evidence. See the plan for each phase's verification and rollback.
 
