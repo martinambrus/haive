@@ -30,8 +30,13 @@ import { resolveSpecWarningsStep } from '../src/step-engine/steps/workflow/05a-r
 import { insightsTriageStep } from '../src/step-engine/steps/workflow/08e-insights-triage.js';
 import { browserSetupStep } from '../src/step-engine/steps/workflow/08a-browser-setup.js';
 import * as browserRuntime from '../src/step-engine/steps/workflow/_browser-runtime.js';
+import * as appRuntime from '../src/step-engine/steps/workflow/_app-runtime.js';
+import * as appRunner from '../src/sandbox/app-runner.js';
+import * as gitWorkspace from '../src/repo/git-workspace.js';
 import { RuntimeAdmissionDeferredError } from '../src/sandbox/runtime-wait.js';
 import * as gitPush from '../src/repo/git-push.js';
+import * as branchRevert from '../src/project-state/branch-revert.js';
+import { ToolOutputError } from '../src/tool-output-error.js';
 import * as preview from '../src/repo/git-preview.js';
 import * as gitlinks from '../src/step-engine/steps/workflow/_gitlink-registration.js';
 import { runAppReadyStep } from '../src/step-engine/steps/run-app/99-run-app-ready.js';
@@ -2428,13 +2433,96 @@ describe('App session stale preview', () => {
   afterEach(() => vi.restoreAllMocks());
 
   it.each([false, true])(
+    'retries a failed desktop after a reopen with a failed runtime ensure (deferred=%s)',
+    async (deferred) => {
+      const state = freshState();
+      Object.assign(state.taskStepRow, { stepId: runAppReadyStep.metadata.id, rerunGeneration: 2 });
+      const step = {
+        ...runAppReadyStep,
+        async apply() {
+          throw new ReopenStepFormError('The edits changed.');
+        },
+      } as StepDefinition;
+      vi.spyOn(gitWorkspace, 'gitWorkspaceStatus').mockResolvedValue('absent');
+      const ensure = vi.spyOn(appRuntime, 'ensureAppServing').mockResolvedValue({
+        mode: 'app-runner',
+        url: 'http://app.local',
+        port: null,
+        handle: { taskId: 'task-1', container: 'app', projectDir: '/app' },
+      });
+      const start = vi.spyOn(appRunner, 'startBrowserDesktop').mockRejectedValue(new Error());
+      expect((await run(state, step)).status).toBe('waiting_form');
+      expect(state.taskStepRow.detectOutput).toMatchObject({ liveBrowser: { available: false } });
+
+      ensure.mockRejectedValueOnce(new Error());
+      expect((await run(state, step, {})).status).toBe('waiting_form');
+      expect(state.taskStepRow.detectOutput).toMatchObject({
+        runtimeFailed: true,
+        liveBrowser: null,
+      });
+      expect(start).toHaveBeenCalledOnce();
+
+      if (deferred) {
+        ensure.mockRejectedValueOnce(new RuntimeAdmissionDeferredError('Waiting for admission'));
+        expect((await run(state, step, {})).status).toBe('deferred');
+      }
+      const result = await run(state, step, deferred ? undefined : {});
+      expect(result.status).toBe('waiting_form');
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(state.taskStepRow.detectOutput).toMatchObject({ liveBrowser: { available: false } });
+      expect(state.taskStepRow.formSchema).toMatchObject({
+        description: expect.stringContaining('browser could not start'),
+      });
+      expect(state.appSessionEvent?.payload).toMatchObject({ previousBrowserAvailable: false });
+    },
+  );
+
+  it.each([
+    ['Git preview', 'git preview failed'],
+    ['Git commit', 'git preview commit read failed'],
+    ['put-back history', 'Database operation failed'],
+  ])('fails the step on a %s read error without reopening review', async (source, message) => {
+    const state = freshState();
+    const reviewed = { head: 'head', ref: 'refs/heads/main', tree: 'tree', paths: ['a.txt'] };
+    const detected = { hasGit: true, branch: 'main', commitPreview: reviewed };
+    Object.assign(state.taskStepRow, {
+      stepId: runAppReadyStep.metadata.id,
+      status: 'running',
+      detectOutput: detected,
+      formValues: { commit: true },
+    });
+    vi.spyOn(gitPush, 'gitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
+    vi.spyOn(gitlinks, 'unregisteredGitlinks').mockResolvedValue([]);
+    const read = vi.spyOn(preview, 'gitPreview').mockResolvedValue({ ...reviewed, head: 'tip' });
+    const landed = vi.spyOn(preview, 'gitPreviewWasCommitted').mockResolvedValue(false);
+    if (source === 'Git preview') read.mockRejectedValue(new ToolOutputError(message));
+    else if (source === 'Git commit') landed.mockRejectedValue(new ToolOutputError(message));
+    else {
+      vi.spyOn(branchRevert, 'commitBeforeProjectionPutBack').mockRejectedValue(
+        Object.assign(new Error('query failed with private value'), { params: ['private value'] }),
+      );
+    }
+    const detect = vi.fn().mockResolvedValue(detected);
+    const step = { ...runAppReadyStep, detect } as StepDefinition;
+    await expect(run(state, step)).resolves.toMatchObject({ status: 'failed', error: message });
+    expect(state.taskStepRow.errorMessage).toBe(message);
+    expect(detect).not.toHaveBeenCalled();
+    expect(state.appSessionEvent).toBeUndefined();
+  });
+
+  it.each([false, true])(
     'shows the notice with Commit and Push unticked (deferred=%s)',
     async (deferred) => {
       const state = freshState();
       const answers = { commit: true, commitMessage: 'Keep my edits', push: true };
       const old = { head: 'head', ref: 'refs/heads/main', tree: 'old', paths: ['a.txt'] };
       const fresh = { ...old, tree: 'fresh' };
-      const detected = { hasGit: true, hasOrigin: true, commitPreview: old };
+      const detected = {
+        hasGit: true,
+        hasOrigin: true,
+        commitPreview: old,
+        liveBrowser: { available: false },
+      };
       Object.assign(state.taskStepRow, {
         stepId: runAppReadyStep.metadata.id,
         rerunGeneration: 2,
@@ -2465,6 +2553,7 @@ describe('App session stale preview', () => {
         retry.taskStepRow.rerunGeneration = 3;
         const retried = await run(retry, step);
         expect(retried.status).toBe('waiting_form');
+        expect(detect.mock.lastCall?.[0].appSessionReopen).toBeFalsy();
         if (retried.status === 'waiting_form') {
           expect(retried.formSchema.fields.some((f) => f.id === 'reopenedFormNotice')).toBe(false);
           expect(extractFormDefaults(retried.formSchema).commit).toBe(false);
@@ -2478,6 +2567,9 @@ describe('App session stale preview', () => {
       const result = await run(state, step, answers);
       expect(result.status).toBe('waiting_form');
       expect(apply).toHaveBeenCalledOnce();
+      expect(detect).toHaveBeenLastCalledWith(
+        expect.objectContaining({ appSessionReopen: true, previousBrowserAvailable: false }),
+      );
       expect(state.taskStepRow).toMatchObject({
         waitingStartedAt: expect.any(Date),
         formValues: null,
@@ -2496,6 +2588,7 @@ describe('App session stale preview', () => {
         push: false,
         commitMessage: 'chore: run-app session edits',
       });
+      expect(state.appSessionEvent?.payload).toMatchObject({ previousBrowserAvailable: false });
       expect(state.appSessionEvent?.payload).not.toHaveProperty('defaults');
     },
   );

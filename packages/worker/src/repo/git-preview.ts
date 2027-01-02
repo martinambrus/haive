@@ -8,7 +8,7 @@ import { removeNoFollow } from '@haive/shared/fs-safe';
 import { parsePorcelainZ } from '../step-engine/steps/workflow/_commit-diff.js';
 import { visiblePreviewPaths } from './git-index-flags.js';
 import { FS_RECOVERY_EXCLUDES } from './git-stage.js';
-import { GIT_MAX_BUFFER, gitRun } from './git-exec.js';
+import { GIT_MAX_BUFFER, gitRun, type GitRunResult } from './git-exec.js';
 import { cleanCommitMessage } from './git-commit.js';
 import { gitOperationWord, openGitOperation } from './git-operation.js';
 
@@ -24,12 +24,25 @@ export const RUN_APP_PATHSPECS = [
   ...FS_RECOVERY_EXCLUDES,
 ];
 
+export class GitPreviewUnbornHeadError extends Error {
+  constructor() {
+    super('The checked-out branch has no commit yet.');
+  }
+}
+
 export interface GitPreview {
   head: string;
   ref: string;
   tree: string;
   /** Literal paths, including both sides of a rename. */
   paths: string[];
+}
+
+function headReadError(tip: GitRunResult): ToolOutputError {
+  // ToolOutputError keeps git's own line in the owner's diagnosis and out of the logs.
+  return new ToolOutputError(
+    `git preview failed: cannot read HEAD (rev-parse code ${tip.code}): ${tip.stderr || tip.stdout}`,
+  );
 }
 
 /** Snapshot exactly what an add would commit, without changing the user's index.
@@ -55,11 +68,25 @@ export async function gitPreview(
     return result.stdout.trim();
   };
   try {
-    const head = await run(['rev-parse', 'HEAD']);
+    const tip = await gitRun(cwd, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (tip.code !== 0 && tip.code !== 1) throw headReadError(tip);
     const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
     if (symbolic.code !== 0 && symbolic.code !== 1)
       throw new Error('The checkout branch could not be read for the commit preview.');
     const ref = symbolic.code === 0 ? symbolic.stdout.trim() : 'HEAD';
+    if (tip.code === 1) {
+      // An unresolved HEAD alone does not prove that the branch has no commits.
+      if (ref.startsWith('refs/heads/')) {
+        const branch = await gitRun(cwd, ['show-ref', '--verify', '--quiet', ref]);
+        if (branch.code === 1) throw new GitPreviewUnbornHeadError();
+        if (branch.code !== 0)
+          throw new ToolOutputError(
+            `git preview failed: cannot verify the HEAD branch (show-ref code ${branch.code}): ${branch.stderr || branch.stdout}`,
+          );
+      }
+      throw headReadError(tip);
+    }
+    const head = tip.stdout.trim();
     const base = baseHead ?? head;
     await run(['read-tree', base], true);
     let selected = paths;
@@ -139,23 +166,30 @@ export async function gitPreviewWasCommitted(
 const BRANCH_CHANGED =
   'The branch changed since the commit preview. Reopen it and review the current edits before committing.';
 
+export async function gitPreviewBranchMatches(
+  cwd: string,
+  preview: GitPreview,
+  committed: boolean,
+): Promise<boolean> {
+  const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
+  if (symbolic.code === 0) return symbolic.stdout.trim() === preview.ref;
+  // A detached preview (ref 'HEAD') stays valid while HEAD is still detached; the ref CAS
+  // on HEAD then catches a detached move to another commit.
+  if (symbolic.code === 1) return preview.ref === 'HEAD';
+  const landed = committed ? `The reviewed commit landed on ${preview.ref}, but ` : '';
+  throw new Error(`${landed}the checkout branch could not be read for the commit preview.`);
+}
+
 /** Every checkout write must still belong to the preview's named branch, including on Retry. */
 export async function assertGitPreviewBranch(
   cwd: string,
   preview: GitPreview,
   committed = false,
 ): Promise<void> {
-  const symbolic = await gitRun(cwd, ['symbolic-ref', '-q', 'HEAD']);
-  const landed = committed ? `The reviewed commit landed on ${preview.ref}, but ` : '';
-  if (symbolic.code !== 0 && symbolic.code !== 1)
-    throw new Error(`${landed}the checkout branch could not be read for the commit preview.`);
-  if (symbolic.code === 0 && symbolic.stdout.trim() === preview.ref) return;
-  // A detached preview (ref 'HEAD') stays valid while HEAD is still detached; the ref CAS
-  // on HEAD then catches a detached move to another commit.
-  if (symbolic.code === 1 && preview.ref === 'HEAD') return;
+  if (await gitPreviewBranchMatches(cwd, preview, committed)) return;
   throw new Error(
     committed
-      ? `${landed}the checked-out branch changed. Further index updates, projection put-back and push are stopped; return to that branch before retrying.`
+      ? `The reviewed commit landed on ${preview.ref}, but the checked-out branch changed. Further index updates, projection put-back and push are stopped; return to that branch before retrying.`
       : BRANCH_CHANGED,
   );
 }

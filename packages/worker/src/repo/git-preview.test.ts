@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import * as safeFs from '@haive/shared/fs-safe';
 import { git, identity, repoFixture } from '../../test/support/nested-repo.js';
 import * as gitExec from './git-exec.js';
+import { ToolOutputError } from '../tool-output-error.js';
 import { GitPreviewHiddenEntriesError, commitGitPreview, gitPreview } from './git-preview.js';
 import { buildCommitDiffArtifact } from '../step-engine/steps/workflow/_commit-diff.js';
 
@@ -61,6 +62,57 @@ it('pins an ordinary edit and new file while preserving a staged deletion', asyn
   await git(repo, ['add', '-A']);
   expect(preview.tree).toBe((await git(repo, ['write-tree'])).trim());
 });
+
+it('keeps the rev-parse diagnosis when symbolic-ref would also fail', async () => {
+  const run = vi
+    .spyOn(gitExec, 'gitRun')
+    .mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'fatal: HEAD read failed' })
+    .mockResolvedValueOnce({ code: 128, stdout: '', stderr: 'fatal: branch read failed' });
+  const preview = gitPreview('/repo');
+  await expect(preview).rejects.toThrow(
+    'cannot read HEAD (rev-parse code 128): fatal: HEAD read failed',
+  );
+  await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
+  expect(run).toHaveBeenCalledExactlyOnceWith('/repo', [
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    'HEAD',
+  ]);
+});
+
+it.each([128, gitExec.GIT_TIMED_OUT])(
+  'keeps a HEAD read error even if the branch would be absent (code %i)',
+  async (code) => {
+    const run = vi
+      .spyOn(gitExec, 'gitRun')
+      .mockResolvedValueOnce({ code, stdout: '', stderr: 'fatal: git diagnostic' })
+      .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
+      .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' });
+    const preview = gitPreview('/repo');
+    await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
+    expect(run).not.toHaveBeenCalledWith('/repo', expect.arrayContaining(['show-ref']));
+    await expect(preview).rejects.toThrow(`cannot read HEAD (rev-parse code ${code})`);
+    // The owner's diagnosis keeps git's own line; ToolOutputError keeps it out of the logs.
+    await expect(preview).rejects.toThrow('fatal: git diagnostic');
+  },
+);
+
+it.each([0, gitExec.GIT_NO_EXIT, gitExec.GIT_TIMED_OUT, 128])(
+  'keeps a failed HEAD read when the branch lookup does not confirm absence (exit %i)',
+  async (code) => {
+    vi.spyOn(gitExec, 'gitRun')
+      .mockResolvedValueOnce({ code: 1, stdout: '', stderr: '' })
+      .mockResolvedValueOnce({ code: 0, stdout: 'refs/heads/main\n', stderr: '' })
+      .mockResolvedValueOnce({ code, stdout: '', stderr: 'fatal: git diagnostic' });
+    const preview = gitPreview('/repo');
+    await expect(preview).rejects.toBeInstanceOf(ToolOutputError);
+    if (code !== 0) {
+      await expect(preview).rejects.toThrow(`show-ref code ${code}`);
+      await expect(preview).rejects.toThrow('fatal: git diagnostic');
+    }
+  },
+);
 
 it.each(['--assume-unchanged', '--skip-worktree'])(
   'refuses a preview whose scope holds an entry hidden by %s',

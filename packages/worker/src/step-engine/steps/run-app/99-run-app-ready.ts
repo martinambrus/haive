@@ -16,7 +16,7 @@ import {
   deferRuntimeRefusal,
   RuntimeAdmissionDeferredError,
 } from '../../../sandbox/runtime-wait.js';
-import { ensureAppServing } from '../workflow/_app-runtime.js';
+import { ensureAppServing, type ServingRuntime } from '../workflow/_app-runtime.js';
 import {
   DdevRestoreRefused,
   ddevMailpitUrls,
@@ -40,9 +40,11 @@ import {
 import {
   gitPreview,
   GitPreviewHiddenEntriesError,
+  GitPreviewUnbornHeadError,
   gitPreviewWasCommitted,
   commitGitPreview,
   assertGitPreviewBranch,
+  gitPreviewBranchMatches,
   RUN_APP_PATHSPECS,
   type GitPreview,
 } from '../../../repo/git-preview.js';
@@ -63,13 +65,22 @@ const FALLBACK_GIT_IDENTITY = {
   GIT_COMMITTER_EMAIL: 'worker@haive.local',
 };
 
-interface RunAppReadyDetect {
+export interface AppSessionDetectContext extends StepContext {
+  /** A preview refresh stays in the same session, even after a runtime deferral. */
+  appSessionReopen?: boolean;
+  /** Older reopen events have no record of the desktop start. */
+  previousBrowserAvailable?: boolean;
+}
+
+export interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
   appUrl: string | null;
   /** A failed ensure also leaves mode 'none'. Older parked forms lack this distinction. */
   runtimeFailed?: boolean;
   restoreRefusal?: string;
+  /** A failed runtime ensure hides the panel but must preserve a pending desktop retry. */
+  browserAvailable?: boolean;
   /** Drives the in-app VNC panel (BrowserVncPanel); offered when direct access is not in use.
    *  `mailpitUrl` is the DDEV project's mail catcher; OPTIONAL because detect_output is
    *  persisted and only rebuilt when null, so a step parked before the field existed
@@ -102,6 +113,32 @@ interface RunAppReadyDetect {
   baseBranch?: string | null;
 }
 
+async function chromiumRunning(runtime: ServingRuntime): Promise<boolean> {
+  if (runtime.mode !== 'ddev' && runtime.mode !== 'app-runner') return false;
+  // Replace the runner shell so its own command line cannot match the probe. The port is the
+  // start script's own guard, so another Chromium with a debugging port does not count.
+  const command = "exec pgrep -f 'chromium.*remote-debugging-port=9222'";
+  const options = { timeoutMs: 5_000 };
+  try {
+    const result =
+      runtime.mode === 'ddev'
+        ? await runnerExec(runtime.handle, command, options)
+        : await appRunnerExec(runtime.handle, command, options);
+    return result.exitCode === 0;
+  } catch (err) {
+    if (err instanceof TaskCancelledError || err instanceof RuntimeAdmissionDeferredError)
+      throw err;
+    return false;
+  }
+}
+
+function reopenChangedPreview(): never {
+  throw new ReopenStepFormError(
+    'The edits changed since the commit preview. Review the refreshed preview before finishing.',
+    { notice: true },
+  );
+}
+
 interface RunAppReadyApply {
   finished: true;
   committed: boolean;
@@ -127,7 +164,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     requiresCli: false,
   },
 
-  async detect(ctx: StepContext): Promise<RunAppReadyDetect> {
+  async detect(ctx: AppSessionDetectContext): Promise<RunAppReadyDetect> {
     // Keep the VNC default for legacy tasks. A direct choice still needs the same
     // current permission the workflow gates and both runners use.
     const viewChoice = await loadPreviousStepOutput(ctx.db, ctx.taskId, '98-choose-view');
@@ -142,7 +179,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     let mode: RunAppReadyDetect['mode'] = 'none';
     let runtimeFailed = false;
     let restoreRefusal: string | undefined;
-    let desktopReady = false;
+    let desktopReady = ctx.appSessionReopen === true && ctx.previousBrowserAvailable !== false;
     let appUrl: string | null = null;
     let mailpitUrl: string | null = null;
     try {
@@ -153,21 +190,24 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // from the system one, so https would risk an interstitial instead of the mailbox.
       if (runtime.mode === 'ddev')
         mailpitUrl = (await ddevMailpitUrls(runtime.handle))?.http ?? null;
+      // VNC can still answer after the user closes Chromium between reviews.
+      if (!directAccess && desktopReady) desktopReady = await chromiumRunning(runtime);
       // Navigate the in-runner headed browser to the app so the VNC view opens ON
       // the running app instead of a blank browser (mirrors 08a/gate-2). VNC mode
       // only — own-browser mode skips the desktop entirely. Best-effort: a
       // navigation failure must not block the gate from rendering.
-      if (!directAccess && runtime.mode === 'ddev') {
+      // A failed start can leave VNC reachable without Chromium. A retry opens
+      // the app in the new browser, while a working browser keeps the user's page.
+      const openDesktop = !directAccess && !desktopReady;
+      if (openDesktop && runtime.mode === 'ddev') {
         await startBrowserDesktop(runtime.handle);
         desktopReady = true;
         await runnerExec(
           runtime.handle,
           `node /opt/browser-probe-connect.js ${shellQuote(String(appUrl))}`,
-          {
-            timeoutMs: 60_000,
-          },
+          { timeoutMs: 60_000 },
         );
-      } else if (!directAccess && runtime.mode === 'app-runner') {
+      } else if (openDesktop && runtime.mode === 'app-runner') {
         await startAppBrowserDesktop(runtime.handle);
         desktopReady = true;
         await appRunnerExec(
@@ -301,15 +341,17 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       }
     }
 
+    const browserAvailable = directAccess || mode === 'host' || desktopReady;
     return {
       mode,
       appUrl,
       runtimeFailed,
       restoreRefusal,
+      browserAvailable: mode === 'none' ? ctx.previousBrowserAvailable : browserAvailable,
       // A parked direct form can switch to VNC without another detect.
       liveBrowser:
         mode !== 'none' && (!directAccess || mode !== 'host')
-          ? { available: directAccess || mode === 'host' || desktopReady, appUrl, mailpitUrl }
+          ? { available: browserAvailable, appUrl, mailpitUrl }
           : null,
       directChosen,
       directAccess,
@@ -471,47 +513,44 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           { notice: true },
         );
       }
-      let current: GitPreview;
       let alreadyCommitted = false;
+      // Let the runner sanitize read failures while it still has the original error.
+      // Rebuild against the reviewed parent, including deletions already committed.
+      // This also ignores the projection-only tree changes put-back may have made.
+      // An initially clean session needs an unscoped read to offer later edits for review.
+      let current: GitPreview;
       try {
-        // Rebuild against the reviewed parent, including deletions already committed.
-        // This also ignores the projection-only tree changes put-back may have made.
-        // An initially clean session needs an unscoped read to offer later edits for review.
         current = await gitPreview(
           workspace,
           preview.paths.length ? preview.paths : undefined,
           preview.head,
         );
-        if (current.head !== preview.head && current.ref === preview.ref) {
-          alreadyCommitted = await gitPreviewWasCommitted(workspace, preview, current.head);
-          if (alreadyCommitted) committedPreviewSha = current.head;
-          if (!alreadyCommitted && detected.branch) {
-            const beforePutBack = await commitBeforeProjectionPutBack(
-              ctx,
-              detected.branch,
-              current.head,
-            );
-            alreadyCommitted =
-              beforePutBack !== null &&
-              (await gitPreviewWasCommitted(workspace, preview, beforePutBack));
-            if (alreadyCommitted) committedPreviewSha = beforePutBack;
-          }
+      } catch (err) {
+        if (err instanceof GitPreviewHiddenEntriesError || err instanceof GitPreviewUnbornHeadError)
+          reopenChangedPreview();
+        throw err;
+      }
+      if (current.head !== preview.head && current.ref === preview.ref) {
+        alreadyCommitted = await gitPreviewWasCommitted(workspace, preview, current.head);
+        if (alreadyCommitted) committedPreviewSha = current.head;
+        if (!alreadyCommitted && detected.branch) {
+          const beforePutBack = await commitBeforeProjectionPutBack(
+            ctx,
+            detected.branch,
+            current.head,
+          );
+          alreadyCommitted =
+            beforePutBack !== null &&
+            (await gitPreviewWasCommitted(workspace, preview, beforePutBack));
+          if (alreadyCommitted) committedPreviewSha = beforePutBack;
         }
-      } catch {
-        throw new ReopenStepFormError(
-          'The edits changed or could not be read. Review the refreshed preview before finishing.',
-          { notice: true },
-        );
       }
       if (
         (current.head !== preview.head && !alreadyCommitted) ||
         current.ref !== preview.ref ||
         current.tree !== preview.tree
       ) {
-        throw new ReopenStepFormError(
-          'The edits changed since the commit preview. Review the refreshed preview before finishing.',
-          { notice: true },
-        );
+        reopenChangedPreview();
       }
       if (alreadyCommitted) {
         nothing = false;
@@ -573,18 +612,30 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
               columns: { credentialsSecretId: true, remoteUrl: true },
             })
           : null;
-        if (values.commit && detected.commitPreview)
-          await assertGitPreviewBranch(workspace, detected.commitPreview, !nothing);
-        await pushBranch({
-          cwd: workspace,
-          branch: pushTo,
-          setUpstream: true,
-          credentialId: repo?.credentialsSecretId ?? undefined,
-          remoteUrl: repo?.remoteUrl,
-          db: ctx.db,
-          userId: ctx.userId,
-        });
-        pushed = true;
+        if (
+          values.commit &&
+          detected.commitPreview &&
+          !(await gitPreviewBranchMatches(workspace, detected.commitPreview, !nothing))
+        ) {
+          // The session finishes here, so there is no Retry and any put-back has already run.
+          const landed = nothing
+            ? ''
+            : `The reviewed commit landed on ${detected.commitPreview.ref}. `;
+          const checked = detected.baseBranch ? ' after projection put-back' : '';
+          pushNote = ` (${landed}The checked-out branch changed. The push was skipped${checked}.)`;
+          ctx.logger.warn({ taskId: ctx.taskId }, 'run-app-ready: branch changed before push');
+        } else {
+          await pushBranch({
+            cwd: workspace,
+            branch: pushTo,
+            setUpstream: true,
+            credentialId: repo?.credentialsSecretId ?? undefined,
+            remoteUrl: repo?.remoteUrl,
+            db: ctx.db,
+            userId: ctx.userId,
+          });
+          pushed = true;
+        }
       } catch (err) {
         pushNote = ` (push failed: ${safeErrorMessage(err)})`;
         ctx.logger.warn(
