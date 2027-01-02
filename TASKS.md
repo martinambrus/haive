@@ -217,7 +217,7 @@ Members (their text stays in the parent blocks): T1019 item 5 (a base typed in 0
 
 ### T1090 · Parked audit bundle: shared knowledge citation protection
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:16Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:16Z · in review #2025 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T640 item 10 (the symbol and basename citation checks on shared knowledge drafts turn off silently when the repository listing fails, so repository-specific identifiers can reach drafts other users retrieve).
 
