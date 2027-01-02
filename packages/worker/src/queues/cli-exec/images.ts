@@ -1,3 +1,4 @@
+import { adapterApiKey, providerKeyEnvNames } from '../../cli-adapters/credential-env.js';
 import { providerPrivateEnvNames } from '../../cli-adapters/private-env.js';
 import { AuthVolumeListingError } from '../../sandbox/auth-volume-reaper.js';
 import { toolFailureDetails, withToolOutput } from '../../tool-output-error.js';
@@ -442,7 +443,7 @@ async function probeCliPathUnlocked(
     // Keep the configured command/wrapper and endpoint, but supply no competing legacy
     // credential. Encrypted provider secrets are not resolved by this probe's caller.
     const { ANTHROPIC_CUSTOM_HEADERS: _headers, ...env } = provider.envVars ?? {};
-    provider = { ...provider, envVars: splitSecretLikeEnv(env).envVars };
+    provider = { ...provider, envVars: splitSecretLikeEnv(env, provider.name).envVars };
   }
   const startedAt = Date.now();
   const resolvedCommand = resolveProviderExecutable(adapter, provider);
@@ -635,7 +636,7 @@ async function probeCliPathUnlocked(
           cliArgs: provider.cliArgs,
           secrets: [
             ...Object.values(secrets),
-            ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
+            ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}, provider.name).secrets),
           ],
         },
       );
@@ -684,10 +685,10 @@ async function probeCliPathUnlocked(
  *  to the literal `ollama` token a local daemon accepts (ollama.ts), so an empty key set
  *  is its normal in-stack state rather than a fault. */
 const WRAPPER_REQUIRED_KEY_ENVS: Partial<Record<CliProviderName, readonly string[]>> = {
-  openrouter: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],
-  zai: ['Z_AI_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],
-  muse: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],
-  'muse-code': ['META_API_KEY'],
+  openrouter: providerKeyEnvNames('openrouter'),
+  zai: providerKeyEnvNames('zai'),
+  muse: providerKeyEnvNames('muse'),
+  'muse-code': providerKeyEnvNames('muse-code'),
 };
 
 /** The Test-connection failure for a wrapper provider that has no API key at all, or
@@ -795,7 +796,7 @@ async function resolveOllamaProbeOutcome(
     };
   }
   const env = { ...(provider.envVars ?? {}), ...secrets };
-  const token = env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY ?? env.OLLAMA_API_KEY ?? 'ollama';
+  const token = adapterApiKey('ollama', env) ?? 'ollama';
   const baseUrl = resolveOllamaBaseUrl(env, {
     model,
     disableThinking: provider.disableThinking,

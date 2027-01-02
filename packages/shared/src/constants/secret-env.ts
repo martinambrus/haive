@@ -8,8 +8,14 @@ export const SECRET_LIKE_ENV_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL
 const ENDPOINT_ENV_NAME =
   /^(?:(?:ANTHROPIC|CLAUDE_CODE|Z_AI|OPENAI|CODEX|GOOGLE|GEMINI|CODE_ASSIST|XAI|GROK|AMP)(?:_[A-Z0-9]+)*_(?:URL|ENDPOINT|RESOURCE|SOCKET|BASE)(?:_OVERRIDE)?|AWS_ENDPOINT_URL(?:_[A-Z0-9]+)*)$/;
 
-export function isEndpointEnvName(name: string): boolean {
-  return ENDPOINT_ENV_NAME.test(name);
+export function isEndpointEnvName(name: string, providerName?: string): boolean {
+  return (
+    ENDPOINT_ENV_NAME.test(name) ||
+    (providerName === 'muse-code' &&
+      /^(?:META|MUSE)(?:_[A-Z0-9]+)*_(?:URL|ENDPOINT|RESOURCE|SOCKET|BASE)(?:_OVERRIDE)?$/.test(
+        name,
+      ))
+  );
 }
 
 /** cli_provider_secret name holding the JSON-serialized ClaudeOauthTokens minted by the usage
@@ -20,14 +26,17 @@ export const CLAUDE_USAGE_OAUTH_SECRET = 'CLAUDE_USAGE_OAUTH';
 
 /** Partition env vars into plaintext env vars and secret-like ones (by name), so the caller can
  *  store the latter encrypted rather than as plaintext. */
-export function splitSecretLikeEnv(env: Record<string, string>): {
+export function splitSecretLikeEnv(
+  env: Record<string, string>,
+  providerName?: string,
+): {
   envVars: Record<string, string>;
   secrets: Record<string, string>;
 } {
   const envVars: Record<string, string> = {};
   const secrets: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
-    if (SECRET_LIKE_ENV_NAME.test(k) && !isEndpointEnvName(k)) secrets[k] = v;
+    if (SECRET_LIKE_ENV_NAME.test(k) && !isEndpointEnvName(k, providerName)) secrets[k] = v;
     else envVars[k] = v;
   }
   return { envVars, secrets };

@@ -1,7 +1,10 @@
+import { providerCredentialNames } from '../cli-adapters/credential-env.js';
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   envelopeDecrypt,
+  hasMuseCodeDestinationOverride,
+  type CliProviderName,
   isEndpointEnvName,
   loginDestinations,
   providerKeyDestinations,
@@ -29,15 +32,36 @@ export function omitWorkerOnlyEnv(
   );
 }
 
+/** META_API_KEY belongs only to a native API-key row; native rows never receive another CLI's
+ *  authentication variables. Other arbitrary service secrets retain their existing behaviour. */
+export function providerCredentialEnv(
+  provider: { name?: CliProviderName; authMode?: string },
+  env: Record<string, string>,
+): Record<string, string> {
+  const foreign = providerCredentialNames();
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => {
+      if (name === 'META_API_KEY')
+        return provider.name === 'muse-code' && provider.authMode === 'api_key';
+      return provider.name !== 'muse-code' || !foreign.has(name);
+    }),
+  );
+}
+
 /** A row's plain env for a container: no worker-only name and no login token. A row may hold one
  *  there until the committed secret move removes it, and a CLI gets it only from
  *  resolveProviderSecrets, which keeps it from a row that may not send it. */
 export function providerPlainEnv(provider: {
   envVars?: Record<string, string> | null;
+  name?: CliProviderName;
+  authMode?: string;
 }): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(omitWorkerOnlyEnv(provider.envVars)).filter(
-      ([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name),
+  return providerCredentialEnv(
+    provider,
+    Object.fromEntries(
+      Object.entries(omitWorkerOnlyEnv(provider.envVars)).filter(
+        ([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name),
+      ),
     ),
   );
 }
@@ -50,10 +74,16 @@ export async function resolveProviderSecrets(
   const provider = await db.query.cliProviders.findFirst({
     where: eq(schema.cliProviders.id, providerId),
   });
-  const resolved = await storedSecrets(db, providerId, provider?.authMode);
+  if (provider && hasMuseCodeDestinationOverride(provider))
+    throw new Error('Muse Code endpoint/config overrides are not verified');
+  const resolved = providerCredentialEnv(
+    provider ?? {},
+    await storedSecrets(db, providerId, provider?.authMode, provider?.name),
+  );
   // A row an older release saved holds its login in plain env until the committed secret move.
   const plain = provider?.envVars?.[LOGIN_TOKEN];
-  if (provider && provider.authMode !== 'api_key' && plain?.trim()) resolved[LOGIN_TOKEN] ??= plain;
+  if (provider && provider.name !== 'muse-code' && provider.authMode !== 'api_key' && plain?.trim())
+    resolved[LOGIN_TOKEN] ??= plain;
   if (provider?.name !== 'claude-code' || !(LOGIN_TOKEN in resolved)) return resolved;
   if (!(await isStrayLogin(db, provider, resolved))) return resolved;
   delete resolved[LOGIN_TOKEN];
@@ -128,7 +158,7 @@ async function movedSince(db: Database, providerId: string, eventId: string): Pr
       secretName?: string;
     };
     const names = [...(m.envNames ?? []), ...(m.secretNames ?? []), m.secretName ?? ''];
-    return names.some(isEndpointEnvName);
+    return names.some((name) => isEndpointEnvName(name, 'claude-code'));
   });
 }
 
@@ -136,11 +166,19 @@ async function storedSecrets(
   db: Database,
   providerId: string,
   authMode: string | undefined,
+  providerName?: CliProviderName,
 ): Promise<Record<string, string>> {
   const rows = await db.query.cliProviderSecrets.findMany({
     where: eq(schema.cliProviderSecrets.providerId, providerId),
   });
   if (rows.length === 0) return {};
+  // The API refuses an endpoint-named secret, but one saved before that rule would be merged over
+  // the native row's env unseen: refuse by name, before anything is decrypted.
+  if (
+    providerName === 'muse-code' &&
+    rows.some((row) => isEndpointEnvName(row.secretName, providerName))
+  )
+    throw new Error('Muse Code endpoint/config overrides are not verified');
   const apiKeyMode = authMode === 'api_key';
   const masterKek = await secretsService.getMasterKek();
   const resolved: Record<string, string> = {};

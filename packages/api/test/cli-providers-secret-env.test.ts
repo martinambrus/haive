@@ -1494,3 +1494,216 @@ describe('docker client names cannot be stored as provider secrets', () => {
     expect(secretValues(fake)).toEqual({ FOO: SECRET_VALUE });
   });
 });
+
+describe('native Muse destination controls', () => {
+  it.each([
+    { networkPolicy: { mode: 'full', domains: [], ips: [] } },
+    { egressDomains: ['*.meta.ai'] },
+    { cliArgs: ['--base-url', 'https://other.invalid'] },
+    { cliArgs: ['--base-url=https://other.invalid', '--base-url=https://again.invalid'] },
+    { cliArgs: ['-c', 'base_url="https://other.invalid"'] },
+    { envVars: { META_BASE_URL: 'https://other.invalid' } },
+  ])('refuses destination-changing edits under the row lock: %j', async (body) => {
+    const fake = setup(true);
+    fake.patch(schema.cliProviders, PROVIDER, {
+      name: 'muse-code',
+      authMode: 'api_key',
+      envVars: null,
+    });
+    fake.insert(schema.cliProviderSecrets, {
+      id: randomUUID(),
+      providerId: PROVIDER,
+      secretName: 'META_API_KEY',
+      ...envelopeEncrypt(SECRET_VALUE, KEK),
+    });
+    const before = fake.rows(schema.cliProviders).map((r) => ({ ...r }));
+    const response = await send('PATCH', `/${PROVIDER}`, body);
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { code: string }).code).toBe(
+      'muse_code_destination_override',
+    );
+    expect(fake.rows(schema.cliProviders)).toEqual(before);
+  });
+});
+
+it('refuses a new key on a stored native endpoint override without writing or auditing it', async () => {
+  const fake = setup(true);
+  fake.patch(schema.cliProviders, PROVIDER, {
+    name: 'muse-code',
+    authMode: 'api_key',
+    envVars: null,
+    cliArgs: ['--base-url', 'https://other.invalid'],
+  });
+  const response = await send('POST', `/${PROVIDER}/secrets`, {
+    secretName: 'META_API_KEY',
+    value: SECRET_VALUE,
+  });
+  expect(response.status).toBe(400);
+  expect(((await response.json()) as { code: string }).code).toBe('muse_code_destination_override');
+  expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+  expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+});
+
+it('stores a native key encrypted and advances auth generation under the existing auth lock', async () => {
+  const fake = setup(true);
+  const generation = randomUUID();
+  fake.patch(schema.cliProviders, PROVIDER, {
+    name: 'muse-code',
+    authMode: 'api_key',
+    envVars: null,
+    cliArgs: [],
+    authGeneration: generation,
+  });
+  const response = await send('POST', `/${PROVIDER}/secrets`, {
+    secretName: 'META_API_KEY',
+    value: SECRET_VALUE,
+  });
+  expect(response.status).toBe(201);
+  const saved = fake.rows(schema.cliProviderSecrets)[0]!;
+  expect(
+    envelopeDecrypt(
+      { encryptedValue: String(saved.encryptedValue), encryptedDek: String(saved.encryptedDek) },
+      KEK,
+    ),
+  ).toBe(SECRET_VALUE);
+  expect(JSON.stringify(saved)).not.toContain(SECRET_VALUE);
+  expect(fake.rows(schema.cliProviders)[0]!.authGeneration).not.toBe(generation);
+  expect(authLock.acquire).toHaveBeenCalled();
+});
+
+it('creates a restricted native default, saves its key, disables and renames it', async () => {
+  const fake = setup();
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === 'config:muse-code:enabled'
+      ? 'true'
+      : key === 'config:muse-code:acceptance-user-ids'
+        ? '[]'
+        : 'normal',
+  );
+  const created = await send('POST', '/', {
+    name: 'muse-code',
+    label: 'native',
+    authMode: 'api_key',
+  });
+  expect(created.status).toBe(201);
+  const saved = fake.rows(schema.cliProviders)[0]!;
+  expect(saved.networkPolicy).toEqual({ mode: 'none', domains: [], ips: [] });
+  expect(
+    (
+      await send('POST', `/${saved.id}/secrets`, {
+        secretName: 'META_API_KEY',
+        value: SECRET_VALUE,
+      })
+    ).status,
+  ).toBe(201);
+  fake.patch(schema.cliProviders, String(saved.id), {
+    networkPolicy: { mode: 'full', domains: [], ips: [] },
+  });
+  expect((await send('PATCH', `/${saved.id}`, { enabled: false })).status).toBe(200);
+  expect(
+    (
+      await send('PATCH', `/${saved.id}`, {
+        label: 'renamed',
+        networkPolicy: { mode: 'full', domains: [], ips: [] },
+      })
+    ).status,
+  ).toBe(200);
+  const refused = await send('POST', `/${saved.id}/secrets`, {
+    secretName: 'META_API_KEY',
+    value: SECRET_VALUE,
+  });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+  const secretsBefore = structuredClone(fake.rows(schema.cliProviderSecrets));
+  const generationBefore = fake.rows(schema.cliProviders)[0]!.authGeneration;
+  const keyOnly = await send('PATCH', `/${saved.id}`, {
+    secrets: { META_API_KEY: randomBytes(16).toString('hex') },
+  });
+  expect(keyOnly.status).toBe(400);
+  expect(await keyOnly.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+  expect(fake.rows(schema.cliProviderSecrets)).toEqual(secretsBefore);
+  expect(fake.rows(schema.cliProviders)[0]!.authGeneration).toBe(generationBefore);
+  const cloned = await send('POST', `/${saved.id}/clone`, {});
+  expect(cloned.status).toBe(400);
+  expect(await cloned.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+  expect(fake.rows(schema.cliProviders)).toHaveLength(1);
+});
+
+it.each(['PATCH', 'POST'])(
+  'refuses %s after removal of the endpoint a native key was entered for',
+  async (method) => {
+    const fake = setup(true);
+    fake.patch(schema.cliProviders, PROVIDER, {
+      name: 'muse-code',
+      authMode: 'api_key',
+      envVars: { META_BASE_URL: 'https://other.invalid' },
+      networkPolicy: { mode: 'none', domains: [], ips: [] },
+    });
+    fake.insert(schema.cliProviderSecrets, {
+      id: randomUUID(),
+      providerId: PROVIDER,
+      secretName: 'META_API_KEY',
+      ...envelopeEncrypt(SECRET_VALUE, KEK),
+    });
+    if (method === 'POST') {
+      const transaction = fake.db.transaction.bind(fake.db);
+      vi.spyOn(fake.db, 'transaction').mockImplementationOnce(async (fn) => {
+        fake.patch(schema.cliProviders, PROVIDER, { envVars: {} });
+        return transaction(fn);
+      });
+    }
+    const response = await send(
+      method,
+      `/${PROVIDER}${method === 'POST' ? '/secrets' : ''}`,
+      method === 'POST' ? { secretName: 'META_API_KEY', value: SECRET_VALUE } : { envVars: {} },
+    );
+    expect(response.status).toBe(method === 'POST' ? 409 : 400);
+    expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+  },
+);
+
+it.each([
+  { cliArgs: ['--base-url', 'https://other.invalid'] },
+  { envVars: { META_BASE_URL: 'https://other.invalid', META_API_KEY: SECRET_VALUE } },
+  { egressDomains: ['other.invalid'] },
+  { networkPolicy: { mode: 'full', domains: [], ips: [] } },
+])('refuses creation with native destination overrides: %j', async (overrides) => {
+  const fake = setup();
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === 'config:muse-code:enabled'
+      ? 'true'
+      : key === 'config:muse-code:acceptance-user-ids'
+        ? '[]'
+        : 'normal',
+  );
+  const response = await send('POST', '/', {
+    name: 'muse-code',
+    label: 'native',
+    authMode: 'api_key',
+    ...overrides,
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ code: 'muse_code_destination_override' });
+  expect(fake.rows(schema.cliProviders)).toHaveLength(0);
+  expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+  expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+});
+
+it('saves META_API_KEY on Codex without taking its authentication lock or rotating it', async () => {
+  const fake = setup(true);
+  const authGeneration = randomUUID();
+  fake.patch(schema.cliProviders, PROVIDER, {
+    name: 'codex',
+    authMode: 'api_key',
+    envVars: {},
+    authGeneration,
+  });
+  authLock.acquire.mockResolvedValue(null);
+  const response = await send('POST', `/${PROVIDER}/secrets`, {
+    secretName: 'META_API_KEY',
+    value: SECRET_VALUE,
+  });
+  expect(response.status).toBe(201);
+  expect(authLock.acquire).not.toHaveBeenCalled();
+  expect(fake.rows(schema.cliProviders)[0]!.authGeneration).toBe(authGeneration);
+});

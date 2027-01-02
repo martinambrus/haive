@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import type { CliProviderRecord } from '../src/cli-adapters/types.js';
@@ -44,7 +45,12 @@ const { probeCliPath } = await import('../src/queues/cli-exec/images.js');
 const { cliAdapterRegistry } = await import('../src/cli-adapters/registry.js');
 
 const adapter = cliAdapterRegistry.get('openrouter');
-const db = {} as Database;
+const db = {
+  query: {
+    cliProviders: { findFirst: async () => ({ name: 'muse-code', authMode: 'api_key' }) },
+    cliProviderSecrets: { findMany: async () => [] },
+  },
+} as unknown as Database;
 
 function makeProvider(overrides: Partial<CliProviderRecord>): CliProviderRecord {
   return {
@@ -169,9 +175,17 @@ describe('probeCliPath: wrapper CLI with no API key', () => {
 });
 
 describe('native Muse Code key-mode Test', () => {
-  it.each([undefined, '', '   ', 'synthetic-key'])(
-    'requires a nonblank key only for api_key (%j)',
-    async (key) => {
+  it.each(['missing', 'empty', 'blank', 'present'])(
+    'requires a nonblank key only for api_key (%s)',
+    async (kind) => {
+      const key =
+        kind === 'missing'
+          ? undefined
+          : kind === 'empty'
+            ? ''
+            : kind === 'blank'
+              ? '   '
+              : randomBytes(16).toString('hex');
       const result = await probeCliPath(
         db,
         cliAdapterRegistry.get('muse-code'),

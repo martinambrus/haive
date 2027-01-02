@@ -47,7 +47,7 @@ it('matches catalog defaults and keeps optional capabilities off', () => {
     expect(a[key], key).toEqual(meta[key]);
   expect(a.supportsSteering).toBe(false);
   expect(a.supportsDisableTools).toBe(false);
-  expect(a.defaultEgressDomains).toEqual([]);
+  expect(a.defaultEgressDomains).toEqual(['auth.meta.com']);
 });
 it.each([undefined, null, []])('does not inject Contributor mode for args %j', (cliArgs) => {
   const spec = build({ cliArgs });

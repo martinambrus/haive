@@ -46,6 +46,7 @@ import {
   envelopeDecrypt,
   isEndpointEnvName,
   providerKeyDestinations,
+  hasMuseCodeDestinationOverride,
   sendsSecretElsewhere,
   updateCliProviderRequestSchema,
   upsertProviderSecret,
@@ -140,7 +141,12 @@ async function lockProviderRow(
   providerId: string,
 ) {
   const [row] = await tx
-    .select({ envVars: schema.cliProviders.envVars })
+    .select({
+      envVars: schema.cliProviders.envVars,
+      cliArgs: schema.cliProviders.cliArgs,
+      networkPolicy: schema.cliProviders.networkPolicy,
+      egressDomains: schema.cliProviders.egressDomains,
+    })
     .from(schema.cliProviders)
     .where(eq(schema.cliProviders.id, providerId))
     .for('update');
@@ -150,8 +156,8 @@ async function lockProviderRow(
 
 /** The worker merges secrets over env vars, so an endpoint stored as a secret would send the key
  *  where no destination check looks. */
-function assertNoEndpointSecrets(names: string[]): void {
-  const endpoints = names.filter(isEndpointEnvName);
+function assertNoEndpointSecrets(names: string[], providerName: CliProviderName): void {
+  const endpoints = names.filter((name) => isEndpointEnvName(name, providerName));
   if (endpoints.length > 0) {
     throw new HttpError(
       400,
@@ -168,12 +174,13 @@ function keptKeyNames(
   stored: (typeof schema.cliProviderSecrets.$inferSelect)[],
   typed: Record<string, string>,
   cleared: readonly string[],
+  providerName: CliProviderName,
 ): string[] {
   return stored
     .filter(
       (secret) =>
         secret.secretName !== CLAUDE_USAGE_OAUTH_SECRET &&
-        !isEndpointEnvName(secret.secretName) &&
+        !isEndpointEnvName(secret.secretName, providerName) &&
         !Object.hasOwn(typed, secret.secretName) &&
         !cleared.includes(secret.secretName) &&
         !isEmptyEnvelope(secret.encryptedValue),
@@ -189,11 +196,12 @@ async function assertStoredKeysTyped(
   providerId: string,
   typed: Record<string, string>,
   cleared: readonly string[],
+  providerName: CliProviderName,
 ): Promise<void> {
   const stored = await tx.query.cliProviderSecrets.findMany({
     where: eq(schema.cliProviderSecrets.providerId, providerId),
   });
-  const kept = keptKeyNames(stored, typed, cleared);
+  const kept = keptKeyNames(stored, typed, cleared, providerName);
   if (kept.length > 0) {
     throw new HttpError(
       400,
@@ -214,7 +222,7 @@ async function assertEndpointDeleteMovesNoKey(
   const stored = await tx.query.cliProviderSecrets.findMany({
     where: eq(schema.cliProviderSecrets.providerId, row.id),
   });
-  const endpoints = stored.filter((secret) => isEndpointEnvName(secret.secretName));
+  const endpoints = stored.filter((secret) => isEndpointEnvName(secret.secretName, row.name));
   // Nothing to delete is answered by the delete itself.
   if (!endpoints.some((secret) => secret.secretName === secretName)) return;
   const masterKek = await secretsService.getMasterKek();
@@ -239,7 +247,7 @@ async function assertEndpointDeleteMovesNoKey(
     providerKeyDestinations(row.name, after),
   );
   if (!moves && !unreadable) return;
-  const kept = keptKeyNames(stored, {}, []);
+  const kept = keptKeyNames(stored, {}, [], row.name);
   if (kept.length > 0) {
     throw new HttpError(
       400,
@@ -795,6 +803,13 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
   assertAuthModeSupported(body.name, body.authMode);
   assertAutoCompactSupported(body.name, body.autoCompactWindow, body.autoCompactPercent);
   assertOllamaHasModel(body.name, body.model);
+  if (hasMuseCodeDestinationOverride(body)) {
+    throw new HttpError(
+      400,
+      'Muse Code network policy or endpoint/config overrides are not verified',
+      'muse_code_destination_override',
+    );
+  }
 
   const db = getDb();
   const resolvedVersion = await resolveCliVersionForSave(
@@ -802,7 +817,7 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
     body.name,
     body.cliVersion?.trim() || null,
   );
-  const split = body.envVars ? splitSecretLikeEnv(body.envVars) : null;
+  const split = body.envVars ? splitSecretLikeEnv(body.envVars, body.name) : null;
   const model = body.model?.trim() || null;
   const candidate = { name: body.name, model, modelfile: body.modelfile, envVars: split?.envVars };
   await assertOllamaSaveAllowed(c.get('userRole'), candidate);
@@ -850,7 +865,11 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
                   ? [...meta.defaultCliArgs]
                   : null,
             supportsSubagents: meta.supportsSubagents,
-            networkPolicy: body.networkPolicy ?? { mode: 'full', domains: [], ips: [] },
+            networkPolicy: body.networkPolicy ?? {
+              mode: body.name === 'muse-code' ? 'none' : 'full',
+              domains: [],
+              ips: [],
+            },
             egressDomains: body.egressDomains ?? [],
             authMode: body.authMode,
             cliVersion: resolvedVersion,
@@ -1015,12 +1034,12 @@ cliProviderRoutes.patch('/:id', async (c) => {
   if (body.wrapperContent !== undefined) {
     updates.wrapperContent = body.wrapperContent.length ? body.wrapperContent : null;
   }
-  const split = body.envVars !== undefined ? splitSecretLikeEnv(body.envVars) : null;
+  const split = body.envVars !== undefined ? splitSecretLikeEnv(body.envVars, existing.name) : null;
   if (split) updates.envVars = split.envVars;
   // Keys typed with this save, in the env field or beside it.
   const typed: Record<string, string> = { ...split?.secrets, ...body.secrets };
   const cleared = body.clearSecrets ?? [];
-  assertNoEndpointSecrets([...Object.keys(typed), ...cleared]);
+  assertNoEndpointSecrets([...Object.keys(typed), ...cleared], existing.name);
   if (body.cliArgs !== undefined) updates.cliArgs = normalizeCliArgsArray(body.cliArgs);
   if (body.authMode !== undefined) updates.authMode = body.authMode;
   if (body.networkPolicy !== undefined) updates.networkPolicy = body.networkPolicy;
@@ -1132,8 +1151,8 @@ cliProviderRoutes.patch('/:id', async (c) => {
         },
       }
     : undefined;
-  const authSecretNames = Object.keys(typed).filter(isSignOutSecret);
-  const clearsAuthSecret = cleared.some(isSignOutSecret);
+  const authSecretNames = Object.keys(typed).filter((name) => isSignOutSecret(name, existing.name));
+  const clearsAuthSecret = cleared.some((name) => isSignOutSecret(name, existing.name));
   // The edit form sends both fields on every save: lock only for a real change, so an unrelated
   // edit never waits on a login. A stale read of either field is refused below either way.
   const authSettingsRequested = body.authMode !== undefined || body.isolateAuth !== undefined;
@@ -1201,12 +1220,32 @@ cliProviderRoutes.patch('/:id', async (c) => {
           'cli_auth_busy',
         );
       }
+      // A typed key counts too: storing one on a row that already holds an override is refused,
+      // as the secret POST refuses it. Disable and rename send neither.
+      if (
+        (Object.keys(typed).length > 0 ||
+          (['envVars', 'cliArgs', 'networkPolicy', 'egressDomains'] as const).some(
+            (field) =>
+              updates[field] !== undefined &&
+              !isDeepStrictEqual(
+                emptyAuditValueAsNull(updates[field]),
+                emptyAuditValueAsNull(current[field]),
+              ),
+          )) &&
+        hasMuseCodeDestinationOverride({ ...current, ...updates })
+      ) {
+        throw new HttpError(
+          400,
+          'Muse Code network policy or endpoint/config overrides are not verified',
+          'muse_code_destination_override',
+        );
+      }
       // A stored key is sent only where it was stored for: moving that needs it typed again,
       // or cleared first.
       if (split) {
         const before = providerKeyDestinations(current.name, current.envVars);
         if (sendsSecretElsewhere(before, providerKeyDestinations(current.name, split.envVars))) {
-          await assertStoredKeysTyped(tx, id, typed, cleared);
+          await assertStoredKeysTyped(tx, id, typed, cleared, current.name);
         }
       }
       const fields: string[] = PROVIDER_SECURITY_FIELDS.filter(
@@ -1599,11 +1638,19 @@ cliProviderRoutes.post('/:id/clone', requireNewWorkAllowed, async (c) => {
   if (source.cliVersion) assertCliVersionToken(source.cliVersion);
   assertOllamaHasModel(source.name, source.model);
   await assertOllamaSaveAllowed(c.get('userRole'), source);
+  // A clone copies the stored key with these settings, so it is refused as create is.
+  if (hasMuseCodeDestinationOverride(source)) {
+    throw new HttpError(
+      400,
+      'Muse Code network policy or endpoint/config overrides are not verified',
+      'muse_code_destination_override',
+    );
+  }
 
   const newLabel = await nextAvailableCloneLabel(db, userId, source.label);
 
   // A source saved before the split still holds secret-looking keys in envVars; the clone does not.
-  const split = splitSecretLikeEnv(source.envVars ?? {});
+  const split = splitSecretLikeEnv(source.envVars ?? {}, source.name);
   const provisioningModel = shouldProvisionOllamaModel(source);
   let cloneEvent: AuditEvent;
   let setEvents: AuditEvent[] = [];
@@ -1790,7 +1837,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
   const body = setCliProviderSecretRequestSchema.parse(await c.req.json());
   const db = getDb();
   const provider = await loadOwnedProvider(db, userId, providerId);
-  assertNoEndpointSecrets([body.secretName]);
+  assertNoEndpointSecrets([body.secretName], provider.name);
   const usageGrant = isUsageGrantSecret(provider.name, body.secretName);
   if (usageGrant && provider.authMode !== 'subscription') {
     throw new HttpError(
@@ -1844,7 +1891,14 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
       const members = setWide ? await lockLoginSet(tx, provider) : [];
       // A save that committed since this request read the row may have moved it: the value was
       // entered for where the row sent then.
-      const { envVars } = await lockProviderRow(tx, providerId);
+      const locked = await lockProviderRow(tx, providerId);
+      const { envVars } = locked;
+      if (hasMuseCodeDestinationOverride({ name: provider.name, ...locked }))
+        throw new HttpError(
+          400,
+          'Muse Code network policy or endpoint/config overrides are not verified',
+          'muse_code_destination_override',
+        );
       if (
         sendsSecretElsewhere(
           providerKeyDestinations(provider.name, provider.envVars),
@@ -1876,7 +1930,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
           masterKek,
           assertHeld,
         });
-      } else if (isSignOutSecret(body.secretName)) {
+      } else if (isSignOutSecret(body.secretName, provider.name)) {
         await tx
           .update(schema.cliProviders)
           .set({ authGeneration: randomUUID() })
@@ -2119,7 +2173,7 @@ cliProviderRoutes.delete('/:providerId/secrets/:secretName', async (c) => {
         }
       } else {
         const { envVars } = await lockProviderRow(tx, providerId);
-        if (isEndpointEnvName(secretName)) {
+        if (isEndpointEnvName(secretName, provider.name)) {
           const locked = { id: providerId, name: provider.name, envVars };
           await assertEndpointDeleteMovesNoKey(tx, locked, secretName);
         }

@@ -523,7 +523,7 @@ export const CLI_DEFAULT_EGRESS_DOMAINS: Record<CliProviderName, string[]> = {
   ],
   ollama: ['ollama.com', '*.ollama.com'],
   muse: ['api.meta.ai'],
-  'muse-code': [],
+  'muse-code': ['auth.meta.com'],
   grok: ['api.x.ai', 'accounts.x.ai', 'auth.x.ai', 'grok.com'],
   openrouter: ['openrouter.ai'],
 };

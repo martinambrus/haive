@@ -364,7 +364,7 @@ const base: CliExecJobPayload = {
   userId: '55555555-5555-4555-8555-555555555555',
   cliProviderId: null,
   kind: 'agent_mining',
-  spec: {},
+  spec: { env: {}, args: [] },
   agentMiningId: MINING,
 };
 const recap: CliExecJobPayload = {
@@ -2262,5 +2262,18 @@ it.each([undefined, '', '   ', 'synthetic-muse-key'])(
     } finally {
       vi.restoreAllMocks();
     }
+  },
+);
+
+it.each(['subagent_native', 'subagent_sequential'] as const)(
+  'executes %s with a provider row and no command environment',
+  async (kind) => {
+    const { db, writes } = fakeDb({ claudeKey: true });
+    stubs.executeByKind.mockResolvedValue(ok);
+    const payload = { ...base, kind, cliProviderId: 'provider', spec: {} };
+    await handleCliExecJob(db, payload);
+    expect(stubs.executeByKind).toHaveBeenCalled();
+    expect(runWrites(writes).some((w) => w.set.exitCode === 0)).toBe(true);
+    expect(payload.spec).toEqual({});
   },
 );

@@ -233,8 +233,9 @@ function formSecrets(
   envVarsText: string,
   secretsText: string,
   moves: boolean,
+  providerName?: string,
 ): Record<string, string> {
-  const merged = splitSecretLikeEnv(parseEnvVars(envVarsText)).secrets;
+  const merged = splitSecretLikeEnv(parseEnvVars(envVarsText), providerName).secrets;
   for (const [name, value] of Object.entries(parseEnvVars(secretsText))) {
     const boxWins = value.length > 0 || !moves || name === LOGIN_TOKEN_SECRET;
     if (boxWins || !Object.hasOwn(merged, name)) merged[name] = value;
@@ -244,10 +245,17 @@ function formSecrets(
 
 /** Empty values represent stored names; every typed value uses the API's schema and its
  *  endpoint-name refusal, so a save the API would refuse sends nothing. */
-function validateFormSecrets(envVarsText: string, secretsText: string, moves = false): void {
-  for (const [secretName, value] of Object.entries(formSecrets(envVarsText, secretsText, moves))) {
+function validateFormSecrets(
+  envVarsText: string,
+  secretsText: string,
+  moves = false,
+  providerName?: string,
+): void {
+  for (const [secretName, value] of Object.entries(
+    formSecrets(envVarsText, secretsText, moves, providerName),
+  )) {
     if (value.length === 0) continue;
-    if (isEndpointEnvName(secretName)) {
+    if (isEndpointEnvName(secretName, providerName)) {
       throw new Error(
         `${secretName} chooses where the CLI connects: set it as an environment variable, not as a secret`,
       );
@@ -259,7 +267,7 @@ function validateFormSecrets(envVarsText: string, secretsText: string, moves = f
 
 /** Where the env field sends the provider's stored key. */
 function destinationsOf(name: CliProviderName, envVarsText: string): string[] {
-  return providerKeyDestinations(name, splitSecretLikeEnv(parseEnvVars(envVarsText)).envVars);
+  return providerKeyDestinations(name, splitSecretLikeEnv(parseEnvVars(envVarsText), name).envVars);
 }
 
 function parseCliArgs(text: string): string[] {
@@ -454,7 +462,9 @@ export function CliProviderForm({
     enabled: provider?.enabled ?? true,
     isolateAuth: provider?.isolateAuth ?? false,
     disableThinking: provider?.disableThinking ?? false,
-    networkMode: (provider?.networkPolicy ?? DEFAULT_CLI_NETWORK_POLICY).mode,
+    networkMode:
+      provider?.networkPolicy?.mode ??
+      (metadata.name === 'muse-code' ? 'none' : DEFAULT_CLI_NETWORK_POLICY.mode),
     networkDomainsText: (provider?.networkPolicy?.domains ?? []).join('\n'),
     networkIpsText: (provider?.networkPolicy?.ips ?? []).join('\n'),
     egressDomainsText: (provider?.egressDomains ?? []).join('\n'),
@@ -536,11 +546,11 @@ export function CliProviderForm({
       destinationsOf(provider.name, next.envVarsText),
     );
   const keptSecrets = (next: FormState) => {
-    const listed = formSecrets(next.envVarsText, next.secretsText, true);
+    const listed = formSecrets(next.envVarsText, next.secretsText, true, next.name);
     return existingSecrets.filter(
       (s) =>
         s.secretName !== CLAUDE_USAGE_OAUTH_SECRET &&
-        !isEndpointEnvName(s.secretName) &&
+        !isEndpointEnvName(s.secretName, state.name) &&
         listed[s.secretName] === '',
     );
   };
@@ -570,7 +580,7 @@ export function CliProviderForm({
     provider?.name === 'claude-code' &&
     !state.isolateAuth &&
     (existingSecrets.some((s) => s.secretName === LOGIN_TOKEN_SECRET) ||
-      !!formSecrets(state.envVarsText, state.secretsText, true)[LOGIN_TOKEN_SECRET]);
+      !!formSecrets(state.envVarsText, state.secretsText, true, state.name)[LOGIN_TOKEN_SECRET]);
 
   // Upgrade hint: the saved pin is a known, older entry in the version list.
   // versions[] is newest-first; the upgrade target is versions[0] (the newest
@@ -831,7 +841,12 @@ export function CliProviderForm({
     if (mode !== 'edit' || !provider?.id) return 'cancelled';
     setSavedUnread(false);
     const snapshot = state;
-    validateFormSecrets(snapshot.envVarsText, snapshot.secretsText, movesDestination(snapshot));
+    validateFormSecrets(
+      snapshot.envVarsText,
+      snapshot.secretsText,
+      movesDestination(snapshot),
+      snapshot.name,
+    );
     // The logins the snapshot knows of: those a read had shown when it was taken.
     const snapshotLogin = lastRead.current.loginNonce;
     if (savedState.enabled && !snapshot.enabled) {
@@ -863,6 +878,7 @@ export function CliProviderForm({
 
     const { envVars: cleanEnvVars, secrets: movedSecrets } = splitSecretLikeEnv(
       parseEnvVars(snapshot.envVarsText),
+      snapshot.name,
     );
     const payload = {
       label: snapshot.label,
@@ -887,7 +903,12 @@ export function CliProviderForm({
     };
 
     const moves = movesDestination(snapshot);
-    const parsedSecrets = formSecrets(snapshot.envVarsText, snapshot.secretsText, moves);
+    const parsedSecrets = formSecrets(
+      snapshot.envVarsText,
+      snapshot.secretsText,
+      moves,
+      snapshot.name,
+    );
     const submittedNames = new Set(Object.keys(parsedSecrets));
 
     // A login the snapshot does not know of, read since or not, stored a newer token than anything in
@@ -908,7 +929,10 @@ export function CliProviderForm({
     // with the settings, so a refused save changes no key. The usage grant is written on its own,
     // as always, and an endpoint stored as a secret is only ever deleted.
     const sendable = (name: string) =>
-      moves && name !== CLAUDE_USAGE_OAUTH_SECRET && !isEndpointEnvName(name) && !held(name);
+      moves &&
+      name !== CLAUDE_USAGE_OAUTH_SECRET &&
+      !isEndpointEnvName(name, snapshot.name) &&
+      !held(name);
     const sent = typed.filter(([name]) => sendable(name));
     const cleared = removed.filter(sendable);
 
@@ -928,7 +952,8 @@ export function CliProviderForm({
     // An endpoint stored as a secret goes last: the api refuses deleting it while a key would follow
     // it, so removing both lines works in one save.
     const endpointsLast = [...removed].sort(
-      (a, b) => Number(isEndpointEnvName(a)) - Number(isEndpointEnvName(b)),
+      (a, b) =>
+        Number(isEndpointEnvName(a, snapshot.name)) - Number(isEndpointEnvName(b, snapshot.name)),
     );
     for (const name of endpointsLast) {
       if (cleared.includes(name) || held(name)) continue;
@@ -993,7 +1018,12 @@ export function CliProviderForm({
   async function handleRebuildImage() {
     if (mode !== 'edit' || !provider?.id || persistenceInFlight.current || readingSecrets) return;
     try {
-      validateFormSecrets(state.envVarsText, state.secretsText, movesDestination(state));
+      validateFormSecrets(
+        state.envVarsText,
+        state.secretsText,
+        movesDestination(state),
+        state.name,
+      );
     } catch (err) {
       captureError(err, 'Failed to start build');
       return;
@@ -1042,7 +1072,7 @@ export function CliProviderForm({
     setSubmitting(true);
     try {
       if (mode === 'create') {
-        validateFormSecrets(state.envVarsText, state.secretsText);
+        validateFormSecrets(state.envVarsText, state.secretsText, false, state.name);
         const networkPolicy: CliNetworkPolicy = {
           mode: state.networkMode,
           domains:
@@ -1052,6 +1082,7 @@ export function CliProviderForm({
 
         const { envVars: cleanEnvVars, secrets: movedSecrets } = splitSecretLikeEnv(
           parseEnvVars(state.envVarsText),
+          state.name,
         );
         const payload = {
           name: state.name,
@@ -1872,7 +1903,7 @@ export function CliProviderForm({
             <div>
               <div className="font-medium">Full internet</div>
               <div className="text-xs text-neutral-500">
-                Sandbox can reach any domain or IP. Default.
+                Sandbox can reach any domain or IP.{state.name !== 'muse-code' ? ' Default.' : ''}
               </div>
             </div>
           </label>

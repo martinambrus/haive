@@ -1,3 +1,4 @@
+import { adapterApiKey } from './credential-env.js';
 import { isOllamaCloudModel, IN_STACK_OLLAMA_URL } from '@haive/shared';
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
 import { CLAUDE_FAMILY_AUTO_COMPACT } from '@haive/shared';
@@ -128,8 +129,7 @@ export class OllamaAdapter extends BaseCliAdapter {
     // (cloud), else the literal 'ollama' a local daemon accepts. A key stored as
     // a SECRET named ANTHROPIC_AUTH_TOKEN overrides this after the post-build
     // merge; OLLAMA_API_KEY works when set in the provider's env vars.
-    const token =
-      env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY ?? env.OLLAMA_API_KEY ?? 'ollama';
+    const token = adapterApiKey('ollama', env) ?? 'ollama';
     env.ANTHROPIC_AUTH_TOKEN = token;
     env.ANTHROPIC_API_KEY = token;
     // The attribution header invalidates the KV cache on local models (~90%
@@ -192,8 +192,7 @@ export class OllamaAdapter extends BaseCliAdapter {
     const defaultBaseUrl =
       provider.model && isOllamaCloudModel(provider.model) ? OLLAMA_CLOUD_URL : IN_STACK_OLLAMA_URL;
     env.ANTHROPIC_BASE_URL = env.ANTHROPIC_BASE_URL ?? defaultBaseUrl;
-    const token =
-      env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY ?? env.OLLAMA_API_KEY ?? 'ollama';
+    const token = adapterApiKey('ollama', env) ?? 'ollama';
     // Interactive `claude` warns when both AUTH_TOKEN and API_KEY are set; set
     // only AUTH_TOKEN here (buildCliInvocation sets both for the non-interactive
     // path / older binaries).

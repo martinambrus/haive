@@ -23,6 +23,7 @@ import {
   TASK_JOB_NAMES,
   configService,
   effectiveNetworkPolicy,
+  hasMuseCodeDestinationOverride,
   isReadOnlyLocalRepo,
   type CliExecJobPayload,
   type CliNetworkPolicy,
@@ -149,6 +150,7 @@ export function resolveEffectiveEgressDomains(provider: {
   name: CliProviderName;
   egressDomains?: string[] | null;
 }): string[] {
+  if (hasMuseCodeDestinationOverride(provider)) throw new Error('Muse Code egress is not recorded');
   const defaults = cliAdapterRegistry.has(provider.name)
     ? cliAdapterRegistry.get(provider.name).defaultEgressDomains
     : [];
@@ -173,7 +175,7 @@ export async function loadProviderRuntimeConfig(
   return {
     wrapperContent: row.wrapperContent ?? null,
     sandboxImage,
-    networkPolicy: await resolveTaskEgressOverride(db, taskId, row.networkPolicy),
+    networkPolicy: await resolveTaskEgressOverride(db, taskId, row.networkPolicy, row.name),
     egressDomains: resolveEffectiveEgressDomains(row),
   };
 }
@@ -189,13 +191,22 @@ export async function resolveTaskEgressOverride(
   db: Database,
   taskId: string | null | undefined,
   providerPolicy: CliNetworkPolicy | null,
+  providerName?: CliProviderName,
 ): Promise<CliNetworkPolicy | null> {
-  if (!taskId) return providerPolicy;
+  const checked = (policy: CliNetworkPolicy | null) => {
+    if (
+      providerName === 'muse-code' &&
+      hasMuseCodeDestinationOverride({ name: providerName, networkPolicy: policy })
+    )
+      throw new Error('Muse Code egress is not recorded');
+    return policy;
+  };
+  if (!taskId) return checked(providerPolicy);
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: { metadata: true },
   });
-  return effectiveNetworkPolicy(task?.metadata, providerPolicy);
+  return checked(effectiveNetworkPolicy(task?.metadata, providerPolicy));
 }
 
 export interface McpResolution {

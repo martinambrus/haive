@@ -55,6 +55,7 @@ import {
   secretsService,
   createRedisConnection,
   getCliProviderMetadata,
+  hasMuseCodeDestinationOverride,
   cliAuthTaskVolumeName,
   resolveCliAuthUserVolumeName,
   lockLoginSet,
@@ -105,7 +106,7 @@ import {
 } from '../../sandbox/image-cache.js';
 import { ensureSandboxCoreImage } from '../../sandbox/sandbox-core-image.js';
 import { cliAdapterRegistry } from '../../cli-adapters/registry.js';
-import { resolveProviderSecrets } from '../../secrets/provider-secrets.js';
+import { providerCredentialEnv, resolveProviderSecrets } from '../../secrets/provider-secrets.js';
 import { provisionOllamaProvider } from '../../sandbox/ollama-provision.js';
 import { resolveGitEnv } from '../../secrets/user-git-identity.js';
 import { createSandboxLoginContainer } from '../../sandbox/login-container.js';
@@ -810,6 +811,25 @@ async function runCliExecJob(
     const gitEnv = await resolveGitEnv(db, { userId: payload.userId, taskId: payload.taskId });
     const secrets: Record<string, string> = { ...gitEnv, ...providerSecrets };
     inputsLoaded = true;
+    // A queued spec may predate an auth-mode edit; apply the current row's key boundary too.
+    if (row.cliProvider && (payload.kind === 'cli' || payload.kind === 'agent_mining')) {
+      const spec = payload.spec as CliCommandSpec;
+      spec.env = providerCredentialEnv(row.cliProvider, spec.env ?? {});
+      if (row.cliProvider.name === 'muse-code') {
+        const separator = spec.args.indexOf('--');
+        if (
+          hasMuseCodeDestinationOverride({
+            name: 'muse-code',
+            envVars: spec.env,
+            cliArgs: separator < 0 ? spec.args : spec.args.slice(0, separator),
+          })
+        )
+          throw new ProviderBuildError(
+            'muse-code',
+            'Muse Code endpoint/config overrides are not verified',
+          );
+      }
+    }
     // Dispatch has no decrypted secrets; validate only once the execution env can be assembled.
     if (row.cliProvider?.name === 'muse-code' && row.cliProvider.authMode === 'api_key') {
       const env = { ...(payload.spec as CliCommandSpec).env, ...secrets };

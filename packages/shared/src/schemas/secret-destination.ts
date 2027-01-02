@@ -1,3 +1,4 @@
+import { normalizeCliArgsArray } from '../utils/shell-tokenize.js';
 import { isInStackOllamaBaseUrl } from '../cli-providers/ollama.js';
 import { isEndpointEnvName } from '../constants/secret-env.js';
 import type { CliProviderName } from '../types/index.js';
@@ -80,7 +81,7 @@ export function providerKeyDestinations(
   const unset = (key: string, value: string) =>
     vendor?.skipBlank === true && vendor.env.includes(key) && !value.trim();
   const destinations = Object.entries(env ?? {})
-    .filter(([key, value]) => isEndpointEnvName(key) && !unset(key, value))
+    .filter(([key, value]) => isEndpointEnvName(key, name) && !unset(key, value))
     .flatMap(([, value]) => destinationOf(value) ?? []);
   // No vendor address is known for this CLI: with no variable naming one, it uses its own default.
   if (!vendor) return destinations.length > 0 ? destinations : ['default'];
@@ -100,4 +101,27 @@ export function loginDestinations(
 ): string[] {
   const issuer = name === 'amp' ? [] : providerKeyDestinations(name, {});
   return [...new Set([...rowDestinations, ...issuer])].sort();
+}
+
+/** Native endpoint settings/env precedence is unmeasured. Refuse alternate carriers before a key
+ *  or file login is acquired rather than letting an argument bypass the row's destination check. */
+export function hasMuseCodeDestinationOverride(row: {
+  name: CliProviderName;
+  envVars?: Record<string, string> | null;
+  cliArgs?: readonly string[] | null;
+  networkPolicy?: { mode: string; domains: string[]; ips: string[] } | null;
+  egressDomains?: readonly string[] | null;
+}): boolean {
+  if (row.name !== 'muse-code') return false;
+  if (row.networkPolicy?.mode === 'full' || row.networkPolicy?.ips.length) return true;
+  if (
+    [...(row.networkPolicy?.domains ?? []), ...(row.egressDomains ?? [])].some(
+      (host) => host !== 'auth.meta.com',
+    )
+  )
+    return true;
+  if (Object.keys(row.envVars ?? {}).some((key) => isEndpointEnvName(key, row.name))) return true;
+  return normalizeCliArgsArray(row.cliArgs ?? []).some((arg) =>
+    /^(?:--base-url|--config|--provider|--preset)(?:=|$)|^-c/.test(arg),
+  );
 }
