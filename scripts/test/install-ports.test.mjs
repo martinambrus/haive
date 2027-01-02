@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { HAS_PWSH, runPwsh } from './static-legacy.mjs';
 
 const script = readFileSync(new URL('../../install/install.sh', import.meta.url), 'utf8');
 const portInUse = script.match(/^port_in_use\(\) \{\n[\s\S]*?\n\}\n/m)?.[0];
@@ -48,22 +49,29 @@ test('sh checks the entire published range and ignores container ports', () => {
   for (const port of free) assert.equal(probe(port), 1, `free port ${port}`);
 });
 
-test('ps1 checks the entire published range and ignores container ports', (t) => {
-  const source = readFileSync(new URL('../../install/install.ps1', import.meta.url), 'utf8');
-  const probePs1 = source.match(/^function Test-PortInUse\b[\s\S]*?\n\}/m)?.[0];
-  assert.ok(probePs1);
-  const command = `
+const skipPwsh =
+  process.env.HAIVE_INSTALLER_SKIP_PWSH === '1' || (!process.env.CI && !HAS_PWSH)
+    ? 'pwsh unavailable or skipped'
+    : false;
+
+test(
+  'ps1 checks the entire published range and ignores container ports',
+  { skip: skipPwsh },
+  (t) => {
+    const source = readFileSync(new URL('../../install/install.ps1', import.meta.url), 'utf8');
+    const probePs1 = source.match(/^function Test-PortInUse\b[\s\S]*?\n\}/m)?.[0];
+    assert.ok(probePs1);
+    const command = `
     function Get-NetTCPConnection {}
     function Invoke-Native { [pscustomobject]@{ Output = '${ports}' } }
     ${probePs1}
     foreach ($port in @(${[...taken, ...free].join(',')})) {
       if (Test-PortInUse $port) { $port }
     }`;
-  const args = ['-NoProfile', '-NonInteractive', '-Command', command];
-  const options = { cwd: tmpdir(), encoding: 'utf8' };
-  let result = spawnSync('pwsh', args, options);
-  if (result.error?.code === 'ENOENT') result = spawnSync('powershell.exe', args, options);
-  if (result.error?.code === 'ENOENT') return t.skip('PowerShell unavailable');
-  assert.equal(result.status, 0);
-  assert.deepEqual(result.stdout.trim().split(/\s+/).map(Number), taken);
-});
+    const root = mkdtempSync(join(tmpdir(), 'install-ports-ps1-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const result = runPwsh({ root, bin: root, command });
+    assert.equal(result.status, 0);
+    assert.deepEqual(result.stdout.trim().split(/\s+/).map(Number), taken);
+  },
+);

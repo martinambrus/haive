@@ -57,8 +57,14 @@ export const shellQuote = (s) => `'${s.replaceAll("'", `'\\''`)}'`;
 let containers = 0;
 
 // PowerShell on this machine, else the pinned image. `tty` gives it a terminal on stdin.
-export function runPwsh({ root, bin, file, args = [], env = {}, cwd = root, tty, input }) {
-  const command = ['pwsh', '-NoProfile', '-File', file, ...args];
+export function runPwsh({ root, bin, file, command, args = [], env = {}, cwd = root, tty, input }) {
+  const argv = [
+    'pwsh',
+    '-NoProfile',
+    ...(command === undefined
+      ? ['-File', file, ...args]
+      : ['-NonInteractive', '-Command', command]),
+  ];
   const io = { encoding: 'utf8', timeout: 240_000, maxBuffer: 1 << 26 };
   const stdio = input === undefined ? { stdio: ['ignore', 'pipe', 'pipe'] } : { input };
   if (HOST_PWSH) {
@@ -69,13 +75,13 @@ export function runPwsh({ root, bin, file, args = [], env = {}, cwd = root, tty,
       ...env,
     };
     return tty
-      ? spawnSync('script', ['-qec', command.map(shellQuote).join(' '), '/dev/null'], {
+      ? spawnSync('script', ['-qec', argv.map(shellQuote).join(' '), '/dev/null'], {
           ...io,
           ...stdio,
           cwd,
           env: childEnv,
         })
-      : spawnSync(command[0], command.slice(1), { ...io, ...stdio, cwd, env: childEnv });
+      : spawnSync(argv[0], argv.slice(1), { ...io, ...stdio, cwd, env: childEnv });
   }
   const name = `haive-static-${process.pid}-${++containers}-${randomBytes(3).toString('hex')}`;
   const flags = Object.entries({ PATH: `${bin}:${IMAGE_PATH}`, HOME: '/tmp', ...env }).flatMap(
@@ -88,7 +94,7 @@ export function runPwsh({ root, bin, file, args = [], env = {}, cwd = root, tty,
       ...(tty ? ['-t'] : input === undefined ? [] : ['-i']),
       ...['--user', `${process.getuid()}:${process.getgid()}`, '-v', `${root}:${root}`],
       ...['-w', cwd, '-e', 'POWERSHELL_TELEMETRY_OPTOUT=1', '-e', 'POWERSHELL_UPDATECHECK=Off'],
-      ...['-e', 'PSModuleAnalysisCachePath=/tmp/psmodulecache', ...flags, IMAGE, ...command],
+      ...['-e', 'PSModuleAnalysisCachePath=/tmp/psmodulecache', ...flags, IMAGE, ...argv],
     ],
     { ...io, ...stdio },
   );

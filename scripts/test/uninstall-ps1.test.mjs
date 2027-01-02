@@ -492,6 +492,36 @@ describe('the static uninstall.ps1 (ps1 public)', { skip: SKIP }, suite(true));
 
 const skipStatic = process.env.HAIVE_INSTALLER_SKIP_PWSH === '1' ? 'pwsh skipped' : SKIP;
 
+it('ps1 restores the caller environment after down', { skip: skipStatic }, (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'uninstall-restore-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyFileSync(candidatePath('uninstall.ps1'), join(root, 'uninstall.ps1'));
+  writeFileSync(join(root, '.env'), `HAIVE_INSTALL_ID=${ID}\nCOMPOSE_PROJECT_NAME=${ID}\n`);
+
+  // A separate -File process would hide changes to the caller's environment.
+  const command = `
+    $ErrorActionPreference = 'Stop'
+    $env:HAIVE_INSTALL_ID = 'foreign'
+    $env:COMPOSE_PROJECT_NAME = 'foreign_project'
+    $env:HAIVE_CHANNEL_REGISTRY = 'foreign_registry'
+    $env:COMPOSE_ENV_FILES = 'foreign.env'
+    $env:COMPOSE_DISABLE_ENV_FILE = '1'
+    function docker {
+      $global:LASTEXITCODE = 0
+      if ($args -contains 'down') { $global:sawDown = $true }
+    }
+    & ./uninstall.ps1 -Yes
+    if (-not $sawDown -or $LASTEXITCODE -ne 0) { exit 1 }
+    Write-Output "restored=$env:HAIVE_INSTALL_ID|$env:COMPOSE_PROJECT_NAME|$env:HAIVE_CHANNEL_REGISTRY|$env:COMPOSE_ENV_FILES|$env:COMPOSE_DISABLE_ENV_FILE"
+  `;
+  const result = runPwsh({ root, bin: root, command });
+  assert.equal(result.status, 0);
+  assert.equal(
+    result.stdout.trim().split('\n').at(-1),
+    'restored=foreign|foreign_project|foreign_registry|foreign.env|1',
+  );
+});
+
 describe('the static uninstall.ps1 against the generated one', { skip: skipStatic }, () => {
   let root;
   let bin;
