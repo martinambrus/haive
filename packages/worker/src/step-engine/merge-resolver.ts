@@ -2569,7 +2569,12 @@ async function resolveMergePhaseInMove(
               'throw',
             ).catch((err: unknown) => {
               if (!(err instanceof NestedRepositoryRefusal)) throw err;
-              refusal = err.message;
+              const dir = relUnder(ctx.repoPath, completing.mergeDir);
+              refusal = [
+                err.reason,
+                'Paths relative to the repository checkout',
+                ...err.paths.map((p) => `- ${JSON.stringify(path.posix.join(dir, p))}`),
+              ].join('\n');
               return false;
             });
             if (committed) await saveLandedState(tx, current, ctx, params, completing);
@@ -2590,7 +2595,11 @@ async function resolveMergePhaseInMove(
         if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, refusal);
         if (refusal) {
           await settleGivenUp(db, current, params, state);
-          return haltFailed(db, current, params, state, refusal, 'nested repository');
+          const message = [
+            `The merge was aborted. ${refusal}`,
+            'In the repository terminal, remove the nested .git or register the repository as a submodule, then select Retry to start a new merge.',
+          ].join('\n');
+          return haltFailed(db, current, params, state, message, 'nested repository');
         }
       }
     }

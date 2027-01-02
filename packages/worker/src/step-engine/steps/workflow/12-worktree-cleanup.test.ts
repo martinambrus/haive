@@ -3807,32 +3807,37 @@ describe('12 merge fix-agent dispatch', () => {
       const check = vi.spyOn(registration, 'unregisteredGitlinks');
       try {
         await divergeBase(parent, wt);
-        const before = await revOf(parent);
+        const crossBranch = kind === 'flattened';
+        if (crossBranch) await git(parent, ['checkout', '-b', 'develop']);
+        const before = await revOf(parent, 'main');
         const paths = ['docs/nested'];
         const flattened = new registration.FlattenedRepositoryError(paths);
         if (kind === 'flattened') check.mockRejectedValueOnce(flattened);
         else check.mockResolvedValueOnce(paths);
         const { h, second } = await fixerRound(
           parent,
-          det(wt),
+          det(wt, crossBranch ? { parentBranch: 'develop' } : {}),
           async (dir) => writeFile(path.join(dir, 'base.txt'), 'resolved\n'),
           { endedAt: new Date(), exitCode: 0 },
         );
-        expect(second).toMatchObject({
-          resolved: false,
-          result: {
-            status: 'failed',
-            error: expect.stringContaining(
-              kind === 'flattened'
-                ? flattened.message
-                : registration.unregisteredGitlinksMessage(paths),
-            ),
-          },
-        });
+        expect(second).toMatchObject({ resolved: false, result: { status: 'failed' } });
+        if (second.resolved || second.result.status !== 'failed') throw new Error('Expected halt');
+        const message = second.result.error;
+        expect(message).toContain('merge was aborted');
+        expect(message).toContain('relative to the repository checkout');
+        expect(message).toContain(
+          crossBranch ? '".haive/worktrees/main--base/docs/nested"' : '"docs/nested"',
+        );
+        expect(message).toContain(kind === 'flattened' ? 'history' : 'not registered');
+        expect(message).toMatch(/repository terminal.*remove.*\.git.*register.*submodule.*Retry/);
+        expect(message).not.toContain('git submodule add');
+        expect(message).not.toContain(parent);
         expect(h.invocationInserts).toHaveLength(1);
         expect(h.getState()?.fixInvocationId).toBeNull();
-        expect(await revOf(parent)).toBe(before);
-        expect(await gitCode(parent, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(1);
+        expect(await revOf(parent, 'main')).toBe(before);
+        expect(
+          await gitCode(h.getState()!.mergeDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD']),
+        ).toBe(1);
       } finally {
         check.mockRestore();
         await rm(parent, { recursive: true, force: true });

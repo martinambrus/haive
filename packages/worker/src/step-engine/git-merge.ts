@@ -2,7 +2,6 @@ import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   FlattenedRepositoryError,
   unregisteredGitlinks,
-  unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
 import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
@@ -1517,9 +1516,9 @@ export function buildMergeFixPrompt(
 export class NestedRepositoryRefusal extends Error {
   constructor(
     readonly paths: string[],
-    message: string,
+    readonly reason: string,
   ) {
-    super(message);
+    super(reason + ' ' + paths.map((p) => code(JSON.stringify(p))).join(', '));
     this.name = 'NestedRepositoryRefusal';
     withToolOutput(this);
   }
@@ -1609,12 +1608,9 @@ export async function completeMergeHostSide(
     ]);
     if (status.code !== 0)
       throw new ToolOutputError(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
-    const refuse = (paths: string[], reason: string, message: string): false => {
-      if (onNestedRepository === 'throw') throw new NestedRepositoryRefusal(paths, message);
-      if (onNestedRepository) {
-        onNestedRepository.message =
-          reason + ' ' + paths.map((p) => code(JSON.stringify(p))).join(', ');
-      }
+    const refuse = (refusal: NestedRepositoryRefusal): false => {
+      if (onNestedRepository === 'throw') throw refusal;
+      if (onNestedRepository) onNestedRepository.message = refusal.message;
       return false;
     };
     let orphans: string[];
@@ -1623,16 +1619,18 @@ export async function completeMergeHostSide(
     } catch (err) {
       if (!(err instanceof FlattenedRepositoryError)) throw err;
       return refuse(
-        err.paths,
-        'Staging these nested repositories as files could discard their history.',
-        err.message,
+        new NestedRepositoryRefusal(
+          err.paths,
+          'Staging these nested repositories as files could discard their history.',
+        ),
       );
     }
     if (orphans.length) {
       return refuse(
-        orphans,
-        'These nested repositories are not registered as submodules.',
-        unregisteredGitlinksMessage(orphans),
+        new NestedRepositoryRefusal(
+          orphans,
+          'These nested repositories are not registered as submodules.',
+        ),
       );
     }
   }
