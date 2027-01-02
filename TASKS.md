@@ -184,6 +184,12 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:27Z · 
 2. Branch admission is check-then-act: `01-worktree-setup.ts` ~:528 checks and ~:659-662 writes the column with no lock between and no unique index on the branch, so two setups for one branch can both pass. PRE-EXISTING, consequential (narrow window).
    Minor, same area: DAG-level merges of a legacy task are skipped by column-only reads (`left-open-merge.ts` ~:104, `stalled-redrive.ts` ~:964); column-set cancelled tasks with no finish event block Abort without a time bound (`left-open-merge.ts` ~:154-161); a skipped left-merge report is never retried (~:266); undo asks only live claimants (`undo-left-merge.ts` ~:577); `project-state/watch-admission.ts` ~:46 treats a NULL `worktree_path` as a root holder (fails closed).
 
+### T1114 · design · A JSON example quoted inside a longer fence can be read as the agent's report (T1111 leftover)
+
+status: open [parked: needs a design] 2027-01-02 by TASKS_01 (no parse-only fix found; resume with a prompt or reply contract, or on a user report of a wrong report being read) · kind: design · found: T1111 reviews 1 and 2, 2027-01-02
+
+The agent-output salvage readers (`worker/src/step-engine/steps/_fenced-json.ts` `extractFencedJson` / `parseJsonLoose` / `parseJsonLooseValidated`, `09_5-skill-generation.ts` ~:515-518, `06_5-agent-discovery.ts` ~:915-916, `08-knowledge-acquisition.ts` ~:609) can take a JSON example quoted inside a four-backtick or tilde fence for the real report that follows it. PRE-EXISTING. T1111 tried blanking closed fences whose body holds a fence line before the salvage: a reply wrapped whole in a four-backtick `markdown` or tilde fence then parsed to nothing, fence samples inside the real report's string values were blanked (inline `json` opener or unfenced report), and a stray closing fence after a draft hid the final report. To a parser, a wrapped report and a quoted example have the same shape, so the direction is a contract rather than a smarter scan: ask for the report last in a `json` fence and read the last complete candidate, or a sentinel line, and keep the wrapped-reply cases of `fence-salvage-compatibility.test.ts` green. `08-knowledge-acquisition.ts` (quoted examples become KB entries) is the consequential reader; it waits for #2025 (same file).
+
 ### T1113 · design · Atomic worktree branch admission without an early column claim (T1108 item 2)
 
 status: open [parked: diminishing returns] 2027-01-02 by TASKS_01 (PRE-EXISTING race that needs two setups choosing one branch name at the same moment; a safe fix needs a deep concurrency and recovery review; resume on a user report of two tasks in one worktree, or a related change in `01-worktree-setup`) · kind: design · found: T1108 build and reviews 2027-01-02
@@ -204,7 +210,7 @@ The four items of T1072's `Leftovers (parked audit)` paragraph: a failed orderin
 
 ### T1111 · FNF[scanfences-remainder]: hand-rolled fence readers left after T1088
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress · kind: fix · found: T1088 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress (progress 2027-01-02T06:46Z: converting the agent-output salvage readers to `scanFences` broke tolerant parsing, so they stay as they were and say why in the docs; only `firstH1` is converted; the quoted-example case is T1114; third, narrow review running) · kind: fix · found: T1088 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
 
 The fence items of T1088's `Leftovers (parked audit)` paragraph (AGENTS.md: every fence goes through `scanFences`): `conversationalReply` (`_plan-prompt.ts` ~:271); `_fenced-json.ts` salvage taking a JSON example inside a `~~~~md` block; JSON salvage in `sub-agent-runner.ts` ~:252, `06_5-agent-discovery.ts` ~:915, `09_5-skill-generation.ts` ~:515; own pairing in `_citation-scrub.ts` ~:210, `_frontmatter.ts` ~:54, `cli-rules.ts` ~:155. `08-knowledge-acquisition.ts` waits for TASKS_02's PR #2025.
 
