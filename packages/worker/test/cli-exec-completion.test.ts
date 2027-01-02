@@ -2304,7 +2304,10 @@ it.each(['pickup', 'launch', 'redelivery'] as const)(
         endedAt: expect.any(Date),
         supersededAt: expect.any(Date),
         exitCode: -1,
-        errorMessage: 'Claim prompt superseded before execution',
+        errorMessage:
+          phase === 'redelivery'
+            ? 'CLI invocation orphaned by a worker restart (worker exited mid-run)'
+            : 'Claim prompt superseded before execution',
       });
       const updates = writes.filter((w) => w.table === 'task_claim_event_deliveries');
       if (phase === 'redelivery') expect(updates).toEqual([]);

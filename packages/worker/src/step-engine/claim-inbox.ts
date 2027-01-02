@@ -487,7 +487,15 @@ export function claimDelivery(
         const endedAt = new Date();
         const [retired] = await tx
           .update(i)
-          .set({ supersededAt: endedAt, endedAt, exitCode: -1, errorMessage: STALE_CLAIM_PROMPT })
+          .set({
+            supersededAt: endedAt,
+            endedAt,
+            exitCode: -1,
+            // A redelivery after launch counts toward the same orphan cap as boot recovery.
+            errorMessage: receipt.launching
+              ? 'CLI invocation orphaned by a worker restart (worker exited mid-run)'
+              : STALE_CLAIM_PROMPT,
+          })
           .where(
             and(
               eq(i.id, invocationId),
