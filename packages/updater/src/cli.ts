@@ -3,7 +3,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import postgres from 'postgres';
-import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { scrubErrorPaths } from '@haive/shared/logger';
 import { configService, encryptionKeyBootDatabase, networkName } from '@haive/shared';
 import { CHANNEL_PATTERN, parseReleaseManifest, type ReleaseManifest } from '@haive/shared/release';
 import { installId } from '@haive/shared/naming';
@@ -195,7 +195,9 @@ export function applyInstallDockerConfig(
   if (!hostInstallDir?.startsWith('/') || hostInstallDir.includes(','))
     throw new Error('channel updater requires an absolute HAIVE_INSTALL_DIR_HOST');
   if (settings.DOCKER_CONFIG !== join(hostInstallDir, '.docker'))
-    throw new Error('channel install DOCKER_CONFIG must be <host install dir>/.docker');
+    throw new Error(
+      'channel install DOCKER_CONFIG must be the .docker folder inside the host install dir',
+    );
   process.env.DOCKER_CONFIG = mounted ? join(installDir, '.docker') : settings.DOCKER_CONFIG;
 }
 
@@ -223,7 +225,7 @@ export async function loadManifest(options: {
   const cleanup = (container: string, error: unknown) => {
     emit('warning', {
       container,
-      message: `could not remove release manifest container ${container}: ${safeErrorMessage(error)}`,
+      message: `could not remove release manifest container ${container}: ${scrubErrorPaths(error)}`,
     });
   };
   const loaded = image ? await dk.readReleaseManifestImage(image, cleanup) : undefined;
@@ -279,7 +281,7 @@ async function undo(ctx: UpgradeContext, reason: string): Promise<number> {
 async function rollbackFailed(ctx: UpgradeContext, err: unknown): Promise<number> {
   return withStackLeaseRecovery(async () => {
     await assertStackLease();
-    const message = scrubErrorPaths(safeErrorMessage(err));
+    const message = scrubErrorPaths(err);
     await recordRunError(ctx.sql, ctx.runId, `rollback failed: ${message}`).catch((error) => {
       if (isLeaseLoss(error)) throw error;
     });
@@ -298,6 +300,39 @@ function isChildCleanupRefusal(err: unknown): err is UpgradeRefusal {
   return err instanceof UpgradeRefusal && err.refusal === 'updater-child-cleanup-failed';
 }
 
+function installDirectory(): string {
+  return arg('install-dir', process.env.HAIVE_INSTALL_DIR ?? '/install')!;
+}
+
+/** Before the normal journal client exists, only try an existing table. A connection or
+ * insert failure must not replace the original configuration diagnosis or usage exit. */
+async function recordStartupFailure(databaseUrl: string, error: unknown): Promise<void> {
+  if (flag('check') || flag('dry-plan')) return;
+  let sql: ReturnType<typeof postgres> | undefined;
+  try {
+    sql = postgres(databaseUrl, { max: 1, max_lifetime: 0 });
+    const fields = await readAttemptInstallFields(installDirectory());
+    // Check and write under the upgrade lock: an updater that starts its run between the two
+    // would otherwise be followed by this older failure, and the admin page would show it. A
+    // busy lock means another updater is working, so its result is the one to keep. The lock is
+    // session-scoped and ends with this connection.
+    if (!(await tryLock(sql))) return;
+    if (await findLiveRun(sql)) return;
+    await recordAttempt(sql, {
+      status: 'failed',
+      fromVersion: fields.fromVersion,
+      channel: fields.channel,
+      toVersion: attemptVersion(arg('version')),
+      metadata: {},
+      error: formatAttemptError(scrubErrorPaths(error), fields.note),
+    });
+  } catch (err) {
+    emit('attempt-record-failed', { message: scrubErrorPaths(err) });
+  } finally {
+    await sql?.end({ timeout: 5 }).catch(() => {});
+  }
+}
+
 export async function main(options: { stackLock?: StackLockOptions } = {}): Promise<number> {
   if (flag('manifest') && flag('manifest-image')) {
     emit('error', { message: '--manifest and --manifest-image are mutually exclusive' });
@@ -310,18 +345,30 @@ export async function main(options: { stackLock?: StackLockOptions } = {}): Prom
   const databaseUrl = process.env.DATABASE_URL;
   const redisUrl = process.env.REDIS_URL;
   if ((!databaseUrl || !redisUrl) && !flag('dry-plan')) {
-    emit('error', { message: 'DATABASE_URL and REDIS_URL are required' });
+    const message = 'DATABASE_URL and REDIS_URL are required';
+    emit('error', { message });
+    if (databaseUrl) await recordStartupFailure(databaseUrl, message);
     return EXIT.usage;
   }
 
+  let id: string;
+  try {
+    id = installId();
+  } catch {
+    // The naming error quotes the rejected setting.
+    const message =
+      'Invalid HAIVE_INSTALL_ID. Use 1-32 lowercase letters, digits or underscores, starting with a letter or digit.';
+    if (databaseUrl) await recordStartupFailure(databaseUrl, message);
+    throw new Error(message);
+  }
   try {
     return await withStackLease(() =>
-      dk.withOneShotOwner(installId(), () => upgradeOwned(options)),
+      dk.withOneShotOwner(id, () => upgradeOwned(options), installDirectory()),
     );
   } catch (err) {
     // A lease can also be lost in the final, otherwise best-effort attempt write.
     if (!isLeaseLoss(err)) throw err;
-    emit('refused', { refusal: err.refusal, message: err.message });
+    emit('refused', { refusal: err.refusal, message: scrubErrorPaths(err) });
     return EXIT.refused;
   }
 }
@@ -329,7 +376,7 @@ export async function main(options: { stackLock?: StackLockOptions } = {}): Prom
 async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<number> {
   const databaseUrl = process.env.DATABASE_URL;
   const redisUrl = process.env.REDIS_URL;
-  const installDir = arg('install-dir', process.env.HAIVE_INSTALL_DIR ?? '/install')!;
+  const installDir = installDirectory();
   const registry = arg('registry', process.env.HAIVE_REGISTRY ?? 'ghcr.io/martinambrus')!;
   const apiUrl = arg('api-url', process.env.HAIVE_API_URL ?? 'http://api:3001')!;
   // The one-shot containers this updater runs (migrate, destructive data migrations) join this
@@ -347,8 +394,10 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
   )!;
   const pgVolume = arg('postgres-volume', process.env.HAIVE_POSTGRES_VOLUME ?? '')!;
   const envFile = `${installDir}/.env`;
-
-  const compose = await readComposeContext(installDir);
+  const compose = await readComposeContext(installDir).catch(async (error: unknown) => {
+    if (databaseUrl) await recordStartupFailure(databaseUrl, error);
+    throw error;
+  });
 
   let channel = 'public';
   const launchDockerConfig = process.env.DOCKER_CONFIG;
@@ -398,10 +447,13 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     return EXIT.ok;
   }
 
-  let locked = false;
+  // A history-only insert can use an existing table even if configuration boot or
+  // lock acquisition fails. A failed journal bootstrap itself must not be retried.
+  let journalFailed = false;
   let stackLock: StackLock | undefined;
   let stopSignals: (() => Promise<void> | undefined) | undefined;
-  let hasRun = false;
+  // A failure before the first live-run read must not look like a confirmed idle journal.
+  let hasRun: boolean | undefined;
   let errorRunId: string | undefined;
   let fromVersion = 'unknown';
   let installFieldsStarted = false;
@@ -416,9 +468,11 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     | undefined;
   const report = (event: string, fields: Record<string, unknown> = {}) => {
     if (event === 'refused' || event === 'error') {
+      const message = scrubErrorPaths(fields.message ?? 'unknown error');
+      fields = { ...fields, message };
       terminal = {
         status: event === 'refused' ? 'refused' : 'failed',
-        error: String(fields.message ?? 'unknown error'),
+        error: message,
         metadata: {
           ...(typeof fields.refusal === 'string' ? { refusal: fields.refusal } : {}),
           ...(envAdded.length ? { envAdded } : {}),
@@ -443,6 +497,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     try {
       await ensureJournal(sql);
     } catch (err) {
+      journalFailed = true;
       // A killed snapshot can leave PostgreSQL stopped before either lock or the child check.
       // Classify by stable codes only; key-boot and other journal diagnoses must pass through.
       const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -458,7 +513,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         'updater-bootstrap-failed',
         `could not bootstrap updater journal (${code}); an interrupted snapshot may have left PostgreSQL stopped; ` +
           'check for and remove surviving updater one-shot containers for this install ' +
-          '(labels org.haive.updater.attempt / org.haive.updater.role) before starting PostgreSQL again; ' +
+          '(labels org.haive.updater.attempt and org.haive.updater.role) before starting PostgreSQL again; ' +
           'then check PostgreSQL availability and retry',
       );
     }
@@ -466,11 +521,10 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     // One upgrade at a time. The lock guards concurrency; the journal's partial unique index is
     // what survives a crashed updater, and is why an interrupted run is FOUND rather than raced.
     if (!(await tryLock(sql))) {
-      report('error', { message: 'another upgrade holds the lock' });
+      emit('error', { message: 'another upgrade holds the lock' });
       return EXIT.busy;
     }
 
-    locked = true;
     // This first read only decides whether the stack lock applies: a read-only check with no live
     // run changes nothing and never contends for it.
     let live = await findLiveRun(sql);
@@ -484,8 +538,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         bindStackLease(() => outcome.lock.assertOwned());
         stopSignals = releaseOnSignal(stackLock, process.exit, ['SIGTERM'], {
           beforeRelease: dk.oneShotSignalCleanup(),
-          onError: (err) =>
-            emit('updater-child-cleanup-failed', { message: safeErrorMessage(err) }),
+          onError: (err) => emit('updater-child-cleanup-failed', { message: scrubErrorPaths(err) }),
         });
       }
       // Waiting for the lock can outlast what the first read saw: the snapshot's database restart
@@ -788,13 +841,13 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       // of rolling back concurrently with it. The next holder checks its labels before recovery.
       await withStackLeaseRecovery(assertStackLease);
       if (isLeaseLoss(err) || isChildCleanupRefusal(err)) throw err;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = scrubErrorPaths(err);
       report('error', { message });
       // Anything that throws before commit is reversible by construction; say so and undo it
       // rather than leaving the install held.
       const result = await undoAndSummarize(message);
       if (isLeaseUnproven(err) && result === EXIT.rolledBack) {
-        report('refused', { refusal: err.refusal, message: err.message });
+        report('refused', { refusal: err.refusal, message });
         return EXIT.refused;
       }
       return result;
@@ -812,7 +865,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     } catch (err) {
       await withStackLeaseRecovery(assertStackLease);
       if (isLeaseLoss(err) || isLeaseUnproven(err) || isChildCleanupRefusal(err)) throw err;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = scrubErrorPaths(err);
       report('error', { message, phase: 'commit', next: 'run the updater again to finish it' });
       return EXIT.failed;
     }
@@ -822,20 +875,19 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     } catch (loss) {
       err = loss;
     }
+    const message = scrubErrorPaths(err);
     if (err instanceof UpgradeRefusal) {
       if (errorRunId && isChildCleanupRefusal(err)) {
-        await recordRunError(sql, errorRunId, scrubErrorPaths(safeErrorMessage(err))).catch(
-          (error) => {
-            if (isLeaseLoss(error)) throw error;
-          },
-        );
+        await recordRunError(sql, errorRunId, message).catch((error) => {
+          if (isLeaseLoss(error)) throw error;
+        });
       }
-      report('refused', { refusal: err.refusal, message: err.message });
+      report('refused', { refusal: err.refusal, message });
       return EXIT.refused;
     }
     terminal = {
       status: 'failed',
-      error: scrubErrorPaths(safeErrorMessage(err)),
+      error: message,
       metadata: envAdded.length ? { envAdded } : {},
     };
     throw err;
@@ -843,7 +895,14 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     try {
       // Keep a result already decided after the final mutation. A loss encountered by an
       // attempt writer still propagates below; release itself is a no-op for a lost holder.
-      if (locked && !hasRun && !flag('check') && terminal && !stackLock?.lost) {
+      if (
+        !journalFailed &&
+        !hasRun &&
+        !flag('check') &&
+        terminal &&
+        !stackLock?.lost &&
+        terminal.metadata.refusal !== 'stack-lock-lost'
+      ) {
         const attempt = terminal;
         try {
           const fields = installFieldsStarted
@@ -851,6 +910,9 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
             : await readAttemptInstallFields(installDir);
           await withStackLeaseRecovery(async () => {
             await assertStackLease();
+            // Without a run read, this updater may not hold the upgrade lock yet: take it (or skip
+            // when busy) so a run started meanwhile is never followed by this older attempt.
+            if (hasRun === undefined && (!(await tryLock(sql)) || (await findLiveRun(sql)))) return;
             await recordAttempt(sql, {
               fromVersion: fields.fromVersion,
               toVersion,
@@ -861,7 +923,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
           });
         } catch (err) {
           if (isLeaseLoss(err)) throw err;
-          emit('attempt-record-failed', { message: safeErrorMessage(err) });
+          emit('attempt-record-failed', { message: scrubErrorPaths(err) });
         }
       }
     } finally {
@@ -881,7 +943,7 @@ if (
   try {
     process.exit(await main());
   } catch (err) {
-    emit('error', { message: safeErrorMessage(err) });
+    emit('error', { message: scrubErrorPaths(err) });
     process.exit(EXIT.failed);
   }
 }

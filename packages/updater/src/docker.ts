@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CONTAINER_FAMILY, containerName, INSTALL_LABEL } from '@haive/shared/naming';
+import {
+  safeErrorDetails,
+  safeErrorMessage,
+  scrubControlOutput,
+  scrubErrorPaths,
+} from '@haive/shared/logger';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -10,6 +16,7 @@ import {
   parseReleaseManifest,
   type ReleaseManifest,
 } from '@haive/shared/release';
+import { redactInstallValues } from './envkeys.js';
 import { bundleHash } from './bundle.js';
 import { assertStackLease } from './lease-fence.js';
 import { UpgradeRefusal } from './refusal.js';
@@ -21,14 +28,14 @@ const ONE_SHOT_ATTEMPT = 'org.haive.updater.attempt';
 const ONE_SHOT_ROLE = 'org.haive.updater.role';
 export const ONE_SHOT_CHECK_TIMEOUT_MS = 30_000;
 export const ONE_SHOT_CHECK_MAX_BUFFER = 1024 * 1024;
-const oneShotOwner = new AsyncLocalStorage<{ install: string; attempt: string }>();
+const oneShotOwner = new AsyncLocalStorage<{ install: string; attempt: string; dir?: string }>();
 /** Attempts whose signal cleanup has started. The upgrade keeps running while the cleanup lists and
  *  removes, so a later phase must not start a child the cleanup's list has already missed. */
 const stoppingAttempts = new Set<string>();
 
 /** Scope every one-shot, including preflight builders and recovery, to this install invocation. */
-export function withOneShotOwner<T>(install: string, work: () => T): T {
-  return oneShotOwner.run({ install, attempt: randomUUID() }, work);
+export function withOneShotOwner<T>(install: string, work: () => T, dir?: string): T {
+  return oneShotOwner.run({ install, attempt: randomUUID(), dir }, work);
 }
 
 function oneShotLabels(role: string): string[] {
@@ -118,8 +125,8 @@ export interface ComposeContext {
 /** Node puts the whole command line into a failed exec's message, and one-shot containers are
  *  handed DATABASE_URL and CONFIG_ENCRYPTION_KEY as `-e` arguments. MEASURED during the first real
  *  upgrade: a failing commit phase printed the Postgres password into the log — and therefore into
- *  the journal and anything shipping those logs. Redacted at the ONE place every command goes
- *  through, rather than at each call site, so a new caller cannot forget. */
+ *  the journal and anything shipping those logs. Exec failures discard the command entirely.
+ *  This fallback covers plain errors from the client and the manifest copy stream. */
 const SECRET_ARG = /(-e [A-Z_]*(?:URL|KEY|SECRET|PASSWORD|TOKEN)=)\S+/g;
 
 export function redactSecrets(text: string): string {
@@ -196,6 +203,7 @@ async function run(
   args: string[],
   cwd?: string,
   timeoutMs = 600_000,
+  maxErrorBytes = COMPOSE_ERROR_MAX_BYTES,
 ): Promise<string> {
   if (cmd === 'docker' && ['run', 'create', 'pull'].includes(args[0] ?? ''))
     await assertStackLease();
@@ -229,7 +237,25 @@ async function run(
         throw cleanupError;
       }
     }
-    throw new Error(redactSecrets(err instanceof Error ? err.message : String(err)));
+    // execFile folds both the command and stderr into its message, including one-shot settings.
+    if (err instanceof Error && ('stderr' in err || 'cmd' in err || (owner && 'stdout' in err))) {
+      const settings: string[] = [];
+      for (const [i, arg] of args.entries()) {
+        const assignment = args[i + 1];
+        if (arg === '-e' && assignment?.includes('='))
+          settings.push(assignment.slice(assignment.indexOf('=') + 1));
+      }
+      throw await dockerFailure(
+        oneShotOwner.getStore()?.dir,
+        `${cmd} ${args[0]}`,
+        err,
+        owner ? 0 : timeoutMs,
+        maxErrorBytes,
+        settings,
+        owner !== undefined,
+      );
+    }
+    throw new Error(redactSecrets(scrubErrorPaths(err)));
   }
 }
 
@@ -253,7 +279,7 @@ export async function validateCompose(ctx: ComposeContext, env: NodeJS.ProcessEn
   } catch {
     throw new UpgradeRefusal(
       'bundle-config-invalid',
-      'could not validate staged compose bundle; check .env syntax and Compose availability',
+      'could not validate staged compose bundle; check .env syntax and Compose availability; diagnostic withheld: Compose may echo settings',
     );
   }
 }
@@ -279,6 +305,74 @@ export async function pullImages(ctx: ComposeContext, env: NodeJS.ProcessEnv): P
   await runCompose(ctx, env, ['pull']);
 }
 
+export const COMPOSE_ERROR_MAX_BYTES = 4096;
+
+export function composeFailure(
+  dir: string,
+  operation: string,
+  error: unknown,
+  timeout: number,
+  maxBytes = COMPOSE_ERROR_MAX_BYTES,
+): Promise<Error> {
+  return dockerFailure(dir, `docker compose ${operation}`, error, timeout, maxBytes, []);
+}
+
+/** Keep process facts first so the attempt journal's shorter text limit retains them too.
+ * Never attach the original error, whose message, cmd and output can all contain settings. */
+async function dockerFailure(
+  dir: string | undefined,
+  command: string,
+  error: unknown,
+  timeout: number,
+  maxBytes: number,
+  settings: readonly string[],
+  oneShot = false,
+): Promise<Error> {
+  const { name, code } = safeErrorDetails(error);
+  const failure = error as {
+    signal?: string;
+    killed?: boolean;
+    timedOut?: boolean;
+    stderr?: string;
+    stdout?: string;
+    cmd?: string;
+  } | null;
+  const signal = failure?.signal;
+  const killed = failure?.killed;
+  const timedOut =
+    failure?.timedOut ?? (timeout > 0 && killed && code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+  const facts = [
+    typeof code === 'number' ? `exit ${code}` : (code ?? name),
+    ...(signal ? [`signal ${signal}`] : []),
+    ...(timedOut ? [`timeout ${timeout} ms`] : []),
+  ];
+  const prefix = `${command} failed (${facts.join(', ')})`;
+  let message = prefix;
+  let clean: string;
+  try {
+    // The destructive migration CLI reports failures through its logger on stdout.
+    let diagnostic: string | undefined;
+    if (oneShot) diagnostic = failure?.stderr || failure?.stdout;
+    else if (failure && typeof failure === 'object' && ('stderr' in failure || 'cmd' in failure))
+      diagnostic = failure.stderr;
+    else diagnostic = safeErrorMessage(error);
+    if (!diagnostic) clean = '';
+    else if (!dir) clean = 'diagnostic withheld: install directory unavailable';
+    else clean = scrubControlOutput(await redactInstallValues(dir, diagnostic, settings)).trim();
+  } catch {
+    clean = 'diagnostic withheld: install settings could not be resolved safely';
+  }
+  const budget = maxBytes - Buffer.byteLength(prefix) - 2;
+  if (clean && budget > 0) {
+    const bytes = Buffer.from(clean);
+    // Start on a character boundary even when the tail contains multibyte text.
+    let start = Math.max(0, bytes.length - budget);
+    while ((bytes[start]! & 0xc0) === 0x80) start++;
+    message += ': ' + bytes.toString('utf8', start);
+  }
+  return Object.assign(new Error(message), { code, signal, killed, timedOut });
+}
+
 /** Keep process diagnostics for pull, deployment and rollback failures. */
 async function runCompose(
   ctx: ComposeContext,
@@ -287,12 +381,16 @@ async function runCompose(
   timeout = 1_800_000,
 ): Promise<void> {
   await assertStackLease();
-  await exec('docker', ['compose', ...composeArgs(ctx, args)], {
-    cwd: ctx.dir,
-    env,
-    timeout,
-    maxBuffer: 32 * 1024 * 1024,
-  });
+  try {
+    await exec('docker', ['compose', ...composeArgs(ctx, args)], {
+      cwd: ctx.dir,
+      env,
+      timeout,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+  } catch (error) {
+    throw await composeFailure(ctx.dir, args[0]!, error, timeout);
+  }
 }
 
 /** Bring services up. `services` empty means the whole stack. */
@@ -387,17 +485,24 @@ export async function runOneShot(
   args: string[],
   env: Record<string, string>,
   network?: string,
+  maxErrorBytes = COMPOSE_ERROR_MAX_BYTES,
 ): Promise<string> {
   const envArgs = Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-  return run('docker', [
-    'run',
-    '--rm',
-    ...oneShotLabels('migration'),
-    ...(network ? ['--network', network] : []),
-    ...envArgs,
-    image,
-    ...args,
-  ]);
+  return run(
+    'docker',
+    [
+      'run',
+      '--rm',
+      ...oneShotLabels('migration'),
+      ...(network ? ['--network', network] : []),
+      ...envArgs,
+      image,
+      ...args,
+    ],
+    undefined,
+    undefined,
+    maxErrorBytes,
+  );
 }
 
 /** The daemon resolves the prepared source mount, just like snapshotHostDir. No npm credential. */
@@ -500,7 +605,7 @@ export async function resolveImageSettings(
   } catch {
     // Compose errors can echo .env values. Never send its stderr/command into logs or the journal.
     throw new Error(
-      'could not resolve install image settings with Docker Compose; check .env syntax and Compose availability',
+      'could not resolve install image settings with Docker Compose; check .env syntax and Compose availability; diagnostic withheld: Compose may echo settings',
     );
   }
 }
@@ -588,7 +693,7 @@ export async function streamSingleFile(
     child.stderr.resume();
     child.stderr.on('error', (error) => fail(error));
     child.on('error', (error) => {
-      failure ??= new Error(redactSecrets(error.message));
+      failure ??= new Error(redactSecrets(scrubErrorPaths(error)));
     });
     child.on('close', (code) => {
       if (failure) {

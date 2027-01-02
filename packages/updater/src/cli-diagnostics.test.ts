@@ -36,7 +36,7 @@ it.each(['filesystem', 'bound-query'])(
     const event = JSON.parse(logs.mock.calls.at(-1)![0] as string);
     expect(event).toMatchObject({
       event: 'error',
-      message: kind === 'filesystem' ? message : 'Database operation failed',
+      message: kind === 'filesystem' ? "cannot open '[path]'" : 'Database operation failed',
     });
   },
   // Importing the CLI and its dependency graph can exceed the default timeout on CI.

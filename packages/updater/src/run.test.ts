@@ -824,7 +824,7 @@ describe('bundle recovery across the commit pivot', () => {
       expect(await phaseVerify(ctx)).toBe(true);
       const error =
         kind === 'filesystem'
-          ? new Error('backup cleanup refused')
+          ? new Error('backup cleanup refused at /private/install')
           : Object.assign(new Error(generatedLine), {
               query: 'SELECT $1',
               params: [generatedLine],
@@ -834,7 +834,10 @@ describe('bundle recovery across the commit pivot', () => {
       expect(logFields).toContainEqual(
         expect.objectContaining({
           event: 'bundle-prune-failed',
-          message: kind === 'filesystem' ? error.message : 'Database operation failed',
+          message:
+            kind === 'filesystem'
+              ? 'backup cleanup refused at [path]'
+              : 'Database operation failed',
         }),
       );
       expect(statements.some((s) => s.values.includes('done'))).toBe(true);

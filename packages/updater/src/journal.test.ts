@@ -79,9 +79,11 @@ describe('recordAttempt', () => {
   );
 });
 
-it.each([2048, 2049, 1000000])('bounds stored attempt errors of length %i', async (length) => {
+it.each([2048, 2049, 4096])('bounds stored attempt errors of length %i', async (length) => {
   const sql = mockAttemptSql();
-  const error = 'x'.repeat(length);
+  const facts = 'docker compose pull failed (exit 1, signal SIGTERM, timeout 500 ms): ';
+  const end = 'manifest missing';
+  const error = facts + 'x'.repeat(length - facts.length - end.length) + end;
   await recordAttempt(sql as unknown as Sql, {
     fromVersion: '1.0.0',
     toVersion: '2.0.0',
@@ -92,7 +94,9 @@ it.each([2048, 2049, 1000000])('bounds stored attempt errors of length %i', asyn
   });
   const stored = sql.mock.calls[0]![5] as string;
   expect(stored.length).toBeLessThanOrEqual(2048);
-  if (length > 2048) expect(stored).toMatch(/\[truncated\]$/);
+  expect(stored.startsWith(facts)).toBe(true);
+  expect(stored.endsWith(end)).toBe(true);
+  if (length > 2048) expect(stored).toContain('… [truncated]');
   else expect(stored).toBe(error);
 });
 

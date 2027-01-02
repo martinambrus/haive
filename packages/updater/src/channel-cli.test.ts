@@ -713,7 +713,6 @@ it('argv without a target and no interrupted run returns usage', async () => {
 it.each([
   [{ HAIVE_CHANNEL_REGISTRY: 'other' }, 'release repository differs'],
   [{ HAIVE_CHANNEL: 'other' }, 'disagrees with install HAIVE_CHANNEL'],
-  [{ DOCKER_CONFIG: '/host/other/.docker' }, 'must be <host install dir>/.docker'],
 ])('settings changed while waiting for the lock are enforced: %j', async (change, message) => {
   vi.mocked(journal.tryLock).mockImplementation(async () => {
     vi.mocked(images.readImageSettings).mockResolvedValue({ ...settings, ...change });
@@ -1033,6 +1032,22 @@ describe('early refusal install fields', () => {
   });
   afterEach(async () => rm(dir, { recursive: true, force: true }));
 
+  it('keeps the exact DOCKER_CONFIG guidance in the attempt after a change under the lock', async () => {
+    vi.mocked(journal.tryLock).mockImplementation(async () => {
+      vi.mocked(images.readImageSettings).mockResolvedValue({
+        ...settings,
+        DOCKER_CONFIG: '/host/other/.docker',
+      });
+      return true;
+    });
+    const message =
+      'channel install DOCKER_CONFIG must be the .docker folder inside the host install dir';
+    await expect(main()).rejects.toThrow(new Error(message));
+    expect(vi.mocked(journal.recordAttempt).mock.calls[0]![1].error).toBe(message);
+    expect(dk.readReleaseManifestImage).not.toHaveBeenCalled();
+    expect(journal.startRun).not.toHaveBeenCalled();
+  });
+
   it('records safe install fields for install-locked without changing launch settings', async () => {
     vi.spyOn(stackLock, 'acquireStackLock').mockResolvedValue({
       status: 'busy',
@@ -1119,7 +1134,7 @@ describe('early refusal install fields', () => {
 
   it('keeps the display note in the stored journal after a long refusal is truncated', async () => {
     await writeFile(join(dir, '.env'), 'HAIVE_CHANNEL=acme\n');
-    const failure = new Error('x'.repeat(2050));
+    const failure = new Error('x'.repeat(2050) + 'final cause');
     vi.mocked(images.readImageSettings).mockRejectedValueOnce(failure);
     const stored = vi.fn(async (..._args: unknown[]) => [{ id: 'attempt' }]);
     const tx = Object.assign(stored, { json: (value: unknown) => value });
@@ -1132,6 +1147,7 @@ describe('early refusal install fields', () => {
     const error = stored.mock.calls[0]![5] as string;
     expect(error.length).toBeLessThanOrEqual(2048);
     expect(error).toContain('… [truncated]');
+    expect(error).toContain('final cause. Current version');
     expect(error).toMatch(/Current version could not be resolved from literal \.env settings\.$/);
   });
 
@@ -1345,15 +1361,15 @@ describe('terminal attempts before a run exists', () => {
       expect.objectContaining({ fromVersion: 'unknown' }),
     );
   });
-  it.each(['busy', 'check', 'dry-plan', 'completed', 'resumed'])(
+  it.each(['check', 'dry-plan', 'busy', 'completed', 'resumed'])(
     'writes no attempt for %s',
     async (mode) => {
-      if (mode === 'busy') vi.mocked(journal.tryLock).mockResolvedValue(false);
       if (mode === 'check') {
         process.argv.push('--check');
         vi.mocked(journal.lastDoneChannel).mockResolvedValue('public');
       }
       if (mode === 'dry-plan') process.argv.push('--dry-plan');
+      if (mode === 'busy') vi.mocked(journal.tryLock).mockResolvedValue(false);
       if (mode === 'resumed')
         vi.mocked(journal.findLiveRun).mockResolvedValue({
           id: 'live',

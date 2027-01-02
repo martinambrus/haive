@@ -11,7 +11,7 @@ import {
   type MaintenanceState,
 } from '@haive/shared';
 import type { ReleaseManifest } from '@haive/shared/release';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { scrubErrorPaths } from '@haive/shared/logger';
 import * as dk from './docker.js';
 import { assertStackLease, withStackLeaseRecovery } from './lease-fence.js';
 import { inInstall } from './install-files.js';
@@ -501,6 +501,7 @@ export async function phaseVerify(ctx: UpgradeContext): Promise<boolean> {
 /** Put the previous release back. Additive migrations are LEFT IN PLACE — the old images run
  *  against them perfectly well, and undoing them is neither possible nor necessary. */
 export async function rollback(ctx: UpgradeContext, reason: string): Promise<void> {
+  reason = scrubErrorPaths(reason);
   ctx.log('rollback', { to: ctx.fromVersion, reason });
   if (ctx.bundle) await restoreBundle(ctx.compose, ctx.bundle);
   await writeImages(ctx, ctx.previousImages);
@@ -547,7 +548,7 @@ export async function phaseCommit(ctx: UpgradeContext): Promise<void> {
       // write, but cannot replace the completed upgrade's result.
       ctx.log('bundle-prune-failed', {
         reason: 'commit succeeded; keeping remaining backup and staging files',
-        message: safeErrorMessage(err),
+        message: scrubErrorPaths(err),
       });
     }
   }

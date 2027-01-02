@@ -1543,16 +1543,10 @@ describe('takeover after a snapshot stopped PostgreSQL', () => {
       expect.objectContaining({
         event: 'refused',
         refusal: 'updater-bootstrap-failed',
-        message: expect.stringContaining(`(${code})`),
+        message: `could not bootstrap updater journal (${code}); an interrupted snapshot may have left PostgreSQL stopped; check for and remove surviving updater one-shot containers for this install (labels org.haive.updater.attempt and org.haive.updater.role) before starting PostgreSQL again; then check PostgreSQL availability and retry`,
       }),
     );
     const output = JSON.stringify(vi.mocked(console.log).mock.calls);
-    expect(output).toContain(
-      'check for and remove surviving updater one-shot containers for this install',
-    );
-    expect(output).toContain('org.haive.updater.attempt');
-    expect(output).toContain('org.haive.updater.role');
-    expect(output).toContain('before starting PostgreSQL again');
     expect(output).not.toContain(offline.message);
     expect(journal.tryLock).not.toHaveBeenCalled();
     expect(journal.findLiveRun).not.toHaveBeenCalled();
@@ -1636,8 +1630,9 @@ describe('bootstrap errors that must retain their diagnosis', () => {
       else vi.mocked(journal.ensureJournal).mockRejectedValueOnce(error);
       await expect(main()).rejects.toBe(error);
       expect(events()).not.toContain('refused');
-      expect(journal.tryLock).not.toHaveBeenCalled();
-      expect(journal.recordAttempt).not.toHaveBeenCalled();
+      // The upgrade never reached its lock; only the history write takes it, to check and write.
+      expect(journal.tryLock).toHaveBeenCalledTimes(stage === 'bootstrap' ? 1 : 0);
+      expect(journal.recordAttempt).toHaveBeenCalledTimes(stage === 'bootstrap' ? 1 : 0);
       expect(h.sql.end).toHaveBeenCalledWith({ timeout: 5 });
     },
   );
@@ -1742,6 +1737,130 @@ describe('CLI lease deadline controls', () => {
       expect(events().filter((event) => event === 'stack-lock-lost')).toHaveLength(
         elapsed === 20 ? 1 : 0,
       );
+    },
+  );
+});
+
+it('uses the install directory from main to redact a failed one-shot', async () => {
+  const value = randomUUID();
+  await writeFile(join(dir, '.env'), `EXTRA=${value}\n`);
+  const actual = await vi.importActual<typeof run>('./run.js');
+  vi.mocked(run.phaseCommit).mockImplementationOnce(actual.phaseCommit);
+  h.dockerExec.mockImplementation(async (_cmd, args) => {
+    if (args[0] === 'run')
+      throw Object.assign(new Error('migration failed'), { code: 1, stderr: `rejected ${value}` });
+    return { stdout: '' };
+  });
+  expect(await main({ stackLock: quick })).toBe(1);
+  expect(console.log).toHaveBeenCalledWith(
+    expect.stringContaining('docker run failed (exit 1): rejected [redacted]'),
+  );
+});
+
+describe('early attempt history', () => {
+  describe.each([false, true])('with a live run = %s', (live) => {
+    it.each(['missing Redis URL', 'configuration', 'lock error', 'install id', 'overlay lookup'])(
+      'records %s only in the absence of a live run',
+      async (stage) => {
+        if (live) vi.mocked(journal.findLiveRun).mockResolvedValue(liveRun as never);
+        const failure = new Error('cannot read /private/setting');
+        let reason = 'cannot read [path]';
+        if (stage === 'missing Redis URL') {
+          vi.stubEnv('REDIS_URL', undefined);
+          reason = 'REDIS_URL';
+          expect(await main()).toBe(2);
+        } else if (stage === 'install id') {
+          vi.stubEnv('HAIVE_INSTALL_ID', 'invalid-id');
+          reason = 'HAIVE_INSTALL_ID';
+          await expect(main()).rejects.toThrow(reason);
+        } else {
+          if (stage === 'configuration') h.initialize.mockRejectedValueOnce(failure);
+          if (stage === 'lock error') vi.mocked(journal.tryLock).mockRejectedValueOnce(failure);
+          if (stage === 'overlay lookup') {
+            const context = await import('./compose-context.js');
+            vi.spyOn(context, 'readComposeContext').mockRejectedValueOnce(failure);
+          }
+          await expect(main()).rejects.toBe(failure);
+        }
+        if (live) expect(journal.recordAttempt).not.toHaveBeenCalled();
+        else
+          expect(journal.recordAttempt).toHaveBeenCalledExactlyOnceWith(
+            h.sql,
+            expect.objectContaining({
+              status: 'failed',
+              toVersion: '9.9.9',
+              error: expect.stringContaining(reason),
+            }),
+          );
+        expect(journal.startRun).not.toHaveBeenCalled();
+        expect(h.dockerExec).not.toHaveBeenCalled();
+        expect(h.sql.end).toHaveBeenCalledWith({ timeout: 5 });
+      },
+    );
+  });
+
+  it.each(['missing Redis URL', 'configuration'])(
+    'skips the early attempt for %s when the live-run check fails',
+    async (stage) => {
+      vi.mocked(journal.findLiveRun).mockRejectedValueOnce(new Error('journal unavailable'));
+      if (stage === 'missing Redis URL') {
+        vi.stubEnv('REDIS_URL', undefined);
+        expect(await main()).toBe(2);
+      } else {
+        const failure = new Error('configuration failed');
+        h.initialize.mockRejectedValueOnce(failure);
+        await expect(main()).rejects.toBe(failure);
+      }
+      expect(journal.findLiveRun).toHaveBeenCalledExactlyOnceWith(h.sql);
+      expect(journal.recordAttempt).not.toHaveBeenCalled();
+      expect(events()).toContain('attempt-record-failed');
+    },
+  );
+
+  it.each(['missing Redis URL', 'configuration', 'lock error'])(
+    'skips the early attempt for %s while another updater holds the upgrade lock',
+    async (stage) => {
+      const failure = new Error('configuration failed');
+      if (stage === 'missing Redis URL') {
+        vi.stubEnv('REDIS_URL', undefined);
+        vi.mocked(journal.tryLock).mockResolvedValue(false);
+        expect(await main()).toBe(2);
+      } else {
+        if (stage === 'configuration') {
+          h.initialize.mockRejectedValueOnce(failure);
+          vi.mocked(journal.tryLock).mockResolvedValue(false);
+        } else {
+          // The main lock attempt fails; the history write then finds the lock busy.
+          vi.mocked(journal.tryLock).mockRejectedValueOnce(failure).mockResolvedValue(false);
+        }
+        await expect(main()).rejects.toBe(failure);
+      }
+      expect(journal.tryLock).toHaveBeenCalledWith(h.sql);
+      expect(journal.findLiveRun).not.toHaveBeenCalled();
+      expect(journal.recordAttempt).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps the original outcome when the existing journal cannot accept an early attempt', async () => {
+    vi.stubEnv('REDIS_URL', undefined);
+    vi.mocked(journal.recordAttempt).mockRejectedValueOnce(
+      new Error('cannot write /private/journal'),
+    );
+    expect(await main()).toBe(2);
+    expect(journal.recordAttempt).toHaveBeenCalledTimes(1);
+    expect(events()).toContain('attempt-record-failed');
+    expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain('/private/journal');
+  });
+
+  it.each(['--check', 'missing database', 'invalid arguments'])(
+    'skips early history for %s',
+    async (mode) => {
+      vi.stubEnv('REDIS_URL', undefined);
+      if (mode === '--check') process.argv.push('--check');
+      if (mode === 'missing database') vi.stubEnv('DATABASE_URL', undefined);
+      if (mode === 'invalid arguments') process.argv.push('--manifest-image', 'other');
+      expect(await main()).toBe(2);
+      expect(journal.recordAttempt).not.toHaveBeenCalled();
     },
   );
 });

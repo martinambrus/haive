@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { execFile, type ChildProcess } from 'node:child_process';
 import {
   buildOwnModules,
@@ -302,6 +306,51 @@ describe('one-shot ownership after an updater dies', () => {
     },
   );
 
+  it.each(['stderr', 'stdout'])(
+    'keeps a bounded one-shot cause from %s without the command, install settings or -e values',
+    async (stream) => {
+      const dir = await mkdtemp(join(tmpdir(), 'one-shot-'));
+      try {
+        const installed = randomUUID();
+        const supplied = randomUUID().slice(0, 7);
+        await writeFile(join(dir, '.env'), `EXTRA=${installed}\n`);
+        // A small injected limit proves the clipping branch; COMPOSE_ERROR_MAX_BYTES is pinned
+        // in compose-overlay.test.ts.
+        const cause = `first line ${'界'.repeat(60)}\nfailed at /private/file with ${installed} and ${supplied}`;
+        builderExec.mockRejectedValue(
+          Object.assign(new Error(`Command failed: docker run -e EXTRA=${supplied}`), {
+            code: 11,
+            stderr: stream === 'stderr' ? cause : '',
+            stdout: stream === 'stdout' ? cause : 'unrelated output',
+          }),
+        );
+        const error = await withOneShotOwner(
+          'team_install',
+          () => runOneShot('target', [], { EXTRA: supplied }, undefined, 160),
+          dir,
+        ).catch((err: Error) => err);
+        assert.instanceOf(error, Error);
+        expect(error.message).toMatch(/^docker run failed \(exit 11\): /);
+        expect(error.message).toMatch(/failed at \[path\] with \[redacted\] and \[redacted\]$/);
+        expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(160);
+        expect(Buffer.byteLength(cause)).toBeGreaterThan(160);
+        for (const text of [
+          'Command failed',
+          'first line',
+          'unrelated output',
+          '�',
+          installed,
+          supplied,
+        ]) {
+          expect(error.message).not.toContain(text);
+          expect(error.stack).not.toContain(text);
+        }
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('does not remove containers for an ordinary nonzero exit', async () => {
     builderExec.mockRejectedValue(Object.assign(new Error('exit 1'), { code: 1 }));
     await expect(
@@ -555,7 +604,7 @@ it('does not expose secret-bearing Compose errors', async () => {
     return { stdin: { on: vi.fn(), end: vi.fn() } } as unknown as ChildProcess;
   });
   await expect(resolveImageSettings('/install/.env', ['HAIVE_INSTALL_ID'])).rejects.toThrow(
-    /^could not resolve install image settings with Docker Compose; check .env syntax and Compose availability$/,
+    /^could not resolve install image settings with Docker Compose; check .env syntax and Compose availability; diagnostic withheld: Compose may echo settings$/,
   );
 });
 

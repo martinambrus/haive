@@ -11,7 +11,7 @@ import {
   encryptionKeyBootDatabase,
   secretsService,
 } from '@haive/shared';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import { recoverAdmin } from './recover-admin.js';
 
 export async function main(args = process.argv.slice(2)): Promise<number> {
@@ -84,7 +84,7 @@ if (
   try {
     process.exitCode = await main();
   } catch (error) {
-    process.stderr.write(`${safeErrorMessage(error)}\n`);
+    process.stderr.write(`${scrubErrorPaths(safeErrorMessage(error))}\n`);
     process.exitCode = 1;
   }
 }

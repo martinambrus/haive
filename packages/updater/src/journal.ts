@@ -82,11 +82,17 @@ export async function startRun(
 
 /** Bound the diagnosis before joining the display note, so truncation cannot erase the note. */
 export function formatAttemptError(error: string, note?: string, limit = 2048): string {
-  const marker = '… [truncated]';
-  const bound = (text: string, budget: number): string =>
-    text.length > budget
-      ? text.slice(0, Math.max(0, budget - marker.length)) + marker.slice(0, budget)
-      : text;
+  const marker = '… [truncated] ';
+  const bound = (text: string, budget: number): string => {
+    if (text.length <= budget) return text;
+    if (budget <= marker.length) return marker.slice(0, budget);
+    // Keep Docker's process facts ahead of the cut and spend the rest on the final error lines.
+    const facts = text.match(/^docker (?:compose )?\w+ failed \([^)]+\): /)?.[0] ?? '';
+    const prefix = facts.length + marker.length < budget ? facts : '';
+    const start = text.length - (budget - prefix.length - marker.length);
+    // Avoid starting the retained tail halfway through a surrogate pair.
+    return prefix + marker + text.slice(start + (/[\uDC00-\uDFFF]/.test(text[start]!) ? 1 : 0));
+  };
   if (!note) return bound(error, limit);
   const suffix = bound(note, limit);
   const budget = limit - suffix.length - 2;
