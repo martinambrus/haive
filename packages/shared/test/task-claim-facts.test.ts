@@ -56,6 +56,7 @@ it('matches only shared non-hotspot paths and resolved component ids', () => {
   expect(matchFact(subjects, peer, ['generated'], new Map())).toEqual({
     paths: ['b'],
     componentIds: [],
+    matchesIncomplete: false,
   });
   expect(
     matchFact(
@@ -64,7 +65,7 @@ it('matches only shared non-hotspot paths and resolved component ids', () => {
       ['generated'],
       new Map([[id, 'Parser']]),
     ),
-  ).toEqual({ paths: [], componentIds: [id] });
+  ).toEqual({ paths: [], componentIds: [id], matchesIncomplete: false });
 });
 
 it('bounds escaped bytes, never cutting a name into a different subject', () => {
@@ -279,3 +280,35 @@ it.each([
     }
   },
 );
+
+it.each(['expectedFilesTruncated', 'actualFilesTruncated'] as const)(
+  'marks a matched fact incomplete when only the peer has %s',
+  async (flag) => {
+    const source = { ...before, taskId: 'source', userId: 'owner', componentIds: [] };
+    const peer = { ...source, taskId: 'peer', userId: 'other', [flag]: true };
+    const writes: unknown[][] = [];
+    const tx = drizzle(async (query, params) => {
+      if (query.startsWith('insert')) writes.push(params);
+      return { rows: query.startsWith('insert into "task_claim_events"') ? [['event']] : [] };
+    }) as unknown as DbTx;
+    await publishClaimFact(tx, 'repo', source, [peer], [], claimChange(undefined, source));
+    expect(writes[1]).toContain('peer');
+    expect(writes[0]).toContainEqual(expect.stringContaining('"matchesIncomplete":true'));
+  },
+);
+
+it('skips growth when the only added component no longer resolves', async () => {
+  const source = { ...before, taskId: 'source', userId: 'owner' };
+  const writes: unknown[][] = [];
+  const tx = drizzle(async (query, params) => {
+    if (query.startsWith('insert')) writes.push(params);
+    return { rows: [] };
+  }) as unknown as DbTx;
+  const previous = { ...before, componentIds: [] };
+  await publishClaimFact(tx, 'repo', source, [], [], claimChange(previous, source));
+  expect(writes).toEqual([]);
+  const mixed = { ...source, actualFiles: ['new.ts'] };
+  await publishClaimFact(tx, 'repo', mixed, [], [], claimChange(previous, mixed));
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContainEqual(expect.stringContaining('"paths":["new.ts"]'));
+});

@@ -95,6 +95,7 @@ export function matchFact(
   return {
     paths: claimOverlap(subjects.paths, [...peer.expectedFiles, ...peer.actualFiles], hotspots),
     componentIds: subjects.componentIds.filter((id) => ids.has(id) && names.has(id)),
+    matchesIncomplete: peer.expectedFilesTruncated || peer.actualFilesTruncated,
   };
 }
 
@@ -132,12 +133,11 @@ async function publish(
   repositoryId: string,
   source: Omit<Party, 'claimedAt'> & { claimedAt: string | null },
   kind: Fact,
-  subjects: Subjects,
+  data: ReturnType<typeof boundFactSubjects>,
   names: Map<string, string>,
   addresses: Address[],
   parkId?: string,
 ) {
-  const data = boundFactSubjects(subjects, names);
   const deliveries = addresses.map((address) => {
     const subset = boundFactSubjects(address, names);
     if (subset.matchesIncomplete) data.matchesIncomplete = true;
@@ -219,13 +219,15 @@ export async function publishClaimProceed(
     if (holder?.claimedAt === group.claimedAt && group.taskId !== taskId)
       addresses.push({ ...holder, paths: group.paths, componentIds: [] });
   }
+  const names = new Map<string, string>();
+  const paths = normalizeClaimPaths(grouped.flatMap((g) => g.paths));
   await publish(
     tx,
     repositoryId,
     { taskId, userId, claimedAt: claim?.claimedAt ?? null },
     'proceeded',
-    { paths: normalizeClaimPaths(grouped.flatMap((g) => g.paths)), componentIds: [] },
-    new Map(),
+    boundFactSubjects({ paths, componentIds: [] }, names),
+    names,
     addresses,
     parkId,
   );
@@ -315,6 +317,9 @@ export async function publishClaimFact(
       );
     for (const row of rows) names.set(row.id, row.title);
   }
+  const data = boundFactSubjects(subjects, names);
+  if (!release && change.kind === 'grown' && !data.paths.length && !data.componentIds.length)
+    return;
   // An unresolved edge can outlive a cancelled park. Only the live peer query
   // can supply the receiving task and tenure, even when its scope has moved.
   const waiterPaths = new Map<string, string[]>();
@@ -346,14 +351,6 @@ export async function publishClaimFact(
     if (paths || match.paths.length || match.componentIds.length)
       addresses.push({ ...peer, ...match });
   }
-  await publish(
-    tx,
-    repositoryId,
-    source,
-    release ? change : change.kind,
-    subjects,
-    names,
-    addresses,
-  );
+  await publish(tx, repositoryId, source, release ? change : change.kind, data, names, addresses);
   if (!release) await linkEarlierClaims(tx, repositoryId, source, addresses, names);
 }
