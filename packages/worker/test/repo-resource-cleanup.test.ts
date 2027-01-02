@@ -190,6 +190,27 @@ describe('repository resource cleanup', () => {
       return fake;
     }
 
+    it.each(['repository', 'task'] as const)(
+      'removes the workspace but retains the row after a %s volume-only failure',
+      async (kind) => {
+        const fake = withRows();
+        const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, 'owner', `volume-${kind}`);
+        mkdirSync(storagePath, { recursive: true });
+        if (kind === 'repository') h.killRepoIde.mockResolvedValueOnce(false);
+        else
+          h.killTaskIde.mockImplementationOnce(async (_id, _db, options) => {
+            options.onVolumeFailure();
+            return 0;
+          });
+        const payload = { storagePath, cleanupId: ROW, envTemplateIds: [] };
+        await cleanup(payload);
+        expect(existsSync(storagePath)).toBe(false);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+        await cleanup(payload);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+      },
+    );
+
     it.each(['ddev', 'app', 'editor'] as const)(
       'keeps the workspace and row after an ordinary %s teardown failure, then retries',
       async (kind) => {

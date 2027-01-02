@@ -5721,6 +5721,7 @@ async function handleCleanupRepoResources(
 ): Promise<void> {
   let firstProbeError: RunnerProbeError | undefined;
   let editorCleanupFailed = false;
+  let editorContainerCleanupFailed = false;
   let runnerCleanupFailed = false;
   let workspaceCleanupFailed = false;
   async function cleanupRunner(taskId: string, kill: (id: string) => Promise<number>) {
@@ -5750,6 +5751,7 @@ async function handleCleanupRepoResources(
         { ...safeErrorDetails(err), repositoryId, taskId },
         'repo-cleanup: editor teardown failed',
       );
+      editorContainerCleanupFailed = true;
       if (err instanceof RunnerProbeError) {
         // Keep this session for retry without delaying unrelated cleanup.
         firstProbeError ??= err;
@@ -5822,7 +5824,7 @@ async function handleCleanupRepoResources(
     ? splitRepoStoragePath(WORKER_REPO_STORAGE_ROOT, payload.storagePath)
     : null;
   // A task editor can still mount a subtree even after the repository editor is gone.
-  if (workspace && !firstProbeError && !editorCleanupFailed && !runnerCleanupFailed) {
+  if (workspace && !firstProbeError && !editorContainerCleanupFailed && !runnerCleanupFailed) {
     // The USER directory is the anchor: it and the storage root above it are the worker's own,
     // while the repository directory below it is a tree sandboxed agents write.
     await removeNoFollow(workspace.anchor, workspace.rel, {
