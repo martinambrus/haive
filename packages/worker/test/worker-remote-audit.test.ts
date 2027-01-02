@@ -407,8 +407,7 @@ describe('Fix-1 approval and lock controls', () => {
   it('refuses an origin changed after the form without persisting or using credentials', async () => {
     const s = setup();
     h.origin = 'https://changed.example/repo.git';
-    expect(await s.apply(true, URL, CREDENTIAL, URL)).toMatchObject({
-      pushed: false,
+    await expect(s.apply(true, URL, CREDENTIAL, URL)).rejects.toMatchObject({
       message: expect.stringMatching(/does not match.*Retry.*current values/),
     });
     expect(s.repo()).toMatchObject({ remoteUrl: null, credentialsSecretId: null });
@@ -453,9 +452,7 @@ describe('gate 4 preserves saved repository settings', () => {
   it('refuses a typed URL over a saved remote without changing git or repository state', async () => {
     const s = setup('https://saved.example/repo.git');
     const before = { ...s.repo() };
-    const result = await s.apply();
-    expect(result).toMatchObject({
-      pushed: false,
+    await expect(s.apply()).rejects.toMatchObject({
       message: expect.stringContaining('Change remote on the Repositories page (/repos)'),
     });
     expectNoPushOrWrite(s, before);
@@ -465,9 +462,7 @@ describe('gate 4 preserves saved repository settings', () => {
     const s = setup();
     s.fake.patch(schema.repositories, REPO, { credentialsSecretId: 'saved-credential' });
     const before = { ...s.repo() };
-    const result = await s.apply();
-    expect(result).toMatchObject({
-      pushed: false,
+    await expect(s.apply()).rejects.toMatchObject({
       message: expect.stringContaining('Change remote on the Repositories page (/repos)'),
     });
     expectNoPushOrWrite(s, before);
@@ -512,8 +507,7 @@ describe('gate 4 preserves saved repository settings', () => {
       };
       const s = setup(null, false, false, () => s.fake.patch(schema.repositories, REPO, saved));
       const before = { ...s.repo(), ...saved };
-      expect(await s.apply()).toMatchObject({
-        pushed: false,
+      await expect(s.apply()).rejects.toMatchObject({
         message: expect.stringContaining('Change remote on the Repositories page (/repos)'),
       });
       expectNoPushOrWrite(s, before);
@@ -556,8 +550,7 @@ describe('gate 4 saved-value submissions', () => {
       formValues: snapshot.formValues,
     });
     h.origin = URL;
-    expect(await s.apply(true, URL, CREDENTIAL, approved, snapshot)).toMatchObject({
-      pushed: false,
+    await expect(s.apply(true, URL, CREDENTIAL, approved, snapshot)).rejects.toMatchObject({
       message: expect.stringMatching(/does not match.*Retry.*current values/),
     });
     expect(h.push).not.toHaveBeenCalled();
@@ -635,13 +628,12 @@ describe('gate 4 saved-value submissions', () => {
       if (!submitted.success) throw new Error('Expected the note-only form to validate');
       h.origin = URL;
       if (!atLock) relink();
-      const result = await s.apply(atLock, URL, CREDENTIAL, detected.originUrl, {
-        detected,
-        formValues: submitted.data,
-      });
-      expect(result).toMatchObject({
-        pushed: false,
-        remote: null,
+      await expect(
+        s.apply(atLock, URL, CREDENTIAL, detected.originUrl, {
+          detected,
+          formValues: submitted.data,
+        }),
+      ).rejects.toMatchObject({
         message: expect.stringMatching(/credential does not match.*Retry.*current values/),
       });
       expect(h.push).not.toHaveBeenCalled();
@@ -682,8 +674,7 @@ describe('gate 4 saved-value submissions', () => {
     s.fake.patch(schema.repositories, REPO, { credentialsSecretId: 'saved-credential' });
     h.origin = URL;
     const before = { ...s.repo() };
-    expect(await s.apply(true)).toMatchObject({
-      pushed: false,
+    await expect(s.apply(true)).rejects.toMatchObject({
       message: expect.stringContaining('Change remote on the Repositories page (/repos)'),
     });
     expect(s.repo()).toEqual(before);
@@ -742,12 +733,12 @@ describe.each([false, true])('gate 4 destination approval (atLock=%s)', (atLock)
     s.fake.patch(schema.repositories, REPO, { credentialsSecretId: credentialId });
     h.origin = approved;
     if (!atLock) bind();
-    const result = await s.apply(hasOrigin, approved, credentialId, detected.originUrl, {
-      detected,
-      formValues: submitted.data,
-    });
-    expect(result.pushed).toBe(false);
-    expect(result.message).toMatch(/does not match.*Retry.*current values/);
+    await expect(
+      s.apply(hasOrigin, approved, credentialId, detected.originUrl, {
+        detected,
+        formValues: submitted.data,
+      }),
+    ).rejects.toThrow(/does not match.*Retry.*current values/);
     expect(h.trace.includes('lock no key update')).toBe(atLock);
     expect(h.trace).not.toContain('row update');
     expect(s.audits()).toEqual([]);
@@ -817,15 +808,15 @@ describe.each(['bound', 'bound at lock', 'repair at lock'])(
       const s = setup(atLock ? null : approved, false, false, atLock ? configure : undefined);
       h.origin = approved;
       if (!atLock) configure();
-      const result = await s.apply(true, approved, credentialId, approved, {
+      const result = s.apply(true, approved, credentialId, approved, {
         formValues: { push: true, credentialId },
         detected: { savedRemoteUrl: atLock ? null : approved },
       });
-      expect(result.pushed).toBe(push);
+      if (push) await expect(result).resolves.toMatchObject({ pushed: true });
+      else await expect(result).rejects.toThrow(/does not match.*Retry.*current values/);
       expect(h.push).toHaveBeenCalledTimes(push ? 1 : 0);
       expect(h.trace.includes('lock no key update')).toBe(atLock);
       expect(h.read).toHaveBeenCalledTimes(atLock ? 4 : 2);
-      if (!push) expect(result.message).toMatch(/does not match.*Retry.*current values/);
       if (!push || route !== 'repair at lock') {
         expect(h.credential).not.toHaveBeenCalled();
         expect(h.trace).not.toContain('row update');
@@ -868,9 +859,9 @@ it('gate 4 effective URLs reject a pushInsteadOf rewrite of a newly added origin
       stderr: '',
     }));
   });
-  const result = await s.apply(false, approved, '');
-  expect(result.pushed).toBe(false);
-  expect(result.message).toMatch(/does not match.*Retry.*current values/);
+  await expect(s.apply(false, approved, '')).rejects.toThrow(
+    /does not match.*Retry.*current values/,
+  );
   expect(h.push).not.toHaveBeenCalled();
   expect(h.origin).toBeNull();
   expect(s.repo().remoteUrl).toBeNull();
@@ -882,12 +873,12 @@ describe('gate 4 snapshot fallbacks never refill cleared slots', () => {
     const approved = `https://x${randomBytes(8).toString('hex')}.test/repo.git`;
     const s = setup();
     h.origin = approved;
-    const result = await s.apply(false, approved, '', null, {
-      detected: { savedRemoteUrl: approved },
-      formValues: { push: true },
-    });
-    expect(result.pushed).toBe(false);
-    expect(result.message).toMatch(/does not match.*Retry.*current values/);
+    await expect(
+      s.apply(false, approved, '', null, {
+        detected: { savedRemoteUrl: approved },
+        formValues: { push: true },
+      }),
+    ).rejects.toThrow(/does not match.*Retry.*current values/);
     expect(s.repo().remoteUrl).toBeNull();
     expect(s.audits()).toEqual([]);
     expect(h.push).not.toHaveBeenCalled();
@@ -925,11 +916,12 @@ describe('gate 4 snapshot fallbacks never refill cleared slots', () => {
       const submitted = validateFormValues(form, { push: true });
       expect(submitted.success).toBe(true);
       if (!submitted.success) throw new Error('Expected the note-only form to validate');
-      const result = await s.apply(hasOrigin, URL, CREDENTIAL, h.origin, {
-        formValues: submitted.data,
-        detected,
-      });
-      expect(result).toMatchObject({ pushed: false });
+      await expect(
+        s.apply(hasOrigin, URL, CREDENTIAL, h.origin, {
+          formValues: submitted.data,
+          detected,
+        }),
+      ).rejects.toThrow(/does not match.*Retry.*current values/);
       expect(s.repo()).toEqual(before);
       expect(s.audits()).toEqual([]);
       expect(h.ensure).not.toHaveBeenCalled();

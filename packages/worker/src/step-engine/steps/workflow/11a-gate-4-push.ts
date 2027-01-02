@@ -553,6 +553,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const detected = args.detected;
 
     if (detected.originError) {
+      if (values.push) throw new Error(detected.originError);
       return {
         pushed: false,
         remote: null,
@@ -579,7 +580,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       liveOrigin = await readPushOrigin(workspace);
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
-      return { pushed: false, remote: null, branch, message: err.message };
+      throw new Error(err.message);
     }
     const hasOrigin = liveOrigin !== null;
     // A newly configured origin cannot supply the address the person approved.
@@ -629,15 +630,11 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         },
       );
       if (accepted !== true)
-        return {
-          pushed: false,
-          remote: null,
-          branch,
-          message:
-            accepted === 'conflict'
-              ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
-              : 'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.',
-        };
+        throw new Error(
+          accepted === 'conflict'
+            ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
+            : 'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.',
+        );
     } else if (!hasOrigin) {
       if (credentialId) await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);
       await ensureOrigin(workspace, remoteUrl!);
@@ -661,7 +658,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       });
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
-      return { pushed: false, remote: null, branch, message: err.message };
+      throw new Error(err.message);
     }
     ctx.logger.info({ branch, remote: 'origin' }, 'workflow push finalised');
     return { pushed: true, remote: 'origin', branch, message: `pushed ${branch} to origin` };

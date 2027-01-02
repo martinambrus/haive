@@ -13,6 +13,7 @@ vi.mock('../../../repo/git-push.js', async (original) => ({
   ...h,
 }));
 import { gitRemoteUrlSchema } from '@haive/shared/schemas';
+import { OriginUrlError } from '../../../repo/git-push.js';
 import { gate4PushStep } from './11a-gate-4-push.js';
 import type { StepContext } from '../../step-definition.js';
 const detected = {
@@ -89,4 +90,65 @@ it('explains that a withheld checkout origin cannot be saved', () => {
   const text = JSON.stringify(form);
   expect(text).toMatch(/will not save.*address.*credential/i);
   expect(text).not.toContain('this push also saves');
+});
+
+describe('requested push refusals fail while declined pushes still complete', () => {
+  it('rejects a detected origin error with its original message', async () => {
+    const originError = new OriginUrlError('git://example.test/repo.git').message;
+    await expect(
+      apply({ ...detected, originError } as typeof detected, { push: true }),
+    ).rejects.toThrow(originError);
+    expect(h.pushBranch).not.toHaveBeenCalled();
+  });
+
+  it.each([false, undefined])('returns a detected origin error when push is %s', async (push) => {
+    const originError = new OriginUrlError('git://example.test/repo.git').message;
+    await expect(apply({ ...detected, originError } as typeof detected, { push })).resolves.toEqual(
+      { pushed: false, remote: null, branch: 'main', message: originError },
+    );
+    expect(h.getOriginIdentities).not.toHaveBeenCalled();
+    expect(h.pushBranch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unusable live origin with its original message', async () => {
+    const error = new OriginUrlError('git://example.test/repo.git');
+    h.getOriginIdentities.mockRejectedValueOnce(error);
+    await expect(apply(detected, { push: true })).rejects.toThrow(error.message);
+    expect(h.pushBranch).not.toHaveBeenCalled();
+  });
+
+  it.each([new OriginUrlError('git://example.test/repo.git'), new Error('push rejected')])(
+    'rejects a push transport refusal: %s',
+    async (error) => {
+      h.getOriginIdentities.mockResolvedValue({
+        identities: ['https://example.test/repo.git'],
+        withheld: false,
+      });
+      h.pushBranch.mockRejectedValueOnce(error);
+      await expect(apply({ ...detected, hasOrigin: true }, { push: true })).rejects.toThrow(
+        error.message,
+      );
+      expect(h.pushBranch).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('returns push skipped without reading the origin', async () => {
+    await expect(apply(detected, { push: false })).resolves.toEqual({
+      pushed: false,
+      remote: null,
+      branch: 'main',
+      message: 'push skipped',
+    });
+    expect(h.getOriginIdentities).not.toHaveBeenCalled();
+  });
+
+  it('returns no git repo for a requested push without git', async () => {
+    await expect(apply({ ...detected, hasGit: false }, { push: true })).resolves.toEqual({
+      pushed: false,
+      remote: null,
+      branch: null,
+      message: 'no git repo',
+    });
+    expect(h.getOriginIdentities).not.toHaveBeenCalled();
+  });
 });
