@@ -3,6 +3,8 @@ vi.mock('../src/step-engine/steps/workflow/_fix-attempts.js', async (original) =
   finalizeAttempts: async () => {},
 }));
 import { describe, expect, it, vi } from 'vitest';
+import { scrubWorkerErrorPaths } from '../src/repo/stored-error.js';
+import { HOST_REPO_ROOT, WORKER_REPO_STORAGE_ROOT } from '../src/repo/worktree-git-boundary.js';
 import type { Database } from '@haive/database';
 import { fencedLines, scanFences } from '@haive/shared/markdown-fences';
 import {
@@ -214,6 +216,43 @@ function params(db: Database, step: StepDefinition, round: number): AdvanceStepP
     round,
   };
 }
+
+describe('fix-loop gate diagnosis storage paths', () => {
+  it.each([false, true])('scrubs both gates before excerpting (person=%s)', (person) => {
+    const diagnosis = `open "${HOST_REPO_ROOT}/private repo/file.ts" and ${WORKER_REPO_STORAGE_ROOT}/user/repo/file.ts:42; fix src/app.ts:17; see /etc/nginx/site.conf:5`;
+    const stored = scrubWorkerErrorPaths(diagnosis);
+    const cap = buildFixLoopEscalationSchema('08c-code-review', diagnosis, 5, undefined, person);
+    const oscillation = buildOscillationEscalationSchema(
+      '08c-code-review',
+      '07b-phase-4-validate',
+      diagnosis,
+      diagnosis,
+      undefined,
+      undefined,
+      { a: person, b: person },
+    );
+    const bodies = [
+      cap.infoSections![0]!.body,
+      ...oscillation.infoSections!.slice(0, 2).map((s) => s.body),
+    ];
+    for (const body of bodies) {
+      expect(body).toBe(excerptDiagnosis(stored, 1500, person));
+      expect(body).toContain('src/app.ts:17');
+      expect(body).toContain('/etc/nginx/site.conf:5');
+      expect(body).not.toContain(HOST_REPO_ROOT);
+      expect(body).not.toContain(WORKER_REPO_STORAGE_ROOT);
+    }
+  });
+
+  it('scrubs a long quoted storage path before the display budget can cut its closing quote', () => {
+    const diagnosis = `open "${HOST_REPO_ROOT}/${'private '.repeat(400)}file.ts"; fix src/app.ts:17`;
+    const shown = buildFixLoopEscalationSchema('08c-code-review', diagnosis, 5).infoSections![0]!
+      .body;
+    expect(shown).toBe(excerptDiagnosis(scrubWorkerErrorPaths(diagnosis), 1500, false));
+    expect(shown).toContain('src/app.ts:17');
+    expect(shown).not.toContain('private');
+  });
+});
 
 describe('fix-loop engine', () => {
   it('returns loop_back when a fixLoop step finds a blocking defect', async () => {
@@ -2004,6 +2043,24 @@ describe('fix-loop guidance', () => {
       sourceStepId: '07c-ddev-reconcile',
       round: 2,
     };
+
+    it.each(['08c-code-review', FIX_LOOP_GATE_SOURCE])(
+      'scrubs storage paths at the event boundary for %s and preserves repair context',
+      async (sourceStepId) => {
+        const diagnosis = `open ${WORKER_REPO_STORAGE_ROOT}/user/repo/file.ts:42 and "${HOST_REPO_ROOT}/private repo/file.ts"; fix src/app.ts:17 and .ddev/config.yaml; see /etc/nginx/site.conf:5 and /mnt/ddev_config/web-entrypoint.d/start.sh`;
+        const req = { ...request, sourceStepId, diagnosis };
+        const payload = await recorded(req);
+        const stored = scrubWorkerErrorPaths(diagnosis);
+        expect(stored).not.toBe(diagnosis);
+        expect(payload.diagnosis).toBe(stored);
+        expect(payload.diagnosis).toContain('src/app.ts:17 and .ddev/config.yaml');
+        expect(payload.diagnosis).toContain('/etc/nginx/site.conf:5');
+        expect(payload.diagnosis).toContain('/mnt/ddev_config/web-entrypoint.d/start.sh');
+        expect(payload.fingerprintV2).toBe(fixLoopFingerprint(sourceStepId, diagnosis));
+        expect(req.diagnosis).toBe(diagnosis);
+        expect((await recorded({ ...req, diagnosis: stored })).diagnosis).toBe(stored);
+      },
+    );
 
     it('stores the guidance beside the diagnosis only when it has some', async () => {
       expect(await recorded({ ...request, guidance: GUIDANCE })).toMatchObject({

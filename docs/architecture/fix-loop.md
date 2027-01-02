@@ -28,6 +28,7 @@ re-enters at `FIX_LOOP_TARGET_STEP_ID` (`_fix-loop.ts`), which is `07-phase-2-im
 is HARDCODED. Nine steps emit one (07b, 07c, 08, 08a, 08b, 08c, 08d2, 09), and 07 is the only
 reader of `loadFixLoopDiagnosis`, so a round in which 07 does not run is a round in which
 nobody reads the defect.
+`recordFixLoopRequest` and both escalation gate builders scrub worker storage paths through `scrubWorkerErrorPaths`, preserving relative and container repair paths.
 
 A task pin may name a module step as the fix target instead (see Task types); every gate admits it when the step is a capable module step on a static pinned run list. The router then resolves that step in place of 07 and fails the
 task before any reset when it is unregistered, is not a module step declaring the pinned
