@@ -155,3 +155,12 @@ it.each([
     await shim.restore();
   }
 });
+
+it('offers only terminal resolution for a typed divergence when the detected base has no merge', async () => {
+  const { local, apply, advance } = await checkout(true);
+  await git(local, 'update-ref', branch, 'HEAD');
+  await advance();
+  const result = await apply();
+  expect(result.reason).toMatch(/release.*diverged.*repository terminal/i);
+  expect(result.reason).not.toMatch(/AI-assisted merge/);
+});

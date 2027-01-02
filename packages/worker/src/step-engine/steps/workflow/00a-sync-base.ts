@@ -114,7 +114,7 @@ async function fastForward(
 async function syncTypedBase(
   ctx: StepContext,
   base: string,
-  detected: string,
+  detected: SyncBaseDetect,
   repositoryId: string | null,
 ): Promise<SyncBaseApply> {
   const skipped = (reason: string, behindBy = 0): SyncBaseApply => ({
@@ -151,8 +151,11 @@ async function syncTypedBase(
   if (counts.compareError)
     return skipped(`could not compare ${base} with origin/${base}: ${counts.compareError}`);
   if (counts.diverged) {
+    const guidance = detected.diverged
+      ? `Keep ${detected.baseBranch} to use the AI-assisted merge, or resolve ${base} in the repository terminal.`
+      : `Resolve ${base} in the repository terminal.`;
     return skipped(
-      `${base} has diverged from origin/${base}. Haive does not merge a typed base. Keep ${detected} to use the AI-assisted merge, or resolve ${base} in the repository terminal.`,
+      `${base} has diverged from origin/${base}. Haive does not merge a typed base. ${guidance}`,
       counts.behindBy,
     );
   }
@@ -419,8 +422,7 @@ async function syncChosenBase(
   if (!d.hasOrigin) {
     return { synced: false, base, strategy: 'skipped', behindBy: 0, reason: 'no origin remote' };
   }
-  if (d.baseBranch && base !== d.baseBranch)
-    return syncTypedBase(ctx, base, d.baseBranch, repositoryId);
+  if (base !== d.baseBranch) return syncTypedBase(ctx, base, d, repositoryId);
   if (!d.fetchOk) {
     return {
       synced: false,
