@@ -53,6 +53,8 @@ export const writerRoleSchema = z.enum([
   'dag_coder',
   'dag_coder_repair',
   'dag_merge_fixer',
+  'merge_fixer',
+  'base_sync_fixer',
   'read_only',
   'unclassified',
 ]);

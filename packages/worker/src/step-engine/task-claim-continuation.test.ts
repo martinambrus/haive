@@ -15,8 +15,10 @@ vi.mock('@haive/shared/task-claims', async (original) => ({
 it.each([
   [null, "Retry once the task's runtime is ready."],
   [new Date(), 'Retry after restoring the provider.'],
+  ['reservation', 'purpose'],
 ] as const)('journals the exhausted revisit hold for startedAt %s', async (startedAt, guidance) => {
   const repositoryId = randomUUID();
+  const providerId = randomUUID();
   const taskId = randomUUID();
   const parkId = randomUUID();
   const invocation = {
@@ -73,21 +75,44 @@ it.each([
       baseBranch: null,
       applied: false,
       revisit: {
-        invocationId: invocation.id,
-        enqueued: true,
+        invocationId: startedAt === 'reservation' ? null : invocation.id,
+        enqueued: startedAt !== 'reservation',
         payload: null,
         decision: null,
         failure: null,
       },
     },
   };
+  let inTransaction = false;
+  const purposeRows: any[] = [];
   const db = {
     query: {
       taskClaimParks: { findFirst: async () => park },
-      taskSteps: { findFirst: async () => planner },
+      taskSteps: {
+        findFirst: async (opts: any) =>
+          startedAt === 'reservation' && !opts.columns && !opts.orderBy ? step : planner,
+      },
+      tasks: { findFirst: async () => ({ userId: 'owner' }) },
+      taskClaims: { findFirst: async () => ({}) },
       cliInvocations: { findFirst: async () => invocation },
     },
-    transaction: (work: (tx: unknown) => unknown) => work(db),
+    transaction: async (work: (tx: unknown) => unknown) => {
+      inTransaction = true;
+      try {
+        return await work(db);
+      } finally {
+        inTransaction = false;
+      }
+    },
+    insert: (table: unknown) => ({
+      values: (row: any) => {
+        if (table === schema.taskEvents) {
+          expect(inTransaction).toBe(false);
+          purposeRows.push(row);
+        }
+        return { onConflictDoNothing: async () => {} };
+      },
+    }),
     execute: vi.fn(),
     select: () => ({
       from: () => ({
@@ -110,20 +135,59 @@ it.each([
   const ctx = {
     db,
     taskId,
+    userId: randomUUID(),
+    logger: { warn: vi.fn() },
     taskStepId: step.id,
     round: 0,
     rerunGeneration: 0,
     epoch: 0,
     throwIfCancelled: vi.fn(),
   } as unknown as StepContext;
+  const stop = new Error('committed reservation');
   const advance = () =>
     advanceClaimContinuation(
       ctx,
       parkId,
       [],
-      { providers: [], deps: {} } as unknown as AdvanceStepParams,
-      { revisitRetryLimit: 0 },
+      {
+        providers: [],
+        deps: {},
+        stepDef: { metadata: { id: '07-phase-2-implement' } },
+      } as unknown as AdvanceStepParams,
+      {
+        revisitRetryLimit: 0,
+        prepareRevisit: async () => ({
+          providerId,
+          effort: null,
+          assignedAgentIds: [],
+          prompt: 'revisit',
+          spec: {},
+        }),
+        cut: async () => {
+          throw stop;
+        },
+      },
     );
+  if (startedAt === 'reservation') {
+    await expect(advance()).rejects.toBe(stop);
+    expect(purposeRows).toEqual([
+      expect.objectContaining({
+        taskId,
+        taskStepId: step.id,
+        eventType: 'invocation.purpose',
+        payload: expect.objectContaining({
+          invocationId: park.resumeState.revisit.invocationId,
+          taskStepId: step.id,
+          stepId: '07-phase-2-implement',
+          generation: 0,
+          round: 0,
+          role: 'read_only',
+          providerId,
+        }),
+      }),
+    ]);
+    return;
+  }
   const result = await advance();
   expect(result.status).toBe('held');
   expect(result.reason).toContain(guidance);

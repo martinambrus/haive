@@ -78,7 +78,7 @@ export function snapshotWriters(rows: WriterRow[]) {
       parsed.success &&
       parsed.data.invocationId === row.invocationId &&
       parsed.data.taskStepId === row.taskStepId;
-    if (known && parsed.data.role === 'read_only') continue;
+    if (known && ['read_only', 'base_sync_fixer'].includes(parsed.data.role)) continue;
     const purpose: Omit<InvocationPurpose, 'generation'> & { generation: number | null } = known
       ? parsed.data
       : {

@@ -1,3 +1,4 @@
+import { recordInvocationPurpose } from './delivery-writers.js';
 import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import { enqueueReservedInvocation } from './enqueue-reserved-invocation.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1301,7 +1302,7 @@ type FixAgentDispatch =
 
 /** Dispatch one conflict-resolution agent into the merge worktree's sandbox. Mirrors
  *  dispatchMergeFixAgent in dag-executor.ts, `onInserted` included. */
-async function dispatchFixAgent(
+export async function dispatchFixAgent(
   db: Database,
   stepDef: StepDefinition,
   current: TaskStepRow,
@@ -1377,6 +1378,24 @@ async function dispatchFixAgent(
     if (isUniqueViolation(err)) return { kind: 'already_live' };
     throw err;
   }
+  await recordInvocationPurpose(
+    db,
+    params.taskId,
+    {
+      invocationId: invId,
+      taskStepId: current.id,
+      stepId: stepDef.metadata.id,
+      generation: current.rerunGeneration ?? 0,
+      round: current.round,
+      issueId: null,
+      // Only integration mode edits the task branch. Other modes land on the base,
+      // before its fork (00a) or after delivery (cleanup).
+      role: state.mode === 'integration' ? 'merge_fixer' : 'base_sync_fixer',
+      providerId: plan.providerId,
+      cliName: plan.providerName,
+    },
+    logger,
+  );
   await onInserted(invId);
   await enqueueReservedInvocation(db, params.deps!, {
     invocationId: invId,
