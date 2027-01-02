@@ -1,7 +1,7 @@
 import { onChildText } from '../child-output.js';
 import { spawn } from 'node:child_process';
 import { normalizeCliArgsArray, configArgValue, type AutoCompactLever } from '@haive/shared';
-import { providerPlainEnv } from '../secrets/provider-secrets.js';
+import { providerCredentialEnv, providerPlainEnv } from '../secrets/provider-secrets.js';
 import type {
   CliAuthMode,
   CliCommandSpec,
@@ -203,7 +203,11 @@ export abstract class BaseCliAdapter {
 
   protected mergedEnv(provider: CliProviderRecord, opts: InvokeOpts): Record<string, string> {
     const effort = this.resolveEffortEnv(provider, opts);
-    return { ...providerPlainEnv(provider), ...effort, ...(opts.extraEnv ?? {}) };
+    return providerCredentialEnv(provider, {
+      ...providerPlainEnv(provider),
+      ...effort,
+      ...(opts.extraEnv ?? {}),
+    });
   }
 
   /** Resolution order: explicit InvokeOpts.effortLevel wins, then the

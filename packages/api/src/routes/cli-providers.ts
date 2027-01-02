@@ -46,6 +46,7 @@ import {
   envelopeDecrypt,
   isEndpointEnvName,
   providerKeyDestinations,
+  hasMuseCodeDestinationOverride,
   sendsSecretElsewhere,
   updateCliProviderRequestSchema,
   upsertProviderSecret,
@@ -140,7 +141,12 @@ async function lockProviderRow(
   providerId: string,
 ) {
   const [row] = await tx
-    .select({ envVars: schema.cliProviders.envVars })
+    .select({
+      envVars: schema.cliProviders.envVars,
+      cliArgs: schema.cliProviders.cliArgs,
+      networkPolicy: schema.cliProviders.networkPolicy,
+      egressDomains: schema.cliProviders.egressDomains,
+    })
     .from(schema.cliProviders)
     .where(eq(schema.cliProviders.id, providerId))
     .for('update');
@@ -1201,6 +1207,13 @@ cliProviderRoutes.patch('/:id', async (c) => {
           'cli_auth_busy',
         );
       }
+      if (hasMuseCodeDestinationOverride({ ...current, ...updates })) {
+        throw new HttpError(
+          400,
+          'Muse Code endpoint/config overrides are not verified',
+          'muse_code_destination_override',
+        );
+      }
       // A stored key is sent only where it was stored for: moving that needs it typed again,
       // or cleared first.
       if (split) {
@@ -1844,7 +1857,14 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
       const members = setWide ? await lockLoginSet(tx, provider) : [];
       // A save that committed since this request read the row may have moved it: the value was
       // entered for where the row sent then.
-      const { envVars } = await lockProviderRow(tx, providerId);
+      const locked = await lockProviderRow(tx, providerId);
+      const { envVars } = locked;
+      if (hasMuseCodeDestinationOverride({ name: provider.name, ...locked }))
+        throw new HttpError(
+          400,
+          'Muse Code endpoint/config overrides are not verified',
+          'muse_code_destination_override',
+        );
       if (
         sendsSecretElsewhere(
           providerKeyDestinations(provider.name, provider.envVars),

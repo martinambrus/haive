@@ -29,7 +29,13 @@ import { SANDBOX_GID, SANDBOX_UID } from './sandbox-identity.js';
 const log = logger.child({ module: 'login-destinations' });
 
 /** CLIs whose subscription login is a file in their auth volume; the claude family's is a secret. */
-const VOLUME_LOGIN_CLIS: ReadonlySet<string> = new Set(['codex', 'amp', 'antigravity', 'grok']);
+const VOLUME_LOGIN_CLIS: ReadonlySet<string> = new Set([
+  'codex',
+  'amp',
+  'antigravity',
+  'grok',
+  'muse-code',
+]);
 
 export const keepsVolumeLogin = (name: string): boolean => VOLUME_LOGIN_CLIS.has(name);
 

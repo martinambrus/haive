@@ -5,7 +5,11 @@ import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 import { HttpError } from '../context.js';
 
 export function isSignOutSecret(name: string): boolean {
-  return name === 'CLAUDE_CODE_OAUTH_TOKEN' || name === CLAUDE_USAGE_OAUTH_SECRET;
+  return (
+    name === 'CLAUDE_CODE_OAUTH_TOKEN' ||
+    name === CLAUDE_USAGE_OAUTH_SECRET ||
+    name === 'META_API_KEY'
+  );
 }
 
 /** Acquire before opening a transaction or consuming a one-use authorization. */

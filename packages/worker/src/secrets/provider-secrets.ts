@@ -2,6 +2,9 @@ import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   envelopeDecrypt,
+  hasMuseCodeDestinationOverride,
+  CLI_PROVIDER_CATALOG,
+  type CliProviderName,
   isEndpointEnvName,
   loginDestinations,
   providerKeyDestinations,
@@ -29,15 +32,43 @@ export function omitWorkerOnlyEnv(
   );
 }
 
+/** META_API_KEY belongs only to a native API-key row; native rows never receive another CLI's
+ *  authentication variables. Other arbitrary service secrets retain their existing behaviour. */
+export function providerCredentialEnv(
+  provider: { name?: CliProviderName; authMode?: string },
+  env: Record<string, string>,
+): Record<string, string> {
+  const foreign = new Set([
+    ...Object.values(CLI_PROVIDER_CATALOG).map((meta) => meta.apiKeyEnvName),
+    'ANTHROPIC_API_KEY',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CODEX_API_KEY',
+    'GOOGLE_API_KEY',
+  ]);
+  foreign.delete('META_API_KEY');
+  return Object.fromEntries(
+    Object.entries(env).filter(([name]) => {
+      if (name === 'META_API_KEY')
+        return provider.name === 'muse-code' && provider.authMode === 'api_key';
+      return provider.name !== 'muse-code' || !foreign.has(name);
+    }),
+  );
+}
+
 /** A row's plain env for a container: no worker-only name and no login token. A row may hold one
  *  there until the committed secret move removes it, and a CLI gets it only from
  *  resolveProviderSecrets, which keeps it from a row that may not send it. */
 export function providerPlainEnv(provider: {
   envVars?: Record<string, string> | null;
+  name?: CliProviderName;
+  authMode?: string;
 }): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries(omitWorkerOnlyEnv(provider.envVars)).filter(
-      ([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name),
+  return providerCredentialEnv(
+    provider,
+    Object.fromEntries(
+      Object.entries(omitWorkerOnlyEnv(provider.envVars)).filter(
+        ([name]) => !LOGIN_TOKEN_SECRET_NAMES.has(name),
+      ),
     ),
   );
 }
@@ -50,10 +81,16 @@ export async function resolveProviderSecrets(
   const provider = await db.query.cliProviders.findFirst({
     where: eq(schema.cliProviders.id, providerId),
   });
-  const resolved = await storedSecrets(db, providerId, provider?.authMode);
+  if (provider && hasMuseCodeDestinationOverride(provider))
+    throw new Error('Muse Code endpoint/config overrides are not verified');
+  const resolved = providerCredentialEnv(
+    provider ?? {},
+    await storedSecrets(db, providerId, provider?.authMode),
+  );
   // A row an older release saved holds its login in plain env until the committed secret move.
   const plain = provider?.envVars?.[LOGIN_TOKEN];
-  if (provider && provider.authMode !== 'api_key' && plain?.trim()) resolved[LOGIN_TOKEN] ??= plain;
+  if (provider && provider.name !== 'muse-code' && provider.authMode !== 'api_key' && plain?.trim())
+    resolved[LOGIN_TOKEN] ??= plain;
   if (provider?.name !== 'claude-code' || !(LOGIN_TOKEN in resolved)) return resolved;
   if (!(await isStrayLogin(db, provider, resolved))) return resolved;
   delete resolved[LOGIN_TOKEN];

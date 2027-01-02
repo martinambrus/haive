@@ -1,4 +1,9 @@
-import { MUSE_CODE_EFFORT_SCALE, normalizeCliArgsArray } from '@haive/shared';
+import { providerCredentialEnv } from '../secrets/provider-secrets.js';
+import {
+  hasMuseCodeDestinationOverride,
+  MUSE_CODE_EFFORT_SCALE,
+  normalizeCliArgsArray,
+} from '@haive/shared';
 import { BaseCliAdapter, dropArgsAlreadyInBase } from './base-adapter.js';
 import { deliverPrompt, ProviderBuildError } from './prompt-delivery.js';
 import type { CliCommandSpec, CliProviderRecord, InvokeOpts } from './types.js';
@@ -66,6 +71,7 @@ export class MuseCodeAdapter extends BaseCliAdapter {
   readonly supportsPlugins = false;
   readonly defaultAuthMode = 'subscription' as const;
   readonly apiKeyEnvName = 'META_API_KEY';
+  override readonly defaultEgressDomains = ['auth.meta.com'];
   readonly defaultModel = 'muse-spark-1.2';
   readonly rulesFile = 'AGENTS.md';
   readonly rulesFileMode = 'native' as const;
@@ -86,7 +92,17 @@ export class MuseCodeAdapter extends BaseCliAdapter {
         'Muse Code cannot enforce bounded tool or transport policies yet',
       );
     }
-    const env = this.mergedEnv(provider, opts);
+    if (
+      hasMuseCodeDestinationOverride({
+        ...provider,
+        envVars: { ...provider.envVars, ...opts.extraEnv },
+      })
+    )
+      throw new ProviderBuildError(
+        this.providerName,
+        'Muse Code endpoint/config overrides are not verified',
+      );
+    const env = providerCredentialEnv(provider, this.mergedEnv(provider, opts));
     const effort = this.resolveEffortLevel(provider, opts);
     if (effort === null)
       throw new ProviderBuildError(this.providerName, 'Unsupported Muse Code effort level');

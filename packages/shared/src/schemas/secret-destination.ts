@@ -1,3 +1,4 @@
+import { normalizeCliArgsArray } from '../utils/shell-tokenize.js';
 import { isInStackOllamaBaseUrl } from '../cli-providers/ollama.js';
 import { isEndpointEnvName } from '../constants/secret-env.js';
 import type { CliProviderName } from '../types/index.js';
@@ -52,6 +53,8 @@ const VENDOR_ENDPOINTS: Partial<
 > = {
   'claude-code': { env: ['ANTHROPIC_BASE_URL'], url: ANTHROPIC_API },
   zai: { env: ['Z_AI_API_URL', 'ANTHROPIC_BASE_URL'], url: 'https://api.z.ai', skipBlank: true },
+  // No native endpoint variable/default URL is confirmed; keep its destination symbolic.
+  'muse-code': { env: [], url: 'default' },
   muse: { env: ['ANTHROPIC_BASE_URL'], url: 'https://api.meta.ai', blank: ANTHROPIC_API },
   openrouter: { env: ['ANTHROPIC_BASE_URL'], url: 'https://openrouter.ai', blank: ANTHROPIC_API },
   ollama: { env: ['ANTHROPIC_BASE_URL'], url: 'https://ollama.com', blank: ANTHROPIC_API },
@@ -100,4 +103,27 @@ export function loginDestinations(
 ): string[] {
   const issuer = name === 'amp' ? [] : providerKeyDestinations(name, {});
   return [...new Set([...rowDestinations, ...issuer])].sort();
+}
+
+/** Native endpoint settings/env precedence is unmeasured. Refuse alternate carriers before a key
+ *  or file login is acquired rather than letting an argument bypass the row's destination check. */
+export function hasMuseCodeDestinationOverride(row: {
+  name: CliProviderName;
+  envVars?: Record<string, string> | null;
+  cliArgs?: readonly string[] | null;
+  networkPolicy?: { mode: string; domains: string[]; ips: string[] } | null;
+  egressDomains?: readonly string[] | null;
+}): boolean {
+  if (row.name !== 'muse-code') return false;
+  if (row.networkPolicy?.mode === 'full' || row.networkPolicy?.ips.length) return true;
+  if (
+    [...(row.networkPolicy?.domains ?? []), ...(row.egressDomains ?? [])].some(
+      (host) => host !== 'auth.meta.com',
+    )
+  )
+    return true;
+  if (Object.keys(row.envVars ?? {}).some(isEndpointEnvName)) return true;
+  return normalizeCliArgsArray(row.cliArgs ?? []).some((arg) =>
+    /^(?:--base-url|--config|--provider|--preset)(?:=|$)|^-c/.test(arg),
+  );
 }
