@@ -1532,6 +1532,15 @@ async function topicRouting(
       return null;
     }
     if (symbols === 'failed') return symbols;
+    // The form may see only a staged path. A later successful read cannot grant
+    // permission to share a topic the person reviewed as local.
+    if (!e.sections?.length) {
+      ctx.logger.warn(
+        { taskStepId: ctx.taskStepId, entryId: e.id },
+        'kb: could not read the staged body for the global check, keeping the topic local',
+      );
+      return 'failed';
+    }
     const description = typeof e.description === 'string' ? e.description : undefined;
     const sectionsText = [
       ...(description ? [description] : []),
@@ -2019,7 +2028,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const notBefore = entries.some((e) => e.bodyPath)
       ? await loadRunStartedAt(ctx.db, ctx.taskStepId)
       : undefined;
-    const { promotionFacets, failed, scanFailed } = await topicRouting(
+    const { promotionFacets, failed } = await topicRouting(
       ctx,
       detected,
       entries.some(isGlobalCandidate),
@@ -2031,13 +2040,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         resolved: [topic],
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
-      // A body missing now may be available by apply. It cannot bypass the failed scan.
-      if (!topic && scanFailed && isGlobalCandidate(entry)) {
-        globalTopics.push('failed');
-        continue;
-      }
       // A malformed suggestion must not prevent review of its siblings.
-      const facets = topic ? await promotionFacets(topic).catch(failed) : null;
+      const facets = await promotionFacets(topic ?? entry).catch(failed);
       globalTopics.push(facets === 'failed' ? facets : !!facets);
     }
     detected.__sectionCounts = counts;

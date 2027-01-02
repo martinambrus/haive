@@ -215,6 +215,25 @@ describe('08 global entries and descriptions', () => {
     expect(out.removedPaths).toBeUndefined();
   });
 
+  it('keeps a staged topic local if its body was unreadable only at form time', async () => {
+    const snapshot = { ...detected };
+    const bodyPath = '.haive/kb-draft/rule.md';
+    const output = { entries: [entry({ sections: undefined, bodyPath })] };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const form = knowledgeAcquisitionStep.form!(ctx(), snapshot, output)!;
+    expect.soft(snapshot.__globalTopics).toEqual(['failed']);
+    expect.soft(form.fields[0]).toMatchObject({
+      options: [{ label: expect.stringMatching(/check.*could not.*this repository.*only/i) }],
+    });
+
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse an external SVG.\n');
+    const out = await apply(output, {}, ctx(), structuredClone(snapshot));
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written).toMatchObject([{ id: 'no-inline-svg', source: 'llm' }]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Use an external SVG.');
+  });
+
   it('keeps a failed form check local even after recovery and a missing earlier body', async () => {
     const context = ctx();
     const warn = vi.spyOn(context.logger, 'warn');
