@@ -223,7 +223,19 @@ it.each([
   vi.stubEnv('HAIVE_REPO', repo);
   const result = await post();
   expect(result.status).toBe(400);
-  expect(await result.json()).toEqual({ error: 'HAIVE_REPO must be owner/name' });
+  expect(await result.json()).toEqual({
+    error: `Invalid HAIVE_REPO ${JSON.stringify(repo)}. Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.`,
+  });
+  expect(h.insert).not.toHaveBeenCalled();
+  expect(h.spawn).not.toHaveBeenCalled();
+});
+it('bounds the invalid repository value without truncating the repair instructions', async () => {
+  vi.stubEnv('HAIVE_REPO', 'a'.repeat(120) + '/bad/path');
+  const result = await post();
+  expect(result.status).toBe(400);
+  expect(await result.json()).toEqual({
+    error: `Invalid HAIVE_REPO "${'a'.repeat(120)}…". Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.`,
+  });
   expect(h.insert).not.toHaveBeenCalled();
   expect(h.spawn).not.toHaveBeenCalled();
 });

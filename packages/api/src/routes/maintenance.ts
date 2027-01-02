@@ -489,7 +489,11 @@ function manifestUrl(version: string): string {
     parts.length !== 2 ||
     parts.some((part) => part === '.' || part === '..' || !/^[A-Za-z0-9_.-]+$/.test(part))
   ) {
-    throw new HttpError(400, 'HAIVE_REPO must be owner/name');
+    const preview = repo.length > 120 ? repo.slice(0, 120) + '…' : repo;
+    throw new HttpError(
+      400,
+      `Invalid HAIVE_REPO ${JSON.stringify(preview)}. Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.`,
+    );
   }
   return `https://github.com/${repo}/releases/download/v${version}/release.json`;
 }
