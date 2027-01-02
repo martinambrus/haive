@@ -374,6 +374,12 @@ async function pruneKbDrafts(
   }
 }
 
+interface DraftKeepResult {
+  kept: string | null;
+  skipped: { name: string; reason: 'size limit' | 'copy failed' }[];
+  incompleteListing: boolean;
+}
+
 /** The worker can replay this reply until the step is recorded. Leave staging intact
  * for that replay. The next dispatch empties it before the agent writes again. */
 export async function keepKbDrafts(
@@ -382,10 +388,10 @@ export async function keepKbDrafts(
   paths: ReadonlySet<string | undefined>,
   logger: DraftLogger,
   { maxFileBytes = KB_BODY_MAX_BYTES, maxTotalBytes = KB_KEEP_MAX_BYTES } = {},
-): Promise<{ kept: string | null; skipped: string[] }> {
-  const skipped: string[] = [];
+): Promise<DraftKeepResult> {
+  const result: DraftKeepResult = { kept: null, skipped: [], incompleteListing: false };
   if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) {
-    return { kept: null, skipped };
+    return result;
   }
   const owner = await repositoryOwner(repoPath);
   // An initial onboarding commit stages the whole tree, including both copies.
@@ -404,48 +410,60 @@ export async function keepKbDrafts(
       const { rel, size } = await resolveStagedRel(repoPath, declared);
       files.set(rel, size);
     } catch (err) {
-      if (!(err instanceof KbBodyPathError) && !isPathContainmentError(err)) throw err;
+      logger.warn(safeErrorDetails(err), 'kb: could not resolve a staged draft');
       unresolved = true;
     }
   }
   // An omitted or wrong name leaves no way to tell which file holds the failed body.
   // Keep the known drafts first, then every other regular file except our ignore rule.
   if (unresolved) {
-    for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
-      if (file.path !== '.gitignore') files.set(`${KB_DRAFT_DIR}/${file.path}`, file.size);
+    try {
+      for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
+        if (file.path !== '.gitignore') files.set(`${KB_DRAFT_DIR}/${file.path}`, file.size);
+      }
+    } catch (err) {
+      // A depth or descriptor limit must not cost us the files already found.
+      logger.warn(safeErrorDetails(err), 'kb: could not list all staged drafts');
+      result.incompleteListing = true;
     }
   }
-  if (!files.size) return { kept: null, skipped };
+  if (!files.size) return result;
   const hash = createHash('sha256').update(taskId).digest('hex');
   const prefix = taskId.slice(0, 8).replace(/[^a-zA-Z0-9_-]/g, '_');
   const task = `${prefix}-${hash}`;
   const kept = `${KEPT_ROOT}/${task}/${randomUUID()}`;
   let remaining = maxTotalBytes;
-  let copied = false;
+  let prepared = false;
   for (const [rel, size] of files) {
     const name = rel.slice(KB_DRAFT_DIR.length + 1);
     if (size > Math.min(maxFileBytes, remaining)) {
-      skipped.push(name);
+      result.skipped.push({ name, reason: 'size limit' });
       continue;
     }
-    if (!copied) {
+    if (!prepared) {
       await writeFileNoFollow(repoPath, `${KEPT_ROOT}/.gitignore`, '*\n', {
         createParents: true,
         replaceLeafLink: true,
         owner,
       });
       await pruneKbDrafts(repoPath, task, hash, logger);
+      prepared = true;
     }
-    // Refuse a file that grew since the listing so the charged size covers the copy.
-    await copyFileNoFollow(repoPath, rel, repoPath, `${kept}/${name}`, {
-      createParents: true,
-      owner,
-      maxBytes: size,
-    });
-    remaining -= size;
-    copied = true;
+    try {
+      // Refuse a file that grew since the listing so the charged size covers the copy.
+      await copyFileNoFollow(repoPath, rel, repoPath, `${kept}/${name}`, {
+        createParents: true,
+        owner,
+        maxBytes: size,
+      });
+      result.kept = kept;
+      remaining -= size;
+    } catch (err) {
+      logger.warn(safeErrorDetails(err), 'kb: could not copy a staged draft');
+      result.skipped.push({ name, reason: 'copy failed' });
+    }
   }
-  return { kept: copied ? kept : null, skipped };
+  return result;
 }
 
 /** Drop the staging dir once its bodies have been filed.

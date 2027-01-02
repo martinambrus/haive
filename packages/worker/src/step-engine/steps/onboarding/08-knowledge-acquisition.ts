@@ -3075,7 +3075,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const draftsKept = bodyFailed || notSaved.length > 0;
     if (draftsKept) {
       try {
-        const { kept, skipped } = await keepKbDrafts(
+        const { kept, skipped, incompleteListing } = await keepKbDrafts(
           ctx.repoPath,
           ctx.taskId,
           draftPaths,
@@ -3083,8 +3083,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         );
         if (kept) notes.push(`Haive kept the staged drafts in ${code(kept)}.`);
         if (skipped.length) {
+          const names = skipped.map(({ name, reason }) => `${codeLine(name)} (${reason})`);
+          notes.push(`Haive has not kept ${names.join(', ')}.`);
+        }
+        if (incompleteListing) notes.push('Haive could not list all staged drafts.');
+        if (skipped.length || incompleteListing) {
           notes.push(
-            `Haive has not kept ${skipped.map(codeLine).join(', ')} because of the size limit. Copy them from ${code(KB_DRAFT_DIR)} before the next dispatch of 08 or 09_2 clears it.`,
+            `Copy any missing files from ${code(KB_DRAFT_DIR)} before the next dispatch of 08 or 09_2 clears it.`,
           );
         }
       } catch (err) {

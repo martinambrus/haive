@@ -640,6 +640,64 @@ describe('08 global entries and descriptions', () => {
     expect(out.degradedNote).not.toContain('.haive/kb-kept/');
   });
 
+  it('keeps a sibling draft and warns when the fallback listing stops early', async () => {
+    const topic = await stagedTopic('INDEX');
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn').mockImplementation(() => {});
+    await writeFile(path.join(repo, '.haive/kb-draft/other.md'), 'More');
+    vi.spyOn(fsSafe, 'walkFilesNoFollow').mockImplementation(async function* () {
+      yield { path: 'other.md', size: 4 };
+      throw failure;
+    });
+    const out = await apply(
+      { entries: [topic, { ...local, sections: [] }] },
+      { selectedTopics: [topic.id, local.id] },
+      context,
+    );
+    expect((await readdir(keptDirectory(out.degradedNote))).sort()).toEqual([
+      'other.md',
+      'topic.md',
+    ]);
+    expect(out.degradedNote).toMatch(/could not list.*next dispatch/i);
+    expect(warn).toHaveBeenCalledWith(
+      { name: 'Error', code: 'EIO' },
+      expect.stringContaining('draft'),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
+  });
+
+  it.each(['resolve', 'copy'])(
+    'keeps a sibling draft after a %s error and logs only safe details',
+    async (phase) => {
+      const topic = await stagedTopic('INDEX');
+      const context = ctx();
+      const warn = vi.spyOn(context.logger, 'warn').mockImplementation(() => {});
+      const bodyPath =
+        '.haive/kb-draft/private-' + (phase === 'resolve' ? 'x'.repeat(256) : 'draft.md');
+      if (phase === 'copy') {
+        await writeFile(path.join(repo, bodyPath), 'No sections');
+        vi.spyOn(fsSafe, 'copyFileNoFollow').mockRejectedValueOnce(failure);
+      }
+      const out = await apply(
+        { entries: [{ ...topic, id: 'bad', bodyPath }, topic] },
+        { selectedTopics: ['bad', topic.id] },
+        context,
+      );
+      const kept = keptDirectory(out.degradedNote);
+      expect(await readdir(kept)).toEqual(['topic.md']);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Error',
+          code: phase === 'resolve' ? 'ENAMETOOLONG' : 'EIO',
+        }),
+        expect.stringContaining('draft'),
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|"err"/);
+      if (phase === 'copy')
+        expect(out.degradedNote).toMatch(/not kept.*private-draft\.md.*next dispatch/i);
+    },
+  );
+
   it('reads the same staged bodies on a second apply after keeping a draft', async () => {
     const topic = await stagedTopic('INDEX');
     const bodyPath = '.haive/kb-draft/rule.md';
