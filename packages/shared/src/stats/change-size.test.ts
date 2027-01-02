@@ -320,3 +320,60 @@ it('assigns producer unknown fallbacks to missing_measurement alone', () => {
   expect(report.excluded.missing_measurement).toBe(1);
   expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
 });
+
+describe('exclusive measurement exclusion controls', () => {
+  const cases: [string, Partial<DeliveredSize>][] = [
+    [
+      'missing_measurement',
+      {
+        partial: true,
+        counterVersion: null,
+        runtimeVersion: null,
+        grammarPackageVersion: null,
+        measurement: { state: 'unknown', reason: 'failed' },
+      },
+    ],
+    ['unsupported_version', { counterVersion: 9, partial: true, approximate: true, writers: null }],
+    ['partial', { partial: true, approximate: true, writers: null }],
+    ['approximate', { approximate: true, writers: null }],
+    ['missing_author', { writers: null }],
+  ];
+  it.each(cases)('%s is exclusive, windowed and provider scoped', (reason, extra) => {
+    const inside = event('inside', 2, extra);
+    const outside = event('outside', 2, { ...extra, acceptedAt: '2027-02-01T00:00:00Z' });
+    const other = event('other', 2, extra);
+    const value = other.payload as DeliveredSize;
+    if (value.writers) value.writers = value.writers.map((w) => ({ ...w, providerId: 'other' }));
+    const all = build([inside, outside, other]);
+    expect(all.excluded[reason as keyof typeof all.excluded]).toBe(2);
+    expect(Object.values(all.excluded).reduce((a, b) => a + b, 0)).toBe(2);
+    const filtered = buildDeliveredChangeSizes([inside, outside, other], {
+      ...opts,
+      cliProviderId: 'p',
+    });
+    const expected = extra.writers === null ? 0 : 1;
+    expect(filtered.excluded[reason as keyof typeof filtered.excluded]).toBe(expected);
+    expect(Object.values(filtered.excluded).reduce((a, b) => a + b, 0)).toBe(expected);
+    expect(all.panels).toEqual([]);
+  });
+  it.each([
+    ['legacy', { net: 9 }],
+    ['malformed', { version: 2 }],
+    ['unsupported_version', { version: 99 }],
+  ])(
+    '%s record diagnostics retain history under window and provider filters',
+    (reason, payload) => {
+      const records = [
+        event('inside'),
+        event('outside', 2, { acceptedAt: '2027-02-01T00:00:00Z' }),
+      ].map((e) => ({ ...e, payload }));
+      records[1]!.createdAt = new Date(toMs);
+      const report = buildDeliveredChangeSizes([...records, records[0]!], {
+        ...opts,
+        cliProviderId: 'absent',
+      });
+      expect(report).toMatchObject({ excludedRecords: { [reason as string]: 2 } });
+      expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(0);
+    },
+  );
+});
