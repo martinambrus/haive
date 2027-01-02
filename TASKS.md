@@ -328,9 +328,11 @@ Leftovers (found in review, not fixed; PRE-EXISTING, minor): per-session close a
 
 ### T1072 · Parked audit bundle: plan activity and ordering
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T22:38Z · in review #2003 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2003 4d829b291 03:09:51Z (install: `pnpm docker libs`, then api, worker, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T666 item 2 (a paused task still counts as plan-page pending work), T666 item 4 (the plan page Order button re-enables before navigation and the route has no duplicate guard, so a double submit starts two billable ordering tasks).
+
+Leftovers (parked audit): a `failed` ordering task revived by Retry or allowance auto-resume can start beside a new pass, since the guard counts only open tasks (billable, PRE-EXISTING); budget-held and dead advisory tasks still count as pending (`plan-advisories.ts` selects neither `budgetParkedAt` nor `deadAt`); the disabled Order button says "wait for it to finish" for a paused or dead pass and links no task; the guard and the overview look only at `type = 'plan_sequence'`, so a `plan_build` in its `03-plan-sequence` step can run beside a standalone pass (intent unverified).
 
 ### T1071 · Parked audit bundle: global knowledge base settings and actions
 
