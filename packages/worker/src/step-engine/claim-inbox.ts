@@ -358,6 +358,26 @@ export function claimDelivery(
   let disabled = false;
   let pending: Promise<void> | undefined;
   let retryEvidence: Evidence | undefined;
+  let retryRefusal = false;
+
+  async function writeRefusal(retry: boolean) {
+    // A refused turn, a failed container start or a run that never answered is definitive.
+    // Never erase observed input.
+    try {
+      await db
+        .update(i)
+        .set({ claimContext: sql`${i.claimContext} || '{"launching":false}'::jsonb` })
+        .where(and(eq(i.id, invocationId), eq(i.taskId, taskId)));
+    } catch (error) {
+      // Left unwritten, `launching` would spend the one ambiguous replay on a run that never
+      // answered, so flush gives this write the same second attempt as the evidence write.
+      if (!retry) retryRefusal = true;
+      logger.warn(
+        { invocationId, retry, ...safeErrorDetails(error) },
+        'Claim prompt refusal write failed',
+      );
+    }
+  }
 
   async function writeHandoff(evidence: Evidence, retry: boolean) {
     try {
@@ -450,18 +470,7 @@ export function claimDelivery(
       pending ??= writeHandoff(evidence, false);
     },
     promptNotSent() {
-      // A refused turn or a failed container start is definitive. Never erase observed input.
-      pending ??= db
-        .update(i)
-        .set({ claimContext: sql`${i.claimContext} || '{"launching":false}'::jsonb` })
-        .where(and(eq(i.id, invocationId), eq(i.taskId, taskId)))
-        .then(() => undefined)
-        .catch((error) => {
-          logger.warn(
-            { invocationId, ...safeErrorDetails(error) },
-            'Claim prompt refusal write failed',
-          );
-        });
+      pending ??= writeRefusal(false);
     },
     async flush() {
       if (!pending) return;
@@ -476,6 +485,10 @@ export function claimDelivery(
         if (retryEvidence) {
           pending = writeHandoff(retryEvidence, true);
           retryEvidence = undefined;
+          await Promise.race([pending, deadline]);
+        } else if (retryRefusal) {
+          pending = writeRefusal(true);
+          retryRefusal = false;
           await Promise.race([pending, deadline]);
         }
       } finally {

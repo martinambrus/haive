@@ -282,6 +282,27 @@ it.each([false, true])(
   },
 );
 
+it.each([false, true])(
+  'retries a failed refusal once during flush (persistent failure: %s)',
+  async (persistent) => {
+    const { db, run, writes } = fixture();
+    const update = db.update.bind(db);
+    const failing = () =>
+      ({
+        set: () => ({ where: () => Promise.reject(new Error('unavailable')) }),
+      }) as unknown as ReturnType<Database['update']>;
+    const spy = vi.spyOn(db, 'update').mockImplementationOnce(failing);
+    if (persistent) spy.mockImplementation(failing);
+    else spy.mockImplementation(update);
+    const hooks = claimDelivery(db, run)!;
+    hooks.promptNotSent();
+    await hooks.flush();
+    await hooks.flush();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(writes).toHaveLength(persistent ? 0 : 1);
+  },
+);
+
 it('clears recovery reasons on reservation and handoff', async () => {
   const { db, run, notice, writes } = fixture();
   await db.transaction((tx) => reserveClaimNotices(tx, run, [notice]));
