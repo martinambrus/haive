@@ -197,7 +197,7 @@ Members (their text stays in the parent blocks): T637 item 1 (a settled Undo ret
 
 ### T1085 · feature · Parsimony P1: delivered change size per CLI and served model in statistics
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016; U1b built, fix round 1 running) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016, Greptile finding fixed; U1b fixed and re-reviewed, rebased on U1a, PR opens after #2016 merges; U2 building) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
 
 `docs/plans/parsimony-lessons.md` P1. Design approved by the session (kept with the session's evidence, not in the repo): build on the gate-3 `change_size.delivered` task event; measure the exact accepted gate-3 commit against the task fork point; accept a clean precommitted DAG tree; conservative authorship (a null served model counts as not recorded); complete exact language/version cohorts; a churn-ranked card with signed net, n and fix rounds; reverts disclosed as not recorded. Units:
 
@@ -206,7 +206,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1
 - U2: pure aggregation and authenticated route (latest terminal outcome per task before the window; tombstone ordering by event order, since `created_at` is the transaction start).
 - U3: the statistics card. U4 (per-step and per-issue diagnostics) deferred.
 
-Leftovers (found in U1a reviews, minor): 1. the held-directory open and close on the gate-3 measurement path (`_change-size.ts` ~:448, ~:495) have no deadline (REGRESSION of U1a, local filesystem calls). 2. gate 3's non-recovery path re-reads HEAD (`10-gate-3-commit.ts` ~:427). PRE-EXISTING. 3. the dirty check ignores excluded unborn nested repositories. PRE-EXISTING. 4. round-scoped resets can leave a later round accepted (U2 reads the latest outcome per task). PRE-EXISTING.
+Leftovers (found in U1a reviews, minor): 1. FIXED in #2016 (9a80fd2d3): the held-directory open and close on the gate-3 measurement path now run under the deadline. 2. gate 3's non-recovery path re-reads HEAD (`10-gate-3-commit.ts` ~:427). PRE-EXISTING. 3. the dirty check ignores excluded unborn nested repositories. PRE-EXISTING. 4. round-scoped resets can leave a later round accepted (U2 reads the latest outcome per task). PRE-EXISTING.
 
 ### T1084 · Parked audit bundle: legacy worktree protection
 
