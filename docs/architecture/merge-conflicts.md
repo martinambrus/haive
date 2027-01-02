@@ -401,12 +401,12 @@ baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step stat
   the directory's lock, only after the re-sync returns true. While it is owed the report shows
   that the files were not re-synced and offers the owner Retry (`POST /tasks/:id/merges/resync`,
   cancelled tasks after `task.cancel_finished` only), which re-enqueues the Undo job under its
-  own job id, so a press while that job waits or runs joins it. On a settled report the job only
-  re-syncs: it repeats no git write and does not recreate the feature branch, so a branch the
-  person deleted after the Undo stays deleted. It hands the moved files back to the sandbox user
-  first, strictly (a chown that fails keeps the report owed), but only while the checkout is still
-  on the branch at `baseShaBefore`; after a switch,
-  detach or new commit those files are the person's. A report settled `undone` before the
+  own job id, so a press while that job waits or runs joins it. On a settled report the job
+  re-syncs without repeating any Git write or recreating a deleted feature branch. First it hands
+  the moved files back to the sandbox user only if the repository root or the recorded base worktree
+  is the sole checkout holding the branch at `baseShaBefore`. If that checkout is gone or the
+  branch has multiple holders or an unexpected one, the job skips hand-back. An unreadable holder
+  list or a failed hand-back keeps the report owed. A report settled `undone` before the
   completion event existed reads as owed once; one Retry re-syncs and clears it. The worker job
   (`abortLeftMerge`) runs under the directory's lock and records `merge.left_open_settled`
   `{dir, mergeHead, outcome, reason}`: `refused` while a live task's `merge_dir_claims` row holds the
