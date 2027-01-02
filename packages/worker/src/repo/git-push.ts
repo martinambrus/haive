@@ -188,7 +188,14 @@ export async function pushOriginSnapshot(
   // A second URL can repeat the binding without the suffix that made it unsafe to show.
   const all = urls.fetch.concat(urls.push);
   const redacted = (url: string) => redactGitUrl(gitRemoteIdentity(url));
-  const key = (address: string) => address.toLowerCase().replace(/\/$/, '');
+  // Display-only: fold the spellings git treats as one address (letter case, a trailing
+  // slash, ssh's explicit default port, which the URL parser keeps) so a withheld value
+  // cannot reappear under another spelling. The approved identity is never normalized.
+  const key = (address: string) =>
+    address
+      .toLowerCase()
+      .replace(/^(ssh:\/\/[^/]*?):22(?=\/|$)/, '$1')
+      .replace(/\/$/, '');
   const hidden = new Map<string, string>();
   for (const url of saved ? [...all, saved] : all) {
     if (hasAmbiguousGitUserinfo(url)) hidden.set(key(redacted(url)), url);

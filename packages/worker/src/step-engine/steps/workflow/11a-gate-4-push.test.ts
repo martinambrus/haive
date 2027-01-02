@@ -209,8 +209,10 @@ describe('gate 4 effective push addresses', () => {
       ['remote.origin.pushurl', 'ssh://private-prefix?private-suffix@example.test/team/repo.git'],
       ['remote.origin.pushurl', 'ssh://PRIVATE-PREFIX'],
       ['remote.origin.pushurl', 'ssh://private-prefix/'],
+      ['remote.origin.pushurl', 'ssh://private-prefix:22'],
+      ['remote.origin.pushurl', 'ssh://Private-Prefix:22/'],
     );
-    expect(detected.addresses?.push).toEqual(Array(3).fill('address withheld'));
+    expect(detected.addresses?.push).toEqual(Array(5).fill('address withheld'));
     expect(JSON.stringify({ detected, form })).not.toMatch(/private-(prefix|suffix)/i);
   });
 
