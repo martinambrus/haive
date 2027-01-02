@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RetryableParseError } from '../src/step-engine/step-definition.js';
+import { serializeError } from '@haive/shared/logger';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { globalKbEntries } from '@haive/shared/global-kb';
@@ -89,14 +90,15 @@ function setup(rows: Array<Record<string, unknown>>, task?: Record<string, unkno
   };
   for (const row of rows) fake.insert(globalKbEntries, row);
   if (task) fake.insert(schema.tasks, task);
+  const warn = vi.fn();
   const ctx = {
     db: fake.db,
     taskId: TASK,
     repoPath,
-    logger: { warn() {}, info() {} },
+    logger: { warn, info() {} },
   } as never;
   const stored = (id: string) => fake.rows(globalKbEntries).find((r) => r.id === id)!;
-  return { ctx, stored };
+  return { ctx, stored, warn };
 }
 
 const detected = (over: Record<string, unknown> = {}): Detected =>
@@ -392,22 +394,37 @@ describe('unreadable repository citations cannot be persisted', () => {
     } as never);
     await expect(result).rejects.toBeInstanceOf(RetryableParseError);
     await expect(result).rejects.toThrow(code);
+    await expect(result).rejects.toHaveProperty('cause', h.boundaryError);
     await expect(result).rejects.not.toThrow('private diagnostic');
     expect(stored(SKELETON)).toEqual(before);
   });
 
   it('still refuses the draft when the final attempt cannot scan the repository', async () => {
-    const { ctx, stored } = setup([skeleton()]);
+    const { ctx, stored, warn } = setup([skeleton()]);
     const before = { ...stored(SKELETON) };
     h.failLeaf = 'lib';
-    h.boundaryError = Object.assign(new Error('private diagnostic'), { code: 'ENFILE' });
-    await expect(
-      kbAuthorEnrichStep.apply(ctx, {
+    h.boundaryError = Object.assign(new Error('/storage/private diagnostic'), { code: 'ENFILE' });
+    const error = await kbAuthorEnrichStep
+      .apply(ctx, {
         detected: detected({ hasRepo: true }),
         llmOutput: llm(),
         isFinalLlmAttempt: true,
-      } as never),
-    ).rejects.toThrow(/ENFILE/);
+      } as never)
+      .catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(RetryableParseError);
+    expect(error).toHaveProperty(
+      'message',
+      expect.stringMatching(/repository.s own files.*ENFILE/i),
+    );
+    expect((error as Error).cause).toBe(h.boundaryError);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ entryId: SKELETON, code: 'ENFILE' }),
+      expect.stringMatching(/citation scan/i),
+    );
+    expect(
+      JSON.stringify([warn.mock.calls, serializeError(error), (error as Error).message]),
+    ).not.toContain('/storage/private');
     expect(stored(SKELETON)).toEqual(before);
   });
 

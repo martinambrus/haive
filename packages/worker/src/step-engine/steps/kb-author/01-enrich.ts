@@ -1,5 +1,5 @@
 import { globalKbCallOptions } from '@haive/shared/global-kb';
-import { safeErrorDetails } from '@haive/shared/logger';
+import { LOG_DETAILS_ONLY, safeErrorDetails } from '@haive/shared/logger';
 import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
@@ -530,10 +530,14 @@ export const kbAuthorEnrichStep: StepDefinition<KbAuthorDetect, KbAuthorApply> =
         repoSymbols = await collectRepoSymbols(ctx.repoPath, null);
         repoBasenames = await collectRepoBasenames(ctx.repoPath);
       } catch (err) {
-        const { name, code } = safeErrorDetails(err);
-        const message = `KB enrichment could not scan the repository for citations (${code ?? name}).`;
-        if (!args.isFinalLlmAttempt) throw new RetryableParseError(`${message} Retrying.`);
-        throw new Error(`${message} Check repository access and retry.`);
+        const details = safeErrorDetails(err);
+        ctx.logger.warn({ entryId: skeletonId, ...details }, 'kb enrich: citation scan failed');
+        const message = `KB enrichment could not scan the repository's own files for citations (${details.code ?? details.name}).`;
+        const error = args.isFinalLlmAttempt
+          ? new Error(`${message} Check repository access and retry.`)
+          : new RetryableParseError(`${message} Retrying.`);
+        // The runner logs the wrapper too. Keep the original cause out of its serialized message.
+        throw Object.assign(error, { cause: err, [LOG_DETAILS_ONLY]: true });
       }
     }
     const scrubOptions = {
