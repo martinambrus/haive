@@ -78,6 +78,7 @@ import { AgentPreemptionSweeper } from './sandbox/agent-preemption.js';
 import { CliPriorityDecaySweeper } from './queues/cli-exec/priority-decay.js';
 import { clearAgentLeases } from './queues/cli-exec/agent-lease.js';
 import { CliStreamLogReaper } from './queues/cli-exec/stream-log-retention.js';
+import { startClaimInboxRecovery } from './queues/claim-inbox-recovery.js';
 import {
   startRuntimeLimitsWatch,
   setRuntimeReclaimer,
@@ -327,6 +328,7 @@ async function main(): Promise<void> {
   // so it only accrues; off unless an admin sets a retention window.
   const cliStreamLogReaper = new CliStreamLogReaper({ db: getDb() });
   cliStreamLogReaper.start();
+  const stopClaimInboxRecovery = startClaimInboxRecovery(getDb());
 
   // Held back if deactivated at the schema read or now, or if its schema setup was still running; the first pass starts one active by then.
   const moduleJobs = await startModuleJobs(
@@ -382,6 +384,7 @@ async function main(): Promise<void> {
     stopDeadTaskRevival();
     stopBackgroundDataMigrations();
     cliStreamLogReaper.stop();
+    stopClaimInboxRecovery();
     stopRuntimeLimitsWatch();
     stopModuleActivationWatch();
     moduleJobsScheduler.stop();
