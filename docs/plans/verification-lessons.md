@@ -451,8 +451,9 @@ Built (evidence, 2027-01-02): the tester's JSON report ends with an optional ord
 target, observed result, optional screenshot basename). `_tester-trace.ts` parses it apart from the
 verdict, strips control and bidi characters, redacts credentials before clipping and bounds it to 40
 rows and 8 KiB per pass; each tester pass stores its own `testerTrace` in its iteration. A cut or
-malformed trace is retried without it, so it never changes a verdict, a fix decision, a smoke
-failure or a screenshot requirement. Gate 2 lists every tester pass of the selected round in one
+malformed trace is retried without it, and only when the report's own `failures` and
+`visual_verdict` come before it, so it never changes a verdict, a fix decision, a smoke failure or a
+screenshot requirement. Gate 2 lists every tester pass of the selected round in one
 collapsed section after the live-browser notice, as literal rows within 64 KiB, labelled as the
 tester's own account: nothing corroborates it against browser telemetry. The step-summary recap
 never sees it (`summaryInputs`).

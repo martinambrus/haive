@@ -87,8 +87,10 @@ its block and speak as the host, and the recap is later mirrored into the task l
 prompts read. A step whose reply carries text no recap should repeat supplies
 `StepDefinition.summaryInputs`, which reshapes the applied output and the reply before the prompt is
 built; a null reply leaves it out. 08a uses it (`browserSummaryInputs`) to drop the tester's step
-trace and the stored tail of an unreadable report. It keeps the reply only when it parses whole, so
-a fenced, mixed or cut report is summarised from the applied verdict alone.
+trace and the stored tail of an unreadable report. It reads the reply with the tester's own report
+parser: a verdict it finds goes to the recap re-serialized without `trace`, with the notes kept. A
+reply that yields no verdict is summarised from the applied result alone, and a fixer's reply passes
+through unchanged.
 
 **Extra CLI calls do not prove a reply was rejected.** `attemptCount` on the task detail and
 steps DTO counts all non-superseded singleton calls, including planned unit/pass calls and
