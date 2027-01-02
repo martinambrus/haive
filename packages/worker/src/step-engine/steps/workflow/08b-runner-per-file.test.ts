@@ -481,6 +481,41 @@ describe('failure rerun in a selective group', () => {
     },
   );
 
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not pass an 08b group that exits 0 after a DDEV host interruption (%j)',
+    async (interruption) => {
+      await put('jest.config.js');
+      m.ddevExec.mockResolvedValueOnce({
+        exitCode: 0,
+        ...interruption,
+        output: 'PASS a.test.js\nTest Suites: 1 passed, 1 total\nTests: 1 passed, 1 total',
+      });
+      const out = await apply(['a.test.js'], { ddev: true });
+      expect(out).toMatchObject({ testsPassed: false });
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not call an 08b failure flaky when the rerun exits 0 after an interruption (%j)',
+    async (interruption) => {
+      await put('jest.config.js');
+      m.ddevExec
+        .mockResolvedValueOnce({
+          exitCode: 1,
+          output:
+            'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total',
+        })
+        .mockResolvedValueOnce({
+          exitCode: 0,
+          ...interruption,
+          output: 'PASS a.test.js\nTest Suites: 1 passed, 1 total\nTests: 1 passed, 1 total',
+        });
+      const out = await apply(['a.test.js'], { ddev: true });
+      expect(out).toMatchObject({ testsPassed: false });
+      expect(out.testReruns?.[0]?.classification).not.toBe('flaky');
+    },
+  );
+
   it('forwards the 08b exit code even with a complete failure summary', async () => {
     await put('jest.config.js');
     m.run.mockResolvedValueOnce({

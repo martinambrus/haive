@@ -885,6 +885,38 @@ describe('phase5VerifyStep.apply', () => {
     },
   );
 
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not pass an 08 run that exits 0 after a DDEV host interruption (%j)',
+    async (interruption) => {
+      ddevExec.mockResolvedValueOnce({
+        exitCode: 0,
+        ...interruption,
+        output: 'OK (1 test, 1 assertion)',
+      });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({ passed: false });
+    },
+  );
+
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'does not call an 08 failure flaky when the rerun exits 0 after an interruption (%j)',
+    async (interruption) => {
+      ddevExec
+        .mockResolvedValueOnce({
+          exitCode: 1,
+          output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+        })
+        .mockResolvedValueOnce({
+          exitCode: 0,
+          ...interruption,
+          output: 'OK (1 test, 1 assertion)',
+        });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({ passed: false });
+      expect(out.testReruns?.[0]?.classification).not.toBe('flaky');
+    },
+  );
+
   it('quotes the PHPUnit regex for a raw DDEV rerun in 08', async () => {
     ddevExec
       .mockResolvedValueOnce({
