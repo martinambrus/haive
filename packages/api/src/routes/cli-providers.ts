@@ -1220,15 +1220,18 @@ cliProviderRoutes.patch('/:id', async (c) => {
           'cli_auth_busy',
         );
       }
+      // A typed key counts too: storing one on a row that already holds an override is refused,
+      // as the secret POST refuses it. Disable and rename send neither.
       if (
-        (['envVars', 'cliArgs', 'networkPolicy', 'egressDomains'] as const).some(
-          (field) =>
-            updates[field] !== undefined &&
-            !isDeepStrictEqual(
-              emptyAuditValueAsNull(updates[field]),
-              emptyAuditValueAsNull(current[field]),
-            ),
-        ) &&
+        (Object.keys(typed).length > 0 ||
+          (['envVars', 'cliArgs', 'networkPolicy', 'egressDomains'] as const).some(
+            (field) =>
+              updates[field] !== undefined &&
+              !isDeepStrictEqual(
+                emptyAuditValueAsNull(updates[field]),
+                emptyAuditValueAsNull(current[field]),
+              ),
+          )) &&
         hasMuseCodeDestinationOverride({ ...current, ...updates })
       ) {
         throw new HttpError(

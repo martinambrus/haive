@@ -1614,6 +1614,15 @@ it('creates a restricted native default, saves its key, disables and renames it'
   });
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+  const secretsBefore = structuredClone(fake.rows(schema.cliProviderSecrets));
+  const generationBefore = fake.rows(schema.cliProviders)[0]!.authGeneration;
+  const keyOnly = await send('PATCH', `/${saved.id}`, {
+    secrets: { META_API_KEY: randomBytes(16).toString('hex') },
+  });
+  expect(keyOnly.status).toBe(400);
+  expect(await keyOnly.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+  expect(fake.rows(schema.cliProviderSecrets)).toEqual(secretsBefore);
+  expect(fake.rows(schema.cliProviders)[0]!.authGeneration).toBe(generationBefore);
 });
 
 it.each(['PATCH', 'POST'])(
