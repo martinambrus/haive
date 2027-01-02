@@ -377,6 +377,15 @@ function cases(lang, installs) {
     }
   }
   if (ps1) {
+    add(
+      'management: ps1: logs forwards comma-separated services as separate arguments',
+      [{ install: publicKey, script: 'candidate', args: ['logs', ['api', 'web']] }],
+      ([result]) => {
+        assert.equal(result.status, 0);
+        const [call] = dockerCalls(result);
+        assert.deepEqual(call.argv.slice(-4), ['logs', '-f', 'api', 'web']);
+      },
+    );
     for (const name of ['HAIVE_REGISTRY', 'HAIVE_VERSION']) {
       add(
         `management: ps1: recover-admin refuses a missing ${name} before docker`,
@@ -805,6 +814,7 @@ foreach ($case in $cases) {
 `;
 
 function runPs1Batch(installs, runs, tty) {
+  const quote = (a) => `'${a.replaceAll("'", "''")}'`;
   const batch = `ps1-${tty ? 'tty' : 'notty'}`;
   const driver = join(root, `${batch}-driver.ps1`);
   writeFileSync(driver, PS1_DRIVER);
@@ -815,7 +825,11 @@ function runPs1Batch(installs, runs, tty) {
     const record = join(root, `${batch}-${i}.rec`);
     const result = join(root, `${batch}-${i}.json`);
     const script = join(ready.dir, ready.name).replaceAll("'", "''");
-    const args = run.args.map((a) => (/^-[A-Za-z]/.test(a) ? a : `'${a.replaceAll("'", "''")}'`));
+    const args = run.args.map((a) => {
+      // An unquoted comma makes PowerShell pass an array to the script.
+      if (Array.isArray(a)) return a.map(quote).join(',');
+      return /^-[A-Za-z]/.test(a) ? a : quote(a);
+    });
     jobs.push({
       dir: ready.dir,
       files: ready.files,

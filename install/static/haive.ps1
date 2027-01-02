@@ -72,7 +72,8 @@ function Set-ProcessValue($Name, $Value) {
 }
 
 # A script shares its caller's process environment, even when Docker fails.
-function Invoke-Docker($Settings, [string[]]$DockerArgs) {
+# A string array would join comma-separated service names into a single argument.
+function Invoke-Docker($Settings, [object[]]$DockerArgs) {
   if ($isChannel) {
     $Settings['HAIVE_REGISTRY_TOKEN'] = $null
     $config = Read-Value $installEnv 'DOCKER_CONFIG'
