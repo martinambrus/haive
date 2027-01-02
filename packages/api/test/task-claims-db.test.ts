@@ -912,9 +912,12 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
           }),
         ]),
       );
-      expect(JSON.stringify([copies, await readClaimHistory(db, earlier, foreign)])).not.toContain(
-        'PRIVATE CANARY',
+      // Delivery rows carry a bigint order key, which JSON.stringify refuses.
+      const text = JSON.stringify(
+        [copies, await readClaimHistory(db, earlier, foreign)],
+        (_k, v) => (typeof v === 'bigint' ? v.toString() : v),
       );
+      expect(text).not.toContain('PRIVATE CANARY');
     });
     it('rolls back the source if the pending insert fails', async () => {
       const { first, events } = await sender();
