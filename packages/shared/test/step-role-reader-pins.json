@@ -5286,5 +5286,37 @@
     "value": "@roles",
     "count": 1,
     "reason": "Retry with AI eligibility: only the DAG step reads its held merge conflict; every other step answers from the catalog flag."
+  },
+  {
+    "file": "packages/shared/src/task-claim-announcement.ts",
+    "symbol": "claimCodingSteps.implementation",
+    "context": "PropertyAssignment",
+    "value": "07-phase-2-implement",
+    "count": 1,
+    "reason": "Announcement authority is confined to this built-in coding step and never follows a replacement output role."
+  },
+  {
+    "file": "packages/shared/src/task-claim-announcement.ts",
+    "symbol": "claimCodingSteps.dag",
+    "context": "PropertyAssignment",
+    "value": "06c-dag-execute",
+    "count": 1,
+    "reason": "Announcement authority is confined to this built-in coding step and never follows a replacement output role."
+  },
+  {
+    "file": "packages/shared/src/task-claim-announcement.ts",
+    "symbol": "claimCodingSteps.validation",
+    "context": "PropertyAssignment",
+    "value": "07b-phase-4-validate",
+    "count": 1,
+    "reason": "Announcement authority is confined to this built-in coding step and never follows a replacement output role."
+  },
+  {
+    "file": "packages/shared/src/task-claim-announcement.ts",
+    "symbol": "claimCodingSteps.browser",
+    "context": "PropertyAssignment",
+    "value": "08a-browser-verify",
+    "count": 1,
+    "reason": "Announcement authority is confined to this built-in coding step and never follows a replacement output role."
   }
 ]
