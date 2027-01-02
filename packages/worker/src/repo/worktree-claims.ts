@@ -35,12 +35,27 @@ export async function findBranchClaimant(
   db: Database,
   params: { repositoryId: string; branchName: string; taskId: string },
 ): Promise<BranchClaimant | null> {
+  // Read the latest round before deciding whether it claims: a skipped/reset round
+  // must not revive an older branch. The structural column always takes precedence.
+  const legacyBranch = sql`(
+    select case when latest.status <> 'skipped' then latest.output ->> 'branchName' end
+    from task_steps as latest
+    where latest.task_id = ${schema.tasks.id} and latest.step_id = '01-worktree-setup'
+    order by latest.round desc limit 1
+  )`;
   const row = await db.query.tasks.findFirst({
     where: and(
       eq(schema.tasks.repositoryId, params.repositoryId),
       or(
         eq(schema.tasks.worktreeBranch, params.branchName),
         sql`replace(${schema.tasks.worktreeBranch}, '/', '-') = ${worktreeDirName(params.branchName)}`,
+        and(
+          or(isNull(schema.tasks.worktreeBranch), eq(schema.tasks.worktreeBranch, '')),
+          or(
+            sql`${legacyBranch} = ${params.branchName}`,
+            sql`replace(${legacyBranch}, '/', '-') = ${worktreeDirName(params.branchName)}`,
+          ),
+        ),
       ),
       ne(schema.tasks.id, params.taskId),
       notInArray(schema.tasks.status, [...RELEASED_STATUSES]),
