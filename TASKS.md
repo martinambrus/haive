@@ -205,9 +205,11 @@ T1082 made gate 4 refuse a push when origin has a second fetch or push address, 
 
 ### T1117 · verification-lessons P5: property and differential tests in 08b's test prompt
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P5)
+status: done 2027-01-02, merged #2048 88c99993d 09:55:17Z (install: restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P5)
 
 Prompt only. 08b's create step may add property tests (round-trip, invariants, idempotence, equivalence with a naive version) where the changed code has that shape and the repository has or can use a library, and differential tests for refactor and migration tasks with the fork point's code as the oracle. A new test dependency goes through the dependency policy. Verification: prompt tests; rollback: prompt text.
+
+Leftovers: the differential-test half of P5 is not buildable as a prompt change (triage has no refactor or migration kind; the 08b writer has no git, so no fork-point oracle). It needs a task kind and a read-only fork-point copy in the writer's sandbox; recorded in the plan's P5 section. Left until a refactor task type exists (`refactoring-economics-lessons` P2, parked).
 
 ### T1118 · self-improvement-memory P2: CLI and model in learning provenance
 
