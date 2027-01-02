@@ -132,7 +132,7 @@ Verification fence: one short pass, at most three supported cases per candidate,
 
 ### T1070 · Remaining command-line environment values in runner and adapter calls
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:54Z (in review: PR #2015, items 1 and 3 (custom headers), rebased onto main after #1995 merged, one Codex fix round and two Sonnet reviews done; part B building 2027-01-02 on branch fix/t1070-b-cli-env-values, stacked on #2015: items 2, 3 (proxy URL) and 5; items 4 and 6 stay open, 6 has no production caller) · kind: fix · found: T1064 build and review 2027-01-01 (TASKS_01), read only
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:54Z (in review: PR #2015, items 1 and 3 (custom headers), rebased onto main after #1995 merged, one Codex fix round and two Sonnet reviews done; part B built and reviewed 2027-01-02 on branch fix/t1070-b-cli-env-values, stacked on #2015, PR opens after #2015 merges: item 2 fixed; item 5 dropped (the values reach the container on stdin and in a mounted file, never a host command line, checked); item 3 proxy URL stays open as minor (the docker client reads proxy names itself, and Haive's own proxy URL has no user or password); items 4, 6 and 7 stay open) · kind: fix · found: T1064 build and review 2027-01-01 (TASKS_01), read only
 
 T1064 moves every stored provider secret to a private environment entry on CLI runs. Other calls still pass values as `-e NAME=value`:
 
@@ -142,6 +142,7 @@ T1064 moves every stored provider secret to a private environment entry on CLI r
 4. A provider save can still be partly committed when the API refuses a later request of the same save: usage-grant refusals (`web/src/components/cli-provider-form.tsx` ~:925-936). PRE-EXISTING, minor. (The endpoint-name case is fixed in T1064, #1995.)
 5. MCP server environment values are passed as `KEY=value` arguments of `<cli> mcp add` inside the container (`worker/src/sandbox/mcp-config.ts` ~:661-670), so they show in that container's process list. PRE-EXISTING, consequential only when a server's environment holds a credential (not checked whether any does).
 6. The dormant clawker create builder puts generic environment values on its command line (`worker/src/sandbox/clawker-client.ts` ~:231); no production caller. PRE-EXISTING, minor.
+7. zai resolves a secret `Z_AI_MODEL` or legacy `Z_AI_API_URL` only on its native sub-agent path (`worker/src/queues/cli-exec/sub-agent.ts` ~:79 builds with secrets; the normal path at `orchestrator/dispatcher.ts` ~:1238 merges them later at `queues/cli-exec/invocation-kernel.ts` ~:136), so the two paths can send a run to different model names or base URLs. PRE-EXISTING, minor (found in the part B review).
 
 ### T1074 · Parked audit bundle: cancelled-task feedback
 
