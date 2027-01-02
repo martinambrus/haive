@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   boundedLockWait,
@@ -219,16 +219,53 @@ describe.skipIf(!url)('ordering revival admission, on Postgres', () => {
         status: 'failed',
       })
       .returning();
-    const results = await Promise.all(
-      [taskId, other!.id].map((id) =>
-        db.transaction(async (tx) => {
-          const verdict = await checkRevive(tx, id);
-          if (verdict?.refusal) return verdict.refusal.reason;
-          await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
-          return 'revived';
-        }),
-      ),
-    );
+    let release!: () => void;
+    let ready!: () => void;
+    let holderPid!: number;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const taken = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const first = db.transaction(async (tx) => {
+      const verdict = await checkRevive(tx, taskId);
+      if (verdict?.refusal) throw new Error('First revival unexpectedly refused');
+      const [pid] = await tx.execute(sql`select pg_backend_pid() as pid`);
+      holderPid = Number(pid!.pid);
+      ready();
+      await gate;
+      await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, taskId));
+      return 'revived';
+    });
+    await Promise.race([taken, first]);
+    const second = db.transaction(async (tx) => {
+      const verdict = await checkRevive(tx, other!.id);
+      if (verdict?.refusal) return verdict.refusal.reason;
+      await tx
+        .update(schema.tasks)
+        .set({ status: 'running' })
+        .where(eq(schema.tasks.id, other!.id));
+      return 'revived';
+    });
+    try {
+      let waiting = false;
+      for (let i = 0; i < 200; i++) {
+        const rows = await db.execute(
+          sql`select 1 from pg_stat_activity where datname = current_database() and wait_event = 'advisory' and ${holderPid} = any(pg_blocking_pids(pid))`,
+        );
+        if (rows.length) {
+          waiting = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(waiting, 'Second revival must wait on the first actor’s advisory lock').toBe(true);
+    } finally {
+      release();
+      await Promise.allSettled([first, second]);
+    }
+    const results = await Promise.all([first, second]);
     expect(results.sort()).toEqual(['live-plan-sequence', 'revived']);
   });
 
