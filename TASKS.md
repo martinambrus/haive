@@ -182,7 +182,7 @@ Members (their text stays in the parent blocks): T595 item 1 (an index-refresh f
 
 ### T1097 · Cross-task claims slice 4: system facts and `announce`
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:40Z · kind: feature · found: unfinished plan review 2027-01-02 (`docs/plans/cross-task-claims.md` slice 4; design decided with the owner 2026-12-07)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:40Z · PR 1 of 6 in review #2030 (storage, projection, closed switch) · kind: feature · found: unfinished plan review 2027-01-02 (`docs/plans/cross-task-claims.md` slice 4; design decided with the owner 2026-12-07)
 
 Scope, from the plan: system-published facts as rows on both task pages (a claim made or grown, a new overlap, a holder landed or ended without landing, a waiter proceeded anyway), and the structured `announce` tool on the per-task tool surface (paths and component ids, a kind of `contract_change`, `rename`, `removal` or `new_api`, a bounded summary shown only to same-user tasks), delivered by steer when it hits the receiver's claim and the receiver has a steerable live invocation, otherwise in the receiver's next prompt, fenced as untrusted either way, with a per-task cap and no replies. First step: a read-only design map and build order, as slice 2 had; open owner decisions go to the morning questions, not guesses.
 
