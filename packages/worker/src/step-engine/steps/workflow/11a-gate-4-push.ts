@@ -636,7 +636,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
           message:
             accepted === 'conflict'
               ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
-              : 'Push skipped because the origin, saved remote or saved credential does not match what you approved. Choose Retry to review the current values before pushing.',
+              : 'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.',
         };
     } else if (!hasOrigin) {
       if (credentialId) await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);
