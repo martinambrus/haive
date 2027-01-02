@@ -164,6 +164,37 @@ it('preserves a newer local file when replaying the recovery journal', async () 
   );
 });
 
+it('keeps the first original across three runs when its replacement is also ticked', async () => {
+  const kb = path.join(repo, '.haive-data/knowledge_base');
+  const page = 'ARCHITECTURE.md';
+  await mkdir(kb, { recursive: true });
+  await writeFile(path.join(kb, page), '# A');
+  await writeFile(path.join(kb, 'other.md'), '# B');
+  h.promote.mockImplementation(async (_db, { title, body }) => {
+    h.drafts.push({ title, body });
+    return { id: title, deduped: false };
+  });
+  const apply = (placements: { path: string; scope?: string; canonical?: string }[]) =>
+    knowledgeAcquisitionStep.apply(ctx(), {
+      iteration: 0,
+      previousIterations: [],
+      detected,
+      formValues: { selectedTopics: [], rerouteGlobal: [page] },
+      llmOutput: { placements },
+    });
+  const move = { path: page, scope: 'global' };
+  await apply([move, { path: 'other.md', canonical: 'ARCHITECTURE' }]);
+  expect(h.drafts.map((d) => d.body)).toEqual(['# A']);
+  expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
+
+  await apply([move]);
+  expect(h.drafts.map((d) => d.body)).toEqual(['# A', '# B']);
+  expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
+  await apply([]);
+  expect(h.drafts.map((d) => d.body)).toContain('# A');
+  expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
+});
+
 it('keeps recovery bodies out of a full-tree onboarding Git stage', async () => {
   const { restoreKbReroutes } =
     await import('../src/step-engine/steps/onboarding/_kb-reroute-recovery.js');

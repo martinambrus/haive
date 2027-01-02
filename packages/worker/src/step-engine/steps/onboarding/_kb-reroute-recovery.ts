@@ -208,6 +208,9 @@ export async function restoreKbReroutes(
         throw new Error('Invalid KB re-route source path');
       const prior = state.files.find((file) => file.path === sourcePath);
       if (prior) {
+        // A different local page blocked restoration. Keep the pending original in the
+        // journal and the replacement on disk so the next Retry cannot purge their only copies.
+        if (prior.body !== body && !consumedPaths.has(sourcePath)) return false;
         prior.body = body;
         delete prior.entryId;
         // A new promotion, pending: no live entry holds this body yet.
