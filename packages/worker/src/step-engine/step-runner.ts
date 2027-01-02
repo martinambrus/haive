@@ -6091,8 +6091,7 @@ async function advanceStepWithinNonce(
       if (retry !== 'handoff') params.onRetryStep?.(row.id, 'open');
       throw err;
     }
-    // A done fix-loop row stores the diagnosis for reclassification on recovery. Preserve
-    // it through routing and that write; scrub only failure display copy below.
+    // The predicate and live fix-loop handoff need the original safe diagnosis.
     const errorMessage = cancelled ? 'task cancelled by user' : safeErrorMessage(err);
     if (cancelled) {
       log.info({ stepId: meta.id, taskId }, 'step aborted by task cancel');
@@ -6120,6 +6119,8 @@ async function advanceStepWithinNonce(
       !(err instanceof CliLoginRequiredError) &&
       !(err instanceof CliAuthProbeExhaustedError) &&
       routesErrorToFixLoop(stepDef, errorMessage);
+    // Recovery reclassifies the stored message, so keep the container paths it needs.
+    const storedError = scrubWorkerErrorPaths(errorMessage);
     if (!cancelled && routeErrorToFixLoop) {
       if (meta.id === '08-phase-5-verify')
         await recordGate3Check(
@@ -6131,13 +6132,12 @@ async function advanceStepWithinNonce(
       const finished = await writeEnd({
         status: 'done',
         statusMessage: null,
-        errorMessage,
+        errorMessage: storedError,
         endedAt: new Date(),
       });
       // After the step's own write, so a Resume never finds the agents ended on a step still running;
       // not when that write errored (the catch hands back the stale row) and the step is not terminal.
-      if (stepDef.agentMining && finished !== row)
-        await releaseStepAgents(db, row.id, scrubWorkerErrorPaths(errorMessage));
+      if (stepDef.agentMining && finished !== row) await releaseStepAgents(db, row.id, storedError);
       if (!finished) return supersededPass(row);
       // writeEnd returns the original row on a failed write; it owns no new completion.
       if (finished !== row) await recordFinishedUsage(db, finished, meta.id);
@@ -6161,7 +6161,6 @@ async function advanceStepWithinNonce(
         row,
         'verify_failed',
       );
-    const storedError = scrubWorkerErrorPaths(errorMessage);
     const failed = await writeEnd({
       status: 'failed',
       statusMessage: null,
