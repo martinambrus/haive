@@ -1713,13 +1713,14 @@ function routeKey(r: RoutedEntry): string {
 export function routeEntries(
   entries: KbEntry[],
   failedPromotions?: ReadonlySet<KbEntry>,
+  onDuplicate?: (entry: KbEntry) => void,
 ): RoutedEntry[] {
   const out: RoutedEntry[] = [];
   const seen = new Set<string>();
   const push = (r: RoutedEntry) => {
     if (!failedPromotions?.has(r.entry)) {
       const k = routeKey(r);
-      if (seen.has(k)) return;
+      if (seen.has(k)) return onDuplicate?.(r.entry);
       seen.add(k);
     }
     out.push(r);
@@ -2453,6 +2454,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const src = existingByPath.get(existingKbKey(u.path));
       if (!src) {
         unknownPaths.push(u.path);
+        notSaved.push(
+          `Haive has not saved the update ${codeLine(u.title)} because the page path is unknown.`,
+        );
         continue;
       }
       const dest = routePlacement(u) ?? src.relPath;
@@ -2787,11 +2791,17 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const routed = routeEntries(
         chosen.filter((e) => localChosen.has(e)),
         failedPromotions,
+        (entry) => {
+          notSaved.push(
+            `Haive has not saved ${topicLabel(entry)} because another topic was selected for the same page.`,
+          );
+        },
       );
       // A null path means the same failed promotion was already there. It needs no
       // fallback and this run must not claim it as a new write for the onboarding commit.
       const saved = new Map<RoutedEntry, string | null>();
       const unsavedTopics: string[] = [];
+      const refused = new Set<RoutedEntry>();
       const savePage = async (relPath: string, page: RoutedEntry[]) => {
         // The generated index would replace a topic or fallback written here.
         if (relPath === 'INDEX.md') {
@@ -2803,6 +2813,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         }
         const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
+          for (const topic of page) refused.add(topic);
           ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
           return;
         }
@@ -2831,6 +2842,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           // One refused entry must not discard the others, the same per-item rule the loops above
           // already apply through their own catch.
           if (!isPathContainmentError(err)) throw err;
+          for (const topic of page) refused.add(topic);
           ctx.logger.warn(
             { ...safeErrorDetails(err), taskStepId: ctx.taskStepId },
             'kb gap entry refused',
@@ -2859,6 +2871,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const relPath = saved.get(r);
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
+        } else if (refused.has(r)) {
+          const title = codeLine(r.entry.title);
+          if (unconfirmed.has(r.entry)) missingLocal.push(`${title} (local path refused)`);
+          else notSaved.push(`Haive has not saved ${title} because the local path was refused.`);
         } else if (relPath === undefined && failedPromotions.has(r.entry)) {
           if (unconfirmed.has(r.entry)) missingLocal.push(topicLabel(r.entry));
           else unsavedTopics.push(topicLabel(r.entry));

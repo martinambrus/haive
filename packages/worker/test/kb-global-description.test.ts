@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -466,6 +466,51 @@ describe('08 global entries and descriptions', () => {
       expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('New text.');
     },
   );
+
+  async function stagedTopic(id: string) {
+    const bodyPath = '.haive/kb-draft/topic.md';
+    await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nKeep this draft.\n');
+    return { ...local, id, sections: undefined, bodyPath };
+  }
+
+  it.each(['invalid', 'linked'])('keeps a refused local draft (%s path)', async (kind) => {
+    const topic = await stagedTopic(kind === 'invalid' ? '../escape' : 'linked');
+    const patterns = path.join(repo, '.haive-data/knowledge_base/TECH_PATTERNS');
+    if (kind === 'linked') {
+      await mkdir(patterns, { recursive: true });
+      await symlink(repo, path.join(patterns, 'drupal'));
+      topic.category = 'tech_pattern';
+    }
+    const out = await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+
+    expect(out.written).toEqual([]);
+    expect.soft(out.degradedNote).toMatch(/not saved.*No inline SVG.*path.*refused/i);
+    expect(out.degradedNote ?? '').not.toContain(repo);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+  });
+
+  it('keeps an update draft for an unknown path', async () => {
+    const topic = await stagedTopic('update');
+    const unknown = path.join(repo, 'unknown.md');
+    const out = await apply({ updates: [{ ...topic, path: unknown }] });
+
+    expect(out.unknownPaths).toEqual([unknown]);
+    expect.soft(out.degradedNote).toMatch(/not saved.*No inline SVG.*unknown/i);
+    expect(out.degradedNote ?? '').not.toContain(repo);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+  });
+
+  it('keeps the second local draft for a shared slot and writes only the first', async () => {
+    const topic = await stagedTopic('second');
+    const entries = [local, topic].map((e) => ({ ...e, canonical: 'ARCHITECTURE' }));
+    const out = await apply({ entries }, { selectedTopics: ['local', 'second'] });
+
+    expect(out.written).toMatchObject([{ id: 'local' }]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).not.toContain('Keep this draft.');
+    expect.soft(out.degradedNote).toMatch(/not saved.*second.*another topic/i);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+  });
 
   it('recognises a selected local topic whose exact bytes already exist', async () => {
     const output = { entries: [local] };
