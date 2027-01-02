@@ -5662,13 +5662,15 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
 
 // A persistent editor failure must eventually spend attempts. A live RAG sync
 // can renew its lock indefinitely, so waiting for it always earns a refund.
-const PROBE_REFUND_WINDOW_MS = 2 * 60 * 60_000;
+export const PROBE_REFUND_WINDOW_MS = 2 * 60 * 60_000;
 
 type ProbeCleanupPayload = RepoResourceCleanupPayload & { firstProbeRefundAt?: number };
 
-async function refundRepoCleanupAttempt(
+/** @internal Exported for the window boundary test; `windowMs` is injectable for it. */
+export async function refundRepoCleanupAttempt(
   db: Database,
   cleanup: RepoRagCleanupPayload | ProbeCleanupPayload,
+  windowMs = PROBE_REFUND_WINDOW_MS,
 ): Promise<void> {
   const { cleanupId, claimStamp, ...payload } = cleanup;
   if (!cleanupId || !claimStamp) return;
@@ -5677,7 +5679,7 @@ async function refundRepoCleanupAttempt(
   // with the first refund so downtime before cleanup cannot consume it.
   const probe = 'taskIds' in payload;
   const start = probe ? payload.firstProbeRefundAt : undefined;
-  if (start !== undefined && claimed.getTime() - start >= PROBE_REFUND_WINDOW_MS) return;
+  if (start !== undefined && claimed.getTime() - start >= windowMs) return;
   try {
     // Moving the stamp consumes the claim, so a redelivered job cannot refund it twice.
     await db

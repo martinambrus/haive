@@ -29,7 +29,11 @@ vi.mock('../src/step-engine/steps/onboarding/_rag-connection.js', async (importO
 }));
 import { RagCleanupDeferredError } from '../src/step-engine/steps/onboarding/_rag-connection.js';
 
-import { processTaskJob } from '../src/queues/task-queue.js';
+import {
+  PROBE_REFUND_WINDOW_MS,
+  processTaskJob,
+  refundRepoCleanupAttempt,
+} from '../src/queues/task-queue.js';
 import {
   REPO_CLEANUP_MAX_ATTEMPTS,
   REPO_CLEANUP_STALE_MS,
@@ -206,6 +210,37 @@ describe('redriveRepoCleanups', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('refunds a probe deferral only inside the window that starts at the first refund', async () => {
+    const { fake, db, add } = setup();
+    add(1);
+    const start = Date.now();
+    const refundAt = async (at: number) => {
+      const claimed = new Date(at);
+      await db
+        .update(schema.repoCleanups)
+        .set({ attempts: 1, lastEnqueuedAt: claimed })
+        .where(eq(schema.repoCleanups.id, ROW(1)));
+      const payload = {
+        userId: USER,
+        repositoryId: REPO,
+        taskIds: [],
+        envTemplateIds: [],
+        storagePath: null,
+        firstProbeRefundAt: start,
+      };
+      await refundRepoCleanupAttempt(
+        db,
+        { ...payload, cleanupId: ROW(1), claimStamp: claimed.toISOString() },
+        10,
+      );
+      // A refund moves the stamp past the claim; a refused one leaves the claim in place.
+      return (fake.rows(schema.repoCleanups)[0]!.lastEnqueuedAt as Date).getTime() - at;
+    };
+    expect(await refundAt(start + 9)).toBe(1);
+    expect(await refundAt(start + 10)).toBe(0);
+    expect(PROBE_REFUND_WINDOW_MS).toBe(2 * 60 * 60_000);
   });
 
   it('leaves a just-written row to the api that is queuing it', async () => {
