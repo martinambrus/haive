@@ -1,4 +1,3 @@
-import { taskWorkspaceGone } from './_helpers.js';
 import { z } from 'zod';
 import { logger, safeErrorDetails } from '@haive/shared/logger';
 import {
@@ -24,6 +23,7 @@ import {
   type TaskAccessUnavailable,
 } from '@haive/shared';
 import { ideTarget, ensureIde } from '../../lib/ide-target.js';
+import { taskWorkspaceGone } from './_helpers.js';
 import { getDb } from '../../db.js';
 import { HttpError, type AppEnv } from '../../context.js';
 import { getRuntimeEnsureQueue, getRuntimeEnsureQueueEvents } from '../../queues.js';
