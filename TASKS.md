@@ -178,7 +178,7 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1125 · FNF[kb-placement]: 08-knowledge can overwrite a page the person did not choose (+6)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T09:08Z · building · kind: fix · found: T1090 reviews 2027-01-02
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T09:08Z · in review #2054 · kind: fix · found: T1090 reviews 2027-01-02
 
 All in `packages/worker/src/step-engine/steps/onboarding/08-knowledge-acquisition.ts`, PRE-EXISTING:
 
