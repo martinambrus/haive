@@ -2,6 +2,11 @@ import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
 import { receivesWorkflowNotices } from './claim-notice-pass.js';
 import {
+  ClaimNoticePass,
+  receivesDagNotices,
+  receivesWorkflowNotices,
+} from './claim-notice-pass.js';
+import {
   ClaimReservationMiss,
   peekClaimInbox,
   reserveClaimNotices,
@@ -283,6 +288,18 @@ export function receivesClaimNotices(step: StepDefinition): boolean {
     !step.dagExecute &&
     !step.llm.disableTools &&
     step.llm.toolProfile !== 'none'
+  );
+}
+
+export function receivesRepairNotices(step: StepDefinition): boolean {
+  if (step.dagExecute)
+    return receivesDagNotices(step, 'issue', step.dagExecute.requiredCapabilities);
+  if (step.llm) return receivesClaimNotices(step);
+  return (
+    !!step.agentMining &&
+    receivesWorkflowNotices(step) &&
+    step.agentMining.toolProfile !== 'none' &&
+    step.agentMining.requiredCapabilities.includes('tool_use')
   );
 }
 
@@ -1965,88 +1982,115 @@ async function resolveAiFixPhase(
       repairStartFailure(fixCtx.priorError, scrubWorkerErrorPaths(safeErrorMessage(err))),
     );
   };
-  const plan = await resolveTaskDispatch(db, params.taskId, {
-    claimDispatch: claimDispatch(params, current, 'repair'),
-    providers: roundProvider ? [roundProvider] : params.providers,
-    preferredProviderId,
-    savedPreference,
-    worktreeRel,
-    input: { kind: 'prompt', prompt, capabilities: ['tool_use', 'file_write'] },
-    // Same step, so the same declared surface: a fix agent for a report-only step
-    // must not be told it has tools the step never gets.
-    toolProfile: stepDef.llm?.toolProfile,
-    // And the same rules: it edits the work of the pass it repairs, so it is shown what that pass is.
-    houseRules: houseRulesFor(
-      stepDef.metadata.id,
-      stepDef.loop?.resolveRole?.(stepIterationsAsRecords(current).length) ?? 'default',
-      undefined,
-      stepDef.llm?.requiredCapabilities,
-      promptStepNamedText(stepDef, detected, formValues),
-      await isPinnedFixConsumer(ctx, stepDef),
-    ),
-    invokeOpts: {
-      cwd: workspace ?? params.workspacePath,
-      effortLevel: preferredEffort ?? undefined,
-    },
-  }).catch(dispatchFailed);
-  if ('resolved' in plan) return plan;
-  if (plan.mode === 'skip' || !plan.invocation) {
-    return failDispatch(
+  const providers = roundProvider ? [roundProvider] : params.providers;
+  const notices = new ClaimNoticePass(db, params, current);
+  let plan, invRow, fixBudget, hasNotices;
+  let payloadKind: CliExecInvocationKind;
+  for (;;) {
+    const candidate = await notices
+      .prepare(receivesRepairNotices(stepDef), prompt, async (text, flags) =>
+        resolveTaskDispatch(db, params.taskId, {
+          claimDispatch: claimDispatch(params, current, 'repair'),
+          ...flags,
+          providers,
+          preferredProviderId,
+          savedPreference,
+          worktreeRel,
+          input: { kind: 'prompt', prompt: text, capabilities: ['tool_use', 'file_write'] },
+          // Same step, so the same declared surface: a fix agent for a report-only step
+          // must not be told it has tools the step never gets.
+          toolProfile: stepDef.llm?.toolProfile,
+          // And the same rules: it edits the work of the pass it repairs, so it is shown what that pass is.
+          houseRules: houseRulesFor(
+            stepDef.metadata.id,
+            stepDef.loop?.resolveRole?.(stepIterationsAsRecords(current).length) ?? 'default',
+            undefined,
+            stepDef.llm?.requiredCapabilities,
+            promptStepNamedText(stepDef, detected, formValues),
+            await isPinnedFixConsumer(ctx, stepDef),
+          ),
+          invokeOpts: {
+            cwd: workspace ?? params.workspacePath,
+            effortLevel: preferredEffort ?? undefined,
+          },
+        }),
+      )
+      .catch(dispatchFailed);
+    if ('resolved' in candidate) return candidate;
+    plan = candidate.plan;
+    hasNotices = !!candidate.receipt;
+    if (plan.mode === 'skip' || !plan.invocation) {
+      return failDispatch(
+        db,
+        current,
+        repairStartFailure(fixCtx.priorError, plan.personaFailure ?? plan.reason),
+      );
+    }
+
+    const fixGuard = await enforceLocalModelGuard(
       db,
+      stepDef,
       current,
-      repairStartFailure(fixCtx.priorError, plan.personaFailure ?? plan.reason),
+      ctx,
+      plan,
+      fixCtx.priorError,
     );
+    if (fixGuard) return { resolved: false, result: fixGuard };
+
+    const fixMode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';
+    payloadKind =
+      plan.invocation.kind === 'subagent'
+        ? plan.mode === 'subagent_emulated'
+          ? 'subagent_sequential'
+          : 'subagent_native'
+        : 'cli';
+    // Dispatch-race guard (see resolveLlmPhase): re-check + unique-index backstop.
+    if (await hasLiveInvocation(db, current.id)) {
+      return { resolved: false, result: { status: 'waiting_cli', row: current } };
+    }
+    // Same ladder as a normal dispatch: the fix agent declares nothing of its own, so it runs at
+    // the configured base and escalates if it too gets killed at its budget. Resolved before the
+    // insert for the reason spelled out in resolveLlmPhase — the fresh row would otherwise be the
+    // newest non-timeout row and reset the streak to zero on every attempt.
+    fixBudget = await resolveDispatchTimeoutMs(db, current, undefined);
+    try {
+      invRow = await insertInvocationOrNull(() =>
+        insertOwnedRun(
+          db,
+          current.id,
+          {
+            taskId: params.taskId,
+            taskStepId: current.id,
+            cliProviderId: candidate.plan.providerId,
+            effort: candidate.plan.effort ?? null,
+            assignedAgentIds: candidate.plan.invocation?.spec.assignedAgentIds ?? [],
+            limitsSnapshot: limitsSnapshotOf(params.providers, candidate.plan.providerId),
+            mode: fixMode,
+            claimContext: candidate.receipt ?? candidate.plan.claimContext,
+            prompt: candidate.plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
+          },
+          async (tx, run) => {
+            // Retire an old generator so the next one reads the repaired tree. The reservation
+            // and its identity must survive a restart together, even before enqueue.
+            if (invocation) {
+              await tx
+                .update(schema.cliInvocations)
+                .set({ supersededAt: new Date() })
+                .where(eq(schema.cliInvocations.id, invocation.id));
+            }
+            await updateOwnedStep(tx, current.id, {
+              aiFixContext: { ...fixCtx, invocationId: run.id },
+            });
+          },
+          candidate.reserve,
+        ),
+      );
+      break;
+    } catch (error) {
+      notices.retry(error);
+    }
   }
 
-  const fixGuard = await enforceLocalModelGuard(db, stepDef, current, ctx, plan, fixCtx.priorError);
-  if (fixGuard) return { resolved: false, result: fixGuard };
-
-  const fixMode = plan.mode === 'subagent_emulated' ? 'subagent_emulated' : 'cli';
-  const payloadKind: CliExecInvocationKind =
-    plan.invocation.kind === 'subagent'
-      ? plan.mode === 'subagent_emulated'
-        ? 'subagent_sequential'
-        : 'subagent_native'
-      : 'cli';
-  // Dispatch-race guard (see resolveLlmPhase): re-check + unique-index backstop.
-  if (await hasLiveInvocation(db, current.id)) {
-    return { resolved: false, result: { status: 'waiting_cli', row: current } };
-  }
-  // Same ladder as a normal dispatch: the fix agent declares nothing of its own, so it runs at
-  // the configured base and escalates if it too gets killed at its budget. Resolved before the
-  // insert for the reason spelled out in resolveLlmPhase — the fresh row would otherwise be the
-  // newest non-timeout row and reset the streak to zero on every attempt.
-  const fixBudget = await resolveDispatchTimeoutMs(db, current, undefined);
-  const invRow = await insertInvocationOrNull(() =>
-    insertOwnedRun(
-      db,
-      current.id,
-      {
-        taskId: params.taskId,
-        taskStepId: current.id,
-        cliProviderId: plan.providerId,
-        effort: plan.effort ?? null,
-        assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
-        limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
-        mode: fixMode,
-        claimContext: plan.claimContext,
-        prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
-      },
-      async (tx, run) => {
-        // Retire an old generator so the next one reads the repaired tree. The reservation
-        // and its identity must survive a restart together, even before enqueue.
-        if (invocation) {
-          await tx
-            .update(schema.cliInvocations)
-            .set({ supersededAt: new Date() })
-            .where(eq(schema.cliInvocations.id, invocation.id));
-        }
-        await updateOwnedStep(tx, current.id, {
-          aiFixContext: { ...fixCtx, invocationId: run.id },
-        });
-      },
-    ),
-  );
   if (!invRow) {
     ctx.logger.info(
       { taskStepId: current.id },
@@ -2069,6 +2113,7 @@ async function resolveAiFixPhase(
         .update(schema.cliInvocations)
         .set({ supersededAt: new Date() })
         .where(eq(schema.cliInvocations.id, invRow.id));
+      if (hasNotices) await returnUnstartedNotices(db, params.taskId, invRow.id);
       if (err instanceof StepSupersededError || err instanceof TaskCancelledError) throw err;
       // An unexpected git, filesystem or database error lands here too, so the cause is logged.
       log.warn(
@@ -2105,22 +2150,27 @@ async function resolveAiFixPhase(
       'test capture unavailable; dispatch continues',
     );
   }
-  const failure = await enqueueReservedInvocation(db, params.deps, {
-    invocationId: invRow.id,
-    taskId: params.taskId,
-    taskStepId: current.id,
-    userId: params.userId,
-    cliProviderId: plan.providerId,
-    effortLevel: plan.skippedSavedPreference ? undefined : (preferredEffort ?? undefined),
-    kind: payloadKind,
-    // The profile the dispatcher was given above, carried onto the payload too. Without it
-    // cli-exec wires the FULL MCP surface while the prompt it runs describes the step's
-    // narrowed one — the prompt and the tools disagree, silently.
-    toolProfile: stepDef.llm?.toolProfile,
-    worktreeRel,
-    spec: plan.invocation.spec,
-    timeoutMs: fixBudget.timeoutMs,
-  }).catch(dispatchFailed);
+  const failure = await enqueueReservedInvocation(
+    db,
+    params.deps,
+    {
+      invocationId: invRow.id,
+      taskId: params.taskId,
+      taskStepId: current.id,
+      userId: params.userId,
+      cliProviderId: plan.providerId,
+      effortLevel: plan.skippedSavedPreference ? undefined : (preferredEffort ?? undefined),
+      kind: payloadKind,
+      // The profile the dispatcher was given above, carried onto the payload too. Without it
+      // cli-exec wires the FULL MCP surface while the prompt it runs describes the step's
+      // narrowed one — the prompt and the tools disagree, silently.
+      toolProfile: stepDef.llm?.toolProfile,
+      worktreeRel,
+      spec: plan.invocation.spec,
+      timeoutMs: fixBudget.timeoutMs,
+    },
+    hasNotices,
+  ).catch(dispatchFailed);
   if (failure) return failure;
   await noteSavedCliSkip(db, current.id, plan);
   const updated = await updateRow(db, current.id, {

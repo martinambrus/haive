@@ -1,3 +1,4 @@
+import { checkReceipt, switches, watchInbox } from './support/claim-receipt.js';
 import * as inbox from '../src/step-engine/claim-inbox.js';
 import { readClaimContext, renderClaimNotice } from '@haive/shared/task-claims';
 
@@ -6047,3 +6048,56 @@ it('ignores a stale claim prompt on the timeout ladder', async () => {
     lastBudgetMinutes: 30,
   });
 });
+
+it.each([...switches, 'excluded', 'miss'] as const)(
+  'Retry with AI receipt with %s',
+  async (mode) => {
+    async function repair(epoch?: number) {
+      const state = freshState();
+      const step = baseStep();
+      step.metadata.workflowType = 'workflow';
+      step.metadata.id = mode === 'excluded' ? '00-triage' : '07-phase-2-implement';
+      Object.assign(state.taskStepRow, {
+        stepId: step.metadata.id,
+        status: 'running',
+        round: 0,
+        rerunGeneration: 3,
+        aiFixContext: { priorError: 'repair me', priorOutput: '' },
+      });
+      const db = makeMockDb(state);
+      const watch = watchInbox(db, mode === 'excluded' || mode === 'miss' ? 'on' : mode);
+      if (mode === 'miss')
+        watch.reserve.mockRejectedValueOnce(new inbox.ClaimReservationMiss(['event']));
+      const enqueue = vi.fn(async (_job: CliExecJobPayload) => {});
+      const result = await advanceStep({
+        db,
+        taskId: 'task-1',
+        userId: 'user-1',
+        epoch,
+        repoPath: '/tmp',
+        workspacePath: '/tmp',
+        stepDef: step,
+        cliProviderId: 'prov-1',
+        providers: [makeProvider()],
+        deps: { enqueueCliInvocation: enqueue },
+      });
+      expect(result.status).toBe('waiting_cli');
+      expect(enqueue).toHaveBeenCalledOnce();
+      const stored = state.inserts.filter((i) => i.table === 'cli_invocations');
+      expect(stored).toHaveLength(1);
+      const row = stored[0]!.row;
+      expect(state.taskStepRow.aiFixContext).toMatchObject({ invocationId: row.id });
+      expect(row.prompt).toContain('repair me');
+      const spec = enqueue.mock.calls[0]![0].spec;
+      if (epoch != null) {
+        checkReceipt(row, spec, mode === 'on');
+        if (mode === 'excluded') expect(watch.peek).not.toHaveBeenCalled();
+        else if (mode === 'on' || mode === 'miss') expect(watch.reserve).toHaveBeenCalledOnce();
+        else watch.checkDisabled();
+      }
+      return row.prompt;
+    }
+    const actual = await repair(2);
+    if (mode !== 'on') expect(actual).toBe(await repair());
+  },
+);
