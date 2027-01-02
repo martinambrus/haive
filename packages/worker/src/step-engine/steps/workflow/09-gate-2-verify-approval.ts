@@ -22,6 +22,7 @@ import {
   type BrowserEnvironmentFailure,
 } from './_browser-env-guard.js';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
+import { renderTesterTrace } from './_tester-trace.js';
 import { readRole } from '../../read-role.js';
 import { isCappedCoverage } from '@haive/shared/review';
 import { checkResultOutput, checkResultHoldApprove } from '../../read-check-result.js';
@@ -57,7 +58,7 @@ import {
   readGateSignalMode,
   type GateSignal,
 } from '@haive/shared';
-import type { FormSchema, StatusSummaryItem } from '@haive/shared';
+import type { FormSchema, InfoSection, StatusSummaryItem } from '@haive/shared';
 import { schema } from '@haive/database';
 import {
   TaskCancelledError,
@@ -331,6 +332,7 @@ interface VerifyGateDetect {
      *  Same contract as codeReview.reviewIncomplete: no fix round, no silent approve. */
     verificationIncomplete: boolean;
     environmentFailure?: BrowserEnvironmentFailure;
+    testerTraceMarkdown?: string;
   } | null;
   /** Phase 6 code review result (null when the step didn't run / no reviews). */
   codeReview: {
@@ -994,12 +996,20 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         checklistMarkdown: pa.checklistMarkdown ?? null,
         skipped: pa.skipped === true,
         verificationIncomplete: pa.verificationIncomplete === true,
-        // Only the built-in browser worker can attest to the scan and navigation.
-        ...(phase5a.producer?.stepId === STEP_ROLE_REGISTRY[phase5a.role].legacyStepId &&
-        pa.environmentFailure
-          ? { environmentFailure: pa.environmentFailure }
-          : {}),
       };
+      // Only the built-in browser worker can attest to the scan and navigation.
+      if (phase5a.producer?.stepId === STEP_ROLE_REGISTRY[phase5a.role].legacyStepId) {
+        if (pa.environmentFailure) browser.environmentFailure = pa.environmentFailure;
+        if (
+          phase5a.state === 'ready' &&
+          phase5a.producer.status === 'done' &&
+          pa.method === 'mcp' &&
+          !pa.skipped
+        ) {
+          const trace = renderTesterTrace(phase5a.producer.round ?? ctx.round, phase5a.iterations);
+          if (trace) browser.testerTraceMarkdown = trace;
+        }
+      }
     }
 
     // Phase 6 code review: peer + security verdicts, blocking on
@@ -1911,23 +1921,29 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     );
     if (insightRow) rows.push(insightRow);
 
+    const infoSections: InfoSection[] = [];
+    if (detected.liveBrowser?.reason) {
+      infoSections.push({
+        title: detected.liveBrowser.available
+          ? 'Live browser navigation'
+          : 'Live browser unavailable',
+        body: fenced(scrubBootOutput(detected.liveBrowser.reason)),
+        defaultOpen: true,
+      });
+    }
+    if (b?.testerTraceMarkdown) {
+      infoSections.push({
+        title: 'Tester-reported trace',
+        body: b.testerTraceMarkdown,
+        defaultOpen: false,
+      });
+    }
+
     return {
       title: 'Gate 2: Verification approval',
       description:
         'Review the verification results below, then approve to continue to the commit gate or reject to iterate on the implementation.',
-      ...(detected.liveBrowser?.reason
-        ? {
-            infoSections: [
-              {
-                title: detected.liveBrowser.available
-                  ? 'Live browser navigation'
-                  : 'Live browser unavailable',
-                body: fenced(scrubBootOutput(detected.liveBrowser.reason)),
-                defaultOpen: true,
-              },
-            ],
-          }
-        : {}),
+      ...(infoSections.length ? { infoSections } : {}),
       ...(rows.length > 0 ? { statusSummary: rows } : {}),
       fields: [
         {

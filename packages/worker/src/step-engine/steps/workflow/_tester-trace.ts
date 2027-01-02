@@ -1,6 +1,7 @@
 import { collapseToLine } from '@haive/shared';
 import { redactCredentialText } from '@haive/shared/credential-scan';
 import { z } from 'zod';
+import { codeBlock } from '../../markdown-literal.js';
 import type { selectCheckReport } from './_agent-json.js';
 
 export const TESTER_TRACE_LIMITS = {
@@ -78,4 +79,80 @@ export function readTesterTrace(
     ...TESTER_TRACE_LIMITS,
     ...overrides,
   });
+}
+
+export const TESTER_TRACE_MARKDOWN_BYTES = 64 * 1024;
+
+const storedPass = z.object({
+  iteration: z.number().int().nonnegative(),
+  applyOutput: z.object({
+    method: z.literal('mcp'),
+    source: z.literal('tester'),
+    testerTrace: z.object({
+      status: z.enum(['reported', 'unavailable']),
+      rows: z.unknown(),
+      omitted: z.number().int().nonnegative(),
+    }),
+  }),
+});
+
+function tracePass(value: unknown) {
+  const parsed = storedPass.safeParse(value);
+  if (!parsed.success) return null;
+  const {
+    iteration,
+    applyOutput: { testerTrace },
+  } = parsed.data;
+  const { rows, omitted, status } = testerTrace;
+  // Iterations are stored JSON outside the role contract. Only project recognized fields.
+  if (!Array.isArray(rows) || rows.length > TESTER_TRACE_LIMITS.rows) return null;
+  const trace = normalizeTrace(rows, TESTER_TRACE_LIMITS, omitted);
+  if (trace.status !== status || trace.omitted !== omitted) return null;
+  return { iteration, trace };
+}
+
+export function renderTesterTrace(
+  round: number,
+  iterations: unknown[],
+  bytes = TESTER_TRACE_MARKDOWN_BYTES,
+): string | undefined {
+  if (!Number.isSafeInteger(round) || round < 0 || !Array.isArray(iterations)) return;
+  const passes = iterations
+    .map(tracePass)
+    .filter((pass) => pass !== null)
+    .sort((a, b) => a.iteration - b.iteration);
+  if (!passes.length) return;
+
+  const render = ({ iteration, trace }: (typeof passes)[number], count: number) => {
+    const omitted = trace.omitted + trace.rows.length - count;
+    const heading = `### Round ${round}, pass ${iteration} (${omitted} omitted)`;
+    if (trace.status === 'unavailable') return heading + '\n\nTrace unavailable.';
+    if (!count) return heading;
+    const lines = trace.rows
+      .slice(0, count)
+      .map(
+        ({ action, target, result, screenshot }, index) =>
+          `${index + 1}. ${[action, target, result, screenshot].filter(Boolean).join(' → ')}`,
+      );
+    return heading + '\n\n' + codeBlock(lines.join('\n'));
+  };
+
+  // Reserve every heading before spending the rest on the most recent observations.
+  // Count the actual Markdown because one backtick run can widen both fences.
+  const sections = passes.map((pass) => render(pass, 0));
+  let remaining = bytes - Buffer.byteLength(sections.join('\n\n'));
+  if (remaining < 0) return;
+  for (let i = passes.length - 1; i >= 0; i--) {
+    const pass = passes[i]!;
+    const reserved = Buffer.byteLength(sections[i]!);
+    for (let count = pass.trace.rows.length; count > 0; count--) {
+      const section = render(pass, count);
+      const cost = Buffer.byteLength(section) - reserved;
+      if (cost > remaining) continue;
+      sections[i] = section;
+      remaining -= cost;
+      break;
+    }
+  }
+  return sections.join('\n\n');
 }

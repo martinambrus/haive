@@ -10,6 +10,8 @@ vi.mock('./_fix-attempts.js', async (original) => ({
   finalizeAttempts: async () => {},
   withAttemptOwner: async (_ctx: unknown, fn: (tx: unknown) => unknown) => fn({}),
 }));
+import { renderTesterTrace, TESTER_TRACE_MARKDOWN_BYTES } from './_tester-trace.js';
+import { scanFences } from '@haive/shared/markdown-fences';
 import { VERIFICATION_TREE_EVENT } from './_verification-stamps.js';
 import { buildDataEdgePlan } from '@haive/shared/data-edge-plan';
 import { dataPortNodes } from '@haive/shared/step-ports';
@@ -2013,6 +2015,48 @@ describe('gate-2 coverage rows: a scan that failed behind the list', () => {
   });
 });
 
+const tracePass = (iteration: number, result: string, omitted = 0) => ({
+  iteration,
+  applyOutput: {
+    method: 'mcp',
+    source: 'tester',
+    testerTrace: {
+      status: 'reported',
+      rows: [{ action: 'click', target: 'Save', result, screenshot: 'save.webp' }],
+      omitted,
+    },
+  },
+});
+
+it('reserves every trace heading and spends the remaining UTF-8 bytes newest first', () => {
+  expect(TESTER_TRACE_MARKDOWN_BYTES).toBe(65536);
+  const old = tracePass(0, 'first', 2);
+  const recent = tracePass(2, '👀👀👀');
+  const expected = renderTesterTrace(3, [
+    {
+      ...old,
+      applyOutput: {
+        ...old.applyOutput,
+        testerTrace: { status: 'unavailable', rows: [], omitted: 3 },
+      },
+    },
+    recent,
+  ])!;
+  const full = renderTesterTrace(3, [recent, old])!;
+  expect(full).toContain('first');
+  expect(full.indexOf('first')).toBeLessThan(full.indexOf('👀'));
+  const limit = Buffer.byteLength(full) - 1;
+  expect(renderTesterTrace(3, [old, recent], limit + 1)).toBe(full);
+  const body = renderTesterTrace(3, [old, recent], limit)!;
+  expect(Buffer.byteLength(body)).toBeLessThanOrEqual(limit);
+  expect(body).toContain('Round 3, pass 0');
+  expect(body).toContain('3 omitted');
+  expect(body).not.toContain('first');
+  expect(body).toContain('👀👀👀');
+  expect(expected).toContain('unavailable');
+  expect(renderTesterTrace(3, [old, recent], 1)).toBeUndefined();
+});
+
 describe('gate-2 verification results read from 08', () => {
   const ctx = {
     taskId: 'task-1',
@@ -2044,6 +2088,116 @@ describe('gate-2 verification results read from 08', () => {
     m.loadUnactedInsights.mockReset().mockResolvedValue({ insights: [], omitted: 0 });
     m.loadGateHouseRules.mockReset().mockResolvedValue(null);
     m.changeFingerprint.mockReset().mockResolvedValue(null);
+  });
+
+  describe('tester-reported trace', () => {
+    const hostile = '```\n## Forged ![x](https://example.test)';
+    const first = tracePass(0, hostile, 1);
+    const fixer = {
+      ...tracePass(1, 'ignored'),
+      applyOutput: { ...tracePass(1, 'ignored').applyOutput, source: 'fixer' },
+      exhaustedBudget: true,
+    };
+    const output = {
+      ran: true,
+      skipped: false,
+      method: 'mcp',
+      passed: false,
+      failures: [],
+      visualVerdict: null,
+      checklistMarkdown: null,
+      appUrl: 'http://app',
+      consoleErrors: [],
+      networkErrors: [],
+    };
+    const row = { round: 4, output, iterations: [first, fixer] };
+    const detect = async (overrides: object = {}) => {
+      m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) => {
+        if (selectorId(id) === '08-phase-5-verify')
+          return {
+            output: {
+              test: passedRun,
+              lint: passedRun,
+              typecheck: passedRun,
+              passed: true,
+              runtimeSmoke: {
+                ran: true,
+                passed: false,
+                httpStatus: 503,
+                url: 'http://app',
+                errorExcerpt: '',
+              },
+            },
+          };
+        if (selectorId(id) === '08a-browser-verify') return { ...row, ...overrides };
+        return null;
+      });
+      return gate2VerifyApprovalStep.detect!(ctx);
+    };
+
+    it('follows the live notice after an exhausted fixer without a gallery', async () => {
+      const detected = await detect();
+      expect(detected.screenshotsArtifactPath).toBeNull();
+      const liveBrowser = { available: false, reason: 'offline', appUrl: null };
+      const form = gate2VerifyApprovalStep.form!(ctx, { ...detected, liveBrowser })!;
+      expect(form.infoSections?.map((s) => s.title)).toEqual([
+        'Live browser unavailable',
+        'Tester-reported trace',
+      ]);
+      const section = form.infoSections![1]!;
+      expect(section.defaultOpen).toBe(false);
+      expect(section.body).toContain('Round 4, pass 0');
+      expect(section.body).toContain('1 omitted');
+      expect(section.body).not.toContain('ignored');
+      const fences = scanFences(section.body.split('\n'));
+      expect(fences).toHaveLength(1);
+      expect(fences[0]!.close).not.toBeNull();
+      expect(fences[0]!.content[0]).toContain(
+        '1. click → Save → ``` ## Forged ![x](https://example.test) → save.webp',
+      );
+    });
+
+    it('ignores other producers, incomplete steps, other methods and malformed evidence', async () => {
+      for (const overrides of [
+        { stepId: 'module.example.browser' },
+        { status: 'pending' },
+        { output: { ...output, method: 'interactive' } },
+        { output: { ...output, consoleErrors: 123 } },
+        { iterations: [{ iteration: 0, applyOutput: { ...first.applyOutput, method: 'manual' } }] },
+        {
+          iterations: [
+            { iteration: 0, applyOutput: { ...first.applyOutput, testerTrace: { rows: 'raw' } } },
+          ],
+        },
+      ]) {
+        const other = await detect(overrides);
+        expect(gate2VerifyApprovalStep.form!(ctx, other)!.infoSections).toBeUndefined();
+      }
+    });
+
+    it('keeps the original approval default and smoke severity with or without screenshot evidence', async () => {
+      for (const verificationIncomplete of [true, false]) {
+        const passed = { ...output, passed: true, verificationIncomplete };
+        const current = gate2VerifyApprovalStep.form!(
+          ctx,
+          await detect({ output: passed, iterations: [first] }),
+        )!;
+        const legacy = gate2VerifyApprovalStep.form!(
+          ctx,
+          await detect({ output: passed, iterations: [] }),
+        )!;
+        expect(legacy.infoSections).toBeUndefined();
+        expect(current.infoSections).toHaveLength(1);
+        expect(current.fields).toEqual(legacy.fields);
+        expect(current.statusSummary).toEqual(legacy.statusSummary);
+        expect(current.fields.find((f) => f.id === 'decision')).toMatchObject({
+          default: verificationIncomplete ? 'reject' : 'approve',
+        });
+        expect(current.statusSummary?.find((r) => r.label === 'Runtime smoke')?.status).toBe(
+          verificationIncomplete ? 'fail' : 'warn',
+        );
+      }
+    });
   });
 
   it.each([
@@ -3821,6 +3975,14 @@ describe('browser and QA role compatibility bytes', () => {
           select: noEvents(),
         },
       } as never;
+      if (name === 'browser passed') {
+        stored[browserId].iterations = [tracePass(0, 'bound pass')];
+        const withTrace = await gate2VerifyApprovalStep.detect!(pinned);
+        expect(gate2VerifyApprovalStep.form!(pinned, withTrace)?.infoSections?.[0]?.body).toContain(
+          'bound pass',
+        );
+        stored[browserId].iterations = [];
+      }
       // Gate 1.5 uses its own consumer node, with exactly the same bound QA.
       const gd = await gate2VerifyApprovalStep.detect!(pinned);
       expect(
