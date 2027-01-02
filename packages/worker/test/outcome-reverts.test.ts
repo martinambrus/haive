@@ -19,6 +19,16 @@ let pushed: string;
 let reverted: string;
 let undone: string;
 let feature: string;
+let kbTip: string;
+let squash: string;
+let squashRevert: string;
+
+async function checkoutAt(sha: string) {
+  const local = await mkdtemp(join(tmpdir(), 'outcome-copy-'));
+  await cp(root, local, { recursive: true });
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/trunk', sha], { cwd: local });
+  return local;
+}
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), 'outcomes-'));
@@ -62,6 +72,18 @@ beforeAll(async () => {
   undone = git('rev-parse', 'HEAD');
   git('update-ref', 'refs/remotes/origin/trunk', undone);
   git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
+  git('checkout', '-qb', 'task');
+  await add('code', 'implementation');
+  kbTip = await add('kb', 'knowledge');
+  git('checkout', '-qb', 'rebased', undone);
+  git('merge', '--ff-only', 'task');
+  git('revert', '--no-edit', kbTip);
+  git('checkout', '-q', 'trunk');
+  git('merge', '--squash', 'task');
+  git('commit', '-qm', 'squashed');
+  squash = git('rev-parse', 'HEAD');
+  git('revert', '--no-edit', squash);
+  squashRevert = git('rev-parse', 'HEAD');
   git('checkout', '-q', 'side');
 });
 afterAll(async () => rm(root, { force: true, recursive: true }));
@@ -70,7 +92,13 @@ afterEach(() => vi.restoreAllMocks());
 function fixture(enabled = true, storagePath = root, branch = 'side') {
   vi.spyOn(configService, 'getFresh').mockResolvedValue(String(enabled));
   claim.mockReset().mockResolvedValue('OK');
-  const repo = { repositoryId: 'repo', storagePath, localPath: null, branch };
+  const repo = {
+    changedPaths: null as string[] | null,
+    repositoryId: 'repo',
+    storagePath,
+    localPath: null,
+    branch,
+  };
   const events = [
     {
       ...repo,
@@ -98,6 +126,7 @@ function fixture(enabled = true, storagePath = root, branch = 'side') {
     {
       ...repo,
       taskId: 'push',
+      changedPaths: ['three'],
       stepId: '11a-gate-4-push',
       endedAt: time(1),
       commitSha: pushed,
@@ -191,6 +220,8 @@ it('checks the configured branch after a local refresh without remote tracking r
     const { run, writes, pushes, events } = fixture(true, local, 'trunk');
     Object.assign(pushes[0]!, {
       stepId: '99-run-app-ready',
+      changedPaths: null,
+      previewPaths: ['three'],
       commitSha: null,
       detectedBranch: 'trunk',
       output: { committed: true, pushed: true, commitSha: pushed },
@@ -232,3 +263,24 @@ it('requires a recorded push for local landings, even when the task has a commit
   );
   expect(queries[1]!.sql).toContain(`"output"->'pushed' = 'true'::jsonb`);
 });
+
+it.each([
+  ['rebased', () => 'rebased', () => kbTip, ['code'], false],
+  ['squashed', () => squashRevert, () => squash, ['code'], true],
+  ['unrecorded', () => squashRevert, () => squash, null, false],
+] as const)(
+  'checks the recorded code paths for a %s single-parent landing',
+  async (_, tip, landed, paths, expected) => {
+    const local = await checkoutAt(tip());
+    try {
+      const { events, pushes, run, writes } = fixture(true, local);
+      pushes.length = 0;
+      events.length = 1;
+      Object.assign(events[0]!, { changedPaths: paths, payload: { landedSha: landed() } });
+      await run();
+      expect(writes.size).toBe(expected ? 1 : 0);
+    } finally {
+      await rm(local, { recursive: true, force: true });
+    }
+  },
+);

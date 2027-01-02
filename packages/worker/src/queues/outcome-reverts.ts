@@ -20,6 +20,7 @@ interface Landing {
   taskId: string;
   sha: string;
   at: Date;
+  paths: string[] | null;
   branch?: string;
 }
 
@@ -34,6 +35,7 @@ async function recentLandings(db: Database, since: Date, now: Date) {
   const { tasks, taskEvents, taskSteps, repositories } = schema;
   const checkout = {
     taskId: tasks.id,
+    changedPaths: tasks.changedPaths,
     repositoryId: repositories.id,
     storagePath: repositories.storagePath,
     localPath: repositories.localPath,
@@ -42,10 +44,12 @@ async function recentLandings(db: Database, since: Date, now: Date) {
   const ready = and(eq(repositories.id, tasks.repositoryId), eq(repositories.status, 'ready'));
   const groups = new Map<string, Checkout & { landings: Landing[] }>();
   function add(
-    row: Checkout & { taskId: string },
+    row: Checkout & { taskId: string; changedPaths: string[] | null },
     value: unknown,
     at: Date | null,
     branch?: string,
+    // Gate 3 caps changedPaths at 200. At the cap we cannot prove coverage.
+    paths = row.changedPaths?.length === 200 ? null : row.changedPaths,
   ) {
     if (!at || at < since || at > now) return;
     const sha = fullCommitSha(value);
@@ -54,7 +58,7 @@ async function recentLandings(db: Database, since: Date, now: Date) {
       return;
     }
     const group = groups.get(row.repositoryId) ?? { ...row, landings: [] as Landing[] };
-    group.landings.push({ taskId: row.taskId, sha, at, branch });
+    group.landings.push({ taskId: row.taskId, sha, at, paths, branch });
     groups.set(row.repositoryId, group);
   }
 
@@ -102,6 +106,7 @@ async function recentLandings(db: Database, since: Date, now: Date) {
       endedAt: taskSteps.endedAt,
       commitSha: tasks.commitSha,
       output: taskSteps.output,
+      previewPaths: sql<string[] | null>`${taskSteps.detectOutput}->'commitPreview'->'paths'`,
       detectedBranch: sql<string | null>`${taskSteps.detectOutput}->>'branch'`,
     })
     .from(taskSteps)
@@ -121,7 +126,13 @@ async function recentLandings(db: Database, since: Date, now: Date) {
     const output = row.output as Record<string, unknown> | null;
     const branch = session ? row.detectedBranch : output?.branch;
     if (typeof branch !== 'string' || (session && output?.committed !== true)) continue;
-    add(row, session ? output?.commitSha : row.commitSha, row.endedAt, branch);
+    add(
+      row,
+      session ? output?.commitSha : row.commitSha,
+      row.endedAt,
+      branch,
+      session ? row.previewPaths : undefined,
+    );
   }
   return [...groups.values()].sort((a, b) => a.repositoryId.localeCompare(b.repositoryId));
 }
@@ -146,6 +157,33 @@ function offlineGit(cwd: string, signal: AbortSignal, limits = GIT_LIMITS) {
 }
 
 type Git = ReturnType<typeof offlineGit>;
+
+async function coversTask(git: Git, { sha, paths }: Landing) {
+  // A merge records the entire change against its first parent. A rebased tip
+  // can be just the KB commit, even when the forge calls it a merge.
+  const parents = (await git(['rev-list', '--parents', '-1', sha, '--']))
+    .trim()
+    .split(' ')
+    .slice(1);
+  if (parents.length > 1) return true;
+  if (!parents.length || !Array.isArray(paths) || !paths.length) return false;
+  const names = await git([
+    'diff-tree',
+    '-r',
+    '--name-only',
+    '--no-renames',
+    '-z',
+    sha + '^1',
+    sha,
+    '--',
+  ]);
+  const changed = new Set(
+    new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+      .decode(Buffer.from(names, 'latin1'))
+      .split('\0'),
+  );
+  return paths.every((path) => path && changed.has(path));
+}
 
 async function patchId(git: Git, sha: string, reverse: boolean) {
   // For a merge the first parent is the previous base tip. An absent parent,
@@ -229,6 +267,10 @@ async function scan(
           (await git(['merge-base', sha, commits.at(-1)!.sha], undefined, 1)).trim() !== sha
         ) {
           log.debug({ taskId }, 'Landing is absent from fetched default branch history');
+          continue;
+        }
+        if (!(await coversTask(git, target))) {
+          log.debug({ taskId, sha }, 'Landing does not establish coverage of the task paths');
           continue;
         }
         const inverse = await patchId(git, sha, true);
