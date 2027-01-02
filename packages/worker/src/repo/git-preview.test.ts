@@ -327,6 +327,43 @@ it('keeps a staged file whose path the reviewed commit turned into a directory',
   expect(await git(repo, ['show', ':d'])).toBe('personal staged version\n');
 });
 
+async function landNewChildWithLockedIndex(repo: string, dir: string) {
+  const child = `${dir}/x`;
+  await safeFs.writeFileNoFollow(repo, child, 'reviewed child\n', { createParents: true });
+  const preview = await gitPreview(repo);
+  expect(preview.paths).toEqual([child]);
+  await safeFs.writeFileNoFollow(repo, '.git/index.lock', 'held');
+  await expect(commitGitPreview(repo, preview, 'add child', identity)).rejects.toThrow(
+    /index could not be refreshed/,
+  );
+  await safeFs.removeNoFollow(repo, '.git/index.lock');
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  return { preview, head };
+}
+
+it('keeps a staged ancestor absent from the preview and its parent', async () => {
+  const repo = await setup();
+  const { preview, head } = await landNewChildWithLockedIndex(repo, 'd');
+  await safeFs.removeNoFollow(repo, 'd', { recursive: true });
+  await safeFs.writeFileNoFollow(repo, 'd', 'personal staged version\n');
+  await git(repo, ['add', '--', 'd']);
+  const staged = await git(repo, ['ls-files', '-s']);
+  expect(staged).toContain('\td\n');
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['ls-files', '-s'])).toBe(staged);
+});
+
+it('refreshes a reviewed child beside an unrelated staged sibling', async () => {
+  const repo = await setup();
+  const { preview, head } = await landNewChildWithLockedIndex(repo, 'dir');
+  await safeFs.writeFileNoFollow(repo, 'dir/other', 'personal staged version\n');
+  await git(repo, ['add', '--', 'dir/other']);
+  const staged = await git(repo, ['ls-files', '-s', '--', 'dir/other']);
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['show', ':dir/x'])).toBe('reviewed child\n');
+  expect(await git(repo, ['ls-files', '-s', '--', 'dir/other'])).toBe(staged);
+});
+
 it('refuses to refresh the reviewed index during an open merge', async () => {
   const repo = await setup();
   await safeFs.writeFileNoFollow(repo, 'a.txt', 'reviewed\n');

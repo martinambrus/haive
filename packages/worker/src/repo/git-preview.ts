@@ -260,6 +260,9 @@ export async function refreshGitPreviewIndex(
   if (!preview.paths.length) return;
   // Only entries still at the parent can be stale. Comparing against disk would lose
   // a staged removal, a partially staged edit or an unresolved conflict on Retry.
+  // A pathspec for d/x misses a newly staged file d. Start at the top-level names so
+  // the comparison sees every ancestor, even when the parent had no entry there.
+  const roots = new Set(preview.paths.map((p) => p.split('/', 1)[0]!));
   const changed = await gitRun(
     cwd,
     [
@@ -271,7 +274,7 @@ export async function refreshGitPreviewIndex(
       '-z',
       preview.head,
       '--',
-      ...preview.paths.map((p) => `:(top,literal)${p}`),
+      ...Array.from(roots, (p) => `:(top,literal)${p}`),
     ],
     undefined,
     { maxBuffer: GIT_MAX_BUFFER },
@@ -287,6 +290,8 @@ export async function refreshGitPreviewIndex(
   }
   // Resetting a path below a changed entry would make git drop that entry to make room, as
   // when the commit turned file `d` into `d/x` and the person then staged their own `d`.
+  // Only an exact entry blocks its children. A staged sibling also puts the directory
+  // in moved, but does not occupy that directory's name in the index.
   const belowChanged = (p: string) => {
     for (let a = path.posix.dirname(p); a && a !== '.'; a = path.posix.dirname(a))
       if (entries.has(a)) return true;
