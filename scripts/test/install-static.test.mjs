@@ -209,6 +209,16 @@ function cases(lang, installs) {
         },
       );
     }
+    add(
+      `management: ${lang} ${key}: recover-admin uses HAIVE_NETWORK`,
+      [candidate(RECOVER, { HAIVE_NETWORK: 'custom-network' })],
+      ([result]) => {
+        assert.equal(result.status, 0);
+        const [call] = dockerCalls(result);
+        const at = call.argv.indexOf('--network');
+        assert.deepEqual(call.argv.slice(at, at + 2), ['--network', 'custom-network']);
+      },
+    );
     for (const args of [upgrade, RECOVER]) {
       const password = randomBytes(16).toString('hex');
       const encryptionKey = randomBytes(32).toString('hex');
