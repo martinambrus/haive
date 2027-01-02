@@ -174,6 +174,33 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1102 · Installer and updater leftovers from the T1092, T1094 and T1096 reviews
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · waits for TASKS_02's #2026, #2027 and #2029 (same files) · kind: fix · found: TASKS_02 reviews 2027-01-02, handed to TASKS_01
+
+1. Updater commit-phase failures are not journaled (`packages/updater/src/cli.ts` ~:857-865). Consequential (T1092).
+2. The public compose file still inherits another install's `HAIVE_INSTALL_DIR_HOST` and `HAIVE_RELEASE_MANIFEST_URL` from the shell (`docker-compose.run.yml` ~:91, ~:100); neither helper reads `HAIVE_RELEASE_MANIFEST_URL`, while the api does. Consequential (T1096).
+3. The pin writer in `run.ts` replaces only the first `KEY=`, and the Desktop bridge reads only `=`. Minor (T1094).
+4. The sh upgrade and recovery inherit identity keys that `.env` lacks. Minor (T1096).
+
+### T1101 · Restore and Keep live database are offered when the task workspace is gone
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01
+
+The task page (`api/src/routes/tasks/index.ts` ~:1501, `pendingRestore.canKeepLive` / `canResolve`) and the workflow cleanup (`worker/.../12-worktree-cleanup.ts` `checkRestore` ~:1031) still offer Restore and Keep the live database when the task's workspace no longer exists. Consequential.
+
+### T1100 · A refused gate 4 push shows no banner, and Retry is hidden once the task completes
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1082 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+
+A refused gate 4 push raises no banner, the task moves on to worktree cleanup, and Retry is hidden once the task completes, so the push cannot be repeated from the task page (`web/src/app/(app)/tasks/[id]/page.tsx` ~:4091-4096, ~:4746-4776). Consequential.
+
+### T1099 · Form submit and step Skip revive a failed task with no custom-tool signing-key check
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1081 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+
+T1081 added `assertCustomToolsSigningKey` to Start, Resume, Retry, clarify revival and the CLI switch. Form submit (`api/src/routes/tasks/steps.ts` submit route ~:1213, revival at ~:1374-1379) and the step actions that revive through `withClaimRevival` without it (Skip ~:2322, and the actions at ~:2065 and ~:2194) still revive a failed task whose custom tools cannot run; only the worker refuses later. Consequential. Integrations have the same admitted-then-failed shape (`step-integrations.ts` ~:258-262); check whether it is reachable.
+
 ### T1098 · Parked audit bundle: run app index refresh after a landed commit
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:44Z · in review #2032 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
