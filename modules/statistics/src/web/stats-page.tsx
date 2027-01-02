@@ -2102,6 +2102,25 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       )}
 
       {tab === 'quality' && quality && <CommitVerification verification={quality.verification} />}
+      {tab === 'quality' && quality?.outcomes && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Task outcomes</CardTitle>
+            <CardDescription>
+              Events in this window across all providers. Reverts include direct pushes. A PR can
+              count both when it merges and when its change is reverted.
+            </CardDescription>
+          </CardHeader>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <StatTile label="PRs merged" value={formatCount(quality.outcomes.merged)} />
+            <StatTile
+              label="PRs closed unmerged"
+              value={formatCount(quality.outcomes.closedUnmerged)}
+            />
+            <StatTile label="Changes reverted" value={formatCount(quality.outcomes.reverted)} />
+          </div>
+        </Card>
+      )}
       {tab === 'quality' && quality && <GateObserved gateObserved={quality.gateObserved} />}
 
       {tab === 'estimates' && (

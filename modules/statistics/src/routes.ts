@@ -22,6 +22,8 @@ import {
   buildEstimationAccuracy,
   ESTIMATE_RECORDED_EVENT,
   GATE_OBSERVED_EVENT,
+  TASK_OUTCOMES,
+  taskOutcomesEnabled,
   recordedEstimateHours,
 } from '@haive/shared';
 import {
@@ -1904,6 +1906,25 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         ),
       );
 
+    const [outcomes] = (await taskOutcomesEnabled())
+      ? await db
+          .select({
+            merged: sql<number>`count(*) filter (where ${schema.taskEvents.eventType} = ${TASK_OUTCOMES.merged})::int`,
+            closedUnmerged: sql<number>`count(*) filter (where ${schema.taskEvents.eventType} = ${TASK_OUTCOMES.closedUnmerged})::int`,
+            reverted: sql<number>`count(*) filter (where ${schema.taskEvents.eventType} = ${TASK_OUTCOMES.reverted})::int`,
+          })
+          .from(schema.taskEvents)
+          .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskEvents.taskId))
+          .where(
+            and(
+              ...scope,
+              inArray(schema.taskEvents.eventType, Object.values(TASK_OUTCOMES)),
+              gte(schema.taskEvents.createdAt, from),
+              lt(schema.taskEvents.createdAt, to),
+            ),
+          )
+      : [];
+
     const findings = Number(totals?.findings) || 0;
     const asCounts = (rows: Array<{ key: string | null; n: number }>) =>
       rows
@@ -1932,6 +1953,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
       })),
       verification: summarizeVerificationStamps(committed.map((row) => row.stamp)),
       gateObserved: summarizeGateObserved(observed),
+      outcomes,
       // Stated on the response rather than left for the reader to infer, because absence of a
       // finding is the one thing this table cannot be read as.
       caveat:
