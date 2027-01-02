@@ -174,7 +174,7 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 ### T1095 · FNF[provider-usage-accounting] · provider usage totals and CLI-choice park accounting leftovers from the T1077 reviews
 
-status: open, unclaimed (offered to TASKS_01 2027-01-02T01:52Z) · kind: fix · found: T1077 reviews 1 and 2 (PR #2011), 2027-01-02, all PRE-EXISTING
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T02:00Z · starts after #2011 (T1077) merges: items 1, 2 and 4 read the same events and totals #2011 changes, item 3 the same page as T1093 · kind: fix · found: T1077 reviews 1 and 2 (PR #2011), 2027-01-02, all PRE-EXISTING
 
 1. A token budget undercounts antigravity runs whose provider was deleted: `packages/worker/src/.../task-budget.ts` ~:50-52 uses the stored `totalTokens`, and antigravity stores `input + output` without its cache reads (`cli-executor/antigravity-stream.ts` ~:42-63; not in `INPUT_INCLUDES_CACHE_PROVIDERS`, `packages/shared/src/cli-providers/model-pricing.ts` ~:523). PRE-EXISTING, consequential. Fix direction: add `cacheReadTokens` for null-provider rows known to be antigravity (`model_identity.rawLabels` survives deletion). Re-check against #2011 once it merges: its statistics fix treats the same group.
 2. After a refused CLI choice the gate is re-offered with no park event, so the next submit is an orphan and that wait is unmeasured: `packages/worker/src/queues/task-queue.ts` ~:3640-3690. PRE-EXISTING, consequential.
@@ -189,7 +189,7 @@ Members (their text stays in the parent blocks): T674 item 13 (the updater's env
 
 ### T1093 · FNF[stats-lazy-tabs] · Statistics lazy tabs hide request failures behind Loading
 
-status: open · found: 2027-01-02T01:35Z by TASKS_01 (Parsimony P1 U3 build, read only) · kind: fix · priority: P3
+status: building · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T02:00Z · branch fix/t1093-stats-tab-failures, stacked on Parsimony P1 U3 (same file) · found: 2027-01-02T01:35Z by TASKS_01 (Parsimony P1 U3 build, read only) · kind: fix · priority: P3
 
 The statistics page's shared tab effect (`modules/statistics/src/web/stats-page.tsx` ~:502-530) fetches Reliability, Quality, Estimates, Plan, Time and Steps with `.catch(() => undefined)`, so a failed request leaves its tab on Loading with no message and no Retry until the filters change. PRE-EXISTING, minor. Fix direction: the files-read section's pattern (its own `failed` flag, Retry clearing it, reset on filter change; `stats-page.tsx` ~:376-377, ~:547-571, `components/files-read-section.tsx` ~:152-180), one commit per tab or one shared helper.
 
