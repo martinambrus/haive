@@ -855,8 +855,10 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
     expect(await eventTypes(w.taskId)).not.toContain('validation.recheck_requested');
   });
 
+  // A prompt step's capabilities select a provider; its shell can edit the worktree even with
+  // an empty list, so both shapes must revalidate (validation-recheck.ts).
   it.each([true, false])(
-    'rechecks custom prompt source edits only with file_write=%s',
+    'rechecks custom prompt source edits whether or not it declares file_write (%s)',
     async (writes) => {
       const source = 'custom.demo.edit';
       const w = await lateFixer(source);
@@ -882,21 +884,16 @@ describe.skipIf(!url)('a hand-off write that loses its row or task says so, on P
         row: w.row,
         output: {},
       });
-      expect(h.adds.at(-1)?.data).toMatchObject({
-        stepId: writes ? '07c-ddev-reconcile' : '08-phase-5-verify',
-        round: writes ? 1 : 0,
-      });
+      expect(h.adds.at(-1)?.data).toMatchObject({ stepId: '07c-ddev-reconcile', round: 1 });
       const events = await db.query.taskEvents.findMany({
         where: eq(schema.taskEvents.taskId, w.taskId),
       });
       const recheck = events.find((event) => event.eventType === 'validation.recheck_requested');
-      if (writes)
-        expect(recheck?.payload).toMatchObject({
-          affectedFiles: ['a.ts'],
-          resumeStepId: '08-phase-5-verify',
-          round: 1,
-        });
-      else expect(recheck).toBeUndefined();
+      expect(recheck?.payload).toMatchObject({
+        affectedFiles: ['a.ts'],
+        resumeStepId: '08-phase-5-verify',
+        round: 1,
+      });
       expect(await eventTypes(w.taskId)).not.toContain('fix_loop.requested');
     },
   );
