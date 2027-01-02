@@ -776,7 +776,6 @@ async function executeKernelBody(
     // synthesis is dropping/duplicating content (a binary bug). Identical
     // payloads mean the model itself produced what we got.
     if (assistantText.length > 0 && assistantText !== streamResult) {
-      const sameLength = streamResult.length === assistantText.length;
       let firstDivergeIdx = -1;
       const minLen = Math.min(streamResult.length, assistantText.length);
       for (let i = 0; i < minLen; i++) {
@@ -788,20 +787,9 @@ async function executeKernelBody(
       if (firstDivergeIdx === -1) firstDivergeIdx = minLen;
       log.warn(
         {
-          command: spec.command,
           resultLen: streamResult.length,
           assistantTextLen: assistantText.length,
-          sameLength,
           firstDivergeIdx,
-          malformedLines,
-          resultSnippet: streamResult.slice(
-            Math.max(0, firstDivergeIdx - 40),
-            firstDivergeIdx + 40,
-          ),
-          assistantSnippet: assistantText.slice(
-            Math.max(0, firstDivergeIdx - 40),
-            firstDivergeIdx + 40,
-          ),
         },
         'stream-json result event diverges from concatenated assistant deltas',
       );

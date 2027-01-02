@@ -7,6 +7,7 @@ import type { CliCommandSpec } from '../src/cli-adapters/types.js';
 
 const boundary = vi.hoisted(() => ({
   run: vi.fn(),
+  warn: vi.fn(),
   redis: [] as unknown[][],
   db: vi.fn(() => {
     throw new Error('unexpected database access');
@@ -16,6 +17,20 @@ const boundary = vi.hoisted(() => ({
   subscriber: null as EventEmitter | null,
   input: [] as string[],
 }));
+vi.mock('@haive/shared/logger', async (original) => {
+  const actual = await original<typeof import('@haive/shared/logger')>();
+  return {
+    ...actual,
+    logger: {
+      ...actual.logger,
+      child: (...args: Parameters<typeof actual.logger.child>) => {
+        const child = actual.logger.child(...args);
+        child.warn = boundary.warn;
+        return child;
+      },
+    },
+  };
+});
 vi.mock('../src/db.js', () => ({ getDb: boundary.db }));
 vi.mock('../src/redis.js', () => ({
   getRedis: () => ({
@@ -376,6 +391,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
   boundary.run.mockReset();
+  boundary.warn.mockClear();
   boundary.redis.length = 0;
   boundary.db.mockClear();
   boundary.stop.mockClear();
@@ -387,6 +403,19 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it('logs only lengths and the first mismatch when stream text diverges', async () => {
+  const stdout = jsonl(assistant, { type: 'result', subtype: 'success', result: 'ANOTHER' });
+  boundary.run.mockImplementation(async (spec: SandboxRunSpec) => {
+    spec.onStdoutChunk?.(stdout);
+    return result(stdout, 0);
+  });
+  await production(cases[0]!.spec, [], []);
+  expect(boundary.warn).toHaveBeenCalledExactlyOnceWith(
+    { resultLen: 7, assistantTextLen: 6, firstDivergeIdx: 2 },
+    'stream-json result event diverges from concatenated assistant deltas',
+  );
 });
 
 describe('production parity pins', () => {
