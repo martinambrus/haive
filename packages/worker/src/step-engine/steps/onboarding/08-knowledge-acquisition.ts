@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
 import { isListableName } from '../workflow/_impl-changes.js';
 import { kbFilesPrompt } from './_kb-prompt.js';
@@ -101,7 +102,7 @@ interface KnowledgeDetect {
    *  is persisted to `detect_output`, so the sections themselves must not live here. */
   __sectionCounts?: Record<string, number>;
   /** Form-time decisions follow option order, since the agent can repeat an id. */
-  __globalTopics?: boolean[];
+  __globalTopics?: (boolean | 'failed')[];
 }
 
 interface ExistingKbFile {
@@ -125,6 +126,7 @@ interface KnowledgeApply {
   llmAvailable: boolean;
   /** Count of entries promoted to the global KB as drafts (not written to disk). */
   globalPromoted: number;
+  degradedNote?: string;
   /** Existing-file paths the agent asked to re-place or improve that the KB scan does not
    *  know, so nothing was applied for them. Present only when non-empty: a step output is
    *  what a later reader has, and a silent skip is indistinguishable from nothing to do. */
@@ -1484,19 +1486,42 @@ function isGlobalCandidate(topic: Pick<KbEntry, 'category' | 'scope'>): boolean 
 }
 
 // A parked form can outlive the staged bodies and repository it read. Use the same
-// decision once per topic in each snapshot, and log demotions only during apply.
-function topicRouting(ctx: StepContext, detected: KnowledgeDetect, logger?: StepContext['logger']) {
-  // Repo-defined-symbol index for the promotion backstop — an article that calls a
-  // repo-private function/class stays local. Scanned at most once, lazily.
-  let repoSymbolsCache: Set<string> | null = null;
-  const getRepoSymbols = async (): Promise<Set<string>> => {
-    if (!repoSymbolsCache)
-      repoSymbolsCache = await collectRepoSymbols(ctx.repoPath, detected.language);
-    return repoSymbolsCache;
-  };
+// decision once per topic in each snapshot. A failed form check remains binding at apply.
+async function topicRouting(
+  ctx: StepContext,
+  detected: KnowledgeDetect,
+  hasCandidates: boolean,
+  logger?: StepContext['logger'],
+) {
+  function failed(err: unknown) {
+    ctx.signal?.throwIfAborted();
+    ctx.logger.warn(
+      { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+      'kb: citation scan failed, keeping affected knowledge local',
+    );
+    return 'failed' as const;
+  }
 
-  async function promotionFacets(e: KbEntry): Promise<GlobalKbFacets | null> {
+  // Every candidate depends on the same scan. Keep a failure for this whole pass,
+  // so a transient fault cannot produce different decisions for adjacent topics.
+  const symbols = hasCandidates
+    ? await collectRepoSymbols(ctx.repoPath, detected.language).catch(failed)
+    : null;
+
+  async function references(text: string, sourceFiles?: string[]) {
+    if (!symbols || symbols === 'failed') return 'failed' as const;
+    try {
+      const ownRef = await repoOwnRef(text, sourceFiles, detected, ctx.repoPath);
+      const symRef = ownRef ? null : bodyUsesRepoSymbol(text, symbols);
+      return { ownRef, symRef };
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  async function promotionFacets(e: KbEntry): Promise<GlobalKbFacets | null | 'failed'> {
     if (!isGlobalCandidate(e)) return null;
+    if (symbols === 'failed') return symbols;
     const facets = isGlobalTechCategory(e.category)
       ? techAnchorFacets(e.tech, e.facets ?? {}, detected)
       : defaultGlobalFacets(e, detected);
@@ -1505,8 +1530,9 @@ function topicRouting(ctx: StepContext, detected: KnowledgeDetect, logger?: Step
       ...(description ? [description] : []),
       ...e.sections.map((s) => s.body),
     ].join('\n');
-    const ownRef = await repoOwnRef(sectionsText, e.sourceFiles, detected, ctx.repoPath);
-    const symRef = ownRef ? null : bodyUsesRepoSymbol(sectionsText, await getRepoSymbols());
+    const refs = await references(sectionsText, e.sourceFiles);
+    if (refs === 'failed') return refs;
+    const { ownRef, symRef } = refs;
     if (ownRef || symRef) {
       logger?.info(
         { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
@@ -1523,7 +1549,7 @@ function topicRouting(ctx: StepContext, detected: KnowledgeDetect, logger?: Step
     }
     return facets;
   }
-  return { getRepoSymbols, promotionFacets };
+  return { references, promotionFacets, failed, scanFailed: symbols === 'failed' };
 }
 
 /** Whether an existing-file placement routes to the Global KB. anti_pattern /
@@ -1983,22 +2009,26 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const notBefore = entries.some((e) => e.bodyPath)
       ? await loadRunStartedAt(ctx.db, ctx.taskStepId)
       : undefined;
-    const { promotionFacets } = topicRouting(ctx, detected);
+    const { promotionFacets, failed, scanFailed } = await topicRouting(
+      ctx,
+      detected,
+      entries.some(isGlobalCandidate),
+    );
     const counts: Record<string, number> = {};
-    const globalTopics: boolean[] = [];
+    const globalTopics: NonNullable<KnowledgeDetect['__globalTopics']> = [];
     for (const entry of entries) {
       const {
         resolved: [topic],
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
-      // A malformed suggestion or a failed path probe must not prevent
-      // review of its siblings. Apply checks selected topics again.
-      try {
-        globalTopics.push(!!topic && !!(await promotionFacets(topic)));
-      } catch {
-        ctx.signal?.throwIfAborted();
-        globalTopics.push(false);
+      // A body missing now may be available by apply. It cannot bypass the failed scan.
+      if (scanFailed && isGlobalCandidate(entry)) {
+        globalTopics.push('failed');
+        continue;
       }
+      // A malformed suggestion must not prevent review of its siblings.
+      const facets = topic ? await promotionFacets(topic).catch(failed) : null;
+      globalTopics.push(facets === 'failed' ? facets : !!facets);
     }
     detected.__sectionCounts = counts;
     detected.__globalTopics = globalTopics;
@@ -2072,16 +2102,21 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           srcCount > 0
             ? `${sections} from ${srcCount} source file${srcCount === 1 ? '' : 's'}`
             : sections;
+        const decision = detected.__globalTopics?.[index];
+        const note =
+          decision === 'failed'
+            ? " The global check could not be completed. If selected, this topic will be saved to this repository's knowledge base only."
+            : '';
         return {
           value: e.id,
-          label: `${detected.__globalTopics?.[index] ? '[global] ' : ''}${codeLine(e.title)} — ${detail}`,
+          label: `${decision === true ? '[global] ' : ''}${codeLine(e.title)} — ${detail}${note}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };
       });
       const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
 
-      const globalNote = detected.__globalTopics?.some(Boolean)
+      const globalNote = detected.__globalTopics?.includes(true)
         ? ' `[global]` marks proposed house standards that may be promoted to drafts in the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
         : '';
 
@@ -2154,7 +2189,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
   async apply(ctx, args): Promise<KnowledgeApply> {
     const detected = args.detected as KnowledgeDetect;
-    const { getRepoSymbols, promotionFacets } = topicRouting(ctx, detected, ctx.logger);
     const values = args.formValues as {
       selectedTopics?: string[];
       rerouteGlobal?: string[];
@@ -2172,9 +2206,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     delete (detected as unknown as Record<string, unknown>).__existingKb;
 
     const kbDir = path.join(ctx.repoPath, KB_DIR);
-    await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
-    const rawEntries = extractEntries(args.llmOutput ?? null);
+    // Attach the decision before resolveBodies drops unreadable entries. Array
+    // positions can shift there, and two suggestions can have the same id.
+    const rawEntries = extractEntries(args.llmOutput ?? null).map((entry, index) => ({
+      ...entry,
+      globalCheckFailed: detected.__globalTopics?.[index] === 'failed',
+    }));
     const placements = parseKbPlacements(args.llmOutput ?? null);
     const rawUpdates = parseKbUpdates(args.llmOutput ?? null);
 
@@ -2205,6 +2243,21 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       source: 'llm' | 'stub' | 'existing' | 'updated' | 'global';
     }[] = [];
     let globalPromoted = 0;
+
+    const selected = new Set(values.selectedTopics ?? []);
+    const chosen = entries.filter((e) => selected.has(e.id));
+    const hasCandidates =
+      chosen.some((e) => !e.globalCheckFailed && isGlobalCandidate(e)) ||
+      placements.some((p) => isGlobalRoutedPlacement(p) && rerouteSet.has(p.path));
+    // Take the source snapshot before even creating the KB or restoring a prior re-route.
+    const { references, promotionFacets, scanFailed } = await topicRouting(
+      ctx,
+      detected,
+      hasCandidates,
+      ctx.logger,
+    );
+    let citationScanFailed = scanFailed;
+    await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
     // Restore original local bytes before purging drafts, including after a later apply failure.
     const recovery = await restoreKbReroutes(
@@ -2332,6 +2385,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       if (handledSrc.has(src.relPath)) continue;
       if (isGlobalRoutedPlacement(p) && rerouteSet.has(p.path)) {
+        if (scanFailed) {
+          handledSrc.add(src.relPath);
+          continue;
+        }
         // Re-route candidate: a reusable house-standard file the user kept ticked.
         // Same deterministic backstop as the entry path — promote only when it is
         // NOT repo-own custom code AND can be anchored to an installed major version;
@@ -2352,8 +2409,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const facets = isGlobalTechCategory(category)
           ? techAnchorFacets(tech, {}, detected)
           : detectedDefaultFacets(detected);
-        const ownRef = await repoOwnRef(content, undefined, detected, ctx.repoPath);
-        const symRef = ownRef ? null : bodyUsesRepoSymbol(content, await getRepoSymbols());
+        const refs = await references(content);
+        if (refs === 'failed') {
+          citationScanFailed = true;
+          handledSrc.add(src.relPath);
+          continue;
+        }
+        const { ownRef, symRef } = refs;
         if (!ownRef && !symRef && hasInstalledVersionAnchor(facets, detected)) {
           // MOVE it to the Global KB as a draft (deduped above) and delete the local
           // copy so it never feeds RAG.
@@ -2462,9 +2524,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     //    existing/re-placed file (preserve wins). Falls back to manual stubs only
     //    when the LLM produced nothing at all (no entries AND no placements).
     if (entries.length > 0) {
-      const selected = new Set(values.selectedTopics ?? []);
-      const chosen = entries.filter((e) => selected.has(e.id));
-
       // Partition into global (promote) vs local (write to repo KB). Promotion
       // candidacy is DETERMINISTIC, not agent-driven: anti_pattern / best_practice /
       // quick_reference entries are house standards ABOUT a public tech, so they
@@ -2478,7 +2537,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
       const localChosen: KbEntry[] = [];
       for (const e of chosen) {
-        const facets = await promotionFacets(e);
+        const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e);
+        if (facets === 'failed') {
+          citationScanFailed = true;
+          // Several proposed drafts can share a technology. Give each its own
+          // topic file so a failed scan cannot displace an existing standard.
+          localChosen.push({ ...e, category: 'general', canonical: undefined });
+          continue;
+        }
         if (!facets) {
           localChosen.push(e);
           continue;
@@ -2663,6 +2729,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       topicCount: entries.length,
       llmAvailable,
       globalPromoted,
+      ...(citationScanFailed
+        ? {
+            degradedNote:
+              "The citation scan could not be completed. Affected topics were kept in this repository's knowledge base only.",
+          }
+        : {}),
       kbFileCount: finalFiles.length,
       ...(unknownPaths.length > 0 ? { unknownPaths } : {}),
       ...(mergedRemoved.length > 0 ? { mergedRemoved } : {}),

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,7 +15,8 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 });
 
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
-import * as helpers from '../src/step-engine/steps/onboarding/_helpers.js';
+import * as scan from '../src/step-engine/steps/onboarding/_kb-scan-reads.js';
+import * as fsSafe from '@haive/shared/fs-safe';
 
 type Detected = Parameters<typeof knowledgeAcquisitionStep.apply>[1]['detected'];
 
@@ -41,6 +42,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(repo, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -81,29 +83,125 @@ const entry = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const apply = (llmOutput: unknown, formValues: Record<string, unknown> = {}) =>
-  knowledgeAcquisitionStep.apply(ctx(), {
+const apply = (
+  llmOutput: unknown,
+  formValues: Record<string, unknown> = {},
+  context = ctx(),
+  snapshot = detected,
+) =>
+  knowledgeAcquisitionStep.apply(context, {
     iteration: 0,
     previousIterations: [],
-    detected,
+    detected: snapshot,
     formValues: { selectedTopics: ['no-inline-svg'], ...formValues },
     llmOutput,
   });
 
 describe('08 global entries and descriptions', () => {
-  it('refuses promotion when the repository symbol listing fails', async () => {
-    const failure = Object.assign(new Error('listing failed'), { code: 'EMFILE' });
-    // Apply lists existing KB pages before it looks for symbols in the source tree.
-    const listing = vi
-      .spyOn(helpers, 'listFilesMatching')
-      .mockResolvedValueOnce([])
-      .mockRejectedValueOnce(failure);
-    try {
-      await expect(apply({ entries: [entry()] })).rejects.toBe(failure);
-      expect(h.promote).not.toHaveBeenCalled();
-    } finally {
-      listing.mockRestore();
-    }
+  const failure = Object.assign(new Error('private storage path'), { code: 'EIO' });
+  const local = entry({ id: 'local', category: 'general', scope: 'local' });
+
+  it('keeps a failed form check local even after recovery and a missing earlier body', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const snapshot = { ...detected };
+    const listing = vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const output = {
+      entries: [
+        entry({ id: 'missing', sections: undefined, bodyPath: '.haive/kb-draft/missing.md' }),
+        entry(),
+        entry({ id: 'other', category: 'best_practice' }),
+        local,
+      ],
+    };
+    await knowledgeAcquisitionStep.prepareForm!(context, snapshot, output);
+    const form = knowledgeAcquisitionStep.form!(context, snapshot, output)!;
+    expect.soft(listing).toHaveBeenCalledTimes(1);
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'EIO' }),
+        expect.stringMatching(/citation scan/i),
+      );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private storage path');
+    expect.soft(form.fields[0]).toMatchObject({
+      options: [
+        expect.anything(),
+        ...Array(2).fill({
+          label: expect.stringMatching(/check.*could not.*this repository.*only/i),
+        }),
+        expect.anything(),
+      ],
+    });
+    listing.mockRestore();
+    const out = await apply(
+      output,
+      { selectedTopics: ['no-inline-svg', 'other', 'local'] },
+      ctx(),
+      structuredClone(snapshot),
+    );
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written.map((row) => row.id)).toEqual(['no-inline-svg', 'other', 'local']);
+  });
+
+  it('scans once before creating the KB and saves selected topics locally on failure', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const ensure = vi.spyOn(fsSafe, 'ensureDirNoFollow');
+    const listing = vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      { entries: [entry(), local, entry({ id: 'other' })] },
+      { selectedTopics: ['no-inline-svg', 'local', 'other'] },
+      context,
+    );
+    expect(listing).toHaveBeenCalledTimes(1);
+    expect(listing).toHaveBeenCalledBefore(ensure);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'EIO' }),
+      expect.stringMatching(/citation scan/i),
+    );
+    expect(JSON.stringify(out)).not.toContain('private storage path');
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written.map((row) => row.id)).toEqual(['no-inline-svg', 'local', 'other']);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Inline markup');
+  });
+
+  it('leaves a proposed re-route in place on scan failure and still writes a local topic', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const body = '# Drupal mistakes\n\nNever inline SVG.\n';
+    await writeFile(path.join(kb, 'original.md'), body);
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      {
+        entries: [local],
+        placements: [{ path: 'original.md', category: 'anti_pattern', tech: 'drupal' }],
+      },
+      { selectedTopics: ['local'], rerouteGlobal: ['original.md'] },
+    );
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(await readFile(path.join(kb, 'original.md'), 'utf8')).toBe(body);
+    expect(out.written).toMatchObject([{ id: 'local', source: 'llm' }]);
+  });
+
+  it('keeps only the affected entry local on a failed path probe', async () => {
+    const stat = fsSafe.lstatNoFollow;
+    vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async (anchor, rel, opts) => {
+      if (rel === 'private.php') throw failure;
+      return stat(anchor, rel, opts);
+    });
+    const out = await apply(
+      { entries: [entry({ sourceFiles: ['private.php'] }), entry({ id: 'safe', title: 'Safe' })] },
+      { selectedTopics: ['no-inline-svg', 'safe'] },
+    );
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).toHaveBeenCalledTimes(1);
+    expect(h.promote.mock.calls[0]![1].title).toBe('Safe');
+    expect(out.written).toContainEqual(
+      expect.objectContaining({ id: 'no-inline-svg', source: 'llm' }),
+    );
   });
 
   it('passes a global entry its description to the promotion', async () => {

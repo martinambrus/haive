@@ -117,6 +117,7 @@ import {
 import { sprintPlanningStep } from '../src/step-engine/steps/workflow/06b-sprint-planning.js';
 import { phase8LearningStep } from '../src/step-engine/steps/workflow/11-phase-8-learning.js';
 import { secretSweepStep } from '../src/step-engine/steps/onboarding/07_7-secret-sweep.js';
+import * as kbScan from '../src/step-engine/steps/onboarding/_kb-scan-reads.js';
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 import { planReconcileStep } from '../src/step-engine/steps/workflow/11f-plan-reconcile.js';
 import { externalKbSyncStep } from '../src/step-engine/steps/workflow/01e-external-kb-sync.js';
@@ -1371,6 +1372,57 @@ describe('AI retry after an approved apply fails', () => {
       { keepKbSync: true },
       proposed('Replacement edit'),
       { keepKbSync: false },
+    );
+  });
+
+  it('stores the 08 citation decision with the form before parking', async () => {
+    const state = freshState();
+    state.autoContinue = false;
+    const listing = vi
+      .spyOn(kbScan, 'readKbScanDirectory')
+      .mockRejectedValue(new Error('scan failed'));
+    onTestFinished(() => listing.mockRestore());
+    const step = knowledgeAcquisitionStep as StepDefinition;
+    Object.assign(state.taskStepRow, {
+      stepId: step.metadata.id,
+      status: 'waiting_cli',
+      detectOutput: {},
+    });
+    state.cliInvocationRow = {
+      id: 'first',
+      taskStepId: 'ts-1',
+      mode: 'cli',
+      endedAt: new Date(),
+      exitCode: 0,
+      parsedOutput: {
+        entries: [
+          {
+            id: 'auth',
+            title: 'Login',
+            scope: 'global',
+            sections: [{ heading: 'Rule', body: 'Check.' }],
+          },
+        ],
+      },
+    };
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      cliProviderId: 'prov-1',
+      stepDef: step,
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: vi.fn() },
+    });
+    expect(result.status).toBe('waiting_form');
+    // The fake row shares object references. Only the UPDATE proves a fresh process sees the decision.
+    expect(state.updates).toContainEqual(
+      expect.objectContaining({
+        formSchema: expect.anything(),
+        detectOutput: expect.objectContaining({ __globalTopics: ['failed'] }),
+      }),
     );
   });
 
