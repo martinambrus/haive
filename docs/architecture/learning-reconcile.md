@@ -118,15 +118,19 @@ identity, and replay never rewrites an earlier stamp to add them.
 
 A new origin or a content-changing update may also carry `motivation`: the incident that
 prompted it, as optional ids only (`findingId`, `gateRejectionEventId`, `prEventId`,
-`prNumber`, `landedSha`, `revertEventId`; `learningMotivation` in
-`learning-provenance.ts`). Step 11 labels the displayed digest items (review findings, actual
-gate rejections and, while `taskOutcomesEnabled` is on, current P7 outcomes) and resolves the
-labels a proposal cites against the snapshot checkpointed in `llm.prepare`, never a newly ranked
-list. An invalid or foreign label drops alone, and a P7 event is re-read for switch, scope and
-supersession at apply. Labels never reach stored text: they are stripped when an article is
-rendered, not from the hashed entry. Their length is added to the digest tier cap, so the
-unlabelled history keeps its full budget. A missing link is `null`. The same resolved ids go
-to a new global draft and, through `defectLinks`, to 11e.
+`prNumber`, `landedSha`, `revertEventId`; `learningMotivation` in `learning-provenance.ts`).
+An absent id is omitted, and a stamp with no motivation has no key. Step 11 labels the
+displayed digest items (review findings and actual gate rejections), the P7 outcome list while
+`taskOutcomesEnabled` is on, and the `PROMPT-DEFECT` reports 11e triages. Each learning,
+investigation, global candidate and defect link resolves only the labels it cites: finding and
+gate labels against the refs `detect` saved, outcome and defect labels against the snapshot
+checkpointed in `llm.prepare`, never a newly ranked list. An invalid or foreign label drops
+alone, and a P7 event is re-read for switch, scope and supersession at apply. Step 11 strips
+labels from every article, title and file name it writes, at render and at write, never from the
+hashed entry. Knowledge-base sync edits the agent makes itself are not stripped; only the prompt
+forbids labels there. A marker that starts inside the digest's kept head widens the tier cap by
+its own length, so the unlabelled history keeps its full budget. Resolved ids go to a new global
+draft and, through `defectLinks`, to 11e.
 
 `LEARNING_UPDATE_HISTORY_MAX` is **5**: origin is retained indefinitely, the last five updates
 are retained, and older update records are dropped. Stamps optionally carry an `operationId`:
