@@ -2119,7 +2119,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const decision = detected.__globalTopics?.[index];
         const note =
           decision === 'failed'
-            ? " The global check could not be completed. If selected, this topic will be saved to this repository's knowledge base only."
+            ? " The global check could not be completed. If selected, Haive will try to save this topic to this repository's knowledge base only."
             : '';
         return {
           value: e.id,
@@ -2271,6 +2271,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       ctx.logger,
     );
     let citationScanFailed = false;
+    const notSaved: string[] = [];
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
     // Restore original local bytes before purging drafts, including after a later apply failure.
@@ -2599,13 +2600,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // Local entries (incl. demotions): written into the canonical repo KB layout,
       // never overwriting an existing/re-placed file.
       const routed = routeEntries(localChosen, failedPromotions);
-      const saved = new Set<RoutedEntry>();
-      for (const page of Map.groupBy(routed, routeKey).values()) {
-        const r = page[0]!;
-        const checked = sanitizeKbRelPath(r.relPath);
+      const saved = new Map<RoutedEntry, string>();
+      const savePage = async (relPath: string, page: RoutedEntry[]) => {
+        const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
-          ctx.logger.warn({ relPath: r.relPath, reason: checked.reason }, 'kb gap entry refused');
-          continue;
+          ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
+          return;
         }
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
         // and EEXIST covers a DANGLING link, which the `pathExists` probe read as absent and then
@@ -2613,32 +2613,49 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         try {
           await writeNoted(
             ctx,
-            `${KB_DIR}/${r.relPath}`,
+            `${KB_DIR}/${relPath}`,
             page.map(({ entry }) => entryToMarkdown(entry)).join('\n'),
             '08',
             'create-exclusive',
           );
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-            ctx.logger.info(
-              { relPath: r.relPath },
-              'kb gap entry skipped — preserving existing file',
-            );
-            continue;
+            ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
+            return 'exists';
           }
           // One refused entry must not discard the others, the same per-item rule the loops above
           // already apply through their own catch.
           if (!isPathContainmentError(err)) throw err;
-          ctx.logger.warn({ err, relPath: r.relPath }, 'kb gap entry refused');
-          continue;
+          ctx.logger.warn(
+            { ...safeErrorDetails(err), taskStepId: ctx.taskStepId },
+            'kb gap entry refused',
+          );
+          return;
         }
-        for (const topic of page) saved.add(topic);
-        await recordKbWrites(ctx, { add: [`${KB_DIR}/${r.relPath}`] });
+        for (const topic of page) saved.set(topic, relPath);
+        await recordKbWrites(ctx, { add: [`${KB_DIR}/${relPath}`] });
+      };
+
+      // Try the id paths last so a fallback cannot displace an ordinary local page.
+      const fallback: RoutedEntry[] = [];
+      for (const page of Map.groupBy(routed, routeKey).values()) {
+        if ((await savePage(page[0]!.relPath, page)) === 'exists') {
+          for (const r of page) {
+            if (failedPromotions.has(r.entry) && r.bucket !== 'topic') fallback.push(r);
+          }
+        }
+      }
+      for (const [id, page] of Map.groupBy(fallback, (r) => r.entry.id)) {
+        // The generated index would replace a fallback written to INDEX.md.
+        if (id !== 'INDEX') await savePage(`${id}.md`, page);
       }
       // Report every saved topic in selection order even when several share one page.
       for (const r of routed) {
-        if (saved.has(r)) {
-          written.push({ id: r.entry.id, filePath: path.join(kbDir, r.relPath), source: 'llm' });
+        const relPath = saved.get(r);
+        if (relPath) {
+          written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
+        } else if (failedPromotions.has(r.entry)) {
+          notSaved.push(`${codeLine(r.entry.title)} (${codeLine(r.entry.id)})`);
         }
       }
     } else {
@@ -2744,17 +2761,17 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       },
       'knowledge base written',
     );
+    const notes: string[] = [];
+    if (citationScanFailed) {
+      notes.push('The citation scan could not be completed. Affected topics were not shared.');
+    }
+    if (notSaved.length) notes.push(`Not saved: ${notSaved.join(', ')}.`);
     return {
       written,
       topicCount: entries.length,
       llmAvailable,
       globalPromoted,
-      ...(citationScanFailed
-        ? {
-            degradedNote:
-              "The citation scan could not be completed. Affected topics were kept in this repository's knowledge base only.",
-          }
-        : {}),
+      ...(notes.length ? { degradedNote: notes.join(' ') } : {}),
       kbFileCount: finalFiles.length,
       ...(unknownPaths.length > 0 ? { unknownPaths } : {}),
       ...(mergedRemoved.length > 0 ? { mergedRemoved } : {}),

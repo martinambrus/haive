@@ -134,6 +134,40 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
+  it('saves a failed promotion by id when the category page exists', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(path.join(kb, 'ANTI_PATTERNS'), { recursive: true });
+    const category = path.join(kb, 'ANTI_PATTERNS/drupal-mistakes.md');
+    await writeFile(category, '# Existing rules');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+
+    const out = await apply({ entries: [entry()] });
+
+    const fallback = path.join(kb, 'no-inline-svg.md');
+    expect(out.written).toEqual([{ id: 'no-inline-svg', filePath: fallback, source: 'llm' }]);
+    expect(await readFile(fallback, 'utf8')).toContain('# No inline SVG');
+    expect(await readFile(category, 'utf8')).toBe('# Existing rules');
+    expect(out.degradedNote).not.toMatch(/not saved/i);
+  });
+
+  it('reports a failed promotion as not saved when both the canonical and id pages exist', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const canonical = path.join(kb, 'CODING_STANDARDS.md');
+    const fallback = path.join(kb, 'no-inline-svg.md');
+    await writeFile(canonical, '# Existing rules');
+    await writeFile(fallback, '# Existing SVG');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+
+    const out = await apply({ entries: [entry({ canonical: 'CODING_STANDARDS' })] });
+
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
+    expect(out.degradedNote).not.toMatch(/kept/i);
+    expect(await readFile(canonical, 'utf8')).toBe('# Existing rules');
+    expect(await readFile(fallback, 'utf8')).toBe('# Existing SVG');
+  });
+
   it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
     const out = await apply(
