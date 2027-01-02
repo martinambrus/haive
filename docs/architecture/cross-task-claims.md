@@ -585,7 +585,7 @@ records `prompted`. Without a reply, only a run that exits zero with an answer a
 confirms a recorded stdin write or an argv completion. That proves handoff only. A run that
 ends any other way without a reply (a nonzero exit, a provider error reported with exit zero,
 no answer, a superseded attach) returns its notices at once without spending a replay; a
-timeout is left to recovery. Recovery
+timeout with no exit code is left to recovery. Recovery
 runs before selection, at boot and every minute, up to 100 addresses per pass. It repairs
 legacy `pending` rows, leaves live runs alone and returns pre-launch failures without
 spending a replay. A crash after launch without evidence gets one replay, then
@@ -593,6 +593,8 @@ spending a replay. A crash after launch without evidence gets one replay, then
 
 PR 4b also covers DAG issue coders, reviewers and review-fix coders, workflow fan-out
 agents and Retry with AI repairs of eligible steps. A pass reads the inbox at most once.
+The 08e writer leaves notices pending because a linked writer cannot be resent. Its
+Retry with AI repairs remain eligible. Neither 11d skill sync nor its repairs take notices.
 Each fresh prompt with tools reserves its own notices. A lost agent link returns them.
 Onboarding, tool-free agents, DAG advisors, merge resolvers, the replanner, recaps,
 probes, benchmarks, release revisits and saved or replayed prompts stay out.
