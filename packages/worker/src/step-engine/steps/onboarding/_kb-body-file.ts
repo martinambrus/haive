@@ -387,9 +387,14 @@ export async function keepKbDrafts(
   }
   const owner = await repositoryOwner(repoPath);
   // An initial onboarding commit stages the whole tree, including both copies.
+  // The agent can write staging, so an ignore file it left there is replaced unless it is ours.
   const ignore = `${KB_DRAFT_DIR}/.gitignore`;
-  if (!(await lstatNoFollow(repoPath, ignore, { strict: true }))) {
-    await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive', owner });
+  const present = await readFileNoFollow(repoPath, ignore, { strict: false, maxBytes: 16 });
+  if (present?.data.toString('utf8') !== '*\n' || present.truncated) {
+    await writeFileNoFollow(repoPath, ignore, '*\n', {
+      mode: present ? 'replace-atomic' : 'create-exclusive',
+      owner,
+    });
   }
   const files = new Map<string, number>();
   let unresolved = false;

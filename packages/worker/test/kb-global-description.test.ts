@@ -601,15 +601,15 @@ describe('08 global entries and descriptions', () => {
     }
   });
 
-  it('refuses a staged body one byte over the default limit', async () => {
+  it('reads a staged body under the default limit when none is passed', async () => {
     const { bodyPath } = await stagedTopic('topic');
-    await writeFile(
-      path.join(repo, bodyPath),
-      '## Topic\n' + 'x'.repeat(drafts.KB_BODY_MAX_BYTES - 8),
-    );
-    for (const read of [drafts.readKbBodyFile, drafts.readKbBodyText]) {
-      await expect(read(repo, bodyPath)).rejects.toMatchObject({ code: 'KB_BODY_TOO_LARGE' });
-    }
+    const read = vi.spyOn(fsSafe, 'readFileNoFollow');
+    await drafts.readKbBodyFile(repo, bodyPath);
+    await drafts.readKbBodyText(repo, bodyPath);
+    expect(read.mock.calls.map((call) => call[2]?.maxBytes)).toEqual([
+      drafts.KB_BODY_MAX_BYTES,
+      drafts.KB_BODY_MAX_BYTES,
+    ]);
   });
 
   function limitDraftCopies() {
@@ -710,18 +710,24 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
-  it('keeps staging out of a full-tree onboarding Git stage', async () => {
-    const topic = await stagedTopic('INDEX');
-    await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
-    expect(await readFile(path.join(repo, '.haive/kb-draft/.gitignore'), 'utf8')).toBe('*\n');
-    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
-    await writeFile(path.join(repo, 'README.md'), '# Project');
-    execFileSync('git', ['init', '-q'], { cwd: repo });
-    execFileSync('git', ['add', '-A'], { cwd: repo });
-    const staged = execFileSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8' });
-    expect(staged).toContain('README.md');
-    expect(staged).not.toMatch(/\.haive\/kb-(draft|kept)\//);
-  });
+  it.each([null, '', '!*\n'])(
+    'keeps staging out of a full-tree onboarding Git stage (agent .gitignore %j)',
+    async (agentIgnore) => {
+      const topic = await stagedTopic('INDEX');
+      // The agent can write the staging directory, so an ignore file it left there is not trusted.
+      if (agentIgnore !== null)
+        await writeFile(path.join(repo, '.haive/kb-draft/.gitignore'), agentIgnore);
+      await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+      expect(await readFile(path.join(repo, '.haive/kb-draft/.gitignore'), 'utf8')).toBe('*\n');
+      expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+      await writeFile(path.join(repo, 'README.md'), '# Project');
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      execFileSync('git', ['add', '-A'], { cwd: repo });
+      const staged = execFileSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8' });
+      expect(staged).toContain('README.md');
+      expect(staged).not.toMatch(/\.haive\/kb-(draft|kept)\//);
+    },
+  );
 
   it('reads the same staged bodies on a second apply after keeping a draft', async () => {
     const topic = await stagedTopic('INDEX');
