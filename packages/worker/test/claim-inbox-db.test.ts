@@ -132,6 +132,7 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
     expect(rows).toHaveLength(1);
     expect(await f.delivery()).toMatchObject({
       state: 'prompt_reserved',
+      reason: null,
       promptInvocationId: rows[0]!.id,
     });
   });
@@ -231,6 +232,7 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
     expect(await f.peek()).toEqual([]);
     expect(await f.delivery()).toMatchObject({
       state: 'prompted',
+      reason: null,
       promptedAt: expect.any(String),
       promptInvocationId: run.id,
     });

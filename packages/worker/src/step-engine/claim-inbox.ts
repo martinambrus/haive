@@ -172,6 +172,7 @@ export async function reconcileInbox(
         .update(d)
         .set({
           ...change,
+          // PR 5 must keep steering leases separate from this use of deadline_at as the recovery scan cursor.
           deadlineAt: sql`clock_timestamp()`,
           ...(change?.reason === 'no_evidence' ? { replayedAt: sql`clock_timestamp()` } : {}),
           ...(change && change.state !== 'prompt_pending'
@@ -243,7 +244,11 @@ export function promptReceipt(
 }
 type Receipt = ReturnType<typeof promptReceipt>;
 
-export async function reserveClaimNotices(tx: DbTx, run: Run, entries: InboxNotice[]) {
+export async function reserveClaimNotices(
+  tx: DbTx,
+  run: Pick<Run, 'id' | 'taskId'>,
+  entries: InboxNotice[],
+) {
   const ids = entries.map((n) => n.eventId);
   try {
     const bound = await boundedLockWait(
@@ -253,6 +258,7 @@ export async function reserveClaimNotices(tx: DbTx, run: Run, entries: InboxNoti
           .update(d)
           .set({
             state: 'prompt_reserved',
+            reason: null,
             promptInvocationId: run.id,
             promptReservedAt: sql`clock_timestamp()`,
             deadlineAt: null,
@@ -324,6 +330,7 @@ async function recordHandoff(
           .update(d)
           .set({
             state: 'prompted',
+            reason: null,
             promptedAt: sql`clock_timestamp()`,
             settledAt: sql`clock_timestamp()`,
           })

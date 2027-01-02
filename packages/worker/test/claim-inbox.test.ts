@@ -8,6 +8,7 @@ import {
   peekClaimInbox,
   promptReceipt,
   reconcileInbox,
+  reserveClaimNotices,
   StaleClaimPrompt,
 } from '../src/step-engine/claim-inbox.js';
 
@@ -240,3 +241,15 @@ it.each([false, true])(
     expect(writes.filter((w) => w.state === 'prompted')).toHaveLength(persistent ? 0 : 1);
   },
 );
+
+it('clears recovery reasons on reservation and handoff', async () => {
+  const { db, run, notice, writes } = fixture();
+  await db.transaction((tx) => reserveClaimNotices(tx, run, [notice]));
+  const hooks = claimDelivery(db, run)!;
+  hooks.promptHandoff('provider-response');
+  await hooks.flush();
+  expect(writes.filter((w) => w.state)).toMatchObject([
+    { state: 'prompt_reserved', reason: null },
+    { state: 'prompted', reason: null },
+  ]);
+});
