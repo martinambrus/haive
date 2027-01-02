@@ -218,7 +218,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1
 - U2: pure aggregation and authenticated route (latest terminal outcome per task before the window; tombstone ordering by event order, since `created_at` is the transaction start).
 - U3: the statistics card. U4 (per-step and per-issue diagnostics) deferred.
 
-Leftovers (found in U1a reviews, minor): 1. FIXED in #2016 (9a80fd2d3): the held-directory open and close on the gate-3 measurement path now run under the deadline. 2. gate 3's non-recovery path re-reads HEAD (`10-gate-3-commit.ts` ~:427). PRE-EXISTING. 3. the dirty check ignores excluded unborn nested repositories. PRE-EXISTING. 4. round-scoped resets can leave a later round accepted (U2 reads the latest outcome per task). PRE-EXISTING.
+Leftovers (found in U1a reviews, minor): 1. FIXED in #2016 (9a80fd2d3): the held-directory open and close on the gate-3 measurement path now run under the deadline. 2. gate 3's non-recovery path re-reads HEAD (`10-gate-3-commit.ts` ~:427). PRE-EXISTING. 3. the dirty check ignores excluded unborn nested repositories. PRE-EXISTING. 4. round-scoped resets can leave a later round accepted (U2 reads the latest outcome per task): a Retry of an earlier-round step whose round never reached gate 3 writes no tombstone (`api/src/routes/tasks/steps.ts` ~:1582-1596, confirmed in the U2 review). PRE-EXISTING.
 
 ### T1084 · Parked audit bundle: legacy worktree protection
 
