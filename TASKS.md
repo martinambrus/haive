@@ -171,6 +171,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1092 · Parked audit bundle: upgrade failure reporting
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:25Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T674 item 12 (Compose diagnostics kept for pull, up and stop failures are stored without removing installation settings), T674 item 17 (two updater failure paths store the raw error text), T538 item 4 (some updater refusals record no attempt; the cases the updater can record itself).
+
 ### T1091 · Parked audit bundle: base synchronization target
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:21Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -756,7 +762,7 @@ status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor o
 
 ### T538 · FNF[updater-manifest] · release manifest read and refusal-row leftovers from T534/T537 (+1)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: T534 review 1 2026-11-06 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: T534 review 1 2026-11-06 · priority: P4 · item 4 taken in T1092 (parked audit)
 
 4. Some refusals still write no attempt row: argv errors, missing `DATABASE_URL`/`REDIS_URL`, failures before the journal or the lock, and a failed insert. The admin page then shows only the launch box. PRE-EXISTING. Fix direction: an api-side follow of the container's exit code for the cases the updater cannot record.
 
@@ -4158,7 +4164,7 @@ From #1183 (bounded plan writers 11f/01f), reviews in `.claude/tmp/codex-run/PB5
 
 ### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+49)
 
-status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4
+status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4 · items 12 and 17 taken in T1092 (parked audit)
 
 Review in `.claude/tmp/codex-run/RBP-S/review-1.md`; installer items in `IN6-S/review-{1,2,3}.md`.
 
