@@ -3,7 +3,7 @@
 > **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
 > verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
 > mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); **P3 built** 2026-12-23
-> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); **P5 partially implemented** 2027-01-02 (property tests in 08b, differential tests pending a triage classification); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
+> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); **P5 partially implemented** 2027-01-02 (property tests in 08b; differential tests need a mechanism, see P5); the rest **not started** (written 2026-11-19: findings and phases, nothing else approved). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -378,6 +378,14 @@ type stays the default.
 
 - Verification: prompt tests; one live refactor task on the dev stack, checked by hand.
 - Rollback: prompt text.
+
+Status 2027-01-02 (T1117): the property-test guidance is in 08b's CREATE instructions. The
+differential half is not buildable as a prompt change. Its premise was wrong: triage's execution
+path is `quick_bugfix`, `plan_tasklist` or `full_workflow` (`@haive/shared` task schema), a measure
+of size, with no refactor or migration kind. The test writer also runs without git, so it cannot
+read the fork point's code to use as the oracle. It needs a task kind (or the refactor task type
+of `refactoring-economics-lessons` P2, parked) and a read-only fork-point copy of the changed files
+in the writer's sandbox.
 
 ### P6. Grade the review against known bugs, recall by stage (larger; conditional)
 
