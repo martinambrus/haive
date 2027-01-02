@@ -719,6 +719,92 @@ describe('phase5VerifyStep.apply', () => {
     } as never);
   }
 
+  it.each([true, false])(
+    'failure rerun spends one round only on a second failure (flaky=%s)',
+    async (flaky) => {
+      const red = {
+        exitCode: 1,
+        output:
+          'FAILED tests/test_total.py::test_total - assert 1 == 2\n=== 1 failed, 2 passed in 1s ===',
+      };
+      ddevExec
+        .mockResolvedValueOnce(red)
+        .mockResolvedValueOnce(flaky ? { exitCode: 0, output: '=== 1 passed in 0.1s ===' } : red);
+      const out = await runApply(
+        { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+        { runTest: true },
+      );
+      expect(slotExecs().map((c) => c[1])).toEqual([
+        'exec pytest',
+        'exec pytest tests/test_total.py::test_total',
+      ]);
+      expect(out).toMatchObject({
+        passed: flaky,
+        test: { passed: flaky },
+        testReruns: [
+          {
+            classification: flaky ? 'flaky' : 'failed',
+            durationMs: expect.any(Number),
+            ids: ['tests/test_total.py::test_total'],
+          },
+        ],
+      });
+      const verdict = phase5VerifyStep.fixLoop!.evaluate(out);
+      if (flaky) expect(verdict).toBeNull();
+      else
+        expect(verdict).toMatchObject({
+          blocking: true,
+          diagnosis: expect.stringContaining(red.output),
+        });
+    },
+  );
+
+  it('failure rerun never treats output as shell syntax', async () => {
+    ddevExec.mockResolvedValueOnce({
+      exitCode: 1,
+      output: 'FAILED tests/test_total.py::test_x[$(touch-bad)] - boom\n=== 1 failed in 1s ===',
+    });
+    const out = await runApply(
+      { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+      { runTest: true },
+    );
+    expect(slotExecs()).toHaveLength(1);
+    expect(out).toMatchObject({ passed: false, testReruns: [{ classification: 'not-rerun' }] });
+  });
+
+  it.each(['vitest run', 'vitest run && other'])(
+    'failure rerun forwards only through a direct script (%s)',
+    async (script) => {
+      const workspacePath = await mkdtemp(path.join(tmpdir(), 'verify-filter-'));
+      try {
+        await writeFile(
+          path.join(workspacePath, 'package.json'),
+          JSON.stringify({ scripts: { test: script } }),
+        );
+        const test = (await resolveSlots(workspacePath, false)).test;
+        runStepCommandInSandbox
+          .mockResolvedValueOnce({
+            ran: true,
+            exitCode: 1,
+            output: ' FAIL  a.test.ts > pay\n Tests  1 failed (2)',
+          })
+          .mockResolvedValueOnce({ ran: true, exitCode: 0, output: ' Tests  1 passed (1)' });
+        const result = await runApply(
+          { workspacePath, ddevMode: false, test, testFramework: 'playwright' },
+          { runTest: true },
+        );
+        const direct = script === 'vitest run';
+        expect(result.passed).toBe(direct);
+        expect(runStepCommandInSandbox.mock.calls.map((c) => c[1].argv)).toEqual([
+          ['npm', 'run', 'test'],
+          ...(direct ? [['npm', 'run', 'test', '--', '--last-failed']] : []),
+        ]);
+      } finally {
+        await rm(workspacePath, { recursive: true, force: true });
+      }
+    },
+  );
+
   const slotExecs = () => ddevExec.mock.calls.filter((c) => !String(c[1]).includes('curl'));
 
   beforeEach(() => {

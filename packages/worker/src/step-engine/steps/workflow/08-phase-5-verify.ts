@@ -65,7 +65,8 @@ import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { recordCheckRun } from './_check-runs.js';
 import { runtimeSmokeVerdict } from './_runtime-smoke-verdict.js';
 import { codeLine } from '../../markdown-literal.js';
-import { DRUPAL_CORE_MARKER, type TestFramework } from './08b-test-management.js';
+import { rerunFailures, type TestRerun } from './_test-rerun.js';
+import { DRUPAL_CORE_MARKER, scriptRunners, type TestFramework } from './08b-test-management.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { collectChangedLineMap, type ChangedLineMap } from './_impl-changes.js';
 import {
@@ -135,6 +136,7 @@ interface RuntimeSmoke extends SmokeReport {
 }
 
 interface VerifyApply {
+  testReruns?: TestRerun[];
   test: CheckResult;
   lint: CheckResult;
   phpLint?: CheckResult;
@@ -600,6 +602,54 @@ async function runSlotRaw(
   return { check, raw: run.raw };
 }
 
+/** The primary framework detected by 08b can belong to a different package.
+ * Only forward filters through a script that directly runs one test command. */
+async function rerunTestSlot(
+  ctx: StepContext,
+  workspace: string,
+  cmd: SlotCommand,
+  handle: DdevRunnerHandle | null,
+  raw: string,
+): Promise<TestRerun> {
+  const declared = cmd.source === 'declared';
+  const [pm, verb, script] = cmd.argv.slice(-3);
+  const manager = !declared && verb === 'run' ? pm : undefined;
+  const composer = !declared && cmd.argv.at(-2) === 'composer';
+  let command = declared ? cmd.label : cmd.argv.at(-1);
+  if (manager && script) command = (await readJsonScripts(workspace, 'package.json'))[script];
+  if (composer) command = (await readJsonScripts(workspace, 'composer.json')).test;
+  let framework: TestFramework | null = null;
+  if (typeof command === 'string') {
+    if (command === 'pytest') framework = 'pytest';
+    else if (command === 'vendor/bin/phpunit' || command === 'phpunit') framework = 'phpunit';
+    else if (/^[\w./:@= -]+$/.test(command) && !command.split(' ').includes('--')) {
+      const [runner] = scriptRunners(command);
+      const direct = command.replace(/^npx /, '');
+      if (runner && (direct === runner || direct.startsWith(runner + ' '))) framework = runner;
+    }
+  }
+  return rerunFailures(framework, raw, async ({ args }) => {
+    const extra = manager === 'npm' || composer ? ['--', ...args] : args;
+    let filtered = { ...cmd, argv: [...cmd.argv, ...extra] };
+    if (declared) {
+      filtered = {
+        ...buildDeclaredCommand(
+          [cmd.label, ...extra.map(shellQuote)].join(' '),
+          cmd.kind === 'ddev',
+        ),
+        label: cmd.label,
+      };
+    } else if (cmd.kind === 'ddev' && (framework === 'phpunit' || framework === 'jest')) {
+      // Only the two regex filters carry shell metacharacters. The original
+      // run already established that its package manager is available.
+      const program = manager ? cmd.argv.slice(-3) : composer ? cmd.argv : cmd.argv.slice(1);
+      filtered.argv = ['exec', '--raw', '--', ...[...program, ...extra].map(shellQuote)];
+    }
+    const again = await execSlot(filtered, ctx, handle);
+    return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
+  });
+}
+
 async function runSlot(
   slot: 'test' | 'lint' | 'typecheck',
   cmd: SlotCommand,
@@ -1034,6 +1084,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
         execute,
         (r) => (!r.ran ? 'not_run' : r.passed ? 'passed' : 'failed'),
       );
+    let rerun: TestRerun | undefined;
     let testEnvBlocker: ReturnType<typeof classifyTestEnvFailure> = null;
     // An environment that cannot run a browser is not a failing test, and this step's fixLoop
     // routes ANY failing check back to implementation — so without this a missing browser
@@ -1051,6 +1102,11 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
             const check = testRun.check;
             testEnvBlocker =
               check.ran && !check.passed ? classifyTestEnvFailure(envFramework, testRun.raw) : null;
+            if (check.ran && !check.passed && !testEnvBlocker) {
+              rerun = await rerunTestSlot(ctx, workspacePath, testCmd, ddevHandle, testRun.raw);
+              if (rerun.classification === 'flaky')
+                return { ...check, passed: true, output: rerun.rerunOutput };
+            }
             return testEnvBlocker
               ? {
                   ...check,
@@ -1115,6 +1171,8 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
     // this workspace and whether they pass. Every later agent otherwise re-derives the
     // same thing by probing for a test runner that may not be there.
     const verdict = (r: CheckResult): string => {
+      if (r === test && rerun?.classification === 'flaky')
+        return 'failed, then passed on a filtered rerun (flaky)';
       if (!r.scope) return r.passed ? 'passes' : 'FAILS';
       if (!r.passed) return 'FAILS on lines this change wrote';
       return r.scope.preExisting > 0
@@ -1185,6 +1243,7 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
       .filter(Boolean)
       .join('\n\n');
     return {
+      ...(rerun ? { testReruns: [rerun] } : {}),
       test,
       lint,
       ...(phpLint ? { phpLint } : {}),

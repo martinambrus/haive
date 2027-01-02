@@ -41,7 +41,8 @@ import {
   type ReviewerPersonaCheck,
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, inArray, lte } from 'drizzle-orm';
+import type { TestRerun } from './_test-rerun.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
   bootFailureDetails,
@@ -184,7 +185,62 @@ interface LiteCheck {
   note?: string;
 }
 
+// A fix for an unrelated check can replace the latest verify result. Keep
+// observations from earlier rounds of the same selected producers at the gate.
+async function testRerunRows(
+  ctx: StepContext,
+  producers: (string | undefined)[],
+): Promise<StatusSummaryItem[]> {
+  const sources = ['08-phase-5-verify', '08b-test-management'].filter((id) =>
+    producers.includes(id),
+  );
+  if (!sources.length) return [];
+  const step = schema.taskSteps;
+  const history = await ctx.db
+    .select({ stepId: step.stepId, round: step.round, output: step.output })
+    .from(step)
+    .where(
+      and(
+        eq(step.taskId, ctx.taskId),
+        inArray(step.stepId, sources),
+        eq(step.status, 'done'),
+        lte(step.round, ctx.round),
+      ),
+    )
+    .orderBy(desc(step.round), desc(step.stepId))
+    .limit(12);
+  const rows: StatusSummaryItem[] = [];
+  for (const entry of history) {
+    const results = (entry.output as { testReruns?: TestRerun[] } | null)?.testReruns;
+    for (const result of results ?? []) {
+      const skipped = result.classification === 'not-rerun';
+      const flaky = result.classification === 'flaky';
+      const label = entry.stepId === '08b-test-management' ? 'Related tests' : 'Tests';
+      rows.push({
+        label: `${label} · round ${entry.round} rerun`,
+        status: flaky ? 'warn' : 'info',
+        statusLabel: skipped ? 'NOT RERUN' : result.classification.toUpperCase(),
+        detail: skipped ? result.reason : `${result.framework} · ${result.durationMs} ms`,
+        ...(!skipped
+          ? {
+              body: [
+                codeBlock(result.ids.join('\n')),
+                'First run',
+                codeBlock(result.firstOutput || '(empty)'),
+                'Filtered rerun',
+                codeBlock(result.rerunOutput || '(empty)'),
+              ].join('\n\n'),
+              defaultOpen: false,
+            }
+          : {}),
+      });
+    }
+  }
+  return rows;
+}
+
 interface VerifyGateDetect {
+  testReruns?: StatusSummaryItem[];
   attemptsSummary?: ReturnType<typeof attemptsRow>;
   verificationFreshness?: VerificationFreshness[];
   /** Signals in enforce when the form was built, and which of them stood. Absent when none is. */
@@ -834,6 +890,10 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     // Phase 5b test management: one summary line + escalation on failed runs.
     const phase5b = await readRole(ctx, CHECK_RESULT_ROLES.testManagement);
     const p5 = checkResultOutput(phase5b);
+    const testReruns = await testRerunRows(ctx, [
+      verifyResult.producer?.stepId,
+      phase5b.producer?.stepId,
+    ]);
     let testManagement: VerifyGateDetect['testManagement'] = null;
     if (p5?.action) {
       const counts = `created ${(p5.testsCreated ?? []).length}, updated ${(p5.testsUpdated ?? []).length}, deleted ${(p5.testsDeleted ?? []).length}`;
@@ -1207,6 +1267,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       ...(offSlots.length > 0 ? { offSlots } : {}),
       validation,
       testManagement,
+      ...(testReruns.length ? { testReruns } : {}),
       browser,
       codeReview,
       codeAudit,
@@ -1508,6 +1569,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       });
     }
 
+    rows.push(...(detected.testReruns ?? []));
     if (b) {
       const lines: string[] = [`**Method:** ${b.method}`];
       if (b.method === 'manual' && b.checklistMarkdown) {

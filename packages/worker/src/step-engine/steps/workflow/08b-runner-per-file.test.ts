@@ -447,3 +447,110 @@ describe('08b: the not-run note shows data as literal markdown', () => {
     );
   });
 });
+
+describe('failure rerun in a selective group', () => {
+  it('classifies a fail-once fixture as flaky without a fixer pass or a round', async () => {
+    await haive();
+    // These are the default summaries of a two-case Vitest fixture. The passing
+    // sibling fails if the runner runs it twice.
+    let first = true;
+    const fixture = () => {
+      if (first) {
+        first = false;
+        throw new Error('red once');
+      }
+    };
+    m.run.mockImplementation(async (_, { argv }) => {
+      if (!first && !argv.includes('--last-failed')) throw new Error('sibling repeated');
+      try {
+        fixture();
+        return {
+          ran: true,
+          exitCode: 0,
+          output: 'Last Failed  1 of 1 test files\n      Tests  1 passed | 1 skipped (2)',
+        };
+      } catch {
+        return {
+          ran: true,
+          exitCode: 1,
+          output:
+            ' FAIL  test/a.test.ts > payment > should work\nError: red once\n      Tests  1 failed | 1 passed (2)',
+        };
+      }
+    });
+    try {
+      const out = await apply(['packages/api/test/a.test.ts']);
+      expect(calls()).toEqual([
+        ['packages/api', 'npx vitest run test/a.test.ts'],
+        ['packages/api', 'npx vitest run test/a.test.ts --last-failed'],
+      ]);
+      expect(out).toMatchObject({
+        testsPassed: true,
+        fixPasses: 0,
+        testReruns: [
+          {
+            classification: 'flaky',
+            ids: ['test/a.test.ts > payment > should work'],
+            firstOutput: expect.stringContaining('red once'),
+            rerunOutput: expect.stringContaining('1 passed'),
+            durationMs: expect.any(Number),
+          },
+        ],
+      });
+      expect(testManagementStep.loop!.shouldContinue({ applyOutput: out } as never)).toBe(false);
+      expect(testManagementStep.fixLoop!.evaluate(out)).toBeNull();
+    } finally {
+      m.run.mockReset();
+    }
+  });
+
+  it('keeps an unreadable or partial failure set red without rerunning anything', async () => {
+    await haive();
+    m.run.mockResolvedValueOnce({
+      ran: true,
+      exitCode: 1,
+      output: ' FAIL  test/a.test.ts > only one\n Tests  2 failed (2)',
+    });
+    const out = await apply(['packages/api/test/a.test.ts']);
+    expect(calls()).toHaveLength(1);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'not-rerun', reason: expect.stringMatching(/ids/i) }],
+    });
+  });
+
+  it('records why a runner without a native test filter was not rerun', async () => {
+    await put('cypress.config.ts');
+    m.run.mockResolvedValueOnce({ ran: true, exitCode: 1, output: '1 failing' });
+    const out = await apply(['a.spec.ts']);
+    expect(calls()).toHaveLength(1);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'not-rerun', reason: expect.stringMatching(/filter/) }],
+    });
+  });
+
+  it('keeps each group independent and rejects a green exit without any passing tests', async () => {
+    await haive();
+    m.run
+      .mockResolvedValueOnce({
+        ran: true,
+        exitCode: 1,
+        output: '  1 failed\n    tests/e2e/login.spec.ts:1:1 › login',
+      })
+      .mockResolvedValueOnce({ ran: true, exitCode: 0, output: '  1 passed (1s)' })
+      .mockResolvedValueOnce({
+        ran: true,
+        exitCode: 1,
+        output: ' FAIL  test/a.test.ts > total\n Tests  1 failed (1)',
+      })
+      .mockResolvedValueOnce({ ran: true, exitCode: 0, output: 'No failed tests found' });
+    const out = await apply(['tests/e2e/login.spec.ts', 'packages/api/test/a.test.ts']);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'flaky' }, { classification: 'inconclusive' }],
+    });
+    expect(calls()[1]).toEqual(['', 'npx playwright test tests/e2e/login.spec.ts --last-failed']);
+    expect(testManagementStep.loop!.shouldContinue({ applyOutput: out } as never)).toBe(true);
+  });
+});

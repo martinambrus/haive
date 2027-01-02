@@ -2425,6 +2425,43 @@ describe('gate-2 verification results read from 08', () => {
     },
   );
 
+  it('shows both failure rerun outputs and elapsed time at gate 2 without changing approval', async () => {
+    const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId });
+    stored(passedRun, passedRun);
+    fake.insert(schema.taskSteps, {
+      taskId,
+      stepId: '08-phase-5-verify',
+      round: 0,
+      status: 'done',
+      output: {
+        testReruns: [
+          {
+            classification: 'flaky',
+            ids: ['test_a.py::test_case'],
+            framework: 'pytest',
+            firstOutput: 'first assertion',
+            rerunOutput: 'second passed',
+            durationMs: 37,
+          },
+        ],
+      },
+    });
+    const context = { ...(ctx as object), taskId, db: fake.db } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    const row = form.statusSummary?.find((r) => r.statusLabel === 'FLAKY');
+    expect(row?.body).toContain('first assertion');
+    expect(row?.body).toContain('second passed');
+    expect(JSON.stringify(row)).toContain('37 ms');
+    expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'approve' });
+  });
+
   it('shows a written deletion reason even after a later tester pass', async () => {
     const output = {
       action: 'manage',
