@@ -785,11 +785,16 @@ async function executeKernelBody(
         }
       }
       if (firstDivergeIdx === -1) firstDivergeIdx = minLen;
+      // Lengths and the first differing index only: either text can repeat another task's
+      // announcement summary or repository content, so neither goes to the log.
       log.warn(
         {
+          command: spec.command,
           resultLen: streamResult.length,
           assistantTextLen: assistantText.length,
+          sameLength: streamResult.length === assistantText.length,
           firstDivergeIdx,
+          malformedLines,
         },
         'stream-json result event diverges from concatenated assistant deltas',
       );

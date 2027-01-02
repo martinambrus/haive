@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { schema } from '@haive/database';
 import { expect, it, vi } from 'vitest';
 import { resolveTaskDispatch } from '../src/orchestrator/dispatcher.js';
 import {
   checkReceipt,
   notice,
+  originalPromptHashes,
   originalPrompts,
   switches,
   watchInbox,
@@ -313,7 +315,15 @@ async function dispatchDag(
     checkReceipt(row, sent[index]!.spec, delivered);
     if (seat === 'issue')
       expect(row.prompt).toBe(originalPrompts.issue + (delivered ? '\n\n' + notice.text : ''));
-    else if (delivered) expect(String(row.prompt).endsWith('\n\n' + notice.text)).toBe(true);
+    else {
+      const prompt = String(row.prompt);
+      const suffix = '\n\n' + notice.text;
+      if (delivered) expect(prompt.endsWith(suffix)).toBe(true);
+      const base = delivered ? prompt.slice(0, -suffix.length) : prompt;
+      expect(createHash('sha256').update(base).digest('hex')).toBe(
+        originalPromptHashes[seat][index],
+      );
+    }
     expect(sent[index]).toMatchObject({ invocationId: row.id, spec: { stdin: row.prompt } });
   }
 }

@@ -413,7 +413,14 @@ it('logs only lengths and the first mismatch when stream text diverges', async (
   });
   await production(cases[0]!.spec, [], []);
   expect(boundary.warn).toHaveBeenCalledExactlyOnceWith(
-    { resultLen: 7, assistantTextLen: 6, firstDivergeIdx: 2 },
+    {
+      command: cases[0]!.spec.command,
+      resultLen: 7,
+      assistantTextLen: 6,
+      sameLength: false,
+      firstDivergeIdx: 2,
+      malformedLines: 0,
+    },
     'stream-json result event diverges from concatenated assistant deltas',
   );
 });

@@ -84,6 +84,16 @@ rather than as a finding against the change.
 </haive_mcp_surface>
 
 `;
+/** SHA-256 of the DAG reviewer and review-fix prompts as the fixture builds them with no notice.
+ *  Recorded with both switches off; a change to either prompt must update these deliberately. */
+export const originalPromptHashes = {
+  reviewer: [
+    '26f016fb024cfeea83cc0164fb4a1622552f308d50601670f6473a30bd8b8757',
+    '3e3d4b395fa01d6285caf2a75a66ab2b85911b876bfdc5b1caff8e34398df5b7',
+  ],
+  'review-fix': ['f31721c9a325d5298df72de0fe6a7c36e656ad828b9352ef558e68c9e1b82c5a'],
+} as const;
+
 export const originalPrompts = {
   issue: 'code',
   repair:
