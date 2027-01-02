@@ -340,7 +340,7 @@ export function buildProviderBreakdown(
     const basis =
       row.provider === null || row.authMode === null
         ? 'unknown'
-        : resolveCostBasis(row.provider, row.authMode ?? 'subscription');
+        : resolveCostBasis(row.provider, row.authMode);
     const inputTokens = Number(row.inputTokens) || 0;
     const outputTokens = row.outputTokens === null ? null : Number(row.outputTokens);
     const invocations = Number(row.invocations) || 0;
