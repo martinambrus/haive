@@ -121,6 +121,75 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       });
     },
   );
+  it('reconciles one deleted Gemini run across summary, timeline and steps', async () => {
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({ userId: owner, type: 'workflow', title: 'endpoint control' })
+      .returning();
+    const [step] = await db
+      .insert(schema.taskSteps)
+      .values({ taskId: task!.id, stepId: 'test', stepIndex: 1, title: 'test' })
+      .returning();
+    const [provider] = await db
+      .insert(schema.cliProviders)
+      .values({
+        userId: owner,
+        name: 'gemini',
+        label: 'endpoint control',
+        authMode: 'subscription',
+      })
+      .returning();
+    await db.insert(schema.cliInvocations).values({
+      taskId: task!.id,
+      taskStepId: step!.id,
+      cliProviderId: provider!.id,
+      mode: 'cli',
+      prompt: 'fixture',
+      startedAt: new Date('2026-11-05T10:00:00Z'),
+      endedAt: new Date('2026-11-05T10:00:01Z'),
+      tokenUsage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 80, totalTokens: 140 },
+      modelIdentity: {
+        source: 'gemini-stats',
+        requested: null,
+        served: 'gemini-3-pro',
+        billed: ['gemini-3-pro'],
+        match: 'unknown',
+      },
+    });
+    await db.delete(schema.cliProviders).where(eq(schema.cliProviders.id, provider!.id));
+    const { configService } = await import('@haive/shared');
+    vi.spyOn(configService, 'get').mockResolvedValue(null);
+    const { default: createStatsRoutes } = await import('@haive/module-statistics/routes');
+    const statsApp = new Hono<AppEnv>();
+    statsApp.use('*', async (c, next) => {
+      c.set('userId', owner);
+      c.set('userRole', 'user');
+      await next();
+    });
+    statsApp.route('/stats', createStatsRoutes({ db }));
+    const get = async <T>(endpoint: string): Promise<T> => {
+      const res = await statsApp.request(
+        `/stats/${endpoint}?from=2026-11-01T00:00:00Z&to=2026-11-10T00:00:00Z&timeZone=UTC`,
+      );
+      expect(res.status).toBe(200);
+      return res.json() as Promise<T>;
+    };
+    const summary = await get<{ tokens: { totalTokens: number } }>('summary');
+    const timeline = await get<{ days: { totalTokens: number }[] }>('timeline');
+    const steps = await get<{ rows: { tokens: { totalTokens: number } }[] }>('steps');
+    expect(summary.tokens.totalTokens).toBe(110);
+    expect
+      .soft(timeline.days.reduce((n: number, d: { totalTokens: number }) => n + d.totalTokens, 0))
+      .toBe(110);
+    expect
+      .soft(
+        steps.rows.reduce(
+          (n: number, s: { tokens: { totalTokens: number } }) => n + s.tokens.totalTokens,
+          0,
+        ),
+      )
+      .toBe(110);
+  });
   it('snapshots defaults, omission, per-task overrides and explicit off in the inserting statement', async () => {
     const create = async (budget?: { tokenLimit: number | null; costLimitUsd: string | null }) =>
       (
