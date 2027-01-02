@@ -132,7 +132,7 @@ Verification fence: one short pass, at most three supported cases per candidate,
 
 ### T1070 · Remaining command-line environment values in runner and adapter calls
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:54Z (items 1 and 3 (custom headers) rebased onto main after #1995 merged; PR next; items 2, 3 (proxy URL) and 4 stay open); one Codex fix round done, follow-up review running; items 2, 3 (proxy URL) and 4 stay open) · kind: fix · found: T1064 build and review 2027-01-01 (TASKS_01), read only
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:54Z (in review: PR #2015, items 1 and 3 (custom headers), rebased onto main after #1995 merged, one Codex fix round and two Sonnet reviews done; items 2, 3 (proxy URL), 4, 5 and 6 stay open) · kind: fix · found: T1064 build and review 2027-01-01 (TASKS_01), read only
 
 T1064 moves every stored provider secret to a private environment entry on CLI runs. Other calls still pass values as `-e NAME=value`:
 
@@ -166,6 +166,19 @@ Members (their text stays in the parent blocks): T668 sub-item "per-provider row
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in review #2013 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
+
+### T1085 · feature · Parsimony P1: delivered change size per CLI and served model in statistics
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016; U1b built, fix round 1 running) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
+
+`docs/plans/parsimony-lessons.md` P1. Design approved by the session (kept with the session's evidence, not in the repo): build on the gate-3 `change_size.delivered` task event; measure the exact accepted gate-3 commit against the task fork point; accept a clean precommitted DAG tree; conservative authorship (a null served model counts as not recorded); complete exact language/version cohorts; a churn-ranked card with signed net, n and fix rounds; reverts disclosed as not recorded. Units:
+
+- U1a: durable delivery record (versioned v2 event, acceptance and invalidation under the step fence, one deadline, observational). PR #2016.
+- U1b: record each code-writing invocation's purpose at dispatch (`invocation.purpose` events, no migration) and snapshot the author set and outer fix-round count at delivery.
+- U2: pure aggregation and authenticated route (latest terminal outcome per task before the window; tombstone ordering by event order, since `created_at` is the transaction start).
+- U3: the statistics card. U4 (per-step and per-issue diagnostics) deferred.
+
+Leftovers (found in U1a reviews, minor): 1. the held-directory open and close on the gate-3 measurement path (`_change-size.ts` ~:448, ~:495) have no deadline (REGRESSION of U1a, local filesystem calls). 2. gate 3's non-recovery path re-reads HEAD (`10-gate-3-commit.ts` ~:427). PRE-EXISTING. 3. the dirty check ignores excluded unborn nested repositories. PRE-EXISTING. 4. round-scoped resets can leave a later round accepted (U2 reads the latest outcome per task). PRE-EXISTING.
 
 ### T1084 · Parked audit bundle: legacy worktree protection
 
