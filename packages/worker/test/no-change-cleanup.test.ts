@@ -131,9 +131,19 @@ describe('no-change cleanup with real Git', () => {
       if (when === 'after staging') latest.mockResolvedValueOnce(undefined);
       latest.mockResolvedValue({ id: 'owed', payload: { snapshot: null } } as never);
 
-      await expect(run()).rejects.toThrow(
-        /database restore is owed.*Choose Restore.*Keep the live database/,
-      );
+      const cleanup = run();
+      if (when === 'before staging') {
+        await expect(cleanup).rejects.toThrow(
+          /database restore is owed.*Resolve database restore.*Choose Restore.*Keep the live database.*Retry this step/,
+        );
+      } else {
+        await expect(cleanup).rejects.toThrow(/database restore is owed.*Cancel/);
+        await expect(cleanup).rejects.toMatchObject({
+          message: expect.not.stringMatching(
+            /Resolve database restore|Choose Restore|Keep the live database|Rebuild DDEV|import a database|Discard|Retry/,
+          ),
+        });
+      }
       expect(git(root, 'branch', '--list', 'task')).toContain('task');
       if (when === 'before staging') expect(existsSync(tree)).toBe(true);
       if (when === 'after staging') {
@@ -143,11 +153,32 @@ describe('no-change cleanup with real Git', () => {
     },
   );
 
+  it('offers Discard rename restore on replay after the staged tree is gone', async () => {
+    vi.spyOn(fsSafe, 'removeNoFollow').mockRejectedValueOnce(new Error('interrupted removal'));
+    await expect(run()).rejects.toThrow('interrupted removal');
+    const journal = events[0]!.payload as { id: string };
+    rmSync(join(root, '.haive/no-change-cleanup', journal.id), { recursive: true });
+    vi.spyOn(ctx.db.query.taskEvents, 'findFirst').mockResolvedValue({
+      id: 'owed',
+      payload: { snapshot: 'haive-pre-rename-task-backup' },
+    } as never);
+    const cleanup = run();
+    await expect(cleanup).rejects.toThrow(
+      /database restore is owed.*Discard rename restore.*Retry/,
+    );
+    await expect(cleanup).rejects.toMatchObject({
+      message: expect.not.stringMatching(
+        /Resolve database restore|Choose Restore|Keep the live database|Rebuild DDEV/,
+      ),
+    });
+    expect(git(root, 'branch', '--list', 'task')).toContain('task');
+  });
+
   it('rechecks after staging and before the first unlink', async () => {
     vi.spyOn(ctx.db.query.taskEvents, 'findFirst')
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce({ id: 'owed', payload: { snapshot: 'saved' } } as never);
-    await expect(run()).rejects.toThrow(/database restore is owed/);
+    await expect(run()).rejects.toThrow(/database restore is owed.*Cancel/);
     const journal = events[0]!.payload as { id: string };
     expect(readFileSync(join(root, '.haive/no-change-cleanup', journal.id, 'a'), 'utf8')).toBe(
       'base\n',
