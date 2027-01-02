@@ -190,6 +190,7 @@ export async function fetchOrigin(
   error: string | null;
   tip?: string;
   diagnostics?: { name?: string; code?: number | string };
+  credentialFailure?: ReturnType<typeof safeErrorDetails>;
 }> {
   let res;
   try {
@@ -207,7 +208,12 @@ export async function fetchOrigin(
           error: null,
           diagnostics: 'diagnostics' in res ? res.diagnostics : { code: res.code },
         }
-      : { ok: false, error: res.stderr.trim().slice(0, 500) };
+      : {
+          ok: false,
+          error: res.stderr.trim().slice(0, 500),
+          // A tracking fetch returns diagnostics only when loading the binding failed.
+          credentialFailure: 'diagnostics' in res ? res.diagnostics : undefined,
+        };
   if (landing) {
     // --verbose includes an already current tracking ref. Bind the proof to
     // this fetch's result even if another writer replaces that ref afterwards.

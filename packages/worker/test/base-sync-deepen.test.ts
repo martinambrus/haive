@@ -76,7 +76,7 @@ async function shallowSync(bound: boolean) {
     host: 'private.example',
   });
   vi.spyOn(git, 'detectOrigin').mockResolvedValue(true);
-  vi.spyOn(git, 'gitRun').mockImplementation(async (_, args) => {
+  const run = vi.spyOn(git, 'gitRun').mockImplementation(async (_, args) => {
     if (args[0] === 'show-ref') return ok;
     if (args[0] === 'rev-list')
       return { ...ok, stdout: args[2]!.startsWith('refs/heads/') ? '1' : '0' };
@@ -97,7 +97,7 @@ async function shallowSync(bound: boolean) {
   expect(JSON.stringify(detected)).not.toContain(secret);
   const apply = (base = 'main', context = ctx) =>
     syncBaseStep.apply(context, { detected, formValues: { base } } as never);
-  return { ctx, decrypt, fetch, merge, warn, apply };
+  return { ctx, decrypt, fetch, merge, warn, apply, run };
 }
 
 it.each([true, false])(
@@ -187,11 +187,18 @@ it('retains the original refusal when a resumed deepen cannot load its credentia
 });
 
 it('names the cause when a resumed branch fetch cannot load its credential', async () => {
-  const { ctx, decrypt, fetch, apply } = await shallowSync(true);
-  decrypt.mockRejectedValueOnce(new Error('Credentials not found'));
+  const { ctx, decrypt, fetch, apply, warn } = await shallowSync(true);
+  decrypt.mockRejectedValueOnce(
+    Object.assign(new Error('Credentials not found'), { code: 'UNAVAILABLE' }),
+  );
   const result = await apply('other', { ...ctx });
   expect(result).toMatchObject({ synced: false });
   expect(JSON.stringify(result)).toContain('credential load failed: Credentials not found');
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ name: 'Error', code: 'UNAVAILABLE', taskId: 'task' }),
+    expect.stringMatching(/credential load failed/),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toContain('Credentials not found');
   // Only detect's fetch ran: without its credential the branch fetch does not start.
   expect(fetch).toHaveBeenCalledTimes(1);
 });
@@ -235,3 +242,29 @@ it('keeps the tool output mark when scrubbing a fetch failure', async () => {
   expect(safeErrorMessage(error)).toBe(`${marker} ***`);
   expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
 });
+
+it.each(['fetch', 'compare', 'diverged'] as const)(
+  'logs a safe reason when a typed base is skipped for %s',
+  async (reason) => {
+    const { fetch, run, warn, apply } = await shallowSync(true);
+    const failed = { ...ok, code: 128, stderr: 'private stderr ' + secret };
+    if (reason === 'fetch') fetch.mockResolvedValueOnce(failed);
+    else {
+      run.mockResolvedValueOnce(ok);
+      if (reason === 'compare') run.mockResolvedValueOnce(failed);
+      else {
+        const one = { ...ok, stdout: '1' };
+        run
+          .mockResolvedValueOnce(one)
+          .mockResolvedValueOnce(one)
+          .mockResolvedValueOnce({ ...ok, stdout: 'false' });
+      }
+    }
+    expect(await apply('other')).toMatchObject({ strategy: 'skipped' });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskId: 'task', base: 'other', reason }),
+      expect.stringMatching(/^sync base:/),
+    );
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
+  },
+);

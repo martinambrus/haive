@@ -117,17 +117,26 @@ async function syncTypedBase(
   detected: SyncBaseDetect,
   repositoryId: string | null,
 ): Promise<SyncBaseApply> {
-  const skipped = (reason: string, behindBy = 0): SyncBaseApply => ({
-    synced: false,
-    base,
-    strategy: 'skipped',
-    behindBy,
-    reason,
-  });
+  const skipped = (
+    reason: 'fetch' | 'compare' | 'deepen' | 'diverged',
+    message: string,
+    behindBy = 0,
+  ): SyncBaseApply => {
+    // The display message can include Git output. Only the fixed reason belongs in the log.
+    ctx.logger.warn({ taskId: ctx.taskId, base, reason }, 'sync base: typed base skipped');
+    return { synced: false, base, strategy: 'skipped', behindBy, reason: message };
+  };
   // The form's counts and fetch failure belong only to the detected branch.
   // Retry can reuse this form, so fetch a different branch on every apply.
   const fetch = await fetchOrigin(ctx, base, repositoryId);
-  if (!fetch.ok) return skipped(`fetch failed: ${fetch.error || 'unknown'}`);
+  if (!fetch.ok) {
+    if (fetch.credentialFailure)
+      ctx.logger.warn(
+        { taskId: ctx.taskId, base, ...fetch.credentialFailure },
+        'sync base: credential load failed',
+      );
+    return skipped('fetch', `fetch failed: ${fetch.error || 'unknown'}`);
+  }
 
   const local = await gitRun(ctx.repoPath, [
     'show-ref',
@@ -139,22 +148,27 @@ async function syncTypedBase(
   if (local.code === 1) return fastForward(ctx, base, repositoryId, 'ref', 0);
   if (local.code !== 0)
     return skipped(
+      'compare',
       `Could not compare ${base} with origin/${base}. Git could not read the local branch (exit ${local.code}).`,
     );
 
   let counts = await compareBase(ctx.repoPath, base);
   if (counts.diverged) {
     const deepen = await deepenTypedBase(ctx, base, repositoryId);
-    if (deepen === 'failed') return skipped(`Could not fetch more history for ${base}.`);
+    if (deepen === 'failed') return skipped('deepen', `Could not fetch more history for ${base}.`);
     if (deepen === 'deepened') counts = await compareBase(ctx.repoPath, base);
   }
   if (counts.compareError)
-    return skipped(`could not compare ${base} with origin/${base}: ${counts.compareError}`);
+    return skipped(
+      'compare',
+      `could not compare ${base} with origin/${base}: ${counts.compareError}`,
+    );
   if (counts.diverged) {
     const guidance = detected.diverged
       ? `Keep ${detected.baseBranch} to use the AI-assisted merge, or resolve ${base} in the repository terminal.`
       : `Resolve ${base} in the repository terminal.`;
     return skipped(
+      'diverged',
       `${base} has diverged from origin/${base}. Haive does not merge a typed base. ${guidance}`,
       counts.behindBy,
     );
