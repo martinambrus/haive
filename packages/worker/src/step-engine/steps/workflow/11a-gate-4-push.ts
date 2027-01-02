@@ -570,19 +570,20 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     };
     const detected = args.detected;
 
-    const reason = pushUnavailable(detected);
-    if (reason) {
-      if (values.push || detected.presetPushRequested) throw new Error(reason);
+    if (detected.originError) {
+      if (values.push || detected.presetPushRequested) throw new Error(detected.originError);
       return {
         pushed: false,
         remote: null,
         branch: detected.branch,
-        message: reason,
+        message: detected.originError,
       };
     }
     if (!values.push) {
       return { pushed: false, remote: null, branch: detected.branch, message: 'push skipped' };
     }
+    const reason = pushUnavailable(detected);
+    if (reason) throw new Error(reason);
     if (!detected.hasGit) {
       return { pushed: false, remote: null, branch: null, message: 'no git repo' };
     }

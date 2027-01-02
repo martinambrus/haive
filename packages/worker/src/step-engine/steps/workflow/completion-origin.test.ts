@@ -247,7 +247,7 @@ it('keeps an unrequested onboarding origin refusal as a skipped push', async () 
 });
 
 it('refuses an existing origin when the task lost its repository', async () => {
-  const { ctx } = await setup('path');
+  const { ctx } = await setup('path', true);
   const bare = await mkdtemp(path.join(fixtureBase, 'deleted-repo-'));
   await git(bare, 'init', '--bare', '-b', 'main');
   await git(ctx.repoPath, 'remote', 'set-url', 'origin', httpOrigin(bare));
@@ -260,10 +260,23 @@ it('refuses an existing origin when the task lost its repository', async () => {
   expect.soft(form!.fields).toContainEqual(expect.objectContaining({ type: 'note', body: reason }));
   expect.soft(form!.fields.some((field) => field.id === 'push')).toBe(false);
   vi.mocked(putBackProjections).mockClear();
+  expect(detected.presetPushRequested).toBe(true);
+  const validated = validateFormValues(form!, { push: true });
+  expect(validated).toEqual({ success: true, data: {} });
+  if (!validated.success) throw new Error('expected valid preset');
+  await expect(
+    gate4PushStep.apply(ctx, {
+      detected,
+      formValues: validated.data,
+      iteration: 0,
+      previousIterations: [],
+      llmOutput: undefined,
+    }),
+  ).resolves.toMatchObject({ pushed: false, message: 'push skipped' });
   await expect
     .soft(
       gate4PushStep.apply(ctx, {
-        detected: { ...detected, baseBranch: 'main' },
+        detected: { ...detected, baseBranch: 'main', presetPushRequested: false },
         formValues: { push: true },
         iteration: 0,
         previousIterations: [],
