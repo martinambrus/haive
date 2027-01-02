@@ -36,7 +36,9 @@ describe('announcement protocol', () => {
     });
     expect(announcementTool).toMatchObject({
       name: 'announce',
+      description: expect.stringMatching(/4 KiB.*legend.*fence/),
       inputSchema: {
+        description: expect.stringMatching(/4 KiB.*legend.*fence/),
         additionalProperties: false,
         properties: { paths: { maxItems: 16 }, componentIds: { maxItems: 8 } },
       },

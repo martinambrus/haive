@@ -77,11 +77,14 @@ export function announcementSchema(limits = ANNOUNCEMENT_LIMITS) {
 const input = announcementSchema();
 type Announcement = z.output<typeof input>;
 const callSchema = z.strictObject({ tool: z.literal('announce'), arguments: input });
+const noticeBudget =
+  'The entire notice must fit in 4 KiB of UTF-8, including the fixed legend, newline, fence and JSON with component names.';
 export const announcementTool = {
   name: 'announce',
   description:
-    'Report a change to your currently claimed non-hotspot paths or named components. Supply both lists and at least one subject. Use lowercase UUIDs and a trimmed single-line summary of at most 512 UTF-8 bytes. Never reply or relay.',
-  inputSchema: z.toJSONSchema(input, { io: 'input' }),
+    'Report a change to your currently claimed non-hotspot paths or named components. Supply both lists and at least one subject. Use lowercase UUIDs and a trimmed single-line summary of at most 512 UTF-8 bytes. Never reply or relay. ' +
+    noticeBudget,
+  inputSchema: { ...z.toJSONSchema(input, { io: 'input' }), description: noticeBudget },
 };
 
 export function announcementKey(taskId: string, a: Announcement) {
