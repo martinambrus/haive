@@ -310,6 +310,7 @@ async function recordStartupFailure(databaseUrl: string, error: unknown): Promis
   try {
     sql = postgres(databaseUrl, { max: 1, max_lifetime: 0 });
     const fields = await readAttemptInstallFields(installDirectory());
+    if (await findLiveRun(sql)) return;
     await recordAttempt(sql, {
       status: 'failed',
       fromVersion: fields.fromVersion,
@@ -444,7 +445,8 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
   let journalFailed = false;
   let stackLock: StackLock | undefined;
   let stopSignals: (() => Promise<void> | undefined) | undefined;
-  let hasRun = false;
+  // A failure before the first live-run read must not look like a confirmed idle journal.
+  let hasRun: boolean | undefined;
   let errorRunId: string | undefined;
   let fromVersion = 'unknown';
   let installFieldsStarted = false;
@@ -512,7 +514,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     // One upgrade at a time. The lock guards concurrency; the journal's partial unique index is
     // what survives a crashed updater, and is why an interrupted run is FOUND rather than raced.
     if (!(await tryLock(sql))) {
-      report('error', { message: 'another upgrade holds the lock' });
+      emit('error', { message: 'another upgrade holds the lock' });
       return EXIT.busy;
     }
 
@@ -901,6 +903,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
             : await readAttemptInstallFields(installDir);
           await withStackLeaseRecovery(async () => {
             await assertStackLease();
+            if (hasRun === undefined && (await findLiveRun(sql))) return;
             await recordAttempt(sql, {
               fromVersion: fields.fromVersion,
               toVersion,

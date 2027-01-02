@@ -1747,48 +1747,45 @@ describe('CLI lease deadline controls', () => {
 });
 
 describe('early attempt history', () => {
-  it.each([
-    'missing Redis URL',
-    'configuration',
-    'busy lock',
-    'lock error',
-    'install id',
-    'overlay lookup',
-  ])('records a failed attempt for %s without starting work', async (stage) => {
-    const failure = new Error('cannot read /private/setting');
-    let reason = 'cannot read [path]';
-    if (stage === 'missing Redis URL') {
-      vi.stubEnv('REDIS_URL', undefined);
-      reason = 'REDIS_URL';
-      expect(await main()).toBe(2);
-    } else if (stage === 'busy lock') {
-      vi.mocked(journal.tryLock).mockResolvedValue(false);
-      reason = 'another upgrade holds the lock';
-      expect(await main()).toBe(4);
-    } else if (stage === 'install id') {
-      vi.stubEnv('HAIVE_INSTALL_ID', 'invalid-id');
-      reason = 'HAIVE_INSTALL_ID';
-      await expect(main()).rejects.toThrow(reason);
-    } else {
-      if (stage === 'configuration') h.initialize.mockRejectedValueOnce(failure);
-      if (stage === 'lock error') vi.mocked(journal.tryLock).mockRejectedValueOnce(failure);
-      if (stage === 'overlay lookup') {
-        const context = await import('./compose-context.js');
-        vi.spyOn(context, 'readComposeContext').mockRejectedValueOnce(failure);
-      }
-      await expect(main()).rejects.toBe(failure);
-    }
-    expect(journal.recordAttempt).toHaveBeenCalledExactlyOnceWith(
-      h.sql,
-      expect.objectContaining({
-        status: 'failed',
-        toVersion: '9.9.9',
-        error: expect.stringContaining(reason),
-      }),
+  describe.each([false, true])('with a live run = %s', (live) => {
+    it.each(['missing Redis URL', 'configuration', 'lock error', 'install id', 'overlay lookup'])(
+      'records %s only in the absence of a live run',
+      async (stage) => {
+        if (live) vi.mocked(journal.findLiveRun).mockResolvedValue(liveRun as never);
+        const failure = new Error('cannot read /private/setting');
+        let reason = 'cannot read [path]';
+        if (stage === 'missing Redis URL') {
+          vi.stubEnv('REDIS_URL', undefined);
+          reason = 'REDIS_URL';
+          expect(await main()).toBe(2);
+        } else if (stage === 'install id') {
+          vi.stubEnv('HAIVE_INSTALL_ID', 'invalid-id');
+          reason = 'HAIVE_INSTALL_ID';
+          await expect(main()).rejects.toThrow(reason);
+        } else {
+          if (stage === 'configuration') h.initialize.mockRejectedValueOnce(failure);
+          if (stage === 'lock error') vi.mocked(journal.tryLock).mockRejectedValueOnce(failure);
+          if (stage === 'overlay lookup') {
+            const context = await import('./compose-context.js');
+            vi.spyOn(context, 'readComposeContext').mockRejectedValueOnce(failure);
+          }
+          await expect(main()).rejects.toBe(failure);
+        }
+        if (live) expect(journal.recordAttempt).not.toHaveBeenCalled();
+        else
+          expect(journal.recordAttempt).toHaveBeenCalledExactlyOnceWith(
+            h.sql,
+            expect.objectContaining({
+              status: 'failed',
+              toVersion: '9.9.9',
+              error: expect.stringContaining(reason),
+            }),
+          );
+        expect(journal.startRun).not.toHaveBeenCalled();
+        expect(h.dockerExec).not.toHaveBeenCalled();
+        expect(h.sql.end).toHaveBeenCalledWith({ timeout: 5 });
+      },
     );
-    expect(journal.startRun).not.toHaveBeenCalled();
-    expect(h.dockerExec).not.toHaveBeenCalled();
-    expect(h.sql.end).toHaveBeenCalledWith({ timeout: 5 });
   });
 
   it('keeps the original outcome when the existing journal cannot accept an early attempt', async () => {

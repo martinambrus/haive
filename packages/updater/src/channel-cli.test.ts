@@ -1345,7 +1345,7 @@ describe('terminal attempts before a run exists', () => {
       expect.objectContaining({ fromVersion: 'unknown' }),
     );
   });
-  it.each(['check', 'dry-plan', 'completed', 'resumed'])(
+  it.each(['check', 'dry-plan', 'busy', 'completed', 'resumed'])(
     'writes no attempt for %s',
     async (mode) => {
       if (mode === 'check') {
@@ -1353,6 +1353,7 @@ describe('terminal attempts before a run exists', () => {
         vi.mocked(journal.lastDoneChannel).mockResolvedValue('public');
       }
       if (mode === 'dry-plan') process.argv.push('--dry-plan');
+      if (mode === 'busy') vi.mocked(journal.tryLock).mockResolvedValue(false);
       if (mode === 'resumed')
         vi.mocked(journal.findLiveRun).mockResolvedValue({
           id: 'live',
