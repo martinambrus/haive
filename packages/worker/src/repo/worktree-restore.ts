@@ -136,7 +136,7 @@ async function assertTaskRestored(
         'The DDEV workspace is no longer at its original path. Choose Cancel to end the task and discard its live database.';
       if (isRenameBackup(taskId, snapshot))
         message +=
-          ' Or confirm Discard rename restore to give up the pre-rename data, then Retry this step.';
+          ' Or open Resolve database restore, choose Discard rename restore to give up the pre-rename data, then Retry this step. Restore and Keep the live database cannot run without the workspace.';
     } else {
       message +=
         'Use Resolve database restore. ' +

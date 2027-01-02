@@ -164,11 +164,12 @@ describe('no-change cleanup with real Git', () => {
     } as never);
     const cleanup = run();
     await expect(cleanup).rejects.toThrow(
-      /database restore is owed.*Discard rename restore.*Retry/,
+      /database restore is owed.*open Resolve database restore, choose Discard rename restore.*Retry/,
     );
+    // Restore and Keep the live database are named only as actions that cannot run here.
     await expect(cleanup).rejects.toMatchObject({
       message: expect.not.stringMatching(
-        /Resolve database restore|Choose Restore|Keep the live database|Rebuild DDEV/,
+        /Choose Restore|Use Resolve database restore|Rebuild DDEV/,
       ),
     });
     expect(git(root, 'branch', '--list', 'task')).toContain('task');
