@@ -176,6 +176,20 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1125 · FNF[kb-placement]: 08-knowledge can overwrite a page the person did not choose (+6)
+
+status: open · kind: fix · found: T1090 reviews 2027-01-02
+
+All in `packages/worker/src/step-engine/steps/onboarding/08-knowledge-acquisition.ts`, PRE-EXISTING:
+
+1. Placement overwrites an existing page the person left unticked (~:2545, replace-atomic). Consequential.
+2. An update into a ticked source slot overwrites that source (~:2345); `takenDest.delete` also drops the update's claim (edge). Consequential.
+3. A new global topic whose promotion is null gets no local save and no note (~:2618). Consequential.
+4. A second apply duplicates entries and says they were not saved. Minor.
+5. An entry with no body is reported with the wrong cause. Minor.
+6. The staged-body warning gives no reason. Minor.
+7. INDEX is read by its first heading only. Minor.
+
 ### T1124 · FNF[origin-identity-pushes]: cleanup, post-onboarding and run-app pushes skip T1082's origin check (+1)
 
 status: open · kind: fix · found: T1116 review 2027-01-02
@@ -378,9 +392,11 @@ Scope, from the plan: system-published facts as rows on both task pages (a claim
 
 ### T1096 · Parked audit bundle: installed upgrade configuration
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:01Z · in review #2029 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2029 77d6fc4e3 09:04:39Z (install: restart the api; installer scripts are fetched by users on their next install or upgrade) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T674 item 40 (the in-app upgrade asks upstream for releases on a fork install), T674 item 39 (the Windows helper lacks the sh helper's subcommands, argument forwarding and database settings).
+
+Leftovers (parked audit): the installer and updater items are in T1102 (items 2 and 4); the flaky VNC bridge count under load is in T815.
 
 ### T1095 · FNF[provider-usage-accounting] · provider usage totals and CLI-choice park accounting leftovers from the T1077 reviews
 
@@ -423,9 +439,11 @@ Members (their text stays in the parent blocks): T1019 item 5 (a base typed in 0
 
 ### T1090 · Parked audit bundle: shared knowledge citation protection
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:16Z · in review #2025 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2025 062356757 09:04:34Z (install: restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T640 item 10 (the symbol and basename citation checks on shared knowledge drafts turn off silently when the repository listing fails, so repository-specific identifiers can reach drafts other users retrieve).
+
+Leftovers (parked audit): the consequential 08-knowledge placement and update items go to T1125; the minor ones (a second apply duplicates and says not saved, a wrong cause for an entry with no body, a staged-body warning with no reason, INDEX read by its first heading only) stay with T1125 as its minor items.
 
 ### T1089 · Parked audit bundle: git merge diagnostics and restoration
 
