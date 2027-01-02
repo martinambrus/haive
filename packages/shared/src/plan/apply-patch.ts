@@ -1055,7 +1055,7 @@ async function applyOps(
  *  step (replace vs merge), by the onboarding wrapper's `shouldRun`, and by the
  *  mirror import's "only when empty" guard. */
 export async function findPlanRoot(
-  db: Database,
+  db: DbOrTx,
   repositoryId: string,
 ): Promise<{ id: string; title: string } | null> {
   const [row] = await db

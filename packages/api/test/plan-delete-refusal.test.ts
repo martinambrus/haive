@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { planDeleteRefusal } from '../src/lib/plan-delete-refusal.js';
+import { PLAN_DELETE_BLOCKING_TYPES, planDeleteRefusal } from '../src/lib/plan-delete-refusal.js';
 
 const task = (over: Partial<{ id: string; title: string; type: string }> = {}) => ({
   id: 't1',
@@ -20,6 +20,24 @@ describe('planDeleteRefusal', () => {
     expect(out?.status).toBe(409);
     expect(out?.code).toBe('plan_tasks_open');
     expect(out?.tasks).toHaveLength(1);
+  });
+
+  it('counts an open ordering pass as a plan task that can still write', () => {
+    // An ordering pass finishing after the delete writes its order into a plan
+    // that is gone, and a rebuilt plan would be handed that stale pass.
+    expect(PLAN_DELETE_BLOCKING_TYPES).toEqual([
+      'plan_build',
+      'plan_chat',
+      'advisory',
+      'plan_sequence',
+    ]);
+    const out = planDeleteRefusal({
+      confirm: 'redsys',
+      repoName: 'redsys',
+      openTasks: [task({ type: 'plan_sequence', title: 'Order the plan' })],
+    });
+    expect(out?.code).toBe('plan_tasks_open');
+    expect(out?.message).not.toContain('builder wave');
   });
 
   it('names every open task so the UI can link them', () => {

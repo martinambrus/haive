@@ -146,17 +146,20 @@ describe.each(['node', 'advisory'] as const)('%s work', (source) => {
     ['waiting_user', false],
     ['created', false],
     ['waiting_pr', false],
+    ['queued', false, '2026-11-14T13:00:00Z'],
+    ['running', false, '2026-11-14T13:00:00Z'],
     ['queued', true],
     ['running', true],
     ['completed', false],
     ['failed', false],
     ['cancelled', false],
-  ] as const)('reports pending %s work as %s', async (status, pending) => {
+  ] as const)('reports pending %s work as %s', async (status, pending, pausedAt?: string) => {
     net.tasks = [
       {
         taskId: 'task-1',
         title: 'Work',
         status,
+        pausedAt: pausedAt ?? null,
         type: source === 'advisory' ? 'advisory' : 'workflow',
         createdAt: '',
       },

@@ -14,6 +14,18 @@ export interface PlanDeleteRefusal {
 }
 
 /**
+ * Open tasks of these types can still act on the plan, so a delete waits for them.
+ * An ordering pass counts: it keeps billing after the delete, and a rebuilt plan
+ * would be handed that stale pass instead of a fresh one.
+ */
+export const PLAN_DELETE_BLOCKING_TYPES = [
+  'plan_build',
+  'plan_chat',
+  'advisory',
+  'plan_sequence',
+] as const;
+
+/**
  * Whether a plan delete may proceed, and why not when it may not.
  *
  * A pure decision so both guards can be tested without standing up the route.
@@ -37,8 +49,8 @@ export function planDeleteRefusal(args: {
       code: 'plan_tasks_open',
       message:
         args.openTasks.length === 1
-          ? 'A plan task is still running against this plan. Cancel it first — a builder wave finishing after the delete would rebuild part of the plan out of nothing.'
-          : `${args.openTasks.length} plan tasks are still running against this plan. Cancel them first — a builder wave finishing after the delete would rebuild part of the plan out of nothing.`,
+          ? 'A plan task is still running against this plan. Cancel it first — a plan task still running after the delete would keep acting on a plan that no longer exists.'
+          : `${args.openTasks.length} plan tasks are still running against this plan. Cancel them first — a plan task still running after the delete would keep acting on a plan that no longer exists.`,
       tasks: args.openTasks,
     };
   }

@@ -138,9 +138,9 @@ export default function PlanPage() {
   const [nextUp, setNextUp] = useState<PlanNextUp | null>(null);
   const [startingNext, setStartingNext] = useState(false);
   const [defectsOpen, setDefectsOpen] = useState(false);
-  const [sequencing, setSequencing] = useState(false);
+  const [sequencing, setSequencing] = useState<'idle' | 'starting' | 'navigating'>('idle');
   // The overview has no task status. Report only the start request this page owns.
-  usePlanPending(activity.report, sequencing);
+  usePlanPending(activity.report, sequencing === 'starting');
   const [pullReport, setPullReport] = useState<PlanPullOutcome | null>(null);
   const [questionsKey, setQuestionsKey] = useState(0);
   const [removingEdge, setRemovingEdge] = useState(false);
@@ -906,26 +906,26 @@ export default function PlanPage() {
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={sequencing || ordering?.activeTaskId != null}
+                disabled={sequencing !== 'idle' || ordering?.activeTaskId != null}
                 onClick={() => {
                   void (async () => {
                     setError(null);
-                    setSequencing(true);
+                    setSequencing('starting');
                     try {
                       const { taskId } = await startPlanSequence(repositoryId);
+                      setSequencing('navigating');
                       rememberTaskOrigin(`/tasks/${taskId}`, planOrigin(repositoryId, selectedId));
                       router.push(`/tasks/${taskId}`);
                     } catch (e) {
                       setError(e instanceof Error ? e.message : 'Could not start the ordering run');
-                    } finally {
-                      setSequencing(false);
+                      setSequencing('idle');
                     }
                   })();
                 }}
                 title={orderingTitle}
               >
                 <ListOrdered className="mr-1 h-3.5 w-3.5" />
-                {sequencing ? 'Starting…' : 'Order the plan'}
+                {sequencing === 'starting' ? 'Starting…' : 'Order the plan'}
                 {/* Hidden at zero: a badge reading 0 is noise, and the button is
                     still worth offering because a plan can be re-ordered after
                     edits even when nothing is outstanding. */}

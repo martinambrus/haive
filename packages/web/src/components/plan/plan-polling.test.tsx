@@ -185,12 +185,13 @@ const DEAD_CADENCE = [
 ];
 const taskResponse = (
   stepId: string,
-  opts: { dead?: boolean; status?: string; parked?: boolean } = {},
+  opts: { paused?: boolean; dead?: boolean; status?: string; parked?: boolean } = {},
 ) => ({
   task: {
     id: 'task-1',
     status: opts.status ?? 'running',
     cliProviderId: null,
+    pausedAt: opts.paused ? '2026-10-14T08:45:00.000Z' : null,
     deadAt: opts.dead ? DEAD_AT : null,
   },
   steps: [
@@ -299,6 +300,14 @@ describe('PlanChat with a live conversation', () => {
     await vi.advanceTimersByTimeAsync(2000);
     expect(reportActivity.mock.lastCall?.[1]).toBe(false);
     expect(onAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops extending attention for a paused conversation and notices resume', async () => {
+    await open(taskResponse(PLAN_CHAT_STEP_ID, { paused: true }));
+    expect(reportActivity.mock.lastCall?.[1]).toBe(false);
+    respondWith(taskResponse(PLAN_CHAT_STEP_ID));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reportActivity.mock.lastCall?.[1]).toBe(true);
   });
 
   it('keeps polling a conversation that is still working', async () => {
@@ -713,6 +722,14 @@ describe('PlanMergePanel with a merge task', () => {
     respondWith(taskResponse(PLAN_MERGE_STEP_ID, { parked: true }));
     await vi.advanceTimersByTimeAsync(2000);
     expect(reportActivity.mock.lastCall?.[1]).toBe(false);
+  });
+
+  it('stops extending attention for a paused merge and notices resume', async () => {
+    await open(taskResponse(PLAN_MERGE_STEP_ID, { paused: true }));
+    expect(reportActivity.mock.lastCall?.[1]).toBe(false);
+    respondWith(taskResponse(PLAN_MERGE_STEP_ID));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reportActivity.mock.lastCall?.[1]).toBe(true);
   });
 
   it('keeps polling a merge that is still working', async () => {

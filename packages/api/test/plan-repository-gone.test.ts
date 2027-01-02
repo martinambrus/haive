@@ -114,9 +114,22 @@ describe('deleting a plan after its repository disappears', () => {
       h.db = fake.db;
       vi.spyOn(configService, 'get').mockResolvedValue('true');
       const patch = vi
-        .spyOn(fake.db, 'transaction')
+        .fn()
         .mockRejectedValueOnce(new PlanPatchError('conflict', 'concurrent edit'))
         .mockResolvedValue({ deleted: [FROM] });
+      // Only whole-plan deletion holds the task key across both patch savepoints.
+      const transaction = fake.db.transaction.bind(fake.db);
+      const outer = vi.spyOn(fake.db, 'transaction');
+      if (target === 'plan') {
+        outer.mockImplementation((run) =>
+          transaction((tx) => {
+            tx.transaction = patch;
+            return run(tx);
+          }),
+        );
+      } else {
+        outer.mockImplementation(patch);
+      }
       const response = await app.request(
         `/${REPO}/plan${target === 'node' ? `/nodes/${FROM}` : ''}`,
         {
@@ -126,6 +139,7 @@ describe('deleting a plan after its repository disappears', () => {
         },
       );
       expect(patch).toHaveBeenCalledTimes(2);
+      if (target === 'plan') expect(outer).toHaveBeenCalledOnce();
       expect(response.status).toBe(200);
     },
   );

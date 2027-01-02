@@ -1909,6 +1909,7 @@ export interface PlanNodeTask {
   title: string;
   status: TaskStatus;
   deadAt?: string | null;
+  pausedAt?: string | null;
   type: WorkflowType;
   createdAt: string;
 }
