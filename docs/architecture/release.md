@@ -161,9 +161,9 @@ owner/group and file mode 0644. The installed overlay selects its target counter
 `prepareImages` pulls using staged absolute compose paths with `--project-directory <install>`;
 then the updater runs `docker compose ... config -q` against the target pins and updated `.env`,
 before starting a run. A config refusal uses `bundle-config-invalid`. Only this validation call
-discards Compose output and error details. Pull, up and stop retain their original process errors,
-including exit status, signals, timeouts and stderr. Docker Compose can echo `.env` fragments in
-those errors; that pre-existing third-party behavior remains outside this change.
+discards Compose output and error details. Pull, up and stop keep exit status, signal and
+timeout details plus the tail of stderr within 4 KiB, replacing install `.env` values of eight or
+more characters with `[redacted]` and withholding stderr if the settings cannot be read safely.
 Staging and key additions can remain after a later preparation failure. Both the host helper and the updater need
 Docker Compose 2.24 or later for the published bundle's existing `!reset` tags. Update the host's
 Compose plugin or Docker Desktop before upgrading when it is older.

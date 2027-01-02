@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -238,16 +241,33 @@ it.each(['pullImages', 'composeUp', 'composeStop'] as const)(
   'preserves Compose failure diagnostics from %s',
   async (operation) => {
     const dk = await import('./docker.js');
-    const failure = Object.assign(new Error('Docker Compose process failed'), {
-      code: 1,
-      signal: 'SIGTERM',
-      killed: true,
-      stderr: 'dependency failed to start',
-    });
-    h.exec.mockRejectedValue(failure);
-    await expect(
-      dk[operation]({ dir: '/install', files: ['docker-compose.yml'] }, {}, []),
-    ).rejects.toBe(failure);
+    const dir = await mkdtemp(join(tmpdir(), 'compose-errors-'));
+    try {
+      const value = randomBytes(16).toString('hex');
+      await writeFile(join(dir, '.env'), `EXTRA=${value}\nEXTRA=overridden\n`);
+      const stderr = `dependency failed to start: ${value}`;
+      const failure = Object.assign(new Error(stderr), {
+        code: 1,
+        signal: 'SIGTERM',
+        killed: true,
+        stderr,
+        stdout: value,
+      });
+      h.exec.mockRejectedValue(failure);
+      const error = await dk[operation]({ dir, files: ['docker-compose.yml'] }, {}, []).catch(
+        (err: Error) => err,
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(JSON.stringify(error).includes(value)).toBe(false);
+      expect(error).toMatchObject({
+        code: 1,
+        signal: 'SIGTERM',
+        killed: true,
+        message: expect.stringContaining('dependency failed to start: [redacted]'),
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   },
 );
 
@@ -498,3 +518,17 @@ it.each(['create', 'copy', 'parse'])(
     expect(event.message).toContain('container cleanup failed');
   },
 );
+
+it('withholds Compose output if the install settings cannot be read safely', async () => {
+  const dk = await import('./docker.js');
+  const dir = await mkdtemp(join(tmpdir(), 'compose-unread-'));
+  try {
+    const value = randomBytes(16).toString('hex');
+    h.exec.mockRejectedValue(Object.assign(new Error(value), { stderr: value, code: 9 }));
+    const error = await dk.pullImages({ dir, files: [] }, {}).catch((err: Error) => err);
+    expect(String(error).includes(value)).toBe(false);
+    expect(String(error)).toContain('exit 9');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

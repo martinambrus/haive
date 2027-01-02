@@ -1,6 +1,5 @@
 import { CHANNEL_PATTERN } from '@haive/shared/release';
-import { literalEnvValues } from './envkeys.js';
-import { inInstall } from './install-files.js';
+import { DIAGNOSTIC_ENV_MAX_BYTES, literalEnvValues, readDiagnosticEnv } from './envkeys.js';
 
 /** Same version syntax accepted by the upgrade API. The journal column is NOT NULL. */
 export function attemptVersion(version: string | undefined): string {
@@ -8,7 +7,7 @@ export function attemptVersion(version: string | undefined): string {
 }
 
 /** Largest `.env` the attempt row's display read accepts. */
-export const ATTEMPT_ENV_MAX_BYTES = 256 * 1024;
+export const ATTEMPT_ENV_MAX_BYTES = DIAGNOSTIC_ENV_MAX_BYTES;
 
 /** Best-effort history only, after an early refusal. Never feeds upgrade decisions or invokes
  * Compose while another holder may be changing the install. The held directory and O_NOFOLLOW
@@ -18,12 +17,7 @@ export async function readAttemptInstallFields(
   maxBytes = ATTEMPT_ENV_MAX_BYTES,
 ): Promise<{ channel: string; fromVersion: string; note?: string }> {
   try {
-    const file = await inInstall(installDir, async (dir) => {
-      if (!(await dir.entry('.env'))) return undefined;
-      return dir.read('.env', maxBytes);
-    });
-    if (!file || file.bytes.length > maxBytes) throw new Error('unread install settings');
-    const fields = literalEnvValues(file.bytes.toString('utf8'), [
+    const fields = literalEnvValues(await readDiagnosticEnv(installDir, maxBytes), [
       'HAIVE_CHANNEL',
       'HAIVE_VERSION',
     ]);

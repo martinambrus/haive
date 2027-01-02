@@ -1,3 +1,4 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -203,3 +204,60 @@ it.each(['path', 'bound query'])(
     expect(journal.finishRun).not.toHaveBeenCalled();
   },
 );
+
+it('redacts install values from a Compose up failure before reporting and storing it', async () => {
+  const value = randomUUID();
+  const short = randomBytes(4).toString('hex');
+  await writeFile(
+    join(dir, '.env'),
+    `HAIVE_VERSION=1.0.0\nEXTRA="${value}" # note\nOTHER='${short}'\n`,
+  );
+  h.exec.mockImplementation(async (_cmd, args: string[]) => {
+    if (args.includes('up') && !args.includes('postgres') && !args.includes('--remove-orphans')) {
+      const stderr = `dependency ${value} rejected ${short} again ${value}`;
+      throw Object.assign(new Error(`Command failed: docker compose up\n${stderr}`), {
+        stderr,
+        code: 23,
+      });
+    }
+    return { stdout: '' };
+  });
+  expect(await main()).toBe(5);
+  const logs = JSON.stringify(vi.mocked(console.log).mock.calls);
+  const reason = vi.mocked(journal.finishRun).mock.calls[0]![3]!;
+  for (const text of [logs, reason]) {
+    expect(text.includes(value) || text.includes(short)).toBe(false);
+    expect(text).toContain('dependency [redacted] rejected [redacted] again [redacted]');
+    expect(text).toContain('exit 23');
+  }
+});
+
+it('bounds multibyte Compose stderr while keeping the process facts and diagnostic tail', async () => {
+  const stderr = '界'.repeat(1500) + ' lost dependency';
+  h.exec
+    .mockResolvedValueOnce({ stdout: '' })
+    .mockRejectedValueOnce(
+      Object.assign(new Error(stderr), { stderr, code: 17, signal: 'SIGTERM', killed: true }),
+    );
+  expect(await main()).toBe(5);
+  const reason = vi.mocked(journal.finishRun).mock.calls[0]![3]!;
+  expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(4096);
+  expect(reason).toContain('exit 17');
+  expect(reason).toContain('SIGTERM');
+  expect(reason).toContain('timeout');
+  expect(reason).toMatch(/lost dependency$/);
+});
+
+it('redacts a value crossing the diagnostic tail boundary before clipping it', async () => {
+  expect(dk.COMPOSE_ERROR_MAX_BYTES).toBe(4096);
+  const value = randomUUID();
+  await writeFile(join(dir, '.env'), `EXTRA=${value}\n`);
+  const error = await dk.composeFailure(
+    dir,
+    'up',
+    Object.assign(new Error(value), { code: 9 }),
+    500,
+    48,
+  );
+  expect(error.message).toBe('docker compose up failed (exit 9): [redacted]');
+});

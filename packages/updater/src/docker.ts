@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CONTAINER_FAMILY, containerName, INSTALL_LABEL } from '@haive/shared/naming';
-import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
+import {
+  safeErrorDetails,
+  safeErrorMessage,
+  scrubControlOutput,
+  scrubErrorPaths,
+} from '@haive/shared/logger';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -11,6 +16,7 @@ import {
   parseReleaseManifest,
   type ReleaseManifest,
 } from '@haive/shared/release';
+import { redactInstallValues } from './envkeys.js';
 import { bundleHash } from './bundle.js';
 import { assertStackLease } from './lease-fence.js';
 import { UpgradeRefusal } from './refusal.js';
@@ -287,6 +293,51 @@ export async function pullImages(ctx: ComposeContext, env: NodeJS.ProcessEnv): P
   await runCompose(ctx, env, ['pull']);
 }
 
+export const COMPOSE_ERROR_MAX_BYTES = 4096;
+
+/** Keep process facts first so the attempt journal's shorter text limit retains them too.
+ * Never attach the original error, whose message, cmd and output can all contain settings. */
+export async function composeFailure(
+  dir: string,
+  operation: string,
+  error: unknown,
+  timeout: number,
+  maxBytes = COMPOSE_ERROR_MAX_BYTES,
+): Promise<Error> {
+  const { name, code } = safeErrorDetails(error);
+  const failure = error as {
+    signal?: string;
+    killed?: boolean;
+    timedOut?: boolean;
+    stderr?: string;
+  } | null;
+  const signal = failure?.signal;
+  const killed = failure?.killed;
+  const timedOut = failure?.timedOut ?? (killed && code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+  const facts = [
+    typeof code === 'number' ? `exit ${code}` : (code ?? name),
+    ...(signal ? [`signal ${signal}`] : []),
+    ...(timedOut ? [`timeout ${timeout} ms`] : []),
+  ];
+  const prefix = `docker compose ${operation} failed (${facts.join(', ')})`;
+  let message = prefix;
+  try {
+    const diagnostic = failure?.stderr || safeErrorMessage(error);
+    const clean = scrubControlOutput(await redactInstallValues(dir, diagnostic)).trim();
+    const budget = maxBytes - Buffer.byteLength(prefix) - 2;
+    if (clean && budget > 0) {
+      const bytes = Buffer.from(clean);
+      // Start on a character boundary even when the tail contains multibyte text.
+      let start = Math.max(0, bytes.length - budget);
+      while ((bytes[start]! & 0xc0) === 0x80) start++;
+      message += ': ' + bytes.toString('utf8', start);
+    }
+  } catch {
+    // With no reliable list of settings, only the process facts are safe to report.
+  }
+  return Object.assign(new Error(message), { code, signal, killed, timedOut });
+}
+
 /** Keep process diagnostics for pull, deployment and rollback failures. */
 async function runCompose(
   ctx: ComposeContext,
@@ -295,12 +346,16 @@ async function runCompose(
   timeout = 1_800_000,
 ): Promise<void> {
   await assertStackLease();
-  await exec('docker', ['compose', ...composeArgs(ctx, args)], {
-    cwd: ctx.dir,
-    env,
-    timeout,
-    maxBuffer: 32 * 1024 * 1024,
-  });
+  try {
+    await exec('docker', ['compose', ...composeArgs(ctx, args)], {
+      cwd: ctx.dir,
+      env,
+      timeout,
+      maxBuffer: 32 * 1024 * 1024,
+    });
+  } catch (error) {
+    throw await composeFailure(ctx.dir, args[0]!, error, timeout);
+  }
 }
 
 /** Bring services up. `services` empty means the whole stack. */
