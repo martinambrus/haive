@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -279,6 +280,14 @@ describe('the plan snapshot git state', () => {
     const result = await snapshot(null, false, remote);
     expect(result.hasOrigin).toBe(true);
     expect(result.originUrl === 'https: [withheld]').toBe(true);
+    expect(result).toMatchObject({
+      pushPreview: {
+        fetch: ['address withheld'],
+        push: ['address withheld'],
+        approval: pushApproval(identity),
+      },
+    });
+    expect(JSON.stringify(result).includes(identity)).toBe(false);
   });
 
   it('reads clean and pushed', async () => {

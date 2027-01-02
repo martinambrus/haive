@@ -36,7 +36,9 @@ vi.mock('lucide-react', () => ({
   Save: () => null,
   Trash2: () => null,
 }));
-vi.mock('@/components/markdown/markdown-view', () => ({ MarkdownView: () => null }));
+vi.mock('@/components/markdown/markdown-view', () => ({
+  MarkdownView: ({ body }: { body: string }) => <span>{body}</span>,
+}));
 vi.mock('@/lib/use-page-title', () => ({ usePageTitle: () => {} }));
 vi.mock('@/components/markdown/inline-markdown', () => ({
   InlineMarkdown: ({ body }: { body: string }) => <span data-markdown>{body}</span>,
@@ -67,6 +69,7 @@ const net = vi.hoisted(() => ({
   sequence: vi.fn(),
   push: vi.fn(),
   merge: vi.fn(),
+  steps: [] as unknown[],
   startMerge: vi.fn(),
   discardScratch: vi.fn(),
   nodeCount: 1,
@@ -87,7 +90,7 @@ vi.mock('@/lib/api-client', async (original) => ({
     get: async (path: string) =>
       path === '/repositories/repo-1/plan'
         ? { ordering: net.ordering }
-        : { task: { id: 'live', status: 'running' }, steps: [], providers: [] },
+        : { task: { id: 'live', status: 'running' }, steps: net.steps, providers: [] },
   },
   postPlanUserActive: net.postPlan,
   startPlanSequence: net.sequence,
@@ -155,6 +158,7 @@ beforeEach(() => {
   net.overview.mockClear();
   net.postPlan.mockClear();
   net.starter.mockClear();
+  net.steps = [];
   net.merge.mockReset().mockResolvedValue({ merge: null, failedMerge: failure });
   vi.stubGlobal('window', {
     confirm: () => true,
@@ -465,6 +469,31 @@ describe('plan page failed merge recovery', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await flush(view);
     expect(textOf(view.tree())).not.toContain('The merge failed.');
+  });
+
+  it('shows the push destination alongside the parked merge confirmation', async () => {
+    net.merge.mockResolvedValue({
+      merge: { taskId: 'live', status: 'waiting_form', messages: [] },
+    });
+    const body = 'Push: `https://example.test/merge-target.git`';
+    net.steps = [
+      {
+        stepId: '01-plan-merge',
+        status: 'waiting_form',
+        waitingStartedAt: '2026-10-01T00:00:00.000Z',
+        formSchema: {
+          fields: [
+            { type: 'note', id: 'originAddresses', body },
+            { type: 'select', id: 'decision', options: [{ value: 'confirm' }] },
+          ],
+        },
+      },
+    ];
+    const view = createRenderer(() => <PlanPage />);
+    await flush(view);
+    await flush(view);
+    expect(textOf(view.tree())).toContain('Confirm — merge in and push');
+    expect(textOf(view.tree())).toContain(body);
   });
 
   it('leaves the live conversation in charge while another merge is open', async () => {

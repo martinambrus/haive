@@ -1,4 +1,4 @@
-import { pushApproval } from '@haive/shared/git-origin';
+import { previewPushOrigin, pushApproval } from '@haive/shared/git-origin';
 import {
   createPlanCheckoutDb,
   PLAN_REPO_ID,
@@ -211,6 +211,14 @@ describe('#280 fix2 plan pushes require a pinned sha', () => {
 });
 
 describe('#280 fix5 plan pushes pin the destination branch after a checkout switch', () => {
+  it('accepts the API preview approval for the same origin after redaction', async () => {
+    const url = originUrl + '?private-query';
+    const { pushPreview } = previewPushOrigin({ fetch: [url], push: [url] });
+    const result = await save({ ...pushRequest, pushApproval: pushPreview.approval });
+    expect(result.pushed).toBe(true);
+    expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ approvedOrigin: originUrl }));
+  });
+
   it('plan mirror pushes the destination sha and advances its base with that same sha', async () => {
     h.switched = true;
     const result = await save(pushRequest);

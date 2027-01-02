@@ -1,3 +1,6 @@
+import { extractFormDefaults, secretsService } from '@haive/shared';
+import { sealGitBinding } from '../../../repo/git-binding.js';
+import * as onboardingHelpers from '../onboarding/_helpers.js';
 import * as gitMerge from '../../git-merge.js';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { pendingMetadataControl } from '../../../../test/support/pending-metadata-control.js';
@@ -1318,6 +1321,51 @@ it('halts the sync resolver on re-entry with the original detection on develop a
     expect(await git(local, ['show', 'main:a.txt'])).toBe('origin\n');
   } finally {
     await cleanup();
+  }
+});
+
+it('pushes through step 13 with the withheld destination approved in step 12', async () => {
+  const { bare, seed } = await seedOrigin();
+  const key = vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue('ab'.repeat(32));
+  const previous = vi.spyOn(onboardingHelpers, 'loadPreviousStepOutput');
+  try {
+    await git(seed, ['commit', '--allow-empty', '-m', 'onboard']);
+    const ctx = mkCtx(seed);
+    const originBinding = await sealGitBinding(httpOrigin(bare));
+    previous.mockResolvedValue({
+      id: 'previous',
+      stepId: '12-post-onboarding',
+      status: 'done',
+      round: 0,
+      detect: { originUrl: 'http: [withheld]', originBinding },
+      output: { pushRequested: true },
+      iterations: [],
+    });
+    const detectOutput = await onboardingPushStep.detect!(ctx);
+    expect(previous).toHaveBeenCalledWith(ctx.db, ctx.taskId, '12-post-onboarding');
+    expect(detectOutput).toMatchObject({ ready: true, approval: { originBinding } });
+    const formValues = extractFormDefaults((await onboardingPushStep.form!(ctx, detectOutput))!);
+    const { db } = makeMergeDb();
+    const step = onboardingPushStep as unknown as StepDefinition;
+    const result = await resolveMergePhase(
+      db as never,
+      step,
+      {
+        id: 'step1',
+        status: 'running',
+        detectOutput,
+        formValues,
+        mergeResolveState: null,
+      } as never,
+      ctx,
+      { db, taskId: 't1', stepDef: step } as never,
+    );
+    expect(result).toMatchObject({ resolved: true });
+    expect(await git(bare, ['rev-parse', 'main'])).toBe(await git(seed, ['rev-parse', 'HEAD']));
+  } finally {
+    previous.mockRestore();
+    key.mockRestore();
+    await rm(path.dirname(seed), { recursive: true, force: true });
   }
 });
 
