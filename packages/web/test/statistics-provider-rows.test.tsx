@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { buildProviderBreakdown } from '@haive/shared/stats-server';
 import type { HostApi } from '@haive/web-kit/host';
 import { StatsPage } from '../../../modules/statistics/src/web/stats-page';
 import type { StatsProviderUsage } from '../../../modules/statistics/src/web/api';
@@ -86,4 +87,29 @@ it('distinguishes a recovered CLI from the same linked CLI in both provider list
   await show([row('subscription'), row(null)]);
   expect(screen.getAllByText('gemini (deleted provider)')).toHaveLength(2);
   expect(screen.getAllByText('gemini', { exact: true })).toHaveLength(2);
+});
+
+it('renders the server auth groups without duplicate keys in either provider list', async () => {
+  const rows = buildProviderBreakdown(
+    ['api_key', 'subscription'].map((authMode) => ({
+      provider: 'muse-code' as const,
+      authMode: authMode as 'api_key' | 'subscription',
+      invocations: 1,
+      inputTokens: 100,
+      outputTokens: 10,
+      outputUnknownRuns: 0,
+      cacheReadTokens: 80,
+      cacheCreationTokens: 0,
+      costUsd: 0,
+      notionalCostUsd: 1,
+      costSources: ['computed'],
+      unpricedInvocations: 0,
+    })),
+    false,
+  );
+  expect(rows.map((p) => p.authMode)).toEqual(['api_key', 'subscription']);
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  await show(rows.map((p) => ({ ...p, tokens })));
+  expect(screen.getAllByText('muse-code', { exact: true })).toHaveLength(4);
+  expect(errors.mock.calls).toEqual([]);
 });
