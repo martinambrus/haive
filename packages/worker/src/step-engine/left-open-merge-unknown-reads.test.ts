@@ -11,7 +11,10 @@ vi.mock('./merge-dir-claim.js', () => ({
   inMergeDirLock: async (db: unknown, _dir: string, fn: (tx: unknown) => unknown) => fn(db),
   liveClaimHolder: async () => null,
 }));
-vi.mock('../repo/worktree-claims.js', () => ({ findWorktreePathClaimant: async () => null }));
+vi.mock('../repo/worktree-claims.js', async (original) => ({
+  ...(await original<typeof import('../repo/worktree-claims.js')>()),
+  findWorktreePathClaimant: async () => null,
+}));
 vi.mock('../queues/cli-exec/secret-mask.js', () => ({ taskSecretMaskPolicy: async () => ({}) }));
 
 import { abortLeftMerge, peekOpenMerge, recordLeftOpenMerges } from './left-open-merge.js';

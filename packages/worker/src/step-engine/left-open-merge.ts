@@ -1,9 +1,10 @@
 import { resolverMergeRef } from './merge-landing.js';
 import { recordLeftCommittedMerge } from './left-committed-merge.js';
 import { randomUUID } from 'node:crypto';
-import { and, asc, eq, inArray, isNotNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, ne, or, sql } from 'drizzle-orm';
 import { schema, type Database, type MergeResolveState } from '@haive/database';
 import {
+  CANCEL_REDRIVE_LOOKBACK_MS,
   leftOpenMerges,
   logger,
   MERGE_LEFT_OPEN_EVENT,
@@ -28,7 +29,7 @@ import {
 } from './git-merge.js';
 import { inMergeDirLock, liveClaimHolder } from './merge-dir-claim.js';
 import { settleProjections, type KeptMetadata } from './merge-projections.js';
-import { findWorktreePathClaimant } from '../repo/worktree-claims.js';
+import { findWorktreePathClaimant, otherTasksAtPath } from '../repo/worktree-claims.js';
 import { appendStepWarning } from './step-ownership.js';
 import type { TaskStepRow } from './step-runner.js';
 import { code, codeLine } from './markdown-literal.js';
@@ -137,7 +138,7 @@ async function recordedMerges(
 
 /** Another task still working in `dir`: a live one pointing at it, or a cancelled one whose
  *  teardown has not finished, since its fixer may still be writing there. */
-async function worktreeSharer(
+export async function worktreeSharer(
   db: Database,
   dir: string,
   taskId: string,
@@ -149,8 +150,13 @@ async function worktreeSharer(
     .from(schema.tasks)
     .where(
       and(
-        eq(schema.tasks.worktreePath, dir),
-        ne(schema.tasks.id, taskId),
+        otherTasksAtPath(dir, taskId),
+        // Old cancelled rows can predate finish events. Only extend their legacy
+        // pointer through the same bounded cancellation window used by rebuild.
+        or(
+          eq(schema.tasks.worktreePath, dir),
+          sql`exists (select 1 from ${schema.taskEvents} where ${schema.taskEvents.taskId} = ${schema.tasks.id} and ${schema.taskEvents.eventType} = 'task.cancelled' and ${schema.taskEvents.createdAt} > ${sql.param(new Date(Date.now() - CANCEL_REDRIVE_LOOKBACK_MS), schema.taskEvents.createdAt)})`,
+        ),
         eq(schema.tasks.status, 'cancelled'),
         sql`not exists (select 1 from ${schema.taskEvents} where ${schema.taskEvents.taskId} = ${schema.tasks.id} and ${schema.taskEvents.eventType} = 'task.cancel_finished')`,
       ),

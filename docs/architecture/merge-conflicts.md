@@ -575,6 +575,8 @@ Cancel retains the tree and writes `task.cancel_finished`. A later confirmed ren
 discard on an ended task queues the refused cleanup on the existing task queue.
 The sharing, dirty-tree and submodule checks still apply.
 
+Legacy cancelled worktree sharers require a `task.cancelled` event inside `CANCEL_REDRIVE_LOOKBACK_MS` and no `task.cancel_finished` event.
+
 ## Empty issue branches under partial DAG completion
 
 An opt-in `record-and-continue` DAG leaves an accepted issue with no host-created
