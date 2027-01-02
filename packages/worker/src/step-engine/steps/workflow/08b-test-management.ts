@@ -861,7 +861,7 @@ async function runGroup(
         output: again.raw ?? again.output,
       };
     },
-    files,
+    { files, command: run.command },
   );
   if (rerun.classification === 'flaky') {
     return { group, cmd, rerun, result: { ...result, passed: true, output: rerun.rerunOutput } };

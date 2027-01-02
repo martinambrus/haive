@@ -3,7 +3,11 @@ import type { TestFramework } from './08b-test-management.js';
 import { checkOutputExcerpt } from './_fix-loop.js';
 
 export type TestRerun =
-  | { framework: TestFramework | null; classification: 'not-rerun'; reason: string }
+  | {
+      framework: TestFramework | null;
+      classification: 'not-rerun' | 'inconclusive';
+      reason: string;
+    }
   | {
       framework: TestFramework;
       classification: 'flaky' | 'failed' | 'inconclusive';
@@ -55,11 +59,7 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
     }
     case 'playwright': {
       const summary = /^  (\d+) failed\n((?:    [^\n]+(?:\n|$))+)/m.exec(text);
-      if (
-        !summary ||
-        /^  \d+ (?:did not run|interrupted|errors? (?:was|were) not a part)/m.test(text)
-      )
-        return null;
+      if (!summary || /^  \d+ errors? (?:was|were) not a part/m.test(text)) return null;
       const ids = names(summary[2]!, /^    (.+)$/gm);
       if (!complete(ids, Number(summary[1])) || !ids.every((id) => id.includes(' › '))) return null;
       return { ids, args: ['--last-failed'], passed: (s) => count(s, /^  (\d+) passed\b/m) };
@@ -124,12 +124,56 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
   }
 }
 
+// A matching failure count says nothing about tests the runner never reached.
+function earlyStop(framework: TestFramework, text: string, command: string): string | null {
+  if (framework === 'pytest' && /\bstopping after\b/i.test(text)) return 'pytest stopped early.';
+  if (framework === 'vitest' || framework === 'jest') {
+    if (/--bail\b/.test(command) || /\bbail['"]?\s*[:=]\s*['"]?(?:true|[1-9]\d*)\b/i.test(text))
+      return 'Bail was enabled. The first run may have stopped early.';
+    if (framework === 'vitest') {
+      // A bail set in a config file can leave an unreported remainder in
+      // either total, even when the runner never prints its configuration.
+      for (const [, counts, total] of text.matchAll(
+        /^ +(?:Test Files|Tests) +(\d.*) \((\d+)\) *$/gm,
+      )) {
+        const ran = count(counts!, /\b(\d+) failed\b/) + count(counts!, /\b(\d+) passed\b/);
+        if (ran !== Number(total)) return 'Vitest reported incomplete test or file counts.';
+      }
+      if (!/^ +Tests +\d.* \(\d+\) *$/m.test(text)) return 'Vitest reported incomplete totals.';
+    }
+    if (framework === 'jest') {
+      for (const [, ran, total] of text.matchAll(/\b(\d+) of (\d+) total\b/g))
+        if (Number(ran) < Number(total)) return 'Jest stopped before running the full selection.';
+    }
+  }
+  if (framework === 'phpunit') {
+    const progress = Array.from(text.matchAll(/\b(\d+) *\/ *(\d+) *\(\s*\d+%\)/g)).at(-1);
+    if (
+      /\bstop-?on-?failure\b/i.test(command + '\n' + text) ||
+      !progress ||
+      Number(progress[1]) !== Number(progress[2]) ||
+      Number(progress[2]) !== count(text, /^Tests: (\d+)/m)
+    )
+      return 'PHPUnit stopped early or reported incomplete progress.';
+  }
+  if (framework === 'playwright' && /^  \d+ (?:did not run|interrupted)/m.test(text))
+    return 'Playwright stopped before running the full selection.';
+  return null;
+}
+
 export async function rerunFailures(
   framework: TestFramework | null,
   output: string,
   execute: (filter: TestFilter) => Promise<{ ran: boolean; passed: boolean; output: string }>,
-  files?: string[],
-  limits = RERUN_LIMITS,
+  {
+    files,
+    limits = RERUN_LIMITS,
+    command = '',
+  }: {
+    files?: string[];
+    limits?: typeof RERUN_LIMITS;
+    command?: string;
+  } = {},
 ): Promise<TestRerun> {
   const skip = (reason: string): TestRerun => ({ framework, classification: 'not-rerun', reason });
   if (
@@ -139,7 +183,15 @@ export async function rerunFailures(
     framework === 'cypress'
   )
     return skip('No reliable failing-test filter for this command.');
-  const selection = selectFailures(framework, plain(output));
+  const text = plain(output);
+  const inconclusive = (reason: string): TestRerun => ({
+    framework,
+    classification: 'inconclusive',
+    reason,
+  });
+  const stop = earlyStop(framework, text, command);
+  if (stop) return inconclusive(stop);
+  const selection = selectFailures(framework, text);
   if (
     !selection ||
     selection.ids.length > limits.ids ||

@@ -628,26 +628,31 @@ async function rerunTestSlot(
       if (runner && (direct === runner || direct.startsWith(runner + ' '))) framework = runner;
     }
   }
-  return rerunFailures(framework, raw, async ({ args }) => {
-    const extra = manager === 'npm' || composer ? ['--', ...args] : args;
-    let filtered = { ...cmd, argv: [...cmd.argv, ...extra] };
-    if (declared) {
-      filtered = {
-        ...buildDeclaredCommand(
-          [cmd.label, ...extra.map(shellQuote)].join(' '),
-          cmd.kind === 'ddev',
-        ),
-        label: cmd.label,
-      };
-    } else if (cmd.kind === 'ddev' && (framework === 'phpunit' || framework === 'jest')) {
-      // Only the two regex filters carry shell metacharacters. The original
-      // run already established that its package manager is available.
-      const program = manager ? cmd.argv.slice(-3) : composer ? cmd.argv : cmd.argv.slice(1);
-      filtered.argv = ['exec', '--raw', '--', ...[...program, ...extra].map(shellQuote)];
-    }
-    const again = await execSlot(filtered, ctx, handle);
-    return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
-  });
+  return rerunFailures(
+    framework,
+    raw,
+    async ({ args }) => {
+      const extra = manager === 'npm' || composer ? ['--', ...args] : args;
+      let filtered = { ...cmd, argv: [...cmd.argv, ...extra] };
+      if (declared) {
+        filtered = {
+          ...buildDeclaredCommand(
+            [cmd.label, ...extra.map(shellQuote)].join(' '),
+            cmd.kind === 'ddev',
+          ),
+          label: cmd.label,
+        };
+      } else if (cmd.kind === 'ddev' && (framework === 'phpunit' || framework === 'jest')) {
+        // Only the two regex filters carry shell metacharacters. The original
+        // run already established that its package manager is available.
+        const program = manager ? cmd.argv.slice(-3) : composer ? cmd.argv : cmd.argv.slice(1);
+        filtered.argv = ['exec', '--raw', '--', ...[...program, ...extra].map(shellQuote)];
+      }
+      const again = await execSlot(filtered, ctx, handle);
+      return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
+    },
+    { command },
+  );
 }
 
 async function runSlot(

@@ -213,13 +213,14 @@ async function testRerunRows(
   for (const entry of history) {
     const results = (entry.output as { testReruns?: TestRerun[] } | null)?.testReruns;
     for (const result of results ?? []) {
-      const skipped = result.classification === 'not-rerun';
+      const skipped = !('ids' in result);
       const flaky = result.classification === 'flaky';
       const label = entry.stepId === '08b-test-management' ? 'Related tests' : 'Tests';
       rows.push({
         label: `${label} · round ${entry.round} rerun`,
         status: flaky ? 'warn' : 'info',
-        statusLabel: skipped ? 'NOT RERUN' : result.classification.toUpperCase(),
+        statusLabel:
+          result.classification === 'not-rerun' ? 'NOT RERUN' : result.classification.toUpperCase(),
         detail: skipped ? result.reason : `${result.framework} · ${result.durationMs} ms`,
         ...(!skipped
           ? {

@@ -786,7 +786,7 @@ describe('phase5VerifyStep.apply', () => {
           .mockResolvedValueOnce({
             ran: true,
             exitCode: 1,
-            output: ' FAIL  a.test.ts > pay\n Tests  1 failed (2)',
+            output: ' FAIL  a.test.ts > pay\n Tests  1 failed | 1 passed (2)',
           })
           .mockResolvedValueOnce({ ran: true, exitCode: 0, output: ' Tests  1 passed (1)' });
         const result = await runApply(

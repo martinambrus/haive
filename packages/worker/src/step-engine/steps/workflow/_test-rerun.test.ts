@@ -11,7 +11,7 @@ it('keeps literal Jest titles in one suite and escapes regex characters', async 
     'jest',
     'FAIL test/a.test.js\n  ● price › $1.00?\nTests:  1 failed, 1 passed, 2 total',
     run,
-    ['test/a.test.js'],
+    { files: ['test/a.test.js'] },
   );
   expect(result.classification).toBe('flaky');
   expect(run).toHaveBeenCalledWith(
@@ -30,7 +30,7 @@ it('uses one anchored PHPUnit filter and requires both results', async () => {
   const run = vi.fn(async () => ({ ran: true, passed: true, output: 'OK (1 test, 1 assertion)' }));
   const result = await rerunFailures(
     'phpunit',
-    '1) TestA::testA\n2) TestB::testB\nTests: 4, Assertions: 4, Failures: 2.',
+    '..FF 4 / 4 (100%)\n1) TestA::testA\n2) TestB::testB\nTests: 4, Assertions: 4, Failures: 2.',
     run,
   );
   expect(run).toHaveBeenCalledWith(
@@ -49,8 +49,39 @@ it('refuses oversized or out-of-scope failure selectors as a whole', async () =>
     [undefined, { ids: 2, idChars: 4 }],
   ] as const) {
     expect(
-      (await rerunFailures('pytest', output, run, files && [...files], limits)).classification,
+      (await rerunFailures('pytest', output, run, { files: files && [...files], limits }))
+        .classification,
     ).toBe('not-rerun');
   }
   expect(run).not.toHaveBeenCalled();
 });
+
+const jestFailure =
+  'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total';
+const vitestFailure = ' RUN  v5.1.2 /ws\n FAIL  a.test.ts > price\n Tests  1 failed (1)';
+const pytestFailure = 'FAILED test_a.py::test_a\n=== 1 failed in 0.1s ===';
+const phpFailure = '1) TestA::testA\nTests: 3, Assertions: 3, Failures: 1.';
+
+it.each([
+  ['pytest', 'stopping after 1 failures\n' + pytestFailure, 'pytest'],
+  ['jest', jestFailure.replace('1 total', '1 of 3 total'), 'jest'],
+  ['jest', jestFailure, 'jest --bail'],
+  ['jest', '"bail": 1,\n' + jestFailure, 'jest'],
+  ['vitest', vitestFailure.replace('(1)', '(2)'), 'vitest run'],
+  ['vitest', ' Test Files  1 failed (2)\n' + vitestFailure, 'vitest run'],
+  ['vitest', vitestFailure, 'vitest run --bail 1'],
+  ['vitest', 'config: { bail: true }\n' + vitestFailure, 'vitest run'],
+  ['phpunit', '..F    3 / 10 ( 30%)\n' + phpFailure, 'phpunit'],
+  ['phpunit', 'stopOnFailure="true"\n... 3 / 3 (100%)\n' + phpFailure, 'phpunit'],
+  ['phpunit', phpFailure, 'phpunit'],
+] as const)(
+  'refuses incomplete first runs for %s (case %#)',
+  async (framework, output, command) => {
+    const run = vi.fn(async () => ({ ran: true, passed: true, output: ' Tests  1 passed (1)' }));
+    expect(await rerunFailures(framework, output, run, { command })).toMatchObject({
+      classification: 'inconclusive',
+      reason: expect.stringMatching(/bail|stop|incomplete/i),
+    });
+    expect(run).not.toHaveBeenCalled();
+  },
+);
