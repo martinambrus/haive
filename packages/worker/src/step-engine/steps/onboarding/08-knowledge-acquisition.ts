@@ -278,7 +278,9 @@ function indexTitle(text: string, headingLimit = INDEX_HEADING_LIMIT): string {
   let inComment = false;
   for (const [i, line] of lines.entries()) {
     if (fenced[i]) continue;
-    let visible = inComment ? '' : line;
+    // Keep the text outside comments, including words after an inline comment closes.
+    let visible = '';
+    let from = 0;
     // A code span closes on a run of the same length. Its comment markers are literal.
     const token = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|<!--/g;
     while (true) {
@@ -286,16 +288,18 @@ function indexTitle(text: string, headingLimit = INDEX_HEADING_LIMIT): string {
         const end = line.indexOf('-->', token.lastIndex);
         if (end < 0) break;
         token.lastIndex = end + 3;
+        from = end + 3;
         inComment = false;
       }
       const match = token.exec(line);
       if (!match) break;
       if (match[0] === '<!--') {
-        visible = visible.slice(0, match.index);
+        visible += line.slice(from, match.index);
         inComment = true;
       }
     }
-    const title = /^#\s+(.+)$/.exec(visible)?.[1]?.trim();
+    if (!inComment) visible += line.slice(from);
+    const title = /^#\s+(.+)$/.exec(visible)?.[1]?.replace(/\s+/g, ' ').trim();
     if (title) titles.add(title);
     if (titles.size >= headingLimit) break;
   }

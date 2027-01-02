@@ -396,6 +396,19 @@ describe('08 global entries and descriptions', () => {
     );
   });
 
+  it('keeps INDEX heading words after an inline comment', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(
+      path.join(kb, 'inline.md'),
+      '# Deploy <!-- note --> safely\n# Deploy <!-- note --> quickly\n# Split <!--\nhidden\n--> tail',
+    );
+    await apply({});
+    expect(await readFile(path.join(kb, 'INDEX.md'), 'utf8')).toContain(
+      '- inline.md - Deploy safely · Deploy quickly · Split',
+    );
+  });
+
   it('summarises unconfirmed global drafts with their final local outcomes', async () => {
     h.promote.mockResolvedValue(null);
     const out = await apply(
