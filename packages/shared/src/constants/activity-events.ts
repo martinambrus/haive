@@ -34,6 +34,9 @@ export const UPGRADE_APPLY_RETIRED_EVENT = 'upgrade.apply_retired';
 /** An optional call that could not start in this generation has no invocation to replay. */
 export const OPTIONAL_CALL_UNAVAILABLE_EVENT = 'step.optional_call_unavailable';
 
+/** Structural invocation purpose retained for delivery attribution. */
+export const INVOCATION_PURPOSE_EVENT = 'invocation.purpose';
+
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
@@ -41,6 +44,7 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'step.cleanup_defaults',
   'step.ai_fix_consumed',
   OPTIONAL_CALL_UNAVAILABLE_EVENT,
+  INVOCATION_PURPOSE_EVENT,
   'learning.reconciled',
   'guidance.injected',
   'guidance.recurred',
