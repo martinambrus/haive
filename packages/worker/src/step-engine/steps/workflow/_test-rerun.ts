@@ -207,6 +207,14 @@ function otherFailure(text: string, exitCode: number): string | null {
   for (const line of text.split('\n')) {
     if (/^Tests: .*(?:Deprecations|Notices):/i.test(line))
       return 'PHPUnit reported deprecations or notices that may independently fail the run.';
+    // Symfony's PHPUnit bridge (Drupal among others) can fail the run on a deprecation threshold
+    // while its Tests line counts only the named failures.
+    if (
+      /^(?:Remaining (?:direct |indirect |self )?|Other |Unsilenced )?deprecation notices \(\d+\)/i.test(
+        line.trim(),
+      )
+    )
+      return 'The Symfony PHPUnit bridge reported deprecation notices that may independently fail the run.';
     if (
       (/\bcoverage\b/i.test(line) &&
         /threshold|not reached|below|fail-under|not met/i.test(line)) ||

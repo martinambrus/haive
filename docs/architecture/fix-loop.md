@@ -576,6 +576,9 @@ Vitest tests leave the totals short, just as an early stop can. With Playwright 
 pnpm links, the safe file reader refuses to follow the links to check the installed
 version. DDEV keeps only the last 8,000 characters, so longer output can lose the Vitest
 version banner. PHPUnit errors exit 2, outside the accepted assertion failure exit of 1.
+A Symfony PHPUnit bridge deprecation report (`Remaining ... deprecation notices (N)`) also
+makes it `inconclusive`: the bridge can fail the run on its threshold while the `Tests:`
+line counts only the named failures.
 Test order and shared state are a blind spot. Rerunning only the failures leaves out
 earlier tests that may have set up the failure. A pass in isolation can therefore be
 labelled `flaky` even though the cause remains inconclusive.
