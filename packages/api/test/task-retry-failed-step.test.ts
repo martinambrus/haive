@@ -651,6 +651,34 @@ describe('a task Retry re-runs the step the task stopped on', () => {
     },
   );
 
+  it('requires a fresh plan merge confirmation after origin changes and the CLI switches', async () => {
+    const stepId = '01-plan-merge';
+    const t = setup({
+      stepId,
+      status: 'failed',
+      iterationCount: 0,
+      formValues: { decision: 'confirm' },
+      formSchema: { title: 'Merge', fields: [] },
+      detectOutput: { pushOrigin: { originUrl: 'https://example.test/old' } },
+    });
+    t.fake.patch(schema.tasks, TASK, { currentStepId: stepId, type: 'plan_merge' });
+    t.fake.patch(schema.repositories, USER, { remoteUrl: 'https://example.test/new' });
+    const res = await app.request(`/${TASK}/steps/${stepId}/cli-provider`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ cliProviderId: null }),
+    });
+    expect(res.status).toBe(200);
+    // A fresh detect reads the new address. Even auto-continue must stop for its form.
+    expect(t.step(TARGET_ROW)).toMatchObject({
+      status: 'pending',
+      detectOutput: null,
+      formSchema: null,
+      formValues: null,
+      pauseFormOnRetry: true,
+    });
+  });
+
   it('requires a new Finish for failed cleanup on a CLI switch', async () => {
     const stepId = '12-worktree-cleanup';
     const choices = {

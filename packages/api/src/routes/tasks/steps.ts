@@ -2882,7 +2882,9 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
             ? { guardState: null }
             : {}),
           rerunGeneration: sql`${schema.taskSteps.rerunGeneration} + 1`,
-          ...(approvesRunOutput(held)
+          // A fresh plan merge detect can read a different origin. Its previous
+          // confirmation only authorized the destination shown on that form.
+          ...(held.stepId === '01-plan-merge' || approvesRunOutput(held)
             ? {
                 detectOutput: knowledgeRetry(held),
                 detectCliProviderId: null,
