@@ -35,7 +35,7 @@ const ctx = {
   workspacePath: '/repos/u/r',
   db: {
     query: {
-      taskEvents: { findFirst: async () => undefined },
+      taskEvents: { findMany: async () => [] },
       tasks: { findFirst: vi.fn(async () => ({ exposeDbPort: false })) },
     },
   },

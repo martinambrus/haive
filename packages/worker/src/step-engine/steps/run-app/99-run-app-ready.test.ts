@@ -67,7 +67,7 @@ const ctx = {
   taskId: 'task-1',
   workspacePath: '/repos/u/r',
   db: {
-    query: { tasks: { findFirst: readTask }, taskEvents: { findFirst: async () => undefined } },
+    query: { tasks: { findFirst: readTask }, taskEvents: { findMany: async () => [] } },
   },
   logger: { info: vi.fn(), warn },
 } as unknown as AppSessionDetectContext;

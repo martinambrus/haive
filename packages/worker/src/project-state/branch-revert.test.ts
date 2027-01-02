@@ -161,9 +161,12 @@ function stubDb(worktreePath?: string) {
     transaction: async <T>(fn: (tx: typeof transaction) => Promise<T>) => fn(transaction),
     query: {
       taskEvents: {
-        findFirst: async ({ where }: { where: SQL }) => {
+        findMany: async ({ where, limit }: { where: SQL; limit: number }) => {
           const { params } = new PgDialect().sqlToQuery(where);
-          return events.findLast((e) => params.includes(e.eventType));
+          return events
+            .filter((e) => params.includes(e.eventType))
+            .reverse()
+            .slice(0, limit);
         },
       },
       users: {

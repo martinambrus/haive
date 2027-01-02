@@ -247,6 +247,30 @@ it('reopens Finish with Commit for edits made while a clean recovered form is pa
   expect(extractFormDefaults(runAppReadyStep.form!(ctx, reopened)!).commit).toBe(false);
 });
 
+it('recovers the landed commit when the next recorded ref move fails', async () => {
+  const { repo, ctx, detected } = await setup();
+  const { commitSha } = await finish(ctx, detected);
+  await writeFileNoFollow(repo, 'a.txt', 'second edit\n');
+  const recovered = await runAppReadyStep.detect!(ctx);
+  expect(recovered.landedCommit?.commit).toBe(commitSha);
+  expect(recovered.commitPreview?.paths).toEqual(['a.txt']);
+
+  // The worker has saved the second event by the time Git tries to move the ref.
+  const real = gitExec.gitRun;
+  const fault = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    if (args[1][0] === 'update-ref') throw new Error('ref move failed');
+    return real(...args);
+  });
+  await expect(finish(ctx, recovered)).rejects.toThrow('ref move failed');
+  fault.mockRestore();
+  expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(commitSha);
+  const { form, result } = await retry(ctx);
+  expect(result).toMatchObject({ committed: true, commitSha });
+  expect(form.fields).toContainEqual(
+    expect.objectContaining({ id: 'landedCommit', body: expect.stringContaining(commitSha!) }),
+  );
+});
+
 it('shows the recovered form during a stopped merge when no reviewed entry is stale', async () => {
   // Stop after Git refreshed the index but before the worker can record success.
   const { repo, ctx } = await interruptAfter('reset');

@@ -72,11 +72,12 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
       }),
       query: {
         taskEvents: {
-          findFirst: async ({ where }: { where: SQL }) => {
+          findMany: async ({ where, limit }: { where: SQL; limit: number }) => {
             const { params } = dialect.sqlToQuery(where);
-            return events.findLast((e) =>
-              [e.taskId, e.taskStepId, e.eventType].every((v) => params.includes(v)),
-            );
+            return events
+              .filter((e) => [e.taskId, e.taskStepId, e.eventType].every((v) => params.includes(v)))
+              .reverse()
+              .slice(0, limit);
           },
         },
         tasks: { findFirst: async () => ({ repositoryId: null, changedPaths: [] }) },

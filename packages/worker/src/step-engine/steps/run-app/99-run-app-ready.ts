@@ -74,6 +74,7 @@ export interface AppSessionDetectContext extends StepContext {
 }
 
 const SESSION_COMMIT_EVENT = 'step.app_session_commit';
+const SESSION_COMMIT_LIMIT = 20;
 
 interface SessionCommit extends GitPreview {
   commit: string;
@@ -82,23 +83,32 @@ interface SessionCommit extends GitPreview {
 
 // A reset clears both the form and the apply receipt. The event predates the ref move,
 // so it proves intent only. A lost compare-and-swap must never authorize an index write.
-async function sessionCommitTip(
+async function matchSessionCommit(
   ctx: StepContext,
   workspace: string,
   branch: string | null,
-  recorded: SessionCommit,
-): Promise<string | null> {
-  if (!(await gitPreviewBranchMatches(workspace, recorded, false))) return null;
+  candidates: readonly SessionCommit[],
+): Promise<{ recorded: SessionCommit; tip: string } | null> {
+  if (!candidates.length) return null;
   const head = await gitRun(workspace, ['rev-parse', '--verify', '--quiet', 'HEAD']);
   if (head.code === 1) return null;
   if (head.code !== 0)
     throw new ToolOutputError(`git preview HEAD read failed: ${head.stderr || head.stdout}`);
   const tip = head.stdout.trim();
-  if (tip !== recorded.commit) {
-    if (!branch || (await commitBeforeProjectionPutBack(ctx, branch, tip)) !== recorded.commit)
-      return null;
+  // Several failed ref moves can follow a landed commit. Check the same tip and
+  // look up its projection put-back at most once across those attempts.
+  let beforePutBack: string | null | undefined;
+  for (const recorded of candidates) {
+    if (tip !== recorded.commit) {
+      if (beforePutBack === undefined)
+        beforePutBack = branch ? await commitBeforeProjectionPutBack(ctx, branch, tip) : null;
+      if (beforePutBack !== recorded.commit) continue;
+    }
+    if (!(await gitPreviewBranchMatches(workspace, recorded, false))) continue;
+    if (await gitPreviewWasCommitted(workspace, recorded, recorded.commit))
+      return { recorded, tip };
   }
-  return (await gitPreviewWasCommitted(workspace, recorded, recorded.commit)) ? tip : null;
+  return null;
 }
 
 function sessionCommitWhere(ctx: StepContext) {
@@ -109,13 +119,17 @@ function sessionCommitWhere(ctx: StepContext) {
   );
 }
 
-async function latestSessionCommit(ctx: StepContext): Promise<SessionCommit | undefined> {
-  const event = await ctx.db.query.taskEvents.findFirst({
+async function recentSessionCommits(
+  ctx: StepContext,
+  limit = SESSION_COMMIT_LIMIT,
+): Promise<SessionCommit[]> {
+  const events = await ctx.db.query.taskEvents.findMany({
     where: sessionCommitWhere(ctx),
     orderBy: desc(schema.taskEvents.createdAt),
+    limit,
     columns: { payload: true },
   });
-  return event?.payload as SessionCommit | undefined;
+  return events.flatMap(({ payload }) => (payload ? [payload as unknown as SessionCommit] : []));
 }
 
 // Once refreshed, an index entry matching the parent can be a deliberate staged revert.
@@ -133,10 +147,9 @@ async function recoverSessionCommit(
   workspace: string,
   branch: string | null,
 ): Promise<SessionCommit | undefined> {
-  const recorded = await latestSessionCommit(ctx);
-  if (!recorded) return;
-  const tip = await sessionCommitTip(ctx, workspace, branch, recorded);
-  if (!tip) return;
+  const match = await matchSessionCommit(ctx, workspace, branch, await recentSessionCommits(ctx));
+  if (!match) return;
+  const { recorded, tip } = match;
   if (!recorded.indexRefreshed) {
     await refreshGitPreviewIndex(workspace, recorded, tip);
     await markIndexRefreshed(ctx, recorded.commit);
@@ -612,7 +625,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     // A push can publish commits already on the branch. Leaving commit unticked
     // must keep the user's index and uncommitted session edits untouched.
     if (recovered && !commitEdits) {
-      if (!(await sessionCommitTip(ctx, workspace, detected.branch, recovered)))
+      if (!(await matchSessionCommit(ctx, workspace, detected.branch, [recovered])))
         reopenChangedPreview();
       // An empty recovered form offered no Commit choice before worktree teardown.
       const preview = detected.commitPreview;
@@ -668,8 +681,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         reopenChangedPreview();
       }
       if (commitSha) {
-        const recorded = await latestSessionCommit(ctx);
-        if (recorded?.commit !== commitSha || !recorded.indexRefreshed) {
+        const recorded = (await recentSessionCommits(ctx)).find(
+          (event) => event.commit === commitSha && event.ref === current.ref,
+        );
+        if (!recorded?.indexRefreshed) {
           await refreshGitPreviewIndex(workspace, preview, current.head);
           await markIndexRefreshed(ctx, commitSha);
         }
