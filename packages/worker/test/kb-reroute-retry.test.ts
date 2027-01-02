@@ -115,6 +115,7 @@ it.each(['next promotion', 'later work', 'unknown outcome'])(
       throw new Error('retry later failure');
     };
     await expect(knowledgeAcquisitionStep.apply(context, args)).rejects.toThrow();
+    expect(h.drafts).toHaveLength(2);
     for (const [i, p] of paths.entries()) {
       const local = await readFile(path.join(repo, '.haive-data/knowledge_base', p), 'utf8').catch(
         () => null,
@@ -130,6 +131,18 @@ it.each(['next promotion', 'later work', 'unknown outcome'])(
     expect(h.drafts).toHaveLength(2);
   },
 );
+
+it('allows the draft purge when the original is already restored', async () => {
+  const { restoreKbReroutes } =
+    await import('../src/step-engine/steps/onboarding/_kb-reroute-recovery.js');
+  const first = await restoreKbReroutes(repo, 'task');
+  await first.rememberReroute('a.md', '# Original');
+  await restoreKbReroutes(repo, 'task');
+  const warn = vi.fn();
+  const retry = await restoreKbReroutes(repo, 'task', { warn });
+  expect(retry.canPurgeDrafts).toBe(true);
+  expect(warn).not.toHaveBeenCalled();
+});
 
 it('preserves a newer local file when replaying the recovery journal', async () => {
   const { restoreKbReroutes } =

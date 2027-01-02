@@ -118,6 +118,14 @@ export async function restoreKbReroutes(
       }
     }
   }
+  const holdsOriginal = async (file: (typeof state.files)[number]) => {
+    // The body is redundant only while the very same article is on disk. A lenient read folds
+    // a refusal (a link or directory at the path) into null, which keeps the entry.
+    const here = await readFileNoFollow(repoPath, `${KB_DIR}/${file.path}`, {
+      maxBytes: Buffer.byteLength(file.body) + 1,
+    });
+    return here !== null && !here.truncated && here.data.toString('utf8') === file.body;
+  };
   try {
     for (const file of journalUsable ? state.files : []) {
       if (consumedPaths.has(file.path)) continue;
@@ -136,12 +144,14 @@ export async function restoreKbReroutes(
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
         // Another page may have taken the original's place after promotion.
-        canPurgeDrafts = false;
-        log.warn(
-          { errorClass: 'RestoreConflict', code: 'EEXIST' },
-          'kb: recovery path already occupied, keeping promoted drafts',
-        );
-        if ((await lstatNoFollow(repoPath, rel, { strict: true }))?.kind !== 'file') throw err;
+        if (!(await holdsOriginal(file))) {
+          canPurgeDrafts = false;
+          log.warn(
+            { errorClass: 'RestoreConflict', code: 'EEXIST' },
+            'kb: recovery path already occupied, keeping promoted drafts',
+          );
+          if ((await lstatNoFollow(repoPath, rel, { strict: true }))?.kind !== 'file') throw err;
+        }
       } finally {
         await removeNoFollow(repoPath, temp).catch(() => {});
       }
@@ -229,13 +239,7 @@ export async function restoreKbReroutes(
         const keep: typeof state.files = [];
         for (const file of state.files) {
           if (consumedPaths.has(file.path)) continue;
-          // The body is redundant only while the very same article is on disk. A lenient read folds
-          // a refusal (a link or directory at the path) into null, which keeps the entry.
-          const here = await readFileNoFollow(repoPath, `${KB_DIR}/${file.path}`, {
-            maxBytes: Buffer.byteLength(file.body) + 1,
-          });
-          if (here === null || here.truncated || here.data.toString('utf8') !== file.body)
-            keep.push(file);
+          if (!(await holdsOriginal(file))) keep.push(file);
         }
         if (keep.length === state.files.length && keep.length > 0) return;
         if (keep.length > 0) {
