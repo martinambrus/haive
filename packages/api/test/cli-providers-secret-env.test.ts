@@ -1615,3 +1615,36 @@ it('creates a restricted native default, saves its key, disables and renames it'
   expect(refused.status).toBe(400);
   expect(await refused.json()).toMatchObject({ error: expect.stringContaining('network policy') });
 });
+
+it.each(['PATCH', 'POST'])(
+  'refuses %s after removal of the endpoint a native key was entered for',
+  async (method) => {
+    const fake = setup(true);
+    fake.patch(schema.cliProviders, PROVIDER, {
+      name: 'muse-code',
+      authMode: 'api_key',
+      envVars: { META_BASE_URL: 'https://other.invalid' },
+      networkPolicy: { mode: 'none', domains: [], ips: [] },
+    });
+    fake.insert(schema.cliProviderSecrets, {
+      id: randomUUID(),
+      providerId: PROVIDER,
+      secretName: 'META_API_KEY',
+      ...envelopeEncrypt(SECRET_VALUE, KEK),
+    });
+    if (method === 'POST') {
+      const transaction = fake.db.transaction.bind(fake.db);
+      vi.spyOn(fake.db, 'transaction').mockImplementationOnce(async (fn) => {
+        fake.patch(schema.cliProviders, PROVIDER, { envVars: {} });
+        return transaction(fn);
+      });
+    }
+    const response = await send(
+      method,
+      `/${PROVIDER}${method === 'POST' ? '/secrets' : ''}`,
+      method === 'POST' ? { secretName: 'META_API_KEY', value: SECRET_VALUE } : { envVars: {} },
+    );
+    expect(response.status).toBe(method === 'POST' ? 409 : 400);
+    expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+  },
+);

@@ -138,7 +138,7 @@ it('does not inherit a host key in a browser-login invocation', () => {
   }
 });
 it('keeps native default destinations symbolic until model endpoint evidence exists', () => {
-  expect(providerKeyDestinations('muse-code', {})).toEqual(['default', 'read default']);
+  expect(providerKeyDestinations('muse-code', {})).toEqual(['default']);
 });
 
 it('refuses open egress and unrecorded task overrides', async () => {
@@ -164,4 +164,13 @@ it('refuses open egress and unrecorded task overrides', async () => {
   await expect(
     resolveTaskEgressOverride(db, 'task', { mode: 'none', domains: [], ips: [] }, 'muse-code'),
   ).rejects.toThrow();
+});
+
+it('detects removing a native endpoint as a destination move', () => {
+  expect(
+    sendsSecretElsewhere(
+      providerKeyDestinations('muse-code', { META_BASE_URL: 'https://other.invalid' }),
+      providerKeyDestinations('muse-code', {}),
+    ),
+  ).toBe(true);
 });

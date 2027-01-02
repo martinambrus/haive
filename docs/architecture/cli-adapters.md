@@ -909,8 +909,8 @@ U1's `help.json:5` and `exec.json:5` confirm `--base-url`; `-c`/`--config` is a 
 carrier. They do not establish native endpoint environment variables, endpoint settings keys,
 precedence or a default model API URL. `META`/`MUSE` endpoint-shaped names are recognized
 by `isEndpointEnvName` as destination selectors and cannot be encrypted as secrets. This is a
-protective classification, not a claim that the CLI reads those names. The native vendor entry
-has no confirmed endpoint variables and uses the symbolic `default` destination.
+protective classification, not a claim that the CLI reads those names. No native vendor entry is registered without confirmed endpoint variables/default URL;
+with no endpoint selected, its destination is the symbolic `default`.
 
 Native `--base-url`, `-c`/`--config`, `--provider` and `--preset` overrides and endpoint-shaped env
 are refused rather than resolving unmeasured precedence. Duplicate/equals forms refuse too.

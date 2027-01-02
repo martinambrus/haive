@@ -53,8 +53,6 @@ const VENDOR_ENDPOINTS: Partial<
 > = {
   'claude-code': { env: ['ANTHROPIC_BASE_URL'], url: ANTHROPIC_API },
   zai: { env: ['Z_AI_API_URL', 'ANTHROPIC_BASE_URL'], url: 'https://api.z.ai', skipBlank: true },
-  // No native endpoint variable/default URL is confirmed; keep its destination symbolic.
-  'muse-code': { env: [], url: 'default' },
   muse: { env: ['ANTHROPIC_BASE_URL'], url: 'https://api.meta.ai', blank: ANTHROPIC_API },
   openrouter: { env: ['ANTHROPIC_BASE_URL'], url: 'https://openrouter.ai', blank: ANTHROPIC_API },
   ollama: { env: ['ANTHROPIC_BASE_URL'], url: 'https://ollama.com', blank: ANTHROPIC_API },
