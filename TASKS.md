@@ -178,7 +178,7 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1128 · FNF[task-ledger-redaction]: agent notes reach the task ledger without credential redaction (+1)
 
-status: open · kind: fix · found: T1122 P10(a) reviews 2027-01-02 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T15:29Z · item 1 in review; item 2 after T1122 P10(a) lands (same 08a lines) · kind: fix · found: T1122 P10(a) reviews 2027-01-02 · priority: P3
 
 1. `recordLedgerEntry` (`step-engine/task-ledger.ts` ~:73) scrubs worker paths but not credentials. The 08a tester's and fixer's `notes` (`08a-browser-verify.ts` ~:1443, ~:1523) and other steps' agent prose reach the ledger, and later prompts read the ledger. Redact with `redactCredentialText` at the one chokepoint, after checking the existing callers' tests. PRE-EXISTING, consequential.
 2. The 08a tester's `notes` are also stored unredacted in `output` (`08a-browser-verify.ts` ~:1699), which the task page's Apply panel shows. PRE-EXISTING, minor.
