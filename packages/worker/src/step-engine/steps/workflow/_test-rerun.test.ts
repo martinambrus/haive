@@ -45,7 +45,8 @@ it('uses one anchored PHPUnit filter and requires both results', async () => {
 it('refuses oversized or out-of-scope failure selectors as a whole', async () => {
   expect(RERUN_LIMITS).toEqual({ ids: 50, idChars: 512 });
   const run = vi.fn();
-  const output = 'FAILED test_a.py::test_a\nFAILED test_b.py::test_b\n=== 2 failed in 0.1s ===';
+  const output =
+    '=== short test summary info ===\nFAILED test_a.py::test_a\nFAILED test_b.py::test_b\n=== 2 failed in 0.1s ===';
   for (const [files, limits] of [
     [['test_a.py'], RERUN_LIMITS],
     [undefined, { ids: 1, idChars: 512 }],
@@ -67,7 +68,8 @@ it('refuses oversized or out-of-scope failure selectors as a whole', async () =>
 const jestFailure =
   'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total';
 const vitestFailure = ' RUN  v5.1.2 /ws\n FAIL  a.test.ts > price\n Tests  1 failed (1)';
-const pytestFailure = 'FAILED test_a.py::test_a\n=== 1 failed in 0.1s ===';
+const pytestFailure =
+  '=== short test summary info ===\nFAILED test_a.py::test_a\n=== 1 failed in 0.1s ===';
 const phpFailure = '1) TestA::testA\nTests: 3, Assertions: 3, Failures: 1.';
 
 it.each([
@@ -235,4 +237,26 @@ it.each(['Deprecations', 'Notices'])('refuses PHPUnit %s beside a named failure'
     reason: expect.stringMatching(/deprecation|notice/i),
   });
   expect(run).not.toHaveBeenCalled();
+});
+
+it('ignores a passing test printed as FAILED in a pytest -rN log', async () => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: '=== 1 passed in 1s ===' }));
+  const log = 'FAILED x.py::test_ok\n=== 1 failed, 1 passed in 1s ===';
+  expect(
+    await rerunFailures('pytest', log, run, { checkTree, command: 'pytest -rN' }),
+  ).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/summary/i),
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('selects only the pytest IDs after the short summary header', async () => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: '=== 1 passed in 1s ===' }));
+  const log = 'FAILED x.py::test_ok\n' + pytestFailure;
+  expect(await rerunFailures('pytest', log, run, { checkTree })).toMatchObject({
+    ids: ['test_a.py::test_a'],
+    classification: 'flaky',
+  });
+  expect(run).toHaveBeenCalledWith({ args: ['test_a.py::test_a'], replaceFiles: true });
 });

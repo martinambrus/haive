@@ -731,7 +731,7 @@ describe('phase5VerifyStep.apply', () => {
       const red = {
         exitCode: 1,
         output:
-          'FAILED tests/test_total.py::test_total - assert 1 == 2\n=== 1 failed, 2 passed in 1s ===',
+          '=== short test summary info ===\nFAILED tests/test_total.py::test_total - assert 1 == 2\n=== 1 failed, 2 passed in 1s ===',
       };
       ddevExec
         .mockResolvedValueOnce(red)
@@ -769,7 +769,7 @@ describe('phase5VerifyStep.apply', () => {
     vi.mocked(readValidationSnapshot).mockResolvedValueOnce(null);
     ddevExec.mockResolvedValueOnce({
       exitCode: 1,
-      output: 'FAILED a.py::test_a\n=== 1 failed in 1s ===',
+      output: '=== short test summary info ===\nFAILED a.py::test_a\n=== 1 failed in 1s ===',
     });
     const out = await runApply(
       { test: buildVerifyCommand({ runner: 'pytest' }, true) },
@@ -788,7 +788,7 @@ describe('phase5VerifyStep.apply', () => {
     async (exitCode) => {
       ddevExec.mockResolvedValueOnce({
         exitCode,
-        output: 'FAILED a.py::test_a\n=== 1 failed in 1s ===',
+        output: '=== short test summary info ===\nFAILED a.py::test_a\n=== 1 failed in 1s ===',
       });
       const out = await runApply(
         { test: buildVerifyCommand({ runner: 'pytest' }, true) },
@@ -841,7 +841,8 @@ describe('phase5VerifyStep.apply', () => {
   it('failure rerun never treats output as shell syntax', async () => {
     ddevExec.mockResolvedValueOnce({
       exitCode: 1,
-      output: 'FAILED tests/test_total.py::test_x[$(touch-bad)] - boom\n=== 1 failed in 1s ===',
+      output:
+        '=== short test summary info ===\nFAILED tests/test_total.py::test_x[$(touch-bad)] - boom\n=== 1 failed in 1s ===',
     });
     const out = await runApply(
       { test: buildVerifyCommand({ runner: 'pytest' }, true) },

@@ -46,7 +46,10 @@ const complete = (ids: string[], failed: number) =>
 
 // Use the group's own framework. Only accept a complete failure summary, since
 // rerunning one visible failure from a clipped report could hide another.
-function selectFailures(framework: TestFramework, text: string): Selection | null {
+function selectFailures(
+  framework: TestFramework,
+  text: string,
+): Selection | { reason: string } | null {
   switch (framework) {
     case 'vitest': {
       const failed = (s: string) => count(s, /^ +Tests +([0-9]+) failed\b/m);
@@ -78,11 +81,15 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
     }
     case 'pytest': {
       const failed = (s: string) => count(s, /^=+ (\d+) failed\b/m);
-      const ids = names(text, /^FAILED (\S+)(?: - |$)/gm);
+      // With -rN a test can print a FAILED line even though pytest lists no IDs.
+      const header = /^=+ short test summary info =+ *$/m.exec(text);
+      if (!header) return { reason: 'pytest did not report a short test summary.' };
+      const summary = text.slice(header.index + header[0].length);
+      const ids = names(summary, /^FAILED (\S+)(?: - |$)/gm);
       // A node id is a path argument even when printed by a test. Keep it
       // relative and safe across both shells used by DDEV.
       if (
-        !complete(ids, failed(text)) ||
+        !complete(ids, failed(summary)) ||
         !ids.every(
           (id) => /^[\w.][\w./-]*\.py::\w+(?:::\w+)*$/.test(id) && !id.split('/').includes('..'),
         ) ||
@@ -271,6 +278,7 @@ export async function rerunFailures(
   if (framework === 'jest' && count(text, /^Test Suites: +(\d+) failed\b/m) !== 1)
     return inconclusive('Jest did not confirm exactly one failing suite.');
   const selection = selectFailures(framework, text);
+  if (selection && 'reason' in selection) return inconclusive(selection.reason);
   if (
     !selection ||
     selection.ids.length > limits.ids ||
