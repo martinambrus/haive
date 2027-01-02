@@ -145,15 +145,19 @@ T1064 moves every stored provider secret to a private environment entry on CLI r
 
 ### T1074 · Parked audit bundle: cancelled-task feedback
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · in review #2006 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2006 1b68cdcbc 00:57:39Z (install: web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T309 item 2 (the left-merge banner polls `/events` every 3 s forever for a cancel that never finishes), T309 item 3 (nothing in the web reads `cancel_finished`'s abandoned flag or reason, so an abandoned cleanup looks finished).
 
+Leftovers (found in review, not fixed; PRE-EXISTING): a capped cancel with no claim never records `cancel_finished` (minor).
+
 ### T1075 · Parked audit bundle: cross-task claim reporting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:02Z · in review #2007 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2007 c03314f7b 00:57:43Z (install: libs, then worker and web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T814 item "degradedNote shows the raw `DAG_HOST_BLOCKED_BY` marker" (render it as words), T814 item "a failed claims refetch keeps the last snapshot indefinitely" (show a stale marker).
+
+Leftovers (found in review, not fixed; PRE-EXISTING): other DAG markers still need record-and-continue; the claims staleness note shows only when claims exist; raw `task.errorMessage` in the task header and task list (minor).
 
 ### T1077 · Parked audit bundle: historical time and cost accounting
 
@@ -200,7 +204,7 @@ Members (their text stays in the parent blocks): T602 item 8 (the worktree claim
 
 ### T1083 · Parked audit bundle: checkout rebuild journal safety
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:11Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:11Z · in review #2018 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T602 item 3 (a non-recovery checkout rebuild never settles a pending project-state write intent, so the old checkout's journal can be stranded and block later project-state writes).
 
