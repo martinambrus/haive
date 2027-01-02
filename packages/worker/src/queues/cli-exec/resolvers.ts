@@ -421,6 +421,8 @@ export async function resolveMcpExtraFiles(
 ): Promise<McpResolution> {
   // Grok reads a shared task config. A sibling can register the server even after
   // this run clears its entries. Only a granted run gets the tool and private token.
+  // A Grok step summary does not come through here (exec-core.ts) and mounts no managed
+  // script, haive-rag included; that older gap is accepted, not widened by this server.
   const claimsScript = { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS };
   const sharedScript = async () =>
     providerName === 'grok' &&

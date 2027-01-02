@@ -521,8 +521,9 @@ and releases, always for Proceed (which reads no setting). No agent runs.
 
 `CLAIM_FACT_LIMITS` bounds each stored list to 160 paths of 1,024 JSON-encoded bytes each
 and 64 component names of 960 bytes each. A name too long is omitted whole. Each delivery
-has its own `matchesIncomplete` flag (migration `0274`). The source sees the event's flag
-and the number omitted at publication when known.
+has its own `matchesIncomplete` flag (migration `0274`): set when that receiver's own match
+was cut or when the source's claim list was truncated, never by another receiver's cut. The
+source sees the event's flag and the number omitted at publication when known.
 The writer inserts deliveries in batches of 64 in receiver order under the late lock bound.
 
 **Task history.** The owner-only, `no-store` route `GET /tasks/:id/claims/events` returns
@@ -539,7 +540,10 @@ the full MCP surface, a capable CLI, a signing key and `CROSS_TASK_ANNOUNCE_ENAB
 (default off, no admin control). The host stamps `claim_context` for implement and fix passes
 of 07, issue and review-fix coders in 06c, fixers in 07b and 08a, and worktree Retry with AI
 repairs of those steps. At launch the worker checks the grant again and supplies a private
-`claims-mcp` token for the exact task, step row and invocation.
+`claims-mcp` token for the exact task, step row and invocation. Grok reads one MCP config
+per task, so while announcements are on every Grok run of the task mounts the server script,
+which lists no tool and refuses calls without that run's token. A Grok step summary mounts
+no managed script at all, as before.
 
 `POST /claims-mcp/call` checks both switches and locks the invocation, step and task under
 the repository key. It checks the seat, generation, round, epoch, current step and tenure.
