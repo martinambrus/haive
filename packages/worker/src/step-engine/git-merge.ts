@@ -866,6 +866,7 @@ export interface FixerLeftovers {
 }
 
 export const MERGE_LEFTOVERS_DIR = '.haive/merge-leftovers';
+const FIXER_MERGE_CLOSED = 'the merge it was sent into is no longer open';
 /** Left beside an attempt's manifest once its event is written. */
 const REPORTED_MARK = 'reported';
 const GITLINK_MODE = '160000';
@@ -1117,7 +1118,7 @@ export async function relocateFixerChanges(
     (await revParse(dir, 'HEAD')) !== baseline.head ||
     (await revParse(dir, 'MERGE_HEAD')) !== baseline.mergeHead
   ) {
-    return nothingChecked('the merge it was sent into is no longer open');
+    return nothingChecked(FIXER_MERGE_CLOSED);
   }
   // No files have moved yet: an unknown owner must stop here, before a restore can create
   // worker-owned files that the sandbox cannot edit. Reads after a move remain conservative.
@@ -1402,6 +1403,10 @@ export async function recordFixerLeftovers(
   else await markReported();
 }
 
+export function uncheckedFixerWarning(reason = FIXER_MERGE_CLOSED): string {
+  return `Could not check what a merge fixer changed outside the conflicted files: ${codeLine(reason)}.`;
+}
+
 /** The step's warning. It names the task's folder rather than one attempt's, since every attempt
  *  adds its own. */
 export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers): string {
@@ -1412,12 +1417,7 @@ export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers)
       ? `An earlier move of a fixer's changes for this task stopped before it was reported; the manifest.json in ${shown}${more > 0 ? ` and ${more} more` : ''} names what it moved.`
       : '';
   if (leftovers.unchecked) {
-    return [
-      `Could not check what a merge fixer changed outside the conflicted files: ${codeLine(leftovers.unchecked)}.`,
-      interrupted,
-    ]
-      .filter(Boolean)
-      .join(' ');
+    return [uncheckedFixerWarning(leftovers.unchecked), interrupted].filter(Boolean).join(' ');
   }
   const folder = code(`${MERGE_LEFTOVERS_DIR}/${taskId}/`);
   const notes: string[] = interrupted ? [interrupted] : [];

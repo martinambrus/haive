@@ -1,4 +1,5 @@
 import path from 'node:path';
+import * as ownership from '../src/step-engine/step-ownership.js';
 import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { gitRun } from '../src/repo/git-exec.js';
@@ -71,6 +72,7 @@ async function retry(failure?: 'fetch' | 'rev-list') {
   };
   const row = { mergeResolveState: saved };
   const events = vi.fn();
+  const info = vi.spyOn(ctx.logger, 'info');
   claimFake.claims.set(local, { taskId: ctx.taskId, stepId: ctx.taskStepId, title: '' });
   Object.assign(ctx.db.query, {
     tasks: { findFirst: async () => ({ repositoryId: 'repo' }), findMany: async () => [] },
@@ -96,18 +98,16 @@ async function retry(failure?: 'fetch' | 'rev-list') {
       iteration: 0,
       previousIterations: [],
     });
-  return { local, apply, row, saved, events, ctx, detected };
+  return { local, apply, row, saved, events, ctx, detected, info };
 }
 
 it.each([
   ['release', 'merge', 'ff'],
   ['main', 'skip', 'skipped'],
 ])('aborts the open detected merge on Retry with %s and %s', async (base, action, strategy) => {
-  const { local, apply, row, saved, events } = await retry();
+  const { local, apply, row, saved, events, info } = await retry();
   if (action === 'merge') {
-    const fixBaseline = await merge.captureFixBaseline(local, async () => null);
-    expect(fixBaseline).toHaveProperty('mergeHead', saved.incomingSha);
-    Object.assign(saved, { phase: 'resolving', fixInvocationId: 'fixer', fixBaseline });
+    await startFixer(local, saved);
     await writeFileNoFollow(local, 'extra', 'outside the conflict');
   }
   // Another fetch can move the tracking ref while the old conflict stays open.
@@ -116,6 +116,10 @@ it.each([
   expect((await gitRun(local, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code).toBe(1);
   expect(await git(local, 'rev-parse', 'main')).toBe(saved.baseShaBefore);
   expect(await git(local, 'status', '--porcelain')).toBe('');
+  expect(info).toHaveBeenCalledWith(
+    { taskId: 't1', base: 'main', incomingSha: saved.incomingSha },
+    'sync base: merge aborted',
+  );
   expect(result.strategy).toBe(strategy);
   expect(result.reason).toMatch(/merge of origin\/main into main was aborted/i);
   if (action === 'skip') expect(result.reason).toContain('keep the local branch');
@@ -208,9 +212,7 @@ it('warns about discarding a resolution only for this step’s open merge', asyn
 
 it('reports a held index without attempting an abort', async () => {
   const { local, apply, saved, row, events } = await retry();
-  const fixBaseline = await merge.captureFixBaseline(local, async () => null);
-  expect(fixBaseline).toHaveProperty('mergeHead', saved.incomingSha);
-  Object.assign(saved, { phase: 'resolving', fixInvocationId: 'fixer', fixBaseline });
+  await startFixer(local, saved);
   const relocation = vi.spyOn(merge, 'relocateFixerChanges').mockResolvedValueOnce({
     indexHeld: 'index.lock',
     unchecked: 'index locked',
@@ -232,5 +234,32 @@ it('reports a held index without attempting an abort', async () => {
     );
   } finally {
     relocation.mockRestore();
+  }
+});
+
+async function startFixer(local: string, saved: { incomingSha: string }) {
+  const fixBaseline = await merge.captureFixBaseline(local, async () => null);
+  expect(fixBaseline).toHaveProperty('mergeHead', saved.incomingSha);
+  Object.assign(saved, { phase: 'resolving', fixInvocationId: 'fixer', fixBaseline });
+}
+
+it('warns when the merge ended by hand with a fixer baseline still recorded', async () => {
+  const { local, saved, apply, row, ctx } = await retry();
+  await startFixer(local, saved);
+  await git(local, 'merge', '--abort');
+  await writeFileNoFollow(local, 'file', 'new work');
+  const warning = vi.spyOn(ownership, 'appendStepWarning');
+  try {
+    await apply('main', 'skip');
+    expect(warning).toHaveBeenCalledWith(
+      expect.anything(),
+      ctx.taskStepId,
+      expect.stringMatching(/Could not check what a merge fixer changed.*no longer open/),
+    );
+    expect((await readFileNoFollow(local, 'file'))?.data.toString()).toBe('new work');
+    expect(row.mergeResolveState).toBeNull();
+    expect(claimFake.claims.has(local)).toBe(false);
+  } finally {
+    warning.mockRestore();
   }
 });

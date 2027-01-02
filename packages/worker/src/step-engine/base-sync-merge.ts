@@ -11,6 +11,7 @@ import {
   recordFixerLeftovers,
   relocateFixerChanges,
   revParse,
+  uncheckedFixerWarning,
 } from './git-merge.js';
 import { releaseMergeDir, withMergeDirSection } from './merge-dir-claim.js';
 import { recordedIncomingSha, resolverMergeRef } from './merge-landing.js';
@@ -94,7 +95,10 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
   const result = await withMergeDirSection(db, owner, async (tx) => {
     await lockRepositoryTasksKey(tx, repositoryId);
     const open = await revParse(mergeDir, 'MERGE_HEAD');
-    if (!open) return 'closed';
+    if (!open) {
+      if (fixBaseline) await appendStepWarning(tx, stepId, uncheckedFixerWarning());
+      return 'closed';
+    }
     const difference = await baseMergeMismatch(state, open);
     if (difference) throw foreignMerge(difference);
     if (!declined)
@@ -129,7 +133,10 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
       );
       return { ok: false };
     });
-    if (aborted.ok) return 'aborted';
+    if (aborted.ok) {
+      ctx.logger.info({ taskId, base: baseBranch, incomingSha: open }, 'sync base: merge aborted');
+      return 'aborted';
+    }
     await tx.insert(schema.taskEvents).values({
       taskId,
       taskStepId: stepId,
