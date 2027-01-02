@@ -1709,10 +1709,16 @@ async function resolveMergePhaseInMove(
 ): Promise<MergeResolved> {
   const spec = stepDef.mergeResolve!;
   const formValues = (current.formValues ?? {}) as Record<string, unknown>;
-  const worktreePath =
-    ((current.detectOutput ?? {}) as { worktreePath?: string | null }).worktreePath ?? null;
-  if (!spec.selectedMerge(formValues)) {
-    // keep / remove_only — no merge; apply handles the worktree.
+  const det = (current.detectOutput ?? {}) as {
+    worktreePath?: string | null;
+    branchName?: string | null;
+    baseBranch?: string | null;
+    parentBranch?: string | null;
+    landing?: { squash?: 'confirm' | 'resume' };
+  };
+  const worktreePath = det.worktreePath ?? null;
+  if (!spec.selectedMerge(formValues, det)) {
+    // Apply handles keep, remove_only and any base other than the one detection compared.
     return { resolved: true, current };
   }
 
@@ -1896,12 +1902,6 @@ async function resolveMergePhaseInMove(
       if (!refresh) retryUpdate = state;
     }
   }
-  const det = (current.detectOutput ?? {}) as {
-    branchName?: string | null;
-    baseBranch?: string | null;
-    parentBranch?: string | null;
-    landing?: { squash?: 'confirm' | 'resume' };
-  };
   // A conflict may have been committed by hand. A kept resolving state must
   // not reuse the squash choice from before that commit, even on an older
   // cleanup form that did not offer the checkbox. Only a tick on this form squashes:

@@ -190,6 +190,7 @@ export async function fetchOrigin(
   error: string | null;
   tip?: string;
   diagnostics?: { name?: string; code?: number | string };
+  credentialFailure?: ReturnType<typeof safeErrorDetails>;
 }> {
   let res;
   try {
@@ -207,7 +208,12 @@ export async function fetchOrigin(
           error: null,
           diagnostics: 'diagnostics' in res ? res.diagnostics : { code: res.code },
         }
-      : { ok: false, error: res.stderr.trim().slice(0, 500) };
+      : {
+          ok: false,
+          error: res.stderr.trim().slice(0, 500),
+          // A tracking fetch returns diagnostics only when loading the binding failed.
+          credentialFailure: 'diagnostics' in res ? res.diagnostics : undefined,
+        };
   if (landing) {
     // --verbose includes an already current tracking ref. Bind the proof to
     // this fetch's result even if another writer replaces that ref afterwards.
@@ -276,6 +282,24 @@ async function missingHistory(dir: string, local: string, incoming: string): Pro
   const shallow = await gitRun(dir, ['rev-parse', '--is-shallow-repository']);
   if (shallow.code !== 0 || shallow.stdout.trim() !== 'true') return false;
   return (await gitRun(dir, ['merge-base', local, incoming])).code === 1;
+}
+
+// A shallow boundary can make a fast-forward look divergent. Give the comparison
+// the same bounded deepen that a direct fetch would get after a refusal.
+export async function deepenTypedBase(
+  ctx: StepContext,
+  base: string,
+  repositoryId: string | null,
+): Promise<'unneeded' | 'deepened' | 'failed'> {
+  if (!(await missingHistory(ctx.repoPath, `refs/heads/${base}`, `refs/remotes/origin/${base}`)))
+    return 'unneeded';
+  try {
+    const res = await runBaseFetch(ctx, base, repositoryId, 'deepen');
+    return res.code === 0 ? 'deepened' : 'failed';
+  } catch (err) {
+    if (!(err instanceof OriginUrlError)) throw err;
+    return 'failed';
+  }
 }
 
 /** Fast-forward the checked-out base with its index and projections. Only 00a can

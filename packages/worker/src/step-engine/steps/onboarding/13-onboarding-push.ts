@@ -292,7 +292,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
   // <base> (pushAfterMerge, driven by formValues.pushBase). Mirrors 00a-sync-base's spec.
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
-    selectedMerge: (formValues) => formValues.pushBase === true,
+    selectedMerge: (formValues, _detected) => formValues.pushBase === true,
     buildFixPrompt: ({ featureBranch, guidance, incomingSha }) =>
       buildMergeFixPrompt(featureBranch, undefined, guidance, true, incomingSha),
     buildClarificationForm: ({ baseBranch, featureBranch, uncertainty, incomingSha }) => ({

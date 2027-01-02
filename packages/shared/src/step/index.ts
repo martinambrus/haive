@@ -574,7 +574,7 @@ export interface MergeResolveSpec {
   }): FormSchema;
   /** True when the submitted form values selected the merge path (so the phase
    *  runs). A non-merge action makes resolveMergePhase a no-op pass-through. */
-  selectedMerge(formValues: FormValues): boolean;
+  selectedMerge(formValues: FormValues, detected: { baseBranch?: string | null }): boolean;
   /** Whether this step's merge MAY be collapsed into one commit on the base branch
    *  (the resolver still honours the form's opt-out checkbox on top of this).
    *
