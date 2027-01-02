@@ -3229,7 +3229,7 @@ status: DONE 2026-12-18: merged and deployed (#1501, `667ebe491`; 4 review round
 
 Gate 3's "changed since gate 2" row (VL-P2) is computed in `detect` (`worker/src/step-engine/steps/workflow/10-gate-3-commit.ts` ~:306-322) and frozen into the parked `form_schema`; detect runs seconds after gate 2's apply, so a manual edit made while gate 3 waits for the person is not shown until a re-detect (Retry, insight page flip), although gate 3 stages everything at submit (plan `docs/plans/verification-lessons.md` F5). VL-P2 records the tree at gate-3 submit as observation data only. Decide whether submit re-compares and reopens the form with a notice (`ReopenStepFormError` pattern), which changes gate flow and belongs with the plan's open decisions D1/D5, or whether the form re-reads live.
 
-### T815 · Flaky tests: egress guard timing reads the wall clock (+6)
+### T815 · Flaky tests: egress guard timing reads the wall clock (+7)
 
 status: [parked: diminishing returns] 2026-12-25 (items 2, 6 and the wall-time entry, item 3 already parked: each flake was seen once, item 2 needs a sequence column migration, and the wall-time asserts run 0-22 ms against 1-2 s bounds; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open for items 2, 3, 6 and the wall-time entry; items 4, 5 and the 2026-12-24 enforcement entry done 2026-12-24 (#1629 `36a8f0e62`, tests only; a whole worker-suite run showed the old enforcement loop's timeout also failing the two tests after it, on `process.arch`, while the timed-out loop kept running) (item 1 done 2026-12-18, #1498 `fe0280569`: all 20 measurement sites read `performance.now()`; red check with a stepping-back `Date.now()` failed 2 of 483 before, 0 after) · kind: test · found: CTC-1 fix-2 full shared suite 2026-12-13 · priority: P4
 
@@ -3252,6 +3252,8 @@ Item 3 note (2026-12-24) [parked: diminishing returns]: the attempt-1 log of run
 Added 2026-12-22 (T873 driver, #1585), PRE-EXISTING, low: wall-time assertions against `docs/architecture/testing.md` in `packages/shared/test/normalize-content.test.ts` ~:38, `trim-glob-slashes.test.ts` ~:64, `logger-error-paths.test.ts` ~:82, `project-state-codec.test.ts` ~:156 and `packages/shared/src/project-state/settings.test.ts` ~:293. They take 0 to 22 ms against 1 to 2 s bounds, so they are unlikely to fail. Fix: bound CPU time or count work, as #1585 did for the redaction scan.
 
 Added 2026-12-24, PRE-EXISTING: `packages/worker/test/benchmark-enforcement.test.ts` ~:124 runs 23 measurements in one test under its own 10 s limit, half the worker default, and timed out in two loaded full runs (about 2 s alone). After a timeout it can write into the output of the next test. Fix: one test per field at the default limit.
+
+(+1, 2027-01-02, T1096 pre-PR full api run on a loaded machine) `packages/api/test/upgrade-auth.test.ts` ~:1121 "revocation resource teardown > destroys the VNC bridge TCP socket" saw 3 desktop connections where it expects 2; 108/108 three times alone. PRE-EXISTING, minor, seen once. Fix direction: wait for the fast-path probe's close before counting, or count only connections that reached the bridge.
 
 ### T814 · FNF[CTC-1] · cross-task claims slice 1 leftovers (+64)
 
