@@ -356,7 +356,10 @@ describe('ordering revival uses the same reservation for worker pickup and allow
     async (status) => {
       const t = setup({ type: 'plan_sequence', live: { type: 'plan_sequence', status } });
       expect(await t.revive()).toBe(false);
-      expect(await t.resume()).toBe(false);
+      await expect(t.resume()).rejects.toMatchObject({
+        name: 'RevivalBusy',
+        cause: { reason: 'live-plan-sequence', otherTaskId: OTHER },
+      });
       expect(t.task()).toMatchObject({ status: 'failed', allowanceAutoResumeCount: 0 });
       expect(t.events()).toEqual(
         expect.arrayContaining([
