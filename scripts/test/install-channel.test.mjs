@@ -64,7 +64,14 @@ case "$1" in
  create) [ "$FAIL_AT" != create ] || exit 1; echo unit-manifest; touch "$CASE_ROOT/container" ;;
  cp) [ "$FAIL_AT" != cp ] || exit 1; cp "$CASE_ROOT/manifest.json" "$3" ;;
  rm) [ "$FAIL_AT" != rm ] || exit 1; rm -f "$CASE_ROOT/container" ;;
- compose) case "$*" in *version*) echo 2.30.0 ;; esac ;;
+ compose)
+  for arg do
+    case "$arg" in
+      version) echo 2.30.0 ;;
+      pull|up)
+        printf '%s\\n' "$arg\${HAIVE_INSTALL_ID+ id}\${COMPOSE_PROJECT_NAME+ project}\${COMPOSE_ENV_FILES+ files}\${COMPOSE_DISABLE_ENV_FILE+ disable}" >> "$CASE_ROOT/boot-overrides" ;;
+    esac
+  done ;;
  volume) [ "$2" != inspect ] || exit 1 ;;
 esac
 exit 0
@@ -174,6 +181,7 @@ function fixture(
     source,
     installDir,
     start = false,
+    afterInstall = '',
     gpu = false,
     statics,
   } = {},
@@ -309,7 +317,7 @@ printf '%s' '${fixtureEntropy}' | cut -c "1-$(($3 * 2))"
     const wrapper = join(root, 'invoke.ps1');
     writeFileSync(
       wrapper,
-      `${file === script ? '' : `function docker { if ($args[0] -eq 'run') { [IO.File]::WriteAllText((Join-Path $env:CASE_ROOT 'helper-argv.json'), (ConvertTo-Json -InputObject @($args) -Compress -Depth 10)) }; & (Join-Path $env:CASE_ROOT 'bin/docker') @args }\n`}$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\nfunction Move-Item { param($LiteralPath,$Destination,[switch]$Force); if($env:FAIL_AT -eq 'credential-move' -and $LiteralPath -like '*/.docker/config.json'){ throw 'credential move failure' }; Microsoft.PowerShell.Management\\Move-Item @PSBoundParameters; if($env:FAIL_AT -eq 'credential-stop' -and $LiteralPath -like '*/.docker/config.json'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; if($env:FAIL_AT -eq 'unprotect-move'){ & chmod 755 (Split-Path $Destination); & chmod 644 $Destination } }\nfunction New-Item { param($ItemType,$Path,[switch]$Force); if($Path -like '*/snapshots' -and $env:FAIL_AT -in @('mkdir','pipeline-stop')) { if($env:FAIL_AT -eq 'pipeline-stop'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; throw 'post-verification mkdir failure' }; Microsoft.PowerShell.Management\\New-Item @PSBoundParameters }\nfunction Get-CimInstance { [pscustomobject]@{TotalPhysicalMemory=16GB} }\nfunction Get-Date { '2000-01-01T00:00:00Z' }\nfunction Invoke-RestMethod { param($Uri); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); [pscustomobject]@{tag_name='v9.9.9'} }\nfunction Invoke-WebRequest { param($Uri,$OutFile,[switch]$UseBasicParsing,$Method,$TimeoutSec); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); if($OutFile -and $Uri -like '*/release.json'){ Copy-Item (Join-Path $env:CASE_ROOT 'manifest.json') $OutFile; return }; if($OutFile -and $Uri -like '*/install/static/*'){ Copy-Item (Join-Path $env:CASE_ROOT ('static/' + $Uri.Split('/')[-1])) $OutFile -ErrorAction Stop; return }; if($OutFile){ if($env:FAIL_AT -eq 'bundle'){ throw 'bundle failure' }; if($OutFile -like '*docker-compose.run.yml' -and $env:FAIL_AT -ne 'old-bundle'){ [IO.File]::WriteAllText($OutFile, "services:\`n  mailpit:\`n    environment:\`n      MP_UI_AUTH: x\`n") } else { [IO.File]::WriteAllText($OutFile, "services: {}\`n") } } }\n& '${file.replaceAll("'", "''")}' ${args.map((x) => (/^--?(version|dir|install-id|installId|no-start|noStart|channel|channel-registry|registry-user|channelRegistry|registryUser|check|force|yes|ForceDrain)$/i.test(x) ? x : `'${x.replaceAll("'", "''")}'`)).join(' ')}\nexit $LASTEXITCODE\n`,
+      `${file === script ? '' : `function docker { if ($args[0] -eq 'run') { [IO.File]::WriteAllText((Join-Path $env:CASE_ROOT 'helper-argv.json'), (ConvertTo-Json -InputObject @($args) -Compress -Depth 10)) }; & (Join-Path $env:CASE_ROOT 'bin/docker') @args }\n`}$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\nfunction Move-Item { param($LiteralPath,$Destination,[switch]$Force); if($env:FAIL_AT -eq 'credential-move' -and $LiteralPath -like '*/.docker/config.json'){ throw 'credential move failure' }; Microsoft.PowerShell.Management\\Move-Item @PSBoundParameters; if($env:FAIL_AT -eq 'credential-stop' -and $LiteralPath -like '*/.docker/config.json'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; if($env:FAIL_AT -eq 'unprotect-move'){ & chmod 755 (Split-Path $Destination); & chmod 644 $Destination } }\nfunction New-Item { param($ItemType,$Path,[switch]$Force); if($Path -like '*/snapshots' -and $env:FAIL_AT -in @('mkdir','pipeline-stop')) { if($env:FAIL_AT -eq 'pipeline-stop'){ throw [System.Management.Automation.PipelineStoppedException]::new() }; throw 'post-verification mkdir failure' }; Microsoft.PowerShell.Management\\New-Item @PSBoundParameters }\nfunction Get-CimInstance { [pscustomobject]@{TotalPhysicalMemory=16GB} }\nfunction Get-Date { '2000-01-01T00:00:00Z' }\nfunction Invoke-RestMethod { param($Uri); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); [pscustomobject]@{tag_name='v9.9.9'} }\nfunction Invoke-WebRequest { param($Uri,$OutFile,[switch]$UseBasicParsing,$Method,$TimeoutSec); [IO.File]::AppendAllText((Join-Path $env:CASE_ROOT 'network-calls'), $Uri); if($OutFile -and $Uri -like '*/release.json'){ Copy-Item (Join-Path $env:CASE_ROOT 'manifest.json') $OutFile; return }; if($OutFile -and $Uri -like '*/install/static/*'){ Copy-Item (Join-Path $env:CASE_ROOT ('static/' + $Uri.Split('/')[-1])) $OutFile -ErrorAction Stop; return }; if($OutFile){ if($env:FAIL_AT -eq 'bundle'){ throw 'bundle failure' }; if($OutFile -like '*docker-compose.run.yml' -and $env:FAIL_AT -ne 'old-bundle'){ [IO.File]::WriteAllText($OutFile, "services:\`n  mailpit:\`n    environment:\`n      MP_UI_AUTH: x\`n") } else { [IO.File]::WriteAllText($OutFile, "services: {}\`n") } } }\n& '${file.replaceAll("'", "''")}' ${args.map((x) => (/^--?(version|dir|install-id|installId|no-start|noStart|channel|channel-registry|registry-user|channelRegistry|registryUser|check|force|yes|ForceDrain)$/i.test(x) ? x : `'${x.replaceAll("'", "''")}'`)).join(' ')}\n${file === script ? afterInstall : ''}\nexit $LASTEXITCODE\n`,
     );
     if (hostPwsh)
       return spawnSync('pwsh', ['-NoProfile', '-File', wrapper], {
@@ -338,6 +346,10 @@ printf '%s' '${fixtureEntropy}' | cut -c "1-$(($3 * 2))"
           'DOCKER_HOST',
           'DOCKER_CONTEXT',
           'HAIVE_REPO',
+          'HAIVE_INSTALL_ID',
+          'COMPOSE_PROJECT_NAME',
+          'COMPOSE_ENV_FILES',
+          'COMPOSE_DISABLE_ENV_FILE',
         ].includes(key),
       )
       .flatMap(([k, v]) => ['-e', `${k}=${v}`]);
@@ -1038,6 +1050,32 @@ command() (
       f.clean();
     }
   });
+  for (const publicInstall of [true, false])
+    check(`boot ignores shell identity and env-file overrides (public=${publicInstall})`, () => {
+      const overrides = {
+        HAIVE_INSTALL_ID: 'foreign',
+        COMPOSE_PROJECT_NAME: 'foreign_project',
+        COMPOSE_ENV_FILES: 'foreign.env',
+        COMPOSE_DISABLE_ENV_FILE: '1',
+      };
+      const f = fixture(lang, {
+        publicInstall,
+        start: true,
+        afterInstall: Object.entries(overrides)
+          .map(([key, value]) => `if ($env:${key} -cne '${value}') { exit 93 }`)
+          .join('\n'),
+      });
+      try {
+        Object.assign(f.env, overrides);
+        assert.equal(f.install().status, 0);
+        const env = readFileSync(join(f.dir, '.env'), 'utf8');
+        assert.match(env, /^HAIVE_INSTALL_ID=unit$/m);
+        assert.match(env, /^COMPOSE_PROJECT_NAME=unit$/m);
+        assert.equal(readFileSync(join(f.root, 'boot-overrides'), 'utf8'), 'pull\nup\n');
+      } finally {
+        f.clean();
+      }
+    });
   check('Mailpit summary warns when the release bundle has no login', () => {
     const f = fixture(lang, { start: true, fail: 'old-bundle' });
     try {

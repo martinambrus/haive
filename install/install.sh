@@ -1355,6 +1355,9 @@ if [ "$NO_START" -eq 1 ]; then
   exit 0
 fi
 
+# Both boot calls must use the .env for the install that passed the existing-data check.
+unset HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
+
 step "Pulling images (this is the slow part)"
 # A pull failure is FATAL and named. It used to be swallowed by `|| true`, which turned the single
 # most likely failure on a slow or flaky network — the step whose own banner calls it the slow part

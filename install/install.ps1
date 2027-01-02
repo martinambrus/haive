@@ -1153,31 +1153,49 @@ if ($NoStart) {
   exit 0
 }
 
-Write-Step "Pulling images (this is the slow part)"
-$pull = Invoke-Native docker @('compose','-f','docker-compose.yml','-f','docker-compose.run.yml','pull','--quiet')
-if ($pull.ExitCode -ne 0) {
-  Pop-Location
-  Die @"
+# Both boot calls must use the .env for the install that passed the existing-data check.
+# Restore the caller's environment even if the pull or start fails.
+$previousId = $env:HAIVE_INSTALL_ID
+$previousProject = $env:COMPOSE_PROJECT_NAME
+$previousEnvFiles = $env:COMPOSE_ENV_FILES
+$previousDisableEnvFile = $env:COMPOSE_DISABLE_ENV_FILE
+try {
+  $env:HAIVE_INSTALL_ID = $null
+  $env:COMPOSE_PROJECT_NAME = $null
+  $env:COMPOSE_ENV_FILES = $null
+  $env:COMPOSE_DISABLE_ENV_FILE = $null
+
+  Write-Step "Pulling images (this is the slow part)"
+  $pull = Invoke-Native docker @('compose','-f','docker-compose.yml','-f','docker-compose.run.yml','pull','--quiet')
+  if ($pull.ExitCode -ne 0) {
+    Pop-Location
+    Die @"
 could not pull the images.
        Check your network and that the release exists, then retry - the install itself is
        written and complete:
          cd $Dir; .\haive.ps1 up
 "@
-}
+  }
 
-Write-Step "Starting Haive"
-$up = Invoke-Native docker @('compose','-f','docker-compose.yml','-f','docker-compose.run.yml','up','-d') -Capture
-if ($up.ExitCode -ne 0) {
-  Write-Host $up.Output
-  Pop-Location
-  # The install directory is COMPLETE by now, so this is a retry rather than a reinstall.
-  Die @"
+  Write-Step "Starting Haive"
+  $up = Invoke-Native docker @('compose','-f','docker-compose.yml','-f','docker-compose.run.yml','up','-d') -Capture
+  if ($up.ExitCode -ne 0) {
+    Write-Host $up.Output
+    Pop-Location
+    # The install directory is COMPLETE by now, so this is a retry rather than a reinstall.
+    Die @"
 the stack did not start.
        The install is written and complete, so this is a retry, not a reinstall:
          cd $Dir; .\haive.ps1 up
        And to see why it failed:
          cd $Dir; .\haive.ps1 logs
 "@
+  }
+} finally {
+  $env:HAIVE_INSTALL_ID = $previousId
+  $env:COMPOSE_PROJECT_NAME = $previousProject
+  $env:COMPOSE_ENV_FILES = $previousEnvFiles
+  $env:COMPOSE_DISABLE_ENV_FILE = $previousDisableEnvFile
 }
 
 Write-Step "Waiting for the API"
