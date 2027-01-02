@@ -1,5 +1,6 @@
+import { DatabaseSync } from 'node:sqlite';
 import { drizzle } from 'drizzle-orm/pg-proxy';
-import type { DbTx } from '@haive/database';
+import { schema, type DbTx } from '@haive/database';
 import { expect, it } from 'vitest';
 import {
   boundFactSubjects,
@@ -8,10 +9,13 @@ import {
   matchFact,
   groupProceedEdges,
   publishClaimFact,
+  publishClaimProceed,
 } from '../src/task-claim-facts.js';
+import { liveClaims } from '../src/task-claim-live.js';
 
 const id = 'c03f120b-8098-470e-b055-2d7fe530d595';
 const before = {
+  released: false,
   claimedAt: '2026-01-01 00:00:00.000001',
   expectedFiles: ['a', 'b'],
   actualFiles: ['b'],
@@ -176,3 +180,102 @@ it('writes just one source and a sorted batch of matched subsets, then links the
     'visible',
   ]);
 });
+
+// Run the actual recipient predicates in memory. Capture the two inserts separately
+// because SQLite cannot fill PostgreSQL's per-column DEFAULT values.
+function publicationFixture(status: string, released: boolean) {
+  const store = new DatabaseSync(':memory:');
+  const tenure = '2026-01-01 00:00:00.000002';
+  store.exec(`
+    create table tasks (id, user_id, repository_id, type, status, title);
+    create table task_claims (task_id, repository_id, claimed_at, expected_files, actual_files,
+      expected_files_truncated, actual_files_truncated, component_ids);
+    create table task_claim_releases (repository_id, claimed_at);
+    create table task_claim_dependencies (waiter_task_id, repository_id, holder_task_id,
+      holder_claimed_at, state, overlap_files);
+    insert into task_claims values ('peer', 'repo', '${tenure}', '["a"]', '[]', 0, 0, '[]');
+    insert into task_claim_dependencies values ('peer', 'repo', 'source',
+      '${before.claimedAt}', 'unresolved', '["parked.ts"]');
+  `);
+  store
+    .prepare("insert into tasks values ('peer', 'other', 'repo', 'workflow', ?, 'Peer')")
+    .run(status);
+  if (released) store.prepare("insert into task_claim_releases values ('repo', ?)").run(tenure);
+  const events: unknown[][] = [];
+  const deliveries: unknown[][] = [];
+  const tx = drizzle(
+    async (query, params) => {
+      if (query.startsWith('insert into "task_claim_events"')) {
+        events.push(params);
+        return { rows: [['event']] };
+      }
+      if (query.startsWith('insert into "task_claim_event_deliveries"')) {
+        deliveries.push(params);
+        return { rows: [] };
+      }
+      const statement = store.prepare(query.replace(/\$\d+/g, '?'));
+      return { rows: statement.all(...params).map(Object.values) };
+    },
+    { schema },
+  ) as unknown as DbTx;
+  return { tx, tenure, events, deliveries, close: () => store.close() };
+}
+
+it.each([
+  { status: 'cancelled', released: false, receives: false },
+  { status: 'running', released: true, receives: false },
+  { status: 'waiting_user', released: false, receives: true },
+])(
+  'release addresses only live waiters even with unresolved parked edges ($status, released=$released)',
+  async ({ status, released, receives }) => {
+    const fixture = publicationFixture(status, released);
+    try {
+      const source = { ...before, taskId: 'source', userId: 'owner', componentIds: [] };
+      await publishClaimFact(
+        fixture.tx,
+        'repo',
+        source,
+        await liveClaims(fixture.tx, 'repo'),
+        [],
+        'ended_without_landing',
+      );
+      expect(fixture.events).toHaveLength(1);
+      expect(fixture.deliveries).toEqual(
+        receives
+          ? [['event', 'peer', fixture.tenure, '["a","parked.ts"]', '[]', false, 'visible']]
+          : [],
+      );
+    } finally {
+      fixture.close();
+    }
+  },
+);
+
+it.each([
+  { status: 'completed', released: false, rotated: false, receives: false },
+  { status: 'running', released: true, rotated: false, receives: false },
+  { status: 'running', released: false, rotated: true, receives: false },
+  { status: 'waiting_user', released: false, rotated: false, receives: true },
+])(
+  'Proceed addresses only the live holder tenure ($status, released=$released, rotated=$rotated)',
+  async ({ status, released, rotated, receives }) => {
+    const fixture = publicationFixture(status, released);
+    try {
+      await publishClaimProceed(fixture.tx, 'repo', 'source', 'owner', 'park', [
+        {
+          repositoryId: 'repo',
+          holderTaskId: 'peer',
+          holderClaimedAt: rotated ? before.claimedAt : fixture.tenure,
+          overlapFiles: ['a'],
+        },
+      ]);
+      expect(fixture.events).toHaveLength(1);
+      expect(fixture.events[0]).toContain('proceeded:repo:park');
+      expect(fixture.deliveries).toEqual(
+        receives ? [['event', 'peer', fixture.tenure, '["a"]', '[]', false, 'visible']] : [],
+      );
+    } finally {
+      fixture.close();
+    }
+  },
+);

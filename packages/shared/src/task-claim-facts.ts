@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, not, sql } from 'drizzle-orm';
 import { canonicalUuid, schema, type DbTx } from '@haive/database';
+import { claimReleased, liveClaimFilter } from './task-claim-live.js';
 import { CLAIM_COMPONENT_ID, claimOverlap, normalizeClaimPaths } from './task-claim-paths.js';
 
 type Claim = typeof schema.taskClaims.$inferSelect;
@@ -190,27 +191,33 @@ export async function publishClaimProceed(
     ),
     columns: { claimedAt: true },
   });
-  const holders = new Map<string, string>();
+  const holders = new Map<string, Party>();
   for (let i = 0; i < grouped.length; i += INSERT_BATCH) {
     const rows = await tx
-      .select({ id: schema.tasks.id, userId: schema.tasks.userId })
-      .from(schema.tasks)
+      .select({
+        taskId: schema.tasks.id,
+        userId: schema.tasks.userId,
+        claimedAt: schema.taskClaims.claimedAt,
+      })
+      .from(schema.taskClaims)
+      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskClaims.taskId))
       .where(
         and(
-          eq(schema.tasks.repositoryId, repositoryId),
+          liveClaimFilter(repositoryId),
+          not(claimReleased),
           inArray(
             schema.tasks.id,
             grouped.slice(i, i + INSERT_BATCH).map((g) => g.taskId),
           ),
         ),
       );
-    for (const row of rows) holders.set(row.id, row.userId);
+    for (const row of rows) holders.set(row.taskId, row);
   }
   const addresses: Address[] = [];
   for (const group of grouped) {
-    const owner = holders.get(group.taskId);
-    if (owner && group.taskId !== taskId)
-      addresses.push({ ...group, userId: owner, componentIds: [] });
+    const holder = holders.get(group.taskId);
+    if (holder?.claimedAt === group.claimedAt && group.taskId !== taskId)
+      addresses.push({ ...holder, paths: group.paths, componentIds: [] });
   }
   await publish(
     tx,
@@ -287,7 +294,7 @@ export async function publishClaimFact(
   tx: DbTx,
   repositoryId: string,
   source: Party & Snapshot,
-  peers: (Party & Snapshot)[],
+  peers: (Party & Snapshot & { released: boolean })[],
   hotspots: string[],
   change: ReturnType<typeof claimChange> | 'landed' | 'ended_without_landing',
 ) {
@@ -308,34 +315,14 @@ export async function publishClaimFact(
       );
     for (const row of rows) names.set(row.id, row.title);
   }
-  const recipients = new Map<string, Address>();
-  for (const peer of peers) {
-    if (peer.taskId === source.taskId) continue;
-    const match = matchFact(subjects, peer, hotspots, names);
-    if (match.paths.length || match.componentIds.length)
-      recipients.set(peer.taskId, { ...peer, ...match });
-  }
+  // An unresolved edge can outlive a cancelled park. Only the live peer query
+  // can supply the receiving task and tenure, even when its scope has moved.
+  const waiterPaths = new Map<string, string[]>();
   if (release) {
     const edge = schema.taskClaimDependencies;
     const waiters = await tx
-      .select({
-        taskId: edge.waiterTaskId,
-        userId: schema.tasks.userId,
-        claimedAt: schema.taskClaims.claimedAt,
-        paths: edge.overlapFiles,
-      })
+      .select({ taskId: edge.waiterTaskId, paths: edge.overlapFiles })
       .from(edge)
-      .innerJoin(
-        schema.tasks,
-        and(eq(schema.tasks.id, edge.waiterTaskId), eq(schema.tasks.repositoryId, repositoryId)),
-      )
-      .innerJoin(
-        schema.taskClaims,
-        and(
-          eq(schema.taskClaims.taskId, edge.waiterTaskId),
-          eq(schema.taskClaims.repositoryId, repositoryId),
-        ),
-      )
       .where(
         and(
           eq(edge.repositoryId, repositoryId),
@@ -345,13 +332,20 @@ export async function publishClaimFact(
         ),
       );
     for (const waiter of waiters) {
-      const existing = recipients.get(waiter.taskId);
-      if (existing) existing.paths.push(...waiter.paths);
-      else recipients.set(waiter.taskId, { ...waiter, componentIds: [] });
+      const paths = waiterPaths.get(waiter.taskId) ?? [];
+      paths.push(...waiter.paths);
+      waiterPaths.set(waiter.taskId, paths);
     }
-    for (const address of recipients.values()) address.paths = normalizeClaimPaths(address.paths);
   }
-  const addresses = [...recipients.values()];
+  const addresses: Address[] = [];
+  for (const peer of peers) {
+    if (peer.taskId === source.taskId || peer.released) continue;
+    const match = matchFact(subjects, peer, hotspots, names);
+    const paths = waiterPaths.get(peer.taskId);
+    if (paths) match.paths = normalizeClaimPaths([...match.paths, ...paths]);
+    if (paths || match.paths.length || match.componentIds.length)
+      addresses.push({ ...peer, ...match });
+  }
   await publish(
     tx,
     repositoryId,

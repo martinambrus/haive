@@ -1222,6 +1222,12 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
       title: 'Second',
       status: 'running',
     });
+    await db.insert(schema.taskClaims).values({
+      taskId: other,
+      repositoryId: repo,
+      claimedAt: '2026-01-01 00:00:00.000002',
+      expectedFiles: ['second.ts'],
+    });
     await db.insert(schema.taskClaimDependencies).values({
       waiterTaskId: taskId,
       planningGeneration: generation,

@@ -201,6 +201,37 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     ]);
     expect(await releases(id)).toHaveLength(1);
   });
+  it('keeps release history without delivering to a cancelled waiter or a released tenure', async () => {
+    const holder = await task(),
+      cancelled = await task(),
+      released = await task();
+    const tenure = (await claim(holder)).claimedAt;
+    await db.insert(schema.taskClaimDependencies).values(
+      [cancelled, released].map((waiterTaskId) => ({
+        waiterTaskId,
+        planningGeneration: randomUUID(),
+        unitKind: 'single' as const,
+        unitKey: 'spec',
+        repositoryId: repo,
+        holderTaskId: holder,
+        holderClaimedAt: tenure,
+        overlapFiles: ['a.ts'],
+      })),
+    );
+    await end(cancelled, 'cancelled');
+    await end(released, 'failed');
+    expect(await claims.recordTaskClaimRelease(db, released)).toBe(true);
+    enabled = false;
+    await revive(released);
+    enabled = true;
+    await assertEnding(holder);
+    const release = (await facts(holder))[1]!;
+    expect(
+      await db.query.taskClaimEventDeliveries.findMany({
+        where: eq(schema.taskClaimEventDeliveries.eventId, release.id),
+      }),
+    ).toEqual([]);
+  });
   it('rolls back the ledger on publication failure and reconciles exact waiters after scope moves', async () => {
     const id = await task(),
       waiter = await task(),
