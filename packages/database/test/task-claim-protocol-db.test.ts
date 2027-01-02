@@ -329,11 +329,21 @@ describe.skipIf(!url)('durable task claim protocol (real PostgreSQL)', () => {
       cause: { code: '23505', constraint_name: 'task_claim_events_publication_key' },
     });
     const [first] = await address(event!.id);
+    expect(first!.matchesIncomplete).toBe(false);
+    await db
+      .update(deliveries)
+      .set({ matchesIncomplete: true })
+      .where(eq(deliveries.eventId, event!.id));
     expect(first!.receiverClaimedAt).toBe(laterTenure);
     await expect(address(event!.id)).rejects.toMatchObject({
       cause: { code: '23505', constraint_name: 'task_claim_event_deliveries_pk' },
     });
-    await address(event!.id, otherHolder);
+    expect((await address(event!.id, otherHolder))[0]!.matchesIncomplete).toBe(false);
+    expect(
+      (await db.select().from(deliveries).where(eq(deliveries.receiverTaskId, holder))).find(
+        (row) => row.eventId === event!.id,
+      )?.matchesIncomplete,
+    ).toBe(true);
     const [next] = await publish({ publicationKey: randomUUID() });
     const [second] = await address(next!.id);
     expect(second!.orderKey).toBeGreaterThan(first!.orderKey);

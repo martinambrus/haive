@@ -1642,6 +1642,8 @@ with it.
   A failed optional add lets the run continue. The worker warns the step and logs the server
   names with the invocation id. The prompt was built before registration.
   If the helper cannot confirm registration, the run still fails with the general cause.
+  The managed `haive-claims` server has a separate grant and publication budget
+  ([Cross-task claims](cross-task-claims.md#slice-4-announcements-publication)).
 
 - **Start gate** (api). `assertCustomToolsUsable` (`lib/custom-tools-start-check.ts`) runs in
   `markQueuedForStart`, so every first Start (create-and-start, the Start action, a plan-link spawn, a

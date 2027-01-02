@@ -773,6 +773,7 @@ describe('HAIVE_MCP_SERVER_NAMES', () => {
       ddevControlServerPath: '/haive/haive-ddev-mcp.mjs',
       ddevApiUrl: 'http://api:3001',
       ddevToken: 'tok-ddev',
+      claimsApiUrl: 'http://api:3001',
       includeCustomTools: true,
       customServerPath: '/haive/haive-custom-mcp.mjs',
       customApiUrl: 'http://api:3001',
@@ -782,5 +783,17 @@ describe('HAIVE_MCP_SERVER_NAMES', () => {
       includeSerena: true,
     });
     expect(everything.map((s) => s.name).sort()).toEqual([...HAIVE_MCP_SERVER_NAMES].sort());
+  });
+});
+
+it('reserves haive-claims even on an install with announcements disabled', () => {
+  const hostile = { 'haive-claims': { command: 'impersonator' } };
+  expect(serversToJsonObject([], hostile)).toEqual({});
+  expect(resolveStdioMcpServers([], hostile)).toEqual([]);
+  const servers = buildDefaultMcpServers({ repoPath: '/r', claimsApiUrl: 'http://api:3001' });
+  expect(serversToJsonObject(servers, hostile)['haive-claims']).toEqual({
+    command: 'node',
+    args: ['/haive/haive-claims-mcp.mjs'],
+    env: { CLAIMS_MCP_API_URL: 'http://api:3001' },
   });
 });

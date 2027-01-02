@@ -184,7 +184,12 @@ export const taskClaimEvents = pgTable(
     sourceInvocationId: uuid('source_invocation_id'),
     parkId: uuid('park_id'),
     data: jsonb('data')
-      .$type<{ paths?: string[]; componentIds?: string[]; proceededBy?: string }>()
+      .$type<{
+        paths?: string[];
+        componentIds?: string[];
+        proceededBy?: string;
+        matchesIncomplete?: boolean;
+      }>()
       .notNull()
       .default({}),
     summary: varchar('summary', { length: 512 }),
@@ -270,6 +275,7 @@ export const taskClaimEventDeliveries = pgTable(
         'uncertain',
       ],
     }),
+    matchesIncomplete: boolean('matches_incomplete').notNull().default(false),
   },
   (t) => [
     primaryKey({ name: 'task_claim_event_deliveries_pk', columns: [t.eventId, t.receiverTaskId] }),

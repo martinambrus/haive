@@ -1,6 +1,6 @@
 import type { TaskClaimView, TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   createDatabase,
@@ -11,6 +11,7 @@ import {
 } from '@haive/database';
 import { Hono } from 'hono';
 import {
+  claimDispatchContext,
   withTaskClaimRevival,
   writeTaskClaim,
   refreshTaskClaim,
@@ -52,6 +53,8 @@ vi.mock('../src/queues.js', () => ({
   }),
 }));
 import { readClaimHistory, CLAIM_HISTORY_PAGE_SIZE } from '../src/lib/task-claim-history.js';
+import { signTaskToken } from '@haive/shared/task-token';
+import { claimsMcpRoutes } from '../src/routes/claims-mcp.js';
 import { taskClaimRoutes } from '../src/routes/tasks/claims.js';
 
 describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
@@ -757,6 +760,304 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     expect((await readClaimHistory(db, second, owner, head.nextCursor!)).items).toEqual([]);
     expect((await app.request(`/${first}/claims/events?cursor=bad`)).status).toBe(400);
   });
+  describe('authenticated publication', () => {
+    const api = new Hono<AppEnv>().route('/claims-mcp', claimsMcpRoutes);
+    const secret = 'cd'.repeat(32);
+    let enabled = true;
+    beforeEach(() => {
+      vi.stubEnv('CONFIG_ENCRYPTION_KEY', secret);
+      enabled = true;
+      vi.spyOn(configService, 'getFresh').mockImplementation(async () => String(enabled));
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.mocked(configService.getFresh).mockRestore();
+    });
+    async function sender() {
+      const taskId = await task(),
+        taskStepId = randomUUID(),
+        plan = randomUUID();
+      const stepId = '06c-dag-execute';
+      await db
+        .update(schema.tasks)
+        .set({ currentStepId: stepId })
+        .where(eq(schema.tasks.id, taskId));
+      await db.insert(schema.taskSteps).values({
+        id: taskStepId,
+        taskId,
+        stepId,
+        stepIndex: 6.3,
+        title: 'DAG',
+        status: 'waiting_cli',
+      });
+      await db.insert(schema.taskDagPlans).values({ id: plan, taskId, taskStepId, mode: 'dag' });
+      await claim(taskId, ['a', 'b', 'alone', 'Cargo.lock'], [component]);
+      const stamp = await claimDispatchContext(db, taskId, repo, {
+        stepId,
+        seat: 'issue',
+        epoch: 0,
+        stepGeneration: 0,
+        userId: owner,
+      });
+      expect(stamp).toBeTruthy();
+      async function coder() {
+        const cliInvocationId = randomUUID();
+        await db.insert(schema.cliInvocations).values({
+          id: cliInvocationId,
+          taskId,
+          taskStepId,
+          mode: 'dag_parallel',
+          prompt: 'test',
+          startedAt: new Date(),
+          claimContext: stamp,
+        });
+        const [issue] = await db
+          .insert(schema.taskDagIssues)
+          .values({
+            taskId,
+            dagPlanId: plan,
+            level: 0,
+            title: 'code',
+            issueKey: cliInvocationId,
+            cliInvocationId,
+            outcome: 'running',
+          })
+          .returning();
+        const token = signTaskToken(
+          { aud: 'claims-mcp', taskId, taskStepId, cliInvocationId },
+          secret,
+        );
+        const post = (summary: string, patch: Record<string, unknown> = {}) =>
+          api.request('/claims-mcp/call', {
+            method: 'POST',
+            headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+            body: JSON.stringify({
+              tool: 'announce',
+              arguments: { summary, kind: 'rename', paths: ['alone'], componentIds: [], ...patch },
+            }),
+          });
+        return { post, cliInvocationId, issueId: issue!.id };
+      }
+      const events = () =>
+        db.query.taskClaimEvents.findMany({
+          where: and(
+            eq(schema.taskClaimEvents.sourceTaskId, taskId),
+            eq(schema.taskClaimEvents.kind, 'announce'),
+          ),
+        });
+      return {
+        taskId,
+        taskStepId,
+        stamp: stamp!,
+        events,
+        first: await coder(),
+        second: await coder(),
+      };
+    }
+    it('accepts a review-fix sender linked to a running coder', async () => {
+      const { first, taskId, stamp } = await sender();
+      await db
+        .update(schema.cliInvocations)
+        .set({ claimContext: { ...stamp, seat: 'review-fix' } })
+        .where(eq(schema.cliInvocations.id, first.cliInvocationId));
+      await db
+        .update(schema.taskDagIssues)
+        .set({ cliInvocationId: null, outcome: 'completed' })
+        .where(eq(schema.taskDagIssues.id, first.issueId));
+      await db.insert(schema.dagAgentRuns).values({
+        taskId,
+        dagIssueId: first.issueId,
+        cliInvocationId: first.cliInvocationId,
+        role: 'coder',
+        iteration: 1,
+        status: 'running',
+        startedAt: new Date(),
+      });
+      expect((await first.post('review fix')).status).toBe(200);
+    });
+
+    it('accepts the repair sender named by Retry with AI', async () => {
+      const { first, taskId, taskStepId, stamp } = await sender();
+      const stepId = '07-phase-2-implement';
+      await db
+        .update(schema.tasks)
+        .set({ currentStepId: stepId })
+        .where(eq(schema.tasks.id, taskId));
+      await db
+        .update(schema.taskSteps)
+        .set({
+          stepId,
+          aiFixContext: {
+            priorError: 'failed',
+            priorOutput: '',
+            invocationId: first.cliInvocationId,
+          },
+        })
+        .where(eq(schema.taskSteps.id, taskStepId));
+      await db
+        .update(schema.cliInvocations)
+        .set({ mode: 'cli', claimContext: { ...stamp, seat: 'repair' } })
+        .where(eq(schema.cliInvocations.id, first.cliInvocationId));
+      expect((await first.post('repair')).status).toBe(200);
+    });
+
+    it('serializes the last slot across coders, charges zero hits, and replays after scrubbing', async () => {
+      const { first, second, events } = await sender();
+      for (let i = 0; i < 7; i++) expect((await first.post('change ' + i)).status).toBe(200);
+      // Neither request can spend the last slot until both are queued on this repository's key.
+      let requests!: Promise<Response[]>;
+      const waiters = await db.transaction(async (tx) => {
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(hashtextextended(${taskClaimsLockKey(repo)}, 0))`,
+        );
+        requests = Promise.all([first.post('left'), second.post('right')]);
+        const deadline = Date.now() + CLAIM_WRITE_LIMITS.repositoryLockMs;
+        do {
+          const [row] = await tx.execute<{ count: number }>(sql`
+            select count(distinct waiting.pid)::int as count
+            from pg_locks held
+            join pg_locks waiting using (locktype, database, classid, objid, objsubid)
+            where held.pid = pg_backend_pid() and held.granted and held.locktype = 'advisory'
+              and not waiting.granted
+          `);
+          if (row!.count === 2) return row!.count;
+        } while (Date.now() < deadline);
+        return 0;
+      });
+      const results = await requests;
+      expect(waiters).toBe(2);
+      expect(results.map((r) => r.status).sort()).toEqual([200, 429]);
+      const rows = await events();
+      expect(rows).toHaveLength(8);
+      for (const row of rows)
+        expect(
+          await db.query.taskClaimEventDeliveries.findMany({
+            where: eq(schema.taskClaimEventDeliveries.eventId, row.id),
+          }),
+        ).toEqual([]);
+      const old = rows.find((row) => row.summary === 'change 0')!;
+      await db
+        .update(schema.taskClaimEvents)
+        .set({ summary: null, summaryScrubbedAt: '2027-01-02 00:00:00' })
+        .where(eq(schema.taskClaimEvents.id, old.id));
+      expect(await (await second.post('change 0', { paths: ['alone', './alone'] })).json()).toEqual(
+        { text: 'Accepted.' },
+      );
+      expect(await events()).toHaveLength(8);
+    });
+    it('addresses either direction and component-only peers once without foreign prose', async () => {
+      const earlier = await task(foreign);
+      await claim(earlier, ['b', 'Cargo.lock']);
+      const { first, events } = await sender();
+      const later = await task(),
+        hot = await task();
+      await claim(later, [], [component]);
+      await claim(hot, ['Cargo.lock']);
+      const result = await first.post('PRIVATE CANARY', {
+        paths: ['a', 'b'],
+        componentIds: [component],
+      });
+      expect(await result.json()).toEqual({ text: 'Accepted.' });
+      const [event] = await events();
+      const copies = await db.query.taskClaimEventDeliveries.findMany({
+        where: eq(schema.taskClaimEventDeliveries.eventId, event!.id),
+      });
+      expect(copies).toHaveLength(2);
+      expect(copies).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            state: 'pending',
+            receiverTaskId: earlier,
+            matchedPaths: ['b'],
+            componentNames: [],
+            sameOwnerAtSend: false,
+          }),
+          expect.objectContaining({
+            state: 'pending',
+            receiverTaskId: later,
+            matchedPaths: [],
+            componentNames: ['Shared component'],
+          }),
+        ]),
+      );
+      // Delivery rows carry a bigint order key, which JSON.stringify refuses.
+      const text = JSON.stringify(
+        [copies, await readClaimHistory(db, earlier, foreign)],
+        (_k, v) => (typeof v === 'bigint' ? v.toString() : v),
+      );
+      expect(text).not.toContain('PRIVATE CANARY');
+    });
+    it('rolls back the source if the pending insert fails', async () => {
+      const { first, events } = await sender();
+      await claim(await task(), ['alone']);
+      await db.execute(
+        sql`alter table task_claim_event_deliveries add constraint test_refuse_pending check(state <> 'pending') not valid`,
+      );
+      try {
+        expect((await first.post('atomic')).status).toBe(503);
+        expect(await events()).toEqual([]);
+      } finally {
+        await db.execute(
+          sql`alter table task_claim_event_deliveries drop constraint test_refuse_pending`,
+        );
+      }
+      expect((await first.post('atomic')).status).toBe(200);
+    });
+    it('refuses direct calls with changed authority even when the bearer still verifies', async () => {
+      const { first, taskId, taskStepId, stamp, events } = await sender();
+      const inv = schema.cliInvocations;
+      const send = () => first.post('rejected');
+      enabled = false;
+      expect((await send()).status).toBe(403);
+      enabled = true;
+      for (const patch of [
+        { paths: ['Cargo.lock'] },
+        { paths: ['unclaimed'] },
+        { componentIds: [randomUUID()] },
+        { replyTo: taskId },
+        { role: 'coder' },
+      ])
+        expect((await first.post('rejected', patch)).status).toBe(400);
+      for (const claimContext of [
+        null,
+        { ...stamp, inboundExposed: true },
+        { ...stamp, seat: 'review-fix' },
+        { ...stamp, epoch: 1 },
+        { ...stamp, stepGeneration: 1 },
+        { ...stamp, claimedAt: stamp.claimedAt + '1' },
+      ]) {
+        await db.update(inv).set({ claimContext }).where(eq(inv.id, first.cliInvocationId));
+        expect((await send()).status).toBe(403);
+      }
+      await db.update(inv).set({ claimContext: stamp }).where(eq(inv.id, first.cliInvocationId));
+      for (const state of [
+        { deadAt: new Date() },
+        { currentRound: 1 },
+        { currentStepId: 'stale' },
+        { status: 'failed' as const },
+      ]) {
+        await db.update(schema.tasks).set(state).where(eq(schema.tasks.id, taskId));
+        expect((await send()).status).toBe(403);
+        await db
+          .update(schema.tasks)
+          .set({
+            deadAt: null,
+            currentRound: 0,
+            currentStepId: '06c-dag-execute',
+            status: 'running',
+          })
+          .where(eq(schema.tasks.id, taskId));
+      }
+      await db
+        .update(schema.taskDagIssues)
+        .set({ cliInvocationId: null })
+        .where(eq(schema.taskDagIssues.id, first.issueId));
+      expect((await send()).status).toBe(403);
+      await db.update(inv).set({ endedAt: new Date() }).where(eq(inv.taskStepId, taskStepId));
+      expect((await send()).status).toBe(401);
+      expect(await events()).toEqual([]);
+    });
+  });
   it('refuses another user reading the target task', async () => {
     const id = await task(foreign);
     expect((await app.request(`/${id}/claims`)).status).toBe(404);
@@ -1255,6 +1556,7 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
         receiverTaskId: other,
         receiverClaimedAt: '2026-01-01 00:00:00.000002',
         matchedPaths: ['second.ts'],
+        matchesIncomplete: true,
         sameOwnerAtSend: true,
         state: 'visible',
       }),
@@ -1264,6 +1566,7 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
         receiverTaskId: holder,
         receiverClaimedAt: '2026-01-01 00:00:00.000001',
         matchedPaths: ['shared.ts'],
+        matchesIncomplete: false,
         sameOwnerAtSend: false,
         state: 'visible',
       }),

@@ -1,3 +1,10 @@
+import { announcementsEnabled, announcementTool, canMountClaims } from '@haive/shared/task-claims';
+import {
+  CLAIMS_MCP_SERVER_JS,
+  CLAIMS_MCP_SERVER_PATH,
+  CLAIMS_MCP_TOKEN_PATH,
+  CLAIMS_MCP_TOOLS_PATH,
+} from '../../sandbox/claims-mcp-server.js';
 import { appendInvocationStepWarning } from '../../step-engine/step-ownership.js';
 import { codexMcpInventory } from '../../sandbox/codex-mcp.js';
 import { enqueueClaimParkPoll } from '@haive/shared/task-claims';
@@ -348,16 +355,12 @@ const integrationsUnwired = (cause: string): Error =>
   );
 
 /** The haive-integrations script and this run's token as sandbox files; null for a run whose invocation carries no stamp, and throws when a stamped one cannot be wired. */
-async function resolveIntegrationsFiles(
-  db: Database,
+function resolveIntegrationsFiles(
+  integrations: unknown,
   taskId: string,
   run: Pick<CustomRun, 'invocationId' | 'taskStepId' | 'timeoutMs'>,
-): Promise<SandboxExtraFile[] | null> {
-  const invocation = await db.query.cliInvocations.findFirst({
-    where: eq(schema.cliInvocations.id, run.invocationId),
-    columns: { integrations: true },
-  });
-  if (parseIntegrationBindings(invocation?.integrations).length === 0) return null;
+): SandboxExtraFile[] | null {
+  if (parseIntegrationBindings(integrations).length === 0) return null;
   const secret = process.env.CONFIG_ENCRYPTION_KEY;
   if (!secret) {
     throw integrationsUnwired(
@@ -416,6 +419,20 @@ export async function resolveMcpExtraFiles(
   selectedProvider?: CliProviderRecord,
   runner: DockerRunner = defaultDockerRunner,
 ): Promise<McpResolution> {
+  // Grok reads a shared task config. A sibling can register the server even after
+  // this run clears its entries. Only a granted run gets the tool and private token.
+  // A Grok step summary does not come through here (exec-core.ts) and mounts no managed
+  // script, haive-rag included; that older gap is accepted, not widened by this server.
+  const claimsScript = { containerPath: CLAIMS_MCP_SERVER_PATH, content: CLAIMS_MCP_SERVER_JS };
+  const sharedScript = async () =>
+    providerName === 'grok' &&
+    (await announcementsEnabled({
+      taskId,
+      taskStepId: run?.taskStepId ?? undefined,
+      cliInvocationId: run?.invocationId,
+    }))
+      ? [claimsScript]
+      : [];
   const empty: McpResolution = {
     files: [],
     extraArgs: [],
@@ -424,7 +441,7 @@ export async function resolveMcpExtraFiles(
   if (profile === 'none') {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
     await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
-    return empty;
+    return { ...empty, files: await sharedScript() };
   }
   const ragOnly = profile === 'rag_only' || workspaceKind === 'snapshot';
 
@@ -439,8 +456,51 @@ export async function resolveMcpExtraFiles(
   );
   const customFiles =
     run && surface.custom ? await resolveCustomFiles(db, taskId, run, surface.custom) : null;
+  const invocation =
+    run && !ragOnly
+      ? await db.query.cliInvocations.findFirst({
+          where: eq(schema.cliInvocations.id, run.invocationId),
+          columns: { integrations: true, claimContext: true },
+        })
+      : undefined;
   const integrationsFiles =
-    run && !ragOnly ? await resolveIntegrationsFiles(db, taskId, run) : null;
+    run && !ragOnly ? resolveIntegrationsFiles(invocation?.integrations, taskId, run) : null;
+  const secret = process.env.CONFIG_ENCRYPTION_KEY;
+  const caller = run?.taskStepId
+    ? { taskId, taskStepId: run.taskStepId, cliInvocationId: run.invocationId }
+    : null;
+  const claimsFiles: SandboxExtraFile[] = [];
+  if (
+    invocation?.claimContext &&
+    caller &&
+    secret &&
+    hasRepo &&
+    (workspaceKind === 'worktree' || workspaceKind === 'repository') &&
+    cliAdapterRegistry.has(providerName) &&
+    cliAdapterRegistry.get(providerName).supportsMcp &&
+    (await canMountClaims(db, caller, invocation.claimContext, hasWorktree))
+  ) {
+    // Sign only at launch. A file inventory can be serialized without carrying the bearer.
+    claimsFiles.push(
+      claimsScript,
+      { containerPath: CLAIMS_MCP_TOOLS_PATH, content: JSON.stringify(announcementTool) },
+      {
+        containerPath: CLAIMS_MCP_TOKEN_PATH,
+        content: '',
+        private: true,
+        stdinToken: () =>
+          signTaskToken(
+            { aud: 'claims-mcp', ...caller, ...runTokenLifetime(run?.timeoutMs) },
+            secret,
+          ),
+      },
+    );
+  } else if (invocation?.claimContext) {
+    log.warn(
+      { taskId, taskStepId: run?.taskStepId, cliInvocationId: run?.invocationId },
+      'claims MCP mount refused',
+    );
+  }
 
   const serenaDeclared = await resolveSerenaNavigation(db, {
     taskId,
@@ -562,6 +622,12 @@ export async function resolveMcpExtraFiles(
     includeCustomTools: customFiles !== null,
     customServerPath: CUSTOM_MCP_SERVER_PATH,
     customApiUrl: surface.custom?.apiUrl,
+    // Grok reads ONE MCP config per task, and every run rewrites its managed entries. A run
+    // without a grant must still write the claims entry while announcements are on, or it
+    // removes the entry from under a granted sibling (a DAG reviewer beside a fix coder)
+    // before that coder starts. The entry is inert without the run's private token.
+    claimsApiUrl:
+      claimsFiles.length || (await sharedScript()).length ? internalApiUrl() : undefined,
     includeIntegrations: integrationsFiles !== null,
     integrationsServerPath: INTEGRATIONS_MCP_SERVER_PATH,
     integrationsApiUrl: internalApiUrl(),
@@ -586,7 +652,7 @@ export async function resolveMcpExtraFiles(
   if (servers.length === 0 && Object.keys(userServers).length === 0) {
     if (providerName === 'codex') return { files: [codexMcpInventory([])], extraArgs: [] };
     await clearVolumeBackedMcp(taskId, providerName, sandboxImage);
-    return empty;
+    return { ...empty, files: await sharedScript() };
   }
 
   // The haive-rag proxy is a bind-mounted script run via `node`; ship it
@@ -628,6 +694,7 @@ export async function resolveMcpExtraFiles(
     ...ddevFiles,
     ...chromeFiles,
     ...(customFiles ?? []),
+    ...(claimsFiles.length ? claimsFiles : await sharedScript()),
     ...(integrationsFiles ?? []),
   ];
 

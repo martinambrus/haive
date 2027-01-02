@@ -10,7 +10,7 @@ import {
 
 const SECRET = 'task-token-test-secret-0123456789';
 const AUDIENCES = [...TASK_TOKEN_AUDIENCES];
-const FOUR_AUDIENCES = ['rag', 'ddev', 'custom-mcp', 'integrations'] as const;
+const FIVE_AUDIENCES = ['rag', 'ddev', 'custom-mcp', 'integrations', 'claims-mcp'] as const;
 
 const otherAudience = (aud: TaskTokenAudience): TaskTokenAudience =>
   aud === 'rag' ? 'ddev' : 'rag';
@@ -39,16 +39,22 @@ afterEach(() => {
 
 describe('task token audiences', () => {
   it('are a closed list', () => {
-    expect([...TASK_TOKEN_AUDIENCES]).toEqual(['rag', 'ddev', 'custom-mcp', 'integrations']);
+    expect([...TASK_TOKEN_AUDIENCES]).toEqual([
+      'rag',
+      'ddev',
+      'custom-mcp',
+      'integrations',
+      'claims-mcp',
+    ]);
   });
 
-  it('verify each of the four only under its own audience', () => {
-    for (const minted of FOUR_AUDIENCES) {
+  it('verify each of the five only under its own audience', () => {
+    for (const minted of FIVE_AUDIENCES) {
       const token = signTaskToken(
         { aud: minted, taskId: 'task-abc', taskStepId: 'step-1', cliInvocationId: 'inv-1' },
         SECRET,
       );
-      for (const checked of FOUR_AUDIENCES) {
+      for (const checked of FIVE_AUDIENCES) {
         expect(verifyTaskToken(token, checked, SECRET) !== null, `${minted} under ${checked}`).toBe(
           minted === checked,
         );

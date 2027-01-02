@@ -701,6 +701,10 @@ describe('request single source (structural)', () => {
   it('[control 3] the singleton caller keeps only its own keys inline', () => {
     expect(inlineKeys(dispatchLiteralIn('resolveLlmPhase'))).toEqual(
       [
+        // The claims grant (T1097) comes from the live step row and epoch. `claimDispatch`
+        // returns undefined while a benchmark prepares the dispatch, so no benchmark request
+        // carries it and the shared request seam has nothing to hold.
+        'claimDispatch',
         'providers',
         'preferredProviderId',
         'savedPreference',

@@ -44,6 +44,7 @@ describe('HAIVE_MCP_SERVER_NAMES', () => {
       includeCustomTools: true,
       customServerPath: '/haive/haive-custom-mcp.mjs',
       customApiUrl: 'http://api:3001',
+      claimsApiUrl: 'http://api:3001',
       ...INTEGRATIONS,
       includeSerena: true,
     });

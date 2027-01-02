@@ -115,6 +115,8 @@ describe('durable cross-task claim protocol', () => {
     ]);
     expect(events.sourceClaimedAt.dataType).toBe('string');
     expect(deliveries.receiverClaimedAt.dataType).toBe('string');
+    expect(columns(deliveries).at(-1)).toBe('matches_incomplete');
+    expect(deliveries.matchesIncomplete).toMatchObject({ notNull: true, default: false });
     expect(events.summary.notNull).toBe(false);
     expect(events.summaryScrubbedAt.notNull).toBe(false);
     expect(getTableConfig(events).uniqueConstraints[0]?.columns.map((c) => c.name)).toEqual([

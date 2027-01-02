@@ -54,7 +54,7 @@ export async function readClaimHistory(
           string | null
         >`case when ${common} and ${e.summaryScrubbedAt} is null then ${e.summary} end`,
         data: sql<NonNullable<Projection[0]['data']>>`case when ${own} then ${e.data}
-      else jsonb_build_object('matchesIncomplete',${e.data}->'matchesIncomplete') end`,
+      else '{}'::jsonb end`,
       },
       source: {
         id: schema.tasks.id,
@@ -76,6 +76,7 @@ export async function readClaimHistory(
         matchedPaths: d.matchedPaths,
         componentNames: d.componentNames,
         sameOwnerAtSend: d.sameOwnerAtSend,
+        matchesIncomplete: d.matchesIncomplete,
       },
     })
     .from(e)

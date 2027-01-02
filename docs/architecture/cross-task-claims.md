@@ -5,7 +5,7 @@ read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (def
 the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
 ("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slice 3
 tells a holder what later tasks changed and flags new shared files ("Holder awareness"). Slice 4
-facts and history are built. Its announcements and slice 5 (requests) are still pending.
+supports facts, history and announcement publication. Agent delivery and slice 5 (requests) are pending.
 
 ## The claim
 
@@ -499,7 +499,6 @@ kind, its matched subjects and an omission flag.
 **Host facts.** The host writes these facts and their `visible` deliveries in the
 transaction that changes the claim, release or park: with claims enabled for claim writes
 and releases, always for Proceed (which reads no setting). No agent runs.
-`CROSS_TASK_ANNOUNCE_ENABLED` defaults to `false` and remains unread.
 
 - `made` records the first claim and each new tenure, including a refresh or a successful
   revival rotation. Under the repository key, planning, repair, refresh and continuation
@@ -507,9 +506,10 @@ and releases, always for Proceed (which reads no setting). No agent runs.
   ids. Only retained additions within a tenure produce `grown`. A prediction becoming actual,
   a truncation flag change or an unchanged retry adds nothing. Removing and later adding a
   subject again is a new occurrence. New overlaps keep their existing pair of Activity rows.
-- A live peer receives the non-hotspot paths and named components it shares with the fact.
-  On first contact the writer also links the peer's existing `made` row for that tenure
-  when its original subjects match. It never creates a historical fact for an older claim.
+- Only unreleased live peers receive the non-hotspot paths and named components they share
+  with the fact. On first contact the writer checks every matching peer, even a released
+  one, for an existing `made` row whose original subjects match. It links that row to the
+  unreleased claimant. It never creates a historical fact for an older claim.
 - Only a winning release insert publishes `landed` or `ended_without_landing`. Unresolved
   waiters for the exact holder tenure that are still live and unreleased also receive the
   stored dependency paths, even after scope moves. A failed publication rolls back the
@@ -520,8 +520,10 @@ and releases, always for Proceed (which reads no setting). No agent runs.
   waiter's own row is kept. A failure rolls back the action. A successful replay writes nothing.
 
 `CLAIM_FACT_LIMITS` bounds each stored list to 160 paths of 1,024 JSON-encoded bytes each
-and 64 component names of 960 bytes each. A name too long is omitted whole. A cut sets
-`matchesIncomplete`. The source also sees the number omitted at publication when known.
+and 64 component names of 960 bytes each. A name too long is omitted whole. Each delivery
+has its own `matchesIncomplete` flag (migration `0274`): set when that receiver's own match
+was cut or when the source's claim list was truncated, never by another receiver's cut. The
+source sees the event's flag and the number omitted at publication when known.
 The writer inserts deliveries in batches of 64 in receiver order under the late lock bound.
 
 **Task history.** The owner-only, `no-store` route `GET /tasks/:id/claims/events` returns
@@ -530,6 +532,34 @@ up to 15 projected items newest first and a task-local `nextCursor` for the next
 older entries on demand, even after a task ends or with parking off. A same-owner title
 links to the peer. Summaries render through `MarkdownView`. Activity and notifications
 receive no additional rows.
+
+## Slice 4 announcements (publication)
+
+The managed `haive-claims` server offers only `announce`. It requires claims, a live tenure,
+the full MCP surface, a capable CLI, a signing key and `CROSS_TASK_ANNOUNCE_ENABLED`
+(default off, no admin control). The host stamps `claim_context` for implement and fix passes
+of 07, issue and review-fix coders in 06c, fixers in 07b and 08a, and worktree Retry with AI
+repairs of those steps. At launch the worker checks the grant again and supplies a private
+`claims-mcp` token for the exact task, step row and invocation. Grok reads one MCP config
+per task, so while announcements are on every Grok run of the task mounts the server script
+and writes its config entry (a tool-free run still clears every managed entry). Without that
+run's token the server lists no tool and refuses calls, and no run removes a granted sibling's
+entry before the sibling starts. A Grok step summary mounts
+no managed script at all, as before.
+
+`POST /claims-mcp/call` checks both switches and locks the invocation, step and task under
+the repository key. It checks the seat, generation, round, epoch, current step and tenure.
+An invocation exposed to an inbound announcement cannot send. Each call names a
+`contract_change`, `rename`, `removal` or `new_api` and at least one current claim subject.
+Limits are 16 non-hotspot paths of 1,024 UTF-8 bytes each as JSON strings (including quotes
+and escapes), eight named component UUIDs,
+512 UTF-8 bytes of single-line summary and 4 KiB for the framed notice.
+
+One transaction writes the source and one `pending` row per matching unreleased live peer
+in either priority direction. Each row holds just the matched subset. The response reveals
+no recipients. Eight publications per sending task include zero matches. An exact replay
+returns the same acceptance without spending another slot, even after summary scrubbing.
+Excess calls get 429. No announcement reaches an agent by prompt or steer.
 
 ## Rollback
 
@@ -540,4 +570,4 @@ forward only ([Database migrations](migrations.md)). Reverting the releases, pla
 with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial
 execution code is reverted: the older executor ignores the journal, so it would dispatch the issues that still wait on
 a holder.
-Migration `0273` is also additive and rolls forward only.
+Migrations `0273` and `0274` are also additive and roll forward only.

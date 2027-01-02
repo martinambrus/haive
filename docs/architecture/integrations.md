@@ -709,7 +709,7 @@ follows an http(s) remote's host.
   `rag_only`, not `none`) gets the `haive-integrations` server: a script at
   `/haive/haive-integrations-mcp.mjs` and a token file beside it holding an `integrations` token for
   that task, step and invocation (lifetime: the run's timeout plus 15 min, the same rule as
-  `haive-custom`). The server's entry names only the api URL (`INTEGRATIONS_MCP_API_URL`), never the
+  `haive-custom` and `haive-claims`). The server's entry names only the api URL (`INTEGRATIONS_MCP_API_URL`), never the
   token, so it is the same for every run of a task and the CLIs' merged configs do not churn. The
   script lists `[]` on any failure and answers a refused call as a tool error; the broker decides. A
   stamped run whose server cannot be delivered (no `CONFIG_ENCRYPTION_KEY`, no step, a config the

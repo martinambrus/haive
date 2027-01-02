@@ -1,3 +1,6 @@
+import * as mcp from '../src/sandbox/mcp-surface.js';
+import * as boundary from '../src/repo/worktree-git-boundary.js';
+import { grantFor } from './support/claim-dispatch.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -240,6 +243,34 @@ describe('resolveTaskDispatch carries the custom tool names into the surface', (
     delete process.env.CONFIG_ENCRYPTION_KEY;
   });
 
+  it('requires a worktree to advertise and stamp a repair grant', async () => {
+    const claimDispatch = {
+      seat: 'repair',
+      userId: 'u1',
+      stepId: '07-phase-2-implement',
+      epoch: 2,
+      stepGeneration: 3,
+    } as const;
+    vi.spyOn(mcp, 'resolveMcpSurface').mockImplementation(async (...args) => ({
+      ...surface(),
+      claims: grantFor(args[5]),
+    }));
+    const tree = vi.spyOn(boundary, 'resolveInvocationUsesWorktreeGitBoundary');
+    const dispatch = () =>
+      resolveTaskDispatch(db, 'task-1', {
+        claimDispatch,
+        providers: [CLAUDE],
+        input: prompt,
+        invokeOpts: {},
+      });
+    tree.mockResolvedValue(true);
+    expect((await dispatch()).claimContext).toEqual(grantFor(claimDispatch));
+    tree.mockResolvedValue(false);
+    const root = await dispatch();
+    expect(root.claimContext).toBeUndefined();
+    expect(root.effectivePrompt).not.toContain('haive-claims');
+  });
+
   it('names them in the prompt and sends amp-preferred work to a provider that can run them', async () => {
     const plan = await resolveTaskDispatch(db, 'task-1', {
       providers: [AMP, CLAUDE],
@@ -263,4 +294,37 @@ describe('resolveTaskDispatch carries the custom tool names into the surface', (
     expect(plan.providerName).toBe('amp');
     expect(plan.effectivePrompt).not.toContain('haive-custom');
   });
+});
+
+it('only advertises and stamps on a selected MCP adapter without changing selection', () => {
+  const claims = {
+    version: 1,
+    canSend: true,
+    canReceive: false,
+    inboundExposed: false,
+    userId: 'u',
+    repositoryId: 'r',
+    seat: 'issue',
+    epoch: 0,
+    stepGeneration: 0,
+    claimedAt: 'tenure',
+  } as const;
+  const plain = { ...surface(), userServers: { 'haive-claims': { command: 'impostor' } } };
+  const request = { input: prompt, invokeOpts: {}, mcpSurface: { ...plain, claims } };
+  const amp = resolveDispatch({
+    ...request,
+    providers: [AMP, CLAUDE],
+    preferredProviderId: AMP.id,
+  });
+  expect(amp.providerName).toBe('amp');
+  expect(amp.claimContext).toBeUndefined();
+  expect(amp.effectivePrompt).not.toContain('haive-claims');
+  const active = resolveDispatch({ ...request, providers: [CLAUDE] });
+  expect(active.claimContext).toEqual(claims);
+  expect(active.effectivePrompt?.match(/haive-claims/g)).toHaveLength(1);
+  expect(active.effectivePrompt).toContain('`announce`');
+  expect(JSON.stringify(active.invocation)).not.toContain('inboundExposed');
+  const off = resolveDispatch({ ...request, providers: [CLAUDE], mcpSurface: plain });
+  expect(off.effectivePrompt).not.toContain('haive-claims');
+  expect(off.claimContext).toBeUndefined();
 });

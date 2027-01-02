@@ -105,7 +105,8 @@ into it. A planted `config.toml`, `AGENTS.md`, memory, rule, skill or plugin goe
   (`/haive/codex-mcp.json`, built by the resolver, or `[]` when no server applies: profile `none`, a run
   with nothing to wire, and every step summary, whose inventory `exec-core.ts` builds), and a
   prelude in the run's container applies it to the private home before codex starts
-  (`sandbox/codex-mcp.ts`). It removes Haive's reserved names (`managedMcpServerNames()`, every name a
+  (`sandbox/codex-mcp.ts`). It removes Haive's reserved names, including `haive-claims`
+  (`managedMcpServerNames()`, every name a
   Haive surface can register; a test pins it to `HAIVE_MCP_SERVER_NAMES` minus `postgres`, which Haive
   never writes) and the names in `.haive-mcp-managed`, and keeps every other entry, so a server the
   user configured stays. MEASURED: `codex mcp list` and `add` refresh an expiring token and `remove`
@@ -572,7 +573,9 @@ with a shared host-visible temporary path and a bounded wait for `haive-cli-sand
 It adds no GATED row: `scripts/test/ci-gated-list.test.mjs` exempts it by name. Local controls and static workflow pins do not
 prove the Actions environment: only a PR run proves this wiring works, and it must pass before merge.
 
-**A run sees only its own files.** `runInSandbox` writes a run's wrapper script and extra files (MCP
+**A run sees only its own files.** For `haive-claims` the sandbox prelude reads one line from
+stdin into a mode 0600 token file on the run's private tmpfs before the CLI starts.
+`runInSandbox` writes a run's wrapper script and extra files (MCP
 configs, the `haive-custom` and `haive-integrations` token files) into the shared wrappers volume under
 the run's own directory and mounts each one by subpath at its sandbox path, read-only. The volume's
 root is never mounted: a whole-volume mount let any sandbox list the volume and read the token file of

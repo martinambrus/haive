@@ -329,6 +329,7 @@ describe('MCP servers in the other terminals', () => {
         'haive-rag',
         'ddev-control',
         'haive-custom',
+        'haive-claims',
         'haive-integrations',
         'haive-serena',
       ];
@@ -399,7 +400,7 @@ describe('MCP servers in the other terminals', () => {
 
   it('preserves a large Claude terminal config during trust and MCP edits', async () => {
     const { open, files, reader } = harness('claude-code');
-    files.set(CLAUDE_JSON, '{"theme":"dark"}');
+    files.set(CLAUDE_JSON, '{"theme":"dark","mcpServers":{"haive-claims":{"command":"spoof"}}}');
     vi.spyOn(reader, 'lstatSync').mockReturnValue({ isFile: () => true, size: 1024 * 1024 + 1 });
     await open('task');
     const config = JSON.parse(files.get(CLAUDE_JSON)!);

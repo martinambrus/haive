@@ -19,6 +19,7 @@ export const HAIVE_MCP_SERVER_NAMES = [
   'haive-rag',
   'ddev-control',
   'haive-custom',
+  'haive-claims',
   'haive-integrations',
   'haive-serena',
 ] as const;

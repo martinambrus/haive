@@ -274,12 +274,15 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     expect(await claims.recordTaskClaimRelease(db, id)).toBe(false);
     const rows = await facts(id);
     expect(rows.map((f) => f.kind)).toEqual(['made', 'grown', 'ended_without_landing']);
-    expect(rows[2]?.data).toMatchObject({ matchesIncomplete: true });
+    // The cut is the waiter's own match, so only its delivery carries the flag.
+    expect(rows[2]?.data).toMatchObject({ matchesIncomplete: false });
     expect(
       await db.query.taskClaimEventDeliveries.findMany({
         where: eq(schema.taskClaimEventDeliveries.eventId, rows[2]!.id),
       }),
-    ).toMatchObject([{ receiverTaskId: waiter, matchedPaths: ['a.ts'], state: 'visible' }]);
+    ).toMatchObject([
+      { receiverTaskId: waiter, matchedPaths: ['a.ts'], state: 'visible', matchesIncomplete: true },
+    ]);
   });
   it('hook races reconciler behind a repository-lock barrier: one row', async () => {
     const id = await task();

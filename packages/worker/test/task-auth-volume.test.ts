@@ -2204,6 +2204,7 @@ describe('mergeGeminiMcpIntoSettings', () => {
     const script = runner.runCalls[0]!.cmd[2]!;
     expect(script).toContain('.haive-mcp-managed');
     expect(script).toContain('const merged = { ...(cur.mcpServers || {}) };');
+    expect(script).toContain('haive-claims');
     expect(script).toContain('for (const name of managed) delete merged[name];');
     // The marker is rewritten with THIS set, so the next reconcile knows what to undo.
     expect(script).toContain('fs.renameSync(nextMarker, marker)');

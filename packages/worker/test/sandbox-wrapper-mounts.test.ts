@@ -557,3 +557,49 @@ it('allows renewal to finish but cancels before an agent can start', async () =>
   expect(calls[0]!.signal).toBeUndefined();
   expect(calls.some((o) => o.user === 'node')).toBe(false);
 });
+
+it.each([true, false])(
+  'keeps the claims token off argv and all shared files (interactive=%s)',
+  async (interactive) => {
+    const secret = 'v1.private.canary';
+    await run(
+      {
+        command: 'cli',
+        args: [],
+        interactive,
+        stdinInitial: interactive ? 'steer\n' : undefined,
+        stdinPrompt: interactive ? undefined : 'prompt',
+        extraFiles: [
+          {
+            containerPath: '/haive/claims/token',
+            content: '',
+            private: true,
+            stdinToken: () => secret,
+          },
+        ],
+      },
+      recording((opts) => {
+        expect(readable(opts.mounts!)).toEqual([]);
+        expect(opts.mounts).toContainEqual(
+          expect.objectContaining({ target: '/haive/claims', tmpfs: true }),
+        );
+        expect(JSON.stringify([opts.cmd, opts.env])).not.toContain(secret);
+        const input = interactive ? opts.stdinInitial : opts.stdinPrompt;
+        const prompt = interactive ? 'steer\n' : 'prompt';
+        expect(input).toBe(secret + '\n' + prompt);
+        // Run the bootstrap without Docker. The CLI stand-in must see only the original input.
+        const path = join(root, 'token');
+        const script = opts.cmd[2]!.replace('/haive/claims/token', path);
+        const child = spawnSync('/bin/sh', ['-c', script, 'sh', 'cat'], {
+          input,
+          encoding: 'utf8',
+        });
+        expect(child.status).toBe(0);
+        expect(child.stdout).toBe(prompt);
+        expect(child.stderr).toBe('');
+        expect(readFileSync(path, 'utf8')).toBe(secret);
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+      }),
+    );
+  },
+);

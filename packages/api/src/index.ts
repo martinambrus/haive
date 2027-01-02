@@ -33,6 +33,7 @@ import { internalRoutes } from './routes/internal.js';
 import { ragRoutes } from './routes/rag.js';
 import { ragPlaygroundRoutes } from './routes/rag-playground.js';
 import { ddevControlRoutes } from './routes/ddev-control.js';
+import { claimsMcpRoutes } from './routes/claims-mcp.js';
 import { customMcpRoutes } from './routes/custom-mcp.js';
 import { integrationMcpRoutes } from './routes/integration-mcp.js';
 import { systemRoutes } from './routes/system.js';
@@ -134,6 +135,7 @@ export function createApiApp(webOrigin: string): Hono<AppEnv> {
   app.route('/rag/playground', ragPlaygroundRoutes);
   app.route('/ddev', ddevControlRoutes);
   app.route('/custom-mcp', customMcpRoutes);
+  app.route('/claims-mcp', claimsMcpRoutes);
   app.route('/integration-mcp', integrationMcpRoutes);
   app.route('/internal', internalRoutes);
   app.route('/global-kb', globalKbRoutes);
