@@ -444,6 +444,8 @@ Tests: `packages/api/test/stats-quality-verification-db.test.ts` (gated `STATS_V
 `packages/web/test/statistics-quality-verification.test.tsx` and
 `packages/shared/src/stats/verification.test.ts`.
 
+With [Task outcomes](workflow-commits.md#task-outcomes) enabled, Quality counts merged PRs, unmerged closures and reverts by event time in the same task scope across all providers. A merge and a later revert count separately.
+
 ## Observed gate signals
 
 `GET /m/statistics/quality` also returns `gateObserved`, what gate 2's observe mode recorded

@@ -1,6 +1,8 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { configService, secretsService } from '@haive/shared';
+import { CONFIG_KEYS, configService, secretsService } from '@haive/shared';
 import { runPrPollTick } from '../src/queues/pr-poll-queue.js';
 const h = vi.hoisted(() => ({ resolve: vi.fn(), state: vi.fn(), info: vi.fn() }));
 vi.mock('@haive/shared', async (original) => {
@@ -29,25 +31,36 @@ function fixture(
     movedOn?: boolean;
     prUrl?: string | null;
     auto?: boolean;
+    outcomes?: boolean;
   } = {},
 ) {
   vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.TASK_OUTCOMES_ENABLED && opts.outcomes ? 'true' : null,
+  );
   h.resolve.mockResolvedValue({ provider: 'github', host: 'github.com' });
   h.state.mockResolvedValue({ state: 'open' });
+  const predicates: SQL[] = [];
   const writes: Record<string, unknown>[] = [];
   const events: Record<string, unknown>[] = [];
   let committed = false;
   const remoteUrl = 'https://github.com/acme/app.git';
   const db = {
     transaction: async (run: (tx: unknown) => Promise<unknown>) => {
+      committed = false;
       const result = await run(db);
       committed = true;
       return result;
     },
     insert: () => ({
-      values: async (event: Record<string, unknown>) => {
+      values: (event: Record<string, unknown>) => {
         expect(committed).toBe(false);
-        events.push(event);
+        if (!event.id) events.push(event);
+        return {
+          onConflictDoNothing: async () => {
+            if (!events.some((row) => row.id === event.id)) events.push(event);
+          },
+        };
       },
     }),
     query: {
@@ -92,7 +105,8 @@ function fixture(
     },
     update: () => ({
       set: (values: Record<string, unknown>) => ({
-        where: () => {
+        where: (where: SQL) => {
+          predicates.push(where);
           writes.push(values);
           return Object.assign(Promise.resolve(), {
             returning: async () => (opts.movedOn ? [] : [{ id: 'task' }]),
@@ -101,7 +115,7 @@ function fixture(
       }),
     }),
   };
-  return { db, writes, events, remoteUrl, committed: () => committed };
+  return { db, writes, events, predicates, remoteUrl, committed: () => committed };
 }
 it('polls and stamps the origin used to open a local_path PR when remote_url is NULL', async () => {
   const { db, writes, remoteUrl } = fixture();
@@ -255,5 +269,75 @@ it.each([
     await runPrPollTick(next.db as never);
     expect(h.resolve.mock.calls.map(([args]) => args.remoteUrl === binding)).toEqual([true, true]);
     expect(JSON.stringify(next.writes).includes(prefix)).toBe(false);
+  },
+);
+
+it.each(['merged', 'closed'])(
+  'records the %s outcome once across a replay of the PR observation',
+  async (state) => {
+    const { db, events, writes } = fixture({ outcomes: true });
+    const sha = 'a'.repeat(40);
+    const mergedAt = new Date('2026-01-02T00:00:00Z');
+    h.state.mockResolvedValue({ state, mergedAt, mergeCommit: sha });
+    await runPrPollTick(db as never);
+    await runPrPollTick(db as never);
+    const outcomes = events.filter((row) => String(row.eventType).startsWith('outcome.'));
+    expect(outcomes).toEqual([
+      {
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        taskId: 'task',
+        eventType: state === 'merged' ? 'outcome.merged' : 'outcome.closed_unmerged',
+        createdAt: state === 'merged' ? mergedAt : expect.any(Date),
+        payload: { version: 1, prNumber: '7', landedSha: state === 'merged' ? sha : null },
+      },
+    ]);
+    expect(writes.every((row) => row.prState === state)).toBe(true);
+    expect(h.state).toHaveBeenCalledTimes(2);
+    expect(h.info).toHaveBeenCalledWith(
+      { taskId: 'task', prUrl: 'https://github.com/acme/app/pull/7' },
+      state === 'merged' ? 'pull request merged' : 'pull request closed without merging',
+    );
+  },
+);
+
+it.each(['merged', 'closed'])(
+  'ignores a stale %s observation after the task moved on',
+  async (state) => {
+    const { db, events } = fixture({ outcomes: true, movedOn: true });
+    h.state.mockResolvedValue({ state });
+    await runPrPollTick(db as never);
+    expect(events).toEqual([]);
+  },
+);
+
+it('still records a merge when the forge has no commit or timestamp', async () => {
+  const { db, events } = fixture({ outcomes: true });
+  h.state.mockResolvedValue({ state: 'merged', mergedAt: null });
+  await runPrPollTick(db as never);
+  expect(events).toContainEqual(
+    expect.objectContaining({
+      eventType: 'outcome.merged',
+      createdAt: expect.any(Date),
+      payload: { version: 1, prNumber: '7', landedSha: null },
+    }),
+  );
+});
+
+it.each(['merged', 'closed'])(
+  'only writes a %s observation for the PR number and state it read',
+  async (state) => {
+    const { db, predicates } = fixture({ outcomes: true });
+    h.state.mockResolvedValue({ state });
+    await runPrPollTick(db as never);
+    const { sql, params } = new PgDialect().sqlToQuery(predicates[0]!);
+    expect(sql).toContain('"pr_number" = $3');
+    expect(sql).toContain('"pr_state" = $5');
+    expect(params).toEqual([
+      'task',
+      'waiting_pr',
+      '7',
+      'https://github.com/acme/app/pull/7',
+      'open',
+    ]);
   },
 );

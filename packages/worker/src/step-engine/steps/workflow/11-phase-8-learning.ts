@@ -49,6 +49,7 @@ import {
   promoteToGlobalKbDraft,
 } from '../_global-kb-promote.js';
 import { loadRepoStackAnchors, techAnchorFacets } from '../_repo-stack.js';
+import { priorOutcomeLines, priorOutcomeBlock } from './_prior-outcomes.js';
 import { buildTaskHistoryDigest, type TaskHistoryDigest } from './_task-history-digest.js';
 import {
   KNOWLEDGE_DIFF_ARTIFACT_NAME,
@@ -80,6 +81,9 @@ import {
   type LearningAdmissionCounts,
   type LearningOutcome,
 } from './_learning-outcome.js';
+
+// The runner checkpoints detection after prepare. Keep other tasks' titles out of that record.
+const priorOutcomes = new WeakMap<LearningDetect, string[]>();
 
 interface LearningDetect extends KnowledgeReview {
   taskTitle: string;
@@ -1513,6 +1517,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     prepare: async (args) => {
       const detected = args.detected as LearningDetect;
       if (!detected.kbSyncSkipped) await ensureWorktreeKb(detected.worktreePath);
+      priorOutcomes.set(detected, await priorOutcomeLines(args.ctx));
     },
     buildPrompt: (args) => {
       const detected = args.detected as LearningDetect;
@@ -1602,6 +1607,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
           detected.otherGlobalArticleDescriptions,
         ),
         '',
+        ...priorOutcomeBlock(priorOutcomes.get(detected)),
         '=== What happened during this task (mine this — it is the real, persisted run history) ===',
         !detected.historyDigest.text
           ? ''

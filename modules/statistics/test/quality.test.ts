@@ -1,9 +1,11 @@
+import { configService } from '@haive/shared';
+import { drizzle } from 'drizzle-orm/pg-proxy';
 import { schema, type Database } from '@haive/database';
 import type { AppEnv } from '@haive/shared/module-host';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import createStatsRoutes, { DEEP_SCAN_REVIEWER_PREFIX } from '../src/routes.js';
 
 it('keeps the deep-analysis reviewer prefix literal in LIKE patterns', () => {
@@ -56,5 +58,40 @@ it('excludes deep-scan findings from totals and all four quality groupings', asy
       .soft(rendered.sql, `aggregate ${index}`)
       .toMatch(/"review_findings"\."reviewer_id" not like \$\d+/);
     expect.soft(rendered.params, `aggregate ${index}`).toContain('deep-scan:%');
+  }
+});
+
+it('counts outcome events in the scoped window only while collection is on', async () => {
+  const user = '00000000-0000-4000-8000-0000000000a1';
+  const repo = '00000000-0000-4000-8000-0000000000a2';
+  const queries: string[] = [];
+  const db = drizzle(async (sql, params) => {
+    if (!params.includes('outcome.merged')) return { rows: [] };
+    expect(params).toEqual(
+      expect.arrayContaining([user, repo, 'outcome.closed_unmerged', 'outcome.reverted']),
+    );
+    queries.push(sql);
+    return { rows: [[7, 3, 1]] };
+  });
+  const app = new Hono<AppEnv>();
+  app.use('*', async (c, next) => {
+    c.set('userId', user);
+    c.set('userRole', 'user');
+    await next();
+  });
+  app.route('/m/statistics', createStatsRoutes({ db: db as unknown as Database }));
+  const read = async () => (await app.request('/m/statistics/quality?repositoryId=' + repo)).json();
+  const flag = vi.spyOn(configService, 'getFresh').mockResolvedValue(null);
+  try {
+    expect(await read()).not.toHaveProperty('outcomes');
+    expect(queries).toHaveLength(0);
+    flag.mockResolvedValue('true');
+    expect(await read()).toMatchObject({ outcomes: { merged: 7, closedUnmerged: 3, reverted: 1 } });
+    expect(queries[0]).toContain('not exists');
+    expect(queries[0]).toContain(`successor.payload->>'supersedes' = "task_events"."id"::text`);
+    expect(queries[0]).toContain('"task_events"."created_at" >=');
+    expect(queries[0]).toContain('"task_events"."created_at" <');
+  } finally {
+    flag.mockRestore();
   }
 });

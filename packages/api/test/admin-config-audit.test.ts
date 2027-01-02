@@ -287,6 +287,7 @@ const ROUTES: Route[] = [
   flag('agent-rules-injection', true),
   flag('house-rules', true),
   flag('pr-workflow', false),
+  flag('task-outcomes', false),
   {
     name: 'cli-soft-timeout',
     initial: { enabled: true, percent: 80 },
@@ -521,7 +522,7 @@ describe('every PUT /admin/config route', () => {
       .map((route) => route.path.slice('/config/'.length))
       .sort();
     expect(registered).toEqual(ROUTES.map((route) => route.name).sort());
-    expect(ROUTES).toHaveLength(49);
+    expect(ROUTES).toHaveLength(50);
   });
 
   it('does not save the Ollama allowlist when its required audit row fails', async () => {

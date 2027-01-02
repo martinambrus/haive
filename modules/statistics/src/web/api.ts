@@ -343,6 +343,7 @@ export interface StatsQuality {
   caveat: string;
   verification: VerificationSummary;
   gateObserved: GateObservedSummary;
+  outcomes?: { merged: number; closedUnmerged: number; reverted: number };
 }
 
 export interface StatsEstimates {

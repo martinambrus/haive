@@ -534,3 +534,60 @@ under `enforce` fails the step; under `observe` it only warns.
 
 Not gated: gate 1 and gate 3, the gate 2 that a gate 3 insight cycle skips, and `quick_bugfix`, which
 has no gate 2.
+
+## Task outcomes
+
+Admin → Workflow → **Task outcomes** (`TASK_OUTCOMES_ENABLED`, default off) enables collection,
+the Statistics card and [Step 11](learning-reconcile.md) context. Turning it off retains existing
+events and stops the sweep. The ordinary PR workflow and its claim observations remain independent.
+
+The existing PR poll writes `outcome.merged` or `outcome.closed_unmerged` with the PR state in one
+transaction. The event carries the PR number and landed SHA when known. Its time is the forge merge
+time when available, otherwise the observation time. One stable id per task and PR makes replay a
+no-op. A direct push alone adds no PR event. Polling stops at close, so a reopened PR stays
+closed unmerged even if it later merges. A merge after **Finalize now** is never observed because
+the task has left `waiting_pr`.
+
+At most hourly the same worker checks the last 30 days of merges and recorded pushes (11a, pushed
+step 12 feature landings and committed Run app pushes). It reads the fetched default branch
+(`origin/HEAD`, otherwise the configured repository branch, using the local branch if there is no
+tracking ref). It never fetches. Repositories share 200 first-parent commits per sweep. The first
+repository rotates after a full pass. A shortened pass leaves the first unvisited repository
+next in line. An in-memory cursor resumes an unfinished page walk while the tip stays unchanged.
+A new tip or a worker restart starts the walk at the newest commit again. A fast-moving tip can
+keep older commits beyond the repository's share of the budget.
+
+The landing's first-parent diff must cover every recorded task path (the reviewed paths for
+Run app). An empty list or a gate 3 list at the 200-path cap cannot establish coverage. Only
+a merge can proceed without a path record. A fast-forward can land a merge of the base into
+the task branch, whose first-parent diff shows the base changes. The gate 3 list is the union of
+every round's commits, not the net change, so a file one round edits and a later round restores
+stays listed and is absent from the landing: such a task is not observed, and neither is one
+whose list reached the cap.
+
+For a task with multiple recorded gate 3 commits or a DAG plan, a single-parent landing must
+also differ in patch id from the task's last recorded commit. The worker skips an identical
+patch or an unavailable comparison. This avoids counting a revert of just the last fix when
+several rounds edited the same file. A squash can still qualify.
+
+The worker compares both directions with `git patch-id --verbatim`, newest commit first.
+The first matching patch decides the outcome. An unreadable patch before that match leaves
+the outcome undecided. Commit subjects and clock order play no part.
+
+An inverse writes `outcome.reverted` with the landed and reverting SHAs and the reverting
+commit's date. Subsequent sweeps check only commits after the recorded match. A forward match
+supersedes a recorded revert with `outcome.reapplied`; coverage is not proved again, since the
+first event was written only after it passed. Each successor names the event it replaces
+and has a deterministic id derived from it. Statistics and step 11 ignore superseded events,
+even when the successor falls outside the statistics window.
+
+Only an exact inverse of the selected patch counts. A partial revert of that patch is missed,
+and path coverage alone cannot prove that the patch represents the whole task. A re-apply
+with a different patch id leaves the task marked reverted. A base sync can put a landing or
+revert behind a second parent, and a history rewrite can remove it. In either case the sweep
+can miss a revert or leave an earlier revert recorded. Missing objects, oversized patches
+and scan limits can also leave a change unclassified.
+
+Step 11 gets up to five distinct earlier tasks with recent reversions or unmerged closures from
+the same owner on this repository. Task id, date and single-line title travel inside the untrusted
+fence. All four events stay out of Activity.

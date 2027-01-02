@@ -5,3 +5,4 @@ export * from './files-read-rollup.js';
 export * from './output-tokens.js';
 export * from './task-budget.js';
 export * from './task-budget-hold.js';
+export * from './task-outcomes.js';

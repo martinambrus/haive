@@ -34,6 +34,13 @@ export const UPGRADE_APPLY_RETIRED_EVENT = 'upgrade.apply_retired';
 /** An optional call that could not start in this generation has no invocation to replay. */
 export const OPTIONAL_CALL_UNAVAILABLE_EVENT = 'step.optional_call_unavailable';
 
+export const TASK_OUTCOMES = {
+  merged: 'outcome.merged',
+  closedUnmerged: 'outcome.closed_unmerged',
+  reverted: 'outcome.reverted',
+  reapplied: 'outcome.reapplied',
+} as const;
+
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.
  * Host records of what a pass changed or a check observed are hidden here
  * (the gate rows show them to people). */
@@ -61,6 +68,7 @@ export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'verification.gate_observed',
   'task.claim_overlap_observed',
   'task.pr_merged',
+  ...Object.values(TASK_OUTCOMES),
   KB_WRITES_EVENT,
   AGENT_MOVES_EVENT,
   GENERATED_WRITES_EVENT,
