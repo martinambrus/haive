@@ -445,7 +445,15 @@ export async function recordDeliveredSize(
     boundedCtx = { ...ctx, signal };
     const prefix = relUnder(ctx.repoPath, worktreePath);
     if (!prefix) throw new Error('Integration worktree is unavailable.');
-    const dir = await openDirNoFollow(ctx.repoPath, prefix);
+    const opening = openDirNoFollow(ctx.repoPath, prefix);
+    const dir = await inTime(opening, deadline).catch((err: unknown) => {
+      // A descriptor that arrives after the deadline is closed, never left to the collector.
+      opening.then(
+        (late) => late.close().catch(() => {}),
+        () => {},
+      );
+      throw err;
+    });
     try {
       const git = async (args: string[]) =>
         (
@@ -492,7 +500,7 @@ export async function recordDeliveredSize(
         }
       }
     } finally {
-      await dir.close();
+      await inTime(dir.close(), deadline);
     }
     // Include lazy parser initialization in the same deadline as all other measurement work.
     await captureVersions();

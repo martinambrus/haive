@@ -671,6 +671,33 @@ it.each(['declined', 'nothing_to_commit'] as const)(
   },
 );
 
+it('returns at the deadline when the directory open stalls, and closes a late descriptor', async () => {
+  const { ctx } = context();
+  await change();
+  await commitAll();
+  const fs = await import('@haive/shared/fs-safe');
+  type Held = Awaited<ReturnType<typeof fs.openDirNoFollow>>;
+  let release: (dir: Held) => void = () => {};
+  const close = vi.fn(async () => {});
+  vi.spyOn(fs, 'openDirNoFollow').mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }) as ReturnType<typeof fs.openDirNoFollow>,
+  );
+  const { recordDeliveredSize: record } = await import('./_change-size.js');
+  const deadline = new AbortController();
+  const pending = record(ctx, state.root, { outcome: 'nothing_to_commit' }, deadline.signal);
+  deadline.abort();
+  expect(await pending).toMatchObject({
+    outcome: 'nothing_to_commit',
+    measurement: { state: 'unknown' },
+    unknownReason: 'Measurement exceeded its time limit.',
+  });
+  release({ fd: -1, close } as unknown as Held);
+  await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+});
+
 it('keeps the skip reason when the counter initialization outlives the deadline', async () => {
   const { ctx } = context();
   await change();
