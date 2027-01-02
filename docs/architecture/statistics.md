@@ -665,7 +665,10 @@ approximate, missing author, invalid measurement, then no implementation languag
 `no_implementation_language` counts complete accepted deliveries with no implementation-language files,
 including docs-only and tests-only changes; these produce no numeric samples. Unknown producer
 measurements are partial but count only as missing measurement; null versions do not add another count. Per-panel exclusions accompany numeric
-rows; `excludedPanels` retains exclusions even when a panel has no numeric sample. Global exclusions
+rows; `excludedPanels` retains exclusions even when a panel has no numeric sample and repeats
+`panels[].excluded` for matching panels: never sum the two. The `not_recorded` and `unclassified`
+counts under `excluded` describe tasks also present in numeric rows, rather than omitted samples;
+never subtract or re-report them as excluded tasks. Global exclusions
 disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same
 window and full-task provider facet as rows; ambiguous latest ties count once if any tied candidate
 matches both. `unreadable_terminal` counts a task suppressed by any unreadable versioned terminal
