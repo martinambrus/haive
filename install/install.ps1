@@ -478,7 +478,13 @@ function Test-PortInUse([int]$port) {
   # Always also ask docker: Docker Desktop publishes a container port from its engine VM, which
   # the Windows listener table does not show, so a running Haive's ports looked free.
   $ports = (Invoke-Native docker @('ps','--format','{{.Ports}}') -Capture).Output
-  return [bool]($ports -match "(^|[^0-9])$port->")
+  # Only the range before the arrow occupies host ports. A single port is its own upper bound.
+  foreach ($binding in [regex]::Matches($ports, '([0-9]+)(?:-([0-9]+))?->')) {
+    $first = [int]$binding.Groups[1].Value
+    $last = if ($binding.Groups[2].Success) { [int]$binding.Groups[2].Value } else { $first }
+    if ($first -le $port -and $port -le $last) { return $true }
+  }
+  return $false
 }
 
 function Get-FreePort([int]$start) {
