@@ -284,6 +284,7 @@ it('discards config -q output and errors', async () => {
   h.exec.mockRejectedValue(new Error(`Compose stderr: ${value}`));
   const failure = await validateCompose(ctx, {}).catch((error: unknown) => error);
   expect(failure).toMatchObject({ refusal: 'bundle-config-invalid' });
+  expect((failure as Error).message).toContain('diagnostic withheld:');
   expect(JSON.stringify(failure)).not.toContain(value);
   expect((failure as Error).message).not.toContain(value);
   expect(h.exec.mock.calls[0]![1]).toContain('--project-directory');
@@ -529,6 +530,7 @@ it('withholds Compose output if the install settings cannot be read safely', asy
     const error = await dk.pullImages({ dir, files: [] }, {}).catch((err: Error) => err);
     expect(String(error).includes(value)).toBe(false);
     expect(String(error)).toContain('exit 9');
+    expect(String(error)).toContain('diagnostic withheld:');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

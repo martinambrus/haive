@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { open, rename, unlink } from 'node:fs/promises';
+import { stripAnsi } from '@haive/shared';
 import type { ReleaseManifest } from '@haive/shared/release';
 import { inInstall } from './install-files.js';
 import { UpgradeRefusal } from './refusal.js';
@@ -51,8 +52,18 @@ function values(
     else interpolated.delete(match[1]!);
     // Compose can quote even a superseded assignment in a diagnostic.
     if (diagnostics && value.length >= 8) {
+      // The resolved text can depend on the caller's environment, outside this file.
+      if (value.includes('${')) throw new Error(parseError);
       diagnostics.add(value);
       if (quote !== "'") diagnostics.add(value.replaceAll('$$', '$'));
+      if (quote === '"') {
+        // Decode one escape at a time so a literal backslash before n stays literal.
+        const decoded = value.replace(/\\(["\\nt])/g, (_, ch: string) =>
+          ch === 'n' ? '\n' : ch === 't' ? '\t' : ch,
+        );
+        diagnostics.add(decoded);
+        diagnostics.add(decoded.replaceAll('$$', '$'));
+      }
     }
     result.set(match[1]!, value);
   }
@@ -74,13 +85,20 @@ export async function readDiagnosticEnv(
   return file.bytes.toString('utf8');
 }
 
+// Keep tabs and line breaks because a quoted setting can contain both.
+function diagnosticText(text: string): string {
+  return stripAnsi(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+}
+
 /** Match literal values before clipping the diagnostic, including values spanning the cut. */
 export async function redactInstallValues(installDir: string, text: string): Promise<string> {
   const sensitive = new Set<string>();
   values(await readDiagnosticEnv(installDir), new Set(), undefined, sensitive);
-  // A shorter value can be a prefix of a longer one.
-  for (const value of [...sensitive].sort((a, b) => b.length - a.length))
-    text = text.replaceAll(value, '[redacted]');
+  // A shorter value can be a prefix of a longer one. Strip controls on both sides
+  // before matching so a colour change inside a value cannot defeat redaction.
+  text = diagnosticText(text);
+  for (const value of [...sensitive].map(diagnosticText).sort((a, b) => b.length - a.length))
+    if (value) text = text.replaceAll(value, '[redacted]');
   return text;
 }
 

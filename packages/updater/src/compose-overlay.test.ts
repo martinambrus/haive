@@ -261,3 +261,35 @@ it('redacts a value crossing the diagnostic tail boundary before clipping it', a
   );
   expect(error.message).toBe('docker compose up failed (exit 9): [redacted]');
 });
+
+it('redacts both written and decoded double-quoted settings', async () => {
+  const decoded = randomUUID() + '"\\\n\t' + randomUUID();
+  const quoted = JSON.stringify(decoded);
+  await writeFile(join(dir, '.env'), `EXTRA=${quoted}\n`);
+  const stderr = `refused ${quoted.slice(1, -1)} and ${decoded}`;
+  const error = await dk.composeFailure(dir, 'pull', { stderr, code: 1 }, 500);
+  expect(error.message).toBe(
+    'docker compose pull failed (exit 1): refused [redacted] and [redacted]',
+  );
+});
+
+it.each(['EXTRA=${OTHER}suffix', 'EXTRA="unterminated', 'EXTRA: unknown'])(
+  'explains why stderr was withheld for %s',
+  async (settings) => {
+    await writeFile(join(dir, '.env'), settings);
+    const stderr = randomUUID();
+    const error = await dk.composeFailure(dir, 'pull', { stderr, code: 1 }, 500);
+    expect(error.message).toMatch(
+      /^docker compose pull failed \(exit 1\): diagnostic withheld: .+/,
+    );
+    expect(error.message).not.toContain(stderr);
+  },
+);
+
+it('removes colour and control codes before matching install values', async () => {
+  const value = randomUUID();
+  await writeFile(join(dir, '.env'), `EXTRA=${value}\n`);
+  const stderr = `refused ${value.slice(0, 8)}\x1b[31m${value.slice(8, 12)}\x07${value.slice(12)}\x1b[0m`;
+  const error = await dk.composeFailure(dir, 'pull', { stderr, code: 1 }, 500);
+  expect(error.message).toBe('docker compose pull failed (exit 1): refused [redacted]');
+});

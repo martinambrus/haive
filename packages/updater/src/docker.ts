@@ -267,7 +267,7 @@ export async function validateCompose(ctx: ComposeContext, env: NodeJS.ProcessEn
   } catch {
     throw new UpgradeRefusal(
       'bundle-config-invalid',
-      'could not validate staged compose bundle; check .env syntax and Compose availability',
+      'could not validate staged compose bundle; check .env syntax and Compose availability; diagnostic withheld: Compose may echo settings',
     );
   }
 }
@@ -321,19 +321,20 @@ export async function composeFailure(
   ];
   const prefix = `docker compose ${operation} failed (${facts.join(', ')})`;
   let message = prefix;
+  let clean: string;
   try {
     const diagnostic = failure?.stderr || safeErrorMessage(error);
-    const clean = scrubControlOutput(await redactInstallValues(dir, diagnostic)).trim();
-    const budget = maxBytes - Buffer.byteLength(prefix) - 2;
-    if (clean && budget > 0) {
-      const bytes = Buffer.from(clean);
-      // Start on a character boundary even when the tail contains multibyte text.
-      let start = Math.max(0, bytes.length - budget);
-      while ((bytes[start]! & 0xc0) === 0x80) start++;
-      message += ': ' + bytes.toString('utf8', start);
-    }
+    clean = scrubControlOutput(await redactInstallValues(dir, diagnostic)).trim();
   } catch {
-    // With no reliable list of settings, only the process facts are safe to report.
+    clean = 'diagnostic withheld: install settings could not be resolved safely';
+  }
+  const budget = maxBytes - Buffer.byteLength(prefix) - 2;
+  if (clean && budget > 0) {
+    const bytes = Buffer.from(clean);
+    // Start on a character boundary even when the tail contains multibyte text.
+    let start = Math.max(0, bytes.length - budget);
+    while ((bytes[start]! & 0xc0) === 0x80) start++;
+    message += ': ' + bytes.toString('utf8', start);
   }
   return Object.assign(new Error(message), { code, signal, killed, timedOut });
 }
@@ -563,7 +564,7 @@ export async function resolveImageSettings(
   } catch {
     // Compose errors can echo .env values. Never send its stderr/command into logs or the journal.
     throw new Error(
-      'could not resolve install image settings with Docker Compose; check .env syntax and Compose availability',
+      'could not resolve install image settings with Docker Compose; check .env syntax and Compose availability; diagnostic withheld: Compose may echo settings',
     );
   }
 }

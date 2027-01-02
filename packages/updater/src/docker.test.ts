@@ -564,7 +564,7 @@ it('does not expose secret-bearing Compose errors', async () => {
     return { stdin: { on: vi.fn(), end: vi.fn() } } as unknown as ChildProcess;
   });
   await expect(resolveImageSettings('/install/.env', ['HAIVE_INSTALL_ID'])).rejects.toThrow(
-    /^could not resolve install image settings with Docker Compose; check .env syntax and Compose availability$/,
+    /^could not resolve install image settings with Docker Compose; check .env syntax and Compose availability; diagnostic withheld: Compose may echo settings$/,
   );
 });
 
