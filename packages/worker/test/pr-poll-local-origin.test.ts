@@ -1,3 +1,5 @@
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CONFIG_KEYS, configService, secretsService } from '@haive/shared';
@@ -38,6 +40,7 @@ function fixture(
   );
   h.resolve.mockResolvedValue({ provider: 'github', host: 'github.com' });
   h.state.mockResolvedValue({ state: 'open' });
+  const predicates: SQL[] = [];
   const writes: Record<string, unknown>[] = [];
   const events: Record<string, unknown>[] = [];
   let committed = false;
@@ -102,7 +105,8 @@ function fixture(
     },
     update: () => ({
       set: (values: Record<string, unknown>) => ({
-        where: () => {
+        where: (where: SQL) => {
+          predicates.push(where);
           writes.push(values);
           return Object.assign(Promise.resolve(), {
             returning: async () => (opts.movedOn ? [] : [{ id: 'task' }]),
@@ -111,7 +115,7 @@ function fixture(
       }),
     }),
   };
-  return { db, writes, events, remoteUrl, committed: () => committed };
+  return { db, writes, events, predicates, remoteUrl, committed: () => committed };
 }
 it('polls and stamps the origin used to open a local_path PR when remote_url is NULL', async () => {
   const { db, writes, remoteUrl } = fixture();
@@ -318,3 +322,22 @@ it('still records a merge when the forge has no commit or timestamp', async () =
     }),
   );
 });
+
+it.each(['merged', 'closed'])(
+  'only writes a %s observation for the PR number and state it read',
+  async (state) => {
+    const { db, predicates } = fixture({ outcomes: true });
+    h.state.mockResolvedValue({ state });
+    await runPrPollTick(db as never);
+    const { sql, params } = new PgDialect().sqlToQuery(predicates[0]!);
+    expect(sql).toContain('"pr_number" = $3');
+    expect(sql).toContain('"pr_state" = $5');
+    expect(params).toEqual([
+      'task',
+      'waiting_pr',
+      '7',
+      'https://github.com/acme/app/pull/7',
+      'open',
+    ]);
+  },
+);

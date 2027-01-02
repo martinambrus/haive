@@ -265,6 +265,10 @@ it('checks the configured branch after a local refresh without remote tracking r
         mergeStage: 'feature',
       },
     });
+    const baseSync = structuredClone(events[0]!);
+    baseSync.taskId = 'base-sync';
+    Object.assign(baseSync.payload, { mergeStage: 'base-sync' });
+    events.push(baseSync);
     await run();
     expect([...writes.values()].map((row) => row.taskId).sort()).toEqual(['pr', 'push']);
   } finally {
@@ -292,9 +296,9 @@ it('requires a recorded push for local landings, even when the task has a commit
 });
 
 it.each([
-  ['rebased', () => 'rebased', () => kbTip, ['code'], false],
-  ['squashed', () => squashRevert, () => squash, ['code'], true],
-  ['unrecorded', () => squashRevert, () => squash, null, false],
+  ['rebased', (): string => 'rebased', (): string => kbTip, ['code'], false],
+  ['squashed', (): string => squashRevert, (): string => squash, ['code'], true],
+  ['unrecorded', (): string => squashRevert, (): string => squash, null, false],
 ] as const)(
   'checks the recorded code paths for a %s single-parent landing',
   async (_, tip, landed, paths, expected) => {
@@ -411,4 +415,71 @@ it('orders the revert by ancestry even when it predates the forge observation', 
   expect([...writes.values()]).toMatchObject([
     { createdAt: time(2), payload: { revertingSha: reverted } },
   ]);
+});
+
+it('rotates repositories under one global slot even when the first still has work', async () => {
+  const local = await checkoutAt(undone);
+  try {
+    const { events, pushes, writes, run } = fixture();
+    events.length = 1;
+    pushes.push({ ...pushes[0]!, repositoryId: 'second', taskId: 'next', storagePath: local });
+    await run(5, 1);
+    expect([...writes.values()].map((row) => row.taskId)).toEqual(['push']);
+    await run(5, 1);
+    expect([...writes.values()].map((row) => row.taskId)).toEqual(['push', 'next']);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it('withholds an inverse when a subsequent patch cannot be read', async () => {
+  const { events, pushes, run, writes } = fixture();
+  events.length = 1;
+  pushes.length = 0;
+  const original = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    const [, argv] = args;
+    if (argv.includes('diff-tree') && argv.includes(undone))
+      return { code: 124, stdout: '', stderr: '' };
+    return original(...args);
+  });
+  await run();
+  expect(writes.size).toBe(0);
+});
+
+it('resolves supersession for this task independently of the landing window', async () => {
+  fixture();
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db = drizzle(async (sql, params) => {
+    queries.push({ sql, params });
+    if (queries.length === 1)
+      return {
+        rows: [
+          [
+            'pr',
+            null,
+            'repo',
+            root,
+            null,
+            'trunk',
+            'outcome.merged',
+            { landedSha: merge },
+            '2026-12-01 00:00:00',
+          ],
+        ],
+      };
+    if (queries.length === 3)
+      return {
+        rows: [['event', 'pr', 'outcome.reverted', { landedSha: merge, revertingSha: undone }]],
+      };
+    return { rows: [] };
+  });
+  await sweepReverts(db as unknown as Database, time(3));
+  expect(queries).toHaveLength(3);
+  const { sql, params } = queries[2]!;
+  expect(params).toEqual(expect.arrayContaining(['pr', 'outcome.reverted', 'outcome.reapplied']));
+  expect(sql).toContain('not exists');
+  expect(sql).toContain('successor.task_id = "task_events"."task_id"');
+  expect(sql).toContain(`successor.payload->>'supersedes' = "task_events"."id"::text`);
+  expect(sql).not.toContain('created_at');
 });
