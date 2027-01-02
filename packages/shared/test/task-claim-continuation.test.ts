@@ -195,7 +195,9 @@ it('publishes the retained adjustment once and ignores a path already actual, in
     }
     if (query.includes('from "task_claims"')) {
       if (query.includes('inner join'))
-        return { rows: [['task', tenure, 'user', 'title', held, ['actual'], false, false, []]] };
+        return {
+          rows: [['task', false, tenure, 'user', 'title', held, ['actual'], false, false, []]],
+        };
       return { rows: [['task', 'repo', tenure, held, ['actual'], null, [], false, false]] };
     }
     return { rows: [] };
