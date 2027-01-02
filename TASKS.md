@@ -382,9 +382,11 @@ Progress 2027-01-02T04:39Z: PR #2034 (submit and Skip check the key; Skip reads 
 
 ### T1098 · Parked audit bundle: run app index refresh after a landed commit
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:44Z · in review #2032 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2032 27e7de13d 09:58:39Z (install: `pnpm docker libs`, then restart the worker, api and web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T595 item 1 (an index-refresh failure after a landed run-app commit fails the step, and the Retry that recognises the landed commit skips the refresh, so it is never repaired; waited for #2010, which touched the same files).
+
+Leftovers (parked audit): a commit made during the refresh leaves the index stale until the next refresh (minor, by design of the fix); the 20-event window is bounded (the newest-only read was widened in review). Parked, resume on a report.
 
 ### T1097 · Cross-task claims slice 4: system facts and `announce`
 
