@@ -332,15 +332,8 @@ const KEPT_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 type DraftLogger = { warn: (obj: unknown, msg?: string) => void };
 
-async function pruneKbDrafts(
-  repoPath: string,
-  task: string,
-  hash: string,
-  logger: DraftLogger,
-  limit = KEPT_ATTEMPTS,
-  maxAgeMs = KEPT_AGE_MS,
-): Promise<void> {
-  const cutoff = Date.now() - maxAgeMs;
+async function pruneKbDrafts(repoPath: string, task: string, logger: DraftLogger): Promise<void> {
+  const cutoff = Date.now() - KEPT_AGE_MS;
   const current: { rel: string; mtime: number }[] = [];
   const warn = (err: unknown) =>
     logger.warn(safeErrorDetails(err), 'kb: could not prune kept drafts');
@@ -357,10 +350,9 @@ async function pruneKbDrafts(
         const info = await lstatNoFollow(repoPath, rel, { strict: true });
         if (info?.kind === 'directory') attempts.push({ rel, mtime: info.stats.mtimeMs });
       }
-      // A task can have older attempts in the original hash-only directory.
       if (attempts.length && attempts.every((a) => a.mtime < cutoff)) {
         await removeNoFollow(repoPath, parent, { recursive: true });
-      } else if (dir.name === task || dir.name === hash) {
+      } else if (dir.name === task) {
         current.push(...attempts);
       }
     } catch (err) {
@@ -369,7 +361,7 @@ async function pruneKbDrafts(
   }
   // Reserve one of the three slots for the attempt about to be written.
   current.sort((a, b) => b.mtime - a.mtime);
-  for (const { rel } of current.slice(limit - 1)) {
+  for (const { rel } of current.slice(KEPT_ATTEMPTS - 1)) {
     await removeNoFollow(repoPath, rel, { recursive: true }).catch(warn);
   }
 }
@@ -446,7 +438,7 @@ export async function keepKbDrafts(
         replaceLeafLink: true,
         owner,
       });
-      await pruneKbDrafts(repoPath, task, hash, logger);
+      await pruneKbDrafts(repoPath, task, logger);
       prepared = true;
     }
     try {
