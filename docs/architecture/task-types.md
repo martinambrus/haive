@@ -1843,14 +1843,14 @@ not today's live membership: old pins stay unchanged, while explicit overlay ins
 and replacements retain their listed behavior. New base membership makes those anchors
 reachable for new overlays. No existing pin is rewritten.
 
-Gate-3 detect resolves stored membership first: without 08e it offers no picks and
-retains summary access and the ordinary commit path, including pre-INS5 quick pins
-without gate 2. Apply rechecks membership before any picked intent can route to 08e.
-When a pick is offered, run-list preflight resolves the pinned review producer and
-ordered verify/review/08e/gate-3 destinations before dispatch or reset. It also requires
-gate 2 before gate 3, so a pick cannot edit and later park on a missing approval step.
-Incomplete pick paths fail visibly with Retry guidance. This conditional gate-3 branch
-does not weaken 08e's own admission requirements or rewrite existing task pins.
+Gate 3 checks stored paths before offering picks. Detect and submit use the same
+run-list check. Verification, the pinned review producer and 08e must appear in that
+order before gate 3, and gate 2 must precede gate 3 so failed verification can get
+fresh approval. An incomplete path keeps the ordinary commit and summary available,
+including on pre-INS5 quick pins. When the form shows insights it explains why picks
+are unavailable. Apply rechecks before recording a selection, and the worker checks
+again before dispatch or reset. An incomplete path on a stale submit still fails
+with Retry guidance. The admission checks for 08e itself stay in place.
 
 ## No-change worktree cleanup
 

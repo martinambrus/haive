@@ -1,6 +1,10 @@
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { pinnedTaskStepIds } from '@haive/shared/modularity';
+import {
+  assertInsightTaskSteps,
+  InsightRunListError,
+} from '../../../queues/insight-continuation.js';
 import { stepRegistry } from '../../registry.js';
 import type { StepContext } from '../../step-definition.js';
 import type { StatusSummaryItem } from '@haive/shared';
@@ -70,12 +74,19 @@ export async function gate3InsightPicksAvailable(ctx: StepContext): Promise<bool
   });
   ctx.throwIfCancelled();
   if (!task) return false;
+  // Before triage the union of derived candidates is not a runnable path.
+  if (task.derivedRunPlan != null && task.executionPath == null) return false;
   const pinned = pinnedTaskStepIds(task);
-  if (pinned !== null) return pinned.includes('08e-insights-triage');
-  // All live built-in workflow paths retain 08e; closure is checked only at boot.
-  return (
-    task.type === 'workflow' ||
-    (!!task.type &&
-      stepRegistry.listByWorkflow(task.type).some((s) => s.metadata.id === '08e-insights-triage'))
-  );
+  // Boot checks every live workflow path. A stored list must pass the same check as a submit.
+  if (pinned === null && task.type === 'workflow') return true;
+  if (pinned === null && !task.type) return false;
+  const ids = pinned ?? stepRegistry.listByWorkflow(task.type).map((s) => s.metadata.id);
+  if (!ids.includes('08e-insights-triage')) return false;
+  try {
+    assertInsightTaskSteps({ ...task, runListSnapshot: ids }, ids, true);
+    return true;
+  } catch (error) {
+    if (error instanceof InsightRunListError) return false;
+    throw error;
+  }
 }

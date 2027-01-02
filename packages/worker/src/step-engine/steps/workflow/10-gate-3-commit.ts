@@ -491,6 +491,9 @@ async function finishCommit(
   );
 }
 
+const INSIGHT_PICKS_UNAVAILABLE =
+  'This workflow cannot apply improvements here. It needs verification, code review and insight triage in that order, with Gate 2 before Gate 3.';
+
 export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> = {
   consumesRoles: CHECK_RESULT_INPUTS['10-gate-3-commit'],
   metadata: {
@@ -856,6 +859,17 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
           detected.insightPage,
           detected.insightPageSize,
         ),
+        ...(detected.insightPicksAvailable === false &&
+        (insightRow || detected.insightSummary?.totals.identities)
+          ? [
+              {
+                type: 'note' as const,
+                id: 'insightPicksUnavailable',
+                label: 'Insight selection unavailable',
+                body: INSIGHT_PICKS_UNAVAILABLE,
+              },
+            ]
+          : []),
         ...(detected.insightPicksAvailable !== false && detected.insightChoices?.length
           ? [
               {
@@ -955,9 +969,7 @@ export const gate3CommitStep: StepDefinition<CommitGateDetect, CommitGateApply> 
     const offered = selectOfferedInsights(args.detected.insightChoices ?? [], args.formValues);
     if (offered.length) {
       if (!(await gate3InsightPicksAvailable(ctx)))
-        throw new Error(
-          'Insight triage is not in this task run list. Refresh the form before committing.',
-        );
+        throw new Error(`${INSIGHT_PICKS_UNAVAILABLE} Refresh the form before committing.`);
       const inventory = await loadUnactedInsights(ctx.db, ctx.taskId, { includePicked: true });
       ctx.throwIfCancelled();
       // Never turn a disappeared id into an empty selection and fall through to Git.

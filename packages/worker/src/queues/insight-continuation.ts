@@ -1,6 +1,6 @@
 import { and, eq, inArray, isNull, notInArray } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
-import { readStepRole, STEP_ROLES } from '@haive/shared/step-outputs';
+import { readStepRole, STEP_ROLES, type RoleTaskPin } from '@haive/shared/step-outputs';
 import type { InsightReviseContinuation } from '@haive/shared/step';
 import type { StepDefinition } from '../step-engine/step-definition.js';
 import { lockOwnedStep, StepSupersededError } from '../step-engine/step-ownership.js';
@@ -26,33 +26,32 @@ export class InsightRunListError extends Error {
 
 /** Check all destinations before a reset. An old/custom pin must never run off-list. */
 export function assertInsightRunList(
-  steps: readonly StepDefinition[],
+  steps: readonly (StepDefinition | string)[],
   reviewStepId: string | null = STEP_ROLES.codeReview,
+  gate3 = false,
 ): void {
-  const ids = steps.map((s) => s.metadata.id);
+  const ids = steps.map((s) => (typeof s === 'string' ? s : s.metadata.id));
   const verify = ids.indexOf(INSIGHT_VERIFY);
   const checkpoint = ids.indexOf('08e-insights-triage');
-  const review = steps.findIndex((s) => s.metadata.id === reviewStepId);
+  const review = reviewStepId === null ? -1 : ids.indexOf(reviewStepId);
   if (verify < 0 || review <= verify || checkpoint <= review) throw new InsightRunListError();
+  if (gate3) {
+    const gate = ids.indexOf('10-gate-3-commit');
+    const approval = ids.indexOf('09-gate-2-verify-approval');
+    if (gate <= checkpoint || approval < 0 || approval >= gate) throw new InsightRunListError();
+  }
 }
 
 /** Resolve the review through the immutable pin; a standalone declaration cannot impersonate it. */
 export function assertInsightTaskSteps(
-  ctx: ResolvedTaskContext,
-  steps: readonly StepDefinition[],
+  ctx: RoleTaskPin,
+  steps: readonly (StepDefinition | string)[],
   gate3 = false,
 ): void {
   const review = readStepRole(ctx, STEP_ROLES.codeReview, (binding) =>
     binding.state === 'active' ? binding.stepId : null,
   );
-  assertInsightRunList(steps, review);
-  if (gate3) {
-    const index = (id: string) => steps.findIndex((s) => s.metadata.id === id);
-    const gate = index('10-gate-3-commit');
-    const approval = index('09-gate-2-verify-approval');
-    if (gate <= index('08e-insights-triage') || approval < 0 || approval >= gate)
-      throw new InsightRunListError();
-  }
+  assertInsightRunList(steps, review, gate3);
 }
 
 export async function handoffInsightContinuation(
