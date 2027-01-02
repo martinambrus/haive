@@ -330,7 +330,7 @@ describe('ordering a plan', () => {
     expect(spawnPlanTask).toHaveBeenCalledOnce();
   });
 
-  it.each(['created', 'queued', 'running', 'paused', 'waiting_user', 'waiting_pr'])(
+  it.each(['queued', 'running', 'paused', 'waiting_user', 'waiting_pr'])(
     'continues a %s plan build instead of starting another ordering pass',
     async (status) => {
       const fake = fixture();
@@ -349,6 +349,15 @@ describe('ordering a plan', () => {
       expect(enqueueStart).not.toHaveBeenCalled();
     },
   );
+
+  it('starts ordering beside an abandoned created plan build', async () => {
+    const fake = fixture();
+    fake.insert(schema.tasks, { repositoryId: REPO, type: 'plan_build', status: 'created' });
+    const response = await send({});
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ taskId: 'spawned' });
+    expect(spawnPlanTask).toHaveBeenCalledOnce();
+  });
 
   it('reserves the eventual sequence while a plan build is still expanding', async () => {
     const fake = fixture();

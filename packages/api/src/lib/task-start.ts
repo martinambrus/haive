@@ -1,9 +1,12 @@
+import { PlanOrderingConflictError } from './plan-ordering-conflict.js';
 import { assertExecutionContractUsable } from './execution-contract-admission.js';
 import { and, eq, isNull } from 'drizzle-orm';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
   lockRepositoryTasksKey,
   readLiveRootClaim,
+  findOpenPlanSequence,
+  isPlanOrderingTask,
   rootClaimRefusal,
   schema,
   type DbTx,
@@ -65,7 +68,17 @@ export async function markQueuedForStart(
         () => lockRepositoryTasksKey(tx, repositoryId),
         TASK_START_LOCK_TIMEOUT_MS,
       );
+      // Re-read after the key: a concurrent Start may already have queued this row.
+      const current = await tx.query.tasks.findFirst({
+        where: eq(schema.tasks.id, taskId),
+        columns: { status: true, deadAt: true },
+      });
+      if (current && (current.status !== 'created' || current.deadAt != null)) return undefined;
       if (task?.status === 'created' && task.deadAt == null) {
+        if (isPlanOrderingTask(task.type)) {
+          const blocker = await findOpenPlanSequence(tx, repositoryId, taskId);
+          if (blocker) throw new PlanOrderingConflictError(blocker.id, blocker.type);
+        }
         // Holding the tasks key excludes a recovery's publication transaction; its root-claim
         // lease spans the whole clone/restore, so a live claim refuses Start.
         const claim = await readLiveRootClaim(tx, repositoryId);

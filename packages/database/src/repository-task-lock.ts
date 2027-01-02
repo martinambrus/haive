@@ -117,7 +117,8 @@ export function isPlanOrderingTask(type: string): boolean {
 /** The ordering reservation shared by creation, overview and revival.
  * Call under lockRepositoryTasksKey when the result admits a task, retaining the
  * key until its open status commits. Holds still own their reservation. A plan
- * build reserves its eventual sequencing step from creation through completion. */
+ * build reserves its eventual sequencing step from Start through completion;
+ * unstarted drafts hold no reservation. */
 export function findOpenPlanSequence(
   db: Pick<Database, 'query'>,
   repositoryId: string,
@@ -127,7 +128,10 @@ export function findOpenPlanSequence(
     where: and(
       eq(schema.tasks.repositoryId, repositoryId),
       inArray(schema.tasks.type, [...PLAN_ORDERING_TASK_TYPES]),
-      inArray(schema.tasks.status, [...LIVE_TASK_STATUSES]),
+      inArray(
+        schema.tasks.status,
+        LIVE_TASK_STATUSES.filter((status) => status !== 'created'),
+      ),
       ...(excludeTaskId ? [ne(schema.tasks.id, excludeTaskId)] : []),
     ),
     columns: {

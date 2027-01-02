@@ -233,17 +233,18 @@ describe.each([
   ['an onboarding', 'onboarding', 'another onboarding', 'onboarding', 'Onboarding is already'],
 ])('reviving a failed %s', (_n, type, _o, otherType, refusal) => {
   describe.each(revivals)('by $name', (revival) => {
-    it.each(['created', 'queued', 'running', 'waiting_user'])(
-      `answers 409 and stays failed beside a live ${otherType} task (%s)`,
-      async (status) => {
-        const t = setup(type, revival, { type: otherType, status });
-        const res = await revival.request();
-        expect(res.status).toBe(409);
-        expect(await res.json()).toMatchObject({ error: expect.stringContaining(refusal) });
-        expect(t.task()).toMatchObject({ status: 'failed', orchestrationEpoch: 3 });
-        expect(h.add).not.toHaveBeenCalled();
-      },
-    );
+    it.each(
+      type === 'plan_sequence'
+        ? ['queued', 'running', 'waiting_user']
+        : ['created', 'queued', 'running', 'waiting_user'],
+    )(`answers 409 and stays failed beside a live ${otherType} task (%s)`, async (status) => {
+      const t = setup(type, revival, { type: otherType, status });
+      const res = await revival.request();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining(refusal) });
+      expect(t.task()).toMatchObject({ status: 'failed', orchestrationEpoch: 3 });
+      expect(h.add).not.toHaveBeenCalled();
+    });
 
     it('answers 409 while the reset holds the root claim', async () => {
       const t = setup(type, revival, undefined, {

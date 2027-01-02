@@ -1,3 +1,4 @@
+import { PlanOrderingConflictError } from './plan-ordering-conflict.js';
 import { taskBudgetSnapshot } from './task-budget.js';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
@@ -58,11 +59,7 @@ export async function spawnPlanTask(args: {
     if (isPlanOrderingTask(args.type)) {
       const existing = await findOpenPlanSequence(tx, args.repositoryId);
       if (existing) {
-        throw new HttpError(
-          409,
-          `Another plan build or ordering pass is open (task ${existing.id}). Finish or cancel it before starting another.`,
-          'plan_ordering_open',
-        );
+        throw new PlanOrderingConflictError(existing.id, existing.type);
       }
     }
     const { runListSnapshot, customSteps, dataEdgePlan, executionContract } =

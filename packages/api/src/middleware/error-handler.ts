@@ -1,3 +1,4 @@
+import { PlanOrderingConflictError } from '../lib/plan-ordering-conflict.js';
 import {
   ComposedLspProviderLockedError,
   ComposedLspProviderDisabledError,
@@ -101,6 +102,8 @@ export const errorHandler: ErrorHandler<AppEnv> = (err, c) => {
       },
       409,
     );
+  if (err instanceof PlanOrderingConflictError)
+    return c.json({ error: err.message, code: err.code, taskId: err.taskId }, 409);
   if (err instanceof HttpError) {
     return c.json(
       { error: err.message, code: err.code ?? null },
