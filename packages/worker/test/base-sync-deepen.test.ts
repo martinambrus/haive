@@ -268,3 +268,50 @@ it.each(['fetch', 'compare', 'diverged'] as const)(
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
   },
 );
+
+it.each([true, false])(
+  'deepens a shallow typed base that looks divergent (success: %s)',
+  async (success) => {
+    const { fetch, run, apply, warn } = await shallowSync(true);
+    const one = { ...ok, stdout: '1' };
+    // Only the first comparison sees local commits outside the remote history.
+    run.mockResolvedValueOnce(ok).mockResolvedValueOnce(one).mockResolvedValueOnce(one);
+    fetch
+      .mockResolvedValueOnce(ok)
+      .mockResolvedValueOnce(
+        success ? ok : { ...ok, code: 128, stderr: 'private stderr ' + secret },
+      );
+    const result = await apply('other');
+    expect(run).toHaveBeenCalledWith('/fixture', [
+      'merge-base',
+      'refs/heads/other',
+      'refs/remotes/origin/other',
+    ]);
+    const [, argv, owner, env] = fetch.mock.calls[2]!;
+    expect(argv.slice(argv.indexOf('fetch'))).toEqual([
+      'fetch',
+      '--deepen=50',
+      ...originTrackingArgs('other'),
+    ]);
+    expect(owner).toEqual(fetch.mock.calls[1]![2]);
+    expect(env).toEqual(fetch.mock.calls[1]![3]);
+    const counts = run.mock.calls.filter(
+      ([, args]) => args[0] === 'rev-list' && args[2]?.includes('other'),
+    );
+    if (success) {
+      expect(counts).toHaveLength(4);
+      expect(counts.slice(2)).toEqual(counts.slice(0, 2));
+      expect(result).toMatchObject({ synced: true, strategy: 'ff', behindBy: 1 });
+      expect(fetch.mock.calls[3]![1]).toContain('refs/heads/other:refs/heads/other');
+    } else {
+      expect(counts).toHaveLength(2);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(result).toMatchObject({
+        synced: false,
+        strategy: 'skipped',
+        reason: 'Could not fetch more history for other.',
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private stderr|fixture-password/);
+    }
+  },
+);
