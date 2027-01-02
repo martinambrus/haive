@@ -232,8 +232,8 @@ it('redacts install values from a Compose up failure before reporting and storin
   }
 });
 
-it('bounds multibyte Compose stderr while keeping the process facts and diagnostic tail', async () => {
-  const stderr = '界'.repeat(1500) + ' lost dependency';
+it('records the process facts and diagnostic tail of a failed Compose run', async () => {
+  const stderr = 'pulling layers\nlost dependency';
   h.exec
     .mockResolvedValueOnce({ stdout: '' })
     .mockRejectedValueOnce(
@@ -241,11 +241,30 @@ it('bounds multibyte Compose stderr while keeping the process facts and diagnost
     );
   expect(await main()).toBe(5);
   const reason = vi.mocked(journal.finishRun).mock.calls[0]![3]!;
-  expect(Buffer.byteLength(reason)).toBeLessThanOrEqual(4096);
   expect(reason).toContain('exit 17');
   expect(reason).toContain('SIGTERM');
   expect(reason).toContain('timeout');
   expect(reason).toMatch(/lost dependency$/);
+});
+
+it('bounds multibyte Compose stderr while keeping the process facts and diagnostic tail', async () => {
+  // A small injected limit proves the clipping branch (docs/architecture/testing.md, "Limits are
+  // injectable"); the production constant is pinned in the next test.
+  const stderr = '界'.repeat(60) + ' lost dependency';
+  const error = await dk.composeFailure(
+    dir,
+    'up',
+    Object.assign(new Error(stderr), { stderr, code: 17, signal: 'SIGTERM', killed: true }),
+    500,
+    128,
+  );
+  expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(128);
+  expect(Buffer.byteLength(stderr)).toBeGreaterThan(128);
+  expect(error.message).toContain('exit 17');
+  expect(error.message).toContain('SIGTERM');
+  expect(error.message).toContain('timeout');
+  expect(error.message).toMatch(/lost dependency$/);
+  expect(error.message).not.toContain('\uFFFD');
 });
 
 it('redacts a value crossing the diagnostic tail boundary before clipping it', async () => {

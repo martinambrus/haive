@@ -203,6 +203,7 @@ async function run(
   args: string[],
   cwd?: string,
   timeoutMs = 600_000,
+  maxErrorBytes = COMPOSE_ERROR_MAX_BYTES,
 ): Promise<string> {
   if (cmd === 'docker' && ['run', 'create', 'pull'].includes(args[0] ?? ''))
     await assertStackLease();
@@ -249,7 +250,7 @@ async function run(
         `${cmd} ${args[0]}`,
         err,
         owner ? 0 : timeoutMs,
-        COMPOSE_ERROR_MAX_BYTES,
+        maxErrorBytes,
         settings,
         owner !== undefined,
       );
@@ -484,17 +485,24 @@ export async function runOneShot(
   args: string[],
   env: Record<string, string>,
   network?: string,
+  maxErrorBytes = COMPOSE_ERROR_MAX_BYTES,
 ): Promise<string> {
   const envArgs = Object.entries(env).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
-  return run('docker', [
-    'run',
-    '--rm',
-    ...oneShotLabels('migration'),
-    ...(network ? ['--network', network] : []),
-    ...envArgs,
-    image,
-    ...args,
-  ]);
+  return run(
+    'docker',
+    [
+      'run',
+      '--rm',
+      ...oneShotLabels('migration'),
+      ...(network ? ['--network', network] : []),
+      ...envArgs,
+      image,
+      ...args,
+    ],
+    undefined,
+    undefined,
+    maxErrorBytes,
+  );
 }
 
 /** The daemon resolves the prepared source mount, just like snapshotHostDir. No npm credential. */

@@ -314,7 +314,9 @@ describe('one-shot ownership after an updater dies', () => {
         const installed = randomUUID();
         const supplied = randomUUID().slice(0, 7);
         await writeFile(join(dir, '.env'), `EXTRA=${installed}\n`);
-        const cause = `first line ${'界'.repeat(1500)}\nfailed at /private/file with ${installed} and ${supplied}`;
+        // A small injected limit proves the clipping branch; COMPOSE_ERROR_MAX_BYTES is pinned
+        // in compose-overlay.test.ts.
+        const cause = `first line ${'界'.repeat(60)}\nfailed at /private/file with ${installed} and ${supplied}`;
         builderExec.mockRejectedValue(
           Object.assign(new Error(`Command failed: docker run -e EXTRA=${supplied}`), {
             code: 11,
@@ -324,13 +326,14 @@ describe('one-shot ownership after an updater dies', () => {
         );
         const error = await withOneShotOwner(
           'team_install',
-          () => runOneShot('target', [], { EXTRA: supplied }),
+          () => runOneShot('target', [], { EXTRA: supplied }, undefined, 160),
           dir,
         ).catch((err: Error) => err);
         assert.instanceOf(error, Error);
         expect(error.message).toMatch(/^docker run failed \(exit 11\): /);
         expect(error.message).toMatch(/failed at \[path\] with \[redacted\] and \[redacted\]$/);
-        expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(4096);
+        expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(160);
+        expect(Buffer.byteLength(cause)).toBeGreaterThan(160);
         for (const text of [
           'Command failed',
           'first line',
