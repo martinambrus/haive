@@ -176,6 +176,13 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1124 · FNF[origin-identity-pushes]: cleanup, post-onboarding and run-app pushes skip T1082's origin check (+1)
+
+status: open · kind: fix · found: T1116 review 2027-01-02
+
+1. `12-worktree-cleanup` (label ~:838, create-PR push ~:1433, `merge-resolver.ts` `pushBranch` ~:877), `onboarding/12-post-onboarding.ts` (~:1151) and `run-app/99-run-app-ready.ts` (~:434-440, push ~:628) show at most the first fetch address and push through `pushBranch` with no `matchesOrigin` check. A separate `pushurl`, a second URL or a `pushInsteadOf` rewrite receives the push without being shown or refused. PRE-EXISTING, consequential. Direction: refuse like gate 4 (T1082) and show the addresses as T1116 does, reusing `matchesOrigin` and the T1116 preview.
+2. A gate 4 task with an origin and no `repositoryId` skips the identity check and pushes to every push URL (`11a-gate-4-push.ts` ~:637-673). Reachable only through a deleted repository (`onDelete: set null`), where the web hides step actions; check whether the API refuses a submit then. PRE-EXISTING, minor.
+
 ### T1116 · Gate 4 approval form lists the push address (T1082 follow-up)
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner morning Q&A 2027-01-02 (T1082)
