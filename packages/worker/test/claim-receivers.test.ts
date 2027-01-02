@@ -63,7 +63,6 @@ it('walks every workflow dispatch arm and its repair eligibility', () => {
     expect(receivesDagNotices(dag, role, ['tool_use'])).toBe(role !== 'issue_advisor');
     expect(receivesDagNotices(dag, role, [])).toBe(false);
   }
-  expect(receivesRepairNotices(dag)).toBe(true);
   const mining = workflow.filter((s) => s.agentMining);
   expect(mining.map((s) => s.metadata.id).sort()).toEqual([
     '03-phase-0a-discovery',

@@ -1,10 +1,6 @@
 import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
-import {
-  ClaimNoticePass,
-  receivesDagNotices,
-  receivesWorkflowNotices,
-} from './claim-notice-pass.js';
+import { ClaimNoticePass, receivesWorkflowNotices } from './claim-notice-pass.js';
 import {
   ClaimReservationMiss,
   peekClaimInbox,
@@ -291,8 +287,6 @@ export function receivesClaimNotices(step: StepDefinition): boolean {
 }
 
 export function receivesRepairNotices(step: StepDefinition): boolean {
-  if (step.dagExecute)
-    return receivesDagNotices(step, 'issue', step.dagExecute.requiredCapabilities);
   if (step.llm) return receivesClaimNotices(step);
   return receivesMiningNotices(step);
 }
