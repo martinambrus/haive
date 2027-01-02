@@ -2198,6 +2198,26 @@ describe('gate-2 verification results read from 08', () => {
         );
       }
     });
+
+    it('keeps a legacy park and a reset free of trace data even when the gallery survives', async () => {
+      m.hasWorkspaceEntry.mockResolvedValue(true);
+      const legacy = await detect({
+        iterations: [
+          {
+            iteration: 0,
+            applyOutput: { method: 'mcp', source: 'tester' },
+            llmOutput: { trace: ['raw'] },
+          },
+        ],
+      });
+      expect(legacy.browser).not.toHaveProperty('testerTraceMarkdown');
+      const parked = JSON.parse(JSON.stringify(legacy));
+      const reset = await detect({ status: 'pending', output: null, iterations: [] });
+      for (const saved of [parked, reset]) {
+        expect(saved.screenshotsArtifactPath).toBeTruthy();
+        expect(gate2VerifyApprovalStep.form!(ctx, saved)?.infoSections).toBeUndefined();
+      }
+    });
   });
 
   it.each([
