@@ -593,8 +593,84 @@ describe('gate 4 saved-value submissions', () => {
     });
     expect(result.pushed).toBe(true);
     expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ credentialId: CREDENTIAL }));
+    expect(h.trace).toEqual([]);
     expect(s.audits()).toEqual([]);
   });
+
+  it.each([
+    { atLock: false, change: 'cleared' },
+    { atLock: false, change: 'replaced' },
+    { atLock: true, change: 'cleared' },
+    { atLock: true, change: 'replaced' },
+  ])(
+    'refuses a $change credential on a now-bound push (atLock=$atLock) until fresh approval',
+    async ({ atLock, change }) => {
+      // Change remote can add the missing origin before apply, or fill the missing
+      // repository remote while the worker waits for the row lock.
+      const savedRemoteUrl = atLock ? null : URL;
+      const credentialsSecretId = change === 'cleared' ? null : randomBytes(16).toString('hex');
+      const relink = () =>
+        s.fake.patch(schema.repositories, REPO, { remoteUrl: URL, credentialsSecretId });
+      const s = setup(savedRemoteUrl, false, false, atLock ? relink : undefined);
+      s.fake.patch(schema.repositories, REPO, { credentialsSecretId: CREDENTIAL });
+      const detected = {
+        hasGit: true,
+        workspacePath: '/unused',
+        branch: 'main',
+        hasOrigin: atLock,
+        originUrl: atLock ? URL : null,
+        recentCommits: '',
+        repositoryId: REPO,
+        savedRemoteUrl,
+        boundCredentialId: CREDENTIAL,
+        credentials: [{ id: CREDENTIAL, label: 'Saved token', host: 'example.com' }],
+      };
+      const form = gate4PushStep.form!({} as StepContext, detected, undefined)!;
+      const submitted = validateFormValues(form, { push: true });
+      if (!submitted.success) throw new Error('Expected the note-only form to validate');
+      h.origin = URL;
+      if (!atLock) relink();
+      const result = await s.apply(atLock, URL, CREDENTIAL, detected.originUrl, {
+        detected,
+        formValues: submitted.data,
+      });
+      expect(result).toMatchObject({
+        pushed: false,
+        remote: null,
+        message: expect.stringMatching(/Change remote.*retry this step/),
+      });
+      expect(h.push).not.toHaveBeenCalled();
+      expect(h.credential).not.toHaveBeenCalled();
+      expect(h.ensure).not.toHaveBeenCalled();
+      expect(h.trace.includes('lock no key update')).toBe(atLock);
+
+      // On Retry the refreshed form offers a one-off credential choice.
+      const fresh = {
+        ...detected,
+        hasOrigin: true,
+        originUrl: URL,
+        savedRemoteUrl: URL,
+        boundCredentialId: credentialsSecretId,
+      };
+      const retry = validateFormValues(gate4PushStep.form!({} as StepContext, fresh, undefined)!, {
+        push: true,
+        credentialId: CREDENTIAL,
+      });
+      if (!retry.success) throw new Error('Expected the fresh credential choice to validate');
+      const pushed = await s.apply(true, URL, CREDENTIAL, URL, {
+        detected: fresh,
+        formValues: retry.data,
+      });
+      expect(pushed.pushed).toBe(true);
+      expect(h.push).toHaveBeenCalledOnce();
+      expect(h.push).toHaveBeenCalledWith(
+        expect.objectContaining({ credentialId: CREDENTIAL, remoteUrl: URL }),
+      );
+      expect(s.repo()).toMatchObject({ remoteUrl: URL, credentialsSecretId });
+      expect(s.audits()).toEqual([]);
+      expect(h.trace).not.toContain('row update');
+    },
+  );
 
   it('does not replace a saved credential while repairing an empty remote slot with an existing origin', async () => {
     const s = setup();

@@ -60,7 +60,12 @@ async function persistPushOrigin(
       );
   const [initial] = await readStored(ctx.db);
   if (!initial) throw new Error('Repository no longer exists');
-  if (!addOrigin && initial.remoteUrl !== null) return true;
+  // Snapshot fallbacks mean use the saved value, never restore a cleared slot.
+  // Even a one-off push needs fresh approval if a value shown as a note changed.
+  const matchesSnapshot = (stored: typeof initial) =>
+    (!snapshotFallbacks.remoteUrl || stored.remoteUrl === remoteUrl) &&
+    (!snapshotFallbacks.credentialId || stored.credentialsSecretId === credentialId);
+  if (!addOrigin && initial.remoteUrl !== null) return matchesSnapshot(initial);
 
   let accepted = true;
   let skippedBinding = false;
@@ -107,14 +112,11 @@ async function persistPushOrigin(
         const [stored] = await readStored(tx).for('no key update');
         await tx.execute(sql.raw('SET LOCAL lock_timeout = DEFAULT'));
         if (!stored) throw new Error('Repository no longer exists');
+        if (!matchesSnapshot(stored)) return false;
         // An existing binding makes this a one-off push. Only an empty row needs Retry repair.
         if (!addOrigin && stored.remoteUrl !== null) return true;
-        // Snapshot fallbacks mean use the saved value, never restore a cleared slot.
-        // Require it to still exist and match; a changed binding needs fresh approval.
         // Decide under the lock before credentials, audit, git or either saved slot.
         if (
-          (snapshotFallbacks.remoteUrl && stored.remoteUrl === null) ||
-          (snapshotFallbacks.credentialId && stored.credentialsSecretId === null) ||
           (stored.remoteUrl !== null && stored.remoteUrl !== remoteUrl) ||
           (credentialId &&
             stored.credentialsSecretId !== null &&
