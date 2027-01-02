@@ -1226,6 +1226,7 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
       repositoryId: true,
       deadAt: true,
       executionContract: true,
+      customSteps: true,
     },
   });
   if (!task) throw new HttpError(404, 'Task not found');
@@ -1376,6 +1377,7 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     if (!(await admitAnswer(tx, id))) {
       written = await writeAnswer(tx);
     } else {
+      assertCustomToolsSigningKey(task.customSteps);
       await refuseReviveBesideLive(tx, id);
       assertClaimRevivalPrepared(id);
       written = await writeAnswer(tx);
@@ -2359,6 +2361,8 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
         .from(schema.tasks)
         .where(eq(schema.tasks.id, id))
         .for('no key update');
+      // Read under the row lock: a task that failed while this waited is revived too.
+      if (heldTask?.status === 'failed') assertCustomToolsSigningKey(task.customSteps);
       if (reconcile) {
         const pending = await pendingDatabaseRestore(tx, id);
         if (isRenameBackup(task.id, pending?.snapshot ?? null))
