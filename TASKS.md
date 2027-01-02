@@ -264,7 +264,7 @@ status: item 1 waits on an owner decision (morning Q&A 2027-01-01: should a code
 
 ### T1066 · Parked audit bundle: background services
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-01T22:23Z (in review: PR #2001, one Codex fix round and two Sonnet reviews done) · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2001 438490eac 00:40:51Z (install: api, worker; batched with #2008) · owner: TASKS_01@DESKTOP-IUBG9OP · kind: fix · found: parked audit 2027-01-01 by TASKS_02 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T556 item 1 (an Ollama pull keeps running after its tab closes; `api/src/routes/tooling.ts` ~:293-320, 367-369, 440-443), T651 item 6 (an unreachable registry cache is marked ready, so later setup is skipped; `worker/src/sandbox/ddev-runner.ts` ~:1078-1095).
 
