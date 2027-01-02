@@ -2407,7 +2407,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let citationScanFailed = false;
     let formBodyFailed = false;
     const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
-    const draftPaths = new Set<string>();
+    const draftPaths = new Set<string | undefined>();
     const keepDraft = (item: { bodyPath?: string }) => {
       if (typeof item.bodyPath === 'string' && item.bodyPath) draftPaths.add(item.bodyPath);
     };
@@ -2415,12 +2415,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const unreadable: string[] = [];
     for (const { item } of entryBodies.failures) {
       if (!selected.has(item.selectionValue)) continue;
-      keepDraft(item);
+      draftPaths.add(item.bodyPath);
       if (omittedBody(item)) omitted.push(topicLabel(item));
       else unreadable.push(topicLabel(item));
     }
     for (const { item } of updateBodies.failures) {
-      keepDraft(item);
+      draftPaths.add(item.bodyPath);
       unreadable.push(codeLine(item.title));
     }
     const notSaved: string[] = [];

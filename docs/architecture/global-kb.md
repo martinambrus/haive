@@ -588,8 +588,9 @@ same bytes completes a half-done move. Only a ticked source keeps its original b
 agent update. A selected draft is discarded only when its content was saved somewhere. Anything else
 (an occupied or reserved destination, a second update with different content, a refused or unknown
 path, a second suggestion for one slot, a failed write) is listed as not saved, with its own
-reason, and its draft is kept. Step 08 copies only unsaved drafts and failed bodies for selected
-topics or automatic updates to the directory named in the note under `.haive/kb-kept/`.
+reason, and its draft is kept. Step 08 copies unsaved drafts and failed bodies for selected
+topics or automatic updates to the directory named in the note under `.haive/kb-kept/`. If a
+failed body has no resolvable path, any regular file in staging could hold it, so 08 copies them all.
 Staging stays available for replay until the next 08 or 09_2 dispatch. A failed copy warns
 about that deadline. Each keep retains the newest three attempts for the task and removes
 tasks whose newest attempt is over 30 days old. Onboarding reset removes all kept drafts.

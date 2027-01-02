@@ -557,6 +557,39 @@ describe('08 global entries and descriptions', () => {
     return path.join(repo, dir!);
   }
 
+  it.each(['absolute', 'wrong name', 'omitted', 'update'])(
+    'keeps regular files at the reported path for an unresolvable draft (%s)',
+    async (kind) => {
+      const topic = await stagedTopic('selected');
+      const dir = path.dirname(path.join(repo, topic.bodyPath));
+      await mkdir(path.join(dir, 'nested'));
+      await writeFile(path.join(dir, 'nested/other.md'), 'Other draft');
+      await symlink(repo, path.join(dir, 'link'));
+      const bodyPath =
+        kind === 'absolute' ? path.join(repo, topic.bodyPath) : '.haive/kb-draft/missing.md';
+      const output =
+        kind === 'update'
+          ? { updates: [{ path: 'old.md', title: 'Update', bodyPath }] }
+          : {
+              entries: [
+                kind === 'omitted'
+                  ? { ...local, id: topic.id, sections: [] }
+                  : { ...topic, bodyPath },
+              ],
+            };
+      const out = await apply(output, { selectedTopics: [topic.id] });
+      const kept = keptDirectory(out.degradedNote);
+      await knowledgeQaResolveStep.llm!.prepareWorkspace!({
+        ctx: ctx(),
+        detected: {},
+        formValues: {},
+      } as never);
+      expect(await readFile(path.join(kept, 'topic.md'), 'utf8')).toContain('Keep this draft.');
+      expect(await readFile(path.join(kept, 'nested/other.md'), 'utf8')).toBe('Other draft');
+      expect((await readdir(kept)).sort()).toEqual(['nested', 'topic.md']);
+    },
+  );
+
   it('reads the same staged bodies on a second apply after keeping a draft', async () => {
     const topic = await stagedTopic('INDEX');
     const bodyPath = '.haive/kb-draft/rule.md';

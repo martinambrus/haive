@@ -10,6 +10,7 @@ import {
   readTextNoFollow,
   relUnder,
   removeNoFollow,
+  walkFilesNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
@@ -360,7 +361,7 @@ async function pruneKbDrafts(
 export async function keepKbDrafts(
   repoPath: string,
   taskId: string,
-  paths: ReadonlySet<string>,
+  paths: ReadonlySet<string | undefined>,
   logger: DraftLogger,
 ): Promise<string | null> {
   if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) return null;
@@ -371,12 +372,24 @@ export async function keepKbDrafts(
     await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive', owner });
   }
   const files = new Set<string>();
+  let unresolved = false;
   for (const declared of paths) {
+    if (!declared) {
+      unresolved = true;
+      continue;
+    }
     try {
       files.add(await resolveStagedRel(repoPath, declared));
     } catch (err) {
-      // A missing or refused path has no regular file to keep. Preserve its siblings.
       if (!(err instanceof KbBodyPathError) && !isPathContainmentError(err)) throw err;
+      unresolved = true;
+    }
+  }
+  // An omitted or wrong name leaves no way to tell which file holds the failed body.
+  // Keep the known drafts first, then every other regular file except our ignore rule.
+  if (unresolved) {
+    for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
+      if (file.path !== '.gitignore') files.add(`${KB_DRAFT_DIR}/${file.path}`);
     }
   }
   if (!files.size) return null;
