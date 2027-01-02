@@ -97,7 +97,11 @@ import { INSIGHTS_AT_GATE } from './_gate-insights.js';
 import { loadGateAttention } from './_gate-attention.js';
 import { recurrenceTag } from './09-gate-2-verify-approval.js';
 import { recurrenceKey } from './_review-findings.js';
-import { gate2VerifyApprovalStep } from './09-gate-2-verify-approval.js';
+import {
+  gate2VerifyApprovalStep,
+  boundedTesterNotes,
+  TESTER_NOTES_LIMIT,
+} from './09-gate-2-verify-approval.js';
 import { adversarialQaReviewStep, formatQaFixDiagnosis } from './08d2-adversarial-qa-review.js';
 import { buildGateDirectiveDiagnosis, excerptDiagnosis } from './_fix-loop.js';
 import { browserVerifyStep } from './08a-browser-verify.js';
@@ -2544,6 +2548,33 @@ describe('gate-2 verification results read from 08', () => {
       expect(notes?.split('removed duplicate case ' + round + '.')).toHaveLength(
         round === 5 || round === 14 ? 1 : 2,
       );
+  });
+
+  it('includes the omission line and separators in the tester note limit', () => {
+    expect(TESTER_NOTES_LIMIT).toBe(6000);
+    const notes = ['old'.repeat(12), 'middle', 'newest'];
+    const expected = '(1 earlier tester note omitted)\n\nmiddle\n\nnewest';
+    expect(boundedTesterNotes(notes, expected.length)).toBe(expected);
+    expect(boundedTesterNotes(notes, expected.length - 1)).toBe(
+      '(2 earlier tester notes omitted)\n\nnewest',
+    );
+  });
+
+  it('keeps the newest whole tester notes and counts omissions inside the gate budget', async () => {
+    const output = { action: 'manage', testsPassed: true };
+    const iterations = Array.from({ length: 12 }, (_, i) => ({
+      applyOutput: { ...output, notes: `reason ${i}.`.padEnd(550, 'x') },
+    }));
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) =>
+      selectorId(id) === '08b-test-management' ? { output, iterations } : null,
+    );
+    const detected = await gate2VerifyApprovalStep.detect!(ctx);
+    const notes = detected.testManagement?.testerNotes;
+    expect(notes?.length).toBeLessThanOrEqual(6000);
+    expect(notes).toContain('2 earlier tester notes omitted');
+    expect(notes).not.toContain('reason 1.');
+    expect(notes).toContain('reason 2.');
+    expect(notes).toMatch(/reason 11\.x+$/);
   });
 
   it('shows a written deletion reason even after a later tester pass', async () => {

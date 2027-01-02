@@ -185,6 +185,21 @@ interface LiteCheck {
   note?: string;
 }
 
+export const TESTER_NOTES_LIMIT = 6000;
+
+export function boundedTesterNotes(notes: string[], limit = TESTER_NOTES_LIMIT): string {
+  const separator = '\n\n';
+  let length = notes.reduce((n, note, i) => n + note.length + (i ? separator.length : 0), 0);
+  let omitted = 0;
+  let notice = '';
+  // Drop entire passes so a deletion reason cannot be mistaken for another pass's note.
+  while (length + notice.length > limit && omitted < notes.length) {
+    length -= notes[omitted++]!.length + separator.length;
+    notice = `(${omitted} earlier tester note${omitted === 1 ? '' : 's'} omitted)${separator}`;
+  }
+  return notice + notes.slice(omitted).join(separator);
+}
+
 // A fix for an unrelated check can replace the latest verify result. Keep
 // observations from earlier rounds of the same selected producers at the gate.
 async function testRerunRows(
@@ -919,7 +934,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         ? `The test report could not be read. Some changed tests may have been missed. (${runState})`
         : `${counts}; ${runState}`;
       // Deleting a case inside an updated file need not populate testsDeleted.
-      // Bound each pass separately so later rounds cannot displace earlier reasons.
+      // Bound each pass before applying the shared budget across completed rounds.
       const notes: string[] = [];
       if (
         'iterations' in phase5b &&
@@ -955,7 +970,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         }
       }
       testManagement = {
-        ...(notes.length ? { testerNotes: notes.join('\n\n') } : {}),
+        ...(notes.length ? { testerNotes: boundedTesterNotes(notes) } : {}),
         line: `Test management (${p5.action}): ${summary}`,
         testsPassed: p5.testsPassed ?? null,
         ...(incomplete ? { incomplete: true } : {}),
