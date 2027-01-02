@@ -3063,7 +3063,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     await handOverKnowledgeBase(ctx.repoPath);
 
     // A topic named as not saved keeps its staged body too: it is the only copy of its text.
-    const draftsKept = bodyFailures.length > 0 || notSaved.length > 0;
+    const draftsKept = omitted.length > 0 || unreadable.length > 0 || notSaved.length > 0;
     if (draftsKept) {
       try {
         const kept = await keepKbDrafts(ctx.repoPath, ctx.taskId, draftPaths, ctx.logger);

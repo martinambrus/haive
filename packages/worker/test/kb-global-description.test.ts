@@ -1143,6 +1143,20 @@ describe('08 global entries and descriptions', () => {
     expect(content.match(/^# No inline SVG$/gm)).toHaveLength(1);
   });
 
+  it('discards an unticked failed body without marking the step incomplete', async () => {
+    const topic = await stagedTopic('ignored');
+    await writeFile(path.join(repo, topic.bodyPath), 'No sections');
+    const out = await apply({ entries: [topic, local] }, { selectedTopics: [local.id] });
+    expect(out.written).toMatchObject([{ id: local.id }]);
+    expect(out.degradedNote).toBeUndefined();
+    await expect(readdir(path.join(repo, '.haive/kb-kept'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+    await expect(readdir(path.join(repo, '.haive/kb-draft'))).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   it('names the selected topic not saved when its staged body is still unreadable', async () => {
     const snapshot = { ...detected };
     const output = {
