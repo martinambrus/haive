@@ -3,6 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { failGit } from '../../test/support/fake-git.js';
 import { gitTemplate } from '../../test/support/git-template.js';
 import { squashMergeCommit } from './git-merge.js';
 
@@ -55,6 +56,43 @@ const template = gitTemplate(async (dir) => {
     merge: await git(dir, 'rev-parse', 'HEAD'),
     tree: await git(dir, 'rev-parse', 'HEAD^{tree}'),
   };
+});
+
+describe('squash read failures', () => {
+  it.each(['initial HEAD', 'candidate HEAD', 'recorded reset', 'legacy reset', 'ancestry'])(
+    'reports the failed %s read and retries from the same tree',
+    async (point) => {
+      const { dir, data } = await template.copy();
+      const reset = point.endsWith('reset');
+      if (reset) await git(dir, 'reset', '--soft', data.before);
+      const recorded = point === 'legacy reset' || point === 'ancestry' ? undefined : data.merge;
+      const skipped = vi.fn();
+      const squash = () =>
+        squashMergeCommit(dir, data.before, 'retry', identity, 'feature', skipped, recorded);
+      const ref = reset ? (recorded ?? 'ORIG_HEAD') : 'HEAD';
+      const attempt = point === 'candidate HEAD' ? 2 : 1;
+      const fault = await failGit(
+        point === 'ancestry'
+          ? ['merge-base', '--is-ancestor']
+          : ['rev-list', '--parents', '-n', '1', ref],
+        { from: attempt, until: attempt },
+      );
+      try {
+        await expect(squash()).rejects.toMatchObject({
+          code: 'tool_failed',
+          message: expect.stringContaining('fatal: simulated failure'),
+        });
+      } finally {
+        await fault.restore();
+      }
+      expect(skipped).not.toHaveBeenCalled();
+      expect(await git(dir, 'rev-parse', 'HEAD')).toBe(reset ? data.before : data.merge);
+      expect(await git(dir, 'write-tree')).toBe(data.tree);
+      expect(await squash()).toBe(await git(dir, 'rev-parse', 'HEAD'));
+      expect(await git(dir, 'rev-parse', 'HEAD^')).toBe(data.before);
+      expect(await git(dir, 'rev-parse', 'HEAD^{tree}')).toBe(data.tree);
+    },
+  );
 });
 
 describe('T316 squash recovery', () => {

@@ -2,7 +2,6 @@ import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
 import {
   FlattenedRepositoryError,
   unregisteredGitlinks,
-  unregisteredGitlinksMessage,
 } from './steps/workflow/_gitlink-registration.js';
 import { isUtf8 } from 'node:buffer';
 import { randomUUID } from 'node:crypto';
@@ -162,9 +161,11 @@ export async function isCommitAncestor(
   if (result.code === 1) {
     return false;
   }
-  throw new Error('Could not check feature ancestry before squash', {
-    cause: new GitReadError('merge-base', result.code),
-  });
+  const failure = new ToolOutputError(
+    `Could not check feature ancestry before squash: git merge-base failed: ${gitDetail(result)}`,
+  );
+  failure.cause = new GitReadError('merge-base', result.code);
+  throw failure;
 }
 
 /** True while a merge of `ref` is open in `dir`. */
@@ -846,7 +847,7 @@ export interface FixerLeftovers {
   /** The attempt's folder, relative to the repository root. */
   folder: string;
   moved: string[];
-  /** Changes left where they are, with why, and a link's target, which is all a link holds. */
+  /** Paths that could not be moved or fully restored, with why, and a link's target, which is all a link holds. */
   left: { path: string; reason: string; target?: string }[];
   /** Index entries the fixer staged outside the conflict, put back as the merge had them, with the
    *  blob each held (null for a staged deletion). */
@@ -964,15 +965,23 @@ async function occupiedDirectories(
 
 /** git writes what it puts back as this process, where the sandbox user owned what stood there: the
  *  restored files, and the directories git created for them, go back to the tree's owner. A
- *  directory that already stood keeps its own. */
+ *  directory that already stood keeps its own. As in handBackWritten, a restored link stays
+ *  as Git wrote it. The regular file it replaced may have left a saved mode for that path. */
 async function giveBack(
   anchor: string,
   prefix: string,
   entries: string[],
   owner: { uid: number; gid: number },
+  left: FixerLeftovers['left'],
 ): Promise<void> {
   for (const e of entries) {
-    await chownNoFollow(anchor, `${prefix}${e}`, owner).catch(() => undefined);
+    try {
+      const rel = `${prefix}${e}`;
+      if ((await lstatNoFollow(anchor, rel))?.kind === 'symlink') continue;
+      await chownNoFollow(anchor, rel, owner);
+    } catch {
+      left.push({ path: e, reason: 'owner not restored' });
+    }
   }
 }
 
@@ -1258,7 +1267,7 @@ export async function relocateFixerChanges(
     const { raw } = changed;
     for (let i = 0; i < putBack.length; i += PATHSPEC_CHUNK) {
       const chunk = putBack.slice(i, i + PATHSPEC_CHUNK);
-      const created = owner ? await missingParents(root, prefix, chunk) : [];
+      const created = await missingParents(root, prefix, chunk);
       const res = await gitRun(
         dir,
         [...raw.args, 'restore', `--source=${baseline.tree}`, '--worktree', '--', ...chunk],
@@ -1269,13 +1278,17 @@ export async function relocateFixerChanges(
         continue;
       }
       restored.push(...chunk.filter((p) => deleted.has(p)));
-      if (owner) await giveBack(root, prefix, [...created, ...chunk], owner);
+      await giveBack(root, prefix, [...created, ...chunk], owner, left);
       for (const p of chunk) {
         const was = replacedModes.get(p);
         if (was === undefined) continue;
-        await chmodNoFollow(root, `${prefix}${p}`, (now) => putBackMode(was, now)).catch(
-          () => undefined,
-        );
+        try {
+          const rel = `${prefix}${p}`;
+          if ((await lstatNoFollow(root, rel))?.kind === 'symlink') continue;
+          await chmodNoFollow(root, rel, (now) => putBackMode(was, now));
+        } catch {
+          left.push({ path: p, reason: 'mode not restored' });
+        }
       }
     }
   }
@@ -1423,7 +1436,7 @@ export function fixerLeftoversWarning(taskId: string, leftovers: FixerLeftovers)
   const notes: string[] = interrupted ? [interrupted] : [];
   if (leftovers.moved.length > 0 || leftovers.left.length > 0) {
     notes.push(
-      `A merge fixer changed files outside the conflicted ones, and none of them was committed. They were moved to ${folder}, a folder per attempt whose manifest.json also names any it could not move, with each link's target.`,
+      `A merge fixer changed files outside the conflicted ones, and none of them was committed. Each attempt has a folder under ${folder} for the files moved aside. Its manifest.json lists any paths it could not move or fully restore, including failures to restore ownership or permissions and the targets of links.`,
     );
   }
   if (leftovers.restored.length > 0) {
@@ -1500,17 +1513,34 @@ export function buildMergeFixPrompt(
   ].join('\n');
 }
 
+export class NestedRepositoryRefusal extends Error {
+  constructor(
+    readonly paths: string[],
+    readonly reason: string,
+    /** `flattened`: a `.git` inside a tracked directory; `unregistered`: a gitlink with no
+     *  submodule entry. They are cleared differently, so the recovery advice differs. */
+    readonly kind: 'flattened' | 'unregistered',
+  ) {
+    super(reason + ' ' + paths.map((p) => code(JSON.stringify(p))).join(', '));
+    this.name = 'NestedRepositoryRefusal';
+    withToolOutput(this);
+  }
+}
+
 /** Complete a mid-merge in `worktreePath` after a fix agent edited the conflicted
  *  files. The agent cannot run git (the worktree's absolute gitdir path does not
  *  exist inside the sandbox), so the host verifies no conflict markers remain in
  *  the previously-unmerged paths, stages, and commits. Returns true when the merge
- *  commit landed. Returns false for an incomplete or containment-refused resolution, a nested
- *  repository in a resolved path, or a merge no longer open. Failed git reads, writes and genuine IO errors throw. */
+ *  commit landed. Returns false for an incomplete or containment-refused resolution or a merge
+ *  no longer open. A nested repository costs DAG and plan merge one pass, with the reason
+ *  returned through the optional out-parameter. Only the single-merge resolver asks to throw
+ *  NestedRepositoryRefusal. Failed git reads, writes and genuine IO errors throw. */
 export async function completeMergeHostSide(
   worktreePath: string,
   gitEnv: Record<string, string>,
   branch: string,
   reviewPaths: string[] = [],
+  onNestedRepository?: 'throw' | { message?: string },
 ): Promise<boolean> {
   // Fast path: already committed (e.g. an environment where git did work).
   if (await mergeCommitted(worktreePath, branch)) return true;
@@ -1581,17 +1611,35 @@ export async function completeMergeHostSide(
     ]);
     if (status.code !== 0)
       throw new ToolOutputError(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
+    const refuse = (refusal: NestedRepositoryRefusal): false => {
+      if (onNestedRepository === 'throw') throw refusal;
+      // DAG merge keeps the reason only in memory; this line is what records why the attempt
+      // was rejected before the next fixer is sent.
+      logger.warn({ worktreePath }, refusal.message);
+      if (onNestedRepository) onNestedRepository.message = refusal.message;
+      return false;
+    };
     let orphans: string[];
     try {
       orphans = await unregisteredGitlinks(worktreePath, status.stdout, [], resolving);
     } catch (err) {
       if (!(err instanceof FlattenedRepositoryError)) throw err;
-      logger.warn({ worktreePath }, err.message);
-      return false;
+      return refuse(
+        new NestedRepositoryRefusal(
+          err.paths,
+          'Staging these nested repositories as files could discard their history.',
+          'flattened',
+        ),
+      );
     }
     if (orphans.length) {
-      logger.warn({ worktreePath }, unregisteredGitlinksMessage(orphans));
-      return false;
+      return refuse(
+        new NestedRepositoryRefusal(
+          orphans,
+          'These nested repositories are not registered as submodules.',
+          'unregistered',
+        ),
+      );
     }
   }
   // Only the paths the fixer was sent to resolve: the merge staged everything else itself, and what
@@ -1611,6 +1659,19 @@ export async function completeMergeHostSide(
   return mergeCommitted(worktreePath, branch);
 }
 
+async function commitParents(dir: string, ref: string, recoveryAction?: string): Promise<string[]> {
+  const parents = await gitRun(dir, ['rev-list', '--parents', '-n', '1', ref]);
+  if (parents.code !== 0) {
+    const detail = `git rev-list ${ref} failed in ${dir}: ${gitDetail(parents)}`;
+    throw new ToolOutputError(
+      recoveryAction
+        ? `Cannot resume squash: ${detail}. If the merge is missing, ${recoveryAction} in ${dir}, then Retry.`
+        : detail,
+    );
+  }
+  return parents.stdout.trim().split(/\s+/);
+}
+
 /** HEAD when it is a merge of the feature onto exactly `base`: two parents, the first `base`, the
  *  second inside the feature's tip. Parents and ancestry only, never the message. Null only for a
  *  tip that a read showed to be something else: a git error throws, since a caller that took it for
@@ -1620,11 +1681,7 @@ export async function landedFeatureMerge(
   base: string,
   featureRef: string,
 ): Promise<string | null> {
-  const parents = await gitRun(dir, ['rev-list', '--parents', '-n', '1', 'HEAD']);
-  if (parents.code !== 0) {
-    throw new ToolOutputError(`git rev-list HEAD failed in ${dir}: ${gitDetail(parents)}`);
-  }
-  const commits = parents.stdout.trim().split(/\s+/);
+  const commits = await commitParents(dir, 'HEAD');
   if (commits.length !== 3 || commits[1] !== base) return null;
   const feature = await revParse(dir, `refs/heads/${featureRef}^{commit}`);
   if (feature === null || !(await isCommitAncestor(dir, commits[2]!, feature))) return null;
@@ -1643,67 +1700,53 @@ export async function squashMergeCommit(
   onSkipped?: (reason: string) => void,
   squashMergeSha?: string,
 ): Promise<string | null> {
-  const headParents = await gitRun(worktreePath, ['rev-list', '--parents', '-n', '1', 'HEAD']);
-  const headCommits = headParents.stdout.trim().split(/\s+/);
+  const headCommits = await commitParents(worktreePath, 'HEAD');
+  const mayResume =
+    headCommits[0] === baseShaBefore ||
+    (headCommits.length === 2 && headCommits[1] === baseShaBefore);
   let feature = await revParse(
     worktreePath,
     squashMergeSha ? `${squashMergeSha}^2^{commit}` : `refs/heads/${featureRef}^{commit}`,
   );
-  if (feature && !squashMergeSha && headParents.code === 0) {
-    const featureMerge =
-      headCommits[0] === baseShaBefore ||
-      (headCommits.length === 2 && headCommits[1] === baseShaBefore)
-        ? 'ORIG_HEAD'
-        : 'HEAD';
+  if (feature && !squashMergeSha) {
+    const featureMerge = mayResume ? 'ORIG_HEAD' : 'HEAD';
     const mergedFeature = await revParse(worktreePath, `${featureMerge}^2^{commit}`);
     if (mergedFeature && (await isCommitAncestor(worktreePath, mergedFeature, feature))) {
       feature = mergedFeature;
     }
   }
   const recoveryMerge = squashMergeSha ?? 'ORIG_HEAD';
-  const recoveryParents = await gitRun(worktreePath, [
-    'rev-list',
-    '--parents',
-    '-n',
-    '1',
-    recoveryMerge,
-  ]);
-  const recoveryCommits = recoveryParents.stdout.trim().split(/\s+/);
+  const restoreMerge = squashMergeSha
+    ? `restore the recorded feature merge object ${squashMergeSha}`
+    : 'restore ORIG_HEAD to the feature merge';
+  // An up-to-date legacy checkout can lack ORIG_HEAD. Only a possible recovery needs its parents.
+  const recoveryCommits =
+    mayResume && (squashMergeSha || (await revParse(worktreePath, 'ORIG_HEAD')))
+      ? await commitParents(worktreePath, recoveryMerge, restoreMerge)
+      : [];
   // Reset and committed recovery use the first clause; a still-landed recorded merge
   // uses HEAD below. Merely reading the recorded sha proves neither recovery state.
   const recoveringSquash =
-    (headParents.code === 0 &&
-      (headCommits[0] === baseShaBefore ||
-        (headCommits.length === 2 && headCommits[1] === baseShaBefore)) &&
-      recoveryParents.code === 0 &&
-      recoveryCommits.length === 3 &&
-      recoveryCommits[1] === baseShaBefore) ||
-    (squashMergeSha !== undefined && headParents.code === 0 && headCommits[0] === squashMergeSha);
+    (recoveryCommits.length === 3 && recoveryCommits[1] === baseShaBefore) ||
+    (squashMergeSha !== undefined && headCommits[0] === squashMergeSha);
   // Resolver capture excludes X1 (feature in base, personal commit atop M) and X2 (feature in base, HEAD == base, staged tree == M, M^1 != base).
-  if (feature && !recoveringSquash) {
-    const contained = await gitRun(worktreePath, [
-      'merge-base',
-      '--is-ancestor',
-      feature,
-      baseShaBefore,
-    ]);
-    if (contained.code === 0) return null;
-    if (contained.code !== 1) throw new Error('Could not check feature ancestry before squash');
-  }
+  if (
+    feature &&
+    !recoveringSquash &&
+    (await isCommitAncestor(worktreePath, feature, baseShaBefore))
+  )
+    return null;
   if ((await revParse(worktreePath, 'MERGE_HEAD')) !== null) return null;
   const head = await gitRun(worktreePath, ['rev-parse', 'HEAD']);
   if (head.code !== 0) {
-    throw new Error(
-      `Cannot resume squash: HEAD is unreadable; restore the checkout in ${worktreePath}, then Retry.`,
+    throw new ToolOutputError(
+      `Cannot resume squash: HEAD is unreadable: ${gitDetail(head)}. Restore the checkout in ${worktreePath}, then Retry.`,
     );
   }
 
   const resetAlready = head.stdout.trim() === baseShaBefore;
   const committedAlready =
-    !resetAlready &&
-    headParents.code === 0 &&
-    headCommits.length === 2 &&
-    headCommits[1] === baseShaBefore;
+    !resetAlready && headCommits.length === 2 && headCommits[1] === baseShaBefore;
   const skip = (reason: string, action: string): null => {
     if (resetAlready || committedAlready)
       throw new Error(`Cannot resume squash: ${reason}; ${action} in ${worktreePath}, then Retry.`);
@@ -1712,19 +1755,16 @@ export async function squashMergeCommit(
     onSkipped?.(note);
     return null;
   };
-  const restoreMerge = squashMergeSha
-    ? `restore the recorded feature merge object ${squashMergeSha}`
-    : 'restore ORIG_HEAD to the feature merge';
-  const candidate = resetAlready || committedAlready ? recoveryMerge : 'HEAD';
-  const parents = await gitRun(worktreePath, ['rev-list', '--parents', '-n', '1', candidate]);
-  const commits = parents.stdout.trim().split(/\s+/);
+  const commits =
+    resetAlready || committedAlready
+      ? await commitParents(worktreePath, recoveryMerge, restoreMerge)
+      : await commitParents(worktreePath, 'HEAD');
   const matchesMerge = squashMergeSha
     ? commits[0] === squashMergeSha
-    : parents.code === 0 &&
-      commits.length === 3 &&
+    : commits.length === 3 &&
       feature !== null &&
       (await isCommitAncestor(worktreePath, commits[2]!, feature));
-  if (parents.code !== 0 || commits.length !== 3 || !matchesMerge) {
+  if (commits.length !== 3 || !matchesMerge) {
     return skip('the tip is not the recorded feature merge', restoreMerge);
   }
   if (commits[1] !== baseShaBefore) {

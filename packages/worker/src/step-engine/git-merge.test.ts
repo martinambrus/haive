@@ -9,6 +9,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  readlink,
   rename,
   rm,
   symlink,
@@ -639,6 +640,31 @@ describe('fixer leftovers (real git)', () => {
       expect(out?.unchecked).toBeUndefined();
       expect(out?.left).toEqual([expect.objectContaining({ reason: 'its name is not UTF-8' })]);
       expect(await readFile(odd, 'utf8')).toBe('odd\n');
+    } finally {
+      await rm(dir, REMOVE);
+    }
+  });
+
+  it('restores a tracked symlink replaced by a regular file without metadata leftovers', async () => {
+    const dir = await setupConflict();
+    try {
+      const link = path.join(dir, 'link');
+      await symlink('base.txt', link);
+      await git(dir, ['add', 'link']);
+      await git(dir, ['commit', '-m', 'track link']);
+      expect(await gitCode(dir, ['merge', '--no-ff', '--no-edit', 'feature/x'])).toBe(1);
+      const baseline = await captureFixBaseline(dir, noSecrets);
+      await rm(link);
+      await writeFile(link, 'fixer edit');
+      const out = await relocateFixerChanges(
+        dir,
+        baseline,
+        { taskId: 't1', runId: 'inv1' },
+        noSecrets,
+      );
+      expect(await readlink(link)).toBe('base.txt');
+      expect(out?.moved).toEqual(['link']);
+      expect(out?.left).toEqual([]);
     } finally {
       await rm(dir, REMOVE);
     }
@@ -2582,15 +2608,14 @@ describe('nested repository merge controls', () => {
       await git(path.join(dir, 'foo'), ['commit', '-m', 'nested']);
       const head = await git(dir, ['rev-parse', 'HEAD']);
       const before = await git(dir, ['ls-files', '-s']);
-      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-      const outcome = await completeMergeHostSide(dir, COMMIT_ENV, 'feature/x');
-      expect({
-        outcome,
-        tree: await git(dir, ['ls-tree', 'HEAD', 'foo']),
-        headMoved: (await git(dir, ['rev-parse', 'HEAD'])) !== head,
-      }).toMatchObject({ outcome: false, headMoved: false });
-      expect(warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('"foo"'));
-      warn.mockRestore();
+      expect(await completeMergeHostSide(dir, COMMIT_ENV, 'feature/x')).toBe(false);
+      await expect(
+        completeMergeHostSide(dir, COMMIT_ENV, 'feature/x', [], 'throw'),
+      ).rejects.toMatchObject({
+        name: 'NestedRepositoryRefusal',
+        paths: ['foo'],
+        message: expect.stringContaining('"foo"'),
+      });
       expect(await git(dir, ['rev-parse', 'HEAD'])).toBe(head);
       expect(await git(dir, ['ls-files', '-s'])).toBe(before);
       expect(await mergeHead(dir)).toBe(0);

@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   leaf: '',
   hits: 0,
   chowns: [] as string[],
+  failMetadata: false,
 }));
 vi.mock('@haive/shared/fs-safe', async (original) => {
   const real = await original<typeof import('@haive/shared/fs-safe')>();
@@ -16,7 +17,14 @@ vi.mock('@haive/shared/fs-safe', async (original) => {
     ...real,
     chownNoFollow: (...args: Parameters<typeof real.chownNoFollow>) => {
       h.chowns.push(args[1]);
+      if (h.failMetadata && ['private', 'a-private.txt'].includes(args[1]))
+        return Promise.reject(Object.assign(new Error('injected'), { code: 'EPERM' }));
       return real.chownNoFollow(...args);
+    },
+    chmodNoFollow: (...args: Parameters<typeof real.chmodNoFollow>) => {
+      if (h.failMetadata && args[1] === 'a-private.txt')
+        return Promise.reject(Object.assign(new Error('injected'), { code: 'EMFILE' }));
+      return real.chmodNoFollow(...args);
     },
   };
 });
@@ -51,6 +59,7 @@ const git = (cwd: string, args: string[]) =>
 beforeAll(async () => {
   template = await mkdtemp(path.join(tmpdir(), 'merge-resource-template-'));
   await git(template, ['init', '-q', '-b', 'main']);
+  await git(template, ['config', 'maintenance.auto', 'false']);
   await writeFile(path.join(template, 'conflict.txt'), 'base');
   await writeFile(path.join(template, 'keep.txt'), 'private baseline');
   await writeFile(path.join(template, 'a-private.txt'), 'private baseline');
@@ -69,6 +78,7 @@ beforeAll(async () => {
 });
 afterAll(async () => rm(template, { recursive: true, force: true }));
 beforeEach(async () => {
+  h.failMetadata = false;
   h.hits = 0;
   h.chowns = [];
   root = await mkdtemp(path.join(tmpdir(), 'merge-resource-'));
@@ -205,3 +215,31 @@ it.each(['EMFILE', 'ENFILE'])(
     expect(await readFile(path.join(root, 'private/keep.txt'), 'utf8')).toBe('private baseline');
   },
 );
+
+it('reports each failed owner and mode restore and finishes the other paths', async () => {
+  const baseline = await captureFixBaseline(root, async () => null);
+  await rm(path.join(root, 'private'), { recursive: true });
+  for (const name of ['a-private.txt', 'keep.txt']) {
+    await writeFile(path.join(root, name), 'fixer edit');
+    await chmod(path.join(root, name), 0o600);
+  }
+  h.failMetadata = true;
+  const out = await relocateFixerChanges(
+    root,
+    baseline,
+    { taskId: 'task', runId: 'restore' },
+    async () => null,
+  );
+  expect(out?.left).toEqual([
+    { path: 'private', reason: 'owner not restored' },
+    { path: 'a-private.txt', reason: 'owner not restored' },
+    { path: 'a-private.txt', reason: 'mode not restored' },
+  ]);
+  const manifest = JSON.parse(
+    await readFile(path.join(root, out!.folder, 'manifest.json'), 'utf8'),
+  );
+  expect(manifest.left).toEqual(out?.left);
+  expect(h.chowns).toContain('private/keep.txt');
+  expect(await readFile(path.join(root, 'keep.txt'), 'utf8')).toBe('private baseline');
+  expect((await stat(path.join(root, 'keep.txt'))).mode & 0o777).toBe(0o600);
+});

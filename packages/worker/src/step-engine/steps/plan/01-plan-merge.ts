@@ -764,12 +764,14 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         );
       }
       if (leftovers?.indexHeld) throw new Error(fixerIndexHeldNote(leftovers.indexHeld));
+      const refusal: { message?: string } = {};
       // By full name: `completeMergeHostSide` resolves it, and a same-named tag would win.
       const committed = await completeMergeHostSide(
         d.worktreePath,
         identity,
         `refs/remotes/origin/${d.branch}`,
         d.reviewPaths,
+        refusal,
       );
       const left = await conflictedPaths(d.worktreePath);
       result.resolved = committed && conflictCount(left) === 0;
@@ -781,6 +783,7 @@ export const planMergeStep: StepDefinition<PlanMergeDetect, PlanMergeApply> = pr
         result.resolved
           ? said || `Resolved ${conflictTotal(d) + (d.reviewPaths?.length ?? 0)} file(s).`
           : `Still unresolved: ${conflictList(left) || 'the merge did not commit'}.`,
+        refusal.message,
         leftovers ? fixerLeftoversWarning(ctx.taskId, leftovers) : '',
       ]
         .filter(Boolean)

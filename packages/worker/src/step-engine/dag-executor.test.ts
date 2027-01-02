@@ -1797,6 +1797,56 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
       return { h, integrationDir, result, state };
     }
 
+    it('halts at the DAG retry limit after refusing a nested repository in a conflict', async () => {
+      const integrationDir = await setupConflictedIntegration(true);
+      try {
+        // The issue adds a file where main has a directory. Git moves the file aside.
+        await git(integrationDir, ['merge', '--abort']);
+        const nested = path.join(integrationDir, 'issue.txt');
+        await mkdir(nested);
+        await writeFile(path.join(nested, 'guide'), 'guide');
+        await git(integrationDir, ['add', 'issue.txt']);
+        await git(integrationDir, ['commit', '-m', 'directory on main']);
+        expect(await gitCode(integrationDir, ['merge', '--no-edit', 'main--ISSUE-1'])).toBe(1);
+        await writeFile(path.join(integrationDir, 'base.txt'), 'fixed');
+        await rm(path.join(integrationDir, 'issue.txt~main--ISSUE-1'));
+        await git(nested, ['init', '-b', 'main']);
+        await writeFile(path.join(nested, 'inner'), 'nested');
+        await git(nested, ['add', '-A']);
+        await git(nested, ['commit', '-m', 'nested']);
+
+        const h = makeDagMergeWaitDb({
+          invocation: ended({ exitCode: 0, errorMessage: null }),
+          integrationDir,
+          autoResolveConflicts: true,
+          conflictRetries: { 'ISSUE-1': 4 },
+        });
+        const result = await resolveDagPhase(
+          h.db as never,
+          dagExecuteStep as never,
+          { id: 'step1', status: 'running', round: 0 } as never,
+          mergeCtx(integrationDir),
+          dispatchingParams as never,
+        );
+        expect(result).toMatchObject({ resolved: false, result: { status: 'failed' } });
+        expect(h.getStepError()).toContain('auto-resolution exhausted');
+        expect(h.getStepError()).toContain('issue.txt');
+        expect(h.getStepError()).toMatch(/nested repositor/i);
+        expect(h.getLevelMergeState()).toMatchObject({
+          activeConflict: null,
+          fixInvocationId: null,
+          conflictRetries: { 'ISSUE-1': 4 },
+        });
+        expect(h.invocationInserts).toHaveLength(0);
+        expect(h.getIssueMergeStatus()).toBe('conflict');
+        expect(await gitCode(integrationDir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).toBe(
+          1,
+        );
+      } finally {
+        await rm(integrationDir, { recursive: true, force: true });
+      }
+    });
+
     it('runner admission failure refunds the DAG merge fixer and halts without redispatch', async () => {
       const { h, integrationDir, result, state } = await ingest(
         { ...ended({ exitCode: -1, errorMessage: CLI_RUNNER_WAIT_HEADLINE }), startedAt: null },

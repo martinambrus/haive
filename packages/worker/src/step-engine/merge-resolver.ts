@@ -70,6 +70,7 @@ import {
   landedFeatureMerge,
   mergeCommitted,
   mergeOpenFor,
+  NestedRepositoryRefusal,
   openClaimSync,
   recordFixerLeftovers,
   relocateFixerChanges,
@@ -2556,6 +2557,8 @@ async function resolveMergePhaseInMove(
           return parkForGuidance(db, current, spec, state);
         }
         const completing = state;
+        let refusal: string | undefined;
+        let refusalKind: 'flattened' | 'unregistered' | undefined;
         const committed =
           usable &&
           (await section(completing.mergeDir, async (tx) => {
@@ -2563,7 +2566,19 @@ async function resolveMergePhaseInMove(
               completing.mergeDir,
               commitEnv,
               resolverMergeRef(completing, stepDef.metadata.id),
-            );
+              [],
+              'throw',
+            ).catch((err: unknown) => {
+              if (!(err instanceof NestedRepositoryRefusal)) throw err;
+              const dir = relUnder(ctx.repoPath, completing.mergeDir);
+              refusalKind = err.kind;
+              refusal = [
+                err.reason,
+                'Paths relative to the repository checkout',
+                ...err.paths.map((p) => `- ${JSON.stringify(path.posix.join(dir, p))}`),
+              ].join('\n');
+              return false;
+            });
             if (committed) await saveLandedState(tx, current, ctx, params, completing);
             return committed;
           }));
@@ -2572,14 +2587,24 @@ async function resolveMergePhaseInMove(
         if (committed) {
           return finishMerge(db, stepDef, current, ctx, params, state);
         }
-        // Unusable, or markers remain → abort this attempt; the dispatch decision below retries or
-        // halts, and the attempt stays spent.
+        // The attempt stays spent. A nested repository needs a person's decision, while a
+        // partial fix or leftover markers can go through the dispatch decision below.
         const aborted = await section(idle.mergeDir, async (tx) => {
           const result = await abortMerge(idle.mergeDir);
           await saveMergeState(tx, current.id, idle);
           return result;
         });
-        if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted);
+        if (!aborted.ok) return haltUnaborted(db, current, params, state, aborted, refusal);
+        if (refusal) {
+          await settleGivenUp(db, current, params, state);
+          const message = [
+            `The merge was aborted. ${refusal}`,
+            refusalKind === 'flattened'
+              ? "In the repository terminal, either leave these directories out of the merge or remove their nested .git (this deletes that repository's own history and cannot be undone), then select Retry to start a new merge."
+              : "In the repository terminal, register each repository as a submodule and commit the .gitmodules entry, or remove its nested .git (this deletes that repository's own history and cannot be undone), then select Retry to start a new merge.",
+          ].join('\n');
+          return haltFailed(db, current, params, state, message, 'nested repository');
+        }
       }
     }
 
