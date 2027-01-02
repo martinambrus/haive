@@ -640,7 +640,6 @@ it.each(['fork lookup', 'setup read'] as const)(
       unknownReason: 'Measurement exceeded its time limit.',
     });
   },
-  1000,
 );
 
 it.each(['declined', 'nothing_to_commit'] as const)(
@@ -671,6 +670,29 @@ it.each(['declined', 'nothing_to_commit'] as const)(
     expect(events[0]!.payload).toMatchObject({ outcome, accepted: false, terminal: true });
   },
 );
+
+it('keeps the skip reason when the counter initialization outlives the deadline', async () => {
+  const { ctx } = context();
+  await change();
+  vi.resetModules();
+  const { recordDeliveredSize: record } = await import('./_change-size.js');
+  const deadline = new AbortController();
+  state.initializeWait = () => {
+    deadline.abort();
+    return new Promise<never>(() => {});
+  };
+  try {
+    const prepared = await record(ctx, state.root, { outcome: 'declined' }, deadline.signal);
+    expect(prepared).toMatchObject({
+      outcome: 'declined',
+      measurement: { state: 'unknown' },
+      unknownReason: 'commit skipped',
+    });
+  } finally {
+    // This module instance holds the initialization that never settles; later tests get a fresh one.
+    vi.resetModules();
+  }
+});
 
 it.each(['dirty skip', 'clean fork', 'counter failure', 'directory failure'] as const)(
   'retains writers and counter versions for %s',

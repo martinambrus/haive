@@ -522,9 +522,11 @@ export async function recordDeliveredSize(
     if (err instanceof TaskCancelledError) throw err;
     ctx.throwIfCancelled();
     ctx.logger.warn(safeErrorDetails(err), 'Delivered change size unavailable');
-    value.measurement = unknownSize(
-      deadline.aborted ? 'Measurement exceeded its time limit.' : 'Measurement unavailable.',
-    );
+    // A skip already recorded why nothing was measured; a late fault after it changes nothing.
+    if (!skipMeasurement)
+      value.measurement = unknownSize(
+        deadline.aborted ? 'Measurement exceeded its time limit.' : 'Measurement unavailable.',
+      );
   }
   ctx.throwIfCancelled();
   if (!deadline.aborted && value.counterVersion === null) {
