@@ -222,7 +222,7 @@ Members (their text stays in the parent blocks): T637 item 1 (a settled Undo ret
 
 ### T1085 · feature · Parsimony P1: delivered change size per CLI and served model in statistics
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016, Greptile finding fixed; U1b fixed and re-reviewed, rebased on U1a, PR opens after #2016 merges; U2 building) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T00:38Z (U1a in review: PR #2016, Greptile finding fixed, bots clean, CI running; U1b, U2 and U3 built and reviewed on branches feat/parsimony-p1-u1b, -u2, -u3, each stacked on the one below; their PRs open in order as each merges; U2 judges completeness per language panel, so a task that also touches a config file still gives samples for its measured languages; browser check after install) · kind: feature · approved: owner 2027-01-01 night run (pick open plans; session approves its own plans) · priority: P2
 
 `docs/plans/parsimony-lessons.md` P1. Design approved by the session (kept with the session's evidence, not in the repo): build on the gate-3 `change_size.delivered` task event; measure the exact accepted gate-3 commit against the task fork point; accept a clean precommitted DAG tree; conservative authorship (a null served model counts as not recorded); complete exact language/version cohorts; a churn-ranked card with signed net, n and fix rounds; reverts disclosed as not recorded. Units:
 
