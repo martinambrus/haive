@@ -357,6 +357,9 @@ describe('the rag cleanup job', () => {
         new Date(CLAIM.getTime() + 1),
       );
       expect(renderedAttempts(fake)).toBe('greatest("repo_cleanups"."attempts" - 1, 0)');
+      // A sync deferral never starts the editor refund window, so it can refund without limit.
+      const payload = fake.rows(schema.repoCleanups)[0]!.payload as Record<string, unknown> | null;
+      expect(payload?.firstProbeRefundAt).toBeUndefined();
     });
 
     it('refunds a claim once, however often the job is delivered', async () => {
