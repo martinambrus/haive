@@ -101,6 +101,39 @@ describe('08 global entries and descriptions', () => {
   const failure = Object.assign(new Error('private storage path'), { code: 'EIO' });
   const local = entry({ id: 'local', category: 'general', scope: 'local' });
 
+  it.each(['scan failure', 'deduplicated promotion'])(
+    'protects a kept re-route from a later placement after a %s',
+    async (reason) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const kept = 'CODING_STANDARDS.md';
+      const original = '# Coding standards\n\nKeep these edits.\n';
+      const other = '# More standards\n\nA different page.\n';
+      await writeFile(path.join(kb, kept), original);
+      await writeFile(path.join(kb, 'other.md'), other);
+      if (reason === 'scan failure') {
+        vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+      } else {
+        h.promote.mockResolvedValueOnce({ id: 'existing', deduped: true });
+      }
+
+      const out = await apply(
+        {
+          placements: [
+            { path: kept, scope: 'global' },
+            { path: 'other.md', canonical: 'CODING_STANDARDS', scope: 'local' },
+          ],
+        },
+        { rerouteGlobal: [kept] },
+      );
+
+      expect(h.promote).toHaveBeenCalledTimes(reason === 'deduplicated promotion' ? 1 : 0);
+      expect(await readFile(path.join(kb, kept), 'utf8')).toBe(original);
+      expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe(other);
+      expect(out.removedPaths).toBeUndefined();
+    },
+  );
+
   it('keeps a failed form check local even after recovery and a missing earlier body', async () => {
     const context = ctx();
     const warn = vi.spyOn(context.logger, 'warn');

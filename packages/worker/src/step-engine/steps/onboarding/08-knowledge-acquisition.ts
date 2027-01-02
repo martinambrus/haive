@@ -2387,6 +2387,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       if (isGlobalRoutedPlacement(p) && rerouteSet.has(p.path)) {
         if (scanFailed) {
           handledSrc.add(src.relPath);
+          takenDest.add(src.relPath);
           continue;
         }
         // Re-route candidate: a reusable house-standard file the user kept ticked.
@@ -2413,6 +2414,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         if (refs === 'failed') {
           citationScanFailed = true;
           handledSrc.add(src.relPath);
+          takenDest.add(src.relPath);
           continue;
         }
         const { ownRef, symRef } = refs;
@@ -2455,6 +2457,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
                 source: 'global',
               });
             } else if (promo?.deduped) {
+              takenDest.add(src.relPath);
               // Topic already covered by another project — keep this repo's local
               // copy (no data loss) rather than moving it.
               ctx.logger.info(
