@@ -16,6 +16,8 @@ export interface CliExecutionResult {
    *  `captureFile` (antigravity only — agy logs provider-fatal errors there while
    *  exiting 0 with empty stdout). Null/undefined for every other invocation. */
   capturedLog?: string | null;
+  /** Bounded whole-log identity evidence; null is incomplete, undefined uses legacy capturedLog. */
+  capturedModelLog?: string | null;
   cleanup?: OwnedCleanupEvidence;
   /** False means the bounded supervisor could not confirm attached-client death. */
   clientClosed?: boolean;

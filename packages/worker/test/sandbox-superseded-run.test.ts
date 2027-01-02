@@ -143,6 +143,14 @@ describe('a run a Retry or a Stop superseded', () => {
   });
 });
 
+it.each(['whole-log evidence', null])(
+  'forwards complete or explicitly incomplete captured identity (%s)',
+  async (capturedModelLog) => {
+    stubs.runInSandbox.mockResolvedValue({ ...ran, capturedLog: 'tail', capturedModelLog });
+    expect(await spawn()).toMatchObject({ capturedLog: 'tail', capturedModelLog });
+  },
+);
+
 describe('runInSandbox', () => {
   it('creates no container when it is told not to', async () => {
     const { runInSandbox } = await vi.importActual<
