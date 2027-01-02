@@ -167,6 +167,7 @@ export async function ensureGlobalKbSchema(
   await exec(
     `ALTER TABLE ${ENTRIES_TABLE} ADD COLUMN IF NOT EXISTS enforce jsonb, ADD COLUMN IF NOT EXISTS enforced_hash TEXT, ADD COLUMN IF NOT EXISTS enforced_at TIMESTAMP, ADD COLUMN IF NOT EXISTS enforced_by uuid`,
   );
+  await exec(`ALTER TABLE ${ENTRIES_TABLE} ADD COLUMN IF NOT EXISTS motivation jsonb`);
   await exec(
     `CREATE INDEX IF NOT EXISTS idx_global_kb_entries_ns_enforced ON ${ENTRIES_TABLE} (namespace) WHERE enforced_hash IS NOT NULL`,
   );

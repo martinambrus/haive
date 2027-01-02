@@ -6,6 +6,8 @@ import {
 import { checkResultHistoryProducer } from '../../read-check-result.js';
 import { readStepRole, STEP_ROLES, type RoleTaskPin } from '@haive/shared/step-outputs';
 import { loadRoleTaskPin } from '../../role-task-pin.js';
+import { findingFingerprint, splitLocation } from './_review-findings.js';
+import { learningLabel } from './_learning-label.js';
 import { asc, eq, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
@@ -35,6 +37,7 @@ const USER_STEERING_HEADER = '## User steering (mid-run course-corrections)';
 export interface TaskHistoryDigest {
   /** Rendered markdown digest to inject into the learning prompt. */
   text: string;
+  refs?: Record<string, { findingId: string } | { gateRejectionEventId: string }>;
   tier: DigestTier;
   maxRound: number;
   fixLoopCount: number;
@@ -53,6 +56,8 @@ const DIAGNOSIS_COUNT: Record<DigestTier, number> = { low: 1, medium: 3, high: 1
 const SOFT_FINDING_CAP: Record<DigestTier, number> = { low: 4, medium: 12, high: 40 };
 
 interface Finding {
+  fingerprints: string[];
+  findingId?: string;
   severity: ReviewSeverity;
   where: string;
   desc: string;
@@ -88,6 +93,9 @@ function extractFindings(stepId: string, output: unknown): Finding[] {
         desc: str(i.description),
         fix: str(i.fix),
         source: '07b-validate',
+        fingerprints: [
+          findingFingerprint('validator', splitLocation(str(i.file)).path, str(i.description)),
+        ],
       });
     }
   } else if (stepId === STEP_ROLES.codeReview) {
@@ -102,6 +110,7 @@ function extractFindings(stepId: string, output: unknown): Finding[] {
         desc: str(i.issue),
         fix: str(i.fix),
         source: '08c-peer',
+        fingerprints: [findingFingerprint('peer-reviewer', str(i.path), str(i.issue))],
       });
     }
     for (const it of asArray((o.security as Record<string, unknown> | undefined)?.findings)) {
@@ -116,6 +125,7 @@ function extractFindings(stepId: string, output: unknown): Finding[] {
         desc: `${cwe ? `[${cwe}] ` : ''}${str(i.issue)}`,
         fix: str(i.fix),
         source: '08c-security',
+        fingerprints: [findingFingerprint('security-code-reviewer', str(i.path), str(i.issue))],
       });
     }
     for (const lens of asArray(o.extraLenses)) {
@@ -129,6 +139,7 @@ function extractFindings(stepId: string, output: unknown): Finding[] {
           desc: str(i.issue),
           fix: str(i.fix),
           source: `08c-${str(l.id) || 'lens'}`,
+          fingerprints: [findingFingerprint(str(l.id), str(i.path), str(i.issue))],
         });
       }
     }
@@ -141,6 +152,7 @@ function extractFindings(stepId: string, output: unknown): Finding[] {
         desc: str(i.impact) || str(i.category),
         fix: str(i.fix),
         source: '08d-qa',
+        fingerprints: asArray(i.fingerprints).map(str),
       });
     }
   }
@@ -172,6 +184,7 @@ function extractRuntimeErrors(stepId: string, output: unknown): string[] {
  *  the task: per-round diagnoses, findings (by severity), human gate reactions,
  *  and runtime/browser errors. */
 export interface DigestStepInput {
+  id?: string;
   status?: string;
   stepId: string;
   round: number;
@@ -179,6 +192,7 @@ export interface DigestStepInput {
 }
 
 export interface DigestEventInput {
+  id?: string;
   eventType: string;
   payload: Record<string, unknown> | null;
 }
@@ -202,7 +216,23 @@ export async function buildTaskHistoryDigest(
     .from(schema.taskEvents)
     .where(eq(schema.taskEvents.taskId, taskId))
     .orderBy(asc(schema.taskEvents.createdAt));
-  return renderTaskHistoryDigest(steps, events, await loadRoleTaskPin(db, taskId));
+  const findings = steps.length
+    ? await db.query.reviewFindings.findMany({
+        where: eq(schema.reviewFindings.taskId, taskId),
+        columns: {
+          id: true,
+          taskId: true,
+          taskStepId: true,
+          round: true,
+          fingerprint: true,
+          disposition: true,
+        },
+      })
+    : [];
+  return renderTaskHistoryDigest(steps, events, await loadRoleTaskPin(db, taskId), {
+    taskId,
+    findings,
+  });
 }
 
 /** Pure renderer (exported for unit tests) over already-fetched step + event rows. */
@@ -210,7 +240,26 @@ export function renderTaskHistoryDigest(
   steps: DigestStepInput[],
   events: DigestEventInput[],
   task: RoleTaskPin,
+  scope?: {
+    taskId: string;
+    findings: Pick<
+      typeof schema.reviewFindings.$inferSelect,
+      'id' | 'taskId' | 'taskStepId' | 'round' | 'fingerprint' | 'disposition'
+    >[];
+  },
 ): TaskHistoryDigest {
+  const physical = new Map<string, string>();
+  for (const row of scope?.findings ?? []) {
+    if (row.taskId === scope?.taskId && row.taskStepId && row.disposition !== 'dismissed_refuted')
+      physical.set(`${row.taskStepId}:${row.round}:${row.fingerprint}`, row.id);
+  }
+  const refs: NonNullable<TaskHistoryDigest['refs']> = {};
+  function label(kind: 'F' | 'G', id?: string) {
+    if (!scope || !id) return '';
+    const key = learningLabel(kind, scope.taskId, id);
+    refs[key] = kind === 'F' ? { findingId: id } : { gateRejectionEventId: id };
+    return ` [${key}]`;
+  }
   const reviewId = readStepRole(task, STEP_ROLES.codeReview, (b) => b.stepId);
   const validationId = checkResultHistoryProducer(task, CHECK_RESULT_ROLES.validation);
   const verifyId = checkResultHistoryProducer(task, CHECK_RESULT_ROLES.verify);
@@ -235,6 +284,7 @@ export function renderTaskHistoryDigest(
   const findings: Finding[] = [];
   const runtimeErrors: string[] = [];
   for (const s of steps) {
+    const start = findings.length;
     if (s.stepId === reviewId) findings.push(...extractFindings(STEP_ROLES.codeReview, s.output));
     if (s.stepId === validationId)
       findings.push(
@@ -256,6 +306,15 @@ export function renderTaskHistoryDigest(
           checkOutput(s, CHECK_RESULT_ROLES.adversarialQa),
         ),
       );
+    // Resolve only within the producer row that supplied this projection. A merged QA
+    // survivor with several physical matches cannot identify a single motivating report.
+    for (const f of findings.slice(start)) {
+      if (!s.id) continue;
+      const matches = new Set(
+        f.fingerprints.map((fp) => physical.get(`${s.id}:${s.round}:${fp}`)).filter(Boolean),
+      );
+      if (matches.size === 1) f.findingId = matches.values().next().value;
+    }
     if (s.stepId === verifyId)
       runtimeErrors.push(
         ...extractRuntimeErrors(
@@ -295,13 +354,19 @@ export function renderTaskHistoryDigest(
   // Gate reactions — ALL reject feedback, verbatim (short, high-value: the human
   // reactions the old note-taking workflow lost). Gate-2 feedback rides the
   // fix-loop diagnosis, so it surfaces in the diagnoses section instead.
-  const reactions: string[] = [];
+  const reactions: { text: string; id?: string }[] = [];
   for (const e of events) {
     const p = (e.payload ?? {}) as Record<string, unknown>;
     if (e.eventType === 'business_requirements.rejected' && str(p.feedback).trim()) {
-      reactions.push(`Requirements rejected: "${fenceSafe(clip(str(p.feedback), 500))}"`);
+      reactions.push({
+        id: e.id,
+        text: `Requirements rejected: "${fenceSafe(clip(str(p.feedback), 500))}"`,
+      });
     } else if (e.eventType === 'spec.rejected' && str(p.feedback).trim()) {
-      reactions.push(`Spec rejected: "${fenceSafe(clip(str(p.feedback), 500))}"`);
+      reactions.push({
+        id: e.id,
+        text: `Spec rejected: "${fenceSafe(clip(str(p.feedback), 500))}"`,
+      });
     }
   }
 
@@ -313,6 +378,7 @@ export function renderTaskHistoryDigest(
       return {
         round: typeof p.round === 'number' ? p.round : 0,
         source: str(p.sourceStepId),
+        rejectionId: p.sourceStepId === '09-gate-2-verify-approval' ? e.id : undefined,
         diagnosis: str(p.diagnosis),
         machineFenced: p.machineFenced === true,
       };
@@ -327,7 +393,7 @@ export function renderTaskHistoryDigest(
   if (diagnoses.length > 0) {
     lines.push('', '## What blocked it (round by round)');
     for (const d of diagnoses) {
-      const head = `- round ${d.round} via ${d.source || 'review'}:`;
+      const head = `- round ${d.round} via ${d.source || 'review'}${label('G', d.rejectionId)}:`;
       const cut = cutHead(d.diagnosis.trim(), DIAGNOSIS_ITEM_CAP[tier], '… [truncated]');
       if (HUMAN_REJECT_SOURCES.has(d.source) && d.machineFenced) {
         lines.push(`${head} ${balanceFences(cut)}`);
@@ -337,7 +403,7 @@ export function renderTaskHistoryDigest(
 
   if (reactions.length > 0) {
     lines.push('', HUMAN_REACTIONS_HEADER);
-    for (const r of reactions) lines.push(`- ${r}`);
+    for (const r of reactions) lines.push(`- ${r.text}${label('G', r.id)}`);
   }
 
   // Mid-run steering — the user course-corrected a running agent. Verbatim and
@@ -360,7 +426,7 @@ export function renderTaskHistoryDigest(
         [...critHigh, ...lowerShown]
           .map((f) => {
             const fixPart = f.fix ? ` -> ${clip(f.fix, 200)}` : '';
-            return `- [${f.severity}] ${f.where ? `${f.where}: ` : ''}${clip(f.desc, 300)}${fixPart} (${f.source})`;
+            return `- [${f.severity}] ${f.where ? `${f.where}: ` : ''}${clip(f.desc, 300)}${fixPart} (${f.source})${label('F', f.findingId)}`;
           })
           .join('\n'),
       ),
@@ -374,10 +440,47 @@ export function renderTaskHistoryDigest(
     lines.push(fencedAgentBlock(runtimeErrors.map((e) => `- ${e}`).join('\n')));
   }
 
-  let text = lines.join('\n').trim();
-  if (text.length > TIER_TOTAL_CAP[tier]) {
-    text = cutHead(text, TIER_TOTAL_CAP[tier], `… [digest truncated at ${tier}-tier cap]`);
+  const full = lines.join('\n').trim();
+  let text = full;
+  // Charge the tier for history only: each marker that starts inside the kept head widens it by
+  // its own length, so it is kept whole. A marker past the cut buys the history nothing.
+  let cap = TIER_TOTAL_CAP[tier];
+  if (text.length > cap) {
+    const markers = Object.keys(refs)
+      .flatMap((key) => {
+        const token = ` [${key}]`;
+        const at: [number, number][] = [];
+        for (let i = full.indexOf(token); i >= 0; i = full.indexOf(token, i + token.length)) {
+          at.push([i, token.length]);
+        }
+        return at;
+      })
+      .sort((a, b) => a[0] - b[0]);
+    for (const [at, length] of markers) {
+      if (at > cap) break;
+      cap += length;
+    }
+  }
+  if (text.length > cap) {
+    text = cutHead(text, cap, `… [digest truncated at ${tier}-tier cap]`);
   }
 
-  return { text, tier, maxRound, fixLoopCount, findingCount, steerCount, fencedByProvenance: true };
+  // The tier cap can cut a line. Only complete host markers survive. A lookalike
+  // earlier in a quoted diagnosis must never rescue a marker beyond the cut.
+  const shown = Object.fromEntries(
+    Object.entries(refs).filter(([key]) => {
+      const token = `[${key}]`;
+      return text.includes(token) && text.startsWith(token, full.lastIndexOf(token));
+    }),
+  );
+  return {
+    text,
+    ...(Object.keys(shown).length ? { refs: shown } : {}),
+    tier,
+    maxRound,
+    fixLoopCount,
+    findingCount,
+    steerCount,
+    fencedByProvenance: true,
+  };
 }

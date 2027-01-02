@@ -226,6 +226,19 @@ describe.skipIf(!url)('learned guidance held record, on Postgres', () => {
     return { taskStepId: await stepRow(task, TARGET, round), round, rerunGeneration };
   }
 
+  it('round trips the nullable attribution and preserves it on reapproval and recurrence', async () => {
+    const motivation = { findingId: randomUUID() };
+    const [original] = await seedItems(['alpha'], { motivation, status: 'archived' });
+    const [legacy] = await seedItems(['bravo']);
+    expect((await byId(legacy!)).motivation).toBeNull();
+    await seedReport(['alpha'], new Date());
+    const ctx = await reviewStep();
+    expect((await runApply(ctx, { global: ['d-1'] })).kept).toBe(1);
+    expect((await byId(original!)).motivation).toEqual(motivation);
+    expect((await runApply(ctx)).observedNotInjected).toBe(1);
+    expect(await byId(original!)).toMatchObject({ motivation, occurrences: 22 });
+  });
+
   describe('injection', () => {
     it.each(['row', 'advisory'] as const)(
       'returns the unchanged augmented prompt while the %s lock is held, then records on replay',

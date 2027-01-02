@@ -180,12 +180,15 @@ describe('normalizeGlobalKbDescription', () => {
 describe('the description column', () => {
   it('is nullable and declared before the house-rules columns, in the order ALTER TABLE appends them', () => {
     expect(globalKbEntries.description.notNull).toBe(false);
-    expect(Object.keys(getTableColumns(globalKbEntries)).slice(-5)).toEqual([
+    expect(globalKbEntries.motivation.notNull).toBe(false);
+    expect(globalKbEntries.motivation.getSQLType()).toBe('jsonb');
+    expect(Object.keys(getTableColumns(globalKbEntries)).slice(-6)).toEqual([
       'description',
       'enforce',
       'enforcedHash',
       'enforcedAt',
       'enforcedBy',
+      'motivation',
     ]);
   });
 

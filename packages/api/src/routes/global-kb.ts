@@ -1043,7 +1043,11 @@ globalKbRoutes.post('/enrich', requireNewWorkAllowed, async (c) => {
 export async function withSourceTaskStatus<
   T extends Pick<GlobalKbEntry, 'userId' | 'sourceTaskId'>,
 >(db: ReturnType<typeof getDb>, userId: string, entries: T[]) {
-  const owned = entries.map((entry) => ({ ...entry, isOwner: entry.userId === userId }));
+  // An incident belongs to the originating task, even when the article is shared across installs.
+  const owned = entries.map((entry) => {
+    const { motivation: _motivation, ...article } = entry as T & { motivation?: unknown };
+    return { ...article, isOwner: entry.userId === userId };
+  });
   const ids = [
     ...new Set(owned.flatMap((e) => (e.isOwner && e.sourceTaskId ? [e.sourceTaskId] : []))),
   ];

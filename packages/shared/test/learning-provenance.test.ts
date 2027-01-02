@@ -273,3 +273,42 @@ describe('trailing newline trim', () => {
     expect(rendered.startsWith(`${body}\n\n<!-- haive-learning-provenance\n`)).toBe(true);
   });
 });
+
+it('retains only validated motivation fields on the stamp that changed the prose', () => {
+  const findingId = '9712434a-9abc-4a63-bbb5-a341b00ca432';
+  const motivation = {
+    findingId,
+    prNumber: '27',
+    landedSha: 'b'.repeat(64),
+    prEventId: 'url',
+    path: 'a.php',
+  };
+  const legacy = stampLearningRecord(body, null, first);
+  const noted = stampLearningRecord(body, null, { ...first, motivation });
+  const { provenance, content } = parseLearningRecord(noted);
+  expect(provenance.origin).toEqual({
+    ...(parseLearningRecord(legacy).provenance.origin as object),
+    motivation: { findingId, prNumber: '27', landedSha: 'b'.repeat(64) },
+  });
+  expect(renderLearningRecord(content, provenance)).toBe(noted);
+  expect(stampLearningRecord(body, noted, next)).toBe(noted);
+  const changed = stampLearningRecord(body + 'edit', legacy, {
+    ...next,
+    motivation: { gateRejectionEventId: findingId },
+  });
+  expect(parseLearningRecord(changed).provenance.updates[0]).toMatchObject({
+    motivation: { gateRejectionEventId: findingId },
+  });
+  for (const bad of [
+    null,
+    'text',
+    {},
+    { title: 'x', findingId: '', prNumber: '01', landedSha: 'abc' },
+    { prNumber: 3 },
+    { prNumber: '12345678901' },
+  ]) {
+    expect(stampLearningRecord(body, null, { ...first, motivation: bad } as typeof first)).toBe(
+      legacy,
+    );
+  }
+});

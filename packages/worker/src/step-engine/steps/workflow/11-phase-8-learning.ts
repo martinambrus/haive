@@ -16,6 +16,7 @@ import {
   parseLearningRecord,
   stampLearningRecord,
   type LearningStamp,
+  type LearningMotivation,
   trimTrailingNewlines,
 } from '@haive/shared/learning-provenance';
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
@@ -49,7 +50,14 @@ import {
   promoteToGlobalKbDraft,
 } from '../_global-kb-promote.js';
 import { loadRepoStackAnchors, techAnchorFacets } from '../_repo-stack.js';
+import {
+  defectLabels,
+  resolveLearningSources,
+  type SourceSnapshot,
+  type DefectLink,
+} from './_learning-motivation.js';
 import { priorOutcomeLines, priorOutcomeBlock } from './_prior-outcomes.js';
+import { stripLearningLabels } from './_learning-label.js';
 import { buildTaskHistoryDigest, type TaskHistoryDigest } from './_task-history-digest.js';
 import {
   KNOWLEDGE_DIFF_ARTIFACT_NAME,
@@ -83,9 +91,11 @@ import {
 } from './_learning-outcome.js';
 
 // The runner checkpoints detection after prepare. Keep other tasks' titles out of that record.
-const priorOutcomes = new WeakMap<LearningDetect, string[]>();
+const promptContext = new WeakMap<LearningDetect, { prior: string[]; defects: string[] }>();
 
 interface LearningDetect extends KnowledgeReview {
+  // A parked form without this checkpoint predates attribution.
+  sourceSnapshot?: SourceSnapshot;
   taskTitle: string;
   taskDescription: string;
   feature: string | null;
@@ -201,6 +211,7 @@ export interface SkillSyncOp {
 }
 
 interface LearningApply {
+  defectLinks?: DefectLink[];
   entries: LearningEntry[];
   written: string[];
   /** Learning files removed by a reconciled `delete` op (relative paths). */
@@ -419,9 +430,11 @@ export function parseSkillSync(raw: unknown, existingSkillIds: Set<string>): Ski
     const op =
       typeof oo.op === 'string' && SKILL_SYNC_OPS.has(oo.op) ? (oo.op as SkillSyncOpKind) : null;
     if (!op) continue;
-    const rationale = typeof oo.rationale === 'string' ? oo.rationale : '';
+    // 11d puts both into a skill generation prompt, so a copied host label stops here.
+    const rationale = typeof oo.rationale === 'string' ? stripLearningLabels(oo.rationale) : '';
     if (op === 'new_feature') {
-      const capability = typeof oo.capability === 'string' ? oo.capability.trim() : '';
+      const capability =
+        typeof oo.capability === 'string' ? stripLearningLabels(oo.capability).trim() : '';
       if (!capability) continue;
       out.push({ op, capability, rationale });
       continue;
@@ -447,6 +460,7 @@ export function parseSkillSync(raw: unknown, existingSkillIds: Set<string>): Ski
 export function parseGlobalCandidates(
   raw: unknown,
   counts?: LearningAdmissionCounts,
+  sources?: Map<string, unknown>,
 ): GlobalCandidate[] {
   let obj: Record<string, unknown> | null = null;
   if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
@@ -489,6 +503,7 @@ export function parseGlobalCandidates(
     let id = slugify(title) || 'candidate';
     for (let n = 2; taken.has(id); n++) id = `${slugify(title) || 'candidate'}-${n}`;
     taken.add(id);
+    sources?.set(id, c.sources);
     out.push({ id, title, body, category, tech, ...(description === null ? {} : { description }) });
   }
   return out;
@@ -524,8 +539,9 @@ interface CommitOutput {
   message?: string;
 }
 
+// Host labels are stripped first: a copied label would otherwise leave its hex in a file name.
 function slugify(input: string): string {
-  return input
+  return stripLearningLabels(input)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
@@ -540,30 +556,13 @@ function verificationVerdict(passed: boolean, notRun: string[] | undefined): str
 export function parseLearningOutput(
   raw: unknown,
   counts?: LearningAdmissionCounts,
+  sources?: Map<number, unknown>,
 ): LearningEntry[] | null {
-  if (!raw) return null;
-  let text: string;
-  if (typeof raw === 'string') {
-    text = raw;
-  } else if (Array.isArray(raw)) {
-    return normaliseEntries(raw, counts);
-  } else if (typeof raw === 'object') {
-    const asObj = raw as Record<string, unknown>;
-    if (Array.isArray(asObj.entries)) return normaliseEntries(asObj.entries, counts);
-    return null;
-  } else {
-    return null;
-  }
-  const parsed = parseJsonLoose(text);
-  if (Array.isArray(parsed)) return normaliseEntries(parsed, counts);
-  if (
-    typeof parsed === 'object' &&
-    parsed !== null &&
-    Array.isArray((parsed as Record<string, unknown>).entries)
-  ) {
-    return normaliseEntries((parsed as Record<string, unknown>).entries as unknown[], counts);
-  }
-  return null;
+  const parsed = typeof raw === 'string' ? parseJsonLoose(raw) : raw;
+  const entries = Array.isArray(parsed)
+    ? parsed
+    : (parsed as { entries?: unknown } | null)?.entries;
+  return Array.isArray(entries) ? normaliseEntries(entries, counts, sources) : null;
 }
 
 // Keep the parser's [] contract while distinguishing a genuine empty list from
@@ -576,7 +575,11 @@ function hasRawLearningEntries(raw: unknown): boolean {
   return Array.isArray(entries) && entries.length > 0;
 }
 
-function normaliseEntries(raw: unknown[], counts?: LearningAdmissionCounts): LearningEntry[] {
+function normaliseEntries(
+  raw: unknown[],
+  counts?: LearningAdmissionCounts,
+  sources?: Map<number, unknown>,
+): LearningEntry[] {
   if (counts) counts.proposed = raw.length;
   const out: LearningEntry[] = [];
   for (const item of raw) {
@@ -619,6 +622,9 @@ function normaliseEntries(raw: unknown[], counts?: LearningAdmissionCounts): Lea
       continue;
     }
     const id = typeof entry.id === 'string' && entry.id.length > 0 ? entry.id : slugify(title);
+    // Use the admitted ordinal before planning drops deletes or allocates collision suffixes.
+    // Including labels in the entry itself would change its replay hash.
+    sources?.set(out.length, entry.sources);
     out.push({ id, title, body, op, targetId });
   }
   return out;
@@ -664,6 +670,7 @@ interface ExistingLearning {
  *  insert-id collision guard are already resolved, so apply() and the diff builder
  *  consume the SAME plan and never disagree on what is written. */
 interface PlannedLearningOp {
+  motivation?: LearningMotivation;
   op: 'insert' | 'update' | 'delete';
   /** Final filename slug written/removed. */
   id: string;
@@ -741,7 +748,7 @@ export async function readExistingLearnings(worktree: string): Promise<ExistingL
 }
 
 function renderLearningBody(entry: LearningEntry): string {
-  return learningContent(`# ${entry.title}\n\n${entry.body}`);
+  return stripLearningLabels(learningContent(`# ${entry.title}\n\n${entry.body}`));
 }
 
 /** First ~200 chars of a learning's prose (minus its `# heading`) — the bounded
@@ -884,6 +891,7 @@ export function planLearningReconciliation(
   counts?: LearningOutcome['learnings']['downgraded'],
   writer?: LearningStamp,
   deletions: readonly LearningDeletion[] = [],
+  motivations?: ReadonlyMap<number, LearningMotivation>,
 ): PlannedLearningOp[] {
   // Keep the apply key visible so target planning can exclude this apply's inserts,
   // including entries dropped on the original pass. Still reserve every on-disk id.
@@ -944,10 +952,12 @@ export function planLearningReconciliation(
       });
       continue;
     }
+    const motivation = motivations?.get(index);
     if (e.op === 'update' && e.targetId && byId.has(e.targetId)) {
       const target = byId.get(e.targetId)!;
       plan.push({
         op: 'update',
+        ...(motivation ? { motivation } : {}),
         id: target.id,
         title: e.title,
         newBody: renderLearningBody(e),
@@ -973,6 +983,7 @@ export function planLearningReconciliation(
     taken.add(id);
     plan.push({
       op: 'insert',
+      ...(motivation ? { motivation } : {}),
       id,
       title: e.title,
       newBody: renderLearningBody(e),
@@ -1202,9 +1213,13 @@ export async function applyLearningOps(
         if (hashes && hashes[rel] !== undefined) hashes[rel] = null;
       } else {
         const content = stampLearningRecord(
-          p.newBody,
+          stripLearningLabels(p.newBody),
           p.op === 'insert' ? null : (appliedBodies.get(p.id) ?? p.oldBody),
-          { ...writer, ...(p.operationId ? { operationId: p.operationId } : {}) },
+          {
+            ...writer,
+            ...(p.motivation ? { motivation: p.motivation } : {}),
+            ...(p.operationId ? { operationId: p.operationId } : {}),
+          },
         );
         await writeFileNoFollow(wa.anchor, `${wa.prefix}${rel}`, content, {
           createParents: true,
@@ -1232,7 +1247,7 @@ export function renderInvestigation(
   feature: string | null,
   affectedClients: string[],
 ): string {
-  return [
+  const rendered = [
     '---',
     `title: ${inv.title}`,
     'type: bug-investigation',
@@ -1251,6 +1266,7 @@ export function renderInvestigation(
     '## Lesson',
     inv.lesson || '(none recorded)',
   ].join('\n');
+  return stripLearningLabels(rendered);
 }
 
 /** Repo-relative path the investigation for `inv` is written to. */
@@ -1283,7 +1299,10 @@ export async function writeInvestigation(
 ): Promise<string> {
   const rel = investigationRelPath(inv);
   const wa = workspaceAnchor(workspace);
-  const body = content ?? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients);
+  const body =
+    content === undefined
+      ? renderInvestigation(inv, taskTitle, nowIso, feature, affectedClients)
+      : stripLearningLabels(content);
   await writeFileNoFollow(wa.anchor, wa.prefix + rel, body, { createParents: true });
   if (hashes) hashes[rel] = knowledgeWriteHash(body);
   return rel;
@@ -1517,7 +1536,18 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     prepare: async (args) => {
       const detected = args.detected as LearningDetect;
       if (!detected.kbSyncSkipped) await ensureWorktreeKb(detected.worktreePath);
-      priorOutcomes.set(detected, await priorOutcomeLines(args.ctx));
+      const prior = await priorOutcomeLines(args.ctx);
+      const defects =
+        detected.historyDigest.refs || prior.lines.length
+          ? await defectLabels(args.ctx)
+          : { refs: {}, block: [] };
+      promptContext.set(detected, { prior: prior.lines, defects: defects.block });
+      detected.sourceSnapshot = {
+        version: 1,
+        taskId: args.ctx.taskId,
+        outcomes: prior.refs,
+        defects: defects.refs,
+      };
     },
     buildPrompt: (args) => {
       const detected = args.detected as LearningDetect;
@@ -1607,7 +1637,12 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
           detected.otherGlobalArticleDescriptions,
         ),
         '',
-        ...priorOutcomeBlock(priorOutcomes.get(detected)),
+        detected.sourceSnapshot &&
+        (detected.historyDigest.refs || promptContext.get(detected)?.prior.length)
+          ? 'Optional attribution: add "sources": ["label"] to each entry, investigation or global candidate only for incidents that motivated it. Copy labels without brackets, at most one finding (F), gate rejection (G) and earlier outcome (P) per item. Never put labels in article text. File and line evidence is still required.'
+          : '',
+        ...(promptContext.get(detected)?.defects ?? []),
+        ...priorOutcomeBlock(promptContext.get(detected)?.prior),
         '=== What happened during this task (mine this — it is the real, persisted run history) ===',
         !detected.historyDigest.text
           ? ''
@@ -1924,12 +1959,19 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         listed.length,
     });
     try {
-      const observedParsed = parseLearningOutput(args.llmOutput ?? null, outcome.learnings);
+      const entrySources = new Map<number, unknown>();
+      const globalSources = new Map<string, unknown>();
+      const observedParsed = parseLearningOutput(
+        args.llmOutput ?? null,
+        outcome.learnings,
+        entrySources,
+      );
       outcome.source = observedParsed !== null ? 'llm' : 'stub';
       outcome.learnings.kept = countLearningOps(observedParsed ?? []);
       const observedGlobals = parseGlobalCandidates(
         args.llmOutput ?? null,
         outcome.globalCandidates,
+        globalSources,
       );
       const raw =
         typeof args.llmOutput === 'string' ? parseJsonLoose(args.llmOutput) : args.llmOutput;
@@ -2017,6 +2059,21 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         );
       }
 
+      const { resolve, links } = await resolveLearningSources(
+        ctx,
+        args.detected.sourceSnapshot,
+        args.detected.historyDigest,
+      );
+      const proposals = raw as {
+        investigation?: { sources?: unknown };
+        defectLinks?: unknown;
+      } | null;
+      const defectLinks = links(proposals?.defectLinks);
+      const motivations = new Map<number, LearningMotivation>();
+      for (const [index, sources] of entrySources) {
+        const motivation = resolve(sources);
+        if (motivation) motivations.set(index, motivation);
+      }
       const parsed = observedParsed;
       const source: 'llm' | 'stub' = parsed !== null ? 'llm' : 'stub';
       const entries = parsed ?? stubLearning(args.detected);
@@ -2033,6 +2090,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         outcome.learnings.downgraded,
         writer,
         deletions,
+        motivations,
       );
       outcome.learnings.planned = countLearningOps(reconciled);
       // A form parked before this field existed sends none: every planned removal stands.
@@ -2104,13 +2162,11 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             ),
         );
       }
-      if (investigation && values.writeInvestigation !== false && !investigationCleared) {
-        outcome.investigation.kept = Number(
-          investigation.scope === 'global' ||
-            values.promoteInvestigationGlobal ||
-            !args.detected.kbSyncSkipped,
-        );
-        if (investigation.scope === 'global' || values.promoteInvestigationGlobal) {
+      if (investigation && !investigationCleared) {
+        const promote = values.promoteInvestigationGlobal ?? investigation.scope === 'global';
+        const writeLocal = values.writeInvestigation !== false && !args.detected.kbSyncSkipped;
+        outcome.investigation.kept = Number(promote || writeLocal);
+        if (promote) {
           // Promote as a draft to the cross-repo KB instead of writing it into this
           // repo's knowledge_base/investigations/ (which the local RAG indexes), so
           // the local store stays clean. Facets are left empty — the user scopes the
@@ -2122,10 +2178,13 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
               {
                 userId: ctx.userId,
                 taskId: ctx.taskId,
-                title: investigation.title,
-                body: stagedInvestigation
-                  ? stripFrontmatter(stagedInvestigation)
-                  : `# ${investigation.title}\n\n${investigation.symptoms.trim() ? `## Symptoms\n${investigation.symptoms}\n\n` : ''}## Root cause\n${investigation.rootCause}\n\n## Lesson\n${investigation.lesson}`,
+                title: stripLearningLabels(investigation.title),
+                motivation: resolve(proposals?.investigation?.sources),
+                body: stripLearningLabels(
+                  stagedInvestigation
+                    ? stripFrontmatter(stagedInvestigation)
+                    : `# ${investigation.title}\n\n${investigation.symptoms.trim() ? `## Symptoms\n${investigation.symptoms}\n\n` : ''}## Root cause\n${investigation.rootCause}\n\n## Lesson\n${investigation.lesson}`,
+                ),
                 category: 'anti_pattern',
                 facets: {},
               },
@@ -2134,7 +2193,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
             ),
           );
           investigationWritten = promo ? `global-kb:${promo.id}` : null;
-        } else if (!args.detected.kbSyncSkipped) {
+        } else if (writeLocal) {
           investigationWritten = await observeCandidateWrite(outcome.investigation.writes, () =>
             writeInvestigation(
               worktreePath,
@@ -2163,19 +2222,21 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
         ).length;
         const { anchors, projectName } = args.detected.repoStack;
         for (const c of globalCandidates.filter((c) => acceptedIds.has(c.id))) {
-          const facets = techAnchorFacets(c.tech, {}, anchors);
+          const tech = stripLearningLabels(c.tech);
+          const facets = techAnchorFacets(tech, {}, anchors);
           const promo = await observeCandidateWrite(outcome.globalCandidates.writes, () =>
             promoteToGlobalKbDraft(
               ctx.db,
               {
                 userId: ctx.userId,
                 taskId: ctx.taskId,
-                title: c.title,
-                body: c.body,
+                title: stripLearningLabels(c.title),
+                motivation: resolve(globalSources.get(c.id)),
+                body: stripLearningLabels(c.body),
                 category: c.category,
                 facets,
-                description: c.description,
-                topicKey: globalKbTopicKey(c.category, facets, c.tech) ?? undefined,
+                description: c.description && stripLearningLabels(c.description),
+                topicKey: globalKbTopicKey(c.category, facets, tech) ?? undefined,
                 projectName: projectName ?? undefined,
               },
               ctx.logger,
@@ -2248,6 +2309,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
           : {}),
         skillSync,
         promotedCandidates,
+        ...(defectLinks.length ? { defectLinks } : {}),
         refineRequested: false,
         source,
       };

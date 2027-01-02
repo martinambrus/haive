@@ -116,6 +116,22 @@ Both fields are optional in version 1 so existing origins and updates keep their
 shape. A correction attributes only the new update. Neither field participates in operation
 identity, and replay never rewrites an earlier stamp to add them.
 
+A new origin or a content-changing update may also carry `motivation`: the incident that
+prompted it, as optional ids only (`findingId`, `gateRejectionEventId`, `prEventId`,
+`prNumber`, `landedSha`, `revertEventId`; `learningMotivation` in `learning-provenance.ts`).
+An absent id is omitted, and a stamp with no motivation has no key. Step 11 labels the
+displayed digest items (review findings and actual gate rejections), the P7 outcome list while
+`taskOutcomesEnabled` is on, and the `PROMPT-DEFECT` reports 11e triages. Each learning,
+investigation, global candidate and defect link resolves only the labels it cites: finding and
+gate labels against the refs `detect` saved, outcome and defect labels against the snapshot
+checkpointed in `llm.prepare`, never a newly ranked list. An invalid or foreign label drops
+alone, and a P7 event is re-read for switch, scope and supersession at apply. Step 11 strips
+labels from every article, title and file name it writes, at render and at write, never from the
+hashed entry. Knowledge-base sync edits the agent makes itself are not stripped; only the prompt
+forbids labels there. Skill-sync capabilities and rationales are stripped when parsed. A marker that starts inside the digest's kept head widens the tier cap by
+its own length, so the unlabelled history keeps its full budget. Resolved ids go to a new global
+draft and, through `defectLinks`, to 11e.
+
 `LEARNING_UPDATE_HISTORY_MAX` is **5**: origin is retained indefinitely, the last five updates
 are retained, and older update records are dropped. Stamps optionally carry an `operationId`:
 two SHA-256 hashes separated by a colon. The prefix identifies the task/step row, round and
@@ -200,16 +216,18 @@ The existing human knowledge diff shows origin task/date in the step-11 preview 
 file at the 11b commit gate. Raw file downloads and Editor/Terminal retain the record. An
 agent opening the raw file also sees the footer; provenance is absent from listed and
 retrieved text, not from raw-file reads. There is no separate learning management UI/API to
-extend. Retrieval and the playground keep showing learning content only. Prompt, form,
-admission rules, reconciliation decisions, event counts and apply output retain their
-contracts.
+extend. Retrieval and the playground keep showing learning content only. Step 11 accepts optional
+`sources` labels from the checkpointed prompt for each proposal and returns explicit
+`defectLinks` for 11e to match by fingerprint and reporting invocation. The labels stay
+outside operation hashes, and the form, admission rules, reconciliation decisions and
+event counts retain their contracts.
 
 Learnings remain repository markdown, not database rows. Commit/push/merge,
 clone/import/export, legacy relocation and reset carry or remove the whole file, including
 provenance. Learning bodies are not onboarding templates; no manifest or schema-version change
 is needed. Local investigations are distinct KB runbooks. Global candidates/promoted
 investigations already carry `sourceTaskId`, `createdAt` and supersession links in the global
-KB; their formats stay unchanged. Files authored outside the deterministic writer have no
+KB and may carry optional incident identifiers in `motivation`. Files authored outside the deterministic writer have no
 trustworthy task stamp and read as unknown unless they already carry a supported record;
 import never invents one.
 

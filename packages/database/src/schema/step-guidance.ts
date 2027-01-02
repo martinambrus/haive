@@ -94,6 +94,7 @@ export const stepGuidance = pgTable(
     /** Tasks where this item was in the prompt and the same defect was reported again after.
      *  A host observation: it does not show the guidance failed or that its absence would differ. */
     reRaisedAfterInjection: integer('re_raised_after_injection').notNull().default(0),
+    motivation: jsonb('motivation').$type<Record<string, string>>(),
   },
   (table) => [
     // One row per (step, fingerprint) within a scope. Two PARTIAL uniques rather

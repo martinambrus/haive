@@ -670,3 +670,15 @@ describe('ensureGlobalKbSchema', () => {
     });
   });
 });
+
+it('appends nullable motivation on both initial and repeated ensures', async () => {
+  const { conn, queries } = fakeConn();
+  await ensureGlobalKbSchema(conn);
+  await ensureGlobalKbSchema(conn);
+  expect(
+    queries().match(/ALTER TABLE global_kb_entries ADD COLUMN IF NOT EXISTS motivation jsonb$/gm),
+  ).toHaveLength(2);
+  expect(queries().indexOf('ADD COLUMN IF NOT EXISTS motivation')).toBeGreaterThan(
+    queries().indexOf('ADD COLUMN IF NOT EXISTS enforced_by'),
+  );
+});

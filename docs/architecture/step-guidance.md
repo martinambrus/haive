@@ -105,7 +105,9 @@ never sent still counts in N. None of the three event types shows in the Activit
 ## Schema and rollback
 
 Migration `0257` adds `injected_tasks` and `re_raised_after_injection` (`integer NOT NULL
-DEFAULT 0`, declared last in `schema/step-guidance.ts`). Reverting the code restores the old bump
+DEFAULT 0`), followed by nullable `motivation` in migration `0275`. 11e writes `motivation` on insert
+only when step 11's `defectLinks` match the report's fingerprint and reporting invocation; a
+conflict, a recurrence or a tombstone never writes it. Reverting the code restores the old bump
 and leaves the columns and events unread; a later migration may drop the columns. The miss event
 needs no migration (`task_events.event_type` is free text); a revert leaves its events unread and
 the old classification, which files an unrecorded item under `observed_not_injected`.
