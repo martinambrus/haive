@@ -191,7 +191,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T02:00Z · 
 
 ### T1094 · Parked audit bundle: installer detection and uninstall identity
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:51Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:51Z · in review #2027 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T674 item 13 (the updater's env-key reader misses the `KEY: value` env-file form), T704 (the install port probe sees only the first port of a published range), T674 item 46 (uninstall.sh and Docker Compose can read different install identities).
 
@@ -205,7 +205,7 @@ Leftovers from the build review, PRE-EXISTING and minor, parked as lows (resume 
 
 ### T1092 · Parked audit bundle: upgrade failure reporting
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:25Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:25Z · in review #2026 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T674 item 12 (Compose diagnostics kept for pull, up and stop failures are stored without removing installation settings), T674 item 17 (two updater failure paths store the raw error text), T538 item 4 (some updater refusals record no attempt; the cases the updater can record itself).
 
