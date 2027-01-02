@@ -586,13 +586,15 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
         }
         // The repository row is the anchor; never promote the event's merge directory to one.
         let directoryReadable = false;
+        let mergeDirMissing = false;
         try {
           const rootStat = await lstatNoFollow(m.repoPath, '', { strict: true });
           const mergeStat = await lstatNoFollow(m.repoPath, relUnder(m.repoPath, dir), {
             strict: true,
           });
+          mergeDirMissing = mergeStat === null;
           directoryReadable =
-            rootStat?.kind === 'directory' && (!mergeStat || mergeStat.kind === 'directory');
+            rootStat?.kind === 'directory' && (mergeDirMissing || mergeStat?.kind === 'directory');
         } catch {
           // A link, escape or IO failure is unknown. None permits a ref write.
         }
@@ -635,24 +637,24 @@ async function undoLeftMergeInMove(db: Database, payload: UndoLeftMergePayload):
             '',
             `${worktreeDirName(m.landedOn)}--base`,
           ).worktreePath;
-          if (
+          const unexpectedHolder =
             holders.length > 1 ||
-            holders.some((p) => p !== cwd && (p !== m.dir || p !== transient))
-          ) {
-            if (m.settled)
-              throw new Error('Unexpected base checkout while Undo recovery is pending');
+            holders.some((p) => p !== cwd && (p !== m.dir || p !== transient));
+          if (!m.settled && unexpectedHolder) {
             await settle(
               'refused',
               'The base branch is checked out in another worktree. Release that checkout before trying Undo again.',
             );
             return;
           }
-          movedCheckout = holders[0] ?? null;
+          movedCheckout = unexpectedHolder ? null : (holders[0] ?? null);
           if (m.settled) {
             // Settlement finalized the git move, but a crash may have skipped hand-back.
             // The root may have held the branch even when the report names a base worktree.
             // Only hand back the checkout still at the Undo result. A switched or detached
             // checkout or a later commit is unrelated. Its projections still need re-sync.
+            // Git can still list a deleted worktree until its registration is pruned.
+            if (movedCheckout === dir && mergeDirMissing) movedCheckout = null;
             if (movedCheckout) {
               const symbolic = await gitRun(movedCheckout, ['symbolic-ref', '-q', 'HEAD']);
               if (symbolic.code !== 0 && symbolic.code !== 1)

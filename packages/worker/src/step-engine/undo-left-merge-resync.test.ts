@@ -10,6 +10,7 @@ const h = vi.hoisted(() => {
     sync: vi.fn(),
     setAside: vi.fn(),
     holders: vi.fn(),
+    lstat: vi.fn(),
     git: vi.fn(),
     revParse: vi.fn(),
     handBack: vi.fn(),
@@ -26,7 +27,7 @@ vi.mock('@haive/database', async (original) => ({
 }));
 vi.mock('@haive/shared/fs-safe', async (original) => ({
   ...(await original<object>()),
-  lstatNoFollow: async () => ({ kind: 'directory' }),
+  lstatNoFollow: h.lstat,
 }));
 vi.mock('./merge-dir-claim.js', () => ({
   inMergeDirLock: async (db: unknown, _dir: string, fn: (tx: unknown) => Promise<unknown>) =>
@@ -87,6 +88,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   h.holder = false;
   h.holders.mockResolvedValue([payload.dir]);
+  h.lstat.mockResolvedValue({ kind: 'directory' });
   h.sync.mockResolvedValue(true);
   h.git.mockResolvedValue({ code: 0, stdout: 'refs/heads/main\n' });
   h.revParse.mockResolvedValue(payload.baseShaBefore);
@@ -128,20 +130,34 @@ it('hands back the settled base worktree before re-sync without git writes and c
   expect(events.filter((e) => e.eventType === 'merge.left_committed_resynced')).toHaveLength(1);
   expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(false);
 });
-it('re-syncs without handing back a checkout when nothing holds the branch', async () => {
-  h.holders.mockResolvedValue([]);
+it.each([
+  { kind: 'no', holders: [] },
+  { kind: 'multiple', holders: [payload.repoPath, payload.dir] },
+  { kind: 'unexpected', holders: ['/repo/other'] },
+])('re-syncs without hand-back with $kind branch holders', async ({ holders }) => {
+  h.holders.mockResolvedValue(holders);
   await run();
   expect(h.git).not.toHaveBeenCalled();
   expect(h.handBack).not.toHaveBeenCalled();
-  expect(h.sync).toHaveBeenCalledTimes(1);
+  expect(h.sync).toHaveBeenCalledExactlyOnceWith(db, 'r', payload.repoPath, 't');
   expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(false);
 });
-it.each(['unreadable', 'multiple', 'unexpected', 'branch read failed'])(
+it('keeps recovery owed when the base worktree directory is unreadable', async () => {
+  h.lstat.mockResolvedValueOnce({ kind: 'directory' }).mockRejectedValueOnce(new Error('EACCES'));
+  await expect(run()).rejects.toThrow();
+  expect(h.lstat).toHaveBeenCalledWith(payload.repoPath, '.haive/worktrees/main--base', {
+    strict: true,
+  });
+  expect(h.handBack).not.toHaveBeenCalled();
+  expect(h.sync).not.toHaveBeenCalled();
+  expect(h.insert).not.toHaveBeenCalled();
+  expect(h.release).toHaveBeenCalledTimes(1);
+  expect(leftCommittedMerges(events)[0]?.resyncOwed).toBe(true);
+});
+it.each(['unreadable', 'branch read failed'])(
   'keeps recovery owed when the settled checkout cannot be verified (%s)',
   async (kind) => {
     if (kind === 'unreadable') h.holders.mockRejectedValueOnce(new Error('listing failed'));
-    else if (kind === 'multiple') h.holders.mockResolvedValueOnce([payload.repoPath, payload.dir]);
-    else if (kind === 'unexpected') h.holders.mockResolvedValueOnce(['/repo/other']);
     else h.git.mockResolvedValueOnce({ code: 128, stdout: '' });
     await expect(run()).rejects.toThrow(/pending/);
     expect(h.handBack).not.toHaveBeenCalled();
