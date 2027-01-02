@@ -3,6 +3,8 @@ import { pendingDatabaseRestore } from '../../../repo/database-restore.js';
 import { restoreRetry } from '../../../sandbox/ddev-restore-guidance.js';
 import { appendStepWarning } from '../../step-ownership.js';
 import { beginApplyEffect, finishApplyEffect } from '../../apply-receipt.js';
+import { retryableDatabaseCode } from '../../../task-retry.js';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { lstatNoFollow, readTextNoFollow } from '@haive/shared/fs-safe';
@@ -116,6 +118,27 @@ function commandFor(framework: Framework): string {
       return 'npx prisma migrate deploy';
     case 'unknown':
       return '';
+  }
+}
+
+const RECEIPT_WRITE_ATTEMPTS = 3;
+const RECEIPT_WRITE_BACKOFF_MS = 100;
+
+// A lost commit reply is safe to retry because each transaction checks ownership
+// and the same receipt ID. Repeating the migration itself could apply it twice.
+export async function finishMigrationReceipt(
+  ctx: StepContext,
+  receipt: Parameters<typeof finishApplyEffect>[1],
+  result: Record<string, unknown>,
+  { attempts = RECEIPT_WRITE_ATTEMPTS, backoffMs = RECEIPT_WRITE_BACKOFF_MS } = {},
+) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await finishApplyEffect(ctx, receipt, result);
+    } catch (error) {
+      if (attempt >= attempts || !retryableDatabaseCode(safeErrorDetails(error).code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+    }
   }
 }
 
@@ -297,7 +320,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
           );
         verified = present;
         if (!present)
-          await finishApplyEffect(ctx, effect.receipt, { exitCode: 0, output: result.output });
+          await finishMigrationReceipt(ctx, effect.receipt, { exitCode: 0, output: result.output });
       }
       if (!result || (result.exitCode === 0 && !verified)) {
         throw new Error(
@@ -317,7 +340,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     // Record the command's outcome before the optional runtime snapshot or done write.
     // A death before this write leaves an unknown outcome and never replays silently.
     if (effect?.fresh)
-      await finishApplyEffect(ctx, effect.receipt, {
+      await finishMigrationReceipt(ctx, effect.receipt, {
         exitCode: res.exitCode,
         output: res.output.slice(-2000),
       });
@@ -352,7 +375,7 @@ export const dbMigrateStep: StepDefinition<MigrateDetect, MigrateApply> = {
     } else if (effect) {
       // Only a completed durability snapshot proves cold recovery can retain this
       // command's changes. A success receipt alone can outlive the live database.
-      await finishApplyEffect(ctx, effect.receipt, {
+      await finishMigrationReceipt(ctx, effect.receipt, {
         exitCode: res.exitCode,
         output: res.output.slice(-2000),
         durabilitySnapshotCompleted: true,

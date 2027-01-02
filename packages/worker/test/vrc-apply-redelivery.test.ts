@@ -3,10 +3,15 @@ import { logger } from '@haive/shared';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { eq } from 'drizzle-orm';
+import { DrizzleQueryError } from 'drizzle-orm/errors';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { redriveStalledTasks } from '../src/queues/stalled-redrive.js';
 import { createBuildImageStep } from '../src/step-engine/steps/env-replicate/03-build-image.js';
-import { dbMigrateStep } from '../src/step-engine/steps/workflow/06a-db-migrate.js';
+import * as receipts from '../src/step-engine/apply-receipt.js';
+import {
+  dbMigrateStep,
+  finishMigrationReceipt,
+} from '../src/step-engine/steps/workflow/06a-db-migrate.js';
 import { saveDatabaseStep } from '../src/step-engine/steps/workflow/11g-save-database.js';
 import { fakeDockerRunner } from './fake-docker-runner.js';
 import { resetStepAndDownstream } from '../src/queues/_step-reset.js';
@@ -316,6 +321,118 @@ describe('deterministic apply redelivery', () => {
     });
     expect(inspect).toHaveBeenCalledWith('foreign:latest');
     expect(build).toHaveBeenCalledTimes(2);
+  });
+
+  describe('migration receipt writes', () => {
+    const apply = (ctx: StepContext) =>
+      dbMigrateStep.apply(ctx, {
+        detected: {
+          framework: 'unknown',
+          migrationCommand: 'node migrate.js',
+          repoSubpath: 'repo',
+        },
+        formValues: { runMigration: true },
+        iteration: 0,
+        previousIterations: [],
+      });
+    const fault = (code: string) => Object.assign(new Error('database fault'), { code });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      h.exec.mockResolvedValue({ exitCode: 0, output: 'applied' });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each(['command', 'snapshot', 'missing file'])(
+      'retries only the %s receipt write after a transient fault',
+      async (phase) => {
+        const ctx = context();
+        if (phase === 'missing file') {
+          await apply(ctx);
+          h.present.mockResolvedValueOnce(false);
+        }
+        const original = receipts.finishApplyEffect;
+        const write = vi.spyOn(receipts, 'finishApplyEffect');
+        if (phase === 'snapshot') write.mockImplementationOnce(original);
+        write.mockRejectedValueOnce(new DrizzleQueryError('update', [], fault('40001')));
+
+        const result = apply(ctx).catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(99);
+        const failed = phase === 'snapshot' ? 2 : 1;
+        expect(write).toHaveBeenCalledTimes(failed);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(write.mock.calls[failed]).toEqual(write.mock.calls[failed - 1]);
+        const saved = (await ctx.db.query.taskSteps.findFirst())?.applyReceipt?.result;
+        if (phase === 'missing file') {
+          expect(await result).toMatchObject({
+            message: expect.stringMatching(/outcome is unknown/),
+          });
+          expect(saved).toEqual({ exitCode: 0, output: 'applied' });
+        } else {
+          expect(await result).toMatchObject({ passed: true });
+          expect(saved).toMatchObject({
+            durabilitySnapshotCompleted: true,
+            snapshotFile: 'saved.zst',
+          });
+        }
+        expect(h.exec).toHaveBeenCalledOnce();
+        expect(h.snapshot).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('rethrows the last connection error after three attempts and keeps replay guarded', async () => {
+      const ctx = context();
+      const last = fault('CONNECTION_CLOSED');
+      const write = vi
+        .spyOn(receipts, 'finishApplyEffect')
+        .mockRejectedValueOnce(fault('08006'))
+        .mockRejectedValueOnce(fault('57P01'))
+        .mockRejectedValueOnce(last);
+      const result = apply(ctx).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      expect(await result).toBe(last);
+      expect(write).toHaveBeenCalledTimes(3);
+      await expect(apply(ctx)).rejects.toThrow(/outcome is unknown/);
+      expect(h.exec).toHaveBeenCalledOnce();
+      expect(h.snapshot).not.toHaveBeenCalled();
+    });
+
+    it('honors the injected attempt limit and delay between transactions', async () => {
+      const ctx = context();
+      const { receipt } = await receipts.beginApplyEffect(ctx, 'custom-migration', 'input');
+      const error = fault('40P01');
+      const tx = vi.spyOn(ctx.db, 'transaction').mockRejectedValue(error);
+      const result = finishMigrationReceipt(
+        ctx,
+        receipt,
+        { exitCode: 0 },
+        { attempts: 2, backoffMs: 7 },
+      );
+      const rejected = expect(result).rejects.toBe(error);
+      await vi.advanceTimersByTimeAsync(6);
+      expect(tx).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(tx).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each(['23505', 'redis_unavailable', undefined])(
+      'propagates %s immediately despite transient wording',
+      async (code) => {
+        const ctx = context();
+        const error = Object.assign(new Error('CONNECTION_CLOSED 40001'), { code });
+        const write = vi.spyOn(receipts, 'finishApplyEffect').mockRejectedValueOnce(error);
+        const result = apply(ctx).catch((cause: unknown) => cause);
+        await vi.runAllTimersAsync();
+        expect(await result).toBe(error);
+        expect(write).toHaveBeenCalledOnce();
+        expect(h.snapshot).not.toHaveBeenCalled();
+      },
+    );
   });
 
   it.each(['missing', 'removed'])(
