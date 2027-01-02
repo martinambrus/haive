@@ -1264,14 +1264,16 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     );
     expect(h.jobs).toHaveLength(1);
   });
-  it('still settles without publication while claims are disabled', async () => {
+  it('publishes Proceed but hides history while claims are disabled', async () => {
     h.enabled = false;
     expect((await proceed()).status).toBe(200);
     expect(
       await db.query.taskClaimEvents.findFirst({
         where: eq(schema.taskClaimEvents.parkId, parkId),
       }),
-    ).toBeUndefined();
+    ).toMatchObject({ kind: 'proceeded', sourceTaskId: taskId });
+    const history = await app.request(`/${taskId}/claims/events`);
+    expect(await history.json()).toEqual({ items: [], nextCursor: null });
   });
   it('settles once, scopes dependencies, keeps released and holder rows, and replays without writes', async () => {
     const releasedHolder = randomUUID();
