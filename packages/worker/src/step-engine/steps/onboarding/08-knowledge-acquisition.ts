@@ -2438,7 +2438,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           content = routed;
         } catch (err) {
           ctx.logger.warn(
-            { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+            { taskStepId: ctx.taskStepId, path: src.relPath, ...safeErrorDetails(err) },
             'kb global re-route failed',
           );
           continue;
@@ -2513,7 +2513,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             ctx.signal?.throwIfAborted();
             rethrowIfGlobalKbTimeout(err);
             ctx.logger.warn(
-              { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+              { taskStepId: ctx.taskStepId, path: src.relPath, ...safeErrorDetails(err) },
               'kb global re-route failed',
             );
           }
@@ -2532,7 +2532,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       const dest = routePlacement(p) ?? src.relPath; // null → leave in place
       if (!sanitizeKbRelPath(dest).ok) continue;
-      if (takenDest.has(dest)) continue;
+      // A ticked source reserved its own path; staying there is its own placement.
+      if (dest !== src.relPath && takenDest.has(dest)) continue;
       takenDest.add(dest);
       handledSrc.add(src.relPath);
       if (dest === src.relPath) continue; // already where it belongs
@@ -2766,7 +2767,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // The drafts have been filed; keep them only when something could not be read, since
     // that is the one case where the files on disk are the evidence a human needs and a
     // retry re-runs the whole mining pass anyway.
-    if (bodyFailures.length === 0) await discardKbDrafts(ctx.repoPath, ctx.logger);
+    // A topic named as not saved keeps its staged body too: it is the only copy of its text.
+    if (bodyFailures.length === 0 && notSaved.length === 0)
+      await discardKbDrafts(ctx.repoPath, ctx.logger);
     await recovery.finish();
 
     if (unknownPaths.length > 0) {

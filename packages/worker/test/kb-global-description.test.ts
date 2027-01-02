@@ -168,6 +168,24 @@ describe('08 global entries and descriptions', () => {
     expect(await readFile(fallback, 'utf8')).toBe('# Existing SVG');
   });
 
+  it('keeps the staged body of a topic it reports as not saved', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'CODING_STANDARDS.md'), '# Existing rules');
+    await writeFile(path.join(kb, 'no-inline-svg.md'), '# Existing SVG');
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse an external SVG.\n');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+
+    const out = await apply({
+      entries: [entry({ canonical: 'CODING_STANDARDS', sections: undefined, bodyPath })],
+    });
+
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
+    expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
+  });
+
   it.each(['earlier placement', 'null promotion', 'failed body read'])(
     'protects the ticked source from a competing placement (%s)',
     async (reason) => {
@@ -200,6 +218,31 @@ describe('08 global entries and descriptions', () => {
       expect(out.removedPaths).toBeUndefined();
     },
   );
+
+  it('keeps a ticked source kept local when the miner lists it twice', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const kept = 'CODING_STANDARDS.md';
+    await writeFile(path.join(kb, kept), '# Original edits');
+    const out = await apply(
+      {
+        placements: [
+          {
+            path: kept,
+            scope: 'global',
+            category: 'anti_pattern',
+            tech: 'not-installed',
+            canonical: 'CODING_STANDARDS',
+          },
+          { path: kept, category: 'anti_pattern', tech: 'not-installed' },
+        ],
+      },
+      { rerouteGlobal: [kept] },
+    );
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Original edits');
+    expect(out.removedPaths).toBeUndefined();
+  });
 
   it('writes identical rendered suggestions only once on a shared page', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
