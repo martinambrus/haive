@@ -131,6 +131,24 @@ import {
   parseFixerOutput,
 } from './08a-browser-verify.js';
 
+it('asks for an optional final trace in the one tester report, including on re-test', () => {
+  const args = {
+    detected: { implementationFiles: [] },
+    iteration: 2,
+    previousIterations: [],
+  } as never;
+  for (const prompt of [
+    browserVerifyStep.llm!.buildPrompt(args),
+    browserVerifyStep.loop!.buildIterationPrompt!(args),
+  ]) {
+    expect(prompt).toMatch(/"notes".*"trace".*"action".*"target".*"result".*"screenshot"/);
+    expect(prompt).toMatch(/optional.*trace/i);
+    expect(prompt).toContain('failed attempts and assertions');
+    expect(prompt).toContain('typed values, credentials, query strings');
+    expect(prompt).toContain('scripts, raw DOM');
+  }
+});
+
 describe('parseBrowserTestOutput', () => {
   const draft = '{"passed":true}\n';
 
