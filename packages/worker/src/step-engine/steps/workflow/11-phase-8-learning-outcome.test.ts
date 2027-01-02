@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { KB_DIR } from '@haive/shared/knowledge-paths';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   learningContent,
@@ -101,7 +103,11 @@ function setup() {
   const rows = new Map<string, { eventType: string; payload: Record<string, any> }>();
   const warn = vi.fn();
   let refuseEvent = false;
+  const findInvocation = vi
+    .fn<(options: { where: SQL }) => Promise<unknown>>()
+    .mockResolvedValue(undefined);
   const db = {
+    query: { cliInvocations: { findFirst: findInvocation } },
     insert: () => ({
       values: (row: any) => ({
         onConflictDoNothing: async () => {
@@ -158,6 +164,7 @@ function setup() {
   return {
     ctx,
     args,
+    findInvocation,
     rows,
     warn,
     refuse: () => {
@@ -175,6 +182,70 @@ beforeEach(() => {
 });
 
 describe('reconcile outcome', () => {
+  it('attributes inserts and corrections to the served model of the writing invocation', async () => {
+    const s = setup();
+    s.findInvocation.mockResolvedValue({
+      cliProvider: { name: 'zai', label: 'My provider', model: 'configured' },
+      modelIdentity: { served: 'glm-5.3', requested: 'glm-5.2', billed: ['billed'] },
+    });
+    await phase8LearningStep.apply(s.ctx, s.args);
+    const identity = { cli: 'zai', model: 'glm-5.3' };
+    expect(parseLearningRecord(io.files.get(`${dir}/edited.md`)!).provenance.origin).toMatchObject(
+      identity,
+    );
+    expect(parseLearningRecord(io.files.get(`${dir}/old.md`)!).provenance.updates[0]).toMatchObject(
+      identity,
+    );
+    expect(s.findInvocation).toHaveBeenCalledOnce();
+    const { params } = new PgDialect().sqlToQuery(s.findInvocation.mock.calls[0]![0].where);
+    expect(params).toEqual(
+      expect.arrayContaining([s.args.llmInvocationId, s.ctx.taskId, s.ctx.taskStepId]),
+    );
+    expect(JSON.stringify(s.event())).not.toContain(identity.model);
+  });
+  it.each([
+    [
+      {
+        cliProvider: { name: 'codex' },
+        modelIdentity: { requested: 'alias', served: null, billed: ['billed'] },
+      },
+      { cli: 'codex', model: null },
+    ],
+    [
+      { cliProvider: null, modelIdentity: { served: 'served-id' } },
+      { cli: null, model: 'served-id' },
+    ],
+    [undefined, { cli: null, model: null }],
+  ] as const)('leaves unobserved writer fields null (case %#)', async (row, expected) => {
+    const s = setup();
+    s.findInvocation.mockResolvedValue(row);
+    await phase8LearningStep.apply(s.ctx, s.args);
+    expect(parseLearningRecord(io.files.get(`${dir}/fresh.md`)!).provenance.origin).toMatchObject(
+      expected,
+    );
+  });
+  it('never backfills an old operation on replay when a model is available', async () => {
+    const s = setup();
+    s.args.llmOutput = { entries: [entry('fresh')] };
+    const file = `${dir}/fresh.md`;
+    await phase8LearningStep.apply(s.ctx, s.args);
+    const { content, provenance } = parseLearningRecord(io.files.get(file)!);
+    if (provenance.origin === 'unknown') throw new Error('Missing insert origin');
+    expect(provenance.origin.operationId).toBeDefined();
+    delete provenance.origin.cli;
+    delete provenance.origin.model;
+    const legacy = renderLearningRecord(content, provenance);
+    io.files.set(file, legacy);
+    io.failAt = file;
+    s.findInvocation.mockResolvedValue({
+      cliProvider: { name: 'zai' },
+      modelIdentity: { served: 'glm-5.3' },
+    });
+    const replay = await phase8LearningStep.apply(s.ctx, s.args);
+    expect(replay.written).toEqual([file]);
+    expect(replay.knowledgeWriteHashes).toEqual({});
+    expect(io.files.get(file)).toBe(legacy);
+  });
   it('honours a saved decline even when the reloaded reply omits all KB edits', async () => {
     const { ctx, args } = setup();
     args.detected.kbBaseline = { head: 'a'.repeat(40), dirty: [] };
@@ -738,6 +809,10 @@ describe('remaining reconcile outcomes', () => {
     s.args.llmOutput = null;
     s.args.llmInvocationId = null;
     await phase8LearningStep.apply(s.ctx, s.args);
+    expect(s.findInvocation).not.toHaveBeenCalled();
+    expect(
+      parseLearningRecord(io.files.get(`${dir}/private-task.md`)!).provenance.origin,
+    ).toMatchObject({ cli: null, model: null });
     expect(s.event()).toMatchObject({
       source: 'stub',
       learnings: {
@@ -808,6 +883,7 @@ describe('behavior fixture', () => {
     const form = phase8LearningStep.form!(s.ctx, s.args.detected, s.args.llmOutput);
     const output = await phase8LearningStep.apply(s.ctx, s.args);
     for (const call of io.promote.mock.calls as unknown[][]) {
+      expect(call[0]).toBe(s.ctx.db);
       expect(call[3]).toEqual({ signal: s.ctx.signal });
     }
     const { knowledgeWriteHashes, ...previousOutput } = output;
@@ -826,8 +902,8 @@ describe('behavior fixture', () => {
         .filter(([file]) => !file.startsWith('.haive/learning-deletions/'))
         .map(([file, body]) => [file, file.startsWith(`${dir}/`) ? learningContent(body) : body])
         .sort(),
-      // Owner cancellation is separately asserted; promotion content keeps its captured baseline.
-      promotions: io.promote.mock.calls.map((call) => Array.from(call).slice(0, 3)),
+      // The database handle and cancellation signal are checked above so the fake query shape stays out of the snapshot.
+      promotions: io.promote.mock.calls.map((call) => [{}, ...Array.from(call).slice(1, 3)]),
     };
     // The real investigation renderer receives the clock; normalize only its timestamp.
     const serialized = JSON.stringify(fixture).replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, '<now>');

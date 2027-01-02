@@ -21,7 +21,7 @@ import {
 import { workspaceAnchor } from '../../../repo/worktree-paths.js';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import { z } from 'zod';
 import { normalizeGlobalKbDescription } from '@haive/shared/global-kb';
@@ -849,6 +849,23 @@ function learningWriter(ctx: StepContext, invocationId?: string | null): Learnin
     operationId: createHash('sha256')
       .update(JSON.stringify([ctx.taskId, ctx.taskStepId, ctx.round ?? 0, invocationId ?? null]))
       .digest('hex'),
+  };
+}
+
+async function learningWriterIdentity(ctx: StepContext, invocationId: string) {
+  const invocation = await ctx.db.query.cliInvocations.findFirst({
+    where: and(
+      eq(schema.cliInvocations.id, invocationId),
+      eq(schema.cliInvocations.taskId, ctx.taskId),
+      eq(schema.cliInvocations.taskStepId, ctx.taskStepId),
+    ),
+    columns: { modelIdentity: true },
+    with: { cliProvider: { columns: { name: true } } },
+  });
+  return {
+    cli: invocation?.cliProvider?.name ?? null,
+    // Requested and billed models can both differ from the one that answered.
+    model: invocation?.modelIdentity?.served ?? null,
   };
 }
 
@@ -2026,6 +2043,12 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
       let written: string[] = [];
       let deleted: string[] = [];
       if (values.writeFiles !== false) {
+        const identity =
+          source === 'llm' &&
+          args.llmInvocationId &&
+          plan.some((p) => !p.replayed && p.op !== 'delete')
+            ? await learningWriterIdentity(ctx, args.llmInvocationId)
+            : null;
         const res = await applyLearningOps(
           worktreePath,
           plan,
@@ -2033,6 +2056,7 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
           {
             taskId: ctx.taskId,
             date: new Date().toISOString(),
+            ...identity,
           },
           knowledgeWriteHashes,
         );

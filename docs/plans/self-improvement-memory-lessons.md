@@ -1,7 +1,7 @@
 # Self-Improvement Memory lessons for Haive
 
 > **P0 built** 2026-12-13 (see its section and `docs/architecture/step-guidance.md`); **P1 built** 2026-12-13 (see
-> its section and `docs/architecture/fix-loop.md`); P2 not started. Written 2026-11-20 as findings and phases. One source is reviewed:
+> its section and `docs/architecture/fix-loop.md`); **P2 implemented** 2027-01-02. Written 2026-11-20 as findings and phases. One source is reviewed:
 > "Self-Improvement Memory Enables Continual Recursive Self-Improvement" (arXiv 2611.18856, v1
 > 2026-11-13, Google Cloud AI, Google DeepMind, Penn State). Every Haive claim was read on `main`
 > `3eb626748` on 2026-11-20. Resolve references by symbol; line numbers are hints and drift. Keep

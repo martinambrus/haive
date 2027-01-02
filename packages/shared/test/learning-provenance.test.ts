@@ -9,11 +9,79 @@ import {
   trimTrailingNewlines,
 } from '../src/learning-provenance.js';
 
-const first = { taskId: 'original-task', date: '2026-11-14T01:02:03.000Z' };
-const next = { taskId: 'correcting-task', date: '2026-11-15T02:03:04.000Z' };
+const first = {
+  taskId: 'original-task',
+  date: '2026-11-14T01:02:03.000Z',
+  cli: 'openrouter',
+  model: 'vendor/model:free',
+};
+const next = {
+  taskId: 'correcting-task',
+  date: '2026-11-15T02:03:04.000Z',
+  cli: 'zai',
+  model: 'glm-5.3[1m]',
+};
 const body = '# Rule\n\nUse src/a.ts:7.\n';
 
 describe('learning provenance record', () => {
+  it('round trips distinct CLI and model identities for the origin and each correction', () => {
+    const inserted = stampLearningRecord(body, null, first);
+    const corrected = stampLearningRecord(body + 'Correction.', inserted, next);
+    const record = parseLearningRecord(corrected);
+    expect(record.provenance).toMatchObject({ version: 1, origin: first, updates: [next] });
+    expect(renderLearningRecord(record.content, record.provenance)).toBe(corrected);
+  });
+  it('preserves version 1 records without writer identities when appending a correction', () => {
+    const hash = 'a'.repeat(64);
+    const old = {
+      version: 1,
+      origin: { taskId: first.taskId, date: first.date, bodyHash: hash },
+      updates: [
+        { taskId: next.taskId, date: next.date, beforeHash: hash, afterHash: 'b'.repeat(64) },
+      ],
+    };
+    const file = `${body}\n<!-- haive-learning-provenance\n${JSON.stringify(old)}\n-->\n`;
+    const record = parseLearningRecord(file);
+    expect(record.provenance).toStrictEqual(old);
+    expect(renderLearningRecord(record.content, record.provenance)).toBe(file);
+    expect(stampLearningRecord(body, file, first)).toBe(file);
+    const updated = parseLearningRecord(stampLearningRecord(body + 'New.', file, first));
+    expect(updated.provenance.origin).toStrictEqual(old.origin);
+    expect(updated.provenance.updates[0]).toStrictEqual(old.updates[0]);
+    expect(updated.provenance.updates[1]).toMatchObject(first);
+  });
+  it.each(['a-->b', 'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', ' ', 'a'.repeat(257)])(
+    'writes null only for the unsafe identity (case %#)',
+    (unsafe) => {
+      const inserted = stampLearningRecord(body, null, { ...first, cli: unsafe });
+      expect(inserted).toContain('"cli":null');
+      const corrected = stampLearningRecord(body + 'Correction.', inserted, {
+        ...next,
+        model: unsafe,
+      });
+      expect(corrected).toContain('"model":null');
+      expect(parseLearningRecord(corrected).provenance).toMatchObject({
+        origin: { ...first, cli: null },
+        updates: [{ ...next, model: null }],
+      });
+      expect(learningContent(corrected)).toBe(body + 'Correction.\n');
+    },
+  );
+  it('bounds CLI and model values independently and writes explicit nulls when unknown', () => {
+    const inserted = stampLearningRecord(body, null, {
+      ...first,
+      cli: 'a'.repeat(65),
+      model: 'b'.repeat(256),
+    });
+    const corrected = stampLearningRecord(body + 'New.', inserted, {
+      taskId: next.taskId,
+      date: next.date,
+    });
+    expect(parseLearningRecord(corrected).provenance).toMatchObject({
+      origin: { cli: null, model: 'b'.repeat(256) },
+      updates: [{ cli: null, model: null }],
+    });
+  });
   it('stamps insert origin with task, UTC date and a body hash', () => {
     const record = parseLearningRecord(stampLearningRecord(body, null, first));
     expect(record.provenance.origin).toEqual({
