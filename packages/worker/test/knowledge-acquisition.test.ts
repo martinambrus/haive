@@ -233,8 +233,8 @@ describe('knowledgeAcquisitionStep.apply', () => {
       stat(path.join(tmpRoot, '.haive-data/knowledge_base', `${refusedId}.md`)),
     ).rejects.toThrow();
     expect(warn).toHaveBeenCalledWith(
-      expect.objectContaining({ relPath: `${refusedId}.md` }),
-      expect.any(String),
+      { taskStepId: ctx.taskStepId, reason: 'path names git data' },
+      'kb gap entry refused',
     );
   });
 

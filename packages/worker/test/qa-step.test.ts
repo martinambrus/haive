@@ -9,7 +9,7 @@ import {
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import {
   parseQaPrepOutput,
@@ -511,7 +511,9 @@ describe('knowledgeQaResolveStep.apply', () => {
     // would make it look like the question was never asked.
     it('moves an unreadable body to unanswered and keeps the good answers', async () => {
       await stage('good.md', 'Good body.\n');
-      const out = await knowledgeQaResolveStep.apply(makeCtx(), {
+      const context = makeCtx();
+      const warn = vi.spyOn(context.logger, 'warn');
+      const out = await knowledgeQaResolveStep.apply(context, {
         iteration: 0,
         previousIterations: [],
         detected: { agentQuestions: [], explicitNoQuestions: true, kbFiles: [] },
@@ -545,6 +547,10 @@ describe('knowledgeQaResolveStep.apply', () => {
       expect(out.answers.map((a) => a.question)).toEqual(['kept']);
       expect(out.unanswered).toHaveLength(1);
       expect(out.unanswered[0]!.question).toBe('lost');
+      expect(warn).toHaveBeenCalledWith(
+        { taskStepId: context.taskStepId, name: 'KbBodyPathError', code: 'KB_BODY_MISSING' },
+        expect.stringContaining('staged section'),
+      );
       expect(out.unanswered[0]!.reason).toMatch(/could not be read/);
     });
 

@@ -299,7 +299,7 @@ export async function prepareAgentWritableDir(
       await chownNoFollow(repoPath, relUnder(repoPath, dir), handOver);
     }
   } catch (err) {
-    logger?.warn({ err, relDir }, 'could not hand the draft dir to the sandbox user');
+    logger?.warn(safeErrorDetails(err), 'could not hand the draft dir to the sandbox user');
   }
 }
 
@@ -336,7 +336,7 @@ export async function discardKbDrafts(
   try {
     await removeNoFollow(repoPath, KB_DRAFT_DIR, { recursive: true });
   } catch (err) {
-    logger?.warn({ err }, 'could not remove the kb draft dir');
+    logger?.warn(safeErrorDetails(err), 'could not remove the kb draft dir');
   }
 }
 

@@ -1585,7 +1585,7 @@ async function topicRouting(
       : defaultGlobalFacets(e, detected);
     if (!hasInstalledVersionAnchor(facets, detected)) {
       logger?.info(
-        { entryId: e.id, tech: e.tech ?? null },
+        { taskStepId: ctx.taskStepId },
         'kb: kept local (no installed version to anchor a global entry)',
       );
       return null;
@@ -1595,7 +1595,7 @@ async function topicRouting(
     // permission to share a topic the person reviewed as local.
     if (!e.sections?.length) {
       ctx.logger.warn(
-        { taskStepId: ctx.taskStepId, entryId: e.id },
+        { taskStepId: ctx.taskStepId },
         'kb: could not read the staged body for the global check, keeping the topic local',
       );
       return 'failed';
@@ -1610,7 +1610,7 @@ async function topicRouting(
     const { ownRef, symRef } = refs;
     if (ownRef || symRef) {
       logger?.info(
-        { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
+        { taskStepId: ctx.taskStepId },
         "kb: kept local (depends on this repo's custom code/symbol)",
       );
       return null;
@@ -2051,7 +2051,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     );
 
     ctx.logger.info(
-      { framework, language, projectName, fileTreeLines: fileTree.split('\n').length },
+      { taskStepId: ctx.taskStepId, fileTreeLines: fileTree.split('\n').length },
       'knowledge acquisition detect complete',
     );
     return {
@@ -2555,7 +2555,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           const safe = sanitizeKbRelPath(rel);
           if (!safe.ok || !safe.normalized.startsWith(`${LEGACY_IMPORT_SUBDIR}/`)) {
             ctx.logger.warn(
-              { path: merged, dest },
+              { taskStepId: ctx.taskStepId },
               'kb: refusing to delete a merged source outside the legacy import dir',
             );
             continue;
@@ -2722,9 +2722,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         ctx.logger.info(
           {
             path: src.relPath,
-            repoRef: ownRef ?? null,
-            repoSymbol: symRef ?? null,
-            tech: tech ?? null,
+            taskStepId: ctx.taskStepId,
           },
           'kb re-route kept local (repo-specific code/symbol or no installed version anchor)',
         );
@@ -2862,7 +2860,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
           for (const topic of page) refused.add(topic);
-          ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
+          ctx.logger.warn(
+            { taskStepId: ctx.taskStepId, reason: checked.reason },
+            'kb gap entry refused',
+          );
           return;
         }
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
@@ -2884,7 +2885,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
                   `Haive has not saved ${topicLabel(entry)} because ${codeLine(relPath)} is already in use.`,
                 );
             }
-            ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
+            ctx.logger.info(
+              { taskStepId: ctx.taskStepId },
+              'kb gap entry skipped — preserving existing file',
+            );
             return 'exists';
           }
           // One refused entry must not discard the others, the same per-item rule the loops above

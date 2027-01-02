@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { isUtf8 } from 'node:buffer';
 import { and, eq, gt, inArray, lt } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -39,7 +40,7 @@ async function insertRecord(
       .insert(schema.taskEvents)
       .values({ taskId: ctx.taskId, taskStepId: ctx.taskStepId, eventType, payload });
   } catch (err) {
-    ctx.logger.warn({ err, ...payload }, failure);
+    ctx.logger.warn({ taskStepId: ctx.taskStepId, eventType, ...safeErrorDetails(err) }, failure);
   }
 }
 

@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import path from 'node:path';
 import { namesGitData } from '@haive/shared/project-state';
 import { LEGACY_KNOWLEDGE_MIGRATIONS } from '@haive/shared/knowledge-paths';
@@ -106,7 +107,7 @@ export async function migrateLegacyKnowledge(
         );
       } catch (err) {
         // Best-effort per file: one unmovable file must not abandon the other forty.
-        logger?.warn({ err, src: srcRel }, 'kb: could not migrate a legacy knowledge file');
+        logger?.warn(safeErrorDetails(err), 'kb: could not migrate a legacy knowledge file');
         result.skipped.push(path.posix.join(from, relPosix));
         left++;
         continue;

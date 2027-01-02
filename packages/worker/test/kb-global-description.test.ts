@@ -696,6 +696,27 @@ describe('08 global entries and descriptions', () => {
     });
   });
 
+  it('omits agent text and raw errors from topic and write diagnostics', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn').mockImplementation(() => {});
+    const info = vi.spyOn(context.logger, 'info').mockImplementation(() => {});
+    Object.assign(context.db, {
+      insert: () => {
+        throw failure;
+      },
+    });
+    await apply(
+      { entries: [entry({ id: 'private-id', tech: 'private-tech' })] },
+      { selectedTopics: ['private-id'] },
+      context,
+    );
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ taskStepId: 'ts1', name: 'Error', code: 'EIO' }),
+      expect.stringContaining('recorded'),
+    );
+    expect(JSON.stringify([...warn.mock.calls, ...info.mock.calls])).not.toMatch(/private|"err"/);
+  });
+
   it('logs staged body failure codes without the declared path or error text', async () => {
     const context = ctx();
     const warn = vi.spyOn(context.logger, 'warn');

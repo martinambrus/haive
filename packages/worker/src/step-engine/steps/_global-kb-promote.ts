@@ -1,4 +1,5 @@
 import { learningMotivation, type LearningMotivation } from '@haive/shared/learning-provenance';
+import { safeErrorDetails } from '@haive/shared/logger';
 import { globalKbCallOptions } from '@haive/shared/global-kb';
 import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -658,7 +659,7 @@ export async function promoteToGlobalKbDraft(
             );
             if (same?.kind === 'duplicate') {
               log.info(
-                { topicKey: promotion.topicKey, existingId: same.target.id },
+                { taskId: promotion.taskId, existingId: same.target.id },
                 'global KB promotion skipped (identical content already present)',
               );
               const ownDraft =
@@ -680,7 +681,7 @@ export async function promoteToGlobalKbDraft(
             if (same) {
               supersedesEntryId = same.target.id;
               log.info(
-                { topicKey: promotion.topicKey, supersedesEntryId },
+                { taskId: promotion.taskId, supersedesEntryId },
                 'global KB promotion linked to existing topic (identical body)',
               );
             } else if (candidates.length > 0) {
@@ -694,7 +695,7 @@ export async function promoteToGlobalKbDraft(
                 })),
               );
               log.info(
-                { topicKey: promotion.topicKey, candidates: candidates.length, supersedesEntryId },
+                { taskId: promotion.taskId, candidates: candidates.length, supersedesEntryId },
                 supersedesEntryId
                   ? 'global KB promotion linked to existing topic (similarity-confirmed)'
                   : 'global KB promotion kept independent (no same-article match)',
@@ -734,7 +735,10 @@ export async function promoteToGlobalKbDraft(
   } catch (err) {
     opts.signal?.throwIfAborted();
     rethrowIfGlobalKbTimeout(err);
-    log.warn({ err, title: promotion.title }, 'global KB promotion failed (skipped)');
+    log.warn(
+      { taskId: promotion.taskId, ...safeErrorDetails(err) },
+      'global KB promotion failed (skipped)',
+    );
     return null;
   }
 }
@@ -783,7 +787,7 @@ export async function clearTaskPromotedDrafts(
   } catch (err) {
     opts.signal?.throwIfAborted();
     rethrowIfGlobalKbTimeout(err);
-    log.warn({ err, taskId }, 'global KB draft cleanup failed (skipped)');
+    log.warn({ taskId, ...safeErrorDetails(err) }, 'global KB draft cleanup failed (skipped)');
     return 0;
   }
 }
@@ -842,7 +846,10 @@ export async function findConsumedTaskPromotions(
   } catch (err) {
     opts.signal?.throwIfAborted();
     rethrowIfGlobalKbTimeout(err);
-    log.warn({ err, taskId }, 'global KB consumed-promotion lookup failed (skipped)');
+    log.warn(
+      { taskId, ...safeErrorDetails(err) },
+      'global KB consumed-promotion lookup failed (skipped)',
+    );
     return new Set();
   }
 }
@@ -927,6 +934,9 @@ export async function reconcileKbAuthorEntryOnTaskEnd(
       );
     });
   } catch (err) {
-    log.warn({ err, taskId, outcome }, 'kb_author entry reconcile on task end failed (skipped)');
+    log.warn(
+      { taskId, outcome, ...safeErrorDetails(err) },
+      'kb_author entry reconcile on task end failed (skipped)',
+    );
   }
 }
