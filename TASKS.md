@@ -290,9 +290,11 @@ Members (their text stays in the parent blocks): T588 item 12 (gate 4 can push w
 
 ### T1081 · Parked audit bundle: custom workflow admission
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:46Z · in review #2014 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2014 bfb6da39d 03:15:33Z (install: `pnpm docker libs`, then api, worker, web) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T687 item 22 (gate 3 offers the insight pick when 08e is present but gate 2 is absent, then refuses every submit), T679 item 18 (removing a base step at the change-list cap silently does nothing), T563 item 1 (the Start gate does not check the custom-tool signing key, which the worker checks before the step runs).
+
+Leftovers (parked audit): form submit (`routes/tasks/steps.ts` ~:1213) and step Skip (~:2298) still revive a failed task with no signing-key check (Codex rated it consequential; outside the four named actions); integrations have the same admitted-then-failed shape, with only the worker checking the signing key (`step-integrations.ts` ~:258-262); at the cap the step palette disappears in derived mode with no reason near it (`task-type-composer.tsx` ~:814, `task-type-editor.tsx` ~:757); `InsightRunListError` advises repairing the type, which a pinned run list ignores (`insight-continuation.ts` ~:20-22).
 
 ### T1080 · Parked audit bundle: module step registration
 
