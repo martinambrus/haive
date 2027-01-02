@@ -322,6 +322,12 @@ describe.skipIf(!url)('recovery of a fix round on Postgres', () => {
     (await db.select().from(schema.tasks).where(eq(schema.tasks.id, id)))[0]!;
   const rowOf = async (id: string) =>
     (await db.select().from(schema.taskSteps).where(eq(schema.taskSteps.id, id)))[0]!;
+  const waitingFormEvent = (row: { id: string; stepId: string }) =>
+    expect.objectContaining({
+      eventType: 'step.waiting_form',
+      taskStepId: row.id,
+      payload: { stepId: row.stepId },
+    });
   const eventsOf = async (id: string, type?: string) =>
     (
       await db
@@ -1653,7 +1659,12 @@ describe.skipIf(!url)('recovery of a fix round on Postgres', () => {
             refusal === 'unavailable_cli' ? randomUUID() : undefined,
           );
           expect(await roundRows()).toEqual(rowsBefore);
-          expect(await eventsOf(id)).toEqual(eventsBefore);
+          // The re-park after a refused CLI choice opens a measured wait (T1095).
+          expect(await eventsOf(id)).toEqual(
+            refusal === 'unavailable_cli'
+              ? [...eventsBefore, waitingFormEvent(source)]
+              : eventsBefore,
+          );
           expect(await taskOf(id)).toMatchObject({
             status: taskBefore.status,
             currentStepId: taskBefore.currentStepId,
@@ -1735,7 +1746,7 @@ describe.skipIf(!url)('recovery of a fix round on Postgres', () => {
         await resolveFixLoopGate(db, ctx, gateRow, 'continue', 0, 'try another fix', randomUUID());
         expect(await roundRow('TARGET')).toEqual(targetBefore);
         expect(await roundRow('REVIEW')).toEqual(reviewBefore);
-        expect(await eventsOf(id)).toEqual(eventsBefore);
+        expect(await eventsOf(id)).toEqual([...eventsBefore, waitingFormEvent(gateRow)]);
         expect((await rowOf(gateRow.id)).status).toBe('waiting_form');
         expect((await taskOf(id)).orchestrationEpoch).toBe(rewound.orchestrationEpoch);
         expect(ctx.orchestrationEpoch).toBe(rewound.orchestrationEpoch);
