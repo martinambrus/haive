@@ -1,3 +1,4 @@
+import { fencedLines } from '@haive/shared/markdown-fences';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
 import { isListableName } from '../workflow/_impl-changes.js';
@@ -260,12 +261,26 @@ async function readReadmeExcerpt(repoPath: string): Promise<string | null> {
   return null;
 }
 
+// A local page can hold several failed promotions. Keep a single index row
+// for the path and list each distinct title, excluding examples inside fences.
+function indexTitle(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const fenced = fencedLines(lines);
+  const titles = new Set<string>();
+  for (const [i, line] of lines.entries()) {
+    if (fenced[i]) continue;
+    const title = /^#\s+(.+)$/.exec(line)?.[1]?.trim();
+    if (title) titles.add(title);
+  }
+  return [...titles].join(' · ');
+}
+
 /** Pre-existing knowledge-base files (e.g. copied in from a prior orchestration)
  *  that the LLM should reuse + re-place rather than regenerate. Empty when the KB
  *  dir is absent — then the step behaves exactly as a fresh from-scratch mining.
  *  Reuses listFilesMatching + readFile (already imported); deliberately
  *  self-contained so it doesn't couple to the skill/qa steps. */
-async function scanExistingKb(repoPath: string): Promise<ExistingKbFile[]> {
+async function scanExistingKb(repoPath: string, forIndex = false): Promise<ExistingKbFile[]> {
   // Anchored at the REPOSITORY with `KB_DIR` in the rel, not at `kbDir` itself: anchoring at the KB
   // directory starts the walk's containment BELOW the one component that may be a link, so a linked
   // `.haive-data/knowledge_base` would have been enumerated as though it were the repo's own.
@@ -287,8 +302,10 @@ async function scanExistingKb(repoPath: string): Promise<ExistingKbFile[]> {
     let title = rel;
     try {
       const text = await readTextNoFollow(repoPath, `${KB_DIR}/${rel}`);
-      const m = text?.match(/^#\s+(.+)$/m);
-      if (m?.[1]) title = m[1].trim();
+      if (text) {
+        const heading = forIndex ? indexTitle(text) : text.match(/^#\s+(.+)$/m)?.[1]?.trim();
+        if (heading) title = heading;
+      }
     } catch {
       /* keep the relPath as the title */
     }
@@ -2796,7 +2813,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     }
 
     // 3. Rebuild INDEX.md from the full on-disk KB (re-placed + preserved + new).
-    const finalFiles = await scanExistingKb(ctx.repoPath);
+    const finalFiles = await scanExistingKb(ctx.repoPath, true);
     if (finalFiles.length > 0) {
       const routedForIndex: RoutedEntry[] = finalFiles.map((f) => ({
         entry: { id: f.relPath.replace(/\.md$/, ''), title: f.title, sections: [] },

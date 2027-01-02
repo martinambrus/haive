@@ -281,6 +281,22 @@ describe('08 global entries and descriptions', () => {
     expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|missing\.md/);
   });
 
+  it('indexes both titles on a shared page and ignores headings inside code', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const output = {
+      entries: [
+        entry({ sections: [{ heading: 'Example', body: '~~~sh\n# Example comment\n~~~' }] }),
+        entry({ id: 'other', title: 'Avoid duplicate markup' }),
+      ],
+    };
+    await apply(output, { selectedTopics: ['no-inline-svg', 'other'] });
+    const index = await readFile(path.join(repo, '.haive-data/knowledge_base/INDEX.md'), 'utf8');
+    expect(index).toContain('No inline SVG');
+    expect(index).toContain('Avoid duplicate markup');
+    expect(index).not.toContain('Example comment');
+    expect(index.match(/drupal-mistakes\.md/g)).toHaveLength(1);
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {
