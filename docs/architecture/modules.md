@@ -658,7 +658,10 @@ including entries whose exports use a string.
 A module's `./steps` entry imports `StepDefinition`, its phase contracts, form and metadata
 types, and `ChatPlanRead` from `@haive/shared/step`. Define local steps with
 `satisfies StepDefinition<Detect, Apply>` and default-export a readonly array; the worker
-namespaces their ids and workflow type when it loads them. Import the eleven control-error
+namespaces their ids and workflow type when it loads them. Local step ids must match
+`[a-z0-9][a-z0-9_-]*` so readers can recover the same step from `module.<id>.<local>`.
+The full id must fit the 128 characters of `task_steps.step_id`. Both hosts check composable
+declarations, and the worker checks every exported step. Import the eleven control-error
 constructors from this same entry so the runner receives the canonical class objects.
 A module takes `@haive/shared` as a peer and never bundles it, since class identity depends on it (see [Packaging a registry module](#packaging-a-registry-module)).
 The contract entry also exports the `ImplementationFileSet`, `ChangedLineNotes`, `FileCoverage`
@@ -1396,7 +1399,8 @@ explicit empty declaration can be pinned. Preserve every task pin on rollback.
 A module may export `./execution-predicates` as a default readonly array satisfying
 `ModuleExecutionPredicates` from `@haive/shared/modularity`. Each item contains only
 `{id, argsSchema}`. `id` is local (`[0-9a-z_-]+`), never `module.<id>.<local>`;
-both hosts namespace it with the validated manifest id. Duplicate ids, namespaced
+both hosts namespace it with the validated manifest id. The execution contract allows
+up to 128 characters including that prefix. Duplicate ids, namespaced
 or invalid ids, missing `safeParse`, extra item keys (including `evaluate`) and
 non-array exports refuse boot. An absent export contributes an empty map.
 

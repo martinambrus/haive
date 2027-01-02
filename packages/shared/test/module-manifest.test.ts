@@ -6,6 +6,7 @@ import {
   dashboardWidgetSchema,
   moduleManifestSchema,
   MODULE_ID_PATTERN,
+  STEP_ID_MAX_LENGTH,
   chartResponseSchema,
   kpiResponseSchema,
   meterResponseSchema,
@@ -124,6 +125,19 @@ describe('moduleManifestSchema', () => {
       false,
     );
     expect(ok({ ...manifest, composableSteps: [{ ...step, stepId: 'a.b' }] })).toBe(false);
+  });
+
+  it.each(['_x', '-x'])(
+    'rejects a composable step that cannot be read back as module.acme.%s',
+    (stepId) => {
+      expect(ok({ ...manifest, composableSteps: [{ ...step, stepId }] })).toBe(false);
+    },
+  );
+
+  it('counts the namespace towards the composable step id limit', () => {
+    const stepId = 'x'.repeat(STEP_ID_MAX_LENGTH - 'module.acme.'.length);
+    expect(ok({ ...manifest, composableSteps: [{ ...step, stepId }] })).toBe(true);
+    expect(ok({ ...manifest, composableSteps: [{ ...step, stepId: stepId + 'x' }] })).toBe(false);
   });
 
   it('rejects duplicate step ids and task type slugs', () => {

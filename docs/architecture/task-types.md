@@ -96,8 +96,9 @@ Core step ids `^[0-9a-z_-]+$`; module steps `module.<moduleId>.<local>`; prompt 
 a module's stored slug is `<moduleId>__<local>`, so the two can never collide, no built-in holds `__`,
 and the module slug has no dot (the web proxy skips dotted paths). `new` and `catalog` are reserved
 (the create page and `GET /admin/task-types/catalog`, which is matched before `/:slug`). A prompt
-step's id and a module seed's step ids are at most 128 characters, the width of `task_steps.step_id`; a
-module's own step id is not checked when it registers (`step_catalog.step_id` is 256 wide).
+step's id and a module seed's step ids are at most 128 characters, the width of `task_steps.step_id`.
+Registration checks the same limit on every module step including the `module.<id>.` prefix,
+even though `step_catalog.step_id` is 256 characters wide.
 
 ## Boot
 

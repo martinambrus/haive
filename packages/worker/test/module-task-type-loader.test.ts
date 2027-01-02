@@ -1,6 +1,12 @@
 import type { Redis } from 'ioredis';
 import { describe, expect, it } from 'vitest';
-import { MODULES_LOADED_WORKER_KEY } from '@haive/shared/modularity';
+import { schema } from '@haive/database';
+import {
+  MODULE_ID_MAX_LENGTH,
+  MODULES_LOADED_WORKER_KEY,
+  parseStepId,
+  STEP_ID_MAX_LENGTH,
+} from '@haive/shared/modularity';
 import {
   publishWorkerBootReport,
   registerModuleSteps,
@@ -33,6 +39,48 @@ function entryFor(taskTypes: unknown[], localSteps: string[] = ['report']): Work
 }
 
 const load = (entry: WorkerModuleEntry) => registerModuleSteps(new StepRegistry(), [entry]);
+
+describe('module step ids at registration', () => {
+  it.each(['_x', '-x'])('refuses %s before it enters the registry', (localId) => {
+    const registry = new StepRegistry();
+    expect(() => registerModuleSteps(registry, [entryFor([], [localId])])).toThrow(
+      `Module fx step "${localId}" is not a valid local step id`,
+    );
+    expect(registry.all()).toEqual([]);
+  });
+
+  it('round-trips a digit-leading id with internal punctuation', () => {
+    const [loaded] = load(entryFor([], ['1_x-y']));
+    expect(parseStepId(loaded!.stepIds[0]!)).toEqual({
+      kind: 'module',
+      moduleId: 'fx',
+      localId: '1_x-y',
+    });
+  });
+
+  it.each(['x', 'm'.repeat(MODULE_ID_MAX_LENGTH)])(
+    'counts the namespace of %s against the storage limit',
+    (id) => {
+      expect(schema.taskSteps.stepId.getSQLType()).toBe(`varchar(${STEP_ID_MAX_LENGTH})`);
+      const prefix = `module.${id}.`;
+      const localId = 'a'.repeat(STEP_ID_MAX_LENGTH - prefix.length);
+      const entry = {
+        packageName: `@haive/module-${id}`,
+        manifest: { id, name: 'Fixture', version: '1', schemaVersion: 1 },
+      };
+      expect(load({ ...entry, steps: [step(localId)] })[0]!.stepIds).toEqual([prefix + localId]);
+      const registry = new StepRegistry();
+      expect(() =>
+        registerModuleSteps(registry, [{ ...entry, steps: [step(localId + 'a')] }]),
+      ).toThrow(`Module ${id} step "${localId}a" is not a valid local step id`);
+      // The refusal names the limit, since the id itself is well formed.
+      expect(() =>
+        registerModuleSteps(new StepRegistry(), [{ ...entry, steps: [step(localId + 'a')] }]),
+      ).toThrow(`at most ${STEP_ID_MAX_LENGTH} characters`);
+      expect(registry.all()).toEqual([]);
+    },
+  );
+});
 
 describe('module task type seeds at load', () => {
   it('fails the boot naming the module, the task type and the step when a seed names an own step the module did not register', () => {

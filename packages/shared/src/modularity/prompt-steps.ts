@@ -410,7 +410,9 @@ export type PromptStepValidationInput = Pick<
   outputMode?: PromptStepEntry['outputMode'];
 };
 
-/** The width of every step_id column a custom step id is stored in (task_steps, task_step_cli_choices). */
+/** The narrowest step_id column a custom or module step id is stored in (task_steps,
+ *  task_step_cli_choices and the other varchar(128) step id columns). Module registration refuses
+ *  a namespaced id longer than this. */
 export const STEP_ID_MAX_LENGTH = 128;
 
 export interface PromptStepValidationContext {

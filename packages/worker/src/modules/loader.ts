@@ -5,13 +5,15 @@ import type { Database } from '@haive/database';
 import { logger } from '@haive/shared';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import {
-  isCoreStepId,
   isModuleStepId,
   MODULE_RUNTIME_REASON_MAX,
   MODULES_LOADED_WORKER_KEY,
   moduleManifestSchema,
   modulePackageId,
+  modulePredicateIdSchema,
+  moduleStepId,
   moduleExecutionPredicates,
+  STEP_ID_MAX_LENGTH,
   type ModuleExecutionPredicates,
   type ComposableStepEntry,
   type ExecutionCompositionIssue,
@@ -120,10 +122,12 @@ export function registerModuleSteps(
     const predicates = new Map<string, NonNullable<StepDefinition['guardPredicates']>[string]>();
     for (const def of entry.steps ?? []) {
       const localId = def.metadata.id;
-      if (!isCoreStepId(localId)) {
-        throw new Error(`Module ${moduleId} step "${localId}" is not a valid local step id`);
+      const id = moduleStepId(moduleId, localId);
+      if (id === null) {
+        throw new Error(
+          `Module ${moduleId} step "${localId}" is not a valid local step id: it must start with a lowercase letter or digit, use only a-z, 0-9, _ and -, and the namespaced id must be at most ${STEP_ID_MAX_LENGTH} characters`,
+        );
       }
-      const id = namespaced(moduleId, localId);
       try {
         registry.register({
           ...def,
@@ -145,7 +149,7 @@ export function registerModuleSteps(
       for (const [predicateId, predicate] of Object.entries(def.guardPredicates ?? {})) {
         const id = namespaced(moduleId, predicateId);
         if (
-          !isCoreStepId(predicateId) ||
+          !modulePredicateIdSchema.safeParse(id).success ||
           predicates.has(id) ||
           typeof predicate.evaluate !== 'function' ||
           typeof predicate.argsSchema?.safeParse !== 'function'

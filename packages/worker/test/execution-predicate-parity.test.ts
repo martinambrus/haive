@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { STEP_ID_MAX_LENGTH } from '@haive/shared/modularity';
 import { registerModuleSteps, type WorkerModuleEntry } from '../src/modules/loader.js';
 import { StepRegistry } from '../src/step-engine/registry.js';
 import type { StepDefinition } from '@haive/shared/step';
@@ -26,6 +27,17 @@ it('binds the shared schema object to its evaluator without evaluating it', () =
   expect(loaded!.predicates!.get('module.fx.planned')).toEqual({ argsSchema, evaluate });
   expect(evaluate).not.toHaveBeenCalled();
 });
+it.each(['_', '-'])(
+  'keeps %s valid at the start of a predicate up to the contract limit',
+  (first) => {
+    const prefix = 'module.fx.';
+    const id = first.padEnd(STEP_ID_MAX_LENGTH - prefix.length, 'a');
+    const withPredicate = (key: string) =>
+      entry([{ id: key, argsSchema }], [step({ [key]: { argsSchema, evaluate } })]);
+    expect(load(withPredicate(id))[0]!.predicates!.has(prefix + id)).toBe(true);
+    expect(() => load(withPredicate(id + 'a'))).toThrow('invalid local predicate id');
+  },
+);
 it.each([
   ['declaration without evaluator', () => entry([declaration], [step({})]), 'no evaluator'],
   ['evaluator without declaration', () => entry(undefined), 'no declaration'],
