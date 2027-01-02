@@ -218,9 +218,11 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T10:39Z · buildi
 
 ### T1116 · Gate 4 approval form lists the push address (T1082 follow-up)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner morning Q&A 2027-01-02 (T1082)
+status: done 2027-01-02, merged #2050 71e62abda 11:47:06Z (install: restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: feature · found: owner morning Q&A 2027-01-02 (T1082)
 
 T1082 made gate 4 refuse a push when origin has a second fetch or push address, or a push rewrite, but the approval form still shows only the first address. Show the push address (and say when it differs from the fetch address or would be refused) on the approval form, so the person sees what will be refused before approving. Owner answer: yes, show it.
+
+Leftovers: push sites outside gate 4 that skipped the origin check are T1124 (in progress). The PR also fixed the flaky web test `repository-tooling-consent` (scroll effect).
 
 ### T1117 · verification-lessons P5: property and differential tests in 08b's test prompt
 
