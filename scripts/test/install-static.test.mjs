@@ -1,5 +1,5 @@
 // install/static/haive and haive.ps1 against the scripts today's installers write: the same docker
-// calls, docker environment, HTTP calls and exit status, except for the differences D1-D5 below.
+// calls, docker environment, HTTP calls and exit status, except for the differences below.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -171,6 +171,117 @@ function cases(lang, installs) {
   const channelKey = 'channel/none';
   const publicLabel = variants[0].label;
   const channelLabel = variants.find((v) => v.channel).label;
+  // The generated PowerShell helper predates these commands and flags. Check both static
+  // helpers against the same argv instead of treating the generated helper as the oracle.
+  for (const key of [publicKey, channelKey]) {
+    const candidate = (args, set = {}) => ({
+      install: key,
+      script: 'candidate',
+      args,
+      set,
+      tty: false,
+    });
+    for (const [command, defaults, extra] of [
+      ['up', ['-d'], ['--wait', 'api', 'web']],
+      ['down', [], ['--timeout', '15']],
+      ['logs', ['-f'], ['--tail', '5', 'worker']],
+      ['ps', [], ['-f', 'status=running', '--format', 'table {{.Name}}']],
+      ...(key === channelKey ? [['pull', [], ['--quiet', 'web']]] : []),
+    ]) {
+      add(
+        `management: ${lang} ${key}: ${command} forwards arguments`,
+        [candidate([command, ...extra])],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          assert.deepEqual(argvs(result), [
+            [
+              'docker',
+              'compose',
+              '-f',
+              'docker-compose.yml',
+              '-f',
+              'docker-compose.run.yml',
+              command,
+              ...defaults,
+              ...extra,
+            ],
+          ]);
+        },
+      );
+    }
+    for (const args of [upgrade, RECOVER]) {
+      const password = randomBytes(16).toString('hex');
+      const encryptionKey = randomBytes(32).toString('hex');
+      const run = candidate(args, {
+        POSTGRES_USER: '"operator" # role',
+        POSTGRES_DB: "'custom_db'",
+        POSTGRES_PASSWORD: password,
+        CONFIG_ENCRYPTION_KEY: encryptionKey,
+        HAIVE_REGISTRY: 'registry.example/own',
+        HAIVE_VERSION: 'v9.9.9',
+      });
+      add(`management: ${lang} ${key}: ${args[0]} uses install settings`, [run], ([result]) => {
+        assert.equal(result.status, 0);
+        const [call] = dockerCalls(result);
+        assert.ok(call);
+        assert.ok(
+          call.env.DATABASE_URL === `postgres://operator:${password}@postgres:5432/custom_db`,
+        );
+        assert.ok(call.env.CONFIG_ENCRYPTION_KEY === encryptionKey);
+        assert.ok(!call.argv.some((a) => a.includes(password) || a.includes(encryptionKey)));
+        if (args === RECOVER) {
+          assert.deepEqual(call.argv, [
+            'run',
+            '--rm',
+            '--log-driver',
+            'none',
+            '-i',
+            '--network',
+            'unit-network',
+            '-e',
+            'HAIVE_INSTALL_ID=unit',
+            '-e',
+            'DATABASE_URL',
+            '-e',
+            'REDIS_URL=redis://redis:6379',
+            '-e',
+            'CONFIG_ENCRYPTION_KEY',
+            '--entrypoint',
+            'node',
+            'registry.example/own/haive-updater:9.9.9',
+            'packages/updater/dist/recover-admin-cli.js',
+            ...RECOVER.slice(1),
+          ]);
+        }
+      });
+    }
+  }
+  if (ps1) {
+    add(
+      'management: ps1: recover-admin returns the docker exit code',
+      [{ install: publicKey, script: 'candidate', args: RECOVER, env: { STUB_EXIT: '7' } }],
+      ([result]) => assert.equal(result.status, 7),
+    );
+    for (const port of [undefined, '', '3141']) {
+      add(
+        `management: ps1: version with HAIVE_API_PORT=${port}`,
+        [
+          {
+            install: publicKey,
+            script: 'candidate',
+            args: ['version'],
+            set: { HAIVE_API_PORT: port },
+          },
+        ],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          assert.deepEqual(argvs(result), [
+            ['Invoke-RestMethod', `http://localhost:${port || '3001'}/version`],
+          ]);
+        },
+      );
+    }
+  }
   const withRepo = (values, args, extra = {}) => [
     { install: publicKey, script: publicKey, args, append: values },
     { install: publicKey, script: 'candidate', args, env: extra, append: values },
