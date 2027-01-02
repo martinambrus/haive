@@ -249,9 +249,11 @@ Members (their text stays in the parent blocks): T673 item 5 (the implementation
 
 ### T1087 · Parked audit bundle: DDEV recovery decisions
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:51Z · in review #2019 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2019 5f527a31f 03:58:35Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T660 item 2 (the 06a migration receipt write is not retried, so a transient database error makes the person authorize repeating a successful migration); T986 item 57 (a no-change-cleanup refusal names database-restore actions that cannot run once the workspace is gone).
+
+Leftovers (parked audit): the task page still offers Restore and Keep the live database when the workspace is gone (`canResolve`/`canKeepLive`, `api/src/routes/tasks/index.ts` ~:1501-1505; consequential); ordinary workflow cleanup gives the same unusable guidance with the tree already removed (`12-worktree-cleanup.ts` `checkRestore` ~:1031-1037 does not pass `workspaceGone`; consequential); Cancel with a non-rename restore owed and a staged tree leaves that tree (`worktree-restore.ts` ~:185, minor); database startup retry classifies by message as well as code (`packages/database/src/wait-for-ready.ts` ~:41-47, against postgres-driver.md; minor).
 
 ### T1086 · Parked audit bundle: undo checkout ownership
 
@@ -274,9 +276,11 @@ Leftovers (found in U1a reviews, minor): 1. FIXED in #2016 (9a80fd2d3): the held
 
 ### T1084 · Parked audit bundle: legacy worktree protection
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:35Z · in review #2020 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2020 cdb8ef69e 03:58:43Z (install: worker; the database change is the test fake only) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T602 item 8 (the worktree claimant checks read only `tasks.worktree_path`, so cancelling a task can delete a worktree a legacy task still uses; the checkout rebuild guard already reads the legacy step output).
+
+Leftovers (parked audit): the teardown sharer query is column-only (`left-open-merge.ts` ~:152; a plain swap to `otherTasksAtPath` would refuse forever on old cancelled tasks with no `task.cancel_finished` event, so bound it); branch admission misses a legacy owner (`worktree-claims.ts` ~:38-49 matches `worktree_branch` only, used by `01-worktree-setup.ts` ~:528; consequential, narrow); a step reset nulls the output a legacy predicate reads.
 
 ### T1083 · Parked audit bundle: checkout rebuild journal safety
 
