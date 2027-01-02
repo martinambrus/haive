@@ -1,3 +1,5 @@
+import * as mcp from '../src/sandbox/mcp-surface.js';
+import { grantFor } from './support/claim-dispatch.js';
 import * as museAdmission from '../src/orchestrator/muse-code-availability.js';
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
 import { sealPersonaMarkers } from '../src/step-engine/persona-seal.js';
@@ -5840,3 +5842,52 @@ describe('bounded auth admission', () => {
     }
   });
 });
+
+it.each(['implement', 'repair'] as const)(
+  'inserts the %s claim grant on the reserved invocation',
+  async (seat) => {
+    const state = freshState();
+    const step = baseStep();
+    step.metadata.id = '07-phase-2-implement';
+    Object.assign(state.taskStepRow, {
+      stepId: step.metadata.id,
+      status: 'running',
+      rerunGeneration: 3,
+      round: 0,
+      aiFixContext: seat === 'repair' ? { priorError: 'failed', priorOutput: '' } : null,
+    });
+    const tree = vi
+      .spyOn(boundary, 'resolveInvocationUsesWorktreeGitBoundary')
+      .mockResolvedValue(true);
+    const surface = vi.spyOn(mcp, 'resolveMcpSurface').mockImplementation(async (...args) => ({
+      ...mcp.emptyMcpSurface(),
+      claims: grantFor(args[5]),
+    }));
+    onTestFinished(() => {
+      tree.mockRestore();
+      surface.mockRestore();
+    });
+    const result = await advanceStep({
+      db: makeMockDb(state),
+      taskId: 'task-1',
+      userId: 'user-1',
+      epoch: 2,
+      repoPath: '/tmp',
+      workspacePath: '/tmp',
+      stepDef: step,
+      cliProviderId: 'prov-1',
+      providers: [makeProvider()],
+      deps: { enqueueCliInvocation: vi.fn() },
+    });
+    expect(result.status).toBe('waiting_cli');
+    expect(state.cliInvocationRow?.claimContext).toEqual(
+      grantFor({
+        seat,
+        userId: 'user-1',
+        stepId: step.metadata.id,
+        epoch: 2,
+        stepGeneration: 3,
+      }),
+    );
+  },
+);

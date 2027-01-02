@@ -1,3 +1,6 @@
+import * as mcp from '../src/sandbox/mcp-surface.js';
+import * as boundary from '../src/repo/worktree-git-boundary.js';
+import { grantFor } from './support/claim-dispatch.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
@@ -238,6 +241,34 @@ describe('resolveTaskDispatch carries the custom tool names into the surface', (
   afterEach(() => {
     vi.restoreAllMocks();
     delete process.env.CONFIG_ENCRYPTION_KEY;
+  });
+
+  it('requires a worktree to advertise and stamp a repair grant', async () => {
+    const claimDispatch = {
+      seat: 'repair',
+      userId: 'u1',
+      stepId: '07-phase-2-implement',
+      epoch: 2,
+      stepGeneration: 3,
+    } as const;
+    vi.spyOn(mcp, 'resolveMcpSurface').mockImplementation(async (...args) => ({
+      ...surface(),
+      claims: grantFor(args[5]),
+    }));
+    const tree = vi.spyOn(boundary, 'resolveInvocationUsesWorktreeGitBoundary');
+    const dispatch = () =>
+      resolveTaskDispatch(db, 'task-1', {
+        claimDispatch,
+        providers: [CLAUDE],
+        input: prompt,
+        invokeOpts: {},
+      });
+    tree.mockResolvedValue(true);
+    expect((await dispatch()).claimContext).toEqual(grantFor(claimDispatch));
+    tree.mockResolvedValue(false);
+    const root = await dispatch();
+    expect(root.claimContext).toBeUndefined();
+    expect(root.effectivePrompt).not.toContain('haive-claims');
   });
 
   it('names them in the prompt and sends amp-preferred work to a provider that can run them', async () => {

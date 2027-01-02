@@ -854,6 +854,53 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
         second: await coder(),
       };
     }
+    it('accepts a review-fix sender linked to a running coder', async () => {
+      const { first, taskId, stamp } = await sender();
+      await db
+        .update(schema.cliInvocations)
+        .set({ claimContext: { ...stamp, seat: 'review-fix' } })
+        .where(eq(schema.cliInvocations.id, first.cliInvocationId));
+      await db
+        .update(schema.taskDagIssues)
+        .set({ cliInvocationId: null, outcome: 'completed' })
+        .where(eq(schema.taskDagIssues.id, first.issueId));
+      await db.insert(schema.dagAgentRuns).values({
+        taskId,
+        dagIssueId: first.issueId,
+        cliInvocationId: first.cliInvocationId,
+        role: 'coder',
+        iteration: 1,
+        status: 'running',
+        startedAt: new Date(),
+      });
+      expect((await first.post('review fix')).status).toBe(200);
+    });
+
+    it('accepts the repair sender named by Retry with AI', async () => {
+      const { first, taskId, taskStepId, stamp } = await sender();
+      const stepId = '07-phase-2-implement';
+      await db
+        .update(schema.tasks)
+        .set({ currentStepId: stepId })
+        .where(eq(schema.tasks.id, taskId));
+      await db
+        .update(schema.taskSteps)
+        .set({
+          stepId,
+          aiFixContext: {
+            priorError: 'failed',
+            priorOutput: '',
+            invocationId: first.cliInvocationId,
+          },
+        })
+        .where(eq(schema.taskSteps.id, taskStepId));
+      await db
+        .update(schema.cliInvocations)
+        .set({ mode: 'cli', claimContext: { ...stamp, seat: 'repair' } })
+        .where(eq(schema.cliInvocations.id, first.cliInvocationId));
+      expect((await first.post('repair')).status).toBe(200);
+    });
+
     it('serializes the last slot across coders, charges zero hits, and replays after scrubbing', async () => {
       const { first, second, events } = await sender();
       for (let i = 0; i < 7; i++) expect((await first.post('change ' + i)).status).toBe(200);
