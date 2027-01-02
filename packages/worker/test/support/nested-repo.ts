@@ -82,7 +82,23 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
         tasks: { findFirst: async () => ({ repositoryId: null, changedPaths: [] }) },
         users: { findFirst: async () => undefined },
       },
-      update: () => ({ set: () => ({ where: async () => undefined }) }),
+      update: (table: unknown) => ({
+        set: (patch: { payload: SQL }) => ({
+          where: async (where: SQL) => {
+            if (table !== schema.taskEvents) return;
+            const { params } = dialect.sqlToQuery(where);
+            const delta = JSON.parse(dialect.sqlToQuery(patch.payload).params[0] as string);
+            for (const e of events) {
+              if (
+                [e.taskId, e.taskStepId, e.eventType, e.payload?.commit].every((v) =>
+                  params.includes(v),
+                )
+              )
+                e.payload = { ...e.payload, ...delta };
+            }
+          },
+        }),
+      }),
     },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   } as unknown as StepContext;

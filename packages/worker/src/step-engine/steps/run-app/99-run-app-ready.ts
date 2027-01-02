@@ -1,5 +1,5 @@
 import { ToolOutputError, withToolOutput } from '../../../tool-output-error.js';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import { CONFIG_KEYS, configService } from '@haive/shared';
@@ -77,6 +77,7 @@ const SESSION_COMMIT_EVENT = 'step.app_session_commit';
 
 interface SessionCommit extends GitPreview {
   commit: string;
+  indexRefreshed?: boolean;
 }
 
 // A reset clears both the form and the apply receipt. The event predates the ref move,
@@ -100,25 +101,46 @@ async function sessionCommitTip(
   return (await gitPreviewWasCommitted(workspace, recorded, recorded.commit)) ? tip : null;
 }
 
+function sessionCommitWhere(ctx: StepContext) {
+  return and(
+    eq(schema.taskEvents.taskId, ctx.taskId),
+    eq(schema.taskEvents.taskStepId, ctx.taskStepId),
+    eq(schema.taskEvents.eventType, SESSION_COMMIT_EVENT),
+  );
+}
+
+async function latestSessionCommit(ctx: StepContext): Promise<SessionCommit | undefined> {
+  const event = await ctx.db.query.taskEvents.findFirst({
+    where: sessionCommitWhere(ctx),
+    orderBy: desc(schema.taskEvents.createdAt),
+    columns: { payload: true },
+  });
+  return event?.payload as SessionCommit | undefined;
+}
+
+// Once refreshed, an index entry matching the parent can be a deliberate staged revert.
+async function markIndexRefreshed(ctx: StepContext, commit: string): Promise<void> {
+  await ctx.db
+    .update(schema.taskEvents)
+    .set({
+      payload: sql`${schema.taskEvents.payload} || ${JSON.stringify({ indexRefreshed: true })}::jsonb`,
+    })
+    .where(and(sessionCommitWhere(ctx), sql`${schema.taskEvents.payload}->>'commit' = ${commit}`));
+}
+
 async function recoverSessionCommit(
   ctx: StepContext,
   workspace: string,
   branch: string | null,
 ): Promise<SessionCommit | undefined> {
-  const event = await ctx.db.query.taskEvents.findFirst({
-    where: and(
-      eq(schema.taskEvents.taskId, ctx.taskId),
-      eq(schema.taskEvents.taskStepId, ctx.taskStepId),
-      eq(schema.taskEvents.eventType, SESSION_COMMIT_EVENT),
-    ),
-    orderBy: desc(schema.taskEvents.createdAt),
-    columns: { payload: true },
-  });
-  const recorded = event?.payload as SessionCommit | undefined;
+  const recorded = await latestSessionCommit(ctx);
   if (!recorded) return;
   const tip = await sessionCommitTip(ctx, workspace, branch, recorded);
   if (!tip) return;
-  await refreshGitPreviewIndex(workspace, recorded, tip);
+  if (!recorded.indexRefreshed) {
+    await refreshGitPreviewIndex(workspace, recorded, tip);
+    await markIndexRefreshed(ctx, recorded.commit);
+  }
   return recorded;
 }
 
@@ -631,7 +653,11 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         reopenChangedPreview();
       }
       if (commitSha) {
-        await refreshGitPreviewIndex(workspace, preview, current.head);
+        const recorded = await latestSessionCommit(ctx);
+        if (recorded?.commit !== commitSha || !recorded.indexRefreshed) {
+          await refreshGitPreviewIndex(workspace, preview, current.head);
+          await markIndexRefreshed(ctx, commitSha);
+        }
       } else {
         const message = (values.commitMessage ?? '').trim() || 'chore: run-app session edits';
         const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
@@ -645,6 +671,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           });
           commitSha = commit;
         });
+        if (commitSha) await markIndexRefreshed(ctx, commitSha);
       }
     }
     const committed = commitSha !== null;

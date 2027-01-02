@@ -192,14 +192,15 @@ function stubDb(worktreePath?: string) {
       },
     }),
     update: (table: unknown) => ({
-      set: (patch: { warningMessage?: unknown }) => ({
+      set: (patch: { warningMessage?: unknown; payload?: SQL }) => ({
         where: (cond: SQL) => {
           if (table === schema.taskEvents) {
             const { params } = new PgDialect().sqlToQuery(cond);
             for (const e of events) {
               const { commit } = e.payload as { commit?: unknown };
-              if (e.eventType === PUT_BACK_EVENT && params.includes(commit)) {
-                e.payload = { ...(e.payload as object), synced: true };
+              if (params.includes(e.eventType) && params.includes(commit)) {
+                const delta = new PgDialect().sqlToQuery(patch.payload!).params[0] as string;
+                e.payload = { ...(e.payload as object), ...JSON.parse(delta) };
               }
             }
             return Promise.resolve();
@@ -444,7 +445,9 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
       const form = runAppReadyStep.form!(ctx, detected)!;
       expect(form.fields.map((field) => field.id)).not.toContain('commit');
       expect(form.fields.map((field) => field.id)).toContain('push');
-      expect(form.description).toContain(landed);
+      expect(form.fields).toContainEqual(
+        expect.objectContaining({ type: 'note', body: expect.stringContaining(landed) }),
+      );
       const out = await runAppReadyStep.apply(ctx, {
         detected,
         formValues: { push: true },
@@ -492,7 +495,7 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
         taskId: 'task-1',
         taskStepId: 'ts-1',
         eventType: 'step.app_session_commit',
-        payload: { ...preview, commit: await revOf(parent) },
+        payload: { ...preview, commit: await revOf(parent), indexRefreshed: true },
       },
     ]);
     expect(await at(bare, 'main', 'session.txt')).toBe('session\n');

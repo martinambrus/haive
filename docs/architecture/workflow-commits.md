@@ -255,20 +255,23 @@ alone never proves that a commit landed.
 Step Retry, task Retry and worker recovery can clear the preview and answers. Before building
 another preview, detect checks the event for this step against the checked-out ref and HEAD.
 HEAD must be the exact commit with the recorded parent and tree, or the exact projection
-put-back recorded directly above it. A match refreshes the index and shows the original
+put-back recorded directly above it. A match finishes any pending index refresh and shows the original
 commit SHA in a note field. The note keeps the form parked under auto-continue even when
 there is no origin and therefore no Push field. Only a fresh preview with changed paths offers
 another Commit. Ticking it commits those edits against the fresh preview's parent. Otherwise
 Finish rechecks the match and records `committed: true` with the recovered SHA.
-Selecting Push again resumes any unfinished put-back before
-pushing. A push failure remains a best-effort note. With the original form still present,
-apply also recognises a landed preview by parent and tree and rechecks the reviewed bytes.
+Selecting Push again resumes any unfinished put-back before pushing. A push failure remains
+a best-effort note. With the original form still present, apply also recognises a landed
+preview by parent and tree and rechecks the reviewed bytes.
 
+A successful refresh marks the session event `indexRefreshed` for that commit. Later retries
+skip the refresh, since a staged revert or removal of an added file also matches the parent.
+An unmarked event still needs the check, including after a crash between Git and the event update.
 The refresh refuses an open Git operation only when there are entries to reset. It resets
-only reviewed paths whose index entries
-still match the parent (`diff-index --cached`), preserving other staged versions, removals,
-conflicts and projections. It rechecks the tip and branch before the reset. A failed refresh
-fails the step even during detection. A different branch or foreign tip gets a fresh preview.
+only reviewed paths whose index entries still match the parent (`diff-index --cached`),
+preserving other staged versions, removals, conflicts and projections. It rechecks the tip
+and branch before the reset. A failed refresh fails the step even during detection.
+A different branch or foreign tip gets a fresh preview.
 Its gitlink check judges the pinned tree, not the live index: the
 scratch index is filled from `preview.tree`, only gitlinks it adds or changes against the preview's
 parent are judged, and `.gitmodules` is read from that same tree, so a registration staged after the

@@ -98,12 +98,25 @@ it('Retry fails again before put-back or push while the index is still locked', 
   expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
 });
 
-it('Retry repairs the reviewed index beneath a recorded projection put-back', async () => {
+async function interruptAfter(command: 'update-ref' | 'reset') {
   const { repo, ctx, detected } = await setup();
-  const { commitSha } = await finish(ctx, detected);
+  const real = gitExec.gitRun;
+  const fault = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    const result = await real(...args);
+    if (args[1][0] === command && result.code === 0) throw new Error('worker stopped');
+    return result;
+  });
+  await expect(finish(ctx, detected)).rejects.toThrow('worker stopped');
+  fault.mockRestore();
+  return { repo, ctx, detected };
+}
+
+it('Retry repairs the reviewed index beneath a recorded projection put-back', async () => {
+  const { repo, ctx, detected } = await interruptAfter('update-ref');
+  const commitSha = (await git(repo, ['rev-parse', 'HEAD'])).trim();
   await writeFileNoFollow(repo, '.haive-data/plan.json', '{}', { createParents: true });
   await git(repo, ['add', '--', '.haive-data/plan.json']);
-  await git(repo, ['commit', '-qm', 'put back the plan']);
+  await git(repo, ['commit', '-qm', 'put back the plan', '--only', '--', '.haive-data/plan.json']);
   const tip = (await git(repo, ['rev-parse', 'HEAD'])).trim();
   const mergeBase = detected.commitPreview!.head;
   const payload = { branch: 'main', commit: tip, preRevertSha: commitSha, mergeBase };
@@ -113,8 +126,6 @@ it('Retry repairs the reviewed index beneath a recorded projection put-back', as
     eventType: branchRevert.PROJECTIONS_PUT_BACK_EVENT,
     payload,
   });
-  // Recreate a stale reviewed entry while leaving the projection at the newer tip.
-  await git(repo, ['reset', '--quiet', mergeBase, '--', 'a.txt']);
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('a.txt\n');
   expect((await retry(ctx)).result).toMatchObject({ committed: true, commitSha });
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(tip);
@@ -134,15 +145,7 @@ it('Retry leaves the index and HEAD unchanged after a successful refresh', async
 });
 
 it('recovers on a blank worker restart immediately after update-ref', async () => {
-  const { repo, ctx, detected } = await setup();
-  const real = gitExec.gitRun;
-  const fault = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
-    const result = await real(...args);
-    if (args[1][0] === 'update-ref' && result.code === 0) throw new Error('worker stopped');
-    return result;
-  });
-  await expect(finish(ctx, detected)).rejects.toThrow('worker stopped');
-  fault.mockRestore();
+  const { repo, ctx } = await interruptAfter('update-ref');
   const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim();
   expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
   const restarted = { ...gateContext(repo), db: ctx.db };
@@ -227,16 +230,8 @@ it('offers Commit for new edits after recovery and commits them on top of the la
 });
 
 it('shows the recovered form during a stopped merge when no reviewed entry is stale', async () => {
-  const { repo, ctx, detected } = await setup();
   // Stop after Git refreshed the index but before the worker can record success.
-  const real = gitExec.gitRun;
-  const fault = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
-    const result = await real(...args);
-    if (args[1][0] === 'reset' && result.code === 0) throw new Error('worker stopped');
-    return result;
-  });
-  await expect(finish(ctx, detected)).rejects.toThrow('worker stopped');
-  fault.mockRestore();
+  const { repo, ctx } = await interruptAfter('reset');
   const other = await git(repo, ['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'other']);
   await git(repo, ['merge', '--no-ff', '--no-commit', other.trim()]);
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('');
@@ -245,3 +240,25 @@ it('shows the recovered form during a stopped merge when no reviewed entry is st
   expect(runAppReadyStep.form!(ctx, fresh)!.submitLabel).toBe('Finish and tear down');
   expect(await git(repo, ['rev-parse', 'MERGE_HEAD'])).toBe(other);
 });
+
+it.each([false, true])(
+  'Retry keeps a staged removal of a session addition after refresh (interrupted=%s)',
+  async (interrupted) => {
+    const { repo, ctx } = await setup();
+    await writeFileNoFollow(repo, 'added.txt', 'reviewed addition\n');
+    const detected = await runAppReadyStep.detect!(ctx);
+    if (interrupted) {
+      await writeFileNoFollow(repo, '.git/index.lock', 'held');
+      await expect(finish(ctx, detected)).rejects.toThrow(refreshFailure);
+      await removeNoFollow(repo, '.git/index.lock');
+      await runAppReadyStep.detect!(ctx);
+    } else {
+      await finish(ctx, detected);
+    }
+    expect(await git(repo, ['show', ':added.txt'])).toBe('reviewed addition\n');
+    await git(repo, ['rm', '--cached', 'added.txt']);
+    const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+    expect((await retry(ctx)).result).toMatchObject({ committed: true, commitSha: sha });
+    expect(await git(repo, ['diff', '--cached', '--name-status'])).toBe('D\tadded.txt\n');
+  },
+);
