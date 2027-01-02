@@ -26,6 +26,7 @@ export interface ChangeSizeRow {
   lowSample: boolean;
 }
 type Exclusion =
+  | 'unreadable_terminal'
   | 'no_implementation_language'
   | 'invalid_measurement'
   | 'invalidated'
@@ -62,6 +63,7 @@ export function buildDeliveredChangeSizes(
   options: ChangeSizeOptions,
 ) {
   const excluded: Record<Exclusion, number> = {
+    unreadable_terminal: 0,
     invalid_measurement: 0,
     no_implementation_language: 0,
     invalidated: 0,
@@ -81,7 +83,7 @@ export function buildDeliveredChangeSizes(
   const tombstones = new Map<string, DeliveredSize[]>();
   const reverted = new Map<string, Set<string>>();
   const seen = new Set<string>();
-  const unreadableTasks = new Set<string>();
+  const unreadableTasks = new Map<string, DeliveryEvent[]>();
   for (const event of events) {
     if (seen.has(event.id)) continue;
     seen.add(event.id);
@@ -108,8 +110,12 @@ export function buildDeliveredChangeSizes(
         raw.taskId === event.taskId &&
         typeof raw.version === 'number' &&
         raw.version >= 2
-      )
-        unreadableTasks.add(event.taskId);
+      ) {
+        const records = unreadableTasks.get(event.taskId) ?? [];
+        records.push(event);
+        unreadableTasks.set(event.taskId, records);
+        if (!tasks.has(event.taskId)) tasks.set(event.taskId, []);
+      }
       const version = (event.payload as { version?: unknown } | null)?.version;
       excludedRecords[
         version === undefined ? 'legacy' : version === 2 ? 'malformed' : 'unsupported_version'
@@ -159,30 +165,45 @@ export function buildDeliveredChangeSizes(
     }
   >();
   const panelExclusions = new Map<string, Partial<Record<Exclusion, number>>>();
+  const inScope = (
+    event: DeliveryEvent,
+    value: { accepted?: unknown; acceptedAt?: unknown; writers?: unknown },
+  ) => {
+    const instant =
+      value.accepted === true && typeof value.acceptedAt === 'string'
+        ? Date.parse(value.acceptedAt)
+        : new Date(event.createdAt ?? NaN).getTime();
+    const authors = Array.isArray(value.writers)
+      ? value.writers.filter(
+          (w) => w && typeof w === 'object' && !['read_only', 'base_sync_fixer'].includes(w.role),
+        )
+      : [];
+    return (
+      Number.isFinite(instant) &&
+      instant >= options.fromMs &&
+      instant < options.toMs &&
+      (!options.cliProviderId || authors.some((w) => w.providerId === options.cliProviderId))
+    );
+  };
   for (const [taskId, candidates] of tasks) {
-    if (unreadableTasks.has(taskId)) continue;
     candidates.sort((a, b) => compare(b.value, a.value));
-    const { event, value: v } = candidates[0]!;
-    const inScope = (candidate: (typeof candidates)[number]) => {
-      const value = candidate.value;
-      const instant = value.accepted
-        ? Date.parse(value.acceptedAt!)
-        : new Date(candidate.event.createdAt ?? NaN).getTime();
-      const authors = value.writers?.filter(
-        (w) => !['read_only', 'base_sync_fixer'].includes(w.role),
-      );
-      return (
-        Number.isFinite(instant) &&
-        instant >= options.fromMs &&
-        instant < options.toMs &&
-        (!options.cliProviderId || authors?.some((w) => w.providerId === options.cliProviderId))
-      );
-    };
-    if (candidates[1] && compare(v, candidates[1].value) === 0) {
-      if (candidates.some((c) => compare(v, c.value) === 0 && inScope(c))) excluded.ambiguous++;
+    const unreadable = unreadableTasks.get(taskId);
+    if (unreadable) {
+      const scopes = candidates.length
+        ? candidates
+            .filter((c) => compare(c.value, candidates[0]!.value) === 0)
+            .map((c) => ({ event: c.event, value: c.value }))
+        : unreadable.map((event) => ({ event, value: event.payload as Record<string, unknown> }));
+      if (scopes.some((c) => inScope(c.event, c.value))) excluded.unreadable_terminal++;
       continue;
     }
-    if (!inScope(candidates[0]!)) continue;
+    const { event, value: v } = candidates[0]!;
+    if (candidates[1] && compare(v, candidates[1].value) === 0) {
+      if (candidates.some((c) => compare(v, c.value) === 0 && inScope(c.event, c.value)))
+        excluded.ambiguous++;
+      continue;
+    }
+    if (!inScope(event, v)) continue;
     if (
       (tombstones.get(taskId) ?? []).some((t) =>
         t.invalidatedEventIds

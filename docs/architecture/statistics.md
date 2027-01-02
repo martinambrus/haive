@@ -660,7 +660,7 @@ and a low-sample flag below five. Unknown fix rounds remain null; a complete zer
 Mixed, not-recorded and unclassified authors stay distinct, with provider facets applied only after
 full-task classification. Partial, approximate, unsupported-version, missing-author and missing-measurement
 populations are disclosed separately, never replaced with zero. Each excluded task has one reason:
-ambiguous, invalidated, reverted, not accepted, missing measurement, unsupported version, partial,
+unreadable terminal, ambiguous, invalidated, reverted, not accepted, missing measurement, unsupported version, partial,
 approximate, missing author, invalid measurement, then no implementation language, in that precedence.
 `no_implementation_language` counts complete accepted deliveries with no implementation-language files,
 including docs-only and tests-only changes; these produce no numeric samples. Unknown producer
@@ -668,7 +668,12 @@ measurements are partial but count only as missing measurement; null versions do
 rows; `excludedPanels` retains exclusions even when a panel has no numeric sample. Global exclusions
 disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same
 window and full-task provider facet as rows; ambiguous latest ties count once if any tied candidate
-matches both. `invalid_measurement` counts tasks whose numeric file invariants fail.
+matches both. `unreadable_terminal` counts a task suppressed by any unreadable versioned terminal
+record, even one older than a readable delivery: its attempt order cannot be trusted. Its scope is
+that of the latest readable candidate (any latest tie); with none, any unreadable record's accepted
+instant, or recorded event time if unaccepted, and raw writer provider IDs determine scope. Missing
+or invalid time metadata cannot match a window; absent writer metadata cannot match a provider.
+`invalid_measurement` counts tasks whose numeric file invariants fail.
 `excludedRecords` separately counts all-history legacy, malformed and unsupported-envelope records
 within the route's task scope, without a time/provider facet; each event ID counts once, never as a task.
 Malformed numeric evidence also enters that record count once. Only supported counter version 1

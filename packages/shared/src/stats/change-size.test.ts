@@ -409,3 +409,30 @@ it('counts invalid numeric evidence once without also counting row attribution',
   expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
   expect(report.excludedRecords.malformed).toBe(1);
 });
+
+it.each(['older', 'newer', 'only'])(
+  'counts unreadable terminal tasks (%s) once in scope without reviving samples',
+  (order) => {
+    const group = (id: string, acceptedAt = '2027-01-10T00:00:00Z', providerId = 'p') => {
+      const good = event(id, 2, { epoch: 1, acceptedAt });
+      (good.payload as DeliveredSize).writers![0]!.providerId = providerId;
+      const bad = event(id, 2, { epoch: order === 'older' ? 0 : 2, acceptedAt });
+      (bad.payload as DeliveredSize).writers![0]!.providerId = providerId;
+      (bad.payload as Record<string, unknown>).measurement = null;
+      bad.id += '-broken';
+      return order === 'only' ? [bad, bad] : [good, bad, bad];
+    };
+    const events = [
+      ...group('inside'),
+      ...group('outside', '2027-02-01T00:00:00Z'),
+      ...group('other', undefined, 'other'),
+    ];
+    const report = buildDeliveredChangeSizes(events, { ...opts, cliProviderId: 'p' });
+    expect(report).toMatchObject({
+      excluded: { unreadable_terminal: 1 },
+      excludedRecords: { malformed: 3 },
+    });
+    expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
+    expect(report.panels).toEqual([]);
+  },
+);
