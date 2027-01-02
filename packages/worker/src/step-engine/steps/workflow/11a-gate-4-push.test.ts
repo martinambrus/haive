@@ -155,6 +155,22 @@ describe('gate 4 effective push addresses', () => {
     expect(note.body).toMatch(/hidden login.*spelling.*port.*letter case/i);
   });
 
+  it('lists both addresses without predicting refusal when repositoryId is null', () => {
+    const form = buildForm({
+      ...noOriginDetect,
+      repositoryId: null,
+      hasOrigin: true,
+      originUrl: origin,
+      addresses: { fetch: [origin], push: [other], pushDiffers: true, mismatch: true },
+    });
+    expect(form.fields[0]).toMatchObject({
+      type: 'note',
+      label: 'Origin addresses',
+      variant: 'info',
+      body: `Fetch: \`${origin}\`\n\nPush: \`${other}\`\n\nThe push address differs from the first fetch address.`,
+    });
+  });
+
   it('labels fetch and push separately without exposing push userinfo or query values', async () => {
     const { detected, form } = await preview([
       'remote.origin.pushurl',
