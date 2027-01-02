@@ -660,7 +660,9 @@ types, and `ChatPlanRead` from `@haive/shared/step`. Define local steps with
 `satisfies StepDefinition<Detect, Apply>` and default-export a readonly array; the worker
 namespaces their ids and workflow type when it loads them. Local step ids must match
 `[a-z0-9][a-z0-9_-]*` so readers can recover the same step from `module.<id>.<local>`.
-The full id must fit the 128 characters of `task_steps.step_id`. Both hosts check composable
+The full id must fit the 128 characters of `task_steps.step_id`. A step's `metadata.cliRoles[].id`
+must fit the 32-character role columns; worker registration refuses a longer id by module, step
+and role id. Both hosts check composable
 declarations, and the worker checks every exported step. Import the eleven control-error
 constructors from this same entry so the runner receives the canonical class objects.
 A module takes `@haive/shared` as a peer and never bundles it, since class identity depends on it (see [Packaging a registry module](#packaging-a-registry-module)).

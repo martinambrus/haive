@@ -24,6 +24,9 @@ export interface DetectResult {
 
 export type FormValues = Record<string, unknown>;
 
+/** Limit of user_step_cli_role_preferences.role and task_step_cli_choices.role. */
+export const CLI_ROLE_ID_MAX_LENGTH = 32;
+
 /** A named CLI role within a step (e.g. spec-quality's reviewer/corrector). When
  *  a step declares roles, the UI renders one provider dropdown per role and the
  *  loop resolves a provider per role/iteration instead of one per step. */
