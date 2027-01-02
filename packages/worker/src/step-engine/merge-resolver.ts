@@ -45,6 +45,8 @@ import {
   taskRemoteUrl,
   gitRun,
   pushBranch,
+  approvedOrigin,
+  type OriginSnapshot,
   scrubSecret,
 } from '../repo/git-push.js';
 import { gitOperationInProgress, mergeStateHeld } from '../repo/git-operation.js';
@@ -874,7 +876,12 @@ async function reachDone(
     const fv = (current.formValues ?? {}) as { credentialId?: string; setUpstream?: boolean };
     let upstreamError: string | undefined;
     try {
+      const snapshot = current.detectOutput as
+        (OriginSnapshot & { approval?: OriginSnapshot }) | null;
       ({ upstreamError } = await pushBranch({
+        approvedOrigin: await approvedOrigin(
+          params.stepDef.metadata.id === '13-onboarding-push' ? snapshot?.approval : snapshot,
+        ),
         cwd: ctx.repoPath,
         branch: state.baseBranch,
         sha,

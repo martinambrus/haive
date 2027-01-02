@@ -17,11 +17,12 @@ import {
   redactEditableGitUrl,
   redactGitUrl,
 } from '@haive/shared/schemas';
-import { code } from '../../markdown-literal.js';
+import { pushOriginNote, pushDestination } from '../../push-preview.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
   OriginUrlError,
+  PUSH_MISMATCH,
   buildCredentialHelper,
   taskRemoteUrl,
   ensureOrigin,
@@ -38,8 +39,6 @@ import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
 
 const MANUAL_CREDENTIAL_VALUE = '';
-const PUSH_MISMATCH =
-  'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
 
 type PushOrigin = Awaited<ReturnType<typeof getOriginIdentities>>;
 class AddedOriginMismatch extends Error {}
@@ -452,45 +451,16 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     }
 
     if (detected.hasOrigin) {
-      const { addresses } = detected;
-      const notes: FormSchema['fields'] = [];
-      if (addresses) {
-        const refused = detected.repositoryId !== null && addresses.mismatch;
-        const lines = [
-          `Fetch: ${addresses.fetch.map(code).join(', ')}`,
-          `Push: ${addresses.push.map(code).join(', ')}`,
-        ];
-        if (addresses.pushDiffers)
-          lines.push('The push address differs from the first fetch address.');
-        if (
-          (refused || addresses.pushDiffers) &&
-          addresses.fetch[0] !== 'address withheld' &&
-          addresses.fetch.concat(addresses.push).every((url) => url === addresses.fetch[0])
-        )
-          lines.push(
-            'The addresses differ only in a hidden part (a login, query or fragment) or in spelling, such as an explicit port or letter case.',
-          );
-        if (refused) lines.push(PUSH_MISMATCH);
-        notes.push({
-          type: 'note',
-          id: 'originAddresses',
-          label: refused ? 'Push will be refused' : 'Origin addresses',
-          variant: refused ? 'warning' : 'info',
-          body: lines.join('\n\n'),
-        });
-      }
       const pushLabel = `Push ${detected.branch ?? 'HEAD'} to origin`;
       return {
         title: 'Gate 4: Push',
         description: descriptionLines.join('\n'),
         fields: [
-          ...notes,
+          ...pushOriginNote(detected, detected.repositoryId !== null),
           {
             type: 'checkbox',
             id: 'push',
-            label: addresses
-              ? pushLabel
-              : `${pushLabel} (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
+            label: pushLabel + pushDestination(detected),
             default: false,
           },
           detected.savedRemoteUrl === null && detected.boundCredentialId != null

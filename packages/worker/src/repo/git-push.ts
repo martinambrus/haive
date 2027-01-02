@@ -110,6 +110,18 @@ export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
   return urls && originIdentities(urls);
 }
 
+export const PUSH_MISMATCH =
+  'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
+
+export async function approvedOrigin(
+  snapshot: Partial<OriginSnapshot> | null | undefined,
+): Promise<string | null> {
+  const url = snapshot?.originBinding
+    ? await readGitBinding(snapshot.originBinding)
+    : snapshot?.originUrl;
+  return url ? gitRemoteIdentity(url) : null;
+}
+
 export function matchesOrigin(
   origin: ReturnType<typeof originIdentities> | null,
   identity: string | null,
@@ -277,10 +289,11 @@ export async function originGitRun(
   args: string[],
   owner: GitRemoteOwner,
   env?: Parameters<typeof gitRun>[2],
-  options?: GitRunIo & { exclusiveFetch?: boolean },
+  options?: GitRunIo & { exclusiveFetch?: boolean; approvedOrigin?: string | null },
 ): Promise<GitRunResult> {
-  const { exclusiveFetch, ...io } = options ?? {};
-  if (args[gitSubcommandIndex(args)] !== 'fetch') return runOrigin(cwd, args, owner, env, io);
+  const { exclusiveFetch, approvedOrigin, ...io } = options ?? {};
+  if (args[gitSubcommandIndex(args)] !== 'fetch')
+    return runOrigin(cwd, args, owner, env, io, approvedOrigin);
   const { anchor } = workspaceAnchor(cwd);
   if (exclusiveFetch && fetches.has(anchor)) throw new OriginFetchBusyError();
   while (fetches.get(anchor)?.exclusive) await fetches.get(anchor)!.exclusive;
@@ -304,9 +317,14 @@ async function runOrigin(
   owner: GitRemoteOwner,
   env?: Parameters<typeof gitRun>[2],
   io?: Parameters<typeof gitRun>[3],
+  approvedOrigin?: string | null,
 ): Promise<GitRunResult> {
   const urls = await originUrls(cwd);
   if (urls === null) throw new Error('origin remote is not configured');
+  // Check the same effective addresses the transport guard pins, after credential lookup
+  // and any merge or projection work that could outlive the original approval.
+  if (approvedOrigin !== undefined && !matchesOrigin(originIdentities(urls), approvedOrigin))
+    throw new Error(PUSH_MISMATCH);
   let guard: Awaited<ReturnType<typeof gitRemoteGuardArgs>>;
   let configError: Error | undefined;
   try {
@@ -588,6 +606,7 @@ async function setPinnedUpstream(cwd: string, branch: string): Promise<string | 
  *  branch, whatever the local ref has moved to since. A failed upstream setup after a successful
  *  push is reported as `upstreamError`, not thrown. */
 export async function pushBranch(args: {
+  approvedOrigin?: string | null;
   cwd: string;
   branch: string;
   sha?: string;
@@ -598,6 +617,7 @@ export async function pushBranch(args: {
   userId: string;
 }): Promise<{ pushed: true; remote: 'origin'; branch: string; upstreamError?: string }> {
   const { cwd, branch, sha, setUpstream, credentialId, db, userId } = args;
+  if (args.approvedOrigin === null) throw new Error(PUSH_MISMATCH);
   const pushArgs: string[] = [];
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
   let secret: string | null = null;
@@ -617,7 +637,9 @@ export async function pushBranch(args: {
   const source = branch === 'HEAD' ? branch : ref;
   pushArgs.push('origin', sha ? `${sha}:${ref}` : source);
 
-  const res = await originGitRun(cwd, pushArgs, { db, userId }, env);
+  const res = await originGitRun(cwd, pushArgs, { db, userId }, env, {
+    approvedOrigin: args.approvedOrigin,
+  });
   if (res.code !== 0) {
     throw new ToolOutputError(`git push failed: ${scrubSecret(res.stderr || res.stdout, secret)}`);
   }
