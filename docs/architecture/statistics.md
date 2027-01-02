@@ -40,6 +40,7 @@ unopened tab costs nothing. A new section belongs on a tab that already pays for
 leave them null until then, because `Intl` reports the container's zone during SSR and
 `Date.now()` differs by milliseconds; both nulls GATE the first fetch. That mismatch, not a chart
 bug, is what used to blank the charts.
+Reliability, Quality, Estimates, Plan, Time, Steps and Tools retain a failed lazy request per query parameters until Retry or a filter change; cancelled responses cannot replace a newer result or failure, and reopening a failed tab does not retry it.
 
 **Under-sampling is disclosed, not smoothed.** `sampledRatio` carries `n` and `formatSampledRatio`
 prints `n=3` INSTEAD of a percentage below `MIN_SAMPLES_FOR_TREND` (5); a figure that cannot be
