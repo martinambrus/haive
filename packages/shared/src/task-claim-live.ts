@@ -17,6 +17,8 @@ export function liveClaimFilter(repositoryId: string) {
 
 // Revival with claims disabled can leave a live task on a released tenure.
 // It still counts for overlap, but that tenure cannot receive new history.
+// Use it only in a select that joins task_claims: Drizzle drops table names from SQL
+// fields in a single-table select, and the subquery would then match any release row.
 export const claimReleased = sql<boolean>`exists (
   select 1 from task_claim_releases r
   where r.repository_id = ${schema.taskClaims.repositoryId}

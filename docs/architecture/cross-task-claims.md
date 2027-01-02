@@ -496,8 +496,9 @@ when no other task matched. It shows the original owner's subjects and links up 
 receivers that still share that owner. A foreign page gets only the fact or announcement
 kind, its matched subjects and an omission flag.
 
-**Host facts.** With claims enabled, the host writes these facts and their `visible`
-deliveries in the transaction that changes the claim, release or park. No agent runs.
+**Host facts.** The host writes these facts and their `visible` deliveries in the
+transaction that changes the claim, release or park: with claims enabled for claim writes
+and releases, always for Proceed (which reads no setting). No agent runs.
 `CROSS_TASK_ANNOUNCE_ENABLED` defaults to `false` and remains unread.
 
 - `made` records the first claim and each new tenure, including a refresh or a successful
@@ -510,11 +511,13 @@ deliveries in the transaction that changes the claim, release or park. No agent 
   On first contact the writer also links the peer's existing `made` row for that tenure
   when its original subjects match. It never creates a historical fact for an older claim.
 - Only a winning release insert publishes `landed` or `ended_without_landing`. Unresolved
-  waiters for the exact holder tenure also receive the stored dependency paths, even after
-  scope moves. A failed publication rolls back the release so reconciliation can retry it.
+  waiters for the exact holder tenure that are still live and unreleased also receive the
+  stored dependency paths, even after scope moves. A failed publication rolls back the
+  release so reconciliation can retry it.
 - Proceed keeps its audit row and publishes one `proceeded` fact per park. It groups just
   the changed edges by holder tenure and merges their paths, without taking a repository
-  lock. A failure rolls back the action. A successful replay writes nothing.
+  lock. A holder that has ended, was released or is on another tenure gets no delivery; the
+  waiter's own row is kept. A failure rolls back the action. A successful replay writes nothing.
 
 `CLAIM_FACT_LIMITS` bounds each stored list to 160 paths of 1,024 JSON-encoded bytes each
 and 64 component names of 960 bytes each. A name too long is omitted whole. A cut sets
@@ -531,7 +534,7 @@ receive no additional rows.
 ## Rollback
 
 Switch the kill switch off to stop every read and write, except a pending landing hand-back
-(Switch-off drain above). Migrations `0259` (one table, one
+(Switch-off drain above) and the `proceeded` fact a Proceed still publishes. Migrations `0259` (one table, one
 `repositories` column) and `0264` (three tables, two nullable columns) are additive and roll
 forward only ([Database migrations](migrations.md)). Reverting the releases, planning or park code leaves their rows in place;
 with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial
