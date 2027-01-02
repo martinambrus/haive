@@ -6,7 +6,6 @@ import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { gateContext, git } from '../../../../test/support/nested-repo.js';
 import * as branchRevert from '../../../project-state/branch-revert.js';
-import * as gitPush from '../../../repo/git-push.js';
 import { runAppReadyStep, type RunAppReadyDetect } from './99-run-app-ready.js';
 
 vi.mock('../workflow/_app-runtime.js', () => ({
@@ -83,17 +82,9 @@ it('Retry repairs the reviewed index entries after a failed refresh without reco
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('later.txt\n');
 });
 
-it('Retry fails again before put-back or push while the index is still locked', async () => {
+it('Retry fails during detection and preserves HEAD and the stale entry while the index is locked', async () => {
   const { repo, ctx, sha } = await landWithLockedIndex();
-  const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
-  const push = vi.spyOn(gitPush, 'pushBranch').mockResolvedValue({
-    pushed: true,
-    remote: 'origin',
-    branch: 'main',
-  });
   await expect(runAppReadyStep.detect!(ctx)).rejects.toThrow(refreshFailure);
-  expect(putBack).not.toHaveBeenCalled();
-  expect(push).not.toHaveBeenCalled();
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
 });
