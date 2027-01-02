@@ -178,11 +178,35 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1108 · FNF[legacy-worktree]: legacy worktree owners lose their evidence on reset; branch admission is check-then-act (+1)
 
-status: open · kind: fix · found: T1105 review 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:27Z · built (stacked on T1105's PR #2039), review found one consequential regression in the change (the admission claim overwrote the recorded branch before a tree existed), fix round running · kind: fix · found: T1105 review 2027-01-02
 
 1. A step reset nulls the `01-worktree-setup` output the legacy-owner fallbacks read (`worker/src/queues/_step-reset.ts` ~:277 and the api Retry site `api/src/routes/tasks/steps.ts` ~:503), so a pre-column task becomes invisible to branch admission, the sharer check and T1084's path fallback until 01 re-runs; the re-run also proposes a new branch because `own` reads the column only (`01-worktree-setup.ts` ~:415), which can leave the old tree unclaimed. PRE-EXISTING, consequential (pre-column tasks only). Direction: copy path and branch into NULL columns before nulling, at both sites (precedent `keepLegacyUploadImport`).
 2. Branch admission is check-then-act: `01-worktree-setup.ts` ~:528 checks and ~:659-662 writes the column with no lock between and no unique index on the branch, so two setups for one branch can both pass. PRE-EXISTING, consequential (narrow window).
    Minor, same area: DAG-level merges of a legacy task are skipped by column-only reads (`left-open-merge.ts` ~:104, `stalled-redrive.ts` ~:964); column-set cancelled tasks with no finish event block Abort without a time bound (`left-open-merge.ts` ~:154-161); a skipped left-merge report is never retried (~:266); undo asks only live claimants (`undo-left-merge.ts` ~:577); `project-state/watch-admission.ts` ~:46 treats a NULL `worktree_path` as a root holder (fails closed).
+
+### T1109 · FNF[checkout-rebuild-journal]: checkout rebuild and the project-state journal, T1083 leftovers
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress · kind: fix · found: T1083 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+
+The three items of T1083's `Leftovers (parked audit)` paragraph: an explicit "Rebuild checkout" refuses a current-checkout intent when git cannot read `.git` (consequential); `gitOperationInProgress` throws outside the recovery `try` (`project-state/refresh.ts` ~:126; minor); intents stranded by the old ordinary rebuild have no repair path but an onboarding reset (`set-aside.ts` ~:785, `routes/repos.ts` ~:3752; consequential for affected installs).
+
+### T1110 · FNF[plan-ordering-guard]: plan ordering guard, T1072 leftovers
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress · kind: fix · found: T1072 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+
+The four items of T1072's `Leftovers (parked audit)` paragraph: a failed ordering task revived by Retry or allowance auto-resume can start beside a new pass (billable); budget-held and dead advisory tasks count as pending (`plan-advisories.ts`); the disabled Order button says "wait for it to finish" for a paused or dead pass; a `plan_build` in its `03-plan-sequence` step can run beside a standalone pass (intent to verify first).
+
+### T1111 · FNF[scanfences-remainder]: hand-rolled fence readers left after T1088
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress · kind: fix · found: T1088 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+
+The fence items of T1088's `Leftovers (parked audit)` paragraph (AGENTS.md: every fence goes through `scanFences`): `conversationalReply` (`_plan-prompt.ts` ~:271); `_fenced-json.ts` salvage taking a JSON example inside a `~~~~md` block; JSON salvage in `sub-agent-runner.ts` ~:252, `06_5-agent-discovery.ts` ~:915, `09_5-skill-generation.ts` ~:515; own pairing in `_citation-scrub.ts` ~:210, `_frontmatter.ts` ~:54, `cli-rules.ts` ~:155. `08-knowledge-acquisition.ts` waits for TASKS_02's PR #2025.
+
+### T1112 · Retention scrub for cross-task announcement summaries (T1097 Q6)
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · waits for T1097 PR 1 (#2030, migration 0273) to merge · kind: feature · found: T1097 design, handed to TASKS_01 by TASKS_02 2027-01-02
+
+Scrub a `task_claim_events` `announce` summary (set `summary` NULL and `summary_scrubbed_at` in one update; keep the row, its dedupe key and structure) under `CLI_PROMPT_RETENTION_DAYS` once the sender task has ended and no delivery of the event is in `pending`, `steering`, `prompt_pending` or `prompt_reserved`. Zero keeps forever. Part of the `stream-log-retention.ts` pass. Tests on a fake clock: real expiry, active-task exclusion, a revived task, an already scrubbed row.
 
 ### T1107 · Fix-loop gate forms show storage paths from the live diagnosis
 
