@@ -1,3 +1,4 @@
+import { INVOCATION_PURPOSE_EVENT } from '@haive/shared/constants';
 import { snapshotWriters } from '../../delivery-writers.js';
 import {
   unknownDelivery,
@@ -385,7 +386,7 @@ async function deliveredWriters(ctx: StepContext, through: Date) {
       and(
         sql`${schema.taskEvents.payload}->>'invocationId' = ${schema.cliInvocations.id}::text`,
         eq(schema.taskEvents.taskId, schema.cliInvocations.taskId),
-        eq(schema.taskEvents.eventType, 'invocation.purpose'),
+        eq(schema.taskEvents.eventType, INVOCATION_PURPOSE_EVENT),
       ),
     )
     .where(

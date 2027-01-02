@@ -1,3 +1,4 @@
+import { INVOCATION_PURPOSE_EVENT } from '@haive/shared/constants';
 import { createHash } from 'node:crypto';
 import {
   invocationPurposeSchema,
@@ -39,7 +40,7 @@ export async function recordInvocationPurpose(
         id,
         taskId,
         taskStepId: purpose.taskStepId,
-        eventType: 'invocation.purpose',
+        eventType: INVOCATION_PURPOSE_EVENT,
         payload: purpose,
       })
       .onConflictDoNothing();
