@@ -16,7 +16,7 @@ function event(id: string, net = 2, extra: Partial<DeliveredSize> = {}): Deliver
     structuralChurn: 0,
     approximate: false,
   };
-  return {
+  const result: DeliveryEvent = {
     id,
     taskId: id,
     eventType: 'change_size.delivered',
@@ -62,6 +62,18 @@ function event(id: string, net = 2, extra: Partial<DeliveredSize> = {}): Deliver
       ...extra,
     },
   };
+  const value = result.payload as DeliveredSize;
+  if (value.measurement.result) {
+    if (extra.approximate) {
+      value.measurement.result.files[0]!.size!.approximate = true;
+      value.measurement.result.total.approximate = true;
+    }
+    if (extra.partial) {
+      value.measurement.result.files[0]!.size = null;
+      value.measurement.result.total.nullFiles = 1;
+    }
+  }
+  return result;
 }
 const build = (events: DeliveryEvent[], options = opts) =>
   buildDeliveredChangeSizes(events, options);
@@ -436,3 +448,108 @@ it.each(['older', 'newer', 'only'])(
     expect(report.panels).toEqual([]);
   },
 );
+
+describe('per-language completeness', () => {
+  function multilingual(id: string) {
+    const e = event(id);
+    const v = e.payload as DeliveredSize;
+    const result = v.measurement.result!;
+    result.files.push({ path: 'b.py', size: { ...result.files[0]!.size! } });
+    return { e, v, result };
+  }
+  it.each(['package.json', 'ci.yml', 'vendor/gitlink'])(
+    'samples TypeScript alongside producer-shaped unmeasured %s',
+    (path) => {
+      const e = event('mixed');
+      const v = e.payload as DeliveredSize;
+      v.measurement.result!.files.push({ path, size: null });
+      v.measurement.result!.total.nullFiles = 1;
+      v.partial = true;
+      const report = build([e]);
+      expect(report.panels).toMatchObject([
+        { language: 'typescript', rows: [{ n: 1, medianNet: 2 }] },
+      ]);
+      expect(report.excluded).toMatchObject({ outside_measured_languages: 1, partial: 0 });
+      expect(report.excludedPanels).toEqual([]);
+    },
+  );
+  it('excludes only the language with a null file, without reading producer flags', () => {
+    const { e, v, result } = multilingual('partial');
+    result.files.push({ path: 'also.ts', size: { ...result.files[0]!.size! } });
+    result.files[0]!.size = null;
+    result.total.nullFiles = 1;
+    v.partial = true;
+    for (const partial of [true, false]) {
+      v.partial = partial;
+      const report = build([e]);
+      expect(report.panels).toMatchObject([{ language: 'python', rows: [{ n: 1, medianNet: 2 }] }]);
+      expect(report.excluded.partial).toBe(0);
+      expect(report.excludedPanels).toMatchObject([
+        { language: 'typescript', excluded: { partial: 1 } },
+      ]);
+    }
+  });
+  it('excludes only the approximate language from headline samples', () => {
+    const { e, v, result } = multilingual('approximate');
+    result.files[0]!.size!.approximate = true;
+    result.total.approximate = true;
+    v.approximate = true;
+    const report = build([e]);
+    expect(report.panels).toMatchObject([{ language: 'python', rows: [{ n: 1 }] }]);
+    expect(report.excluded.approximate).toBe(0);
+    expect(report.excludedPanels).toMatchObject([
+      { language: 'typescript', excluded: { approximate: 1 } },
+    ]);
+  });
+  it('keeps task-level precedence when no language can provide a sample', () => {
+    const { e, v, result } = multilingual('none');
+    result.files[0]!.size = null;
+    result.files[1]!.size!.approximate = true;
+    result.total.nullFiles = 1;
+    result.total.approximate = true;
+    v.partial = v.approximate = true;
+    const report = build([e]);
+    expect(report.panels).toEqual([]);
+    expect(report.excluded).toMatchObject({ partial: 1, approximate: 0 });
+    expect(report.excludedPanels).toMatchObject([
+      { language: 'python', excluded: { approximate: 1 } },
+      { language: 'typescript', excluded: { partial: 1 } },
+    ]);
+  });
+  it('counts outside-language tasks once, in the same window and provider scope as samples', () => {
+    const outside = (id: string, acceptedAt?: string, providerId = 'p') => {
+      const e = event(id, 2, acceptedAt ? { acceptedAt } : {});
+      const v = e.payload as DeliveredSize;
+      v.measurement.result!.files.push(
+        { path: 'package.json', size: null },
+        { path: 'ci.yml', size: null },
+      );
+      v.measurement.result!.total.nullFiles = 2;
+      v.partial = true;
+      v.writers![0]!.providerId = providerId;
+      return e;
+    };
+    const inside = outside('inside');
+    const report = buildDeliveredChangeSizes(
+      [
+        inside,
+        inside,
+        outside('end', '2027-02-01T00:00:00Z'),
+        outside('other', undefined, 'other'),
+      ],
+      { ...opts, cliProviderId: 'p' },
+    );
+    expect(report.excluded).toMatchObject({ outside_measured_languages: 1, partial: 0 });
+    expect(report.panels[0]!.rows[0]!.n).toBe(1);
+  });
+});
+
+it('retains task-level rejection of invalid numeric evidence across languages', () => {
+  const e = event('invalid-multilingual');
+  const result = (e.payload as DeliveredSize).measurement.result!;
+  result.files.push({ path: 'b.py', size: { ...result.files[0]!.size! } });
+  result.files[0]!.size!.net = 999;
+  const report = build([e]);
+  expect(report.panels).toEqual([]);
+  expect(report.excluded.invalid_measurement).toBe(1);
+});

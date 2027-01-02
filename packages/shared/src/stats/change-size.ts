@@ -26,6 +26,7 @@ export interface ChangeSizeRow {
   lowSample: boolean;
 }
 type Exclusion =
+  | 'outside_measured_languages'
   | 'unreadable_terminal'
   | 'no_implementation_language'
   | 'invalid_measurement'
@@ -63,6 +64,7 @@ export function buildDeliveredChangeSizes(
   options: ChangeSizeOptions,
 ) {
   const excluded: Record<Exclusion, number> = {
+    outside_measured_languages: 0,
     unreadable_terminal: 0,
     invalid_measurement: 0,
     no_implementation_language: 0,
@@ -224,6 +226,24 @@ export function buildDeliveredChangeSizes(
     }
     const writers = v.writers?.filter((w) => !['read_only', 'base_sync_fixer'].includes(w.role));
     const attribution: Attribution = writers?.length ? classify(writers) : 'unclassified';
+    const files = v.measurement.result?.files ?? v.measurement.files ?? [];
+    if (files.some((f) => !changeSizeLanguage(f.path))) excluded.outside_measured_languages++;
+    const filesByLanguage = new Map<string, typeof files>();
+    for (const f of files) {
+      const language = changeSizeLanguage(f.path);
+      if (!language) continue;
+      const group = filesByLanguage.get(language) ?? [];
+      group.push(f);
+      filesByLanguage.set(language, group);
+    }
+    const panelKey = (language: string) =>
+      JSON.stringify([language, v.counterVersion, v.runtimeVersion, v.grammarPackageVersion]);
+    const excludePanel = (language: string, reason: Exclusion) => {
+      const key = panelKey(language);
+      const counts = panelExclusions.get(key) ?? {};
+      counts[reason] = (counts[reason] ?? 0) + 1;
+      panelExclusions.set(key, counts);
+    };
     let reason: Exclusion | undefined;
     if (v.measurement.state !== 'measured' || !v.measurement.result) {
       reason = 'missing_measurement';
@@ -234,66 +254,54 @@ export function buildDeliveredChangeSizes(
       v.measurement.result.version !== v.counterVersion
     ) {
       reason = 'unsupported_version';
-    } else if (
-      v.partial ||
-      v.measurement.result.total.nullFiles > 0 ||
-      v.measurement.result.files.some((f) => f.size === null)
-    ) {
-      reason = 'partial';
-    } else if (
-      v.approximate ||
-      v.measurement.result.total.approximate ||
-      v.measurement.result.files.some((f) => f.size?.approximate)
-    ) {
-      reason = 'approximate';
-    } else if (!writers?.length) {
-      reason = 'missing_author';
     }
     if (reason) {
       excluded[reason]++;
-      const files = v.measurement.result?.files ?? v.measurement.files ?? [];
-      for (const language of new Set(
-        files.map((f) => changeSizeLanguage(f.path)).filter(Boolean),
-      )) {
-        const key = JSON.stringify([
-          language,
-          v.counterVersion,
-          v.runtimeVersion,
-          v.grammarPackageVersion,
-        ]);
-        const counts = panelExclusions.get(key) ?? {};
-        counts[reason] = (counts[reason] ?? 0) + 1;
-        panelExclusions.set(key, counts);
-      }
+      for (const language of filesByLanguage.keys()) excludePanel(language, reason);
       continue;
     }
     const languages = new Map<string, { net: number; churn: number }>();
-    let invalid = false;
-    for (const f of v.measurement.result!.files) {
-      const language = changeSizeLanguage(f.path);
-      if (!language) continue;
-      const s = f.size;
-      if (
-        !s ||
-        s.net !== s.added - s.deleted ||
-        s.churn !== s.added + s.deleted ||
-        !Number.isFinite(s.net) ||
-        !Number.isFinite(s.churn)
-      ) {
-        invalid = true;
-        break;
+    const reasons = new Set<Exclusion>(writers?.length ? [] : ['missing_author']);
+    for (const [language, group] of filesByLanguage) {
+      let languageReason: Exclusion | undefined;
+      if (group.some((f) => !('size' in f) || f.size === null)) {
+        languageReason = 'partial';
+      } else if (group.some((f) => 'size' in f && f.size?.approximate)) {
+        languageReason = 'approximate';
+      } else if (!writers?.length) {
+        languageReason = 'missing_author';
       }
-      const sum = languages.get(language) ?? { net: 0, churn: 0 };
-      sum.net += s.net;
-      sum.churn += s.churn;
-      languages.set(language, sum);
+      let net = 0;
+      let churn = 0;
+      if (!languageReason) {
+        for (const f of group) {
+          const size = 'size' in f ? f.size : null;
+          if (
+            !size ||
+            size.net !== size.added - size.deleted ||
+            size.churn !== size.added + size.deleted ||
+            !Number.isFinite(size.net) ||
+            !Number.isFinite(size.churn)
+          ) {
+            languageReason = 'invalid_measurement';
+            break;
+          }
+          net += size.net;
+          churn += size.churn;
+        }
+      }
+      if (languageReason) {
+        reasons.add(languageReason);
+        if (languageReason !== 'invalid_measurement') excludePanel(language, languageReason);
+      } else {
+        languages.set(language, { net, churn });
+      }
     }
-    if (invalid) {
-      excluded.invalid_measurement++;
-      continue;
-    }
-    if (!languages.size) {
-      excluded.no_implementation_language++;
+    if (!languages.size || reasons.has('invalid_measurement')) {
+      const taskReason = (
+        ['partial', 'approximate', 'missing_author', 'invalid_measurement'] as const
+      ).find((r) => reasons.has(r));
+      excluded[taskReason ?? 'no_implementation_language']++;
       continue;
     }
     if (attribution === 'not_recorded' || attribution === 'unclassified') excluded[attribution]++;
