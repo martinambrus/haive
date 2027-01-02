@@ -66,6 +66,7 @@ function context(repo: string): { ctx: StepContext; writes: unknown[] } {
     logger: { info: vi.fn(), warn: vi.fn() },
     db: {
       select: () => chain,
+      insert: () => ({ values: async () => {} }),
       query: {
         users: { findFirst: async () => null },
         tasks: { findFirst: async () => ({ repositoryId: null, changedPaths: [] }) },

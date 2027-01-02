@@ -296,7 +296,8 @@ it('refreshes only parent entries beside a staged removal, another version and a
   expect(result.code).toBe(0);
   expect(await git(repo, ['ls-files', '-u'])).toBe(stages);
   const staged = await git(repo, ['ls-files', '-s', '--', ...files]);
-  await refreshGitPreviewIndex(repo, preview);
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  await refreshGitPreviewIndex(repo, preview, head);
   expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
   expect(await git(repo, ['ls-files', '-s', '--', ...files])).toBe(staged);
 });
@@ -309,7 +310,8 @@ it('refuses to refresh the reviewed index during an open merge', async () => {
   await git(repo, ['reset', '--quiet', preview.head, '--', 'a.txt']);
   await safeFs.writeFileNoFollow(repo, '.git/MERGE_HEAD', preview.head + '\n');
   const index = await git(repo, ['ls-files', '-s']);
-  await expect(refreshGitPreviewIndex(repo, preview)).rejects.toThrow(
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  await expect(refreshGitPreviewIndex(repo, preview, head)).rejects.toThrow(
     /finish or abort the open merge/i,
   );
   expect(await git(repo, ['ls-files', '-s'])).toBe(index);

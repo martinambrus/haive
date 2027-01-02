@@ -1,4 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { schema } from '@haive/database';
+import { extractFormDefaults } from '@haive/shared';
+import * as gitExec from '../../../repo/git-exec.js';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { gateContext, git } from '../../../../test/support/nested-repo.js';
@@ -29,13 +32,26 @@ async function setup() {
   return { repo, ctx: gateContext(repo), detected: { ...data, workspacePath: repo } };
 }
 
-const finish = (ctx: ReturnType<typeof gateContext>, detected: RunAppReadyDetect, push = false) =>
+const finish = (ctx: ReturnType<typeof gateContext>, detected: RunAppReadyDetect) =>
   runAppReadyStep.apply(ctx, {
     detected,
-    formValues: { commit: true, push },
+    formValues: { commit: true },
     iteration: 0,
     previousIterations: [],
   });
+
+// A reset leaves the task events but no preview, schema or answers on the step.
+async function retry(ctx: ReturnType<typeof gateContext>) {
+  const detected = await runAppReadyStep.detect!(ctx);
+  const form = runAppReadyStep.form!(ctx, detected)!;
+  const result = await runAppReadyStep.apply(ctx, {
+    detected,
+    formValues: extractFormDefaults(form),
+    iteration: 0,
+    previousIterations: [],
+  });
+  return { form, result };
+}
 
 const refreshFailure = 'The reviewed commit landed, but its index could not be refreshed';
 
@@ -49,29 +65,30 @@ async function landWithLockedIndex() {
   const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim();
   expect(await git(repo, ['show', 'HEAD:a.txt'])).toBe('reviewed\n');
   expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
-  return { repo, ctx, detected, sha };
+  return { repo, ctx, sha };
 }
 
 it('Retry repairs the reviewed index entries after a failed refresh without recommitting', async () => {
-  const { repo, ctx, detected, sha } = await landWithLockedIndex();
+  const { repo, ctx, sha } = await landWithLockedIndex();
   await removeNoFollow(repo, '.git/index.lock');
-  expect(await finish(ctx, detected)).toMatchObject({ committed: true, commitSha: sha });
+  const { form, result } = await retry(ctx);
+  expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
+  expect(result).toMatchObject({ committed: true, commitSha: sha });
+  expect(form.description).toContain(sha);
+  expect(form.fields.map((field) => field.id)).not.toContain('commit');
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
-  expect(await git(repo, ['show', ':a.txt'])).toBe(await git(repo, ['show', 'HEAD:a.txt']));
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('later.txt\n');
 });
 
 it('Retry fails again before put-back or push while the index is still locked', async () => {
-  const { repo, ctx, detected, sha } = await landWithLockedIndex();
+  const { repo, ctx, sha } = await landWithLockedIndex();
   const putBack = vi.spyOn(branchRevert, 'putBackProjections').mockResolvedValue([]);
   const push = vi.spyOn(gitPush, 'pushBranch').mockResolvedValue({
     pushed: true,
     remote: 'origin',
     branch: 'main',
   });
-  await expect(
-    finish(ctx, { ...detected, hasOrigin: true, baseBranch: 'base' }, true),
-  ).rejects.toThrow(refreshFailure);
+  await expect(runAppReadyStep.detect!(ctx)).rejects.toThrow(refreshFailure);
   expect(putBack).not.toHaveBeenCalled();
   expect(push).not.toHaveBeenCalled();
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
@@ -87,13 +104,16 @@ it('Retry repairs the reviewed index beneath a recorded projection put-back', as
   const tip = (await git(repo, ['rev-parse', 'HEAD'])).trim();
   const mergeBase = detected.commitPreview!.head;
   const payload = { branch: 'main', commit: tip, preRevertSha: commitSha, mergeBase };
-  vi.spyOn(ctx.db, 'select').mockReturnValue({
-    from: () => ({ where: () => ({ orderBy: async () => [{ payload }] }) }),
-  } as never);
+  await ctx.db.insert(schema.taskEvents).values({
+    taskId: ctx.taskId,
+    taskStepId: ctx.taskStepId,
+    eventType: branchRevert.PROJECTIONS_PUT_BACK_EVENT,
+    payload,
+  });
   // Recreate a stale reviewed entry while leaving the projection at the newer tip.
   await git(repo, ['reset', '--quiet', mergeBase, '--', 'a.txt']);
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('a.txt\n');
-  expect(await finish(ctx, detected)).toMatchObject({ committed: true, commitSha });
+  expect((await retry(ctx)).result).toMatchObject({ committed: true, commitSha });
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(tip);
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('');
 });
@@ -101,10 +121,74 @@ it('Retry repairs the reviewed index beneath a recorded projection put-back', as
 it('Retry leaves the index and HEAD unchanged after a successful refresh', async () => {
   const { repo, ctx, detected } = await setup();
   const { commitSha } = await finish(ctx, detected);
+  await git(repo, ['rm', '--cached', 'a.txt']);
   await writeFileNoFollow(repo, 'later.txt', 'unreviewed\n');
   await git(repo, ['add', '--', 'later.txt']);
   const index = await git(repo, ['ls-files', '-s']);
-  expect(await finish(ctx, detected)).toMatchObject({ committed: true, commitSha });
+  expect((await retry(ctx)).result).toMatchObject({ committed: true, commitSha });
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(commitSha);
   expect(await git(repo, ['ls-files', '-s'])).toBe(index);
+});
+
+it('recovers on a blank worker restart immediately after update-ref', async () => {
+  const { repo, ctx, detected } = await setup();
+  const real = gitExec.gitRun;
+  const fault = vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    const result = await real(...args);
+    if (args[1][0] === 'update-ref' && result.code === 0) throw new Error('worker stopped');
+    return result;
+  });
+  await expect(finish(ctx, detected)).rejects.toThrow('worker stopped');
+  fault.mockRestore();
+  const sha = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
+  const restarted = { ...gateContext(repo), db: ctx.db };
+  expect((await retry(restarted)).result).toMatchObject({ committed: true, commitSha: sha });
+  expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('');
+});
+
+it('does not move the ref if the commit event cannot be saved', async () => {
+  const { repo, ctx, detected } = await setup();
+  vi.spyOn(ctx.db, 'insert').mockImplementation(() => {
+    throw new Error('event unavailable');
+  });
+  await expect(finish(ctx, detected)).rejects.toThrow('event unavailable');
+  expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(detected.commitPreview!.head);
+});
+
+it.each(['branch', 'tip', 'commit with the same parent and tree'] as const)(
+  'does not repair on another %s',
+  async (change) => {
+    const { repo, ctx, sha } = await landWithLockedIndex();
+    await removeNoFollow(repo, '.git/index.lock');
+    if (change === 'branch') {
+      await git(repo, ['branch', 'other']);
+      await git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
+    } else if (change === 'tip') {
+      await git(repo, ['commit', '--allow-empty', '--only', '-qm', 'foreign']);
+    } else {
+      const other = await git(repo, ['commit-tree', 'HEAD^{tree}', '-p', 'HEAD^', '-m', 'foreign']);
+      await git(repo, ['update-ref', 'HEAD', other.trim(), sha]);
+    }
+    const index = await git(repo, ['ls-files', '-s']);
+    const { form, result } = await retry(ctx);
+    expect(result).toMatchObject({ committed: false, commitSha: null });
+    expect(form.description).not.toContain(sha);
+    expect(await git(repo, ['ls-files', '-s'])).toBe(index);
+  },
+);
+
+it('stops recovery if HEAD advances during the index comparison', async () => {
+  const { repo, ctx } = await landWithLockedIndex();
+  await removeNoFollow(repo, '.git/index.lock');
+  const real = gitExec.gitRun;
+  vi.spyOn(gitExec, 'gitRun').mockImplementation(async (...args) => {
+    const result = await real(...args);
+    if (args[1][0] === 'diff-index') {
+      await git(repo, ['commit', '--allow-empty', '--only', '-qm', 'foreign']);
+    }
+    return result;
+  });
+  await expect(runAppReadyStep.detect!(ctx)).rejects.toThrow(refreshFailure);
+  expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
 });

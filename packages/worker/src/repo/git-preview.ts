@@ -201,6 +201,7 @@ export async function commitGitPreview(
   preview: GitPreview,
   message: string,
   identity: Record<string, string>,
+  beforeMove?: (commit: string) => Promise<void>,
 ): Promise<boolean> {
   if (!preview.paths.length) return false;
   // `commit-tree` and `update-ref` run no git check of their own, so an operation is refused here.
@@ -217,6 +218,9 @@ export async function commitGitPreview(
   );
   if (made.code !== 0)
     throw new ToolOutputError(`git preview commit failed: ${made.stderr || made.stdout}`);
+  const commit = made.stdout.trim();
+  // A worker can die as soon as the ref moves, before it can record the result.
+  await beforeMove?.(commit);
   // Git has no atomic HEAD + named-ref CAS. The parent CAS protects the previewed branch;
   // the second HEAD check below stops an intervening switch from resetting the new index.
   await assertGitPreviewBranch(cwd, preview);
@@ -226,7 +230,7 @@ export async function commitGitPreview(
     '-m',
     `commit: ${subject}`,
     preview.ref,
-    made.stdout.trim(),
+    commit,
     preview.head,
   ]);
   if (moved.code !== 0) {
@@ -242,12 +246,16 @@ export async function commitGitPreview(
       `git update-ref failed: ${moved.stderr || moved.stdout || `exit ${moved.code}`}`,
     );
   }
-  await refreshGitPreviewIndex(cwd, preview);
+  await refreshGitPreviewIndex(cwd, preview, commit);
   return true;
 }
 
 /** Retry can find the commit even when the original index reset failed. */
-export async function refreshGitPreviewIndex(cwd: string, preview: GitPreview): Promise<void> {
+export async function refreshGitPreviewIndex(
+  cwd: string,
+  preview: GitPreview,
+  expectedTip: string,
+): Promise<void> {
   // An empty path list would select the whole-index form of reset.
   if (!preview.paths.length) return;
   const open = await openGitOperation(cwd);
@@ -283,7 +291,11 @@ export async function refreshGitPreviewIndex(cwd: string, preview: GitPreview): 
     for (let p = entry; p && p !== '.'; p = path.posix.dirname(p)) moved.add(p);
   }
   const pending = preview.paths.filter((p) => !moved.has(p));
+  // A branch can advance while we check the operation state and the index.
+  const tip = await gitRun(cwd, ['rev-parse', '--verify', 'HEAD']);
   await assertGitPreviewBranch(cwd, preview, true);
+  if (tip.code !== 0) throw new ToolOutputError(`${failure}: ${tip.stderr || tip.stdout}`);
+  if (tip.stdout.trim() !== expectedTip) throw new Error(`${failure} because HEAD changed.`);
   if (!pending.length) return;
   const restore = await gitRun(cwd, [
     'reset',

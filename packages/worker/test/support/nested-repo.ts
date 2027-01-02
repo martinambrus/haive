@@ -1,6 +1,7 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { schema } from '@haive/database';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
@@ -34,6 +35,7 @@ export async function repoFixture() {
 /** With `baseBranch`, the worktree-setup read answers a row recording it. */
 export function gateContext(repo: string, baseBranch?: string): StepContext {
   const dialect = new PgDialect();
+  const events: (typeof schema.taskEvents.$inferInsert)[] = [];
   let asked: unknown[] = [];
   const chain: Record<string, unknown> = {};
   Object.assign(chain, {
@@ -48,7 +50,10 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
       baseBranch && asked.includes('01-worktree-setup')
         ? [{ output: { worktreePath: repo, baseBranch } }]
         : [],
-    then: (resolve: (v: unknown) => unknown) => Promise.resolve([]).then(resolve),
+    then: (resolve: (v: unknown) => unknown) =>
+      Promise.resolve(
+        events.filter((e) => asked.includes(e.taskId) && asked.includes(e.eventType)),
+      ).then(resolve),
   });
   return {
     repoPath: repo,
@@ -60,7 +65,20 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
     throwIfCancelled() {},
     db: {
       select: () => chain,
+      insert: (table: unknown) => ({
+        values: async (event: typeof schema.taskEvents.$inferInsert) => {
+          if (table === schema.taskEvents) events.push(structuredClone(event));
+        },
+      }),
       query: {
+        taskEvents: {
+          findFirst: async ({ where }: { where: SQL }) => {
+            const { params } = dialect.sqlToQuery(where);
+            return events.findLast((e) =>
+              [e.taskId, e.taskStepId, e.eventType].every((v) => params.includes(v)),
+            );
+          },
+        },
         tasks: { findFirst: async () => ({ repositoryId: null, changedPaths: [] }) },
         users: { findFirst: async () => undefined },
       },

@@ -66,7 +66,9 @@ const readTask = vi.fn(async () => ({ exposeDbPort: false }));
 const ctx = {
   taskId: 'task-1',
   workspacePath: '/repos/u/r',
-  db: { query: { tasks: { findFirst: readTask } } },
+  db: {
+    query: { tasks: { findFirst: readTask }, taskEvents: { findFirst: async () => undefined } },
+  },
   logger: { info: vi.fn(), warn },
 } as unknown as AppSessionDetectContext;
 

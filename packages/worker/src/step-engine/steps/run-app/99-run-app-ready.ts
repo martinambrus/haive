@@ -1,5 +1,5 @@
 import { ToolOutputError, withToolOutput } from '../../../tool-output-error.js';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import type { FormSchema } from '@haive/shared';
 import { CONFIG_KEYS, configService } from '@haive/shared';
@@ -73,6 +73,55 @@ export interface AppSessionDetectContext extends StepContext {
   previousBrowserAvailable?: boolean;
 }
 
+const SESSION_COMMIT_EVENT = 'step.app_session_commit';
+
+interface SessionCommit extends GitPreview {
+  commit: string;
+}
+
+// A reset clears both the form and the apply receipt. The event predates the ref move,
+// so it proves intent only. A lost compare-and-swap must never authorize an index write.
+async function sessionCommitTip(
+  ctx: StepContext,
+  workspace: string,
+  branch: string | null,
+  recorded: SessionCommit,
+): Promise<string | null> {
+  if (!(await gitPreviewBranchMatches(workspace, recorded, false))) return null;
+  const head = await gitRun(workspace, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+  if (head.code === 1) return null;
+  if (head.code !== 0)
+    throw new ToolOutputError(`git preview HEAD read failed: ${head.stderr || head.stdout}`);
+  const tip = head.stdout.trim();
+  if (tip !== recorded.commit) {
+    if (!branch || (await commitBeforeProjectionPutBack(ctx, branch, tip)) !== recorded.commit)
+      return null;
+  }
+  return (await gitPreviewWasCommitted(workspace, recorded, recorded.commit)) ? tip : null;
+}
+
+async function recoverSessionCommit(
+  ctx: StepContext,
+  workspace: string,
+  branch: string | null,
+): Promise<SessionCommit | undefined> {
+  const event = await ctx.db.query.taskEvents.findFirst({
+    where: and(
+      eq(schema.taskEvents.taskId, ctx.taskId),
+      eq(schema.taskEvents.taskStepId, ctx.taskStepId),
+      eq(schema.taskEvents.eventType, SESSION_COMMIT_EVENT),
+    ),
+    orderBy: desc(schema.taskEvents.createdAt),
+    columns: { payload: true },
+  });
+  const recorded = event?.payload as SessionCommit | undefined;
+  if (!recorded) return;
+  const tip = await sessionCommitTip(ctx, workspace, branch, recorded);
+  if (!tip) return;
+  await refreshGitPreviewIndex(workspace, recorded, tip);
+  return recorded;
+}
+
 export interface RunAppReadyDetect {
   /** Runtime mode + URL the app is serving on (resolved via ensureAppServing). */
   mode: 'ddev' | 'app-runner' | 'host' | 'none';
@@ -107,6 +156,8 @@ export interface RunAppReadyDetect {
   diffArtifactPath: string | null;
   /** Absent on older parked forms or when the preview could not be read safely. */
   commitPreview?: GitPreview | null;
+  /** A fresh Finish form must never offer to commit the same session twice. */
+  landedCommit?: SessionCommit;
   /** Optional for forms parked before preview availability was recorded. */
   commitPreviewError?: string | null;
   changedFileCount: number;
@@ -265,6 +316,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     let diffArtifactPath: string | null = null;
     let changedFileCount = 0;
     let commitPreview: GitPreview | null = null;
+    let landedCommit: SessionCommit | undefined;
     let commitPreviewError: string | null = null;
     if (hasGit) {
       const current = await readCheckoutBranch(workspacePath);
@@ -285,6 +337,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           'run-app-ready: origin remote unreadable; push not offered',
         );
       }
+      // Recovery must fail the step if the index is still stale, even though the viewer is optional.
+      landedCommit = await recoverSessionCommit(ctx, workspacePath, branch);
       // Never fail the gate on a diff-build error — the viewer is simply hidden.
       try {
         const status = await gitRun(workspacePath, [
@@ -366,6 +420,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       dirtyFiles,
       diffArtifactPath,
       commitPreview,
+      landedCommit,
       commitPreviewError,
       changedFileCount,
       baseBranch: worktreeOutput?.baseBranch ?? null,
@@ -396,15 +451,26 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
                     : 'Browse or test it in the panels below, or edit it from the Terminal tab — your edits are live in the running app.',
                 ]),
             '',
-            'When you are done, finish to tear down the environment. Optionally commit your',
-            'session edits back to this task’s branch first.',
+            detected.landedCommit
+              ? 'When you are done, finish to tear down the environment.'
+              : 'When you are done, finish to tear down the environment. Optionally commit your session edits back to this task’s branch first.',
           ];
-    lines.push(
-      '',
-      'Only the edits shown below are committed. If they change, review the refreshed preview and finish again.',
-    );
+    if (detected.landedCommit) {
+      lines.push(
+        '',
+        `Your reviewed session edits were already committed as ${detected.landedCommit.commit}.`,
+        detected.baseBranch
+          ? 'Finishing discards any remaining uncommitted edits in the task worktree.'
+          : 'Finishing leaves any remaining edits uncommitted.',
+      );
+    } else {
+      lines.push(
+        '',
+        'Only the edits shown below are committed. If they change, review the refreshed preview and finish again.',
+      );
+    }
     const fields: FormSchema['fields'] =
-      !detected.hasGit || detected.commitPreview
+      !detected.landedCommit && (!detected.hasGit || detected.commitPreview)
         ? [
             {
               type: 'checkbox',
@@ -421,7 +487,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
             },
           ]
         : [];
-    if (detected.hasGit && !detected.commitPreview) {
+    if (detected.hasGit && !detected.commitPreview && !detected.landedCommit) {
       fields.push({
         type: 'note',
         id: 'commitPreviewUnavailable',
@@ -474,7 +540,8 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     };
     const detected = args.detected;
 
-    if ((!values.commit && !values.push) || !detected.hasGit) {
+    const recovered = detected.landedCommit;
+    if ((!recovered && !values.commit && !values.push) || !detected.hasGit) {
       return {
         finished: true,
         committed: false,
@@ -485,11 +552,15 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     }
 
     const workspace = detected.workspacePath;
-    let nothing = true;
-    let committedPreviewSha: string | null = null;
+    const reviewed = recovered ?? (values.commit ? detected.commitPreview : null);
+    let commitSha: string | null = null;
     // A push can publish commits already on the branch. Leaving commit unticked
     // must keep the user's index and uncommitted session edits untouched.
-    if (values.commit) {
+    if (recovered) {
+      if (!(await sessionCommitTip(ctx, workspace, detected.branch, recovered)))
+        reopenChangedPreview();
+      commitSha = recovered.commit;
+    } else if (values.commit) {
       const status = await gitRun(workspace, [
         '--no-optional-locks',
         'status',
@@ -514,7 +585,6 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           { notice: true },
         );
       }
-      let alreadyCommitted = false;
       // Let the runner sanitize read failures while it still has the original error.
       // Rebuild against the reviewed parent, including deletions already committed.
       // This also ignores the projection-only tree changes put-back may have made.
@@ -532,42 +602,48 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         throw err;
       }
       if (current.head !== preview.head && current.ref === preview.ref) {
-        alreadyCommitted = await gitPreviewWasCommitted(workspace, preview, current.head);
-        if (alreadyCommitted) committedPreviewSha = current.head;
-        if (!alreadyCommitted && detected.branch) {
+        if (await gitPreviewWasCommitted(workspace, preview, current.head)) {
+          commitSha = current.head;
+        } else if (detected.branch) {
           const beforePutBack = await commitBeforeProjectionPutBack(
             ctx,
             detected.branch,
             current.head,
           );
-          alreadyCommitted =
-            beforePutBack !== null &&
-            (await gitPreviewWasCommitted(workspace, preview, beforePutBack));
-          if (alreadyCommitted) committedPreviewSha = beforePutBack;
+          if (beforePutBack && (await gitPreviewWasCommitted(workspace, preview, beforePutBack)))
+            commitSha = beforePutBack;
         }
       }
       if (
-        (current.head !== preview.head && !alreadyCommitted) ||
+        (current.head !== preview.head && !commitSha) ||
         current.ref !== preview.ref ||
         current.tree !== preview.tree
       ) {
         reopenChangedPreview();
       }
-      if (alreadyCommitted) {
-        await refreshGitPreviewIndex(workspace, preview);
-        nothing = false;
+      if (commitSha) {
+        await refreshGitPreviewIndex(workspace, preview, current.head);
       } else {
         const message = (values.commitMessage ?? '').trim() || 'chore: run-app session edits';
         const userEnv = await resolveGitEnv(ctx.db, { userId: ctx.userId, taskId: ctx.taskId });
         const commitEnv = Object.keys(userEnv).length > 0 ? userEnv : FALLBACK_GIT_IDENTITY;
-        nothing = !(await commitGitPreview(workspace, preview, message, commitEnv));
+        await commitGitPreview(workspace, preview, message, commitEnv, async (commit) => {
+          await ctx.db.insert(schema.taskEvents).values({
+            taskId: ctx.taskId,
+            taskStepId: ctx.taskStepId,
+            eventType: SESSION_COMMIT_EVENT,
+            payload: { ...preview, commit },
+          });
+          commitSha = commit;
+        });
       }
     }
-    const commitNote = values.commit
-      ? nothing
+    const committed = commitSha !== null;
+    const commitNote = committed
+      ? 'committed'
+      : values.commit
         ? 'nothing to commit'
-        : 'committed'
-      : 'finished without committing';
+        : 'finished without committing';
     const pushTo =
       values.push && detected.hasOrigin ? await recordedBranch(workspace, detected.branch) : null;
     if (values.push && detected.hasOrigin && !pushTo) {
@@ -576,7 +652,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       ]);
     }
     // With a push asked for, a Retry after a failed put-back finds its commit made and still pushes.
-    if (nothing && !pushTo) {
+    if (!committed && !pushTo) {
       return {
         finished: true,
         committed: false,
@@ -585,8 +661,6 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         message: commitNote,
       };
     }
-    const shaRes = nothing ? null : await gitRun(workspace, ['rev-parse', 'HEAD']);
-    const commitSha = committedPreviewSha ?? (shaRes?.code === 0 ? shaRes.stdout.trim() : null);
 
     // Optional best-effort push: existing commits are safe on the branch, so a
     // push failure must never block teardown. Uses the repo's bound credential.
@@ -596,8 +670,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       // Not best effort: a put-back that fails fails the step, and its Retry finishes it.
       if (detected.baseBranch) {
         const target = await recordedBranch(workspace, detected.baseBranch);
-        if (values.commit && detected.commitPreview)
-          await assertGitPreviewBranch(workspace, detected.commitPreview, !nothing);
+        if (reviewed) await assertGitPreviewBranch(workspace, reviewed, committed);
         await warnStep(
           ctx,
           await putBackProjections({ ctx, worktree: workspace, branch: pushTo, target }),
@@ -614,15 +687,9 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
               columns: { credentialsSecretId: true, remoteUrl: true },
             })
           : null;
-        if (
-          values.commit &&
-          detected.commitPreview &&
-          !(await gitPreviewBranchMatches(workspace, detected.commitPreview, !nothing))
-        ) {
+        if (reviewed && !(await gitPreviewBranchMatches(workspace, reviewed, committed))) {
           // The session finishes here, so there is no Retry and any put-back has already run.
-          const landed = nothing
-            ? ''
-            : `The reviewed commit landed on ${detected.commitPreview.ref}. `;
+          const landed = !committed ? '' : `The reviewed commit landed on ${reviewed.ref}. `;
           const checked = detected.baseBranch ? ' after projection put-back' : '';
           pushNote = ` (${landed}The checked-out branch changed. The push was skipped${checked}.)`;
           ctx.logger.warn({ taskId: ctx.taskId }, 'run-app-ready: branch changed before push');
@@ -647,10 +714,10 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       }
     }
 
-    ctx.logger.info({ committed: !nothing, commitSha, pushed }, 'run-app session finished');
+    ctx.logger.info({ committed, commitSha, pushed }, 'run-app session finished');
     return {
       finished: true,
-      committed: !nothing,
+      committed,
       commitSha,
       pushed,
       message: `${commitNote}${pushed ? ' and pushed' : ''}${pushNote}`,
