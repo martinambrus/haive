@@ -51,7 +51,15 @@ it('scopes batched events by owner, repository and task class without premature 
   expect(res.status).toBe(200);
   const q = queries.find((q) => q.table === schema.taskEvents)!;
   const rendered = new PgDialect().sqlToQuery(q.where!);
-  expect(rendered.params).toEqual(expect.arrayContaining([owner, repo]));
+  expect(rendered.params).toEqual(
+    expect.arrayContaining([
+      owner,
+      repo,
+      'change_size.delivered',
+      'change_size.delivery_invalidated',
+      'change_size.delivery_reverted',
+    ]),
+  );
   expect(rendered.sql).toContain('"tasks"."type"');
   expect(rendered.sql).not.toContain('"created_at"');
   expect(rendered.sql).not.toContain('"cli_invocations"');
