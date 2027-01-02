@@ -1003,7 +1003,7 @@ listing is unknown, or no-change directory discard fails, since merge-directory 
 on those checks. Retaining a backup after recording a restore refusal counts as a
 successful check. The existing Cancel re-drive is capped at three, as described above; resource
 section failures normally do not consume that recovery path. Terminal reap exhaustion is an
-exception: on Cancel it defers the whole resource section to that capped re-drive: merge
+exception, as is failed editor or app/DDEV runner teardown: on Cancel it defers the whole resource section to that capped re-drive: merge
 reports and claim release, plan-merge discard, task-end re-sync, scratch and no-change directory
 cleanup, and worktree removal. Model unloads and KB cleanup still run, then Cancel rethrows
 before its finish marker so the re-drive repeats the teardown. A checkout rebuild is refused

@@ -1589,6 +1589,12 @@ async function cleanupTaskContainers(
   taskId: string,
   reason: 'completed' | 'failed' | 'cancelled',
 ): Promise<void> {
+  let teardownFailure:
+    | {
+        error: unknown;
+        reason: 'editor_teardown_failed' | 'runner_teardown_failed' | 'terminal_reap_failed';
+      }
+    | undefined;
   if (reason === 'cancelled') {
     try {
       const [replays, others] = await Promise.all([
@@ -1635,6 +1641,7 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-ddev-runners failed');
+      teardownFailure ??= { error: err, reason: 'runner_teardown_failed' };
     }
     // Only once the runners are confirmed gone: one left behind may still be writing a snapshot.
     if (runnersRemoved) {
@@ -1658,12 +1665,13 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-app-runners failed');
+      teardownFailure ??= { error: err, reason: 'runner_teardown_failed' };
     }
     // Per-task browser IDE (code-server). Keep on 'failed' like the runtimes so the
     // user can still inspect/edit after a failure; tear down (container + per-task
     // user-data volume) and drop the session entry on a definitive end.
     try {
-      const killedIde = await killTaskIdeContainers(taskId, db);
+      const killedIde = await killTaskIdeContainers(taskId, db, { requireRemoval: true });
       await getRedis()
         .del(ideSessionKey(taskId))
         .catch(() => undefined);
@@ -1675,6 +1683,7 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-ide-containers failed');
+      teardownFailure ??= { error: err, reason: 'editor_teardown_failed' };
     }
   }
 
@@ -1782,14 +1791,18 @@ async function cleanupTaskContainers(
     }
   } catch (err) {
     logger.warn({ err, taskId, reason }, 'cleanup-terminal-sessions failed; keeping worktree');
-    if (reason === 'cancelled') throw err;
+    teardownFailure ??= { error: err, reason: 'terminal_reap_failed' };
+  }
+
+  if (teardownFailure) {
+    if (reason === 'cancelled') throw teardownFailure.error;
     if (reason === 'completed') {
       // Completion has no teardown redrive. Activity exposes a structural retained-tree event.
       try {
         const decision = await completionWorktreeCleanup(db, taskId);
         if (decision.removeWorktree && decision.worktreePath)
           await appendEvent(db, taskId, null, 'worktree.cleanup_deferred', {
-            reason: 'terminal_reap_failed',
+            reason: teardownFailure.reason,
             taskEndReason: reason,
             worktreePath: decision.worktreePath,
           });
