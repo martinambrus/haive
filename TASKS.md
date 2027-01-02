@@ -198,9 +198,11 @@ status: open [parked: diminishing returns] 2027-01-02 by TASKS_01 (PRE-EXISTING 
 
 ### T1109 · FNF[checkout-rebuild-journal]: checkout rebuild and the project-state journal, T1083 leftovers
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress · kind: fix · found: T1083 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in review #2042 (items 1-2; item 3 waits for the owner's decision in the morning Q&A) · kind: fix · found: T1083 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
 
 The three items of T1083's `Leftovers (parked audit)` paragraph: an explicit "Rebuild checkout" refuses a current-checkout intent when git cannot read `.git` (consequential); `gitOperationInProgress` throws outside the recovery `try` (`project-state/refresh.ts` ~:126; minor); intents stranded by the old ordinary rebuild have no repair path but an onboarding reset (`set-aside.ts` ~:785, `routes/repos.ts` ~:3752; consequential for affected installs).
+
+Progress 2027-01-02T06:52Z: PR #2042. Leftovers, both PRE-EXISTING: a legacy stranded write intent blocks a usable replacement checkout (fast-forward refuses while any intent exists, `project-state/set-aside.ts` ~:144-157 and ~:784-785; replay holds on missing images, `write.ts` ~:1370-1383; `recover-checkout` refuses a repository with no repair code, `api/src/routes/repos.ts` ~:3987-3993), consequential, same area as item 3 and decided with it; `watchCheckout` converts only moved and plan-held errors, so `GitOperationUnreadableError` from recovery escapes instead of answering held (`project-state/watch.ts` ~:77-79, ~:157), minor.
 
 ### T1110 · FNF[plan-ordering-guard]: plan ordering guard, T1072 leftovers
 
@@ -210,7 +212,7 @@ The four items of T1072's `Leftovers (parked audit)` paragraph: a failed orderin
 
 ### T1111 · FNF[scanfences-remainder]: hand-rolled fence readers left after T1088
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in progress (progress 2027-01-02T06:46Z: converting the agent-output salvage readers to `scanFences` broke tolerant parsing, so they stay as they were and say why in the docs; only `firstH1` is converted; the quoted-example case is T1114; third, narrow review running) · kind: fix · found: T1088 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T05:59Z · in review #2041 (2027-01-02T06:52Z: converting the agent-output salvage readers to `scanFences` broke tolerant parsing, so they stay as they were and the docs say why; only `firstH1` is converted; the quoted-example case is T1114) · kind: fix · found: T1088 parked audit, handed to TASKS_01 by TASKS_02 2027-01-02
 
 The fence items of T1088's `Leftovers (parked audit)` paragraph (AGENTS.md: every fence goes through `scanFences`): `conversationalReply` (`_plan-prompt.ts` ~:271); `_fenced-json.ts` salvage taking a JSON example inside a `~~~~md` block; JSON salvage in `sub-agent-runner.ts` ~:252, `06_5-agent-discovery.ts` ~:915, `09_5-skill-generation.ts` ~:515; own pairing in `_citation-scrub.ts` ~:210, `_frontmatter.ts` ~:54, `cli-rules.ts` ~:155. `08-knowledge-acquisition.ts` waits for TASKS_02's PR #2025.
 
