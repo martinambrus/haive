@@ -253,13 +253,16 @@ An event write failure stops the move. A failed ref move can leave an event, so 
 alone never proves that a commit landed.
 
 Step Retry, task Retry and worker recovery can clear the preview and answers. Before building
-another preview, detect checks the event for this step against the checked-out ref and HEAD.
+another preview, detect reads this step's 20 newest such events, newest first, and takes the
+first that matches the checked-out ref and HEAD (a failed attempt leaves an event of its own).
 HEAD must be the exact commit with the recorded parent and tree, or the exact projection
 put-back recorded directly above it. A match finishes any pending index refresh and shows the original
 commit SHA in a note field. The note keeps the form parked under auto-continue even when
-there is no origin and therefore no Push field. If an empty worktree preview gains edits,
-Finish reopens it. Commit saves the displayed edits on top of the preview's parent. Otherwise
-Finish rechecks the match and records `committed: true` with the recovered SHA.
+there is no origin and therefore no Push field. The recovered form offers Commit only when the
+fresh preview has changed paths; a ticked Commit saves the displayed edits on top of the landed
+commit. If the preview was empty when the form was built and the worktree gained edits since,
+Finish reopens the form with them. With Commit unticked and nothing new, Finish rechecks the
+match and records `committed: true` with the recovered SHA.
 Selecting Push again resumes any unfinished put-back before pushing. A push failure remains
 a best-effort note. With the original form still present, apply also recognises a landed
 preview by parent and tree and rechecks the reviewed bytes.
