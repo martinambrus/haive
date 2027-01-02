@@ -403,6 +403,8 @@ async function executeKernelBody(
   };
   if (input.supervision || input.limits.deadline)
     signal?.addEventListener('abort', stopInput, { once: true });
+  // Docker can accept bytes into its local pipe before the container or its CLI starts.
+  let stdinWritten = false;
   let result: CliExecutionResult;
   try {
     result = await runtime.spawner(
@@ -415,7 +417,7 @@ async function executeKernelBody(
         (mergedSpec.stdinInitial || mergedSpec.stdinPrompt !== undefined)
           ? {
               onLifecycle(event) {
-                if (event.type === 'stdin-written') input.promptHandoff?.('stdin-written');
+                if (event.type === 'stdin-written') stdinWritten = true;
               },
             }
           : {}),
@@ -473,7 +475,13 @@ async function executeKernelBody(
       }
     }
   }
-  if (!appServer && result.exitCode === DOCKER_RUN_FAILED_EXIT) input.promptNotSent?.();
+  const containerNeverStarted = [DOCKER_RUN_FAILED_EXIT, 97, CODEX_MCP_PRELUDE_FAILED].includes(
+    result.exitCode!,
+  );
+  if (!appServer) {
+    if (containerNeverStarted) input.promptNotSent?.();
+    else if (stdinWritten) input.promptHandoff?.('stdin-written');
+  }
   if (result.transportPolicy) holder.record = result.transportPolicy;
   // Explicit null means whole-log extraction was incomplete: do not fall back to a partial tail.
   const identityLog =
@@ -538,9 +546,6 @@ async function executeKernelBody(
         isCliPreemptionFailure({ errorMessage: result.error ?? null }));
     // A container Docker never started says nothing about codex either — the probe reads that exit
     // the same way — so a daemon hiccup cannot cost the task its steering.
-    const containerNeverStarted = [DOCKER_RUN_FAILED_EXIT, 97, CODEX_MCP_PRELUDE_FAILED].includes(
-      result.exitCode!,
-    );
     const reported =
       stoppedByHaive || containerNeverStarted ? null : appServer.getTransportFailure();
     // A binary that exits before answering `initialize` says why only on stderr.

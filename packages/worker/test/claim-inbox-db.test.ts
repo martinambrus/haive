@@ -191,6 +191,28 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
     });
   });
 
+  it.each([125, 97, 98])(
+    'refunds a failed start (%i) without spending a replay',
+    async (exitCode) => {
+      const f = await fixture();
+      const run = await f.insert(await f.peek());
+      await db
+        .update(schema.cliInvocations)
+        .set({ startedAt: new Date() })
+        .where(eq(schema.cliInvocations.id, run.id));
+      const input = claimDelivery(db, run)!;
+      await input.beforePromptStart();
+      input.promptNotSent();
+      await input.flush();
+      await db
+        .update(schema.cliInvocations)
+        .set({ endedAt: new Date(), exitCode })
+        .where(eq(schema.cliInvocations.id, run.id));
+      expect(await f.peek()).toHaveLength(1);
+      expect(await f.delivery()).toMatchObject({ state: 'prompt_pending', replayedAt: null });
+    },
+  );
+
   it('survives a crash after the handoff write but before invocation completion', async () => {
     const f = await fixture();
     const run = await f.insert(await f.peek());

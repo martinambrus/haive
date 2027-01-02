@@ -345,6 +345,7 @@ async function production(
   policy?: 'allow' | 'forbid',
   softTimeout = false,
   promptHandoff?: (kind: string) => void,
+  promptNotSent?: () => void,
 ) {
   const args: Parameters<typeof executeCliSpec> = [
     spec,
@@ -368,7 +369,7 @@ async function production(
     null,
   ];
   if (policy !== undefined || promptHandoff)
-    args.push(undefined, { fallbackPolicy: policy, promptHandoff });
+    args.push(undefined, { fallbackPolicy: policy, promptHandoff, promptNotSent });
   return executeCliSpec(...args);
 }
 beforeEach(() => {
@@ -747,4 +748,22 @@ it.each([
   });
   await production({ ...cases[0]!.spec, outputFormat }, [], [], 'forbid', false, seen);
   expect(seen).not.toHaveBeenCalled();
+});
+
+it.each([125, 97, 98])('refunds stdin written before startup failure %i', async (exitCode) => {
+  for (const spec of [
+    cases[1]!.spec,
+    { ...cases[0]!.spec, stdinPrompt: 'prompt' },
+    { ...cases[0]!.spec, stdinInitial: 'prompt', steerable: true },
+  ]) {
+    const seen = vi.fn();
+    const refused = vi.fn();
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onLifecycle!({ type: 'stdin-written' });
+      return result('', exitCode);
+    });
+    await production(spec, [], [], 'forbid', false, seen, refused);
+    expect(seen, spec.command).not.toHaveBeenCalled();
+    expect(refused, spec.command).toHaveBeenCalledOnce();
+  }
 });
