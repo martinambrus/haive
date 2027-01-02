@@ -117,6 +117,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
   loadAppBootOutput: m.loadAppBootOutput,
 }));
 
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { ConfigUnavailableError } from '@haive/shared';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -843,6 +844,12 @@ describe('08a app-health probe after a tester pass', () => {
       expect(parseBrowserTestOutput(start + tail + '}]}')).toBeNull();
     },
   );
+
+  it('redacts credentials in the stored tail of an unreadable tester report', async () => {
+    const secret = 'ghp_' + 'a1B2c3'.repeat(6);
+    const out = await pass('No report available.\n' + secret);
+    expect(out.output).toBe('No report available.\n' + CREDENTIAL_WITHHELD);
+  });
 
   it('keeps the implementation diagnosis when the tester returns no report', async () => {
     const out = await browserVerifyStep.apply(ctx, {

@@ -19,6 +19,7 @@ import {
   type ReplayOutcome,
 } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { z } from 'zod';
@@ -1471,7 +1472,9 @@ async function applyMcp(
       passed: false,
       fixScope: cutPassWithoutFailures ? null : 'implementation',
       ...(cutPassWithoutFailures ? { verificationIncomplete: true } : {}),
-      output: typeof args.llmOutput === 'string' ? args.llmOutput.slice(-2000) : '',
+      // Scrub before slicing so a token crossing the boundary still has its prefix.
+      output:
+        typeof args.llmOutput === 'string' ? redactCredentialText(args.llmOutput).slice(-2000) : '',
       source: 'tester',
       testerTrace,
     };
