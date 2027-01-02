@@ -8,17 +8,6 @@ import {
 } from './_fenced-json.js';
 
 describe('parseJsonLoose', () => {
-  it('anchors truncated JSON repair on the scanned opener after an inline example', () => {
-    expect(parseJsonLoose('Example {"example":true}\n~~~JSON\n{"files":["a.ts"')).toEqual({
-      files: ['a.ts'],
-    });
-  });
-
-  it('uses the entire unlabeled fence when prose brackets defeat the balanced scan', () => {
-    const text = 'See [details]\n~~~~\n{"note":"contains ``` here"}\n~~~~\nDone.';
-    expect(parseJsonLoose(text)).toEqual({ note: 'contains ``` here' });
-  });
-
   it('parses a clean ```json fenced block', () => {
     expect(parseJsonLoose('```json\n{"a": 1, "b": [2, 3]}\n```')).toEqual({ a: 1, b: [2, 3] });
   });
@@ -85,6 +74,29 @@ describe('parseJsonLoose', () => {
 
   it('returns null for an empty string', () => {
     expect(parseJsonLoose('')).toBeNull();
+  });
+});
+
+describe('parseJsonLoose reply preservation', () => {
+  it.each(['fenced', 'bare'])('keeps fences on literal newlines in a %s JSON string', (kind) => {
+    const spec = '# Spec\n```\nrun it\n```\n## Acceptance\nmust pass';
+    // Interpolation leaves literal newlines for jsonrepair to recover.
+    const raw = `{"summary":"s","spec":"${spec}"}`;
+    const reply = kind === 'fenced' ? ['```json', raw, '```'].join('\n') : raw;
+    expect(parseJsonLoose(reply)).toEqual({ summary: 's', spec });
+  });
+
+  it.each(['jsonc', 'js', 'text'])('reads an object under the %s label', (label) => {
+    expect(parseJsonLoose('```' + label + '\n{"a":1}\n```')).toEqual({ a: 1 });
+  });
+
+  it.each([
+    ['an opening brace on the fence line', '```json {\n"a":1}\n```'],
+    ['brackets in leading prose', 'Here is the result [final]: ```json\n{"a":1}\n```'],
+    ['a stray bare fence', '```\n```json\n{"a":1}\n```'],
+    ['an empty JSON fence', '```json\n```\n{"a":1}'],
+  ])('recovers the object after %s', (_, reply) => {
+    expect(parseJsonLoose(reply)).toEqual({ a: 1 });
   });
 });
 

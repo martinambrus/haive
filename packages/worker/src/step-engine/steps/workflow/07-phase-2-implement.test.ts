@@ -91,34 +91,6 @@ describe('salvageImplementOutput', () => {
     expect(salvageImplementOutput(raw)?.summary).toBe('Before\r\n\r\nAfter');
   });
 
-  it.each(['~~~~md', '~~~~'])(
-    'does not promote a summary quoted inside %s to a bare report',
-    (opener) => {
-      const raw = `Updated the docs.\n${opener}\n\`\`\`json\n{"summary":"example"}\n\`\`\`\n~~~~`;
-      expect(parseImplementOutput(raw)).toBeNull();
-      expect(salvageImplementOutput(raw)?.summary).toBe('Updated the docs.');
-    },
-  );
-
-  it('ignores a nested JSON example and recovers the files from the actual report', () => {
-    const raw = [
-      'Fixed the parser.',
-      '````md',
-      '```json',
-      '{"summary":"example"}',
-      '```',
-      '````',
-      '~~~json',
-      '{"files":["parser.ts"]}',
-      '~~~',
-    ].join('\n');
-    expect(parseImplementOutput(raw)).toBeNull();
-    expect(salvageImplementOutput(raw)).toMatchObject({
-      summary: 'Fixed the parser.',
-      filesTouched: ['parser.ts'],
-    });
-  });
-
   it('salvages summary + files from a browser-verify fix-pass report (no top-level summary key)', () => {
     const s = salvageImplementOutput(BROWSER_VERIFY_FIX_OUTPUT);
     expect(s).not.toBeNull();

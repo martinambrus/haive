@@ -14,7 +14,6 @@
  * goes one step further and returns the parsed value, with a jsonrepair salvage pass.
  */
 
-import { scanFences } from '@haive/shared/markdown-fences';
 import { jsonrepair } from 'jsonrepair';
 
 /**
@@ -45,44 +44,28 @@ export function findBalancedEnd(text: string, openIdx: number): number {
   return -1;
 }
 
-// The balanced scan and truncated-stream repair must start at the same bracket.
-// A JSON example inside another language's fence is never a bare reply.
-function jsonSlices(text: string) {
-  const lines = text.split('\n');
-  const fences = scanFences(lines);
-  let body = fences.find((f) => f.lang.toLowerCase() === 'json')?.content.join('\n');
-  let source = body ?? text;
-  if (body === undefined && fences.length) {
-    for (const { lang, open, close, content } of fences) {
-      // An unlabeled block can hold a report or quote a Markdown example containing one.
-      const unlabeled = lang ? '' : content.join('\n');
-      if (/^\s*[{\[]/.test(unlabeled)) {
-        body ??= unlabeled;
-      } else {
-        lines.fill('', open, close === null ? lines.length : close + 1);
-      }
-    }
-    source = lines.join('\n');
-  }
-  const open = source.search(/[{\[]/);
-  const end = open < 0 ? -1 : findBalancedEnd(source, open);
-  return {
-    balanced: end < 0 ? null : source.slice(open, end + 1),
-    body,
-    // A truncated stream can still be repaired even when no bracket closes the value.
-    tail: open < 0 ? null : source.slice(open),
-  };
-}
-
 /**
  * Extract a single top-level JSON value (object OR array) from agent text. Anchors
- * on the first JSON fence or searches the bare reply and unlabeled fences, finds
+ * on the first ```json fence (falls back to offset 0 when there is no fence), finds
  * the first `{` or `[`, and balance-matches to its partner. Returns the JSON slice,
  * or null when no balanced value is found. Immune to nested ``` fences inside string
  * values and to trailing prose after the value.
  */
 export function extractFencedJson(text: string): string | null {
-  return jsonSlices(text).balanced;
+  const fence = /```json\s*/i.exec(text);
+  const start = fence ? fence.index + fence[0].length : 0;
+  let open = -1;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (c === '{' || c === '[') {
+      open = i;
+      break;
+    }
+  }
+  if (open < 0) return null;
+  const end = findBalancedEnd(text, open);
+  if (end < 0) return null;
+  return text.slice(open, end + 1);
 }
 
 /**
@@ -108,6 +91,23 @@ function* scanJsonObjects(text: string, includeUnbalanced = false) {
     // An unfinished example in narration can precede the actual report.
     cursor = end < 0 ? m.index + 1 : end + 1;
   }
+}
+
+/**
+ * Raw slice from the first `{` or `[` (after a ```json fence when present, else from
+ * offset 0) to end-of-text, with no closing-bracket requirement. This is the only
+ * candidate that survives a TRUNCATED stream — output cut mid-value, so there is no
+ * balanced close and no closing ``` fence — which jsonrepair can then complete.
+ * Returns null when the text holds no bracket at all (pure prose).
+ */
+function rawJsonTail(text: string): string | null {
+  const fence = /```json\s*/i.exec(text);
+  const start = fence ? fence.index + fence[0].length : 0;
+  for (let i = start; i < text.length; i++) {
+    const c = text[i];
+    if (c === '{' || c === '[') return text.slice(i);
+  }
+  return null;
 }
 
 /**
@@ -287,7 +287,7 @@ export function parseJsonLooseValidated<T>(
  * Robust best-effort parse of a single JSON value from agent text — for strict-JSON
  * step contracts that a flaky model intermittently mangles. Tries, in order: the
  * balanced-scan slice (extractFencedJson — immune to nested ``` fences and trailing
- * prose), then the scanned fence body — each first with strict
+ * prose), the greedy fence span, the lazy fence span — each first with strict
  * JSON.parse. If every strict parse fails, retries each candidate (plus the raw tail
  * for truncated streams) through jsonrepair, which closes the common weak-model
  * defects: a dropped quote/comma or an unterminated tail. Returns the parsed value,
@@ -300,12 +300,13 @@ export function parseJsonLoose(text: string): unknown | null {
 }
 
 function parseLooseCandidate(text: string): JsonCandidate | null {
-  const { balanced, body, tail } = jsonSlices(text);
-  const candidates = [balanced, body].filter(
+  const greedy = text.match(/```(?:json)?\s*([\s\S]*)```/i);
+  const lazy = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates = [extractFencedJson(text), greedy?.[1], lazy?.[1]].filter(
     (c): c is string => typeof c === 'string' && c.trim().length > 0,
   );
   // Strict pass: the balanced slice wins (handles nested fences / trailing prose),
-  // then the fenced body.
+  // then the fenced spans.
   for (const c of candidates) {
     try {
       return { value: JSON.parse(c), repaired: false };
@@ -313,12 +314,12 @@ function parseLooseCandidate(text: string): JsonCandidate | null {
       // fall through to the next candidate / the salvage pass
     }
   }
-  return repairCandidates(candidates, tail);
+  return repairCandidates(candidates, rawJsonTail(text));
 }
 
 function repairCandidates(candidates: string[], tail: string | null): JsonCandidate | null {
-  // Salvage pass: jsonrepair the same candidates, plus the raw tail for truncated streams.
-  // Order keeps the cleanest candidate first.
+  // Salvage pass: jsonrepair the same candidates, plus the raw tail (the only one
+  // that survives truncation). Order keeps the cleanest candidate first.
   const slices = [...candidates, tail].filter(
     (c): c is string => typeof c === 'string' && c.trim().length > 0,
   );
