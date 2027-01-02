@@ -1,3 +1,4 @@
+export { projectTaskClaimEvent, type TaskClaimEventView } from './task-claim-events.js';
 export {
   claimParkEnvelopeSchema,
   supersedeClaimParks,
@@ -54,6 +55,7 @@ import {
 import { CONFIG_KEYS, configService } from './config/config.service.js';
 import {
   boundClaimPaths,
+  CLAIM_COMPONENT_ID,
   claimOverlap,
   CLAIM_NEW_OVERLAP_EVENT,
   isClaimHotspot,
@@ -469,7 +471,7 @@ export async function readTaskClaims(
     }),
   ]);
   const ids = [...new Set(claims.flatMap((c) => c.componentIds).map(canonicalUuid))].filter((id) =>
-    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id),
+    CLAIM_COMPONENT_ID.test(id),
   );
   const nodes = ids.length
     ? await db

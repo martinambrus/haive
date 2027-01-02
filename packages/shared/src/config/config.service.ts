@@ -166,6 +166,8 @@ export const CONFIG_KEYS = {
   CROSS_TASK_CLAIMS_ENABLED: 'config:workflow:crossTaskClaimsEnabled',
   // Independent admission switch; stays off until partial parking is fully wired.
   CROSS_TASK_PARK_ENABLED: 'config:workflow:crossTaskParkEnabled',
+  // Announcements stay off until admission and delivery are available.
+  CROSS_TASK_ANNOUNCE_ENABLED: 'config:workflow:crossTaskAnnounceEnabled',
   // Human-wait threshold for highlighting Proceed anyway; never revokes a claim.
   CROSS_TASK_HOLDER_IDLE_MINUTES: 'config:workflow:crossTaskHolderIdleMinutes',
   // Global kill-switch for secret-file masking (hides deny-listed files from AI
@@ -718,6 +720,7 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.EXTERNAL_SYNC_ENABLED]: 'true',
   [CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED]: 'true',
   [CONFIG_KEYS.CROSS_TASK_PARK_ENABLED]: 'false',
+  [CONFIG_KEYS.CROSS_TASK_ANNOUNCE_ENABLED]: 'false',
   [CONFIG_KEYS.CROSS_TASK_HOLDER_IDLE_MINUTES]: '60',
   [CONFIG_KEYS.SECRET_MASK_ENABLED]: 'true',
   [CONFIG_KEYS.CLAUDE_PROJECT_SETTINGS_PROTECTION]: 'true',
