@@ -347,6 +347,49 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
+  it.each(['failed update', 'occupied local topic'])(
+    'keeps the staged body on %s',
+    async (reason) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      await writeFile(path.join(kb, 'local.md'), '# Original');
+      const bodyPath = '.haive/kb-draft/rule.md';
+      await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+      await writeFile(path.join(repo, bodyPath), '## Rule\n\nNew text.\n');
+      const topic = { ...local, sections: undefined, bodyPath };
+      const update = reason === 'failed update';
+      if (update) {
+        const write = fsSafe.writeFileNoFollow;
+        vi.spyOn(fsSafe, 'writeFileNoFollow').mockImplementation(
+          async (anchor, rel, data, opts) => {
+            if (rel.endsWith('/local.md')) throw failure;
+            return write(anchor, rel, data, opts);
+          },
+        );
+      }
+      const out = await apply(
+        update ? { updates: [{ ...topic, path: 'local.md' }] } : { entries: [topic] },
+        { selectedTopics: ['local'] },
+      );
+
+      expect(out.written).toEqual([]);
+      expect(out.degradedNote).toMatch(/not saved.*local/i);
+      if (update) expect(out.degradedNote).toMatch(/write failed.*EIO/i);
+      expect(out.degradedNote).not.toContain('private storage path');
+      expect(await readFile(path.join(kb, 'local.md'), 'utf8')).toBe('# Original');
+      expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('New text.');
+    },
+  );
+
+  it('recognises a selected local topic whose exact bytes already exist', async () => {
+    const output = { entries: [local] };
+    const values = { selectedTopics: ['local'] };
+    await apply(output, values);
+    const retry = await apply(output, values);
+    expect(retry.degradedNote).toBeUndefined();
+    expect(retry.written).toMatchObject([{ id: 'local', source: 'llm' }]);
+  });
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });

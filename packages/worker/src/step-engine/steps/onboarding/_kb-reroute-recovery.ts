@@ -135,6 +135,12 @@ export async function restoreKbReroutes(
         await renameNoFollow(repoPath, temp, rel, { noReplace: true });
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        // Another page may have taken the original's place after promotion.
+        canPurgeDrafts = false;
+        log.warn(
+          { errorClass: 'RestoreConflict', code: 'EEXIST' },
+          'kb: recovery path already occupied, keeping promoted drafts',
+        );
         if ((await lstatNoFollow(repoPath, rel, { strict: true }))?.kind !== 'file') throw err;
       } finally {
         await removeNoFollow(repoPath, temp).catch(() => {});

@@ -2515,6 +2515,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
+        if (!handledSrc.has(src.relPath)) {
+          const { code, name } = safeErrorDetails(err);
+          blocked(`the write failed (${codeLine(String(code ?? name))})`);
+        }
         handledSrc.add(src.relPath);
         ctx.logger.warn(
           { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
@@ -2757,8 +2761,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         chosen.filter((e) => localChosen.has(e)),
         failedPromotions,
       );
-      // A null path means the same page was already there. It needs no fallback
-      // and this run must not claim it as a new write for the onboarding commit.
+      // A null path means the same failed promotion was already there. It needs no
+      // fallback and this run must not claim it as a new write for the onboarding commit.
       const saved = new Map<RoutedEntry, string | null>();
       const unsavedTopics: string[] = [];
       const savePage = async (relPath: string, page: RoutedEntry[]) => {
@@ -2783,12 +2787,16 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           await writeNoted(ctx, `${KB_DIR}/${relPath}`, content, '08', 'create-exclusive');
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-            if (
-              page.some((r) => failedPromotions.has(r.entry)) &&
-              (await samePage(relPath, content))
-            ) {
-              for (const topic of page) saved.set(topic, null);
+            if (await samePage(relPath, content)) {
+              for (const topic of page)
+                saved.set(topic, failedPromotions.has(topic.entry) ? null : relPath);
               return;
+            }
+            for (const { entry } of page) {
+              if (!failedPromotions.has(entry))
+                notSaved.push(
+                  `Haive has not saved ${topicLabel(entry)} because ${codeLine(relPath)} is already in use.`,
+                );
             }
             ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
             return 'exists';

@@ -138,7 +138,14 @@ it('preserves a newer local file when replaying the recovery journal', async () 
   await remember('a.md', '# Original');
   await mkdir(path.join(repo, '.haive-data/knowledge_base'), { recursive: true });
   await writeFile(path.join(repo, '.haive-data/knowledge_base/a.md'), '# Newer local edit');
-  await restoreKbReroutes(repo, 'task');
+  const warn = vi.fn();
+  const recovery = await restoreKbReroutes(repo, 'task', { warn });
+  expect(recovery.canPurgeDrafts).toBe(false);
+  expect(warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'EEXIST' }),
+    expect.stringMatching(/keeping promoted drafts/i),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/a\.md|Original|Newer local edit/);
   expect(await readFile(path.join(repo, '.haive-data/knowledge_base/a.md'), 'utf8')).toBe(
     '# Newer local edit',
   );
