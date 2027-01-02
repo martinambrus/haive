@@ -1,3 +1,4 @@
+import * as deliveryWriters from '../src/step-engine/delivery-writers.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
   ...(await original<object>()),
@@ -4917,6 +4918,25 @@ describe('08e implementer dispatch and recovery', () => {
       expect(enqueued).toEqual([]);
     },
   );
+  it('retires the reserved invocation when purpose observation unexpectedly rejects', async () => {
+    const state = stateFor();
+    const enqueued: CliExecJobPayload[] = [];
+    const observer = vi
+      .spyOn(deliveryWriters, 'recordInvocationPurpose')
+      .mockRejectedValueOnce(new Error('observer rejected'));
+    try {
+      await run(makeMockDb(state), insightsTriageStep, enqueued);
+      const invocation = state.inserts.find((i) => i.table === 'cli_invocations')!.row;
+      expect(enqueued).toEqual([]);
+      expect(state.updates).toContainEqual(
+        expect.objectContaining({ table: 'cli_invocations', supersededAt: expect.any(Date) }),
+      );
+      const retirement = state.invocationUpdateLog!.find((u) => u.set.supersededAt);
+      expect(new PgDialect().sqlToQuery(retirement!.where as SQL).params).toContain(invocation.id);
+    } finally {
+      observer.mockRestore();
+    }
+  });
   it('records invocation and begins repair capture before enqueue, using the implementer CLI preference', async () => {
     const state = stateFor();
     state.taskStepRow.round = 0;
