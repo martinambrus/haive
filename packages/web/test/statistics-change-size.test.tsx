@@ -94,7 +94,20 @@ it('shows tasks with files outside the measured languages apart from the exclude
   report.excluded.partial = 1;
   render(card(report));
   expect(screen.getByText(/Excluded tasks: partial: 1\./)).toBeTruthy();
-  expect(screen.getByText(/no measured language.*still count\): 5/)).toBeTruthy();
+  expect(
+    screen.getByText(
+      /no measured language \(informational; such a task may also be in the numeric rows or in the excluded counts\): 5/,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/still count/)).toBeNull();
+  expect(screen.queryByText(/Panel exclusion counts/)).toBeNull();
+});
+it('renders a row with enough samples unmuted and without the low-sample label', () => {
+  const { container } = render(card(answer([row({ served: 'big', n: 7, lowSample: false })])));
+  const item = container.querySelector('li')!;
+  expect(item.className).toContain('text-neutral-200');
+  expect(item.className).not.toContain('text-neutral-400');
+  expect(screen.queryByText(/Low sample \(n/)).toBeNull();
 });
 it('keeps zero net valid, negative net signed, and every row beside its samples and fix rounds', () => {
   const { container } = render(
@@ -229,6 +242,18 @@ it.each(['resolve', 'reject'] as const)('drops stale %s after filters change', a
   expect(screen.queryByText('codex × old')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   expect(sent).toHaveLength(2);
+});
+it('hides loaded rows while the answer for new filters is pending', async () => {
+  const { api, sent } = fakeApi((_path, call) =>
+    call === 1 ? Promise.resolve(answer([row({ served: 'old' })])) : new Promise(() => {}),
+  );
+  const view = render(page(api));
+  await screen.findByText('codex × old');
+  h.search += '&repositoryId=repo2';
+  view.rerender(page(api));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(screen.queryByText('codex × old')).toBeNull();
+  expect(screen.getByText('Loading...')).toBeTruthy();
 });
 it('loads only on Quality', async () => {
   h.search = 'preset=7d&tab=money';

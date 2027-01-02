@@ -10,10 +10,13 @@ type Row = Panel['rows'][number];
 const number = (value: number | null) => (value === null ? 'unknown' : String(value));
 const signed = (value: number | null) =>
   value !== null && value > 0 ? `+${value}` : number(value);
+const REASON_LABELS: Record<string, string> = {
+  unreadable_terminal: 'unreadable delivery record',
+};
 const counts = (values: Record<string, number | undefined>) =>
   Object.entries(values)
     .filter(([, count]) => count !== undefined && count > 0)
-    .map(([reason, count]) => `${reason.replaceAll('_', ' ')}: ${count}`)
+    .map(([reason, count]) => `${REASON_LABELS[reason] ?? reason.replaceAll('_', ' ')}: ${count}`)
     .join(' · ') || 'none';
 const identity = (panel: {
   language: string;
@@ -85,12 +88,16 @@ export function DeliveredChangeSize({
         'Median fix rounds counts captured outer fix-loop rounds, with its own n. Unknown lifecycle coverage stays unknown; DAG inner coder repairs are not outer fix rounds. Low samples below five remain visible and muted. These unpaired task mixes do not establish causal CLI or model performance.',
         `Excluded tasks: ${counts(Object.fromEntries(Object.entries(report.excluded).filter(([reason]) => !['not_recorded', 'unclassified', 'outside_measured_languages'].includes(reason))))}.`,
         `Attribution counts (also included in numeric rows; not excluded tasks): ${counts({ not_recorded: report.excluded.not_recorded, unclassified: report.excluded.unclassified })}.`,
-        `Tasks that also changed files in no measured language (their measured languages still count): ${report.excluded.outside_measured_languages ?? 0}.`,
-        `All-history records (not tasks; outside window/provider facets): ${counts(report.excludedRecords)}.`,
+        `Tasks with at least one changed file in no measured language (informational; such a task may also be in the numeric rows or in the excluded counts): ${report.excluded.outside_measured_languages ?? 0}.`,
+        `All-history records (not tasks; not narrowed by the date or provider filter): ${counts(report.excludedRecords)}.`,
         ...report.excludedPanels.map(
           (panel) => `Panel exclusions · ${identity(panel)}: ${counts(panel.excluded)}.`,
         ),
-        'Panel exclusion counts are shown once, including panels without numeric samples; they may overlap across languages and must not be summed with global task counts.',
+        ...(report.excludedPanels.length > 0
+          ? [
+              'Panel exclusion counts include panels without numeric samples; they may overlap across languages and must not be summed with global task counts.',
+            ]
+          : []),
       ].join('\n\n')
     : '';
   return (
