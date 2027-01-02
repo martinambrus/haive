@@ -503,3 +503,4 @@ forward only ([Database migrations](migrations.md)). Reverting the releases, pla
 with the switch off no new park is written. A plan with a batch journal must finish or be replanned before the partial
 execution code is reverted: the older executor ignores the journal, so it would dispatch the issues that still wait on
 a holder.
+Migration `0273` is also additive and rolls forward only.
