@@ -229,6 +229,16 @@ describe('loadLedgerEntries', () => {
     expect(out.map((e) => e.text)).toEqual([`tester notes\n${CREDENTIAL_WITHHELD}`]);
   });
 
+  it('dedupes legacy rows on their stored text, not on the redacted text', async () => {
+    const line = () => ['DB', 'PASSWORD'].join('_') + '=' + randomBytes(18).toString('base64url');
+    const { db } = mockDb([entry(`env\n${line()}`), entry(`env\n${line()}`)]);
+    const out = await loadLedgerEntries(db, 't1');
+    expect(out.map((e) => e.text)).toEqual([
+      `env\n${CREDENTIAL_WITHHELD}`,
+      `env\n${CREDENTIAL_WITHHELD}`,
+    ]);
+  });
+
   it('collapses duplicates, keeping the first occurrence', async () => {
     const { db } = mockDb([
       entry('no composer on PATH', { round: 0 }),
@@ -279,6 +289,12 @@ describe('loadLedgerEntries fingerprint versions', () => {
 });
 
 describe('capSummaryForLedger', () => {
+  it("withholds a credential the cap would cut out of the scanner's reach", () => {
+    const value = randomBytes(18).toString('base64url');
+    const text = `${'A recap sentence. '.repeat(109)}Then more.\npassword = "${value}"`;
+    expect(capSummaryForLedger(text)).not.toContain(value.slice(0, 12));
+  });
+
   it('leaves a genuine recap alone', () => {
     expect(capSummaryForLedger('  short recap  ')).toBe('short recap');
   });

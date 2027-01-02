@@ -33,7 +33,8 @@ export const LEDGER_SUMMARY_MAX_CHARS = 2000;
 /** Head-slice a recap to the ledger cap. Head, not tail: a summary states its point up
  *  front, unlike the raw tool output cleanText handles, where the error is last. */
 export function capSummaryForLedger(text: string): string {
-  const t = text.trim();
+  // Redact before the cap: a cut inside a credential can leave a shape the scanner misses.
+  const t = redactCredentialText(text.trim());
   if (t.length <= LEDGER_SUMMARY_MAX_CHARS) return t;
   return `${t.slice(0, LEDGER_SUMMARY_MAX_CHARS)}\n[recap truncated for the ledger]`;
 }

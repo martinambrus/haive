@@ -1066,6 +1066,21 @@ describe('a step recap', () => {
     expect(stubs.recordLedgerEntry).not.toHaveBeenCalled();
   });
 
+  it('withholds a credential line before the recap is capped and stored', async () => {
+    const value = randomBytes(18).toString('base64url');
+    const rawOutput = `${'A recap sentence. '.repeat(109)}Then more.\npassword = "${value}"\nmore`;
+    stubs.executeByKind.mockResolvedValue({ ...ok, rawOutput });
+    const { db, writes } = fakeDb({
+      lockedRun: { supersededAt: null },
+      summaryLands: { stepId: '08c-code-review', round: 1 },
+    });
+    await handleCliExecJob(db, recap);
+
+    const summary = writes.find((w) => w.table === 'task_steps' && 'summary' in w.set);
+    expect(String(summary?.set.summary)).not.toContain(value.slice(0, 12));
+    expect(JSON.stringify(stubs.recordLedgerEntry.mock.calls)).not.toContain(value.slice(0, 12));
+  });
+
   it('records its ledger entry once it landed, while the step still reads done', async () => {
     stubs.executeByKind.mockResolvedValue(ok);
     const { db } = fakeDb({
