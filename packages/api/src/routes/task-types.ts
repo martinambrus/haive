@@ -5,13 +5,7 @@ import { Hono } from 'hono';
 import { z } from 'zod';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import {
-  canUseMuseCode,
-  CONFIG_KEYS,
-  configService,
-  logger,
-  resolveDefaultCliProvider,
-} from '@haive/shared';
+import { CONFIG_KEYS, configService, logger, resolveDefaultCliProvider } from '@haive/shared';
 import { listIntegrationCategories } from '@haive/shared/integrations';
 import {
   COMPOSABLE_STEP_GROUPS,
@@ -50,6 +44,7 @@ import {
 } from '../lib/task-type-definition.js';
 import { requireAdmin, requireAuth } from '../middleware/auth.js';
 import { HttpError, type AppEnv } from '../context.js';
+import { museCodeGateOpen } from '../lib/muse-code-gate.js';
 
 const log = logger.child({ module: 'task-types' });
 
@@ -994,7 +989,7 @@ taskTypeRoutes.get('/:slug/saved-step-clis', async (c) => {
     where: eq(schema.cliProviders.userId, c.get('userId')),
     columns: { id: true, name: true, enabled: true, createdAt: true },
   });
-  const museAllowed = await canUseMuseCode(c.get('userId'), (key) => configService.getFresh(key));
+  const museAllowed = await museCodeGateOpen(c.get('userId'));
   return c.json({
     steps,
     defaultProviderId: resolveDefaultCliProvider(providers, museAllowed)?.id ?? null,

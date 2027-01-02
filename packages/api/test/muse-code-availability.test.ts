@@ -209,3 +209,17 @@ it.each([CONFIG_KEYS.MUSE_CODE_ENABLED, CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_ID
     expect(h.add).not.toHaveBeenCalled();
   },
 );
+
+it('lists the catalog with Muse Code unavailable when the gate cannot be read', async () => {
+  setup();
+  vi.mocked(configService.getFresh).mockImplementation(async (key) => {
+    if (key === CONFIG_KEYS.MUSE_CODE_ENABLED) throw new ConfigUnavailableError('getFresh');
+    return key === CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS ? '[]' : 'normal';
+  });
+  const response = await app.request('/catalog');
+  expect(response.status).toBe(200);
+  const catalog = (await response.json()) as any;
+  expect(catalog.providers.find((p: any) => p.name === 'muse-code')).toMatchObject({
+    createAvailable: false,
+  });
+});

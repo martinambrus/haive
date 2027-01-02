@@ -29,7 +29,6 @@ import {
   worktreeDirName,
   MODEL_HEALTH_STEP_IDS,
   resolveTaskCliProviderId,
-  canUseMuseCode,
   taskMayRunWithoutRepository,
   taskScratchSubpath,
   type CliRoleDescriptor,
@@ -71,6 +70,7 @@ import {
 import { uploadsStorageRoot } from '../../lib/uploads.js';
 import { resolveMiningSeats, type MiningSeatMap } from '../../modules/mining-seats.js';
 import { INSIGHT_AUTO_ACTION_AVAILABLE } from '@haive/shared/schemas';
+import { museCodeGateOpen } from '../../lib/muse-code-gate.js';
 
 export const TASK_REPOSITORY_COLUMNS = {
   id: true,
@@ -638,8 +638,7 @@ export async function enrichStepsWithCliPreferences<
           .where(eq(schema.cliProviders.userId, userId))
       : [];
   const museCodeAllowed =
-    !ownedProviders.some((p) => p.name === 'muse-code') ||
-    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
+    !ownedProviders.some((p) => p.name === 'muse-code') || (await museCodeGateOpen(userId));
   return steps.map((s) => {
     const roles = flags.get(s.stepId)?.cliRoles ?? undefined;
     const seats = seatTask
@@ -806,8 +805,7 @@ export async function resolveCurrentStepCliProviderIds(
     tasks.map((t) => t.id),
   );
   const museCodeAllowed =
-    !providerRows.some((p) => p.name === 'muse-code') ||
-    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
+    !providerRows.some((p) => p.name === 'muse-code') || (await museCodeGateOpen(userId));
   const panels = stepIds.some(hasPanel) ? await loadPanelSettings() : undefined;
   const panelDetects = panels ? await loadPanelDetects(db, tasks) : new Map<string, unknown>();
   for (const task of tasks) {

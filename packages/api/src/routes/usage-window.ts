@@ -6,7 +6,6 @@ import {
   USAGE_SNAPSHOT_STALE_AFTER_MS,
   configService,
   resolveTaskCliProviderId,
-  canUseMuseCode,
   hasUsageWindow,
   type AuthMode,
   type UsageWindowSnapshot,
@@ -15,6 +14,7 @@ import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 import { getDb } from '../db.js';
 import { requireAuth } from '../middleware/auth.js';
 import type { AppEnv } from '../context.js';
+import { museCodeGateOpen } from '../lib/muse-code-gate.js';
 
 export const usageWindowRoutes = new Hono<AppEnv>();
 usageWindowRoutes.use('*', requireAuth);
@@ -164,8 +164,7 @@ export async function activeProviderIds(
       .where(eq(schema.cliProviders.userId, userId)),
   ]);
   const museAllowed =
-    !providers.some((p) => p.name === 'muse-code') ||
-    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
+    !providers.some((p) => p.name === 'muse-code') || (await museCodeGateOpen(userId));
   return [
     ...new Set(
       [

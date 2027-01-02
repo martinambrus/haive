@@ -752,7 +752,10 @@ repair submission rechecks the gate before saving its choice. Queue admission re
 refusal (`MuseCodeUnavailableError`) as a terminal CLI failure and resumes the step without
 retrying. Entry conditions (d) and (e) are closed: both gate settings are read outside the
 validation catch, so provider, task and settings read errors propagate for queue retry (at dispatch only
-when the Muse Code row could run: no pick, or it is the pick; beside another CLI's pick it is skipped); a refused
+when the Muse Code row could run: no pick, or it is the pick; beside another CLI's pick it is skipped). In the api an
+admission (creating or cloning a row, a step pick) answers such a read error with 503; a read that only lists or shows
+CLIs (catalog, defaults, task detail, plan and type pickers, usage) denies instead (`museCodeGateOpen`,
+`api/src/lib/muse-code-gate.ts`), so a page never fails because the gate could not be read; a refused
 started redelivery records the refusal only when no other pickup in this worker holds it, guarded
 by the start timestamp and unended/unsuperseded state. A concurrent pickup's run stays untouched. Test and login-create jobs also check the persisted provider owner against the fresh gate
 before secrets, image preparation or containers. Their gate refusal is typed; login and auth

@@ -79,7 +79,6 @@ import {
   PAUSED_FILTER_TOKEN,
   renameTaskRequestSchema,
   resolveTaskCliProviderId,
-  canUseMuseCode,
   setSummaryCliRequestSchema,
   STEER_IN_CHANNEL_PREFIX,
   taskActionRequestSchema,
@@ -204,6 +203,7 @@ import { attachmentRoutes } from './attachments.js';
 import { mergeRoutes } from './merges.js';
 import { taskClaimRoutes } from './claims.js';
 import { taskIntegrationRoutes } from './integrations.js';
+import { museCodeGateOpen } from '../../lib/muse-code-gate.js';
 
 export const taskRoutes = new Hono<AppEnv>();
 
@@ -1137,8 +1137,7 @@ taskRoutes.get('/last-cli', async (c) => {
     });
     if (provider?.name === 'muse-code') nativeIds.add(id);
   }
-  const museAllowed =
-    nativeIds.size === 0 || (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
+  const museAllowed = nativeIds.size === 0 || (await museCodeGateOpen(userId));
   const remembered = (id: string | null | undefined) =>
     id && (museAllowed || !nativeIds.has(id)) ? id : null;
   return c.json({
@@ -1422,7 +1421,7 @@ taskRoutes.get('/:id', async (c) => {
         : resolveTaskCliProviderId(
             preferred.providerId,
             allowed ? providerRows.filter((p) => allowed.has(p.id)) : providerRows,
-            await canUseMuseCode(userId, (key) => configService.getFresh(key)),
+            await museCodeGateOpen(userId),
           );
   const cliProviderRestrictions = composedLspProviderRestrictions({
     taskCliProviderId: task.cliProviderId,
