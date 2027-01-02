@@ -323,7 +323,15 @@ Gate 4, worktree cleanup (base and pull request), post-onboarding and its step 1
 Finish, plan merge confirmation, and Save & push for both the plan and Haive data preview the
 effective push destinations. Before pushing, Haive checks every fetch and push address of
 `origin` against the approved identity, including Git rewrites. The preview redacts addresses
-after comparison. Gate 4 refuses an existing origin if the task has lost its repository link.
+after comparison.
+
+When a CLI switch restarts plan merge detection, Haive clears the previous confirmation and
+asks for approval of the destination it reads.
+If a task with an existing origin loses its repository link, Gate 4 replaces the push checkbox
+with an explanation and refuses a requested push before restoring projections.
+If Run app has no destination saved from before the upgrade, Finish declines a requested push
+and explains how to push by hand, while plan Save & push asks for a refresh if Haive could
+not read origin.
 
 ## Tree re-check at submit
 
