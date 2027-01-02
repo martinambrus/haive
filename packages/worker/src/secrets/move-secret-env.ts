@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { and, eq } from 'drizzle-orm';
 import { schema, type CliAuthLock, type Database } from '@haive/database';
-import { logger, secretsService, splitSecretLikeEnv, upsertProviderSecret } from '@haive/shared';
+import {
+  logger,
+  secretsService,
+  splitSecretLikeEnv,
+  upsertProviderSecret,
+  type CliProviderName,
+} from '@haive/shared';
 import { waitForCliAuthLock } from '../sandbox/cli-auth-lock.js';
 
 const log = logger.child({ module: 'move-secret-env' });
@@ -22,6 +28,7 @@ async function forEachLegacyProvider(
     providerId: string,
     envVars: Record<string, string>,
     assertHeld: () => Promise<void>,
+    providerName: CliProviderName,
   ) => Promise<void>,
 ): Promise<number> {
   let failed = 0;
@@ -36,11 +43,16 @@ async function forEachLegacyProvider(
     },
   });
   for (const provider of providers) {
-    if (Object.keys(splitSecretLikeEnv(provider.envVars ?? {}).secrets).length === 0) continue;
+    if (Object.keys(splitSecretLikeEnv(provider.envVars ?? {}, provider.name).secrets).length === 0)
+      continue;
     const scope = cliAuthScope(provider);
     let release: CliAuthLock | null = null;
     try {
-      if (Object.keys(splitSecretLikeEnv(provider.envVars ?? {}).secrets).some(isAuthSecret)) {
+      if (
+        Object.keys(splitSecretLikeEnv(provider.envVars ?? {}, provider.name).secrets).some(
+          isAuthSecret,
+        )
+      ) {
         release = await waitForCliAuthLock(db, scope, lockWaitMs);
         if (!release)
           throw new Error('CLI authentication is busy; provider secret migration was deferred');
@@ -59,7 +71,9 @@ async function forEachLegacyProvider(
           .where(eq(schema.cliProviders.id, provider.id))
           .for('update');
         if (!locked) return;
-        const secretNames = Object.keys(splitSecretLikeEnv(locked.envVars ?? {}).secrets);
+        const secretNames = Object.keys(
+          splitSecretLikeEnv(locked.envVars ?? {}, locked.name).secrets,
+        );
         if (secretNames.length === 0) return;
         // Settings or secrets may have changed while the advisory lock was acquired.
         // Defer rather than write in another scope or wait while holding the row lock.
@@ -73,7 +87,7 @@ async function forEachLegacyProvider(
         const assertHeld = async () => {
           await release?.assertHeld();
         };
-        await work(tx, provider.id, locked.envVars ?? {}, assertHeld);
+        await work(tx, provider.id, locked.envVars ?? {}, assertHeld, locked.name);
         await assertHeld();
       });
     } catch (err) {
@@ -120,10 +134,21 @@ async function copyKeys(
 export async function copySecretLikeProviderEnv(db: Database): Promise<void> {
   let masterKek: string | undefined;
   // Convergent and retried next boot: a busy login must not delay worker startup.
-  await forEachLegacyProvider(db, 'copy', 0, async (tx, providerId, envVars, assertHeld) => {
-    masterKek ??= await secretsService.getMasterKek();
-    await copyKeys(tx, providerId, splitSecretLikeEnv(envVars).secrets, masterKek, assertHeld);
-  });
+  await forEachLegacyProvider(
+    db,
+    'copy',
+    0,
+    async (tx, providerId, envVars, assertHeld, providerName) => {
+      masterKek ??= await secretsService.getMasterKek();
+      await copyKeys(
+        tx,
+        providerId,
+        splitSecretLikeEnv(envVars, providerName).secrets,
+        masterKek,
+        assertHeld,
+      );
+    },
+  );
 }
 
 /** Committed-upgrade half: copy whatever the boot half did not, then drop the envVars copies, in
@@ -134,9 +159,9 @@ export async function dropCopiedSecretLikeProviderEnv(db: Database): Promise<voi
     db,
     'drop',
     SECRET_ENV_AUTH_LOCK_WAIT_MS,
-    async (tx, providerId, envVars, assertHeld) => {
+    async (tx, providerId, envVars, assertHeld, providerName) => {
       masterKek ??= await secretsService.getMasterKek();
-      const split = splitSecretLikeEnv(envVars);
+      const split = splitSecretLikeEnv(envVars, providerName);
       await copyKeys(tx, providerId, split.secrets, masterKek, assertHeld);
       await tx
         .update(schema.cliProviders)

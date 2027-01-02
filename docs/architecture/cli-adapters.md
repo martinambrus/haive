@@ -908,7 +908,7 @@ refuses names it reads for itself. No login, private-home or transport-policy ca
 U1's `help.json:5` and `exec.json:5` confirm `--base-url`; `-c`/`--config` is a generic settings
 carrier. They do not establish native endpoint environment variables, endpoint settings keys,
 precedence or a default model API URL. `META`/`MUSE` endpoint-shaped names are recognized
-by `isEndpointEnvName` as destination selectors and cannot be encrypted as secrets. This is a
+by `isEndpointEnvName` on native Muse Code rows as destination selectors and cannot be encrypted as secrets. This is a
 protective classification, not a claim that the CLI reads those names. No native vendor entry is registered without confirmed endpoint variables/default URL;
 with no endpoint selected, its destination is the symbolic `default`.
 

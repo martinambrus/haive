@@ -432,3 +432,17 @@ it.each(['copy', 'drop'])('refuses legacy %s when key loading loses the lock', a
   expect(fake.rows(schema.cliProviderSecrets)).toEqual([]);
   expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(LEGACY);
 });
+
+it.each(['muse-code', 'codex'])(
+  'preserves endpoint classification during a %s upgrade',
+  async (name) => {
+    const { fake, db } = setup();
+    const env = { META_SECRET_URL: 'https://other.invalid' };
+    addProvider(fake, P1, env);
+    fake.patch(schema.cliProviders, P1, { name });
+    await copySecretLikeProviderEnv(db);
+    await dropCopiedSecretLikeProviderEnv(db);
+    expect(fake.rows(schema.cliProviders)[0]!.envVars).toEqual(name === 'muse-code' ? env : {});
+    expect(secrets(fake, P1)).toEqual(name === 'muse-code' ? {} : env);
+  },
+);

@@ -52,7 +52,7 @@ it('refuses an env/settings conflict before building', () => {
 });
 it('detects changed META/MUSE endpoints without calling them supported variables', () => {
   for (const name of ['META_BASE_URL', 'MUSE_API_ENDPOINT']) {
-    expect(isEndpointEnvName(name)).toBe(true);
+    expect(isEndpointEnvName(name, 'muse-code')).toBe(true);
     expect(
       sendsSecretElsewhere(
         providerKeyDestinations('muse-code', {}),

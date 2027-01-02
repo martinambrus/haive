@@ -158,7 +158,7 @@ async function movedSince(db: Database, providerId: string, eventId: string): Pr
       secretName?: string;
     };
     const names = [...(m.envNames ?? []), ...(m.secretNames ?? []), m.secretName ?? ''];
-    return names.some(isEndpointEnvName);
+    return names.some((name) => isEndpointEnvName(name, 'claude-code'));
   });
 }
 

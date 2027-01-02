@@ -1675,3 +1675,22 @@ it.each([
   expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
   expect(fake.rows(schema.auditEvents)).toHaveLength(0);
 });
+
+it('saves META_API_KEY on Codex without taking its authentication lock or rotating it', async () => {
+  const fake = setup(true);
+  const authGeneration = randomUUID();
+  fake.patch(schema.cliProviders, PROVIDER, {
+    name: 'codex',
+    authMode: 'api_key',
+    envVars: {},
+    authGeneration,
+  });
+  authLock.acquire.mockResolvedValue(null);
+  const response = await send('POST', `/${PROVIDER}/secrets`, {
+    secretName: 'META_API_KEY',
+    value: SECRET_VALUE,
+  });
+  expect(response.status).toBe(201);
+  expect(authLock.acquire).not.toHaveBeenCalled();
+  expect(fake.rows(schema.cliProviders)[0]!.authGeneration).toBe(authGeneration);
+});

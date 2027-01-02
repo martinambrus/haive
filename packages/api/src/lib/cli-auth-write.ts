@@ -4,11 +4,11 @@ import { cliAuthScope, type CliAuthProvider } from '@haive/shared/cli-auth-state
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 import { HttpError } from '../context.js';
 
-export function isSignOutSecret(name: string): boolean {
+export function isSignOutSecret(name: string, providerName?: string): boolean {
   return (
     name === 'CLAUDE_CODE_OAUTH_TOKEN' ||
     name === CLAUDE_USAGE_OAUTH_SECRET ||
-    name === 'META_API_KEY'
+    (providerName === 'muse-code' && name === 'META_API_KEY')
   );
 }
 
@@ -19,7 +19,7 @@ export async function withCliAuthWrite<T>(
   names: string[],
   write: (assertHeld: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
-  if (!names.some(isSignOutSecret)) return write(async () => {});
+  if (!names.some((name) => isSignOutSecret(name, provider.name))) return write(async () => {});
   return withCliAuthLocks(db, [provider], async (assertHeld) => {
     // A settings change may have committed between the caller's read and the lock: the lock
     // held is then not the row's scope, so refuse rather than write under the wrong one.

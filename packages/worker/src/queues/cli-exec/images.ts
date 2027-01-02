@@ -443,7 +443,7 @@ async function probeCliPathUnlocked(
     // Keep the configured command/wrapper and endpoint, but supply no competing legacy
     // credential. Encrypted provider secrets are not resolved by this probe's caller.
     const { ANTHROPIC_CUSTOM_HEADERS: _headers, ...env } = provider.envVars ?? {};
-    provider = { ...provider, envVars: splitSecretLikeEnv(env).envVars };
+    provider = { ...provider, envVars: splitSecretLikeEnv(env, provider.name).envVars };
   }
   const startedAt = Date.now();
   const resolvedCommand = resolveProviderExecutable(adapter, provider);
@@ -636,7 +636,7 @@ async function probeCliPathUnlocked(
           cliArgs: provider.cliArgs,
           secrets: [
             ...Object.values(secrets),
-            ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}).secrets),
+            ...Object.values(splitSecretLikeEnv(authSpec.env ?? {}, provider.name).secrets),
           ],
         },
       );
