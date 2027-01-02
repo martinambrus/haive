@@ -200,7 +200,7 @@ by terminal-summary cleanup (see [Worker restarts](worker-restarts.md)). A Retry
 sync keeps the copies. A task whose row is gone has no ledger to sync; its copies are removed.
 Ambiguous task-id slugs are retained rather than choosing one task's credentials.
 
-**A file login goes only where it was made for.** codex, amp, antigravity and grok keep a
+**A file login goes only where it was made for.** codex, amp, antigravity, grok and muse-code keep a
 subscription login in their auth volume, and the CLI sends it wherever the row's variables point. A
 login volume therefore carries a Docker-owned `haive.login-destinations` label: where the row it was
 made through connects, plus the vendor that issued it, except for amp, which signs in at `AMP_URL` so
