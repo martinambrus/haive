@@ -2604,7 +2604,7 @@ async function enforcePauseGate(
   token: string | undefined,
 ): Promise<void> {
   if (!token) return;
-  const pause = await resolvePause(db, payload.taskId, payload.invocationId);
+  const pause = await resolvePause(db, payload.taskId, payload.invocationId, job);
   if (!pause) return;
   // Budget deferral is strict: never use manual pause's failure-open fallback.
   if (pause === 'budget' || pause === 'budget_unreadable')
@@ -2764,7 +2764,8 @@ export async function startCliExecWorker(
           // release by finishing. Last of the three because it is the only one that reads docker.
           // Throws DelayedError on defer; no-op when this task holds a runner or none does.
           await enforceRuntimeHolderReserve(db, payload, job, token);
-          await handleCliExecJob(db, payload, deps, { job, token });
+          // Gates can replace job.data when clearing admission markers.
+          await handleCliExecJob(db, job.data as CliExecJobPayload, deps, { job, token });
         } finally {
           await slot?.release();
         }

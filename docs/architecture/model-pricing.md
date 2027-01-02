@@ -542,6 +542,16 @@ limits, partial coverage, in-flight count and an optional triggering invocation 
 no prompt or credential data. Limit edits racing the latch require a new evaluation.
 A manual/admin pause and budget hold coexist. Neither clears the other.
 
+A queued invocation whose evaluation throws records `task.budget_unreadable` with
+version 1, its invocation id and `safeErrorMessage` text. Its BullMQ job data keeps
+`budgetUnreadableEventId` for that hold episode, persisted before insertion as the
+event primary key; repeated polls and redelivery use `ON CONFLICT DO NOTHING`.
+A successful budget evaluation on an unpaused, unlatched task clears the marker. Parallel queued
+invocations each report their own episode. Observation failures warn and still
+defer, retrying the same event id when possible. Activity labels the event and
+shows its safe error payload. The unreadable hold does not set `budget_parked_at`
+or borrow its exceeded-limit banner, and requires no migration.
+
 Fresh steps, including START's first step, compose with `resolvePause`; the normal
 `writeFencedPark` and delayed advance chain own the wait. Existing form/CLI
 continuations retain their status, replies and reservations. Every execution kind

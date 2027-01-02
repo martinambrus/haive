@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityEvents } from './activity-events';
+import { activityEventLabel, activityEvents } from './activity-events';
 
 describe('Activity events', () => {
   it('hides read-only claim observations from the human feed', () => {
@@ -82,4 +82,19 @@ it('hides the host records of a fix pass, as it does the check-tamper observatio
       { eventType: 'fix_tests.future_action' },
     ]),
   ).toEqual([{ eventType: 'fix_tests.future_action' }]);
+});
+
+it('shows budget holds in Activity with readable copy and safe error evidence', () => {
+  const event = {
+    eventType: 'task.budget_unreadable',
+    payload: { error: 'Database operation failed' },
+  };
+  expect(activityEvents([event])).toEqual([event]);
+  expect(activityEventLabel(event.eventType)).toBe(
+    'Waiting: the task budget could not be evaluated',
+  );
+  expect(activityEventLabel('task.budget_parked')).toBe('Task budget reached');
+  expect(activityEventLabel('task.budget_resumed')).toBe('Task budget resumed');
+  expect(activityEventLabel('future.event')).toBe('future.event');
+  expect(activityEventLabel('toString')).toBe('toString');
 });

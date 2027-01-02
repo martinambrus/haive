@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import type { Job } from 'bullmq';
 import { and, eq, isNull, isNotNull, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { ReplyError } from 'ioredis';
@@ -6,6 +8,63 @@ import { reconcileTaskBudget } from '@haive/shared/stats-server';
 import { safeErrorMessage } from '@haive/shared/logger';
 
 const log = logger.child({ module: 'pause' });
+
+type AdmissionJob = Pick<Job, 'data' | 'updateData'>;
+
+async function updateAdmissionData(job: AdmissionJob, data: Job['data']): Promise<void> {
+  const previous = job.data;
+  try {
+    await job.updateData(data);
+  } catch (err) {
+    // BullMQ replaces its local data before Redis acknowledges the write. A
+    // refused marker must be persisted again before any event can use it.
+    job.data = previous;
+    throw err;
+  }
+}
+
+/** A durable id per queued invocation's hold episode. Persist before the insert so
+ * redelivery and an ambiguous event-write acknowledgement reuse the same primary key.
+ * Observation failure never changes the pause decision. */
+async function observeBudgetAdmission(
+  db: Database,
+  taskId: string,
+  invocationId: string | null,
+  job: AdmissionJob | undefined,
+  failure?: { error: unknown },
+): Promise<void> {
+  if (!job) return;
+  try {
+    if (!failure) {
+      if (job.data.budgetUnreadableEventId) {
+        const data = { ...job.data };
+        delete data.budgetUnreadableEventId;
+        await updateAdmissionData(job, data);
+      }
+      return;
+    }
+    let id: string = job.data.budgetUnreadableEventId;
+    if (!id) {
+      id = randomUUID();
+      await updateAdmissionData(job, { ...job.data, budgetUnreadableEventId: id });
+    }
+    await db
+      .insert(schema.taskEvents)
+      .values({
+        id,
+        taskId,
+        taskStepId: null,
+        eventType: 'task.budget_unreadable',
+        payload: { version: 1, invocationId, error: safeErrorMessage(failure.error) },
+      })
+      .onConflictDoNothing();
+  } catch (err) {
+    log.warn(
+      { taskId, invocationId, error: safeErrorMessage(err) },
+      'task budget admission observation failed',
+    );
+  }
+}
 
 /** Poll interval for a step held by a task or global PAUSE. Longer than the runtime park: that
  *  one is racing for a slot that can free at any moment, this one waits on a human clicking
@@ -43,6 +102,7 @@ export async function resolvePause(
   db: Database,
   taskId: string,
   invocationId: string | null = null,
+  job?: AdmissionJob,
 ): Promise<PauseScope | null> {
   try {
     if (await configService.getBoolean(CONFIG_KEYS.GLOBAL_PAUSE, false)) return 'global';
@@ -73,8 +133,10 @@ export async function resolvePause(
       budget = task ? await reconcileTaskBudget(db, taskId, invocationId, task) : false;
     } catch (err) {
       log.warn({ taskId, error: safeErrorMessage(err) }, 'task budget evaluation failed; holding');
+      await observeBudgetAdmission(db, taskId, invocationId, job, { error: err });
       return 'budget_unreadable';
     }
+    if (!task?.pausedAt && !budget) await observeBudgetAdmission(db, taskId, invocationId, job);
     return task?.pausedAt ? 'task' : budget ? 'budget' : null;
   } catch (err) {
     log.warn({ err, taskId }, 'task pause read failed; holding');
