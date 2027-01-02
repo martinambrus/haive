@@ -184,6 +184,37 @@ describe('08 global entries and descriptions', () => {
     expect(content).toContain('# Avoid duplicate markup');
   });
 
+  it('reserves the re-route source when a path probe fails after a healthy scan', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const body = '# Standards\n\nSee `private.php`.\n';
+    await writeFile(path.join(kb, 'CODING_STANDARDS.md'), body);
+    await writeFile(path.join(kb, 'other.md'), '# Other standards\n');
+    const listing = vi.spyOn(scan, 'readKbScanDirectory');
+    const stat = fsSafe.lstatNoFollow;
+    const probe = vi.fn().mockRejectedValue(failure);
+    vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation((anchor, rel, opts) =>
+      rel === 'private.php' ? probe() : stat(anchor, rel, opts),
+    );
+
+    const out = await apply(
+      {
+        placements: [
+          { path: 'CODING_STANDARDS.md', category: 'anti_pattern', tech: 'drupal' },
+          { path: 'other.md', canonical: 'CODING_STANDARDS' },
+        ],
+      },
+      { rerouteGlobal: ['CODING_STANDARDS.md'] },
+    );
+
+    expect(listing).toHaveBeenCalledBefore(probe);
+    expect(probe).toHaveBeenCalledOnce();
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(await readFile(path.join(kb, 'CODING_STANDARDS.md'), 'utf8')).toBe(body);
+    expect(out.removedPaths).toBeUndefined();
+  });
+
   it('keeps a failed form check local even after recovery and a missing earlier body', async () => {
     const context = ctx();
     const warn = vi.spyOn(context.logger, 'warn');
