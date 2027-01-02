@@ -14,6 +14,7 @@ import {
   ensureDirNoFollow,
   isPathContainmentError,
   lstatNoFollow,
+  readFileNoFollow,
   readTextNoFollow,
   relUnder,
   removeNoFollow,
@@ -2676,7 +2677,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         chosen.filter((e) => localChosen.has(e)),
         failedPromotions,
       );
-      const saved = new Map<RoutedEntry, string>();
+      // A null path means the same page was already there. It needs no fallback
+      // and this run must not claim it as a new write for the onboarding commit.
+      const saved = new Map<RoutedEntry, string | null>();
       const savePage = async (relPath: string, page: RoutedEntry[]) => {
         // The generated index would replace a topic or fallback written here.
         if (relPath === 'INDEX.md') {
@@ -2694,16 +2697,21 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
         // and EEXIST covers a DANGLING link, which the `pathExists` probe read as absent and then
         // wrote through.
+        const content = [...new Set(page.map(({ entry }) => entryToMarkdown(entry)))].join('\n');
         try {
-          await writeNoted(
-            ctx,
-            `${KB_DIR}/${relPath}`,
-            [...new Set(page.map(({ entry }) => entryToMarkdown(entry)))].join('\n'),
-            '08',
-            'create-exclusive',
-          );
+          await writeNoted(ctx, `${KB_DIR}/${relPath}`, content, '08', 'create-exclusive');
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+            if (page.some((r) => failedPromotions.has(r.entry))) {
+              const bytes = Buffer.from(content);
+              const prior = await readFileNoFollow(ctx.repoPath, `${KB_DIR}/${relPath}`, {
+                maxBytes: bytes.length,
+              });
+              if (prior && !prior.truncated && prior.data.equals(bytes)) {
+                for (const topic of page) saved.set(topic, null);
+                return;
+              }
+            }
             ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
             return 'exists';
           }
@@ -2737,7 +2745,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const relPath = saved.get(r);
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
-        } else if (failedPromotions.has(r.entry)) {
+        } else if (relPath === undefined && failedPromotions.has(r.entry)) {
           notSaved.push(topicLabel(r.entry));
         }
       }

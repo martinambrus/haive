@@ -214,6 +214,33 @@ describe('08 global entries and descriptions', () => {
     expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
   });
 
+  it('recognises the same failed promotion on each apply without copying or reporting a loss', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValue(failure);
+    const output = { entries: [entry()] };
+    const first = await apply(output);
+    const second = await apply(output);
+    const third = await apply(output);
+
+    expect(first.kbFileCount).toBe(1);
+    expect.soft(second.kbFileCount).toBe(1);
+    expect.soft(third.degradedNote).not.toMatch(/not saved/i);
+    expect(third.written).toEqual([]);
+  });
+
+  it('recognises an identical id fallback on retry without claiming an existing page', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'CODING_STANDARDS.md'), '# Keep me');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValue(failure);
+    const output = { entries: [entry({ canonical: 'CODING_STANDARDS' })] };
+    await apply(output);
+    const retry = await apply(output);
+
+    expect(retry.degradedNote).not.toMatch(/not saved/i);
+    expect(retry.written).toEqual([]);
+    expect(retry.kbFileCount).toBe(2);
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {
