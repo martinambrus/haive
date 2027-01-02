@@ -174,6 +174,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1098 · Parked audit bundle: run app index refresh after a landed commit
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:44Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T595 item 1 (an index-refresh failure after a landed run-app commit fails the step, and the Retry that recognises the landed commit skips the refresh, so it is never repaired; waited for #2010, which touched the same files).
+
 ### T1097 · Cross-task claims slice 4: system facts and `announce`
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:40Z · kind: feature · found: unfinished plan review 2027-01-02 (`docs/plans/cross-task-claims.md` slice 4; design decided with the owner 2026-12-07)
@@ -429,7 +435,7 @@ All PRE-EXISTING.
 
 ### T595 · FNF[root-merge-runapp-followups] · run-app commit and root merge fence follow-ups (+15)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: E1 (#286, #271) reviews 2026-11-10/11 · priority: P4 · items 14 taken in T1062 (parked audit) · items 2, 3, 10 taken in T1076 (parked audit)
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: E1 (#286, #271) reviews 2026-11-10/11 · priority: P4 · items 14 taken in T1062 (parked audit) · items 2, 3, 10 taken in T1076 (parked audit) · item 1 taken in T1098 (parked audit)
 All low.
 
 1. An index-refresh failure after a landed run-app commit (`worker/src/repo/git-preview.ts` ~:148-160) fails the step; the Retry that recognises the landed commit skips the refresh, so it is never repaired. Fix: re-run the refresh on that Retry.
