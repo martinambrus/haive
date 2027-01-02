@@ -242,6 +242,14 @@ export async function commitGitPreview(
       `git update-ref failed: ${moved.stderr || moved.stdout || `exit ${moved.code}`}`,
     );
   }
+  await refreshGitPreviewIndex(cwd, preview);
+  return true;
+}
+
+/** Retry can find the commit even when the original index reset failed. */
+export async function refreshGitPreviewIndex(cwd: string, preview: GitPreview): Promise<void> {
+  // An empty path list would select the whole-index form of reset.
+  if (!preview.paths.length) return;
   // Path reset also accepts a deleted source absent from both the tree and the index
   // (a staged rename). Restore rejects that source after the commit already landed.
   await assertGitPreviewBranch(cwd, preview, true);
@@ -256,5 +264,4 @@ export async function commitGitPreview(
     throw new ToolOutputError(
       `The reviewed commit landed, but its index could not be refreshed: ${restore.stderr || restore.stdout}`,
     );
-  return true;
 }

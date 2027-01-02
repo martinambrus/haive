@@ -247,12 +247,13 @@ preview cannot be built in full (a diff read failed, or more than 500 changed fi
 hidden and the form says why: an oversized session is committed from the terminal, and Finish still
 works without committing. Its commit refuses while a merge, rebase, cherry-pick or revert is open in
 the checkout ("Finish or abort the open rebase before committing session edits."), since
-`commit-tree` and `update-ref` run no check of their own. A Retry after a later failure (a failed
-put-back or push) recognises the commit it already made by structure, not by message: HEAD whose
-parent is the preview's parent and whose tree is the pinned tree, or the exact put-back commit
-recorded on top of it. It then skips the commit and goes straight to put-back and push, keeping
-`committed: true` and the original commit. A foreign commit, a branch change or an edit to a reviewed
-path still reopens the form. Its gitlink check judges the pinned tree, not the live index: the
+`commit-tree` and `update-ref` run no check of their own. After a failed index refresh, put-back
+or push, Retry recognises the reviewed commit by its parent and pinned tree. HEAD must be that
+commit or the exact put-back commit recorded on top of it. Retry keeps `committed: true` and the
+original commit SHA and repeats the index reset before put-back or push. The reset touches only
+the reviewed paths, so it leaves projections and unrelated staged work alone. If the reset fails
+again, the step fails. A foreign commit, a branch change or an edit to a reviewed path still
+reopens the form. Its gitlink check judges the pinned tree, not the live index: the
 scratch index is filled from `preview.tree`, only gitlinks it adds or changes against the preview's
 parent are judged, and `.gitmodules` is read from that same tree, so a registration staged after the
 preview does not count. Before the ref compare-and-swap, before the index reset, and on that Retry

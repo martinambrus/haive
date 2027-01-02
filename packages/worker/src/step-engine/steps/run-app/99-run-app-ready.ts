@@ -43,6 +43,7 @@ import {
   GitPreviewUnbornHeadError,
   gitPreviewWasCommitted,
   commitGitPreview,
+  refreshGitPreviewIndex,
   assertGitPreviewBranch,
   gitPreviewBranchMatches,
   RUN_APP_PATHSPECS,
@@ -553,6 +554,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         reopenChangedPreview();
       }
       if (alreadyCommitted) {
+        await refreshGitPreviewIndex(workspace, preview);
         nothing = false;
       } else {
         const message = (values.commitMessage ?? '').trim() || 'chore: run-app session edits';
