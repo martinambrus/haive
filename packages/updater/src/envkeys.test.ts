@@ -3,7 +3,7 @@ import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ensureEnvKeys } from './envkeys.js';
+import { ensureEnvKeys, envValue, literalEnvValues } from './envkeys.js';
 
 let dir: string;
 let file: string;
@@ -110,6 +110,8 @@ it.each([
   ['unquoted default', 'REQUIRED=${OTHER:-}\n'],
   ['double-quoted', 'REQUIRED="${OTHER}"\n'],
   ['bare name', 'REQUIRED=$OTHER\n'],
+  ['colon after equals', `REQUIRED=${randomBytes(20).toString('hex')}\nREQUIRED: \${OTHER:-}\n`],
+  ['exported colon', 'export REQUIRED : "$OTHER"\n'],
 ])(
   'refuses a required key whose %s value Compose would interpolate, writing nothing',
   async (_kind, text) => {
@@ -131,6 +133,33 @@ it.each([
     expect(emit).not.toHaveBeenCalled();
   },
 );
+
+it('uses the last assignment across colon and equals forms for every env reader', async () => {
+  const value = randomBytes(20).toString('hex');
+  const text = [
+    'REQUIRED=$OTHER',
+    `REQUIRED: '${value}' # literal`,
+    'KEEP: $OTHER',
+    `KEEP=${value}`,
+    'OTHER: "line',
+    'REQUIRED=hidden"',
+    'DISPLAY: ${OTHER:-}',
+  ].join('\r\n');
+  await writeFile(file, text);
+  expect(envValue(text, 'REQUIRED')).toBe(value);
+  expect(literalEnvValues(text, ['REQUIRED', 'KEEP', 'DISPLAY'])).toEqual({
+    REQUIRED: value,
+    KEEP: value,
+    DISPLAY: undefined,
+  });
+  expect(
+    await ensureEnvKeys(file, [
+      { key: 'REQUIRED', generate: 'hex', bytes: 16 },
+      { key: 'KEEP', generate: 'never' },
+    ]),
+  ).toEqual([]);
+  expect(await readFile(file, 'utf8')).toBe(text);
+});
 
 it.each(["REQUIRED='${OTHER}'\n", 'REQUIRED=a$$b\n'])(
   'accepts a literal value Compose does not interpolate: %j',
