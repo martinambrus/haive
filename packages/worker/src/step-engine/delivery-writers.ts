@@ -55,24 +55,18 @@ type WriterRow = {
   stepId: string;
   generation: number;
   round: number;
-  summaryForStepId?: string | null;
   identity: {
     served?: string | null;
     source?: string | null;
     match?: string | null;
-    requested?: string | null;
-    billed?: string[];
   } | null;
   purpose: unknown;
-  exitCode?: number;
-  supersededAt?: Date | null;
 };
 
 /** All started passes, including failed/superseded ones: their edits can survive retries. */
 export function snapshotWriters(rows: WriterRow[]) {
   const writers: DeliveredWriter[] = [];
   for (const row of rows) {
-    if (row.summaryForStepId) continue;
     const parsed = invocationPurposeSchema.safeParse(row.purpose);
     const known =
       parsed.success &&

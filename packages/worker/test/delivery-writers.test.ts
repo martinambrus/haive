@@ -26,12 +26,8 @@ const run = (id: string, served: string | null = 'm1', role = 'implementation') 
 });
 
 describe('delivery authors', () => {
-  it('one coder and another-model reviewer is pure; a recap is not an author', () => {
-    const result = snapshotWriters([
-      run('coder'),
-      run('review', 'other', 'read_only'),
-      { ...run('recap', 'other'), summaryForStepId: 'step-row' },
-    ]);
+  it('one coder and another-model reviewer is pure', () => {
+    const result = snapshotWriters([run('coder'), run('review', 'other', 'read_only')]);
     expect(result.attribution).toBe('pure');
     expect(result.writers.map((w) => w.invocationId)).toEqual(['coder']);
   });
@@ -39,7 +35,10 @@ describe('delivery authors', () => {
     expect(snapshotWriters([run('a'), run('b', 'm2')]).attribution).toBe('mixed');
   });
   it('retains failed and superseded authors and provider snapshots', () => {
-    const result = snapshotWriters([{ ...run('failed'), exitCode: 1, supersededAt: new Date() }]);
+    // Production selects identity and purpose for every started pass; status is not selected.
+    const result = snapshotWriters([run('failed'), run('superseded')]);
+    expect(result.attribution).toBe('pure');
+    expect(result.writers.map((w) => w.invocationId)).toEqual(['failed', 'superseded']);
     expect(result.writers).toMatchObject([
       {
         invocationId: 'failed',
@@ -47,16 +46,13 @@ describe('delivery authors', () => {
         cliName: 'codex',
         generation: 2,
         round: 1,
+        served: 'm1',
       },
+      expect.objectContaining({ invocationId: 'superseded', served: 'm1' }),
     ]);
   });
-  it('null served model remains not recorded, even with requested and billed identities', () => {
-    const row = run('a', null);
-    expect(
-      snapshotWriters([
-        { ...row, identity: { ...row.identity, requested: 'requested', billed: ['billed'] } },
-      ]).attribution,
-    ).toBe('not_recorded');
+  it('null served model remains not recorded', () => {
+    expect(snapshotWriters([run('a', null)]).attribution).toBe('not_recorded');
   });
   it('counts DAG repair coders and merge fixers as authors', () => {
     expect(

@@ -3731,6 +3731,7 @@ async function dispatchMiningAgents(
         await refuse(dispatch, target, refusal);
         continue;
       }
+      linking = { rowId: target.id, invocationId: invRow.id, linked: false };
       await recordInvocationPurpose(
         db,
         params.taskId,
@@ -3751,7 +3752,6 @@ async function dispatchMiningAgents(
         },
         ctx.logger,
       );
-      linking = { rowId: target.id, invocationId: invRow.id, linked: false };
 
       // The prior run may have failed in transport or produced output apply() could not use; the
       // row goes back to pending so the fan-out barrier re-parks the step on it.
