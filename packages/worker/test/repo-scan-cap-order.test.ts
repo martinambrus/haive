@@ -34,15 +34,16 @@ describe('the scrub collectors under the file cap', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
-  it('bounds both collectors when callers omit the caps', async () => {
-    // Only names are synthetic. No production-sized tree is created or read.
-    const files = Array.from({ length: REPO_SYMBOL_CAP + 2 }, (_, i) => i + '.php');
+  it('bounds both collectors at their caps', async () => {
+    // A small injected cap proves the same branch as the production one (docs/architecture/
+    // testing.md, "Limits are injectable"); the constants are pinned above.
+    const files = Array.from({ length: 6 }, (_, i) => i + '.php');
     vi.mocked(listFilesMatching).mockResolvedValueOnce(files);
-    expect((await collectRepoBasenames('/repo')).size).toBe(REPO_SYMBOL_CAP + 1);
+    expect((await collectRepoBasenames('/repo', 3)).size).toBe(4);
     const read = vi.spyOn(scan, 'readKbScanText').mockResolvedValue(null);
-    vi.mocked(listFilesMatching).mockResolvedValueOnce(files.slice(0, REPO_SYMBOL_FILE_CAP + 1));
-    await collectRepoSymbols('/repo', 'php');
-    expect(read).toHaveBeenCalledTimes(REPO_SYMBOL_FILE_CAP);
+    vi.mocked(listFilesMatching).mockResolvedValueOnce(files.slice(0, 4));
+    await collectRepoSymbols('/repo', 'php', 3);
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
   it('skips a file that disappeared after listing and reads the next one', async () => {
