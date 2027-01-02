@@ -2713,6 +2713,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         else localChosen.add(e);
       }
 
+      const unconfirmed = new Set<KbEntry>();
       // Confirmed global entries become DRAFT rows in the cross-repo KB and are NEVER
       // written to the repo knowledge base, so they never feed this repo's RAG. The
       // source-files footer is stripped — a portable article must not list repo files.
@@ -2739,9 +2740,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           // same local fallback and draft retention as a failed citation check.
           failedPromotions.add(e);
           localChosen.add(e);
-          notes.push(
-            `Haive could not confirm a global draft for ${topicLabel(e)} and tried to save it locally.`,
-          );
+          unconfirmed.add(e);
         } else if (!promo.deduped) {
           globalPromoted += 1;
           written.push({
@@ -2819,14 +2818,27 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       for (const [id, page] of Map.groupBy(fallback, (r) => r.entry.id)) {
         await savePage(`${id}.md`, page);
       }
+      const missingLocal: string[] = [];
       // Report every saved topic in selection order even when several share one page.
       for (const r of routed) {
         const relPath = saved.get(r);
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
         } else if (relPath === undefined && failedPromotions.has(r.entry)) {
-          unsavedTopics.push(topicLabel(r.entry));
+          if (unconfirmed.has(r.entry)) missingLocal.push(topicLabel(r.entry));
+          else unsavedTopics.push(topicLabel(r.entry));
         }
+      }
+      const total = unconfirmed.size;
+      if (total) {
+        const drafts =
+          total === 1 ? 'a global draft for 1 topic' : `global drafts for ${total} topics`;
+        const summary = `Haive could not confirm ${drafts} and saved ${total - missingLocal.length} locally`;
+        if (missingLocal.length) {
+          notSaved.push(
+            `${summary} (${missingLocal.length} not saved because Haive could not create a local page for ${missingLocal.join(', ')}).`,
+          );
+        } else notes.push(`${summary}.`);
       }
       if (unsavedTopics.length)
         notSaved.push(

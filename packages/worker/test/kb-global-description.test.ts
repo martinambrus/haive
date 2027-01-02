@@ -310,6 +310,20 @@ describe('08 global entries and descriptions', () => {
     expect(long).toMatch(/…$/);
   });
 
+  it('summarises unconfirmed global drafts with their final local outcomes', async () => {
+    h.promote.mockResolvedValue(null);
+    const out = await apply(
+      {
+        entries: [entry(), entry({ id: 'other' }), entry({ id: 'INDEX', category: 'general' })],
+      },
+      { selectedTopics: ['no-inline-svg', 'other', 'INDEX'] },
+    );
+
+    expect(out.degradedNote?.match(/global/gi)).toHaveLength(1);
+    expect(out.degradedNote).toMatch(/3 topics.*2 locally.*1.*not saved/i);
+    expect(out.degradedNote).not.toContain('tried');
+  });
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });
