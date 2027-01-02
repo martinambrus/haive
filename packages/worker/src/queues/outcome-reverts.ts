@@ -384,14 +384,17 @@ async function scan(
           continue;
         }
         let last: { sha: string; at: Date; reverted: boolean } | undefined;
-        for (const commit of commits.slice(0, pos < 0 ? commits.length : pos).reverse()) {
-          // An unreadable patch could undo a previous match. Fail the comparison
-          // instead of treating a missing answer as an unrelated commit.
+        // rev-list starts at the tip. Only a read failure before the first
+        // match leaves the latest direction unknown.
+        for (const commit of commits) {
+          if (commit.sha === boundary) break;
           if (!patches.has(commit.sha))
             patches.set(commit.sha, await patchId(git, commit.sha, false));
           const patch = patches.get(commit.sha);
-          if (patch === inverse || patch === forward)
+          if (patch === inverse || patch === forward) {
             last = { ...commit, reverted: patch === inverse };
+            break;
+          }
         }
         if (!last) {
           if (pos < 0 && next && next !== boundary) pending.add(key);

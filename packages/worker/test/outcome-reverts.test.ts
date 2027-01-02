@@ -54,8 +54,8 @@ beforeAll(async () => {
   git('config', 'maintenance.auto', 'false');
   git('config', 'user.email', 'test@example.invalid');
   git('config', 'user.name', 'Test');
-  const add = async (file: string, message: string) => {
-    await writeFile(join(root, file), 'content\n');
+  const add = async (file: string, message: string, content = 'content\n') => {
+    await writeFile(join(root, file), content);
     git('add', file);
     git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
@@ -68,7 +68,7 @@ beforeAll(async () => {
   git('merge', '--no-ff', '-qm', 'landing', 'side');
   merge = git('rev-parse', 'HEAD');
   date = time(1);
-  pushed = await add('three', 'This reverts commit ' + merge);
+  pushed = await add('three', 'This reverts commit ' + merge, 'x'.repeat(2048));
   date = time(2);
   git('revert', '--no-commit', '-m', '1', merge);
   git('commit', '-qm', 'different wording');
@@ -210,7 +210,7 @@ function fixture(enabled = true, storagePath = root, branch = 'side') {
     }),
   } as unknown as Database;
   const run = (days = 5, commits = 5) => sweepReverts(db, time(3), { days, commits });
-  return { run, writes, select, events, pushes };
+  return { db, run, writes, select, events, pushes };
 }
 
 it('matches only first-parent inverse patches on the fetched default branch, regardless of subject', async () => {
@@ -505,6 +505,27 @@ it('rotates repositories under one global slot even when the first still has wor
     expect([...writes.values()].map((row) => row.taskId)).toEqual(['push']);
     await run(5, 1);
     expect([...writes.values()].map((row) => row.taskId)).toEqual(['push', 'next']);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it('reports a clean inverse above a patch larger than the read budget', async () => {
+  const local = await checkoutAt(reverted);
+  try {
+    const { db, events, pushes, writes } = fixture(true, local);
+    events.length = 1;
+    pushes.length = 0;
+    const calls = vi.spyOn(gitExec, 'gitRun');
+    await sweepReverts(db, time(3), REVERT_LIMITS, {
+      maxBuffer: 1024,
+      timeout: 5000,
+      sweepMs: 60_000,
+    });
+    expect([...writes.values()]).toMatchObject([{ payload: { revertingSha: reverted } }]);
+    expect(
+      calls.mock.calls.some(([, argv]) => argv.includes('diff-tree') && argv.includes(pushed)),
+    ).toBe(false);
   } finally {
     await rm(local, { recursive: true, force: true });
   }
