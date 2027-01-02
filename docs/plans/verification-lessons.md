@@ -3,7 +3,7 @@
 > **P0 built** 2026-12-13 (reviewer personas from the fork point, seats declared by the step); **P2 built** 2026-12-13 (every
 > verify and review result stamped with the tree it read, gates show stale, changed during the check or unknown; observe
 > mode); **P1 built** 2026-12-14 (check-tamper detector on every writing pass, observe mode); **P3 built** 2026-12-23
-> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); **P4 built** 2027-01-02 (flaky test detection and repair guidance); **P5 partially implemented** 2027-01-02 (property tests in 08b; differential tests need a mechanism, see P5); **P7 built** 2027-01-02 (opt-in task outcomes, Statistics and Step 11); P6 and P8-P10 approved 2027-01-02, not yet built (written 2026-11-19). One source is reviewed:
+> (stamp column, opt-in commit trailer and the gate 2 signal modes, all off); **P4 built** 2027-01-02 (flaky test detection and repair guidance); **P5 partially implemented** 2027-01-02 (property tests in 08b; differential tests need a mechanism, see P5); **P7 built** 2027-01-02 (opt-in task outcomes, Statistics and Step 11); P6 and P8-P10 approved 2027-01-02; **P8 part 1 built** 2027-01-02 (provenance on learned rules; the two-task bar awaits two decisions); **P10 evidence built** 2027-01-02 (the 08a tester's step trace at gate 2; the feature map follows); P6, P9 and the rest of P8 and P10 not yet built (written 2026-11-19). One source is reviewed:
 > Addy Osmani's "How the Claude Code team thinks about verification" (claude.dev blog). Every Haive
 > claim was read on `main` `bc0b9bc85` on 2026-11-19. Resolve references by symbol; line numbers are
 > hints and drift. Keep this file current by editing the section a change belongs to: a decision
@@ -446,6 +446,16 @@ F14. Two independent parts.
 - **Evidence.** A step trace (each action, its target, its result) per 08a tester pass, shown at gate
   2 beside the screenshots; videos and HAR stay out of scope.
 - Rollback: additive data and display.
+
+Built (evidence, 2027-01-02): the tester's JSON report ends with an optional ordered `trace` (action,
+target, observed result, optional screenshot basename). `_tester-trace.ts` parses it apart from the
+verdict, strips control and bidi characters, redacts credentials before clipping and bounds it to 40
+rows and 8 KiB per pass; each tester pass stores its own `testerTrace` in its iteration. A cut or
+malformed trace is retried without it, so it never changes a verdict, a fix decision, a smoke
+failure or a screenshot requirement. Gate 2 lists every tester pass of the selected round in one
+collapsed section after the live-browser notice, as literal rows within 64 KiB, labelled as the
+tester's own account: nothing corroborates it against browser telemetry. The step-summary recap
+never sees it (`summaryInputs`).
 
 ## Not adopted
 
