@@ -86,6 +86,8 @@ import {
 const priorOutcomes = new WeakMap<LearningDetect, string[]>();
 
 interface LearningDetect extends KnowledgeReview {
+  // A parked form without this checkpoint predates attribution.
+  sourceSnapshot?: { version: 1; taskId: string; outcomes: Record<string, string> };
   taskTitle: string;
   taskDescription: string;
   feature: string | null;
@@ -1517,7 +1519,9 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
     prepare: async (args) => {
       const detected = args.detected as LearningDetect;
       if (!detected.kbSyncSkipped) await ensureWorktreeKb(detected.worktreePath);
-      priorOutcomes.set(detected, await priorOutcomeLines(args.ctx));
+      const prior = await priorOutcomeLines(args.ctx);
+      priorOutcomes.set(detected, prior.lines);
+      detected.sourceSnapshot = { version: 1, taskId: args.ctx.taskId, outcomes: prior.refs };
     },
     buildPrompt: (args) => {
       const detected = args.detected as LearningDetect;
@@ -1607,6 +1611,10 @@ export const phase8LearningStep: StepDefinition<LearningDetect, LearningApply> =
           detected.otherGlobalArticleDescriptions,
         ),
         '',
+        detected.sourceSnapshot &&
+        (detected.historyDigest.refs || priorOutcomes.get(detected)?.length)
+          ? 'Optional attribution: add "sources": ["label"] to each entry, investigation or global candidate only for incidents that motivated it. Copy labels without brackets, at most one finding (F), gate rejection (G) and earlier outcome (P) per item. Never put labels in article text. File and line evidence is still required.'
+          : '',
         ...priorOutcomeBlock(priorOutcomes.get(detected)),
         '=== What happened during this task (mine this — it is the real, persisted run history) ===',
         !detected.historyDigest.text

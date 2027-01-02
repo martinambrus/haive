@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { findingFingerprint } from './_review-findings.js';
+import { rolePin, PRODUCER } from '../../../../test/step-role-fixtures.js';
 import { describe, it, expect } from 'vitest';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, fencedAgentBlock } from '../_untrusted-repo.js';
 import {
@@ -438,4 +441,103 @@ describe('renderTaskHistoryDigest', () => {
     expect(d.text).not.toContain(UNTRUSTED_CLOSE);
     expect(d.text).toContain('the agent pasted');
   });
+});
+
+it('labels only displayed, unambiguous findings on the bound physical row and actual gate rejections', () => {
+  const taskId = randomUUID();
+  const id = randomUUID();
+  const issue = 'wrong binding';
+  const base = { taskId, taskStepId: id, round: 2, disposition: 'open' as const };
+  const review = {
+    ...base,
+    id: randomUUID(),
+    fingerprint: findingFingerprint('security-code-reviewer', 'a.ts', issue),
+  };
+  const validation = {
+    ...base,
+    taskStepId: randomUUID(),
+    id: randomUUID(),
+    fingerprint: findingFingerprint('validator', 'a.ts', issue),
+  };
+  const qa = { ...base, taskStepId: randomUUID(), id: randomUUID(), fingerprint: 'a'.repeat(64) };
+  const second = { ...qa, id: randomUUID(), fingerprint: 'b'.repeat(64) };
+  const steps = [
+    {
+      id,
+      ...step(PRODUCER, 2, {
+        security: {
+          findings: [
+            { issue, cwe: 'CWE-89', path: 'a.ts' },
+            { issue, refuted: true, path: 'a.ts' },
+          ],
+        },
+      }),
+    },
+    {
+      id: validation.taskStepId,
+      ...step('07b-phase-4-validate', 2, { issues: [{ file: 'a.ts:4', description: issue }] }),
+    },
+    {
+      id: qa.taskStepId,
+      ...step('08d-adversarial-qa', 2, {
+        findings: [{ impact: 'ambiguous', fingerprints: [qa.fingerprint, second.fingerprint] }],
+      }),
+    },
+  ];
+  const gate = {
+    id: randomUUID(),
+    ...ev('fix_loop.requested', { sourceStepId: '09-gate-2-verify-approval', diagnosis: 'reject' }),
+  };
+  const spec = { id: randomUUID(), ...ev('spec.rejected', { feedback: 'too broad' }) };
+  const other = {
+    id: randomUUID(),
+    ...ev('fix_loop.requested', {
+      sourceStepId: '08d2-adversarial-qa-review',
+      diagnosis: 'selected',
+    }),
+  };
+  const digest = renderTaskHistoryDigest(steps, [other, gate, spec], rolePin(), {
+    taskId,
+    findings: [
+      review,
+      validation,
+      qa,
+      second,
+      { ...review, id: randomUUID(), round: 1 },
+      { ...review, id: randomUUID(), taskStepId: randomUUID() },
+      { ...qa, id: randomUUID(), taskId: randomUUID() },
+    ],
+  });
+  expect(digest.findingCount).toBe(3);
+  expect(Object.values(digest.refs!)).toEqual([
+    { gateRejectionEventId: gate.id },
+    { gateRejectionEventId: spec.id },
+    { findingId: review.id },
+    { findingId: validation.id },
+  ]);
+  for (const label of Object.keys(digest.refs!)) expect(digest.text).toContain('[' + label + ']');
+  const unique = renderTaskHistoryDigest(steps, [], rolePin(), { taskId, findings: [qa] });
+  expect(Object.values(unique.refs!)).toEqual([{ findingId: qa.id }]);
+  const excluded = renderTaskHistoryDigest(steps, [], rolePin(), {
+    taskId,
+    findings: [
+      { ...review, taskId: randomUUID() },
+      { ...validation, round: 1 },
+      { ...qa, taskStepId: randomUUID() },
+      { ...second, disposition: 'dismissed_refuted' },
+    ],
+  });
+  expect(excluded.refs).toBeUndefined();
+  const clipped = renderTaskHistoryDigest(
+    steps,
+    Array.from({ length: 14 }, () => ({
+      id: randomUUID(),
+      ...ev('spec.rejected', { feedback: 'a'.repeat(500) }),
+    })),
+    rolePin(),
+    { taskId, findings: [review] },
+  );
+  expect(clipped.text).toContain('digest truncated');
+  expect(Object.values(clipped.refs!)).not.toContainEqual({ findingId: review.id });
+  for (const label of Object.keys(clipped.refs!)) expect(clipped.text).toContain('[' + label + ']');
 });
