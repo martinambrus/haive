@@ -250,18 +250,48 @@ export async function commitGitPreview(
 export async function refreshGitPreviewIndex(cwd: string, preview: GitPreview): Promise<void> {
   // An empty path list would select the whole-index form of reset.
   if (!preview.paths.length) return;
-  // Path reset also accepts a deleted source absent from both the tree and the index
-  // (a staged rename). Restore rejects that source after the commit already landed.
+  const open = await openGitOperation(cwd);
+  if (open !== null)
+    throw new Error(
+      `The reviewed commit landed. Finish or abort the open ${gitOperationWord(open)} before refreshing its index.`,
+    );
+
+  // Only entries still at the parent can be stale. Comparing against disk would lose
+  // a staged removal, a partially staged edit or an unresolved conflict on Retry.
+  const changed = await gitRun(
+    cwd,
+    [
+      'diff-index',
+      '--cached',
+      '--name-only',
+      '--no-renames',
+      '--ignore-submodules=none',
+      '-z',
+      preview.head,
+      '--',
+      ...preview.paths.map((p) => `:(top,literal)${p}`),
+    ],
+    undefined,
+    { maxBuffer: GIT_MAX_BUFFER },
+  );
+  const failure = 'The reviewed commit landed, but its index could not be refreshed';
+  if (changed.code !== 0)
+    throw new ToolOutputError(`${failure}: ${changed.stderr || changed.stdout}`);
+  // Even a literal reset path can select a directory after a file/directory swap.
+  const moved = new Set<string>();
+  for (const entry of changed.stdout.split('\0')) {
+    for (let p = entry; p && p !== '.'; p = path.posix.dirname(p)) moved.add(p);
+  }
+  const pending = preview.paths.filter((p) => !moved.has(p));
   await assertGitPreviewBranch(cwd, preview, true);
+  if (!pending.length) return;
   const restore = await gitRun(cwd, [
     'reset',
     '--quiet',
     preview.tree,
     '--',
-    ...preview.paths.map((p) => `:(top,literal)${p}`),
+    ...pending.map((p) => `:(top,literal)${p}`),
   ]);
   if (restore.code !== 0)
-    throw new ToolOutputError(
-      `The reviewed commit landed, but its index could not be refreshed: ${restore.stderr || restore.stdout}`,
-    );
+    throw new ToolOutputError(`${failure}: ${restore.stderr || restore.stdout}`);
 }

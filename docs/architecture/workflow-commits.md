@@ -250,9 +250,10 @@ the checkout ("Finish or abort the open rebase before committing session edits."
 `commit-tree` and `update-ref` run no check of their own. After a failed index refresh, put-back
 or push, Retry recognises the reviewed commit by its parent and pinned tree. HEAD must be that
 commit or the exact put-back commit recorded on top of it. Retry keeps `committed: true` and the
-original commit SHA and repeats the index reset before put-back or push. The reset touches only
-the reviewed paths, so it leaves projections and unrelated staged work alone. If the reset fails
-again, the step fails. A foreign commit, a branch change or an edit to a reviewed path still
+original commit SHA and repeats the index refresh before put-back or push. The refresh refuses
+an open Git operation. It resets only reviewed paths whose index entries still match the parent
+(`diff-index --cached`), preserving other staged versions, removals, conflicts and projections.
+A failed refresh fails the step. A foreign commit, a branch change or an edit to a reviewed path still
 reopens the form. Its gitlink check judges the pinned tree, not the live index: the
 scratch index is filled from `preview.tree`, only gitlinks it adds or changes against the preview's
 parent are judged, and `.gitmodules` is read from that same tree, so a registration staged after the

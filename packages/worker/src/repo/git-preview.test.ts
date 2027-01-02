@@ -3,7 +3,12 @@ import * as safeFs from '@haive/shared/fs-safe';
 import { git, identity, repoFixture } from '../../test/support/nested-repo.js';
 import * as gitExec from './git-exec.js';
 import { ToolOutputError } from '../tool-output-error.js';
-import { GitPreviewHiddenEntriesError, commitGitPreview, gitPreview } from './git-preview.js';
+import {
+  GitPreviewHiddenEntriesError,
+  commitGitPreview,
+  gitPreview,
+  refreshGitPreviewIndex,
+} from './git-preview.js';
 import { buildCommitDiffArtifact } from '../step-engine/steps/workflow/_commit-diff.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -263,4 +268,49 @@ it('commits from a detached checkout and refuses once a branch is checked out', 
     /branch changed since the commit preview/,
   );
   expect((await git(repo, ['rev-parse', 'attached'])).trim()).toBe(second.head);
+});
+
+it('refreshes only parent entries beside a staged removal, another version and a conflict', async () => {
+  const repo = await setup();
+  const files = ['removed', 'partial', 'conflict'];
+  for (const file of files) await safeFs.writeFileNoFollow(repo, file, 'parent\n');
+  await git(repo, ['add', '-A']);
+  await git(repo, ['commit', '-qm', 'seed reviewed paths']);
+  for (const file of [...files, 'a.txt']) await safeFs.writeFileNoFollow(repo, file, 'reviewed\n');
+  const preview = await gitPreview(repo);
+  await commitGitPreview(repo, preview, 'reviewed edits', identity);
+
+  await git(repo, ['reset', '--quiet', preview.head, '--', 'a.txt']);
+  await git(repo, ['rm', '--cached', 'removed']);
+  await safeFs.writeFileNoFollow(repo, 'partial', 'personal staged version\n');
+  await git(repo, ['add', 'partial']);
+  await safeFs.writeFileNoFollow(repo, 'partial', 'reviewed\n');
+  // Unmerged entries can survive without an operation marker, for example after a stash conflict.
+  const parent = (await git(repo, ['rev-parse', 'HEAD^:conflict'])).trim();
+  const tip = (await git(repo, ['rev-parse', 'HEAD:conflict'])).trim();
+  await git(repo, ['update-index', '--force-remove', 'conflict']);
+  const stages = `100644 ${parent} 2\tconflict\n100644 ${tip} 3\tconflict\n`;
+  const result = await gitExec.gitRun(repo, ['update-index', '--index-info'], undefined, {
+    input: Buffer.from(stages),
+  });
+  expect(result.code).toBe(0);
+  expect(await git(repo, ['ls-files', '-u'])).toBe(stages);
+  const staged = await git(repo, ['ls-files', '-s', '--', ...files]);
+  await refreshGitPreviewIndex(repo, preview);
+  expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
+  expect(await git(repo, ['ls-files', '-s', '--', ...files])).toBe(staged);
+});
+
+it('refuses to refresh the reviewed index during an open merge', async () => {
+  const repo = await setup();
+  await safeFs.writeFileNoFollow(repo, 'a.txt', 'reviewed\n');
+  const preview = await gitPreview(repo);
+  await commitGitPreview(repo, preview, 'reviewed edit', identity);
+  await git(repo, ['reset', '--quiet', preview.head, '--', 'a.txt']);
+  await safeFs.writeFileNoFollow(repo, '.git/MERGE_HEAD', preview.head + '\n');
+  const index = await git(repo, ['ls-files', '-s']);
+  await expect(refreshGitPreviewIndex(repo, preview)).rejects.toThrow(
+    /finish or abort the open merge/i,
+  );
+  expect(await git(repo, ['ls-files', '-s'])).toBe(index);
 });
