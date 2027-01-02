@@ -713,7 +713,6 @@ it('argv without a target and no interrupted run returns usage', async () => {
 it.each([
   [{ HAIVE_CHANNEL_REGISTRY: 'other' }, 'release repository differs'],
   [{ HAIVE_CHANNEL: 'other' }, 'disagrees with install HAIVE_CHANNEL'],
-  [{ DOCKER_CONFIG: '/host/other/.docker' }, 'must be <host install dir>/.docker'],
 ])('settings changed while waiting for the lock are enforced: %j', async (change, message) => {
   vi.mocked(journal.tryLock).mockImplementation(async () => {
     vi.mocked(images.readImageSettings).mockResolvedValue({ ...settings, ...change });
@@ -1032,6 +1031,22 @@ describe('early refusal install fields', () => {
     process.argv[process.argv.indexOf('--install-dir') + 1] = dir;
   });
   afterEach(async () => rm(dir, { recursive: true, force: true }));
+
+  it('keeps the exact DOCKER_CONFIG guidance in the attempt after a change under the lock', async () => {
+    vi.mocked(journal.tryLock).mockImplementation(async () => {
+      vi.mocked(images.readImageSettings).mockResolvedValue({
+        ...settings,
+        DOCKER_CONFIG: '/host/other/.docker',
+      });
+      return true;
+    });
+    const message =
+      'channel install DOCKER_CONFIG must be the .docker folder inside the host install dir';
+    await expect(main()).rejects.toThrow(new Error(message));
+    expect(vi.mocked(journal.recordAttempt).mock.calls[0]![1].error).toBe(message);
+    expect(dk.readReleaseManifestImage).not.toHaveBeenCalled();
+    expect(journal.startRun).not.toHaveBeenCalled();
+  });
 
   it('records safe install fields for install-locked without changing launch settings', async () => {
     vi.spyOn(stackLock, 'acquireStackLock').mockResolvedValue({

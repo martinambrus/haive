@@ -1543,16 +1543,10 @@ describe('takeover after a snapshot stopped PostgreSQL', () => {
       expect.objectContaining({
         event: 'refused',
         refusal: 'updater-bootstrap-failed',
-        message: expect.stringContaining(`(${code})`),
+        message: `could not bootstrap updater journal (${code}); an interrupted snapshot may have left PostgreSQL stopped; check for and remove surviving updater one-shot containers for this install (labels org.haive.updater.attempt and org.haive.updater.role) before starting PostgreSQL again; then check PostgreSQL availability and retry`,
       }),
     );
     const output = JSON.stringify(vi.mocked(console.log).mock.calls);
-    expect(output).toContain(
-      'check for and remove surviving updater one-shot containers for this install',
-    );
-    expect(output).toContain('org.haive.updater.attempt');
-    expect(output).toContain('org.haive.updater.role');
-    expect(output).toContain('before starting PostgreSQL again');
     expect(output).not.toContain(offline.message);
     expect(journal.tryLock).not.toHaveBeenCalled();
     expect(journal.findLiveRun).not.toHaveBeenCalled();

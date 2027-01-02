@@ -195,7 +195,9 @@ export function applyInstallDockerConfig(
   if (!hostInstallDir?.startsWith('/') || hostInstallDir.includes(','))
     throw new Error('channel updater requires an absolute HAIVE_INSTALL_DIR_HOST');
   if (settings.DOCKER_CONFIG !== join(hostInstallDir, '.docker'))
-    throw new Error('channel install DOCKER_CONFIG must be <host install dir>/.docker');
+    throw new Error(
+      'channel install DOCKER_CONFIG must be the .docker folder inside the host install dir',
+    );
   process.env.DOCKER_CONFIG = mounted ? join(installDir, '.docker') : settings.DOCKER_CONFIG;
 }
 
@@ -506,7 +508,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         'updater-bootstrap-failed',
         `could not bootstrap updater journal (${code}); an interrupted snapshot may have left PostgreSQL stopped; ` +
           'check for and remove surviving updater one-shot containers for this install ' +
-          '(labels org.haive.updater.attempt / org.haive.updater.role) before starting PostgreSQL again; ' +
+          '(labels org.haive.updater.attempt and org.haive.updater.role) before starting PostgreSQL again; ' +
           'then check PostgreSQL availability and retry',
       );
     }
