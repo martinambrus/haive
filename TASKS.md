@@ -284,9 +284,11 @@ Members (their text stays in the parent blocks): T602 item 3 (a non-recovery che
 
 ### T1082 · Parked audit bundle: push credential consent
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:02Z · in review #2017 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2017 2e6bd61e9 03:30:03Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T588 item 12 (gate 4 can push with the detect snapshot's credential after it was cleared: `persistPushOrigin`'s early return for an existing binding runs before the snapshot-fallback checks).
+
+Leftovers (parked audit): a refused gate 4 push raises no banner, the task moves on to worktree cleanup, and Retry is hidden once the task completes, so the push cannot be repeated from the task page (`web/src/app/(app)/tasks/[id]/page.tsx` ~:4091-4096, ~:4746-4776; consequential); a credential select preselects the detect-time credential, so one removed while the form is parked is still submitted and pushes (`11a-gate-4-push.ts` ~:460, ~:591; the same default in `12-worktree-cleanup.ts` ~:828-849); a relink between `persistPushOrigin` and `pushBranch` is not re-checked; `13-onboarding-push` pushes with the credential id recorded at step 12 without comparing it to the repository row again (~:143-144).
 
 ### T1081 · Parked audit bundle: custom workflow admission
 
