@@ -325,39 +325,49 @@ function selectTesterReport(raw: unknown) {
   const selected = selectCheckReport(raw, TESTER_KEYS);
   if (typeof raw !== 'string' || !raw.includes('"trace"')) return selected;
 
-  // The tester writes the optional trace last. Only retry the final object, never
-  // a draft or an object nested inside an unfinished report.
-  let report = '';
-  let balancedAfterDraft = false;
+  // The tester writes the optional trace last, in its final report: the last top-level
+  // object naming `passed`. A draft before it, a supplementary block after it (such as a
+  // screenshot list) or an object nested inside an unfinished report is never retried.
+  let report: string | null = null;
+  let balanced = false;
   for (const { start, end } of scanJsonObjects(raw, true)) {
-    balancedAfterDraft = report !== '' && end >= 0;
-    report = raw.slice(start, end < 0 ? undefined : end + 1);
-    if (end < 0) break;
+    const text = raw.slice(start, end < 0 ? undefined : end + 1);
+    const names = /"passed"\s*:/.test(text);
+    if (names) {
+      report = text;
+      balanced = end >= 0;
+    }
+    if (end < 0 && names) break;
   }
-  const boundary = /,\s*"trace"\s*(?::|$)/.exec(report);
-  if (!boundary || /"(?:passed|failures)"\s*:/.test(report.slice(boundary.index))) return selected;
+  if (report === null || !report.includes('"trace"')) return selected;
 
-  // A draft can hide a balanced final report that needs the selector's loose
-  // fallback. Try the final report alone before discarding its trace.
-  if (selected && !selected.cut) {
-    if (!balancedAfterDraft) return selected;
+  // A balanced final report may need only the selector's loose fallback.
+  if (balanced) {
     const final = selectCheckReport(report, TESTER_KEYS);
-    if (final) return final;
+    if (final && !final.cut) return final;
   }
+  const recovered = recoverBeforeTrace(report);
+  if (recovered) return recovered;
+  // The final report is unreadable, so a clean selection is an earlier draft or a block
+  // after it. A parse miss is stricter than taking that draft's verdict.
+  return selected && !selected.cut ? null : selected;
+}
 
+function recoverBeforeTrace(report: string) {
+  const boundary = /,\s*"trace"\s*(?::|$)/.exec(report);
+  if (!boundary || /"(?:passed|failures)"\s*:/.test(report.slice(boundary.index))) return null;
   // Strict parsing proves the verdict and its failure list closed before the
   // damage. A loose repair here could turn a partial verdict into a pass.
   try {
     const prefix = JSON.parse(report.slice(0, boundary.index) + '}');
     // Schema defaults cannot prove the tester reached both checks before the trace.
-    if (!Object.hasOwn(prefix, 'failures') || !Object.hasOwn(prefix, 'visual_verdict'))
-      return selected;
+    if (!Object.hasOwn(prefix, 'failures') || !Object.hasOwn(prefix, 'visual_verdict')) return null;
     const parsed = testerOutputSchema.safeParse(prefix);
     if (parsed.success) return { candidate: parsed.data, cut: false };
   } catch {
-    // Keep the original partial evidence when the prefix itself was damaged.
+    // The prefix itself was damaged.
   }
-  return selected;
+  return null;
 }
 
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse

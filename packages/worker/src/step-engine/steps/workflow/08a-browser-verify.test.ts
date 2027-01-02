@@ -171,6 +171,32 @@ describe('parseBrowserTestOutput', () => {
     });
   });
 
+  it('retries the final report, not a supplementary block after it, over a passing draft', () => {
+    const final =
+      '{"passed":false,"failures":[{"description":"save failed"}],"visual_verdict":"STYLED","trace":[{"result":"ok":::}]}';
+    expect(parseBrowserTestOutput(draft + final + '\n{"screenshots":[]}')).toMatchObject({
+      passed: false,
+      failures: [{ description: 'save failed' }],
+    });
+  });
+
+  it.each([
+    [
+      'a trace before failures',
+      '{"passed":false,"trace":[{"result":"ok":::}],"failures":[{"description":"x"}],"visual_verdict":"STYLED"}',
+    ],
+    [
+      'passed after the trace',
+      '{"failures":[{"description":"x"}],"visual_verdict":"STYLED","trace":[{"result":"ok":::}],"passed":false}',
+    ],
+    [
+      'no visual verdict',
+      '{"passed":false,"failures":[{"description":"x"}],"trace":[{"result":"ok":::}]}',
+    ],
+  ])('never lets a passing draft stand for an unreadable final report with %s', (_, final) => {
+    expect(parseBrowserTestOutput(draft + final)).toBeNull();
+  });
+
   it('rejects an invalid final report after a clean draft', () => {
     expect(parseBrowserTestOutput(draft + '{"passed":false,"failures":[{}]}')).toBeNull();
     expect(parseBrowserTestOutput(draft + '{"failures":[]}')).toBeNull();
