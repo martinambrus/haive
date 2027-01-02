@@ -176,6 +176,34 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1107 · Fix-loop gate forms show storage paths from the live diagnosis
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1088 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+
+The live diagnosis still carries storage paths into `fix_loop.requested` and into the oscillation and round-cap gate forms the person sees (`worker/src/queues/task-queue.ts` ~:3143, ~:3185, ~:3240, ~:3322), although T1088 scrubs the stored diagnosis. Consequential (copy a person reads). The minor T1088 fence-regex leftovers stay with T1088.
+
+### T1106 · Module step role ids longer than their column are accepted at registration
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1080 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+
+A module step's `metadata.cliRoles[].id` has no length check at registration while the role columns are `varchar(32)` (`shared/src/step-engine/types.ts` ~:30-33, `worker/src/modules/loader.ts` ~:189), so a long id fails later at the first insert. Consequential for a module author, small.
+
+### T1105 · Legacy worktree owners are missed by branch admission and the teardown sharer check
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1084 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+
+1. Branch admission matches `worktree_branch` only and misses a legacy owner (`worker/src/repo/worktree-claims.ts` ~:38-49, used by `01-worktree-setup.ts` ~:528). Consequential, narrow.
+2. The teardown sharer query is column-only (`left-open-merge.ts` ~:152). A plain swap to `otherTasksAtPath` would refuse forever on old cancelled tasks with no `task.cancel_finished` event, so the legacy match needs a bound.
+
+### T1104 · Task-end and repository cleanup remove a workspace whose editor or runner teardown failed
+
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+
+1. Task end only logs an editor removal failure and still removes the worktree the editor may mount (`worker/src/queues/task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595). Consequential.
+2. Repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757; `sandbox/app-runner.ts` ~:909-930 swallows its failures). Consequential.
+3. A failed workspace removal only warns, and the cleanup row is still deleted (`task-queue.ts` ~:5815-5818). Consequential.
+4. An unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72). Minor, left unless the fix touches it.
+
 ### T1103 · FNF[push-refusal]: preset pushes dropped without a word on a refused origin (+4)
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:39Z · waits for T1100's PR (same files) · kind: fix · found: T1100 reviews 2027-01-02
