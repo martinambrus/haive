@@ -5485,6 +5485,33 @@ describe('12 puts back the Haive files a task branch changed, before it lands or
     });
   });
 
+  it.each([null, 'haive-pre-rename-t1-backup'])(
+    'refuses merge_remove with Cancel guidance when the workspace is gone (%s)',
+    async (restore) => {
+      const { parent, wt } = await setupWorktree({});
+      try {
+        const base = await revOf(parent);
+        await git(parent, ['worktree', 'remove', '--force', wt]);
+        const { out } = await mergePass(parent, wt, makeDb({ restore }));
+        expect(await revOf(parent)).toBe(base);
+        expect(out).toMatchObject({
+          resolved: false,
+          result: {
+            status: 'failed',
+            error: expect.stringMatching(
+              /Nothing was merged.*workspace is no longer.*Choose Cancel/,
+            ),
+          },
+        });
+        const error = (out as { result: { error: string } }).result.error;
+        expect(error).not.toContain('Choose Restore');
+        if (restore) expect(error).toContain('Discard rename restore');
+      } finally {
+        await rm(parent, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('refuses merge_remove before moving the base for an unnamed restore without a backup', async () => {
     const { parent, wt } = await setupWorktree({});
     try {
