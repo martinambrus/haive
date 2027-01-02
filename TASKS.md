@@ -336,9 +336,11 @@ Leftovers (found in review, not fixed; PRE-EXISTING, minor): the history marker 
 
 ### T1059 · Parked audit bundle: environment template readiness
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:00Z · in review #1993 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #1993 e047c595d 01:04:20Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T719 item 2 (boot reaper and failed tasks a Retry still needs), T719 item 13 (unchanged re-declare of a shared row resets it), T707 item b (declared PHP database drivers not verified), T732 item 3 (core-image ensure failure swallowed).
+
+Leftovers (found in review, not fixed; PRE-EXISTING): step 03 reuses an image by tag rather than by id; orphaned images after a failed build; other failed smoke checks still leave step 04 done (minor).
 
 ### T1060 · Parked audit bundle: terminal open lifecycle
 
