@@ -235,6 +235,7 @@ export function PlanMergePanel({
 
   const parked = !discarding && !dead && isAwaitingFormInput(liveStep);
   const form = liveStep?.formSchema as FormSchema | null | undefined;
+  const origin = form?.fields.find((field) => field.id === 'originAddresses');
   const decision = form?.fields.find((field) => field.id === 'decision');
   // Manual mode pauses before the agent runs. That form accepts no revision or confirmation.
   const manualPause = parked && !decision;
@@ -516,6 +517,7 @@ export function PlanMergePanel({
 
         {parked && decision && (
           <>
+            {canConfirm && origin?.type === 'note' && <MarkdownView body={origin.body} />}
             <textarea
               value={draft}
               onChange={(e) => setDraft(e.target.value)}

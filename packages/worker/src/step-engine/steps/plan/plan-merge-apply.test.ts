@@ -4,7 +4,7 @@ import {
   planConfirmationTip,
   replacedResolutions,
 } from '../../../plan/merge.js';
-import { fixtureBase, networkGitArgs } from '../../../../test/support/git-http.js';
+import { fixtureBase, httpOrigin, networkGitArgs } from '../../../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -1383,4 +1383,23 @@ describe('plan merge: detect on a failed MERGE_HEAD read', () => {
     await planMergeStep.detect!(ctx);
     expect((await planMergeStep.detect!(ctx)).mergeOpen).toBe(true);
   });
+});
+
+it('shows and refuses a separate push address before landing a plan merge', async () => {
+  const { local, remote, ctx } = await parkedAnswer();
+  const before = await git(local, ['rev-parse', 'HEAD']);
+  await git(local, ['config', 'remote.origin.pushurl', httpOrigin(remote) + '-other']);
+  const detected = await planMergeStep.detect!(ctx);
+  const form = await planMergeStep.form!(ctx, detected, undefined);
+  expect.soft(JSON.stringify(form)).toContain(httpOrigin(remote) + '-other');
+  await expect(
+    planMergeStep.apply(ctx, {
+      detected,
+      formValues: { decision: 'confirm' },
+      llmOutput: undefined,
+      iteration: 0,
+      previousIterations: [],
+    }),
+  ).rejects.toThrow('Push skipped because the origin');
+  expect(await git(local, ['rev-parse', 'HEAD'])).toBe(before);
 });
