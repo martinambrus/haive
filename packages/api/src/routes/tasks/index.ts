@@ -2076,15 +2076,23 @@ taskRoutes.post('/:id/steer-active-cli', async (c) => {
   if (invocationId) {
     const inv = await db.query.cliInvocations.findFirst({
       where: and(eq(schema.cliInvocations.id, invocationId), eq(schema.cliInvocations.taskId, id)),
-      columns: { id: true, taskStepId: true, steerable: true, endedAt: true, supersededAt: true },
+      columns: {
+        id: true,
+        taskStepId: true,
+        steerable: true,
+        startedAt: true,
+        endedAt: true,
+        supersededAt: true,
+      },
     });
     if (!inv) throw new HttpError(404, 'CLI invocation not found');
     if (!isActiveInvocation(inv)) throw new HttpError(409, 'This CLI run already finished');
+    if (inv.startedAt === null) throw new HttpError(409, 'This CLI run has not started yet');
     active = { id: inv.id, taskStepId: inv.taskStepId, steerable: inv.steerable };
   } else {
-    active = await findActiveCliInvocation(db, id);
+    active = await findActiveCliInvocation(db, id, { startedOnly: true });
   }
-  if (!active) throw new HttpError(409, 'No active CLI invocation to steer');
+  if (!active) throw new HttpError(409, 'No running CLI invocation to steer');
   if (!active.steerable) throw new HttpError(409, 'This CLI run is not steerable');
 
   // Round correlates the steer to the fix/revision round in the mining digest.
