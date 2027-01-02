@@ -8,18 +8,42 @@ import {
   shownToolName,
   validateCustomTools,
 } from '@haive/shared/modularity';
-import { resolveCustomToolsEnabled } from '@haive/shared/modularity-server';
+import {
+  CUSTOM_TOOLS_NO_SIGNING_KEY_MESSAGE,
+  CUSTOM_TOOLS_NO_SIGNING_KEY_REASON,
+  resolveCustomToolsEnabled,
+} from '@haive/shared/modularity-server';
 import { HttpError } from '../context.js';
+
+function pinnedToolSteps(customSteps: unknown) {
+  return Object.entries(parsePinnedCustomSteps(customSteps))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, entry]) => entry)
+    .filter((entry) => entry.tools.length > 0 || (entry.invalidTools?.length ?? 0) > 0);
+}
+
+function assertSigningKey(step: { title: string } | undefined): void {
+  if (step && !process.env.CONFIG_ENCRYPTION_KEY) {
+    throw new HttpError(
+      409,
+      `The step "${shownToolName(step.title)}" uses custom tools. ${CUSTOM_TOOLS_NO_SIGNING_KEY_MESSAGE}`,
+      CUSTOM_TOOLS_NO_SIGNING_KEY_REASON,
+    );
+  }
+}
+
+/** Recovery keeps the existing worker-side validation and switch checks. */
+export function assertCustomToolsSigningKey(customSteps: unknown): void {
+  if (customSteps == null || process.env.CONFIG_ENCRYPTION_KEY) return;
+  assertSigningKey(pinnedToolSteps(customSteps).find((entry) => entry.tools.length > 0));
+}
 
 /** Refuses a start whose pinned custom tools are unusable, so the task does not fail at its tool step. */
 export async function assertCustomToolsUsable(
   handle: Pick<Database, 'select'>,
   task: { type: string; customSteps: unknown },
 ): Promise<void> {
-  const steps = Object.entries(parsePinnedCustomSteps(task.customSteps))
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([, entry]) => entry)
-    .filter((entry) => entry.tools.length > 0 || (entry.invalidTools?.length ?? 0) > 0);
+  const steps = pinnedToolSteps(task.customSteps);
   if (steps.length === 0) return;
   const [row] = await handle
     .select({ requiresRepository: schema.taskTypeDefinitions.requiresRepository })
@@ -48,4 +72,5 @@ export async function assertCustomToolsUsable(
       'custom-tools-switched-off',
     );
   }
+  assertSigningKey(withTools);
 }

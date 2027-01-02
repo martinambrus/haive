@@ -143,7 +143,11 @@ import {
   parseStepId,
   type IntegrationRequirement,
 } from '@haive/shared/modularity';
-import { resolveCustomToolsEnabled } from '@haive/shared/modularity-server';
+import {
+  CUSTOM_TOOLS_NO_SIGNING_KEY_REASON,
+  CUSTOM_TOOLS_NO_SIGNING_KEY_MESSAGE,
+  resolveCustomToolsEnabled,
+} from '@haive/shared/modularity-server';
 import {
   moduleDeactivationMessage,
   moduleSchemaFailedMessage,
@@ -726,7 +730,7 @@ async function insertInvocationOrNull<T>(insert: () => Promise<T>): Promise<T | 
 
 export { CUSTOM_TOOL_INVALID_REASON } from './steps/custom/pinned-tools.js';
 export const CUSTOM_TOOLS_SWITCHED_OFF_REASON = 'custom-tools-switched-off';
-export const CUSTOM_TOOLS_NO_SIGNING_KEY_REASON = 'custom-tools-no-signing-key';
+export { CUSTOM_TOOLS_NO_SIGNING_KEY_REASON };
 
 /** The tool names a prompt step's dispatch carries, or the failure that stops it; null for a step with none. */
 async function resolveCustomTools(
@@ -750,7 +754,7 @@ async function resolveCustomTools(
   }
   if (!process.env.CONFIG_ENCRYPTION_KEY) {
     return {
-      failure: `${CUSTOM_TOOLS_NO_SIGNING_KEY_REASON}: CONFIG_ENCRYPTION_KEY is not set, so this step's custom tools cannot be given their token. Set it for the api and the worker, then retry the step.`,
+      failure: `${CUSTOM_TOOLS_NO_SIGNING_KEY_REASON}: ${CUSTOM_TOOLS_NO_SIGNING_KEY_MESSAGE}`,
     };
   }
   return { names: tools.names };

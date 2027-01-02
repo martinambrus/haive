@@ -8,7 +8,7 @@ import { TaskTypeEditor } from './task-type-editor';
 import { TaskTypeComposer } from './task-type-composer';
 import { newPromptStep } from '@/lib/prompt-step-editing';
 import TaskTypesPage from '@/app/(app)/admin/task-types/page';
-import { DerivedTaskTypeChanges } from './derived-task-type-changes';
+import { derivedChangeLimitMessage, DerivedTaskTypeChanges } from './derived-task-type-changes';
 import { MAX_DERIVED_CHANGES } from '@haive/shared/modularity';
 import { evaluateDerivedEditor } from '@/lib/derived-task-type-form';
 
@@ -205,7 +205,7 @@ describe('derived editor', () => {
     ).toBeTruthy();
   });
 
-  it('bounds new operations using an injected small limit', () => {
+  it('explains why removing a base step needs room for another change at the limit', () => {
     expect(MAX_DERIVED_CHANGES).toBe(64);
     const evaluation = evaluateDerivedEditor({
       catalog: fixture.catalog,
@@ -233,9 +233,14 @@ describe('derived editor', () => {
         maxChanges={1}
       />,
     );
-    expect((screen.getByRole('button', { name: 'Add change' }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    const add = screen.getByRole('button', { name: 'Add change' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    expect(
+      screen.getByText(/limit of 1 change.*remove a base step/i).closest('[role="status"]')?.id,
+    ).toBe(add.getAttribute('aria-describedby'));
+    expect(
+      (screen.getByRole('button', { name: 'Delete change 1' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
   it('edits change rows live without an Apply change submit control', async () => {
     await mount({ slug: 'mine', duplicateBaseSlug: '' });
@@ -746,9 +751,35 @@ describe('derived editor', () => {
     },
   );
 
+  it('explains a refused base prompt removal through TaskTypeEditor at the change limit', async () => {
+    const entry = { ...newPromptStep([]), template: 'Base prompt' };
+    // A prompt on the base path costs a new removal, unlike an overlay insertion.
+    const { catalog, candidates } = derivedFixture();
+    candidates[0]!.stepIds.push(`custom.mine.${entry.slug}`);
+    mocks.getTaskTypeCatalog.mockResolvedValue(catalog);
+    mocks.getAdminTaskType.mockResolvedValue({
+      taskType: {
+        ...row,
+        changes: Array.from({ length: MAX_DERIVED_CHANGES }, (_, i) => ({ remove: `old-${i}` })),
+        promptSteps: { [entry.slug]: entry },
+      },
+      availability: { available: true },
+    });
+    await mount({ slug: 'mine', duplicateBaseSlug: '' });
+    const steps = within(screen.getByRole('region', { name: 'Steps' }));
+    fireEvent.click(steps.getByRole('button', { name: 'Edit prompt step Prompt step' }));
+    expect(steps.queryByText(derivedChangeLimitMessage())).toBeNull();
+    fireEvent.click(steps.getByRole('button', { name: 'Remove prompt step' }));
+    expect(steps.getByText(derivedChangeLimitMessage()).getAttribute('role')).toBe('status');
+    expect((steps.getByLabelText('Prompt template') as HTMLTextAreaElement).value).toBe(
+      'Base prompt',
+    );
+  });
+
   it('delegates base prompt removal to the overlay without deleting base definitions', () => {
     const entry = { ...newPromptStep([]), template: 'Base prompt' };
-    const onRemove = vi.fn();
+    const refusal = derivedChangeLimitMessage();
+    const onRemove = vi.fn().mockReturnValueOnce(refusal);
     const onPromptStepsChange = vi.fn();
     render(
       <TaskTypeComposer
@@ -768,6 +799,11 @@ describe('derived editor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Edit prompt step Prompt step' }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove prompt step' }));
     expect(onRemove).toHaveBeenCalledExactlyOnceWith('custom.mine.prompt-step');
+    expect(screen.getByText(refusal).getAttribute('role')).toBe('status');
+    expect(refusal).toContain(`${MAX_DERIVED_CHANGES} changes`);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove prompt step' }));
+    expect(onRemove).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(refusal)).toBeNull();
     expect(onPromptStepsChange).not.toHaveBeenCalled();
   });
 

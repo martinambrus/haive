@@ -100,7 +100,10 @@ import {
   loadPlanEdges,
   loadPlanSkeletons,
 } from '@haive/shared/plan';
-import { assertCustomToolsUsable } from '../../lib/custom-tools-start-check.js';
+import {
+  assertCustomToolsSigningKey,
+  assertCustomToolsUsable,
+} from '../../lib/custom-tools-start-check.js';
 import { requireJsonObject } from '../../lib/json-object.js';
 import { addOrRefuse } from '../../lib/queue-bounded.js';
 import { markPlanNodesTaskable } from '../../lib/mark-plan-node-taskable.js';
@@ -1900,6 +1903,7 @@ taskRoutes.post('/:id/action', async (c) => {
       if (!task.pausedAt && (!task.budgetParkedAt || !taskBudgetIsLive(task)))
         return c.json({ ok: true, pausedAt: null });
       assertExecutionContractUsable(task.executionContract);
+      assertCustomToolsSigningKey(task.customSteps);
       const resumed = await db.transaction(async (tx) => {
         await assertTaskRootMergeIdle(tx, id);
         // An UPDATE takes the same row ownership as manual Resume, without taking

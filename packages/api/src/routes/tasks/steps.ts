@@ -9,6 +9,7 @@ import {
 import { stepRagQueryWindow } from './_rag-queries.js';
 import { guardResetRows, parseExecutionContract } from '@haive/shared/modularity';
 import { projectTaskStepOutputRoles } from '../../lib/step-output-roles.js';
+import { assertCustomToolsSigningKey } from '../../lib/custom-tools-start-check.js';
 import { assertExecutionContractUsable } from '../../lib/execution-contract-admission.js';
 import {
   INSIGHT_AUTO_ACTION_AVAILABLE,
@@ -771,10 +772,11 @@ export async function retryTaskAtStep(
   // The immutable task pin is authoritative even for callers outside the action route.
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { executionContract: true },
+    columns: { executionContract: true, customSteps: true },
   });
   if (!task) throw new HttpError(404, 'Task not found');
   assertExecutionContractUsable(task.executionContract);
+  assertCustomToolsSigningKey(task.customSteps);
   const rows = await db.select().from(schema.taskSteps).where(eq(schema.taskSteps.taskId, taskId));
   const downstream = rows.filter(
     (r) =>
@@ -1432,7 +1434,7 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
 
   const task = await db.query.tasks.findFirst({
     where: and(eq(schema.tasks.id, id), eq(schema.tasks.userId, userId)),
-    columns: { id: true, status: true, deadAt: true, executionContract: true },
+    columns: { id: true, status: true, deadAt: true, executionContract: true, customSteps: true },
   });
   if (!task) throw new HttpError(404, 'Task not found');
   // The answer reopens a failed task, which is new work.
@@ -1482,6 +1484,7 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
   await withClaimRevival(db, id, async (tx) => {
     // A live clarification continues its merge; only a failed task needs revival admission.
     if (!(await admitAnswer(tx, id))) return writeAnswer(tx);
+    assertCustomToolsSigningKey(task.customSteps);
     await refuseReviveBesideLive(tx, id);
     assertClaimRevivalPrepared(id);
     await writeAnswer(tx);
@@ -1552,6 +1555,9 @@ stepRoutes.post('/:id/steps/:stepId/action', async (c) => {
 
   if (body.action === 'retry' && isGuardOwnedSkip(step, task.executionContract))
     throwGuardOwnedSkip();
+
+  if (body.action === 'retry' || body.action === 'retry_ai' || body.action === 'resume')
+    assertCustomToolsSigningKey(task.customSteps);
 
   if (body.action === 'retry') {
     // Retry resets a step (and its downstream) back to pending so the worker
@@ -2757,7 +2763,10 @@ stepRoutes.patch('/:id/steps/:stepId/cli-provider', async (c) => {
   }
 
   const { reruns, movesTask } = switchActionOf(step);
-  if (movesTask) await assertNewWorkAllowed();
+  if (movesTask) {
+    await assertNewWorkAllowed();
+    assertCustomToolsSigningKey(task.customSteps);
+  }
 
   const saveChoice = async (handle: Database | DbHandle) => {
     await writeStepCliChoice(handle, choice);

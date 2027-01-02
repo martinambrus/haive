@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type {
   ExecutionCompositionIssue,
   PromptStepIssue,
@@ -26,6 +26,10 @@ const SAFEGUARD_STEP_IDS = new Set([
   '10-gate-3-commit',
   '11a-gate-4-push',
 ]);
+
+export function derivedChangeLimitMessage(limit = MAX_DERIVED_CHANGES) {
+  return `You've reached the limit of ${limit} ${limit === 1 ? 'change' : 'changes'}. To remove a base step, edit or delete an existing change first.`;
+}
 
 export function DerivedTaskTypeChanges({
   changes,
@@ -54,6 +58,8 @@ export function DerivedTaskTypeChanges({
   requiresRepository: boolean;
   onChange: (changes: DerivedChange[]) => void;
 }) {
+  const limitId = useId();
+  const atLimit = changes.length >= maxChanges;
   const [orderRevision, setOrderRevision] = useState(0);
   const update = (index: number, change: DerivedChange) => {
     if (JSON.stringify(changes[index]) === JSON.stringify(change)) return;
@@ -242,11 +248,17 @@ export function DerivedTaskTypeChanges({
         <Button
           type="button"
           variant="secondary"
-          disabled={disabled || changes.length >= maxChanges}
+          disabled={disabled || atLimit}
+          aria-describedby={atLimit ? limitId : undefined}
           onClick={() => onChange([...changes, { remove: '' }])}
         >
           Add change
         </Button>
+      )}
+      {editable && atLimit && (
+        <div id={limitId} role="status" className="text-sm text-amber-300">
+          <InlineMarkdown body={derivedChangeLimitMessage(maxChanges)} />
+        </div>
       )}
       {risky.length > 0 && (
         <InlineMarkdown

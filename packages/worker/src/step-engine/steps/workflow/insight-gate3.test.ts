@@ -472,7 +472,30 @@ it('zero identities omit detect/apply summaries and the Insight summary section,
   }
 });
 
+const insightSteps = [
+  '01-worktree-setup',
+  '07-phase-2-implement',
+  '08-phase-5-verify',
+  '08c-code-review',
+  '08e-insights-triage',
+];
+const gate2 = '09-gate-2-verify-approval';
+const gate3 = '10-gate-3-commit';
+
+it('offers picks on a custom run with both gates in order', async () => {
+  vi.mocked(gateInsights.gate3InsightPicksAvailable).mockRestore();
+  const task = { type: 'admin-custom', runListSnapshot: [...insightSteps, gate2, gate3] };
+  const db = { query: { tasks: { findFirst: async () => task } } };
+  expect(await gateInsights.gate3InsightPicksAvailable({ ...ctx, db } as never)).toBe(true);
+});
+
 it.each([
+  { type: 'admin-custom', runListSnapshot: [...insightSteps, gate3] },
+  { type: 'module__type', runListSnapshot: [...insightSteps, gate3, gate2] },
+  {
+    type: 'admin-custom',
+    runListSnapshot: [...insightSteps.filter((id) => id !== '08c-code-review'), gate2, gate3],
+  },
   { type: 'admin-custom', runListSnapshot: ['01-worktree-setup', '10-gate-3-commit'] },
   { type: 'module__type', runListSnapshot: ['01-worktree-setup', '10-gate-3-commit'] },
   {
@@ -485,9 +508,9 @@ it.each([
       '10-gate-3-commit',
     ],
   },
-])('a run without 08e is summary only and commits normally: %j', async (task) => {
+])('a summary-only run commits normally: %j', async (task) => {
   vi.mocked(gateInsights.gate3InsightPicksAvailable).mockRestore();
-  const fake = createFakeDb({ tasks: schema.tasks });
+  const fake = createFakeDb({ tasks: schema.tasks, taskEvents: schema.taskEvents });
   const taskId = '00000000-0000-4000-8000-0000000000b1';
   const userId = '00000000-0000-4000-8000-0000000000a1';
   fake.insert(schema.tasks, { id: taskId, userId, ...task });
@@ -505,6 +528,8 @@ it.each([
   expect(form!.fields.find((f) => f.id === 'selectedInsights')).toBeUndefined();
   expect(form!.infoSections?.some((s) => s.title === 'Insight summary')).toBe(true);
   expect(JSON.stringify(form)).not.toContain('Select improvements below');
+  if (task.runListSnapshot.includes('08e-insights-triage'))
+    expect(JSON.stringify(form)).toMatch(/gate 2 before gate 3/i);
   const intent = vi
     .spyOn(batches, 'ensureInsightIntent')
     .mockRejectedValue(new Error('must not persist'));
@@ -514,7 +539,11 @@ it.each([
       formValues: { commit: true, selectedInsights: ['nit'] },
       llmOutput: null,
     } as never),
-  ).rejects.toThrow(/Insight triage is not in this task run list/);
+  ).rejects.toThrow(
+    task.runListSnapshot.includes('08e-insights-triage')
+      ? /gate 2 before gate 3/i
+      : /insight triage/i,
+  );
   expect(intent).not.toHaveBeenCalled();
   const run = vi.spyOn(git, 'gitRun').mockImplementation(async (_cwd, args) => ({
     code: 0,

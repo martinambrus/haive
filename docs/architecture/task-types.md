@@ -1236,7 +1236,10 @@ The base and strategy are immutable after creation. Module manifests remain stat
 `derivedChangesSchema` accepts strict `{replace, with}`, `{insertAfter, step}` and `{remove}`
 operations. Extra keys, invalid namespaced IDs and IDs over 128 characters are refused. An empty
 overlay is legal. All HTTP routes use the fixed `MAX_DERIVED_CHANGES` (64), never a request-supplied
-bound; small injected bounds exist for controls only. Operations apply sequentially to actual IDs:
+bound. Small injected bounds exist for controls only. Removing a base step adds a change.
+At the limit the editor disables Add change and explains how to reuse or delete a change.
+A refused removal keeps the prompt editor open and announces the same limit. Removing
+an insertion can still free a slot. Operations apply sequentially to actual IDs:
 
 - `applied` changes the list. A target known on another base path is `path-absent`; a target absent
   from the whole base and not earlier introduced is `stale-target`. Both skip without inferred renames.
@@ -1642,14 +1645,19 @@ with it.
 
 - **Start gate** (api). `assertCustomToolsUsable` (`lib/custom-tools-start-check.ts`) runs in
   `markQueuedForStart`, so every first Start (create-and-start, the Start action, a plan-link spawn, a
-  draft run) passes it, and in the full-Retry branch of the task action. A step Retry, a resume and an
-  auto-resume are not gated: the runner's check covers them. It applies the runner's checks to every
-  pinned step and refuses with 409 `custom-tool-invalid` or `custom-tools-switched-off`, naming the
-  first failing step in id order (its title on one line, tool names cut to 64 characters, 8 listed then
-  "and N more"); the task stays as it was and nothing is queued. Every declared tool counts as required:
-  there is no tool-level optional flag. A repeat Start of a started task stays a no-op, a config store
-  outage answers 503 `config_unavailable` and starts nothing, and `start-entry-points.test.ts` pins that
-  only the two gated writers set `queued`. It does not check `CONFIG_ENCRYPTION_KEY`.
+  draft run) passes it, and in the full-Retry branch of the task action. It checks each pinned step's
+  tools, the install switch and then `CONFIG_ENCRYPTION_KEY`. The respective 409 codes are
+  `custom-tool-invalid`, `custom-tools-switched-off` and `custom-tools-no-signing-key`. The refusal
+  names the first failing step in id order (its title on one line, tool names cut to 64 characters,
+  8 listed then "and N more" when listed). Every declared tool counts as required.
+  Retry at an existing step, step Retry, Retry with AI, a CLI change that re-runs a failed or
+  parked step, a clarification answer that reopens a failed task and manual Resume
+  (owner, admin or step) check the same
+  signing key before changing state. On those paths the worker still handles tool validation and
+  the switch. It checks its own key at dispatch, including on auto-resume. A refusal leaves the task
+  unchanged and queues nothing. A deferred create waits for Start to check the key. A repeat Start
+  of a started task stays a no-op, a config store outage answers 503 `config_unavailable` and starts
+  nothing, and `start-entry-points.test.ts` pins that only the two gated writers set `queued`.
 - **Authoring and the switch.** An administrator adds tools in the prompt-step editor's Custom tools
   section (action, name, description, then the URL and query parameters or the scope and result count,
   and typed parameters); a new tool starts with the schema defaults, and switching its action keeps the
@@ -1844,14 +1852,14 @@ not today's live membership: old pins stay unchanged, while explicit overlay ins
 and replacements retain their listed behavior. New base membership makes those anchors
 reachable for new overlays. No existing pin is rewritten.
 
-Gate-3 detect resolves stored membership first: without 08e it offers no picks and
-retains summary access and the ordinary commit path, including pre-INS5 quick pins
-without gate 2. Apply rechecks membership before any picked intent can route to 08e.
-When a pick is offered, run-list preflight resolves the pinned review producer and
-ordered verify/review/08e/gate-3 destinations before dispatch or reset. It also requires
-gate 2 before gate 3, so a pick cannot edit and later park on a missing approval step.
-Incomplete pick paths fail visibly with Retry guidance. This conditional gate-3 branch
-does not weaken 08e's own admission requirements or rewrite existing task pins.
+Gate 3 checks stored paths before offering picks. Detect and submit use the same
+run-list check. Verification, the pinned review producer and 08e must appear in that
+order before gate 3, and gate 2 must precede gate 3 so failed verification can get
+fresh approval. An incomplete path keeps the ordinary commit and summary available,
+including on pre-INS5 quick pins. When the form shows insights it explains why picks
+are unavailable. Apply rechecks before recording a selection, and the worker checks
+again before dispatch or reset. An incomplete path on a stale submit still fails
+with Retry guidance. The admission checks for 08e itself stay in place.
 
 ## No-change worktree cleanup
 
