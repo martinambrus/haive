@@ -224,6 +224,15 @@ function rowSource(
   };
 }
 
+// The role read keeps only the keys its contract declares, and `testReruns` is not one of them.
+function copyReruns(
+  source: CheckSource,
+  row: Awaited<ReturnType<typeof loadPreviousStepOutput>>,
+): void {
+  const reruns = record(row?.output).testReruns;
+  if (Array.isArray(reruns)) source.output.testReruns = reruns;
+}
+
 function rethrowStop(err: unknown): void {
   if (err instanceof TaskCancelledError || err instanceof StepSupersededError) throw err;
 }
@@ -239,10 +248,16 @@ export async function loadVerificationStamp(
     if (verify) {
       const row = await loadPreviousStepOutput(ctx.db, ctx.taskId, verify.stepId, round);
       verify.detect = record(row?.detect);
+      copyReruns(verify, row);
     }
     const testManagement = roleSource(
       await readRole(ctx, CHECK_RESULT_ROLES.testManagement, round),
     );
+    if (testManagement)
+      copyReruns(
+        testManagement,
+        await loadPreviousStepOutput(ctx.db, ctx.taskId, testManagement.stepId, round),
+      );
     const validation = roleSource(await readRole(ctx, CHECK_RESULT_ROLES.validation, round));
     if (validation) {
       // The role read derives this flag from the row's iterations alone; the stored output counts too.
