@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { parseEnv } from 'node:util';
 import {
   HAS_PTY,
   HAS_PWSH,
@@ -128,7 +129,19 @@ function cases(lang, installs) {
     { install, script: install, args, ...extra },
     { install, script: 'candidate', args, ...extra },
   ];
-  const equivalent = ([legacy, candidate]) => same(candidate, legacy);
+  const equivalent = ([legacy, candidate]) => {
+    // The generated public helpers left both identities to Compose. The generated PowerShell
+    // channel helper exported only DOCKER_CONFIG from the installer fixture.
+    const calls = legacy.calls.map((call) => {
+      if (call.tool !== 'docker' || call.argv[0] !== 'compose') return call;
+      const settings =
+        ps1 && call.env.DOCKER_CONFIG
+          ? parseEnv(installs['channel/none'].envText)
+          : { HAIVE_INSTALL_ID: 'unit', COMPOSE_PROJECT_NAME: 'unit' };
+      return { ...call, env: { ...call.env, ...settings } };
+    });
+    same(candidate, { ...legacy, calls });
+  };
 
   for (const { key, label } of variants) {
     for (const [title, args] of commands) {
@@ -149,7 +162,7 @@ function cases(lang, installs) {
         ...pair(key, upgrade, { env: { STUB_EXIT: '7' } }),
       ],
       (r) => {
-        for (let i = 0; i < r.length; i += 2) same(r[i + 1], r[i]);
+        for (let i = 0; i < r.length; i += 2) equivalent([r[i], r[i + 1]]);
         // A failed `up` or upgrade must not read as success: both exit with docker's status.
         for (const i of [1, 5]) assert.equal(r[i].status, 7, r[i].output);
       },
@@ -181,6 +194,63 @@ function cases(lang, installs) {
       set,
       tty: false,
     });
+    const shell = {
+      HAIVE_INSTALL_ID: 'other',
+      COMPOSE_PROJECT_NAME: 'other_project',
+      COMPOSE_ENV_FILES: 'other.env',
+      COMPOSE_DISABLE_ENV_FILE: '1',
+      HAIVE_API_IMAGE: 'other/api',
+      POSTGRES_USER: 'other_user',
+      DOCKER_CONFIG: '/other/config',
+      HAIVE_REGISTRY_TOKEN: randomBytes(16).toString('hex'),
+    };
+    for (const [command, assigned] of [
+      ['up', true],
+      ['down', false],
+    ]) {
+      const run = candidate([command], {
+        HAIVE_INSTALL_ID: assigned ? '"local" # id' : undefined,
+        COMPOSE_PROJECT_NAME: assigned ? "'local_project'" : undefined,
+      });
+      add(
+        `management: ${lang} ${key}: ${command} isolates the Compose project and install id`,
+        [{ ...run, env: { ...shell, STUB_EXIT: assigned ? '0' : '7' } }],
+        ([result]) => {
+          assert.equal(result.status, assigned ? 0 : 7);
+          const [call] = dockerCalls(result);
+          assert.equal(call.argv[0], 'compose');
+          assert.equal(call.env.HAIVE_INSTALL_ID, assigned ? 'local' : undefined);
+          assert.equal(call.env.COMPOSE_PROJECT_NAME, assigned ? 'local_project' : undefined);
+          assert.equal(call.env.COMPOSE_ENV_FILES, undefined);
+          assert.equal(call.env.COMPOSE_DISABLE_ENV_FILE, undefined);
+          if (ps1) assert.ok(result.restored);
+        },
+      );
+    }
+    if (key === channelKey) {
+      const run = candidate(['pull'], {
+        HAIVE_API_IMAGE: 'local/api',
+        POSTGRES_USER: '"local_user" # role',
+        DOCKER_CONFIG: '/local/config',
+        HOST_REPO_ROOT: '/local/repos',
+      });
+      add(
+        `management: ${lang} ${key}: pull exports channel settings and clears the token`,
+        [{ ...run, env: shell }],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          const [call] = dockerCalls(result);
+          assert.equal(call.env.HAIVE_API_IMAGE, 'local/api');
+          assert.equal(call.env.POSTGRES_USER, 'local_user');
+          assert.equal(call.env.DOCKER_CONFIG, '/local/config');
+          assert.ok(!('HAIVE_REGISTRY_TOKEN' in call.env));
+          if (ps1) {
+            assert.equal(call.env.HOST_REPO_ROOT, '/local/repos');
+            assert.ok(result.restored);
+          }
+        },
+      );
+    }
     for (const [command, defaults, extra] of [
       ['up', ['-d'], ['--wait', 'api', 'web']],
       ['down', [], ['--timeout', '15']],
@@ -232,6 +302,7 @@ function cases(lang, installs) {
       });
       add(`management: ${lang} ${key}: ${args[0]} uses install settings`, [run], ([result]) => {
         assert.equal(result.status, 0);
+        if (ps1) assert.ok(result.restored);
         const [call] = dockerCalls(result);
         assert.ok(call);
         assert.ok(
@@ -451,7 +522,7 @@ function cases(lang, installs) {
           { install: channelKey, script: 'candidate', args, set: { HAIVE_CHANNEL: value } },
         ],
         ([legacy, candidate]) => {
-          same(candidate, legacy);
+          equivalent([legacy, candidate]);
           if (command === 'upgrade') {
             const [run] = dockerCalls(candidate);
             assert.ok(run.argv.includes(VERSION_URL(UPSTREAM, '10.0.0')), run.argv.join(' '));
@@ -662,13 +733,19 @@ foreach ($case in $cases) {
     if ($null -ne $f.Value) { [IO.File]::WriteAllText($path, $f.Value) }
   }
   foreach ($e in $case.env.PSObject.Properties) { Set-Item -LiteralPath "Env:$($e.Name)" -Value $e.Value }
+  $before = Snapshot
   Set-Location /
   $global:LASTEXITCODE = 0
   $code = $null
   $output = try { Invoke-Expression $case.command *>&1 | Out-String }
             catch { $code = 1; $_ | Out-String }
   if ($null -eq $code) { $code = $global:LASTEXITCODE }
-  [IO.File]::WriteAllText($case.result, (ConvertTo-Json @{ status = $code; output = "$output" }))
+  $after = Snapshot
+  $restored = $before.Count -eq $after.Count
+  foreach ($name in $before.Keys) {
+    if ($before[$name] -cne $after[$name]) { $restored = $false }
+  }
+  [IO.File]::WriteAllText($case.result, (ConvertTo-Json @{ status = $code; output = "$output"; restored = $restored }))
   foreach ($name in @((Snapshot).Keys)) { if (-not $clean.ContainsKey($name)) { Remove-Item -LiteralPath "Env:$name" } }
   foreach ($name in $clean.Keys) { Set-Item -LiteralPath "Env:$name" -Value $clean[$name] }
 }

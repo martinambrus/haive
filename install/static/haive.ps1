@@ -2,7 +2,6 @@
 param([string]$Command = 'help')
 $RemainingArgs = $args
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
 $files = @('-f','docker-compose.yml','-f','docker-compose.run.yml')
 
 # Bind upgrade options only for upgrade. Otherwise PowerShell consumes Compose's -f as -ForceDrain.
@@ -58,6 +57,62 @@ function Read-Value($DotEnv, [string]$Name) {
   $value
 }
 
+function Set-ProcessValue($Name, $Value) {
+  if ($null -eq $Value) {
+    Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue
+  } else {
+    Set-Item -LiteralPath "Env:$Name" -Value $Value
+  }
+}
+
+# A script shares its caller's process environment, even when Docker fails.
+function Invoke-Docker($Settings, [string[]]$DockerArgs) {
+  if ($isChannel) {
+    $Settings['HAIVE_REGISTRY_TOKEN'] = $null
+    $config = Read-Value $installEnv 'DOCKER_CONFIG'
+    # /c/... is the daemon/updater path; Windows docker needs the native client path.
+    if ($env:OS -eq 'Windows_NT' -and $config -match '^/([a-z])/(.*)$') {
+      $config = $Matches[1] + ':/' + $Matches[2]
+    }
+    $Settings['DOCKER_CONFIG'] = $config
+  }
+  # Resolve the client before applying any channel settings that affect command lookup.
+  $client = Get-Command docker
+  $previous = [System.Collections.Hashtable]::new($envComparer)
+  Push-Location -LiteralPath $PSScriptRoot
+  try {
+    foreach ($name in $Settings.psbase.Keys) {
+      $previous[$name] = [Environment]::GetEnvironmentVariable($name)
+      Set-ProcessValue $name $Settings[$name]
+    }
+    & $client @DockerArgs
+    # Without an explicit exit, `pwsh -File` reports 0 after a failed native command.
+    $code = $LASTEXITCODE
+  } finally {
+    Pop-Location
+    foreach ($name in $previous.psbase.Keys) {
+      Set-ProcessValue $name $previous[$name]
+    }
+  }
+  exit $code
+}
+
+function Invoke-Compose {
+  # Compose prefers the caller's exports to .env, which could target a different install.
+  $settings = [System.Collections.Hashtable]::new($envComparer)
+  if ($isChannel) {
+    foreach ($name in $installEnv.psbase.Keys) {
+      $settings[$name] = Read-Value $installEnv $name
+    }
+  }
+  foreach ($name in 'HAIVE_INSTALL_ID', 'COMPOSE_PROJECT_NAME') {
+    $settings[$name] = Read-Value $installEnv $name
+  }
+  $settings['COMPOSE_ENV_FILES'] = $null
+  $settings['COMPOSE_DISABLE_ENV_FILE'] = $null
+  Invoke-Docker $settings (@('compose') + $files + $args)
+}
+
 # Pass secrets through the child environment so they never appear on the command line.
 function Invoke-Updater($DotEnv, [string[]]$DockerArgs) {
   $dbUser = Read-Value $DotEnv 'POSTGRES_USER'
@@ -65,47 +120,32 @@ function Invoke-Updater($DotEnv, [string[]]$DockerArgs) {
   if (-not $dbUser) { $dbUser = 'haive' }
   if (-not $dbName) { $dbName = 'haive' }
   $password = Read-Value $DotEnv 'POSTGRES_PASSWORD'
-  $key = Read-Value $DotEnv 'CONFIG_ENCRYPTION_KEY'
-  $previousDatabaseUrl = $env:DATABASE_URL
-  $previousEncryptionKey = $env:CONFIG_ENCRYPTION_KEY
-  try {
-    $env:DATABASE_URL = "postgres://${dbUser}:${password}@postgres:5432/$dbName"
-    $env:CONFIG_ENCRYPTION_KEY = $key
-    & docker @DockerArgs
-    # Without an explicit exit, `pwsh -File` reports 0 after a failed native command.
-    $code = $LASTEXITCODE
-  } finally {
-    $env:DATABASE_URL = $previousDatabaseUrl
-    $env:CONFIG_ENCRYPTION_KEY = $previousEncryptionKey
-  }
-  exit $code
+  Invoke-Docker @{
+    DATABASE_URL = "postgres://${dbUser}:${password}@postgres:5432/$dbName"
+    CONFIG_ENCRYPTION_KEY = Read-Value $DotEnv 'CONFIG_ENCRYPTION_KEY'
+  } $DockerArgs
 }
 
+$envComparer = [StringComparer]::Ordinal
+if ($env:OS -eq 'Windows_NT') { $envComparer = [StringComparer]::OrdinalIgnoreCase }
+
 # A channel install is one whose .env names a channel other than public.
-$channel = ''
-if (Test-Path -LiteralPath .env) {
-  $channel = Read-Value (Get-DotEnv) 'HAIVE_CHANNEL'
-}
+$installEnv = @{}
+if (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.env')) { $installEnv = Get-DotEnv }
+$channel = Read-Value $installEnv 'HAIVE_CHANNEL'
 $isChannel = $channel -and ($channel -cne 'public')
 $changeUsage = ''
 if ($isChannel) {
   $changeUsage = ' [--change-channel <channel>]'
-  Remove-Item Env:HAIVE_REGISTRY_TOKEN -ErrorAction SilentlyContinue
-  $installEnv = Get-DotEnv
-  $env:DOCKER_CONFIG = Read-Value $installEnv 'DOCKER_CONFIG'
-  # /c/... is the daemon/updater path; Windows docker needs the native client path.
-  if ($env:OS -eq 'Windows_NT' -and $env:DOCKER_CONFIG -match '^/([a-z])/(.*)$') {
-    $env:DOCKER_CONFIG = $Matches[1] + ':/' + $Matches[2]
-  }
 }
 $usage = "usage: .\haive.ps1 up|down|logs|ps|version|upgrade -Version <v> [--replace-modified-bundle]$changeUsage|recover-admin --email <addr> [--user-id <id>] [--force]"
 
 switch ($Command) {
-  'pull'    { if ($isChannel) { docker compose @files pull @RemainingArgs; exit $LASTEXITCODE } else { Write-Host $usage } }
-  'up'      { docker compose @files up -d @RemainingArgs; exit $LASTEXITCODE }
-  'down'    { docker compose @files down @RemainingArgs; exit $LASTEXITCODE }
-  'logs'    { docker compose @files logs -f @RemainingArgs; exit $LASTEXITCODE }
-  'ps'      { docker compose @files ps @RemainingArgs; exit $LASTEXITCODE }
+  'pull'    { if ($isChannel) { Invoke-Compose pull @RemainingArgs } else { Write-Host $usage } }
+  'up'      { Invoke-Compose up -d @RemainingArgs }
+  'down'    { Invoke-Compose down @RemainingArgs }
+  'logs'    { Invoke-Compose logs -f @RemainingArgs }
+  'ps'      { Invoke-Compose ps @RemainingArgs }
   'version' { $port = Read-Value (Get-DotEnv) 'HAIVE_API_PORT'; if (-not $port) { $port = '3001' }; Invoke-RestMethod "http://localhost:$port/version" | ConvertTo-Json }
   'recover-admin' {
     $dotEnv = Get-DotEnv

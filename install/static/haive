@@ -102,6 +102,11 @@ elif [ -f docker-compose.vulkan.yml ]; then
   overlay=docker-compose.vulkan.yml
 fi
 dc() {
+  # Compose prefers the caller's exports to .env, which could target a different install.
+  unset COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
+  for key in HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME; do
+    if env_get "$key"; then export "$key=$value"; else unset "$key"; fi
+  done
   if [ -n "$overlay" ]; then
     docker compose -f docker-compose.yml -f docker-compose.run.yml -f "$overlay" "$@"
   else
