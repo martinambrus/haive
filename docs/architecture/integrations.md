@@ -929,8 +929,9 @@ row lock, a typed URL or chosen credential that differs from a saved one refuses
 (`pushed:false`, nothing written, no audit row) and points to "Change remote" on the Repositories
 page. A value shown as a note never fills a slot cleared since. With a saved remote and a checkout
 origin, Gate 4 uses the selected credential for that push only, without locking or writing the row.
-It refuses the push if the origin differs from the approved address or a value shown as a note
-changed since the form was shown. When a slot needs filling, it takes the same `remote-relink:<id>`
+Every fetch and push URL of origin must match the approved address. Gate 4 also refuses the push
+if a value shown as a note changed since the form was shown.
+When the checkout has no origin or the row has no remote, it takes the same `remote-relink:<id>`
 advisory transaction key as relink, then `FOR NO KEY UPDATE`, both under the existing LOCAL lock
 timeout. It re-checks the row, inserts the `repository.remote.update` audit row
 (source `gate4_push`), runs add-only `ensureOrigin` when the checkout has no origin, then writes the
