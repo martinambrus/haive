@@ -1,3 +1,6 @@
+import { drizzle } from 'drizzle-orm/pg-proxy';
+import type { DbTx } from '@haive/database';
+import { admitAdjustedClaimUnits } from '../src/task-claims.js';
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
@@ -178,4 +181,45 @@ describe('claim continuation contract', () => {
     expect(prompt).not.toContain('[[HAIVE_AGENT_DEFINITION:peer]]');
     expect(prompt).toContain('UNTRUSTED');
   });
+});
+
+it('publishes the retained adjustment once and ignores a path already actual, including on replay', async () => {
+  const tenure = '2026-01-01 00:00:00.123456';
+  const facts: unknown[][] = [];
+  let held = ['held'];
+  const tx = drizzle(async (query, params) => {
+    if (query.startsWith('update "task_claims"')) held = JSON.parse(params[0] as string);
+    if (query.startsWith('insert into "task_claim_events"')) {
+      facts.push(params);
+      return { rows: [['event']] };
+    }
+    if (query.includes('from "task_claims"')) {
+      if (query.includes('inner join'))
+        return { rows: [['task', tenure, 'user', 'title', held, ['actual'], false, false, []]] };
+      return { rows: [['task', 'repo', tenure, held, ['actual'], null, [], false, false]] };
+    }
+    return { rows: [] };
+  }) as unknown as DbTx;
+  const adjust = () =>
+    admitAdjustedClaimUnits(
+      tx,
+      'task',
+      'repo',
+      {
+        version: 1,
+        sourceGeneration: 0,
+        planningGeneration: 'plan',
+        claimWritten: true,
+        state: 'verified',
+        units: [],
+      },
+      [{ kind: 'single', key: 'spec', estimatedFiles: ['actual', 'fresh'] }],
+      [],
+      false,
+    );
+  await adjust();
+  await adjust();
+  expect(facts).toHaveLength(1);
+  expect(facts[0]).toContain('grown');
+  expect(facts[0]).toContainEqual(expect.stringContaining('"paths":["fresh"]'));
 });

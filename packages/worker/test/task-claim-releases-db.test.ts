@@ -60,6 +60,12 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
   }
   const end = (id: string, status: 'completed' | 'failed' | 'cancelled' = 'completed') =>
     db.update(schema.tasks).set({ status, completedAt: new Date() }).where(eq(schema.tasks.id, id));
+  const facts = (id: string) =>
+    db
+      .select()
+      .from(schema.taskClaimEvents)
+      .where(eq(schema.taskClaimEvents.sourceTaskId, id))
+      .orderBy(schema.taskClaimEvents.createdAt);
   const releases = (id: string) =>
     db.select().from(schema.taskClaimReleases).where(eq(schema.taskClaimReleases.holderTaskId, id));
   const claim = async (id: string) =>
@@ -88,6 +94,7 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     await end(id);
     expect(await claims.recordTaskClaimRelease(db, id)).toBe(true);
     expect(await releases(id)).toMatchObject([{ outcome }]);
+    expect((await facts(id)).map((f) => f.kind)).toEqual(['made', outcome]);
   }
   async function pollObservation(id: string, state: string, offset: string) {
     await db.execute(sql`update tasks set pr_state = ${state}, pr_url = ${prUrl},
@@ -194,6 +201,55 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     ]);
     expect(await releases(id)).toHaveLength(1);
   });
+  it('rolls back the ledger on publication failure and reconciles exact waiters after scope moves', async () => {
+    const id = await task(),
+      waiter = await task(),
+      stale = await task();
+    const tenure = (await claim(id)).claimedAt;
+    await db.insert(schema.taskClaimDependencies).values(
+      [waiter, stale].map((waiterTaskId) => ({
+        waiterTaskId,
+        planningGeneration: randomUUID(),
+        unitKind: 'single' as const,
+        unitKey: 'spec',
+        repositoryId: repo,
+        holderTaskId: id,
+        holderClaimedAt: waiterTaskId === waiter ? tenure : '2001-01-01 00:00:00.000001',
+        overlapFiles: ['a.ts', '😃'.repeat(300)],
+      })),
+    );
+    await claims.writeTaskClaim(db, { taskId: id, expectedFiles: ['moved.ts'], componentIds: [] });
+    await end(id);
+    const name = 'refuse_' + randomUUID().replaceAll('-', '');
+    await db.execute(
+      sql.raw(
+        `create function ${name}() returns trigger language plpgsql as $$ begin raise exception 'fixture'; end $$`,
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        `create trigger ${name} before insert on task_claim_event_deliveries for each row execute function ${name}()`,
+      ),
+    );
+    try {
+      await expect(claims.recordTaskClaimRelease(db, id)).rejects.toThrow();
+      expect(await releases(id)).toEqual([]);
+      expect((await facts(id)).map((f) => f.kind)).toEqual(['made', 'grown']);
+    } finally {
+      await db.execute(sql.raw(`drop trigger ${name} on task_claim_event_deliveries`));
+      await db.execute(sql.raw(`drop function ${name}()`));
+    }
+    expect(await claims.reconcileTaskClaimReleases(db)).toBe(1);
+    expect(await claims.recordTaskClaimRelease(db, id)).toBe(false);
+    const rows = await facts(id);
+    expect(rows.map((f) => f.kind)).toEqual(['made', 'grown', 'ended_without_landing']);
+    expect(rows[2]?.data).toMatchObject({ matchesIncomplete: true });
+    expect(
+      await db.query.taskClaimEventDeliveries.findMany({
+        where: eq(schema.taskClaimEventDeliveries.eventId, rows[2]!.id),
+      }),
+    ).toMatchObject([{ receiverTaskId: waiter, matchedPaths: ['a.ts'], state: 'visible' }]);
+  });
   it('hook races reconciler behind a repository-lock barrier: one row', async () => {
     const id = await task();
     await end(id);
@@ -247,6 +303,11 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
       await revive(id);
       const next = await claim(id);
       expect(next.claimedAt > old.claimedAt).toBe(true);
+      expect(await facts(id)).toMatchObject([
+        { kind: 'made', sourceClaimedAt: old.claimedAt },
+        { kind: 'ended_without_landing', sourceClaimedAt: old.claimedAt },
+        { kind: 'made', sourceClaimedAt: next.claimedAt },
+      ]);
       expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
       await claims.writeTaskClaim(db, { taskId: id, expectedFiles: ['b.ts'], componentIds: [] });
       expect((await claim(id)).claimedAt).toBe(next.claimedAt);
@@ -721,6 +782,14 @@ describe.skipIf(!url)('claim releases (real PostgreSQL)', () => {
     });
     expect(await releases(id)).toMatchObject([{ claimedAt: old.claimedAt }]);
     await claims.refreshTaskClaim(db, id, ['next.ts'], readAt);
+    expect((await facts(id)).slice(2)).toMatchObject([
+      {
+        kind: 'made',
+        sourceClaimedAt: current.claimedAt,
+        data: { paths: ['a.ts', 'refreshed.ts'] },
+      },
+      { kind: 'grown', data: { paths: ['next.ts'] } },
+    ]);
     expect((await claim(id)).claimedAt).toBe(current.claimedAt);
     await end(id);
     await claims.reconcileTaskClaimReleases(db);

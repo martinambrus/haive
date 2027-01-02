@@ -150,6 +150,18 @@ describe('actual-file claim refresh', () => {
     );
     expect(h.close).toHaveBeenCalled();
   });
+  it('keeps implementation running after a rolled-back fact publication', async () => {
+    h.git
+      .mockResolvedValueOnce({ stdout: 'a'.repeat(40) })
+      .mockResolvedValueOnce({ stdout: 'changed.ts\0' })
+      .mockResolvedValueOnce({ stdout: '' });
+    h.refresh.mockRejectedValueOnce(new Error('publication refused'));
+    const ctx = context();
+    await expect(refreshClaimActualFiles(ctx)).resolves.toBeUndefined();
+    expect(h.refresh).toHaveBeenCalledOnce();
+    expect(ctx.logger.warn).toHaveBeenCalledOnce();
+    expect(h.close).toHaveBeenCalledOnce();
+  });
   it('does no Git read or cache write with the kill switch off', async () => {
     vi.mocked(configService.getBoolean).mockResolvedValue(false);
     await refreshClaimActualFiles(context());

@@ -273,6 +273,54 @@ describe('claim event projection', () => {
   });
 });
 
+it('projects a zero-hit announcement only for its original source owner', () => {
+  expect(projectTaskClaimEvent(event, null, source, source)).toEqual({
+    kind: 'contract_change',
+    source: true,
+    paths: ['other.ts'],
+    components: [],
+    matchesIncomplete: false,
+    summary: event.summary,
+  });
+  expect(projectTaskClaimEvent(event, null, source, viewer)).toBeNull();
+  const transferred = { ...source, userId: 'new' };
+  expect(projectTaskClaimEvent(event, null, transferred, transferred)).toBeNull();
+});
+
+it('keeps bounded source subjects separate from the receiver subset', () => {
+  const fact = {
+    ...event,
+    kind: 'made' as const,
+    announceKind: null,
+    data: { ...event.data, components: ['Engine'], matchesIncomplete: true, omitted: 2 },
+  };
+  expect(projectTaskClaimEvent(fact, null, source, source)).toStrictEqual({
+    kind: 'made',
+    source: true,
+    paths: ['other.ts'],
+    components: ['Engine'],
+    matchesIncomplete: true,
+    omitted: 2,
+  });
+  expect(projectTaskClaimEvent(fact, delivery, source, foreign)).toStrictEqual({
+    kind: 'made',
+    ...matches,
+    matchesIncomplete: true,
+  });
+});
+
+it('links only recipients still sharing the original owner and repository on the source page', () => {
+  const peer = { ...viewer, title: 'Local', sameOwnerAtSend: true };
+  const recipients = [
+    peer,
+    { ...peer, id: 'changed', userId: 'other' },
+    { ...peer, id: 'transferred', sameOwnerAtSend: false },
+    { ...peer, id: 'moved', repositoryId: 'elsewhere' },
+  ];
+  const view = projectTaskClaimEvent(event, null, { ...source, recipients }, source);
+  expect(view?.recipients).toStrictEqual([{ id: peer.id, title: peer.title }]);
+});
+
 describe('claim event package entry', () => {
   it('exports the projection from the path the docs name', async () => {
     const manifest = JSON.parse(

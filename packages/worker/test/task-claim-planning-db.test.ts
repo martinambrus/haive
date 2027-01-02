@@ -214,6 +214,11 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
     ]);
     expect((await claim(waiter.taskId)).claimedAt).toBe(before);
     expect(
+      await db.query.taskClaimEvents.findMany({
+        where: eq(schema.taskClaimEvents.sourceTaskId, waiter.taskId),
+      }),
+    ).toMatchObject([{ kind: 'made', sourceClaimedAt: before }]);
+    expect(
       await db
         .select({ deps: schema.taskDagIssues.dependsOn })
         .from(schema.taskDagIssues)
@@ -606,6 +611,15 @@ describe.skipIf(!url)('planner admission (real PostgreSQL)', () => {
       expectedFiles: ['a.ts'],
       expectedFilesTruncated: true,
     });
+    const repaired = await claim(waiter.taskId);
+    expect(
+      await db.query.taskClaimEvents.findMany({
+        where: and(
+          eq(schema.taskClaimEvents.sourceTaskId, waiter.taskId),
+          eq(schema.taskClaimEvents.sourceClaimedAt, repaired.claimedAt),
+        ),
+      }),
+    ).toMatchObject([{ kind: 'made', data: { paths: ['a.ts'], matchesIncomplete: true } }]);
     const source = await db.query.taskSteps.findFirst({
       where: eq(schema.taskSteps.id, waiter.taskStepId),
     });

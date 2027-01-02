@@ -133,6 +133,7 @@ describe('claim mutation overlap scope', () => {
     vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
     const events: unknown[] = [];
     const query = {
+      taskClaims: { findFirst: async () => rows[index] },
       tasks: { findFirst: async () => ({ repositoryId: randomUUID(), type: 'workflow' }) },
     };
     const tx = {

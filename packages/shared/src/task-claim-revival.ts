@@ -1,3 +1,5 @@
+import { liveClaims } from './task-claim-live.js';
+import { claimChange, publishClaimFact } from './task-claim-facts.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -125,17 +127,46 @@ export async function withTaskClaimRevival<T>(
     );
   return prepared(taskId, async () => {
     const result = await work();
-    // The existing work took ordered step locks and its task fence; the claim leaf goes LAST.
-    await boundedLockWait(
+    // The existing work took ordered step locks and its task fence. Only a winning
+    // rotation can publish a new tenure.
+    const [rotated] = await boundedLockWait(
       tx,
       () =>
-        tx.execute(sql`update task_claims c set claimed_at = ${nextTaskClaimTenure(claim.repositoryId)}
+        tx.execute<{
+          task_id: string;
+          claimed_at: string;
+        }>(sql`update task_claims c set claimed_at = ${nextTaskClaimTenure(claim.repositoryId)}
       where c.task_id = ${taskId}::uuid and c.claimed_at = ${claim.claimedAt}::timestamp
       and exists (select 1 from task_claim_releases r where r.repository_id = c.repository_id and r.claimed_at = c.claimed_at)
       and exists (select 1 from tasks t where t.id = c.task_id and t.repository_id = c.repository_id
-        and t.type = 'workflow' and t.status not in ('completed','cancelled','failed'))`),
+        and t.type = 'workflow' and t.status not in ('completed','cancelled','failed'))
+      returning c.task_id, c.claimed_at::text as claimed_at`),
       CLAIM_WRITE_LIMITS.lateLockMs,
     );
+    if (rotated)
+      await boundedLockWait(
+        tx,
+        async () => {
+          const rows = await liveClaims(tx, claim.repositoryId);
+          const source = rows.find(
+            (row) => row.taskId === rotated.task_id && row.claimedAt === rotated.claimed_at,
+          );
+          if (!source) throw new Error('Rotated claim missing from live claims');
+          const repo = await tx.query.repositories.findFirst({
+            where: eq(schema.repositories.id, claim.repositoryId),
+            columns: { claimHotspots: true },
+          });
+          await publishClaimFact(
+            tx,
+            claim.repositoryId,
+            source,
+            rows,
+            repo?.claimHotspots ?? [],
+            claimChange(undefined, source),
+          );
+        },
+        CLAIM_WRITE_LIMITS.lateLockMs,
+      );
     return result;
   });
 }
