@@ -712,6 +712,7 @@ async function rebuild(
       ? await buildCredentialHelper(db, payload.credentialsId, payload.userId, payload.remoteUrl)
       : undefined;
   // Every rebuild moves the journal with the old tree, even when no private restore follows.
+  let unreadableIntentId: string | undefined;
   try {
     const pending = await db.transaction(async (tx) => {
       await lockRepositoryTasksKey(tx, payload.repositoryId);
@@ -740,30 +741,24 @@ async function rebuild(
       if (!reason) return { recoverId: intent.id };
       return { detached: await detachWriteIntent(tx, payload.repositoryId, intent, reason) };
     });
-    let detached = pending?.detached;
+    if (pending?.detached)
+      logger.warn(pending.detached, 'abandoned project data write intent cleared before rebuild');
     if (pending && 'recoverId' in pending) {
       try {
         // Its journal belongs to the current tree, never to the replacement or a later retry.
         await recoverProjectStateWrite(db, payload.repositoryId, dest);
       } catch (err) {
-        if (payload.recoverCheckout || !(err instanceof GitOperationUnreadableError)) throw err;
-        // An ordinary rebuild already proved the checkout unusable. Recovery released both
-        // locks, so only detach the same write whose Git guard failed.
-        detached = await db.transaction(async (tx) => {
-          await lockRepositoryTasksKey(tx, payload.repositoryId);
-          const current = await lockAndReadWriteIntent(tx, payload.repositoryId);
-          if (typeof current?.id !== 'string' || current.id !== pending.recoverId) throw err;
-          return detachWriteIntent(
-            tx,
-            payload.repositoryId,
-            current,
-            'the checkout Git state is unreadable',
-          );
-        });
+        if (
+          payload.recoverCheckout ||
+          !(err instanceof GitOperationUnreadableError) ||
+          typeof pending.recoverId !== 'string'
+        )
+          throw err;
+        // A failed rebuild can leave this journal replayable after an in-place Git repair.
+        // Keep it attached until the rename transaction takes both locks again.
+        unreadableIntentId = pending.recoverId;
       }
     }
-    if (detached)
-      logger.warn(detached, 'abandoned project data write intent cleared before rebuild');
   } catch (err) {
     throw new Error(
       `Not refreshed: the pending project data write could not be recovered (${safeErrorMessage(err)}). Nothing was moved.`,
@@ -800,7 +795,7 @@ async function rebuild(
     // Persist notice ownership before rename: its transaction reply can be lost after
     // the old tree moved. A failed inventory/marker write must prevent that move.
     await recordAsides(true);
-    await db.transaction(async (tx) => {
+    const detached = await db.transaction(async (tx) => {
       // Starts and revivals take this key before writing task state. Recount after the slow
       // preparation, then hold the key only through the rename, never through the clone or copy.
       await lockRepositoryTasksKey(tx, payload.repositoryId);
@@ -808,12 +803,26 @@ async function rebuild(
       if (worktreeRefusal) throw new Error(worktreeRefusal);
       const holding = await checkoutHoldingTasks(tx, payload.repositoryId);
       if (holding > 0) throw new Error(holdingRefusal(holding));
-      if ((await lockAndReadWriteIntent(tx, payload.repositoryId)) != null)
+      const current = await lockAndReadWriteIntent(tx, payload.repositoryId);
+      const intentChanged =
+        unreadableIntentId === undefined ? current != null : current?.id !== unreadableIntentId;
+      if (intentChanged)
         throw new Error(
           'Not refreshed: a pending project data write appeared before the rebuild. Nothing was moved; retry after recovery finishes.',
         );
-      return moveAside(repoStorageRoot, rel);
+      const cleared = current
+        ? await detachWriteIntent(
+            tx,
+            payload.repositoryId,
+            current,
+            'the checkout Git state is unreadable',
+          )
+        : undefined;
+      await moveAside(repoStorageRoot, rel);
+      return cleared;
     });
+    if (detached)
+      logger.warn(detached, 'abandoned project data write intent cleared before rebuild');
     await recordAsides();
     // Publish only after the build finishes. A failed or interrupted build must never
     // leave a partial checkout that the next refresh could mistake for ready.

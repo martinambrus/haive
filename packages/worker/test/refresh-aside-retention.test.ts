@@ -3,10 +3,12 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'no
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 import { logger, type RepoJobPayload } from '@haive/shared';
+import * as fsSafe from '@haive/shared/fs-safe';
 import {
   prepareJournalFilesNoFollow,
   readTextNoFollow,
@@ -176,6 +178,54 @@ describe('rebuild with a pending project-state write', () => {
       },
       'abandoned project data write intent cleared before rebuild',
     );
+  });
+
+  it('keeps the unreadable Git journal in place if session suspension fails', async () => {
+    const intent = await interruptedWrite();
+    const failure = new Error('session suspension failed');
+    await expect(
+      handleRefresh(payload('clone'), db, root, async () => {
+        throw failure;
+      }),
+    ).rejects.toBe(failure);
+    expect(await asides()).toEqual([]);
+    expect(await readTextNoFollow(dest, file)).toBe('planned');
+    expect(await readTextNoFollow(dest, `${intent.stage.rel}/0.after`)).toBe('planned');
+    expect(outbox().writeIntent).toEqual(intent);
+  });
+
+  it('rolls back the unreadable Git detach if the rename fails', async () => {
+    const intent = await interruptedWrite();
+    const failure = new Error('aside rename failed');
+    vi.spyOn(fsSafe, 'renameNoFollow').mockRejectedValueOnce(failure);
+    await expect(handleRefresh(payload('clone'), db, root, async () => () => {})).rejects.toBe(
+      failure,
+    );
+    expect(await asides()).toEqual([]);
+    expect(await readTextNoFollow(dest, file)).toBe('planned');
+    expect(outbox().writeIntent).toEqual(intent);
+  });
+
+  it('refuses to detach a different intent after unreadable Git blocked recovery', async () => {
+    const intent = await interruptedWrite();
+    const next = { ...intent, id: 'replacement' };
+    let beforeSwap: unknown;
+    await expect(
+      handleRefresh(payload('clone'), db, root, async () => {
+        beforeSwap = outbox().writeIntent;
+        await db
+          .update(schema.projectStateOutbox)
+          .set({ writeIntent: next })
+          .where(eq(schema.projectStateOutbox.repositoryId, REPO));
+        return () => {};
+      }),
+    ).rejects.toThrow(
+      'a pending project data write appeared before the rebuild. Nothing was moved',
+    );
+    expect(beforeSwap).toEqual(intent);
+    expect(outbox().writeIntent).toEqual(next);
+    expect(await asides()).toEqual([]);
+    expect(await readTextNoFollow(dest, file)).toBe('planned');
   });
 
   async function strandWriteInAside() {
