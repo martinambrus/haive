@@ -108,9 +108,29 @@ export async function liveTaskIdOfType(
   return live?.id ?? null;
 }
 
+/** The ordering reservation shared by creation, overview and revival.
+ * Call under lockRepositoryTasksKey when the result admits a task, retaining the
+ * key until its open status commits. Holds still own their reservation. */
+export function findOpenPlanSequence(
+  db: Pick<Database, 'query'>,
+  repositoryId: string,
+  excludeTaskId?: string,
+) {
+  return db.query.tasks.findFirst({
+    where: and(
+      eq(schema.tasks.repositoryId, repositoryId),
+      eq(schema.tasks.type, 'plan_sequence'),
+      inArray(schema.tasks.status, [...LIVE_TASK_STATUSES]),
+      ...(excludeTaskId ? [ne(schema.tasks.id, excludeTaskId)] : []),
+    ),
+    columns: { id: true },
+  });
+}
+
 export type ReviveRefusal =
   | { reason: 'no-repository' }
   | { reason: 'root-claim'; claimKind: RootClaimKind | null }
+  | { reason: 'live-plan-sequence'; taskId: string }
   | { reason: 'live-upgrade'; taskId: string }
   | { reason: 'live-onboarding'; taskId: string };
 
@@ -174,6 +194,10 @@ export async function checkRevive(
       .from(schema.repositories)
       .where(eq(schema.repositories.id, row.repositoryId));
     if (!repo) return { task: row, refusal: { reason: 'no-repository' } };
+    if (row.type === 'plan_sequence') {
+      const other = await findOpenPlanSequence(tx, row.repositoryId, taskId);
+      if (other) return { task: row, refusal: { reason: 'live-plan-sequence', taskId: other.id } };
+    }
     if (await retainsLiveAdmission(tx, taskId)) return null;
     if (isRootClaimLive(repo.rootClaimedAt))
       return {

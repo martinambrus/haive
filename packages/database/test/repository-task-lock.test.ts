@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   boundedLockWait,
   createDatabase,
@@ -126,5 +126,115 @@ describe.skipIf(!url)('lock key spelling, on Postgres', () => {
     });
     expect(isLockNotAvailable(refused)).toBe(true);
     expect(await waitFor('after')).toBe('after');
+  });
+});
+
+describe.skipIf(!url)('ordering revival admission, on Postgres', () => {
+  let db: Database;
+  let userId: string;
+  beforeAll(async () => {
+    db = createDatabase(url!);
+    const [user] = await db
+      .insert(schema.users)
+      .values({
+        emailEncrypted: 'ordering-revival',
+        emailBlindIndex: randomBytes(16).toString('hex'),
+        passwordHash: randomBytes(32).toString('hex'),
+      })
+      .returning();
+    userId = user!.id;
+  });
+  afterAll(async () => {
+    if (userId) await db.delete(schema.users).where(eq(schema.users.id, userId));
+    await db.$client.end({ timeout: 5 });
+  });
+
+  async function seed() {
+    const [repo] = await db
+      .insert(schema.repositories)
+      .values({
+        userId,
+        name: 'ordering',
+        source: 'blank',
+      })
+      .returning();
+    const [task] = await db
+      .insert(schema.tasks)
+      .values({
+        userId,
+        repositoryId: repo!.id,
+        type: 'plan_sequence',
+        title: 'old ordering',
+        status: 'failed',
+      })
+      .returning();
+    return { repositoryId: repo!.id, taskId: task!.id };
+  }
+
+  it.each(['queued', 'running', 'paused', 'waiting_user', 'waiting_pr'] as const)(
+    'refuses a failed ordering revival beside a %s pass',
+    async (status) => {
+      const { repositoryId, taskId } = await seed();
+      const [other] = await db
+        .insert(schema.tasks)
+        .values({
+          userId,
+          repositoryId,
+          type: 'plan_sequence',
+          title: 'new ordering',
+          status,
+        })
+        .returning();
+      const refusal = await db.transaction((tx) => checkRevive(tx, taskId));
+      expect(refusal).toMatchObject({
+        refusal: { reason: 'live-plan-sequence', taskId: other!.id },
+      });
+      const [stored] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, taskId));
+      expect(stored!.status).toBe('failed');
+    },
+  );
+
+  it('lets just one of two failed passes revive under their creation key', async () => {
+    const { repositoryId, taskId } = await seed();
+    const [other] = await db
+      .insert(schema.tasks)
+      .values({
+        userId,
+        repositoryId,
+        type: 'plan_sequence',
+        title: 'other failed',
+        status: 'failed',
+      })
+      .returning();
+    const results = await Promise.all(
+      [taskId, other!.id].map((id) =>
+        db.transaction(async (tx) => {
+          const verdict = await checkRevive(tx, id);
+          if (verdict?.refusal) return verdict.refusal.reason;
+          await tx.update(schema.tasks).set({ status: 'running' }).where(eq(schema.tasks.id, id));
+          return 'revived';
+        }),
+      ),
+    );
+    expect(results.sort()).toEqual(['live-plan-sequence', 'revived']);
+  });
+
+  it('allows revival when other passes ended or belong to a different repository', async () => {
+    const { repositoryId, taskId } = await seed();
+    for (const status of ['completed', 'failed', 'cancelled'] as const) {
+      await db.insert(schema.tasks).values({
+        userId,
+        repositoryId,
+        type: 'plan_sequence',
+        title: status,
+        status,
+      });
+    }
+    const other = await seed();
+    await db
+      .update(schema.tasks)
+      .set({ status: 'running' })
+      .where(eq(schema.tasks.id, other.taskId));
+    expect(await db.transaction((tx) => checkRevive(tx, taskId))).toBeNull();
   });
 });

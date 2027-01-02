@@ -30,6 +30,7 @@ import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
 import {
   TASK_START_LOCK_TIMEOUT_MS,
   lockRepositoryTasksKey,
+  findOpenPlanSequence,
   schema,
   type DbTx,
 } from '@haive/database';
@@ -235,22 +236,6 @@ const SEQUENCE_STEP_IDS = ['03-plan-sequence', '00-plan-sequence'] as const;
 /** A step id no row can carry. See `loadSequenceProgress`. */
 const NO_CURRENT_STEP = '';
 
-function findOpenPlanSequence(
-  repositoryId: string,
-  db: Pick<ReturnType<typeof getDb>, 'query'> = getDb(),
-) {
-  // An ordering pass already running is why the button must be gated: a second one
-  // would see the first's rows as not-yet-answered and re-ask the very same groups.
-  return db.query.tasks.findFirst({
-    where: and(
-      eq(schema.tasks.repositoryId, repositoryId),
-      eq(schema.tasks.type, 'plan_sequence'),
-      inArray(schema.tasks.status, [...OPEN_TASK_STATES]),
-    ),
-    columns: { id: true },
-  });
-}
-
 /**
  * How much of the plan still needs a reader to decide its build order.
  *
@@ -265,7 +250,7 @@ async function loadSequenceProgress(
   nodes: Parameters<typeof computeSequenceProgress>[0],
   edges: Parameters<typeof computeSequenceProgress>[1],
 ): Promise<SequenceProgress & { activeTaskId: string | null }> {
-  const active = await findOpenPlanSequence(repositoryId);
+  const active = await findOpenPlanSequence(getDb(), repositoryId);
   const rows = await getDb()
     .select({
       agentId: schema.taskStepAgentMinings.agentId,
@@ -1446,7 +1431,7 @@ planRoutes.post('/:id/plan/sequence', requireNewWorkAllowed, async (c) => {
     );
     // A whole-plan delete may have committed while Order waited for this key.
     await requirePlan(tx);
-    const existing = await findOpenPlanSequence(repositoryId, tx);
+    const existing = await findOpenPlanSequence(tx, repositoryId);
     if (existing) return { taskId: existing.id, created: false };
     const spawned = await spawnPlanTask({
       db: tx,

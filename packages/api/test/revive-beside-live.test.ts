@@ -221,6 +221,13 @@ function setup(
 }
 
 describe.each([
+  [
+    'an ordering pass',
+    'plan_sequence',
+    'another ordering pass',
+    'plan_sequence',
+    'Another ordering pass',
+  ],
   ['an onboarding', 'onboarding', 'an upgrade', 'onboarding_upgrade', 'upgrade or rollback'],
   ['an upgrade', 'onboarding_upgrade', 'an onboarding', 'onboarding', 'Onboarding is still'],
   ['an onboarding', 'onboarding', 'another onboarding', 'onboarding', 'Onboarding is already'],

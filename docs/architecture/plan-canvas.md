@@ -205,7 +205,7 @@ the budget. Of the 9,312 `depends_on` ops sequence agents ever wrote, 9,288 join
 agent's own section and 24 were malformed, so the bounded view cuts no link an agent made.
 
 **The sequence POST starts no second open pass.** The overview and `POST /plan/sequence` use the
-same open `plan_sequence` lookup. The POST takes the repository task-creation key under
+same open `plan_sequence` lookup; Retry, Resume, allowance auto-resume and dead-task revival use it under the same key through their status commit, excluding the task being revived. The POST takes the repository task-creation key under
 the new-work fence before checking, then holds it through task creation and the queued
 START claim. Only the creator enqueues START after commit. A second request returns the
 open task's id and leaves its provider and experiment settings intact. The Order button

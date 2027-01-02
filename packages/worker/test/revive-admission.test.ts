@@ -22,7 +22,7 @@ const STEP = '02-upgrade-apply';
 const DAY = 86_400_000;
 
 type World = {
-  type?: 'onboarding' | 'onboarding_upgrade';
+  type?: 'onboarding' | 'onboarding_upgrade' | 'plan_sequence';
   resetAt?: Date | null;
   completedOnboardingAt?: Date | null;
   live?: { type: string; status: string };
@@ -346,6 +346,25 @@ describe('the allowance auto-resume of a failed onboarding or upgrade', () => {
       expect(await t.resume()).toEqual({ epoch: 4 });
       expect(t.task()).toMatchObject({ status: 'running', allowanceAutoResumeCount: 1 });
       expect(t.events().map((e) => e.eventType)).toEqual(['task.auto_resumed']);
+    },
+  );
+});
+
+describe('ordering revival uses the same reservation for worker pickup and allowance auto-resume', () => {
+  it.each(['queued', 'running', 'paused', 'waiting_user', 'waiting_pr'])(
+    'keeps the failed task closed beside a %s ordering pass',
+    async (status) => {
+      const t = setup({ type: 'plan_sequence', live: { type: 'plan_sequence', status } });
+      expect(await t.revive()).toBe(false);
+      expect(await t.resume()).toBe(false);
+      expect(t.task()).toMatchObject({ status: 'failed', allowanceAutoResumeCount: 0 });
+      expect(t.events()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            payload: expect.objectContaining({ reason: 'live-plan-sequence', otherTaskId: OTHER }),
+          }),
+        ]),
+      );
     },
   );
 });

@@ -1089,6 +1089,12 @@ export async function refuseReviveBesideLive(tx: DbTx, taskId: string): Promise<
         );
       case 'root-claim':
         throw new HttpError(409, rootClaimRefusal(refusal.claimKind));
+      case 'live-plan-sequence':
+        throw new HttpError(
+          409,
+          `Another ordering pass is open for this plan (task ${refusal.taskId}). Finish or cancel it before retrying this task.`,
+          'plan_ordering_open',
+        );
       case 'live-upgrade':
         throw new HttpError(409, liveUpgradeMessage(refusal.taskId));
       case 'live-onboarding':
