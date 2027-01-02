@@ -237,7 +237,9 @@ it('reports a held index without attempting an abort', async () => {
     interrupted: [],
   });
   try {
-    await expect(apply('main', 'skip')).rejects.toThrow(/index is held.*Retry/i);
+    await expect(apply('main', 'skip')).rejects.toThrow(
+      /could not take a merge fixer's changes back out of the Git index.*still open\. Retry, or end the merge in the repository terminal/,
+    );
     expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
     expect(row.mergeResolveState).toEqual(saved);
     expect(claimFake.claims.get(local)?.stepId).toBe('step1');

@@ -148,7 +148,7 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
   await markReported?.();
   if (result === 'index-held')
     throw new Error(
-      `The Git index is held. The ${merge} is still open. Retry once the index is free.`,
+      `Haive could not take a merge fixer's changes back out of the Git index, so the ${merge} is still open. Retry, or end the merge in the repository terminal.`,
     );
   if (result === 'failed') throw new Error(failure);
 
