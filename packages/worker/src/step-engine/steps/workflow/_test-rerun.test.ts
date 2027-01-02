@@ -198,3 +198,41 @@ it.each([
   });
   expect(run).not.toHaveBeenCalled();
 });
+
+it.each([
+  ['vitest', vitestFailure, 'error during close', /teardown/i],
+  ['vitest', vitestFailure, 'ERROR: Uncovered lines (8) exceed global threshold (5)', /coverage/i],
+  [
+    'jest',
+    jestFailure,
+    'Jest: Uncovered count for lines (8) exceeds global threshold (5)',
+    /coverage/i,
+  ],
+] as const)(
+  'refuses a separate %s failure (%s, %s)',
+  async (framework, report, problem, reason) => {
+    const run = vi.fn(async () => ({
+      ran: true,
+      passed: true,
+      output: framework === 'jest' ? 'Tests: 1 passed, 1 total' : ' Tests  1 passed (1)',
+    }));
+    expect(
+      await rerunFailures(framework, report + '\n' + problem, run, { checkTree }),
+    ).toMatchObject({
+      classification: 'inconclusive',
+      reason: expect.stringMatching(reason),
+    });
+    expect(run).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['Deprecations', 'Notices'])('refuses PHPUnit %s beside a named failure', async (kind) => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: 'OK (1 test, 1 assertion)' }));
+  const report =
+    '..F 3 / 3 (100%)\n' + phpFailure.replace('Failures: 1.', `Failures: 1, ${kind}: 1.`);
+  expect(await rerunFailures('phpunit', report, run, { checkTree })).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/deprecation|notice/i),
+  });
+  expect(run).not.toHaveBeenCalled();
+});

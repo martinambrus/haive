@@ -190,11 +190,18 @@ function otherFailure(text: string, exitCode: number): string | null {
   )
     return 'The process did not finish with a normal test failure exit.';
   for (const line of text.split('\n')) {
-    if (/\bcoverage\b/i.test(line) && /threshold|not reached|below|fail-under|not met/i.test(line))
+    if (/^Tests: .*(?:Deprecations|Notices):/i.test(line))
+      return 'PHPUnit reported deprecations or notices that may independently fail the run.';
+    if (
+      (/\bcoverage\b/i.test(line) &&
+        /threshold|not reached|below|fail-under|not met/i.test(line)) ||
+      /ERROR: Uncovered \w+ \(\d+\) exceed .*threshold/i.test(line) ||
+      (/Uncovered count for /i.test(line) && /\bexceeds\b/i.test(line))
+    )
       return 'The run reported a coverage threshold problem.';
     if (/open handles?|did not exit|failed to exit|still running after/i.test(line))
       return 'The runner reported open handles or failed to exit.';
-    if (/tear[ -]?down|afterAll hook|after each hook/i.test(line))
+    if (/error during close|tear[ -]?down|afterAll hook|after each hook/i.test(line))
       return 'The run reported a teardown problem.';
     if (/unhandled|uncaught|^\s*Errors +[1-9]|\b[1-9]\d* errors?\b/i.test(line))
       return 'The run reported errors outside the named failures.';
