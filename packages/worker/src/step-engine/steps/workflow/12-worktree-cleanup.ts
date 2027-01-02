@@ -101,6 +101,8 @@ interface WorktreeCleanupDetect extends OriginSnapshot {
   /** Whether the repo has a pushable `origin` remote (gates the base-push fields). */
   hasOrigin: boolean;
   originError?: string | null;
+  /** Preset push intent survives forms that withhold the push field. Older snapshots omit it. */
+  presetPushRequested?: boolean;
   /** Credential bound to the repo (default selection for the push). */
   boundCredentialId: string | null;
   /** The user's stored git credentials, for the push credential picker. `provider`
@@ -377,8 +379,10 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     } | null;
     const task = await ctx.db.query.tasks.findFirst({
       where: eq(schema.tasks.id, ctx.taskId),
-      columns: { repositoryId: true, title: true, description: true },
+      columns: { repositoryId: true, title: true, description: true, preAnswers: true },
     });
+    const preset = task?.preAnswers?.['12-worktree-cleanup'];
+    const presetPushRequested = preset?.action === 'merge_remove' && preset.pushBase === true;
     const repositoryId = task?.repositoryId ?? null;
     const taskTitle = task?.title ?? '';
     const taskDescription = task?.description ?? '';
@@ -399,6 +403,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
         prWorkflowAvailable: false,
         taskTitle,
         taskDescription,
+        presetPushRequested,
       };
     }
     const mode =
@@ -557,6 +562,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       ...(prCredentialIds ? { prCredentialIds } : {}),
       taskTitle,
       taskDescription,
+      presetPushRequested,
     };
   },
 
@@ -971,7 +977,9 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
           message: `${out.message}; ${note(st.baseBranch)}`,
         };
       }
-      const requested = values.action === 'merge_remove' && values.pushBase === true;
+      const requested =
+        values.action === 'merge_remove' &&
+        (values.pushBase === true || d.presetPushRequested === true);
       const pushed = st?.pushed === true;
       if (!pushed && !d.hasOrigin) return out;
       if (
