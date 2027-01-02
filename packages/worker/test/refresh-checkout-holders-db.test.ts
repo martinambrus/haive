@@ -10,6 +10,10 @@ import { configService, REPO_JOB_NAMES, type RepoJobPayload } from '@haive/share
 import { createDatabase, schema, type Database } from '@haive/database';
 import { checkoutHoldingTasks } from '../src/repo/refresh.js';
 import { CheckoutRepairNeededError } from '../src/repo/repair-needed.js';
+import {
+  findDeferredCleanupSharer,
+  findWorktreePathClaimant,
+} from '../src/repo/worktree-claims.js';
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
@@ -556,6 +560,39 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  const shared = '/legacy/shared';
+  it.each([
+    ['running', null, 'done', shared, true, true],
+    ['failed', '', 'done', shared, true, true],
+    ['running', null, 'skipped', shared, false, false],
+    ['running', null, 'done', '/legacy/other', false, false],
+    ['running', '/current', 'done', shared, false, false],
+    ['completed', null, 'done', shared, false, true],
+    ['cancelled', null, 'done', shared, false, true],
+  ] as const)(
+    'worktree claims for %s with column %s and latest setup %s at %s',
+    async (status, worktreePath, latestStatus, latestPath, live, deferred) => {
+      const id = randomUUID();
+      const task = { id, title: 'sharer', status };
+      await db
+        .insert(schema.tasks)
+        .values({ ...task, userId, repositoryId, type: 'workflow', worktreePath });
+      try {
+        const setup = { taskId: id, stepId: '01-worktree-setup', stepIndex: 1, title: 'worktree' };
+        await db.insert(schema.taskSteps).values([
+          { ...setup, round: 0, status: 'done', output: { worktreePath: shared } },
+          { ...setup, round: 1, status: latestStatus, output: { worktreePath: latestPath } },
+        ]);
+        const params = { taskId: randomUUID(), worktreePath: shared };
+        expect(await findWorktreePathClaimant(db, params)).toEqual(live ? task : null);
+        expect(await findDeferredCleanupSharer(db, params)).toEqual(deferred ? task : null);
+        expect(await findDeferredCleanupSharer(db, { ...params, taskId: id })).toBeNull();
+      } finally {
+        await db.delete(schema.tasks).where(eq(schema.tasks.id, id));
+      }
+    },
+  );
 
   it.each([
     ['skipped', '/old/worktree', 'old-branch', {}, 1],

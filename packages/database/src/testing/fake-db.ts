@@ -14,6 +14,7 @@ import { getTableConfig, PgJsonb, PgUUID, PgTable } from 'drizzle-orm/pg-core';
  * a jsonb column's key that holds a string (`jsonb_typeof(column -> 'key') = 'string'`),
  * jsonb equality after removing a nested object member (`column #- '{parent,key}' = value`),
  * a scalar jsonb member extracted as text equal to a string (`column ->> 'key' = value`),
+ * the correlated latest setup check for legacy worktree paths,
  * and `not(EXISTS (SELECT 1 FROM table WHERE inner_uuid = outer_uuid AND a IS NULL AND b IS NULL))`
  * or the same with `AND (a >= value OR b >= value)` in place of the two IS NULL tests —
  * and throws on anything else, so a drizzle upgrade or a new query shape fails loudly instead of
@@ -261,6 +262,30 @@ export function createFakeDb<const T extends Record<string, PgTable>>(
       const ch = node.queryChunks.filter((c) => text(c) !== '');
       if (ch.length === 1) return compile(ch[0]);
       if (ch.length === 3 && text(ch[0]) === '(' && text(ch[2]) === ')') return compile(ch[1]);
+      // Worktree cleanup needs the latest round even when it no longer claims the path.
+      // Accept only this correlation so a different query cannot silently reuse the fake.
+      if (
+        ch.length === 5 &&
+        getTableName(table) === 'tasks' &&
+        text(ch[0])?.replace(/\s+/g, ' ') ===
+          "( select latest.status <> 'skipped' and latest.output ->> 'worktreePath' = " &&
+        typeof ch[1] === 'string' &&
+        text(ch[2])?.replace(/\s+/g, ' ') ===
+          ' from task_steps as latest where latest.task_id = ' &&
+        keyOf.get(ch[3]) === 'id' &&
+        text(ch[4])?.replace(/\s+/g, ' ') ===
+          " and latest.step_id = '01-worktree-setup' order by latest.round desc limit 1 )"
+      ) {
+        const steps = list.find((t) => getTableName(t) === 'task_steps');
+        return (row) => {
+          if (!steps) throw new Error('fake db: task_steps was not given to createFakeDb');
+          const latest = tableRows(steps)
+            .filter((s) => s.taskId === row.id && s.stepId === '01-worktree-setup')
+            .sort((a, b) => Number(b.round ?? 0) - Number(a.round ?? 0))[0];
+          const output = latest?.output as { worktreePath?: unknown } | null;
+          return latest?.status !== 'skipped' && output?.worktreePath === ch[1];
+        };
+      }
       // Only NOT of this correlated EXISTS is supported: EXISTS is never NULL, unlike a
       // comparison, so negating its boolean preserves SQL's three-valued NULL semantics.
       if (ch.length === 2 && text(ch[0]) === 'not ' && is(ch[1], SQL)) {

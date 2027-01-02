@@ -1,4 +1,4 @@
-import { and, eq, ne, notInArray, or, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, notInArray, or, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { worktreeDirName } from './worktree-paths.js';
 
@@ -52,7 +52,19 @@ export async function findBranchClaimant(
 
 /** Ended tasks release their branch but can still have a backup at this path. */
 export function otherTasksAtPath(worktreePath: string, taskId: string) {
-  return and(eq(schema.tasks.worktreePath, worktreePath), ne(schema.tasks.id, taskId));
+  // Legacy tasks recorded the path only in setup. Test the latest row in the SELECT
+  // because filtering out a skipped or moved round would revive an older claim.
+  const legacy = sql<boolean>`(
+    select latest.status <> 'skipped' and latest.output ->> 'worktreePath' = ${worktreePath}
+    from task_steps as latest
+    where latest.task_id = ${schema.tasks.id} and latest.step_id = '01-worktree-setup'
+    order by latest.round desc limit 1
+  )`;
+  const path = schema.tasks.worktreePath;
+  return and(
+    ne(schema.tasks.id, taskId),
+    or(eq(path, worktreePath), and(or(isNull(path), eq(path, '')), legacy)),
+  );
 }
 
 /** Any other task, in ANY status, that records `worktreePath`, or a live task claiming the branch.
