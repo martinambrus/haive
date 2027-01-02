@@ -103,7 +103,15 @@ fi
 
 DC="docker compose -f docker-compose.yml -f docker-compose.run.yml"
 ID=""; if env_get HAIVE_INSTALL_ID; then ID=$value; fi; : "${ID:=haive}"
-PROJECT=""; if env_get COMPOSE_PROJECT_NAME; then PROJECT=$value; fi; : "${PROJECT:=$ID}"
+PROJECT=""; if env_get COMPOSE_PROJECT_NAME; then PROJECT=$value; fi
+
+# Compose gives shell exports priority over the .env values the operator confirms below.
+# Without a project in .env, give Compose our fallback before it picks the directory name.
+unset HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME HAIVE_CHANNEL_REGISTRY
+if [ -z "$PROJECT" ]; then
+  PROJECT=$ID
+  export COMPOSE_PROJECT_NAME="$PROJECT"
+fi
 
 # Runtime state: recreated from scratch on the next install. Losing it loses no work.
 RUNTIME_VOLUMES="postgres_data redis_data mailpit_data ollama_data"

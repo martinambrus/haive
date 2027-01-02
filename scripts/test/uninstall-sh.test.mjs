@@ -536,6 +536,37 @@ describe('the static uninstall.sh against the generated one', () => {
     };
   };
 
+  for (const project of [OTHER_PROJECT, undefined])
+    it(`sh keeps the confirmed install and ${project ? 'explicit' : 'default'} project despite shell overrides`, () => {
+      const install = installs['public/none'];
+      const script = readFileSync(candidatePath('uninstall.sh'));
+      const envText = withEnv(install.envText, { COMPOSE_PROJECT_NAME: project });
+      const result = run(
+        install,
+        script,
+        {
+          args: ['--purge'],
+          input: `${ID}\n`,
+          stub: {
+            HAIVE_INSTALL_ID: 'foreign',
+            COMPOSE_PROJECT_NAME: 'foreign_project',
+            HAIVE_CHANNEL_REGISTRY: 'foreign_registry',
+          },
+        },
+        envText,
+      );
+      assert.equal(result.status, 0);
+      assert.ok(result.output.includes(`install '${ID}' (compose project ${project ?? ID})`));
+      const down = result.calls.find(({ argv }) => argv[0] === 'compose' && argv.includes('down'));
+      assert.ok(down);
+      assert.equal(down.env.HAIVE_INSTALL_ID, undefined);
+      assert.equal(down.env.COMPOSE_PROJECT_NAME, project ? undefined : ID);
+      assert.equal(down.env.HAIVE_CHANNEL_REGISTRY, undefined);
+      assert.ok(result.calls.some(({ argv }) => argv.includes(`name=^${ID}-`)));
+      assert.ok(result.calls.some(({ argv }) => argv.includes(`${project ?? ID}_postgres_data`)));
+      assert.ok(result.removed.includes(`volume ${ID}_repos`));
+    });
+
   const options = [
     ['the typed install id', { args: [], input: `${ID}\n` }],
     ['a wrong install id', { args: [], input: 'another\n' }],

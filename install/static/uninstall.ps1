@@ -85,8 +85,8 @@ function Read-Value($DotEnv, [string]$Name) {
 $dotEnv = Get-DotEnv
 $id = Read-Value $dotEnv 'HAIVE_INSTALL_ID'
 if (-not $id) { $id = 'haive' }
-$project = Read-Value $dotEnv 'COMPOSE_PROJECT_NAME'
-if (-not $project) { $project = $id }
+$projectName = Read-Value $dotEnv 'COMPOSE_PROJECT_NAME'
+$project = if ($projectName) { $projectName } else { $id }
 # Only a channel install writes this key; its registry login is in .docker.
 $channelInstall = $dotEnv.ContainsKey('HAIVE_CHANNEL_REGISTRY')
 if ($channelInstall) { Remove-Item Env:HAIVE_REGISTRY_TOKEN -ErrorAction SilentlyContinue }
@@ -159,7 +159,22 @@ if ($channelInstall -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.dock
 
 # `down` first, so compose STOPS its own services rather than having them killed underneath it.
 # The work volumes survive a default uninstall and a worker can be mid-write to one of them.
-$down = Invoke-Native docker @('compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.run.yml', 'down') -Capture
+# Compose gives shell exports priority over the .env values the operator confirmed.
+# Without a project in .env, give Compose our fallback before it picks the directory name.
+# Restore the caller's environment because this script can run in an interactive session.
+$previousId = $env:HAIVE_INSTALL_ID
+$previousProject = $env:COMPOSE_PROJECT_NAME
+$previousRegistry = $env:HAIVE_CHANNEL_REGISTRY
+try {
+  $env:HAIVE_INSTALL_ID = $null
+  $env:COMPOSE_PROJECT_NAME = if ($projectName) { $null } else { $project }
+  $env:HAIVE_CHANNEL_REGISTRY = $null
+  $down = Invoke-Native docker @('compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.run.yml', 'down') -Capture
+} finally {
+  $env:HAIVE_INSTALL_ID = $previousId
+  $env:COMPOSE_PROJECT_NAME = $previousProject
+  $env:HAIVE_CHANNEL_REGISTRY = $previousRegistry
+}
 if ($down.ExitCode -ne 0) {
   Write-Host "  docker compose down failed; the check at the end lists what is left:"
   Write-Host $down.Output.TrimEnd()
