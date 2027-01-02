@@ -2291,6 +2291,33 @@ describe('repair evidence at the dispatch boundary', () => {
     const result = await advanceStep(params);
     return { result, state, params, enqueue };
   };
+  it.each([
+    ['07-phase-2-implement', false, 'implementation'],
+    ['07-phase-2-implement', true, 'repair'],
+    ['08b-test-management', false, 'implementation'],
+  ] as const)(
+    'retains dispatch authorship for %s repair=%s before enqueue',
+    async (id, repair, role) => {
+      const { state, result } = await dispatch(0, id, repair);
+      expect(result.status).toBe('waiting_cli');
+      expect(state.inserts).toContainEqual(
+        expect.objectContaining({
+          table: 'task_events',
+          row: expect.objectContaining({
+            eventType: 'invocation.purpose',
+            payload: expect.objectContaining({
+              invocationId: state.cliInvocationRow!.id,
+              stepId: id,
+              role,
+              round: 2,
+              providerId: 'prov-1',
+              cliName: 'claude-code',
+            }),
+          }),
+        }),
+      );
+    },
+  );
   it('captures first 08b and repair passes before queueing and settles before apply', async () => {
     const before = vi.mocked(beginFixTestCapture).mock.calls.length;
     await dispatch(0);

@@ -1,3 +1,4 @@
+import { recordInvocationPurpose, writingPurpose } from './delivery-writers.js';
 import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
@@ -1541,6 +1542,22 @@ async function resolveLlmPhase(
       (stepDef.metadata.id === '08b-test-management' && upcomingIteration > 0) ||
       (stepDef.metadata.id === '07b-phase-4-validate' && role === 'fixer') ||
       (stepDef.fixConsumer !== undefined && (await isPinnedFixRepair(ctx, stepDef)));
+    await recordInvocationPurpose(
+      db,
+      params.taskId,
+      {
+        invocationId: invRow.id,
+        taskStepId: current.id,
+        stepId: stepDef.metadata.id,
+        generation: current.rerunGeneration ?? 0,
+        round: current.round,
+        issueId: null,
+        role: writingPurpose(writingPass, role, repairPass),
+        providerId: plan.providerId,
+        cliName: plan.providerName,
+      },
+      ctx.logger,
+    );
     if (TAMPER_OBSERVE_ENABLED ? writingPass : repairPass) {
       try {
         await beginFixTestCapture(db, {
@@ -1965,6 +1982,22 @@ async function resolveAiFixPhase(
     );
     return { resolved: false, result: { status: 'waiting_cli', row: current } };
   }
+  await recordInvocationPurpose(
+    db,
+    params.taskId,
+    {
+      invocationId: invRow.id,
+      taskStepId: current.id,
+      stepId: stepDef.metadata.id,
+      generation: current.rerunGeneration ?? 0,
+      round: current.round,
+      issueId: null,
+      role: 'repair',
+      providerId: plan.providerId,
+      cliName: plan.providerName,
+    },
+    ctx.logger,
+  );
   // A shared merge tree must still belong to this task before a repair can edit it.
   if (worktreeRel && stepDef.llm?.prepareWorkspace) {
     try {
@@ -3698,6 +3731,26 @@ async function dispatchMiningAgents(
         await refuse(dispatch, target, refusal);
         continue;
       }
+      await recordInvocationPurpose(
+        db,
+        params.taskId,
+        {
+          invocationId: invRow.id,
+          taskStepId: current.id,
+          stepId: stepDef.metadata.id,
+          generation: current.rerunGeneration ?? 0,
+          round: current.round,
+          issueId: null,
+          role: writingPurpose(
+            (dispatch.capabilities ?? spec.requiredCapabilities).includes('file_write'),
+            dispatch.roleKey ?? 'default',
+            stepDef.metadata.id === INSIGHT_STEP && !classifier,
+          ),
+          providerId: plan.providerId,
+          cliName: plan.providerName,
+        },
+        ctx.logger,
+      );
       linking = { rowId: target.id, invocationId: invRow.id, linked: false };
 
       // The prior run may have failed in transport or produced output apply() could not use; the
