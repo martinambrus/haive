@@ -41,7 +41,7 @@ import {
   type ReviewerPersonaCheck,
 } from './_reviewer-persona-edits.js';
 import path from 'node:path';
-import { and, desc, eq, inArray, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, lte } from 'drizzle-orm';
 import type { TestRerun } from './_test-rerun.js';
 import {
   ACCESS_FAILURE_REASON_MAX,
@@ -914,22 +914,44 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       const summary = incomplete
         ? `The test report could not be read. Some changed tests may have been missed. (${runState})`
         : `${counts}; ${runState}`;
-      // A fixer can delete a case inside an updated file. Keep its reason even if
-      // a later pass replaces the final notes or no whole file was deleted.
+      // Deleting a case inside an updated file need not populate testsDeleted.
+      // Bound each pass separately so later rounds cannot displace earlier reasons.
       const notes: string[] = [];
       if (
         'iterations' in phase5b &&
         phase5b.producer.stepId === '08b-test-management' &&
         phase5b.producer.status === 'done'
       ) {
-        for (const [index, entry] of (phase5b.iterations ?? []).entries()) {
-          const note = (entry as { applyOutput?: { notes?: unknown } } | null)?.applyOutput?.notes;
-          if (typeof note === 'string' && note.trim() && (index > 0 || p5.testsDeleted?.length))
-            notes.push(`Pass ${index}: ${excerptDiagnosis(note, 600, false)}`);
+        const round = phase5b.producer.round ?? ctx.round;
+        const step = schema.taskSteps;
+        const earlier =
+          round > 0
+            ? await ctx.db
+                .select({ round: step.round, iterations: step.iterations })
+                .from(step)
+                .where(
+                  and(
+                    eq(step.taskId, ctx.taskId),
+                    eq(step.stepId, phase5b.producer.stepId),
+                    eq(step.status, 'done'),
+                    lt(step.round, round),
+                  ),
+                )
+                .orderBy(asc(step.round))
+            : [];
+        for (const row of [...earlier, { round, iterations: phase5b.iterations }]) {
+          for (const [index, entry] of (row.iterations ?? []).entries()) {
+            const note = (entry as { applyOutput?: { notes?: unknown } } | null)?.applyOutput
+              ?.notes;
+            if (typeof note === 'string' && note.trim())
+              notes.push(
+                `Round ${row.round}, pass ${index}: ${excerptDiagnosis(note, 600, false)}`,
+              );
+          }
         }
       }
       testManagement = {
-        ...(notes.length ? { testerNotes: checkOutputExcerpt(notes.join('\n\n')) } : {}),
+        ...(notes.length ? { testerNotes: notes.join('\n\n') } : {}),
         line: `Test management (${p5.action}): ${summary}`,
         testsPassed: p5.testsPassed ?? null,
         ...(incomplete ? { incomplete: true } : {}),

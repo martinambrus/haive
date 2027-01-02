@@ -2462,6 +2462,50 @@ describe('gate-2 verification results read from 08', () => {
     expect(form.fields.find((f) => f.id === 'decision')).toMatchObject({ default: 'approve' });
   });
 
+  it('keeps deletion reasons from every completed 08b round, even outside the rerun window', async () => {
+    const taskId = 'aaaaaaaa-0000-4000-8000-000000000001';
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      taskSteps: schema.taskSteps,
+      taskEvents: schema.taskEvents,
+    });
+    fake.insert(schema.tasks, { id: taskId });
+    const stepId = '08b-test-management';
+    const output = {
+      action: 'manage',
+      testsDeleted: [],
+      testsUpdated: ['a.test.ts'],
+      testsCreated: [],
+      testsPassed: true,
+    };
+    const iterations = (notes: string) => [
+      { applyOutput: { ...output, notes } },
+      { applyOutput: { ...output, notes: 'later pass' } },
+    ];
+    for (let round = 0; round <= 14; round++)
+      fake.insert(schema.taskSteps, {
+        taskId,
+        stepId,
+        round,
+        status: round === 5 ? 'pending' : 'done',
+        output,
+        iterations: iterations('removed duplicate case ' + round + '.'),
+      });
+    m.loadPreviousStepOutput.mockImplementation(async (_db, _task, id: StepSelector) =>
+      selectorId(id) === stepId
+        ? { round: 13, output, iterations: iterations('removed duplicate case 13.') }
+        : null,
+    );
+    const context = { ...(ctx as object), taskId, db: fake.db, round: 13 } as never;
+    const detected = await gate2VerifyApprovalStep.detect!(context);
+    const form = gate2VerifyApprovalStep.form!(context, detected)!;
+    const notes = form.statusSummary?.find((row) => row.label === 'Test management')?.body;
+    for (let round = 0; round <= 14; round++)
+      expect(notes?.split('removed duplicate case ' + round + '.')).toHaveLength(
+        round === 5 || round === 14 ? 1 : 2,
+      );
+  });
+
   it('shows a written deletion reason even after a later tester pass', async () => {
     const output = {
       action: 'manage',
