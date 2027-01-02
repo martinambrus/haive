@@ -87,6 +87,7 @@ import {
   buildVerifyDegradedNote,
   declinedConfigsSentence,
   buildVerifyCommand,
+  buildDeclaredCommand,
   ddevSlot,
   resolveSlots,
   parseRuntimeSmokeOutput,
@@ -764,6 +765,69 @@ describe('phase5VerifyStep.apply', () => {
         });
     },
   );
+
+  it('captures the 08 tree before the first run changes it', async () => {
+    let golden = 'old';
+    const snapshot = vi.mocked(readValidationSnapshot);
+    snapshot.mockImplementation(async () => ({ golden }));
+    try {
+      ddevExec.mockImplementationOnce(async () => {
+        golden = 'new';
+        return {
+          exitCode: 1,
+          output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+        };
+      });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({
+        passed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/tree changed/i) },
+        ],
+      });
+      expect(slotExecs()).toHaveLength(1);
+    } finally {
+      snapshot.mockReset();
+    }
+  });
+
+  it('forwards the 08 command so a declared bail flag blocks the rerun', async () => {
+    ddevExec.mockResolvedValueOnce({
+      exitCode: 1,
+      output: ' RUN  v5.1.2 /ws\n FAIL  a.test.ts > pay\n Tests  1 failed (1)',
+    });
+    const out = await runApply(
+      { test: buildDeclaredCommand('vitest run --bail', true) },
+      { runTest: true },
+    );
+    expect(out).toMatchObject({
+      passed: false,
+      testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/bail/i) }],
+    });
+    expect(slotExecs()).toHaveLength(1);
+  });
+
+  it('checks the installed Playwright version before an 08 filtered rerun', async () => {
+    const workspacePath = await mkdtemp(path.join(tmpdir(), 'verify-playwright-'));
+    try {
+      const dir = path.join(workspacePath, 'node_modules/playwright');
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'package.json'), JSON.stringify({ version: '1.44.0' }));
+      runStepCommandInSandbox
+        .mockResolvedValueOnce({
+          ran: true,
+          exitCode: 1,
+          output: '  1 failed\n    login.spec.ts:1:1 › login',
+        })
+        .mockResolvedValueOnce({ ran: true, exitCode: 0, output: '  1 passed (1s)' });
+      const test = buildDeclaredCommand('playwright test', false);
+      const out = await runApply({ workspacePath, ddevMode: false, test }, { runTest: true });
+      expect(out).toMatchObject({ passed: true, testReruns: [{ classification: 'flaky' }] });
+      expect(runStepCommandInSandbox.mock.calls[1]?.[1].argv.at(-1)).toContain('--last-failed');
+    } finally {
+      await rm(workspacePath, { recursive: true, force: true });
+    }
+  });
 
   it('keeps a failed slot blocking when the tree cannot be verified', async () => {
     vi.mocked(readValidationSnapshot).mockResolvedValueOnce(null);

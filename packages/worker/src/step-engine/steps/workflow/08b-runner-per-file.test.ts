@@ -32,6 +32,7 @@ vi.mock('../../../sandbox/ddev-playwright.js', async (importOriginal) => ({
 }));
 
 import { scanTestInfra, testManagementStep } from './08b-test-management.js';
+import * as reruns from './_test-rerun.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { code, codeBlock } from '../../markdown-literal.js';
 
@@ -479,6 +480,35 @@ describe('failure rerun in a selective group', () => {
       expect(m.ddevExec).toHaveBeenCalledOnce();
     },
   );
+
+  it('forwards the 08b exit code even with a complete failure summary', async () => {
+    await put('jest.config.js');
+    m.run.mockResolvedValueOnce({
+      ran: true,
+      exitCode: 2,
+      output: 'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total',
+    });
+    const out = await apply(['a.test.js']);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/exit/i) }],
+    });
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('forwards the 08b command including the group directory and selected files', async () => {
+    await haive();
+    const decide = vi.spyOn(reruns, 'rerunFailures');
+    try {
+      m.run.mockResolvedValueOnce({ ran: true, exitCode: 1, output: 'failure' });
+      await apply(['packages/api/test/a.test.ts']);
+      expect(decide.mock.calls[0]?.[3].command).toBe(
+        'cd packages/api && npx vitest run test/a.test.ts',
+      );
+    } finally {
+      decide.mockRestore();
+    }
+  });
 
   it('quotes a Jest title for a raw DDEV rerun in 08b', async () => {
     await put('jest.config.js');
