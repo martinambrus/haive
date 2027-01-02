@@ -225,7 +225,7 @@ Rule in 08b's fix prompt and `BEHAVIOUR_FIX_LINES` (never skip, add a fixed wait
 
 ### T1120 · verification-lessons P7: outcome after merge
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:55Z · building · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P7)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:55Z · in review #2052 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P7)
 
 Record per task whether its PR merged, closed unmerged or was reverted later; detect a revert structurally (inverse patch id), never by message wording. Write the outcome as a task event, show it in statistics and surface it to the next task's step 11 on the same repository.
 
