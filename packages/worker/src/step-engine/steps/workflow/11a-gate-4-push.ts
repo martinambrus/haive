@@ -579,13 +579,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
 
     // Establish origin. For the no-origin path the user supplies a clean URL
     // (no embedded token); we persist that, never the credentialed URL.
-    let liveOrigin: PushOrigin;
-    try {
-      liveOrigin = await readPushOrigin(workspace);
-    } catch (err) {
-      if (!(err instanceof OriginUrlError)) throw err;
-      throw new Error(err.message);
-    }
+    const liveOrigin = await readPushOrigin(workspace);
     const hasOrigin = liveOrigin !== null;
     // A newly configured origin cannot supply the address the person approved.
     const useFormRemote = !hasOrigin || (detected.repositoryId !== null && !detected.hasOrigin);
@@ -650,20 +644,15 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     }
 
     const setUpstream = hasOrigin ? values.setUpstream !== false : true;
-    try {
-      await pushBranch({
-        cwd: workspace,
-        branch,
-        setUpstream,
-        credentialId: credentialId || undefined,
-        remoteUrl: credentialId ? await taskRemoteUrl(ctx) : null,
-        db: ctx.db,
-        userId: ctx.userId,
-      });
-    } catch (err) {
-      if (!(err instanceof OriginUrlError)) throw err;
-      throw new Error(err.message);
-    }
+    await pushBranch({
+      cwd: workspace,
+      branch,
+      setUpstream,
+      credentialId: credentialId || undefined,
+      remoteUrl: credentialId ? await taskRemoteUrl(ctx) : null,
+      db: ctx.db,
+      userId: ctx.userId,
+    });
     ctx.logger.info({ branch, remote: 'origin' }, 'workflow push finalised');
     return { pushed: true, remote: 'origin', branch, message: `pushed ${branch} to origin` };
   },
