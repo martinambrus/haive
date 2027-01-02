@@ -36,6 +36,7 @@ import { cliAuthScope } from '@haive/shared/cli-auth-state';
 import { cliLoginLeaseKey } from '@haive/shared/cli-login-lease';
 import { CLAUDE_USAGE_OAUTH_SECRET } from '@haive/shared/claude-oauth';
 import { safeErrorDetails, safeErrorMessage, safeErrorForTransport } from '@haive/shared/logger';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { scrubWorkerErrorPaths } from '../../repo/stored-error.js';
 import {
   CLI_EXEC_JOB_NAMES,
@@ -1016,7 +1017,11 @@ async function runCliExecJob(
   // Best-effort per-step summarizer: write task_steps.summary and stop. This
   // invocation is unlinked (taskStepId=null) so it must not resume the step.
   if (payload.purpose === 'step_summary') {
-    const summaryText = (outcome.rawOutput ?? '').trim().slice(0, LEDGER_SUMMARY_MAX_CHARS);
+    // Redact before the cap, which could cut a credential out of the scanner's reach.
+    const summaryText = redactCredentialText((outcome.rawOutput ?? '').trim()).slice(
+      0,
+      LEDGER_SUMMARY_MAX_CHARS,
+    );
     if (payload.summaryForStepId && outcome.exitCode === 0 && summaryText) {
       try {
         const step = await writeStepSummary(

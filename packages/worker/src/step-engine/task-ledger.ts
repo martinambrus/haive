@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { and, asc, eq, sql } from 'drizzle-orm';
 import type { Database } from '@haive/database';
 import { schema } from '@haive/database';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import { fencedAgentBlock } from './steps/_untrusted-repo.js';
 import { logger } from '@haive/shared';
@@ -32,7 +33,8 @@ export const LEDGER_SUMMARY_MAX_CHARS = 2000;
 /** Head-slice a recap to the ledger cap. Head, not tail: a summary states its point up
  *  front, unlike the raw tool output cleanText handles, where the error is last. */
 export function capSummaryForLedger(text: string): string {
-  const t = text.trim();
+  // Redact before the cap: a cut inside a credential can leave a shape the scanner misses.
+  const t = redactCredentialText(text.trim());
   if (t.length <= LEDGER_SUMMARY_MAX_CHARS) return t;
   return `${t.slice(0, LEDGER_SUMMARY_MAX_CHARS)}\n[recap truncated for the ledger]`;
 }
@@ -134,7 +136,8 @@ export async function recordLedgerEntry(
   entry: LedgerEntry,
   opts: { whileStepDone?: boolean } = {},
 ): Promise<void> {
-  const text = entry.text.trim();
+  // Later prompts read the ledger, and agent prose can quote a credential it saw.
+  const text = redactCredentialText(entry.text.trim());
   if (text.length === 0) return;
   const payload = {
     ...entry,
@@ -188,15 +191,17 @@ export async function loadLedgerEntries(db: Database, taskId: string): Promise<L
   const out: LedgerEntry[] = [];
   for (const r of rows) {
     const p = r.payload as StoredEntry | null;
-    const text = (p?.text ?? '').trim();
-    if (!p?.stepId || text.length === 0) continue;
-    const fp = storedFingerprint(p, p.stepId, text);
+    const stored = (p?.text ?? '').trim();
+    if (!p?.stepId || stored.length === 0) continue;
+    const fp = storedFingerprint(p, p.stepId, stored);
     if (seen.has(fp)) continue;
     seen.add(fp);
     out.push({
       stepId: p.stepId,
       round: p.round ?? 0,
-      text,
+      // A row written before redaction still holds the raw text; the fingerprint above
+      // stays on the stored text, so dedupe is unchanged.
+      text: redactCredentialText(stored),
       kind: p.kind === 'change' || p.kind === 'summary' ? p.kind : 'finding',
       taskStepId: r.taskStepId,
     });

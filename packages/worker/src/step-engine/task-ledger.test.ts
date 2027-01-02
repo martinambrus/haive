@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
@@ -138,6 +140,21 @@ describe('contentFingerprint', () => {
 });
 
 describe('recordLedgerEntry', () => {
+  it('withholds a credential line before the entry is stored or fingerprinted', async () => {
+    const { db, inserted } = mockDb([]);
+    const line = ['DB', 'PASSWORD'].join('_') + '=' + randomBytes(18).toString('base64url');
+    await recordLedgerEntry(db, 't1', 's1', {
+      stepId: '08a-browser-verify',
+      round: 1,
+      text: `Login works.\n${line}\nSaved the profile.`,
+    });
+    const v = inserted[0] as { payload: StoredPayload };
+    const redacted = `Login works.\n${CREDENTIAL_WITHHELD}\nSaved the profile.`;
+    expect(v.payload.text).toBe(redacted);
+    expect(JSON.stringify(v.payload)).not.toContain(line);
+    expect(v.payload.fingerprintV2).toBe(contentFingerprint('08a-browser-verify', redacted));
+  });
+
   it('skips empty text without touching the db', async () => {
     const { db, inserted } = mockDb([]);
     await recordLedgerEntry(db, 't1', 's1', { stepId: '07', round: 0, text: '   ' });
@@ -205,6 +222,23 @@ describe('recordLedgerEntry', () => {
 });
 
 describe('loadLedgerEntries', () => {
+  it('withholds a credential line in a row stored before writes were redacted', async () => {
+    const line = ['DB', 'PASSWORD'].join('_') + '=' + randomBytes(18).toString('base64url');
+    const { db } = mockDb([entry(`tester notes\n${line}`, { round: 0 })]);
+    const out = await loadLedgerEntries(db, 't1');
+    expect(out.map((e) => e.text)).toEqual([`tester notes\n${CREDENTIAL_WITHHELD}`]);
+  });
+
+  it('dedupes legacy rows on their stored text, not on the redacted text', async () => {
+    const line = () => ['DB', 'PASSWORD'].join('_') + '=' + randomBytes(18).toString('base64url');
+    const { db } = mockDb([entry(`env\n${line()}`), entry(`env\n${line()}`)]);
+    const out = await loadLedgerEntries(db, 't1');
+    expect(out.map((e) => e.text)).toEqual([
+      `env\n${CREDENTIAL_WITHHELD}`,
+      `env\n${CREDENTIAL_WITHHELD}`,
+    ]);
+  });
+
   it('collapses duplicates, keeping the first occurrence', async () => {
     const { db } = mockDb([
       entry('no composer on PATH', { round: 0 }),
@@ -255,6 +289,12 @@ describe('loadLedgerEntries fingerprint versions', () => {
 });
 
 describe('capSummaryForLedger', () => {
+  it("withholds a credential the cap would cut out of the scanner's reach", () => {
+    const value = randomBytes(18).toString('base64url');
+    const text = `${'A recap sentence. '.repeat(109)}Then more.\npassword = "${value}"`;
+    expect(capSummaryForLedger(text)).not.toContain(value.slice(0, 12));
+  });
+
   it('leaves a genuine recap alone', () => {
     expect(capSummaryForLedger('  short recap  ')).toBe('short recap');
   });

@@ -149,6 +149,15 @@ drops the END, and an unmatched BEGIN swallows the rest of the prompt, so all th
 head and a tail and can do either. A block fenced WHOLE whose budget drops WHOLE entries — the
 task ledger — needs no balancing, because nothing can cut one in half.
 
+**The ledger withholds credential lines.** Every later prompt in a task reads the ledger, and an
+agent's notes can quote a password or token it saw in the app. `recordLedgerEntry` runs
+`redactCredentialText` before it stores or fingerprints an entry, and `loadLedgerEntries` redacts rows
+stored before that, fingerprinting the stored text so dedupe does not change. A recap is redacted
+before `capSummaryForLedger` or the summarizer's 2,000-character cap, since a cut can leave a value
+the scanner no longer recognises. The scanner looks for assignments, provider keys, private keys,
+credential URLs and auth headers, not for a password written as a sentence, and it withholds a whole
+line.
+
 **NEVER FENCE THE OPERATOR.** A fence tells the agent not to follow what is inside it, which is
 containment for AGENT prose and sabotage for a person's. `REPO_IS_DATA_MERGE_LINES` exists
 because reusing the coder guard in the merge prompt pitted it against the operator's own
