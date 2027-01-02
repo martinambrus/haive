@@ -710,8 +710,31 @@ async function bringUpLiveBrowser(
   }
 }
 
+/** What the step-summary recap sees: never the trace, which is the tester's own words. */
+export function browserSummaryInputs(output: unknown, rawOutput: string) {
+  // On a parse miss, output.output holds the tail of the raw reply. Even a
+  // fragment with no trace key left can still contain actions.
+  const result = { ...(output as Record<string, unknown>) };
+  delete result.testerTrace;
+  delete result.output;
+
+  // Only a complete JSON reply lets us remove the trace unambiguously. For a
+  // fenced, mixed or damaged reply the applied verdict alone supplies the recap.
+  try {
+    const reply = JSON.parse(rawOutput);
+    if (reply && typeof reply === 'object' && !Array.isArray(reply)) {
+      delete reply.trace;
+      return { output: result, rawOutput: JSON.stringify(reply) };
+    }
+  } catch {
+    // The applied result still records the failure if the report was unreadable.
+  }
+  return { output: result, rawOutput: null };
+}
+
 export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerifyApply> = {
   needsRuntime: 'if-serving',
+  summaryInputs: browserSummaryInputs,
   editsCodeOrTests: true,
   providesRoles: [
     {

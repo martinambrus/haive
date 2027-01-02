@@ -6543,10 +6543,9 @@ async function maybeEnqueueStepSummary(
     // back to a per-agent breakdown so the panel reflects the whole fan-out.
     let prompt: string;
     if (rawOutput) {
-      const inputs =
-        stepDef.metadata.id === '08a-browser-verify'
-          ? browserSummaryInputs(output, rawOutput)
-          : { output, rawOutput };
+      const inputs = stepDef.summaryInputs
+        ? stepDef.summaryInputs(output, rawOutput)
+        : { output, rawOutput };
       prompt = buildStepSummaryPrompt(current.title, inputs.output, inputs.rawOutput);
     } else if (stepDef.agentMining) {
       const minings = await db
@@ -6758,27 +6757,6 @@ async function recordSummaryEnqueueFailure(
   } catch (writeErr) {
     logger.warn({ err: writeErr, taskStepId }, 'could not record step summary enqueue failure');
   }
-}
-
-function browserSummaryInputs(output: unknown, rawOutput: string) {
-  // On a parse miss, output.output holds the tail of the raw reply. Even a
-  // fragment with no trace key left can still contain actions.
-  const result = { ...(output as Record<string, unknown>) };
-  delete result.testerTrace;
-  delete result.output;
-
-  // Only a complete JSON reply lets us remove the trace unambiguously. For a
-  // fenced, mixed or damaged reply the applied verdict alone supplies the recap.
-  try {
-    const reply = JSON.parse(rawOutput);
-    if (reply && typeof reply === 'object' && !Array.isArray(reply)) {
-      delete reply.trace;
-      return { output: result, rawOutput: JSON.stringify(reply) };
-    }
-  } catch {
-    // The applied result still records the failure if the report was unreadable.
-  }
-  return { output: result, rawOutput: null };
 }
 
 /** Exported for `steps/prompt-agent-paths.test.ts`: this prompt is dispatched through

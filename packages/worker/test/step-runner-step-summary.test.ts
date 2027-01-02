@@ -44,6 +44,7 @@ vi.mock('../src/orchestrator/global-kb-context.js', async (importOriginal) => ({
   }),
 }));
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../src/step-engine/steps/_untrusted-repo.js';
+import { browserSummaryInputs } from '../src/step-engine/steps/workflow/08a-browser-verify.js';
 import {
   advanceStep,
   buildAgentMiningSummaryPrompt,
@@ -514,6 +515,7 @@ describe('step summary evidence', () => {
     const state = freshState({ summaryLlmEnabled: true });
     const step = baseStep();
     step.metadata.id = '08a-browser-verify';
+    step.summaryInputs = browserSummaryInputs;
     state.taskStepRow.stepId = step.metadata.id;
     state.cliInvocationRow!.rawOutput = raw;
     step.apply = async () => ({

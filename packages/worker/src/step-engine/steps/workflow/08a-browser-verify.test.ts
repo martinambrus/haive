@@ -127,6 +127,7 @@ import { StepSupersededError, TaskCancelledError } from '../../step-definition.j
 import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
 import {
   appHealthFailures,
+  browserSummaryInputs,
   browserVerifyStep,
   parseBrowserTestOutput,
   parseFixerOutput,
@@ -2892,4 +2893,13 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(repair(out)).toMatchObject({ blocking: true });
     }
   });
+});
+
+it('keeps its trace out of the step-summary recap through the definition hook', () => {
+  expect(browserVerifyStep.summaryInputs).toBe(browserSummaryInputs);
+  const inputs = browserSummaryInputs(
+    { passed: true, testerTrace: { rows: [] }, output: 'tail' },
+    '{"passed":true,"trace":[{"action":"click"}]}',
+  );
+  expect(inputs).toEqual({ output: { passed: true }, rawOutput: '{"passed":true}' });
 });
