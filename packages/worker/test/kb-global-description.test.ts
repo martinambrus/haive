@@ -59,12 +59,12 @@ afterEach(async () => {
   await rm(repo, { recursive: true, force: true }).catch(() => {});
 });
 
-function ctx(): StepContext {
+function ctx(formSchema?: unknown): StepContext {
   const chain = {
     from: () => chain,
     where: () => chain,
     orderBy: () => chain,
-    limit: async () => [] as unknown[],
+    limit: async () => (formSchema ? [{ formSchema }] : []),
   };
   return {
     taskId: 't1',
@@ -1103,11 +1103,31 @@ describe('08 global entries and descriptions', () => {
     expect(h.promote).toHaveBeenCalledOnce();
   });
 
+  it('applies a shared value from a parked form to both original topics', async () => {
+    const output = { entries: [local, entry({ id: local.id })] };
+    const formSchema = {
+      fields: [
+        {
+          id: 'selectedTopics',
+          type: 'multi-select',
+          options: [{ value: local.id }, { value: local.id }],
+        },
+      ],
+    };
+    const out = await apply(output, { selectedTopics: [local.id] }, ctx(formSchema));
+    expect(out.written.map((row) => row.source).sort()).toEqual(['global', 'llm']);
+    expect(h.promote).toHaveBeenCalledOnce();
+  });
+
   it('does not promote an unticked duplicate of a local topic', async () => {
     const output = { entries: [local, entry({ id: local.id })] };
     const field = knowledgeAcquisitionStep.form!(ctx(), detected, output)!.fields[0]!;
     if (field.type !== 'multi-select') throw new Error('Expected topic choices');
-    const out = await apply(output, { selectedTopics: [field.options[0]!.value] });
+    const out = await apply(
+      output,
+      { selectedTopics: [field.options[0]!.value] },
+      ctx({ fields: [field] }),
+    );
     expect(h.promote).not.toHaveBeenCalled();
     expect(out.written).toMatchObject([{ id: 'local', source: 'llm' }]);
   });

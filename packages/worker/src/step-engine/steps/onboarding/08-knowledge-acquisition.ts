@@ -1,4 +1,6 @@
 import { isUtf8 } from 'node:buffer';
+import { schema } from '@haive/database';
+import { eq } from 'drizzle-orm';
 import { fencedLines } from '@haive/shared/markdown-fences';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
@@ -2364,6 +2366,26 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let globalPromoted = 0;
 
     const selected = new Set(values.selectedTopics ?? []);
+    // A parked form can predate independent choices. Only its stored options tell us
+    // whether ticking the original id meant the first topic or every topic with that id.
+    const ambiguous = rawEntries.filter(
+      (e) => e.selectionValue !== e.id && selected.has(e.id) && !selected.has(e.selectionValue),
+    );
+    if (ambiguous.length) {
+      const [row] = await ctx.db
+        .select({ formSchema: schema.taskSteps.formSchema })
+        .from(schema.taskSteps)
+        .where(eq(schema.taskSteps.id, ctx.taskStepId))
+        .limit(1);
+      const form = row?.formSchema as FormSchema | null;
+      const field = form?.fields.find((f) => f.id === 'selectedTopics');
+      if (field?.type === 'multi-select') {
+        const byValue = Map.groupBy(field.options, (option) => option.value);
+        for (const e of ambiguous) {
+          if ((byValue.get(e.id)?.length ?? 0) > 1) selected.add(e.selectionValue);
+        }
+      }
+    }
     const chosen = entries.filter((e) => selected.has(e.selectionValue));
     const isTickedReroute = (p: KbPlacement) =>
       isGlobalRoutedPlacement(p) && rerouteSet.has(p.path);
