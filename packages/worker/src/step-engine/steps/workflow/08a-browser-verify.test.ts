@@ -695,6 +695,107 @@ describe('08a app-health probe after a tester pass', () => {
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
   });
 
+  const action = {
+    action: 'click',
+    target: 'Save',
+    result: 'No confirmation',
+    screenshot: '01-save.webp',
+  };
+  const pass = (llmOutput: unknown, previous: unknown[] = []) =>
+    browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      iteration: previous.length,
+      previousIterations: previous.map((applyOutput, iteration) => ({ iteration, applyOutput })),
+      formValues: {},
+      llmOutput,
+    } as never);
+
+  it('keeps only the selected tester trace through a fixer and a fresh pass', async () => {
+    const failed = {
+      passed: false,
+      fix_scope: 'trivial',
+      failures: [{ description: 'button missing' }],
+      trace: [action],
+    };
+    const later = { action: 'assert', target: 'Save', result: 'Confirmed' };
+    const first = await pass(JSON.stringify(failed) + '\n' + JSON.stringify({ trace: [later] }));
+    expect(first).toMatchObject({
+      passed: false,
+      fixScope: 'trivial',
+      testerTrace: { status: 'reported', rows: [action], omitted: 0 },
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(first)?.diagnosis).not.toContain(action.result);
+    const fixer = await pass({ fixes_made: ['button'], trace: [action] }, [first]);
+    expect(fixer).not.toHaveProperty('testerTrace');
+    expect(fixer).toMatchObject({ source: 'fixer', passed: false, failures: failed.failures });
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
+    const last = await pass({ passed: true, trace: [later] }, [first, fixer]);
+    expect(last).toMatchObject({ passed: true, testerTrace: { rows: [later], omitted: 0 } });
+    expect(JSON.stringify(m.recordLedgerEntry.mock.calls)).not.toContain(action.result);
+  });
+
+  it('keeps missing and cut traces unavailable without changing verdict recovery', async () => {
+    const unavailable = { status: 'unavailable', rows: [] };
+    expect(await pass({ passed: false })).toMatchObject({
+      passed: false,
+      testerTrace: unavailable,
+    });
+    const tail = ',"trace":[{"action":"click","target":"Save","result":"clicked"}';
+    const cut = await pass('{"passed":true' + tail);
+    expect(cut).toMatchObject({
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      testerTrace: unavailable,
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(cut)).toBeNull();
+    expect(
+      await pass(
+        '{"passed":false,"fix_scope":"trivial","failures":[{"description":"failed"}]' + tail,
+      ),
+    ).toMatchObject({
+      passed: false,
+      fixScope: 'trivial',
+      failures: [{ description: 'failed' }],
+      testerTrace: unavailable,
+    });
+  });
+
+  it('records one trace on health replay without accepting a reported screenshot as evidence', async () => {
+    const reply = { passed: true, trace: [action], notes: 'one note' };
+    m.ensureAppServing
+      .mockImplementationOnce(async (_ctx, onError) => {
+        const refusal = new ConfigUnavailableError('get');
+        if (onError) onError(refusal);
+        throw refusal;
+      })
+      .mockResolvedValueOnce({ mode: 'none', url: null });
+    m.buildScreenshotManifest.mockResolvedValueOnce({ count: 0 });
+    await expect(pass(reply)).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    const out = await pass(reply);
+    expect(out).toMatchObject({
+      passed: true,
+      verificationIncomplete: true,
+      fixScope: null,
+      screenshots: [],
+      testerTrace: { rows: [action] },
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(m.recordLedgerEntry).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the trace when the health probe is unavailable', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(new Error('unavailable'));
+    const out = await pass({ passed: true, trace: [action] });
+    expect(out).toMatchObject({
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      testerTrace: { rows: [action] },
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
   it('keeps the local fixer and ledger for a cut failed browser report', async () => {
     const start =
       '{"passed":false,"fix_scope":"trivial","visual_verdict":"STYLED","notes":"button missing","failures":[{"description":"save button"}';
@@ -963,6 +1064,7 @@ describe('08a rows parked by older code in a non-mcp mode', () => {
         llmOutput: null,
       } as never);
 
+      expect(out).not.toHaveProperty('testerTrace');
       expect(out).toMatchObject({ skipped: true, ran: false, passed: false });
       expect(m.ensureAppServing).not.toHaveBeenCalled();
       expect(m.runnerExec).not.toHaveBeenCalled();

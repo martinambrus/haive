@@ -1,3 +1,4 @@
+import { readTesterTrace, type TesterTrace } from './_tester-trace.js';
 import { extractReport, type BrowserReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import {
@@ -237,6 +238,8 @@ interface BrowserVerifyApply {
    *  session they have, instead of each one working it out by walking into a login
    *  wall. Absent on rows written before app login existed. */
   appLogin?: AppLoginOutcome;
+  /** Each tester pass owns its trace. A fixer carries the verdict but never this evidence. */
+  testerTrace?: TesterTrace;
   /** Every screenshot the agent has reported across this step's passes (cumulative,
    *  like fixesApplied) — captions for the gallery, never proof a file exists. */
   screenshots: ReportedScreenshot[];
@@ -1404,6 +1407,7 @@ async function applyMcp(
   // Tester pass: parse the verdict. A parse miss = FAILED (never silently pass).
   const selected = selectCheckReport(args.llmOutput, TESTER_KEYS);
   const verdict = testerVerdict(selected);
+  const testerTrace = readTesterTrace(selected);
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   if (!verdict) {
@@ -1440,6 +1444,7 @@ async function applyMcp(
       ...(cutPassWithoutFailures ? { verificationIncomplete: true } : {}),
       output: typeof args.llmOutput === 'string' ? args.llmOutput.slice(-2000) : '',
       source: 'tester',
+      testerTrace,
     };
   }
   const visualFail = verdict.visualVerdict === 'UNSTYLED';
@@ -1476,6 +1481,7 @@ async function applyMcp(
       screenshotsArtifactPath: await manifest(shots),
       output: verdict.notes,
       source: 'tester',
+      testerTrace,
     };
   }
   if (!health.ok) {
@@ -1632,6 +1638,7 @@ async function applyMcp(
     fixScope: passed || stop ? null : !health.ok ? 'implementation' : verdict.fixScope,
     output: verdict.notes,
     source: 'tester',
+    testerTrace,
   };
 }
 
