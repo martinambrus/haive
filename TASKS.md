@@ -172,6 +172,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1094 · Parked audit bundle: installer detection and uninstall identity
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:51Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T674 item 13 (the updater's env-key reader misses the `KEY: value` env-file form), T704 (the install port probe sees only the first port of a published range), T674 item 46 (uninstall.sh and Docker Compose can read different install identities).
+
 ### T1093 · FNF[stats-lazy-tabs] · Statistics lazy tabs hide request failures behind Loading
 
 status: open · found: 2027-01-02T01:35Z by TASKS_01 (Parsimony P1 U3 build, read only) · kind: fix · priority: P3
@@ -3846,7 +3852,7 @@ Follow-ups found by the #1304 driver:
 
 ### T704 · Installer port probe matches only the first port of a published range
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: review of #1260 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: bug · found: review of #1260 · priority: P4 · taken in T1094 (parked audit)
 
 `port_in_use` (install.sh) and `Test-PortInUse` (install.ps1) match docker's published ports with `(^|[^0-9])N->`, so a range such as `0.0.0.0:8025-8026->8025-8026/tcp` reports only its first port as taken; 8026 reads free. Pre-existing, unchanged by #1260. Fix: parse `A-B->` ranges and test membership, with a test next to `scripts/test/install-ports.test.mjs`.
 
@@ -4173,7 +4179,7 @@ From #1183 (bounded plan writers 11f/01f), reviews in `.claude/tmp/codex-run/PB5
 
 ### T674 · FNF[release-bundle-publish] · release bundle publish, read, swap and install lows, after #1180, #1181, #1185 and #1189 (+49)
 
-status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4 · items 12 and 17 taken in T1092 (parked audit)
+status: parked (items 16, 26, 27 and 34 resolved 2026-11-15 in #1197; the two-install check's forced verify rollback and crash recovery cases are still NOT RUN and owed after #1197; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1180 review 2026-11-14 · priority: P4 · items 12 and 17 taken in T1092 (parked audit) · items 13 and 46 taken in T1094 (parked audit)
 
 Review in `.claude/tmp/codex-run/RBP-S/review-1.md`; installer items in `IN6-S/review-{1,2,3}.md`.
 
