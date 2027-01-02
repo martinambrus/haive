@@ -172,6 +172,15 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1095 · FNF[provider-usage-accounting] · provider usage totals and CLI-choice park accounting leftovers from the T1077 reviews
+
+status: open, unclaimed (offered to TASKS_01 2027-01-02T01:52Z) · kind: fix · found: T1077 reviews 1 and 2 (PR #2011), 2027-01-02, all PRE-EXISTING
+
+1. A token budget undercounts antigravity runs whose provider was deleted: `packages/worker/src/.../task-budget.ts` ~:50-52 uses the stored `totalTokens`, and antigravity stores `input + output` without its cache reads (`cli-executor/antigravity-stream.ts` ~:42-63; not in `INPUT_INCLUDES_CACHE_PROVIDERS`, `packages/shared/src/cli-providers/model-pricing.ts` ~:523). PRE-EXISTING, consequential. Fix direction: add `cacheReadTokens` for null-provider rows known to be antigravity (`model_identity.rawLabels` survives deletion). Re-check against #2011 once it merges: its statistics fix treats the same group.
+2. After a refused CLI choice the gate is re-offered with no park event, so the next submit is an orphan and that wait is unmeasured: `packages/worker/src/queues/task-queue.ts` ~:3640-3690. PRE-EXISTING, consequential.
+3. Statistics provider rows are grouped by name and auth mode but keyed by name only, so one CLI under both auth modes gives duplicate React keys: `modules/statistics/src/web/stats-page.tsx` ~:852, ~:905. PRE-EXISTING, minor.
+4. A deleted gemini run's total includes tool tokens while a known-provider gemini total does not (`task-budget.ts` behaves the same). PRE-EXISTING, minor.
+
 ### T1094 · Parked audit bundle: installer detection and uninstall identity
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:51Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
