@@ -280,11 +280,19 @@ export async function refreshGitPreviewIndex(
   if (changed.code !== 0)
     throw new ToolOutputError(`${failure}: ${changed.stderr || changed.stdout}`);
   // Even a literal reset path can select a directory after a file/directory swap.
+  const entries = new Set(changed.stdout.split('\0').filter(Boolean));
   const moved = new Set<string>();
-  for (const entry of changed.stdout.split('\0')) {
+  for (const entry of entries) {
     for (let p = entry; p && p !== '.'; p = path.posix.dirname(p)) moved.add(p);
   }
-  const pending = preview.paths.filter((p) => !moved.has(p));
+  // Resetting a path below a changed entry would make git drop that entry to make room, as
+  // when the commit turned file `d` into `d/x` and the person then staged their own `d`.
+  const belowChanged = (p: string) => {
+    for (let a = path.posix.dirname(p); a && a !== '.'; a = path.posix.dirname(a))
+      if (entries.has(a)) return true;
+    return false;
+  };
+  const pending = preview.paths.filter((p) => !moved.has(p) && !belowChanged(p));
   if (pending.length) {
     const open = await openGitOperation(cwd);
     if (open !== null)

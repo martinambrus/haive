@@ -302,6 +302,31 @@ it('refreshes only parent entries beside a staged removal, another version and a
   expect(await git(repo, ['ls-files', '-s', '--', ...files])).toBe(staged);
 });
 
+it('keeps a staged file whose path the reviewed commit turned into a directory', async () => {
+  const repo = await setup();
+  await safeFs.writeFileNoFollow(repo, 'd', 'parent\n');
+  await git(repo, ['add', 'd']);
+  await git(repo, ['commit', '-qm', 'seed a file']);
+  await git(repo, ['rm', '-q', 'd']);
+  await safeFs.ensureDirNoFollow(repo, 'd');
+  await safeFs.writeFileNoFollow(repo, 'd/x', 'reviewed child\n');
+  const preview = await gitPreview(repo);
+  expect(preview.paths).toEqual(expect.arrayContaining(['d', 'd/x']));
+  await commitGitPreview(repo, preview, 'file to directory', identity);
+  // The index refresh failed, then the person staged their own version of the file.
+  await git(repo, ['reset', '--quiet', preview.head, '--', 'd', 'd/x']);
+  const blob = await gitExec.gitRun(repo, ['hash-object', '-w', '--stdin'], undefined, {
+    input: Buffer.from('personal staged version\n'),
+  });
+  expect(blob.code).toBe(0);
+  await git(repo, ['update-index', '--cacheinfo', `100644,${blob.stdout.trim()},d`]);
+  const staged = await git(repo, ['ls-files', '-s']);
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['ls-files', '-s'])).toBe(staged);
+  expect(await git(repo, ['show', ':d'])).toBe('personal staged version\n');
+});
+
 it('refuses to refresh the reviewed index during an open merge', async () => {
   const repo = await setup();
   await safeFs.writeFileNoFollow(repo, 'a.txt', 'reviewed\n');
