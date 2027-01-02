@@ -2385,14 +2385,27 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       const dest = routePlacement(u) ?? src.relPath;
       if (!sanitizeKbRelPath(dest).ok) continue;
+      const blocked = (reason: string) => {
+        notSaved.push(
+          `Haive has not saved the update to ${codeLine(src.relPath)} because ${reason}.`,
+        );
+      };
       // The form offered a move of the original bytes. An update must neither
       // rewrite that source in place nor put another page into its slot.
-      if (
-        rerouteSources.has(src.relPath) ||
-        handledSrc.has(src.relPath) ||
-        (dest !== src.relPath && takenDest.has(dest))
-      ) {
-        notSaved.push(`the update to ${codeLine(src.relPath)}`);
+      if (rerouteSources.has(src.relPath)) {
+        blocked('the page is reserved for a move');
+        continue;
+      }
+      if (handledSrc.has(src.relPath)) {
+        if (mergedRemoved.includes(src.relPath))
+          blocked('the page was already merged into another page');
+        else notes.push(`Haive skipped a second update to ${codeLine(src.relPath)}.`);
+        continue;
+      }
+      const occupied = () => blocked(`${codeLine(dest)} is already in use`);
+      if (dest !== src.relPath && takenDest.has(dest)) {
+        if (rerouteSources.has(dest)) blocked(`${codeLine(dest)} is reserved for a move`);
+        else occupied();
         continue;
       }
       takenDest.add(dest);
@@ -2455,7 +2468,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         }
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-          notSaved.push(`the update to ${codeLine(src.relPath)}`);
+          occupied();
           continue;
         }
         ctx.logger.warn(
@@ -2712,12 +2725,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // A null path means the same page was already there. It needs no fallback
       // and this run must not claim it as a new write for the onboarding commit.
       const saved = new Map<RoutedEntry, string | null>();
+      const unsavedTopics: string[] = [];
       const savePage = async (relPath: string, page: RoutedEntry[]) => {
         // The generated index would replace a topic or fallback written here.
         if (relPath === 'INDEX.md') {
           // Failed promotions are reported together after both save attempts.
           for (const { entry } of page) {
-            if (!failedPromotions.has(entry)) notSaved.push(topicLabel(entry));
+            if (!failedPromotions.has(entry)) unsavedTopics.push(topicLabel(entry));
           }
           return;
         }
@@ -2778,9 +2792,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
         } else if (relPath === undefined && failedPromotions.has(r.entry)) {
-          notSaved.push(topicLabel(r.entry));
+          unsavedTopics.push(topicLabel(r.entry));
         }
       }
+      if (unsavedTopics.length)
+        notSaved.push(
+          `Haive has not saved ${unsavedTopics.join(', ')} because it could not create a local page.`,
+        );
     } else {
       // No LLM gap entries: write stubs from any manual topics the user entered
       // (manual fallback, or the "additional topics" box on the reuse-confirm form).
@@ -2900,10 +2918,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     if (unreadable.length) {
       notes.push(`A staged body could not be read. Haive has not saved ${unreadable.join(', ')}.`);
     }
-    if (notSaved.length)
-      notes.push(
-        `Haive has not saved ${notSaved.join(', ')} because it could not create a local page.`,
-      );
+    notes.push(...notSaved);
     return {
       written,
       topicCount: entries.length,

@@ -176,6 +176,49 @@ describe('08 global entries and descriptions', () => {
     expect(out.degradedNote).toBeUndefined();
   });
 
+  it('explains which updates a move, an occupied destination and a prior merge blocked', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(path.join(kb, 'legacy'), { recursive: true });
+    const kept = 'legacy/keep.md';
+    const folded = 'legacy/folded.md';
+    for (const name of [kept, folded, 'other.md', 'old.md', 'ARCHITECTURE.md'])
+      await writeFile(path.join(kb, name), '# Original');
+    const out = await apply(
+      {
+        updates: [
+          { ...local, path: 'other.md', mergedFrom: [folded, kept] },
+          { ...local, path: kept },
+          { ...local, path: folded },
+          { ...local, path: 'old.md', canonical: 'ARCHITECTURE' },
+        ],
+        placements: [{ path: kept, scope: 'global' }],
+      },
+      { rerouteGlobal: [kept] },
+    );
+
+    expect(out.mergedRemoved).toEqual([folded]);
+    expect(h.promote.mock.calls[0]?.[1].body).toBe('# Original');
+    expect(out.degradedNote).toMatch(/keep\.md.*reserved for a move/i);
+    expect(out.degradedNote).toMatch(/folded\.md.*already merged/i);
+    expect(out.degradedNote).toMatch(/old\.md.*ARCHITECTURE\.md.*already in use/i);
+  });
+
+  it('reports a duplicate update without retaining the saved draft', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'old.md'), '# Original');
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.dirname(path.join(repo, bodyPath)), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nFirst update.\n');
+    const update = { path: 'old.md', title: 'First', bodyPath };
+    const out = await apply({ updates: [update, { ...local, path: 'old.md' }] });
+
+    expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toContain('First update.');
+    expect(out.degradedNote).toMatch(/second update.*old\.md/i);
+    expect(out.degradedNote).not.toMatch(/not saved/i);
+    await expect(readFile(path.join(repo, bodyPath))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });
