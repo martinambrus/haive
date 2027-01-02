@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +15,8 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 });
 
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
+import * as scan from '../src/step-engine/steps/onboarding/_kb-scan-reads.js';
+import * as fsSafe from '@haive/shared/fs-safe';
 
 type Detected = Parameters<typeof knowledgeAcquisitionStep.apply>[1]['detected'];
 
@@ -40,6 +42,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await rm(repo, { recursive: true, force: true }).catch(() => {});
 });
 
@@ -80,16 +83,399 @@ const entry = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-const apply = (llmOutput: unknown, formValues: Record<string, unknown> = {}) =>
-  knowledgeAcquisitionStep.apply(ctx(), {
+const apply = (
+  llmOutput: unknown,
+  formValues: Record<string, unknown> = {},
+  context = ctx(),
+  snapshot = detected,
+) =>
+  knowledgeAcquisitionStep.apply(context, {
     iteration: 0,
     previousIterations: [],
-    detected,
+    detected: snapshot,
     formValues: { selectedTopics: ['no-inline-svg'], ...formValues },
     llmOutput,
   });
 
 describe('08 global entries and descriptions', () => {
+  const failure = Object.assign(new Error('private storage path'), { code: 'EIO' });
+  const local = entry({ id: 'local', category: 'general', scope: 'local' });
+
+  it.each(['scan failure', 'deduplicated promotion'])(
+    'protects a kept re-route from a later placement after a %s',
+    async (reason) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const kept = 'CODING_STANDARDS.md';
+      const original = '# Coding standards\n\nKeep these edits.\n';
+      const other = '# More standards\n\nA different page.\n';
+      await writeFile(path.join(kb, kept), original);
+      await writeFile(path.join(kb, 'other.md'), other);
+      if (reason === 'scan failure') {
+        vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+      } else {
+        h.promote.mockResolvedValueOnce({ id: 'existing', deduped: true });
+      }
+
+      const out = await apply(
+        {
+          placements: [
+            { path: kept, scope: 'global' },
+            { path: 'other.md', canonical: 'CODING_STANDARDS', scope: 'local' },
+          ],
+        },
+        { rerouteGlobal: [kept] },
+      );
+
+      expect(h.promote).toHaveBeenCalledTimes(reason === 'deduplicated promotion' ? 1 : 0);
+      expect(await readFile(path.join(kb, kept), 'utf8')).toBe(original);
+      expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe(other);
+      expect(out.removedPaths).toBeUndefined();
+    },
+  );
+
+  it('saves a failed promotion by id when the category page exists', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(path.join(kb, 'ANTI_PATTERNS'), { recursive: true });
+    const category = path.join(kb, 'ANTI_PATTERNS/drupal-mistakes.md');
+    await writeFile(category, '# Existing rules');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+
+    const out = await apply({ entries: [entry()] });
+
+    const fallback = path.join(kb, 'no-inline-svg.md');
+    expect(out.written).toEqual([{ id: 'no-inline-svg', filePath: fallback, source: 'llm' }]);
+    expect(await readFile(fallback, 'utf8')).toContain('# No inline SVG');
+    expect(await readFile(category, 'utf8')).toBe('# Existing rules');
+    expect(out.degradedNote).not.toMatch(/not saved/i);
+  });
+
+  it('reports a failed promotion as not saved when both the canonical and id pages exist', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const canonical = path.join(kb, 'CODING_STANDARDS.md');
+    const fallback = path.join(kb, 'no-inline-svg.md');
+    await writeFile(canonical, '# Existing rules');
+    await writeFile(fallback, '# Existing SVG');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+
+    const out = await apply({ entries: [entry({ canonical: 'CODING_STANDARDS' })] });
+
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
+    expect(out.degradedNote).not.toMatch(/kept/i);
+    expect(await readFile(canonical, 'utf8')).toBe('# Existing rules');
+    expect(await readFile(fallback, 'utf8')).toBe('# Existing SVG');
+  });
+
+  it('keeps the staged body of a topic it reports as not saved', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    await writeFile(path.join(kb, 'CODING_STANDARDS.md'), '# Existing rules');
+    await writeFile(path.join(kb, 'no-inline-svg.md'), '# Existing SVG');
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse an external SVG.\n');
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+
+    const out = await apply({
+      entries: [entry({ canonical: 'CODING_STANDARDS', sections: undefined, bodyPath })],
+    });
+
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
+    expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
+  });
+
+  it.each(['earlier placement', 'null promotion', 'failed body read'])(
+    'protects the ticked source from a competing placement (%s)',
+    async (reason) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const kept = 'CODING_STANDARDS.md';
+      await writeFile(path.join(kb, kept), '# Original edits');
+      await writeFile(path.join(kb, 'other.md'), '# Other standards');
+      const placements = [
+        { path: kept, scope: 'global' },
+        { path: 'other.md', canonical: 'CODING_STANDARDS' },
+      ];
+      if (reason === 'earlier placement') {
+        placements.reverse();
+        vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+      } else if (reason === 'null promotion') {
+        h.promote.mockResolvedValueOnce(null);
+      } else {
+        const read = fsSafe.readTextNoFollow;
+        vi.spyOn(fsSafe, 'readTextNoFollow').mockImplementation(async (anchor, rel, opts) =>
+          rel === '.haive-data/knowledge_base/CODING_STANDARDS.md' ? null : read(anchor, rel, opts),
+        );
+      }
+
+      const out = await apply({ placements }, { rerouteGlobal: [kept] });
+
+      expect(h.promote).toHaveBeenCalledTimes(reason === 'null promotion' ? 1 : 0);
+      expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Original edits');
+      expect(await readFile(path.join(kb, 'other.md'), 'utf8')).toBe('# Other standards');
+      expect(out.removedPaths).toBeUndefined();
+    },
+  );
+
+  it('keeps a ticked source kept local when the miner lists it twice', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const kept = 'CODING_STANDARDS.md';
+    await writeFile(path.join(kb, kept), '# Original edits');
+    const out = await apply(
+      {
+        placements: [
+          {
+            path: kept,
+            scope: 'global',
+            category: 'anti_pattern',
+            tech: 'not-installed',
+            canonical: 'CODING_STANDARDS',
+          },
+          { path: kept, category: 'anti_pattern', tech: 'not-installed' },
+        ],
+      },
+      { rerouteGlobal: [kept] },
+    );
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Original edits');
+    expect(out.removedPaths).toBeUndefined();
+  });
+
+  it('writes identical rendered suggestions only once on a shared page', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      { entries: [entry(), entry({ id: 'duplicate' })] },
+      { selectedTopics: ['no-inline-svg', 'duplicate'] },
+    );
+    expect(out.written.map((row) => row.id)).toEqual(['no-inline-svg', 'duplicate']);
+    const content = await readFile(out.written[0]!.filePath, 'utf8');
+    expect(content.match(/^# No inline SVG$/gm)).toHaveLength(1);
+  });
+
+  it('names the selected topic not saved when its staged body is still unreadable', async () => {
+    const snapshot = { ...detected };
+    const output = {
+      entries: [
+        entry({ sections: undefined, bodyPath: '.haive/kb-draft/rule.md' }),
+        entry({ id: 'ignored', sections: undefined, bodyPath: '.haive/kb-draft/other.md' }),
+      ],
+    };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const out = await apply(output, {}, ctx(), structuredClone(snapshot));
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
+    expect(out.degradedNote).toMatch(/body.*read/i);
+    expect(out.degradedNote).not.toMatch(/ignored|citation scan|kept/i);
+  });
+
+  it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      {
+        entries: [
+          entry(),
+          entry({ category: 'best_practice', title: 'Link to SVG' }),
+          entry({ id: 'rules', category: 'general', canonical: 'CODING_STANDARDS' }),
+        ],
+      },
+      { selectedTopics: ['no-inline-svg', 'rules'] },
+    );
+
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written.map((row) => path.relative(kb, row.filePath))).toEqual([
+      'ANTI_PATTERNS/drupal-mistakes.md',
+      'BEST_PRACTICES/drupal-best-practices.md',
+      'CODING_STANDARDS.md',
+    ]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('# No inline SVG');
+    expect(await readFile(out.written[1]!.filePath, 'utf8')).toContain('# Link to SVG');
+  });
+
+  it('leaves unversioned topics local without a failed global decision when the scan fails', async () => {
+    const snapshot = { ...detected };
+    const output = { entries: [entry({ tech: 'missing' }), entry({ id: 'portable' })] };
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    expect.soft(snapshot.__globalTopics).toEqual([false, 'failed']);
+
+    const out = await apply(output, {}, ctx(), structuredClone(snapshot));
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.degradedNote).toBeUndefined();
+    expect(out.written[0]!.filePath).toMatch(/ANTI_PATTERNS\/missing-mistakes\.md$/);
+  });
+
+  it('keeps both failed drafts in their local file when they share a technology and category', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      { entries: [entry(), entry({ id: 'other', title: 'Avoid duplicate markup' })] },
+      { selectedTopics: ['no-inline-svg', 'other'] },
+    );
+    const file = path.join(repo, '.haive-data/knowledge_base/ANTI_PATTERNS/drupal-mistakes.md');
+    expect(out.written.map((row) => row.filePath)).toEqual([file, file]);
+    const content = await readFile(file, 'utf8');
+    expect(content).toContain('# No inline SVG');
+    expect(content).toContain('# Avoid duplicate markup');
+  });
+
+  it('reserves the re-route source when a path probe fails after a healthy scan', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const body = '# Standards\n\nSee `private.php`.\n';
+    await writeFile(path.join(kb, 'CODING_STANDARDS.md'), body);
+    await writeFile(path.join(kb, 'other.md'), '# Other standards\n');
+    const listing = vi.spyOn(scan, 'readKbScanDirectory');
+    const stat = fsSafe.lstatNoFollow;
+    const probe = vi.fn().mockRejectedValue(failure);
+    vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation((anchor, rel, opts) =>
+      rel === 'private.php' ? probe() : stat(anchor, rel, opts),
+    );
+
+    const out = await apply(
+      {
+        placements: [
+          { path: 'CODING_STANDARDS.md', category: 'anti_pattern', tech: 'drupal' },
+          { path: 'other.md', canonical: 'CODING_STANDARDS' },
+        ],
+      },
+      { rerouteGlobal: ['CODING_STANDARDS.md'] },
+    );
+
+    expect(listing).toHaveBeenCalledBefore(probe);
+    expect(probe).toHaveBeenCalledOnce();
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(await readFile(path.join(kb, 'CODING_STANDARDS.md'), 'utf8')).toBe(body);
+    expect(out.removedPaths).toBeUndefined();
+  });
+
+  it('keeps a staged topic local if its body was unreadable only at form time', async () => {
+    const snapshot = { ...detected };
+    const bodyPath = '.haive/kb-draft/rule.md';
+    const output = { entries: [entry({ sections: undefined, bodyPath })] };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const form = knowledgeAcquisitionStep.form!(ctx(), snapshot, output)!;
+    expect.soft(snapshot.__globalTopics).toEqual(['failed']);
+    expect.soft(form.fields[0]).toMatchObject({
+      options: [{ label: expect.stringMatching(/check.*could not.*this repository.*only/i) }],
+    });
+
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse an external SVG.\n');
+    const out = await apply(output, {}, ctx(), structuredClone(snapshot));
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written).toMatchObject([{ id: 'no-inline-svg', source: 'llm' }]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Use an external SVG.');
+    expect(out.degradedNote).toMatch(/body.*read/i);
+    expect(out.degradedNote).not.toMatch(/citation scan/i);
+  });
+
+  it('keeps a failed form check local even after recovery and a missing earlier body', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const snapshot = { ...detected };
+    const listing = vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const output = {
+      entries: [
+        entry({ id: 'missing', sections: undefined, bodyPath: '.haive/kb-draft/missing.md' }),
+        entry(),
+        entry({ id: 'other', category: 'best_practice' }),
+        local,
+      ],
+    };
+    await knowledgeAcquisitionStep.prepareForm!(context, snapshot, output);
+    const form = knowledgeAcquisitionStep.form!(context, snapshot, output)!;
+    expect.soft(listing).toHaveBeenCalledTimes(1);
+    expect
+      .soft(warn)
+      .toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'EIO' }),
+        expect.stringMatching(/citation scan/i),
+      );
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private storage path');
+    expect.soft(form.fields[0]).toMatchObject({
+      options: [
+        expect.anything(),
+        ...Array(2).fill({
+          label: expect.stringMatching(/check.*could not.*this repository.*only/i),
+        }),
+        expect.anything(),
+      ],
+    });
+    listing.mockRestore();
+    const out = await apply(
+      output,
+      { selectedTopics: ['no-inline-svg', 'other', 'local'] },
+      ctx(),
+      structuredClone(snapshot),
+    );
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written.map((row) => row.id)).toEqual(['no-inline-svg', 'other', 'local']);
+  });
+
+  it('scans once before creating the KB and saves selected topics locally on failure', async () => {
+    const context = ctx();
+    const warn = vi.spyOn(context.logger, 'warn');
+    const ensure = vi.spyOn(fsSafe, 'ensureDirNoFollow');
+    const listing = vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      { entries: [entry(), local, entry({ id: 'other' })] },
+      { selectedTopics: ['no-inline-svg', 'local', 'other'] },
+      context,
+    );
+    expect(listing).toHaveBeenCalledTimes(1);
+    expect(listing).toHaveBeenCalledBefore(ensure);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'EIO' }),
+      expect.stringMatching(/citation scan/i),
+    );
+    expect(JSON.stringify(out)).not.toContain('private storage path');
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written.map((row) => row.id)).toEqual(['no-inline-svg', 'local', 'other']);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Inline markup');
+  });
+
+  it('leaves a proposed re-route in place on scan failure and still writes a local topic', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(kb, { recursive: true });
+    const body = '# Drupal mistakes\n\nNever inline SVG.\n';
+    await writeFile(path.join(kb, 'original.md'), body);
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      {
+        entries: [local],
+        placements: [{ path: 'original.md', category: 'anti_pattern', tech: 'drupal' }],
+      },
+      { selectedTopics: ['local'], rerouteGlobal: ['original.md'] },
+    );
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(await readFile(path.join(kb, 'original.md'), 'utf8')).toBe(body);
+    expect(out.written).toMatchObject([{ id: 'local', source: 'llm' }]);
+  });
+
+  it('keeps only the affected entry local on a failed path probe', async () => {
+    const stat = fsSafe.lstatNoFollow;
+    vi.spyOn(fsSafe, 'lstatNoFollow').mockImplementation(async (anchor, rel, opts) => {
+      if (rel === 'private.php') throw failure;
+      return stat(anchor, rel, opts);
+    });
+    const out = await apply(
+      { entries: [entry({ sourceFiles: ['private.php'] }), entry({ id: 'safe', title: 'Safe' })] },
+      { selectedTopics: ['no-inline-svg', 'safe'] },
+    );
+    expect(out.degradedNote).toMatch(/citation scan/i);
+    expect(h.promote).toHaveBeenCalledTimes(1);
+    expect(h.promote.mock.calls[0]![1].title).toBe('Safe');
+    expect(out.written).toContainEqual(
+      expect.objectContaining({ id: 'no-inline-svg', source: 'llm' }),
+    );
+  });
+
   it('passes a global entry its description to the promotion', async () => {
     const out = await apply({
       entries: [entry({ description: 'Inline markup is copied into every cache entry.' })],

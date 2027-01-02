@@ -1,3 +1,4 @@
+import { safeErrorDetails } from '@haive/shared/logger';
 import { collapseToLine } from '@haive/shared';
 import { isListableName } from '../workflow/_impl-changes.js';
 import { kbFilesPrompt } from './_kb-prompt.js';
@@ -36,6 +37,7 @@ import type { LlmBuildArgs, StepContext, StepDefinition } from '../../step-defin
 import { code, codeLine } from '../../markdown-literal.js';
 import { RetryableParseError } from '../../step-definition.js';
 import { listFilesMatching, loadPreviousStepOutput, loadRunStartedAt } from './_helpers.js';
+import { readKbScanDirectory, readKbScanText } from './_kb-scan-reads.js';
 import { detectThirdPartyTrees, insideAnyTree } from './_third-party-trees.js';
 import {
   isDeniedFile,
@@ -100,7 +102,9 @@ interface KnowledgeDetect {
    *  is persisted to `detect_output`, so the sections themselves must not live here. */
   __sectionCounts?: Record<string, number>;
   /** Form-time decisions follow option order, since the agent can repeat an id. */
-  __globalTopics?: boolean[];
+  __globalTopics?: (boolean | 'failed')[];
+  /** A later successful read must not turn a form-time body failure into a scan warning. */
+  __bodyReadFailed?: boolean[];
 }
 
 interface ExistingKbFile {
@@ -124,6 +128,7 @@ interface KnowledgeApply {
   llmAvailable: boolean;
   /** Count of entries promoted to the global KB as drafts (not written to disk). */
   globalPromoted: number;
+  degradedNote?: string;
   /** Existing-file paths the agent asked to re-place or improve that the KB scan does not
    *  know, so nothing was applied for them. Present only when non-empty: a step output is
    *  what a later reader has, and a silent skip is indistinguishable from nothing to do. */
@@ -1031,6 +1036,19 @@ export function hasInstalledVersionAnchor(
   );
 }
 
+async function probeCitationPath(repoPath: string, rel: string) {
+  try {
+    return await lstatNoFollow(repoPath, rel, { strict: true });
+  } catch (err) {
+    // A proved refusal or an impossible filename cannot cite repository code.
+    // Failed verification and I/O errors leave the citation unresolved.
+    if (isPathContainmentError(err) && err.reason !== 'unverifiable') return null;
+    if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'ENAMETOOLONG')
+      return null;
+    throw err;
+  }
+}
+
 /** First cited or sourced path that points at THIS repo's own custom code and
  *  exists on disk. Non-null → the knowledge depends on repo-private code, so it is
  *  not a portable house standard. No custom-code prefixes known → never fires. */
@@ -1047,7 +1065,7 @@ export async function repoOwnRef(
   // way rather than letting it veto every path and silently disable this guard.
   const usableInclude: string[] = [];
   for (const prefix of include) {
-    if ((await lstatNoFollow(repoPath, prefix)) !== null) usableInclude.push(prefix);
+    if ((await probeCitationPath(repoPath, prefix)) !== null) usableInclude.push(prefix);
   }
   const candidates = [
     ...extractCitedPaths(sectionsText),
@@ -1061,20 +1079,15 @@ export async function repoOwnRef(
     // `rel` here is MODEL-SUPPLIED (a cited path or a declared source file), so this is the one
     // probe in the file an agent chooses the argument for: a real file only, never a link.
     if (!repoOwn) continue;
-    try {
-      if ((await lstatNoFollow(repoPath, rel))?.kind === 'file') return rel;
-    } catch (err) {
-      // Not a plain relative path, so not this repository's own code.
-      if (!isPathContainmentError(err)) throw err;
-    }
+    if ((await probeCitationPath(repoPath, rel))?.kind === 'file') return rel;
   }
   return null;
 }
 
 /* Repo-defined-symbol backstop: a "global" article must not lean on a function or
  * class DEFINED in this repo (e.g. a custom helper like GetPHPVariables). */
-const REPO_SYMBOL_FILE_CAP = 4000;
-const REPO_SYMBOL_CAP = 40000;
+export const REPO_SYMBOL_FILE_CAP = 4000;
+export const REPO_SYMBOL_CAP = 40000;
 /** Longest line in a file, used to spot a minified bundle without trusting its name. */
 function longestLine(text: string): number {
   let max = 0;
@@ -1231,6 +1244,7 @@ async function listRepoOwnFiles(repoPath: string): Promise<string[]> {
     // Prune as well as filter: without this the walk descends into every `.venv`, `target` and
     // `Pods` in the tree and then discards what it found.
     (name) => IGNORE_DIRS.has(name),
+    readKbScanDirectory,
   );
   const inside = insideAnyTree(await detectThirdPartyTrees(repoPath, files));
   return files.filter((rel) => !inside(rel));
@@ -1245,30 +1259,30 @@ async function listRepoOwnFiles(repoPath: string): Promise<string[]> {
  *
  *  Same listing as `collectRepoSymbols`, but bounded by the NAME cap alone: no file is read, so a
  *  file cap saved nothing, and MEASURED it still cut every file of a WordPress child theme behind
- *  a premium plugin's 1,366. Empty on any failure, which simply restores the root-only behaviour. */
-export async function collectRepoBasenames(repoPath: string): Promise<Set<string>> {
+ *  a premium plugin's 1,366. */
+export async function collectRepoBasenames(
+  repoPath: string,
+  nameCap = REPO_SYMBOL_CAP,
+): Promise<Set<string>> {
   const names = new Set<string>();
-  try {
-    // Code-unit sort (not localeCompare, which varies by locale): `readdir` order is the
-    // filesystem's — ext4 hash-orders a large directory — so where the name cap falls would
-    // otherwise depend on the host.
-    for (const rel of (await listRepoOwnFiles(repoPath)).sort()) {
-      const base = rel.split('/').pop();
-      if (base) names.add(base.toLowerCase());
-      if (names.size > REPO_SYMBOL_CAP) break;
-    }
-  } catch {
-    // best effort — the bare-filename rule then checks the repo root only, as it always did
+  // Code-unit sort (not localeCompare, which varies by locale): `readdir` order is the
+  // filesystem's — ext4 hash-orders a large directory — so where the name cap falls would
+  // otherwise depend on the host.
+  for (const rel of (await listRepoOwnFiles(repoPath)).sort()) {
+    const base = rel.split('/').pop();
+    if (base) names.add(base.toLowerCase());
+    if (names.size > nameCap) break;
   }
   return names;
 }
 
 /** Names of functions / classes / traits / interfaces DEFINED in this repo's own
- *  source (ignored dirs and third-party trees excluded). Best-effort and bounded; returns an
- *  empty set on any failure (the symbol backstop then simply never fires). */
+ *  source (ignored dirs and third-party trees excluded). The caps bound a successful
+ *  scan. A read failure must stop promotion even when some symbols were already collected. */
 export async function collectRepoSymbols(
   repoPath: string,
   language: string | null | undefined,
+  fileCap = REPO_SYMBOL_FILE_CAP,
 ): Promise<Set<string>> {
   const symbols = new Set<string>();
   const lang = (language ?? '').toLowerCase();
@@ -1279,134 +1293,130 @@ export async function collectRepoSymbols(
   // copied identifier from any of them was invisible to the symbol check. A named language is
   // unchanged and still scans only its own extensions.
   const exts = SYMBOL_SCAN_EXT[lang] ?? [...new Set(Object.values(SYMBOL_SCAN_EXT).flat())];
-  try {
-    const files = (await listRepoOwnFiles(repoPath)).filter((rel) => {
-      const low = rel.toLowerCase();
-      return exts.some((e) => low.endsWith(e));
-    });
-    // Sorted before the cap, for the host-independence reason `collectRepoBasenames` gives.
-    for (const rel of files.sort().slice(0, REPO_SYMBOL_FILE_CAP)) {
-      const text = await readTextNoFollow(repoPath, rel);
-      if (text === null) continue;
-      // A MINIFIED or generated bundle is not this project's vocabulary — it is a vendored
-      // library flattened onto one line, and parsing it yields hundreds of generic helpers.
-      // Detected by line LENGTH rather than by a `.min.js` name, which is a convention a build
-      // tool can drop. MEASURED: a minified jQuery plugin declaring `function is_string(arg)`
-      // put that name into the symbol set of a real repo.
-      if (text.length > 2000 && longestLine(text) > 1000) continue;
-      const body = text.length > 200_000 ? text.slice(0, 200_000) : text;
-      // Every keyword the SCANNED extensions can declare with. Adding `.go`/`.py`/`.rb` to the
-      // file filter collected nothing from them while this still knew only the PHP/JS set —
-      // Python declares with `def`, Go with `func` (optionally behind a receiver) and `type`.
-      // `function` precedes `func` so the longer keyword wins the alternation.
-      // The `use` lookbehind is load-bearing: PHP's `use function array_key_exists;` is an
-      // IMPORT, not a declaration, and matching it collected the language's own built-ins as
-      // repository symbols. MEASURED across the real KB corpus — 7 of 167 blocks were deleted
-      // from PHP articles for mentioning `is_numeric`, `is_string`, `in_array` and
-      // `array_key_exists`, every one of them a false citation. A denylist of built-ins would
-      // have treated the symptom; the parse was simply wrong.
-      // `fn` (Rust) and `record` (Java) are the two additions those stacks need; `class`,
-      // `interface`, `enum`, `struct`, `trait` and `type` already covered the rest of both. Order
-      // matters only in that `function` precedes `func` precedes `fn`, so the longest keyword wins
-      // the alternation. A method carrying a RETURN TYPE between the modifiers and the name
-      // (`public void processInvoice()`) is not a keyword declaration and is read by `cFuncRe`
-      // below — in Java as in C#, since it is the same shape and there is no principled reason to
-      // admit one and refuse the other. That shape was excluded for a while on the argument that
-      // types carry Java anyway; C has no types to carry it, which is what forced the question.
-      const defRe =
-        /(?<!\buse\s)\b(?:function|func|fun|fn|defmodule|defmacrop|defmacro|defp|def|class|trait|interface|struct|type|enum|module|record|object|protocol)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_]\w{4,})/g;
-      // `enum` covers PHP 8.1 and TypeScript, `module` covers Ruby — both are unambiguous
-      // declaration keywords, so they cost nothing.
-      // `self.` is skipped because Ruby declares a class method as `def self.process_invoice`, and
-      // the name capture otherwise stops at `self` — MEASURED, every such method was missing. It is
-      // honoured only right after a keyword, so a `self.` CALL is never read as a declaration.
-      //
-      // This scan is an APPROXIMATION and is meant to stay one. The two errors are not equal:
-      // missing a symbol lets a copied identifier reach a draft a human then reviews, while
-      // inventing one deletes a block of somebody's article. So it under-collects on purpose —
-      // extend it with keywords that are unambiguous, and resist widening the SHAPES it accepts.
-      //
-      // JS/TS declare most of their helpers with no keyword at all — `const parseInvoice = () =>`
-      // and class methods `serializeInvoice() {` — so a keyword-anchored scan misses exactly the
-      // forms those repos use most, while `bodyUsesRepoSymbol` happily recognises their call
-      // syntax in an article. Two narrow patterns rather than one loose one: over-collecting here
-      // costs a FALSE citation, which deletes a block of somebody's article.
-      const assignedFnRe =
-        /\b(?:const|let|var)\s+([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_]\w*\s*=>)/g;
-      // A method must sit on its OWN indented line and open a block, which a call statement
-      // (`  doThing();`) never does. Control-flow keywords reach the length floor, so they are
-      // excluded by name rather than by shape.
-      // The `(?::...)` arm is TypeScript's return annotation, which sits between `)` and `{` —
-      // `serializeInvoice(): string {`, `async load(): Promise<T> {`. Requiring the brace
-      // immediately after the parens silently skipped every typed method in a TS repo, which is
-      // most of them. Stops at `{` so an inline object return type is missed rather than
-      // over-matched: a miss costs a symbol, over-matching costs somebody's article.
-      const methodRe =
-        /^[ \t]+(?:(?:public|private|protected|static|readonly|async|get|set|\*)\s+)*([A-Za-z_]\w{4,})\s*(?:<[^<>()]*>)?\s*\([^)]*\)\s*(?::\s*[^;{]+)?\s*\{/gm;
-      // A class PROPERTY holding an arrow function — the common React/TS idiom. Anchored on the
-      // `=>`, so it declares a callable and cannot match `timeoutValue = 30` or an object
-      // literal. Deliberately NOT covered, with reasons: `#private` methods cannot be called
-      // from outside the class, so an article cannot meaningfully cite one, and an `abstract
-      // name(): T;` signature is re-declared with a body by whichever class implements it.
-      const classPropFnRe =
-        /^[ \t]+(?:(?:public|private|protected|static|readonly)\s+)*([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>/gm;
-      // C, C++ and C# declare a callable with a RETURN TYPE and no keyword at all, so neither
-      // `defRe` (wants a keyword) nor `methodRe` (wants the name straight after the modifiers)
-      // can see `int process_invoice_batch(...)` or `public void ProcessInvoice(...)`. Those
-      // three contributed TYPES only — and C has no classes, so a C repository contributed
-      // almost nothing at all, which is not the "under-collect on purpose" this scan intends.
-      //
-      // This IS the shape the scan otherwise refuses to widen, so it is anchored hard, and every
-      // clause below is load-bearing rather than defensive:
-      //   - a type token AND a name before the parens, so `if (x) {`, `while (x) {`,
-      //     `foreach (…) {`, `using (…) {`, `lock (…) {`, `catch (…) {` and `switch (…) {` all
-      //     have only ONE and cannot match;
-      //   - no `;` inside the parens, which is what excludes `for (a; b; c) {`;
-      //   - a `{` OR an `=>` after them, so a prototype (`int foo(void);`) and a bare call are
-      //     both out while C#'s expression-bodied member (`string Fmt(int id) => …;`) is in. The
-      //     `=>` arm cannot reach a lambda: `const f = (a) => …` carries a `=`, which the prefix
-      //     class excludes, and `items.Where(x => …)` has no WHITESPACE before its name, which
-      //     the name requires;
-      //   - `?`, `[`, `]` and `.` ARE in the prefix, because a return type is not one bare word:
-      //     `InvoiceDto?`, `InvoiceDto[]`, `System.String`, `Task<InvoiceDto?>`. MEASURED, five of
-      //     six C# declarations of those shapes were invisible without them. None of the four lets
-      //     a call through, for the whitespace reason above: `handler?.Invoke(x)` and
-      //     `list.Where(…)` both put the name flush against the `.`.
-      //   - a `Name::` chain may sit directly before the name, because C++ defines a member outside
-      //     its class as `void InvoiceProcessor::processInvoice(…) {` — MEASURED, every such
-      //     definition was missing. The chain does not reopen calls: a qualified call still has no
-      //     type token and whitespace in front of it, and ends in `;` rather than `{`.
-      // `isDistinctiveSymbol` still applies, so a single generic word never lands.
-      //
-      // Indentation is ALLOWED. Anchoring at column 0 looked like the safe choice and was simply
-      // wrong: a C# member sits inside a class, so the pattern could not see the language's
-      // normal formatting at all. The brace requirement is what excludes an indented CALL —
-      // `indented_call(arg);` ends in a semicolon — so the anchor was never what made this safe.
-      const cFuncRe =
-        /^[ \t]*[A-Za-z_][\w:<>,*&?.[\]\s]*?\s+\*?(?:[A-Za-z_]\w*::)*([A-Za-z_]\w{4,})\s*\([^;{)]*\)\s*(?:const\s*)?(?:\{|=>)/gm;
-      for (let m = cFuncRe.exec(body); m; m = cFuncRe.exec(body)) {
-        if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
-          symbols.add(m[1]);
-        }
+  const files = (await listRepoOwnFiles(repoPath)).filter((rel) => {
+    const low = rel.toLowerCase();
+    return exts.some((e) => low.endsWith(e));
+  });
+  // Sorted before the cap, for the host-independence reason `collectRepoBasenames` gives.
+  for (const rel of files.sort().slice(0, fileCap)) {
+    const text = await readKbScanText(repoPath, rel);
+    if (text === null) continue;
+    // A MINIFIED or generated bundle is not this project's vocabulary — it is a vendored
+    // library flattened onto one line, and parsing it yields hundreds of generic helpers.
+    // Detected by line LENGTH rather than by a `.min.js` name, which is a convention a build
+    // tool can drop. MEASURED: a minified jQuery plugin declaring `function is_string(arg)`
+    // put that name into the symbol set of a real repo.
+    if (text.length > 2000 && longestLine(text) > 1000) continue;
+    const body = text.length > 200_000 ? text.slice(0, 200_000) : text;
+    // Every keyword the SCANNED extensions can declare with. Adding `.go`/`.py`/`.rb` to the
+    // file filter collected nothing from them while this still knew only the PHP/JS set —
+    // Python declares with `def`, Go with `func` (optionally behind a receiver) and `type`.
+    // `function` precedes `func` so the longer keyword wins the alternation.
+    // The `use` lookbehind is load-bearing: PHP's `use function array_key_exists;` is an
+    // IMPORT, not a declaration, and matching it collected the language's own built-ins as
+    // repository symbols. MEASURED across the real KB corpus — 7 of 167 blocks were deleted
+    // from PHP articles for mentioning `is_numeric`, `is_string`, `in_array` and
+    // `array_key_exists`, every one of them a false citation. A denylist of built-ins would
+    // have treated the symptom; the parse was simply wrong.
+    // `fn` (Rust) and `record` (Java) are the two additions those stacks need; `class`,
+    // `interface`, `enum`, `struct`, `trait` and `type` already covered the rest of both. Order
+    // matters only in that `function` precedes `func` precedes `fn`, so the longest keyword wins
+    // the alternation. A method carrying a RETURN TYPE between the modifiers and the name
+    // (`public void processInvoice()`) is not a keyword declaration and is read by `cFuncRe`
+    // below — in Java as in C#, since it is the same shape and there is no principled reason to
+    // admit one and refuse the other. That shape was excluded for a while on the argument that
+    // types carry Java anyway; C has no types to carry it, which is what forced the question.
+    const defRe =
+      /(?<!\buse\s)\b(?:function|func|fun|fn|defmodule|defmacrop|defmacro|defp|def|class|trait|interface|struct|type|enum|module|record|object|protocol)\s+(?:\([^)]*\)\s*)?(?:self\.)?([A-Za-z_]\w{4,})/g;
+    // `enum` covers PHP 8.1 and TypeScript, `module` covers Ruby — both are unambiguous
+    // declaration keywords, so they cost nothing.
+    // `self.` is skipped because Ruby declares a class method as `def self.process_invoice`, and
+    // the name capture otherwise stops at `self` — MEASURED, every such method was missing. It is
+    // honoured only right after a keyword, so a `self.` CALL is never read as a declaration.
+    //
+    // This scan is an APPROXIMATION and is meant to stay one. The two errors are not equal:
+    // missing a symbol lets a copied identifier reach a draft a human then reviews, while
+    // inventing one deletes a block of somebody's article. So it under-collects on purpose —
+    // extend it with keywords that are unambiguous, and resist widening the SHAPES it accepts.
+    //
+    // JS/TS declare most of their helpers with no keyword at all — `const parseInvoice = () =>`
+    // and class methods `serializeInvoice() {` — so a keyword-anchored scan misses exactly the
+    // forms those repos use most, while `bodyUsesRepoSymbol` happily recognises their call
+    // syntax in an article. Two narrow patterns rather than one loose one: over-collecting here
+    // costs a FALSE citation, which deletes a block of somebody's article.
+    const assignedFnRe =
+      /\b(?:const|let|var)\s+([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*=>|[A-Za-z_]\w*\s*=>)/g;
+    // A method must sit on its OWN indented line and open a block, which a call statement
+    // (`  doThing();`) never does. Control-flow keywords reach the length floor, so they are
+    // excluded by name rather than by shape.
+    // The `(?::...)` arm is TypeScript's return annotation, which sits between `)` and `{` —
+    // `serializeInvoice(): string {`, `async load(): Promise<T> {`. Requiring the brace
+    // immediately after the parens silently skipped every typed method in a TS repo, which is
+    // most of them. Stops at `{` so an inline object return type is missed rather than
+    // over-matched: a miss costs a symbol, over-matching costs somebody's article.
+    const methodRe =
+      /^[ \t]+(?:(?:public|private|protected|static|readonly|async|get|set|\*)\s+)*([A-Za-z_]\w{4,})\s*(?:<[^<>()]*>)?\s*\([^)]*\)\s*(?::\s*[^;{]+)?\s*\{/gm;
+    // A class PROPERTY holding an arrow function — the common React/TS idiom. Anchored on the
+    // `=>`, so it declares a callable and cannot match `timeoutValue = 30` or an object
+    // literal. Deliberately NOT covered, with reasons: `#private` methods cannot be called
+    // from outside the class, so an article cannot meaningfully cite one, and an `abstract
+    // name(): T;` signature is re-declared with a body by whichever class implements it.
+    const classPropFnRe =
+      /^[ \t]+(?:(?:public|private|protected|static|readonly)\s+)*([A-Za-z_]\w{4,})\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_]\w*)\s*=>/gm;
+    // C, C++ and C# declare a callable with a RETURN TYPE and no keyword at all, so neither
+    // `defRe` (wants a keyword) nor `methodRe` (wants the name straight after the modifiers)
+    // can see `int process_invoice_batch(...)` or `public void ProcessInvoice(...)`. Those
+    // three contributed TYPES only — and C has no classes, so a C repository contributed
+    // almost nothing at all, which is not the "under-collect on purpose" this scan intends.
+    //
+    // This IS the shape the scan otherwise refuses to widen, so it is anchored hard, and every
+    // clause below is load-bearing rather than defensive:
+    //   - a type token AND a name before the parens, so `if (x) {`, `while (x) {`,
+    //     `foreach (…) {`, `using (…) {`, `lock (…) {`, `catch (…) {` and `switch (…) {` all
+    //     have only ONE and cannot match;
+    //   - no `;` inside the parens, which is what excludes `for (a; b; c) {`;
+    //   - a `{` OR an `=>` after them, so a prototype (`int foo(void);`) and a bare call are
+    //     both out while C#'s expression-bodied member (`string Fmt(int id) => …;`) is in. The
+    //     `=>` arm cannot reach a lambda: `const f = (a) => …` carries a `=`, which the prefix
+    //     class excludes, and `items.Where(x => …)` has no WHITESPACE before its name, which
+    //     the name requires;
+    //   - `?`, `[`, `]` and `.` ARE in the prefix, because a return type is not one bare word:
+    //     `InvoiceDto?`, `InvoiceDto[]`, `System.String`, `Task<InvoiceDto?>`. MEASURED, five of
+    //     six C# declarations of those shapes were invisible without them. None of the four lets
+    //     a call through, for the whitespace reason above: `handler?.Invoke(x)` and
+    //     `list.Where(…)` both put the name flush against the `.`.
+    //   - a `Name::` chain may sit directly before the name, because C++ defines a member outside
+    //     its class as `void InvoiceProcessor::processInvoice(…) {` — MEASURED, every such
+    //     definition was missing. The chain does not reopen calls: a qualified call still has no
+    //     type token and whitespace in front of it, and ends in `;` rather than `{`.
+    // `isDistinctiveSymbol` still applies, so a single generic word never lands.
+    //
+    // Indentation is ALLOWED. Anchoring at column 0 looked like the safe choice and was simply
+    // wrong: a C# member sits inside a class, so the pattern could not see the language's
+    // normal formatting at all. The brace requirement is what excludes an indented CALL —
+    // `indented_call(arg);` ends in a semicolon — so the anchor was never what made this safe.
+    const cFuncRe =
+      /^[ \t]*[A-Za-z_][\w:<>,*&?.[\]\s]*?\s+\*?(?:[A-Za-z_]\w*::)*([A-Za-z_]\w{4,})\s*\([^;{)]*\)\s*(?:const\s*)?(?:\{|=>)/gm;
+    for (let m = cFuncRe.exec(body); m; m = cFuncRe.exec(body)) {
+      if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
+        symbols.add(m[1]);
       }
-      for (let m = defRe.exec(body); m; m = defRe.exec(body)) {
-        if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
-      }
-      for (let m = assignedFnRe.exec(body); m; m = assignedFnRe.exec(body)) {
-        if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
-      }
-      for (let m = methodRe.exec(body); m; m = methodRe.exec(body)) {
-        if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
-          symbols.add(m[1]);
-        }
-      }
-      for (let m = classPropFnRe.exec(body); m; m = classPropFnRe.exec(body)) {
-        if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
-      }
-      if (symbols.size > REPO_SYMBOL_CAP) break;
     }
-  } catch {
-    // best effort — no symbol backstop on failure
+    for (let m = defRe.exec(body); m; m = defRe.exec(body)) {
+      if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
+    }
+    for (let m = assignedFnRe.exec(body); m; m = assignedFnRe.exec(body)) {
+      if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
+    }
+    for (let m = methodRe.exec(body); m; m = methodRe.exec(body)) {
+      if (m[1] && !NON_SYMBOL_KEYWORDS.has(m[1]) && isDistinctiveSymbol(m[1])) {
+        symbols.add(m[1]);
+      }
+    }
+    for (let m = classPropFnRe.exec(body); m; m = classPropFnRe.exec(body)) {
+      if (isDistinctiveSymbol(m[1])) symbols.add(m[1]!);
+    }
+    if (symbols.size > REPO_SYMBOL_CAP) break;
   }
   return symbols;
 }
@@ -1478,36 +1488,44 @@ function isGlobalCandidate(topic: Pick<KbEntry, 'category' | 'scope'>): boolean 
 }
 
 // A parked form can outlive the staged bodies and repository it read. Use the same
-// decision once per topic in each snapshot, and log demotions only during apply.
-function topicRouting(ctx: StepContext, detected: KnowledgeDetect, logger?: StepContext['logger']) {
-  // Repo-defined-symbol index for the promotion backstop — an article that calls a
-  // repo-private function/class stays local. Scanned at most once, lazily.
-  let repoSymbolsCache: Set<string> | null = null;
-  const getRepoSymbols = async (): Promise<Set<string>> => {
-    if (!repoSymbolsCache)
-      repoSymbolsCache = await collectRepoSymbols(ctx.repoPath, detected.language);
-    return repoSymbolsCache;
-  };
+// decision once per topic in each snapshot. A failed form check remains binding at apply.
+async function topicRouting(
+  ctx: StepContext,
+  detected: KnowledgeDetect,
+  hasCandidates: boolean,
+  logger?: StepContext['logger'],
+) {
+  function failed(err: unknown) {
+    ctx.signal?.throwIfAborted();
+    ctx.logger.warn(
+      { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+      'kb: citation scan failed, keeping affected knowledge local',
+    );
+    return 'failed' as const;
+  }
 
-  async function promotionFacets(e: KbEntry): Promise<GlobalKbFacets | null> {
+  // Every candidate depends on the same scan. Keep a failure for this whole pass,
+  // so a transient fault cannot produce different decisions for adjacent topics.
+  const symbols = hasCandidates
+    ? await collectRepoSymbols(ctx.repoPath, detected.language).catch(failed)
+    : null;
+
+  async function references(text: string, sourceFiles?: string[]) {
+    if (!symbols || symbols === 'failed') return 'failed' as const;
+    try {
+      const ownRef = await repoOwnRef(text, sourceFiles, detected, ctx.repoPath);
+      const symRef = ownRef ? null : bodyUsesRepoSymbol(text, symbols);
+      return { ownRef, symRef };
+    } catch (err) {
+      return failed(err);
+    }
+  }
+
+  async function promotionFacets(e: KbEntry): Promise<GlobalKbFacets | null | 'failed'> {
     if (!isGlobalCandidate(e)) return null;
     const facets = isGlobalTechCategory(e.category)
       ? techAnchorFacets(e.tech, e.facets ?? {}, detected)
       : defaultGlobalFacets(e, detected);
-    const description = typeof e.description === 'string' ? e.description : undefined;
-    const sectionsText = [
-      ...(description ? [description] : []),
-      ...e.sections.map((s) => s.body),
-    ].join('\n');
-    const ownRef = await repoOwnRef(sectionsText, e.sourceFiles, detected, ctx.repoPath);
-    const symRef = ownRef ? null : bodyUsesRepoSymbol(sectionsText, await getRepoSymbols());
-    if (ownRef || symRef) {
-      logger?.info(
-        { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
-        "kb: kept local (depends on this repo's custom code/symbol)",
-      );
-      return null;
-    }
     if (!hasInstalledVersionAnchor(facets, detected)) {
       logger?.info(
         { entryId: e.id, tech: e.tech ?? null },
@@ -1515,9 +1533,34 @@ function topicRouting(ctx: StepContext, detected: KnowledgeDetect, logger?: Step
       );
       return null;
     }
+    if (symbols === 'failed') return symbols;
+    // The form may see only a staged path. A later successful read cannot grant
+    // permission to share a topic the person reviewed as local.
+    if (!e.sections?.length) {
+      ctx.logger.warn(
+        { taskStepId: ctx.taskStepId, entryId: e.id },
+        'kb: could not read the staged body for the global check, keeping the topic local',
+      );
+      return 'failed';
+    }
+    const description = typeof e.description === 'string' ? e.description : undefined;
+    const sectionsText = [
+      ...(description ? [description] : []),
+      ...e.sections.map((s) => s.body),
+    ].join('\n');
+    const refs = await references(sectionsText, e.sourceFiles);
+    if (refs === 'failed') return refs;
+    const { ownRef, symRef } = refs;
+    if (ownRef || symRef) {
+      logger?.info(
+        { entryId: e.id, repoRef: ownRef ?? null, repoSymbol: symRef ?? null },
+        "kb: kept local (depends on this repo's custom code/symbol)",
+      );
+      return null;
+    }
     return facets;
   }
-  return { getRepoSymbols, promotionFacets };
+  return { references, promotionFacets, failed, scanFailed: symbols === 'failed' };
 }
 
 /** Whether an existing-file placement routes to the Global KB. anti_pattern /
@@ -1610,14 +1653,24 @@ export interface RoutedEntry {
   key: string;
 }
 
-/** Dedupes by (bucket, key) — first entry wins when the LLM emits two with the same canonical/tech. */
-export function routeEntries(entries: KbEntry[]): RoutedEntry[] {
+function routeKey(r: RoutedEntry): string {
+  return `${r.bucket}:${r.key}`;
+}
+
+/** The first local suggestion wins each slot. Failed promotions must not displace
+ *  that suggestion or each other, so they share the page at the same local path. */
+export function routeEntries(
+  entries: KbEntry[],
+  failedPromotions?: ReadonlySet<KbEntry>,
+): RoutedEntry[] {
   const out: RoutedEntry[] = [];
   const seen = new Set<string>();
   const push = (r: RoutedEntry) => {
-    const k = `${r.bucket}:${r.key}`;
-    if (seen.has(k)) return;
-    seen.add(k);
+    if (!failedPromotions?.has(r.entry)) {
+      const k = routeKey(r);
+      if (seen.has(k)) return;
+      seen.add(k);
+    }
     out.push(r);
   };
   for (const entry of entries) {
@@ -1977,25 +2030,27 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const notBefore = entries.some((e) => e.bodyPath)
       ? await loadRunStartedAt(ctx.db, ctx.taskStepId)
       : undefined;
-    const { promotionFacets } = topicRouting(ctx, detected);
+    const { promotionFacets, failed } = await topicRouting(
+      ctx,
+      detected,
+      entries.some(isGlobalCandidate),
+    );
     const counts: Record<string, number> = {};
-    const globalTopics: boolean[] = [];
+    const bodyReadFailed: boolean[] = [];
+    const globalTopics: NonNullable<KnowledgeDetect['__globalTopics']> = [];
     for (const entry of entries) {
       const {
         resolved: [topic],
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
-      // A malformed suggestion or a failed path probe must not prevent
-      // review of its siblings. Apply checks selected topics again.
-      try {
-        globalTopics.push(!!topic && !!(await promotionFacets(topic)));
-      } catch {
-        ctx.signal?.throwIfAborted();
-        globalTopics.push(false);
-      }
+      // A malformed suggestion must not prevent review of its siblings.
+      const facets = await promotionFacets(topic ?? entry).catch(failed);
+      bodyReadFailed.push(!topic && facets === 'failed');
+      globalTopics.push(facets === 'failed' ? facets : !!facets);
     }
     detected.__sectionCounts = counts;
     detected.__globalTopics = globalTopics;
+    detected.__bodyReadFailed = bodyReadFailed;
   },
 
   form(ctx, detected, llmOutput): FormSchema {
@@ -2066,16 +2121,21 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           srcCount > 0
             ? `${sections} from ${srcCount} source file${srcCount === 1 ? '' : 's'}`
             : sections;
+        const decision = detected.__globalTopics?.[index];
+        const note =
+          decision === 'failed'
+            ? " The global check could not be completed. If selected, Haive will try to save this topic to this repository's knowledge base only."
+            : '';
         return {
           value: e.id,
-          label: `${detected.__globalTopics?.[index] ? '[global] ' : ''}${codeLine(e.title)} — ${detail}`,
+          label: `${decision === true ? '[global] ' : ''}${codeLine(e.title)} — ${detail}${note}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };
       });
       const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
 
-      const globalNote = detected.__globalTopics?.some(Boolean)
+      const globalNote = detected.__globalTopics?.includes(true)
         ? ' `[global]` marks proposed house standards that may be promoted to drafts in the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
         : '';
 
@@ -2148,7 +2208,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
   async apply(ctx, args): Promise<KnowledgeApply> {
     const detected = args.detected as KnowledgeDetect;
-    const { getRepoSymbols, promotionFacets } = topicRouting(ctx, detected, ctx.logger);
     const values = args.formValues as {
       selectedTopics?: string[];
       rerouteGlobal?: string[];
@@ -2166,9 +2225,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     delete (detected as unknown as Record<string, unknown>).__existingKb;
 
     const kbDir = path.join(ctx.repoPath, KB_DIR);
-    await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
-    const rawEntries = extractEntries(args.llmOutput ?? null);
+    // Attach the decision before resolveBodies drops unreadable entries. Array
+    // positions can shift there, and two suggestions can have the same id.
+    const rawEntries = extractEntries(args.llmOutput ?? null).map((entry, index) => ({
+      ...entry,
+      globalCheckFailed: detected.__globalTopics?.[index] === 'failed',
+      bodyReadFailed: detected.__bodyReadFailed?.[index],
+    }));
     const placements = parseKbPlacements(args.llmOutput ?? null);
     const rawUpdates = parseKbUpdates(args.llmOutput ?? null);
 
@@ -2188,7 +2252,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const bodyFailures = [...entryBodies.failures, ...updateBodies.failures];
     if (bodyFailures.length > 0) {
       ctx.logger.warn(
-        { count: bodyFailures.length, reasons: bodyFailures.slice(0, 5).map((f) => f.reason) },
+        { count: bodyFailures.length, taskStepId: ctx.taskStepId },
         'kb: staged body files could not be read; those entries were dropped',
       );
     }
@@ -2199,6 +2263,30 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       source: 'llm' | 'stub' | 'existing' | 'updated' | 'global';
     }[] = [];
     let globalPromoted = 0;
+
+    const selected = new Set(values.selectedTopics ?? []);
+    const chosen = entries.filter((e) => selected.has(e.id));
+    const isTickedReroute = (p: KbPlacement) =>
+      isGlobalRoutedPlacement(p) && rerouteSet.has(p.path);
+    const hasCandidates =
+      chosen.some((e) => !e.globalCheckFailed && isGlobalCandidate(e)) ||
+      placements.some(isTickedReroute);
+    // Take the source snapshot before even creating the KB or restoring a prior re-route.
+    const { references, promotionFacets, scanFailed, failed } = await topicRouting(
+      ctx,
+      detected,
+      hasCandidates,
+      ctx.logger,
+    );
+    let citationScanFailed = false;
+    let formBodyFailed = false;
+    const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
+    const unreadable = entryBodies.failures
+      .filter(({ item }) => selected.has(item.id))
+      .map(({ item }) => topicLabel(item));
+    for (const { item } of updateBodies.failures) unreadable.push(codeLine(item.title));
+    const notSaved: string[] = [];
+    await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
     // Restore original local bytes before purging drafts, including after a later apply failure.
     const recovery = await restoreKbReroutes(
@@ -2316,6 +2404,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
     }
 
+    // An earlier placement could overwrite a later re-route before we read it.
+    // Reserve each source until its local copy has actually been removed.
+    for (const p of placements) {
+      if (!isTickedReroute(p)) continue;
+      const src = existingByPath.get(existingKbKey(p.path));
+      if (src && !handledSrc.has(src.relPath)) takenDest.add(src.relPath);
+    }
+
     // 1b. Placements: move the (accurate) existing file verbatim to its slot, OR
     //     re-route a now-global file to the cross-repo KB and delete it locally.
     for (const p of placements) {
@@ -2325,7 +2421,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         continue;
       }
       if (handledSrc.has(src.relPath)) continue;
-      if (isGlobalRoutedPlacement(p) && rerouteSet.has(p.path)) {
+      if (isTickedReroute(p)) {
+        if (scanFailed) {
+          citationScanFailed = true;
+          handledSrc.add(src.relPath);
+          continue;
+        }
         // Re-route candidate: a reusable house-standard file the user kept ticked.
         // Same deterministic backstop as the entry path — promote only when it is
         // NOT repo-own custom code AND can be anchored to an installed major version;
@@ -2336,7 +2437,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           if (routed === null) throw new Error('unreadable, or reached through a link');
           content = routed;
         } catch (err) {
-          ctx.logger.warn({ err, path: p.path }, 'kb global re-route failed');
+          ctx.logger.warn(
+            { taskStepId: ctx.taskStepId, path: src.relPath, ...safeErrorDetails(err) },
+            'kb global re-route failed',
+          );
           continue;
         }
         const category = p.category
@@ -2346,8 +2450,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         const facets = isGlobalTechCategory(category)
           ? techAnchorFacets(tech, {}, detected)
           : detectedDefaultFacets(detected);
-        const ownRef = await repoOwnRef(content, undefined, detected, ctx.repoPath);
-        const symRef = ownRef ? null : bodyUsesRepoSymbol(content, await getRepoSymbols());
+        const refs = await references(content);
+        if (refs === 'failed') {
+          citationScanFailed = true;
+          handledSrc.add(src.relPath);
+          continue;
+        }
+        const { ownRef, symRef } = refs;
         if (!ownRef && !symRef && hasInstalledVersionAnchor(facets, detected)) {
           // MOVE it to the Global KB as a draft (deduped above) and delete the local
           // copy so it never feeds RAG.
@@ -2377,6 +2486,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
                 await recordCommitBytes(ctx, `${KB_DIR}/${src.relPath}`, PERSON_EDITS, '08');
               }
               await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
+              takenDest.delete(src.relPath);
               removedPaths.push(`${KB_DIR}/${src.relPath}`);
               await recordKbWrites(ctx, { remove: [`${KB_DIR}/${src.relPath}`] });
               await recovery.confirmReroute(src.relPath, promo.id);
@@ -2402,7 +2512,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           } catch (err) {
             ctx.signal?.throwIfAborted();
             rethrowIfGlobalKbTimeout(err);
-            ctx.logger.warn({ err, path: p.path }, 'kb global re-route failed');
+            ctx.logger.warn(
+              { taskStepId: ctx.taskStepId, path: src.relPath, ...safeErrorDetails(err) },
+              'kb global re-route failed',
+            );
           }
           continue;
         }
@@ -2419,7 +2532,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       const dest = routePlacement(p) ?? src.relPath; // null → leave in place
       if (!sanitizeKbRelPath(dest).ok) continue;
-      if (takenDest.has(dest)) continue;
+      // A ticked source reserved its own path; staying there is its own placement.
+      if (dest !== src.relPath && takenDest.has(dest)) continue;
       takenDest.add(dest);
       handledSrc.add(src.relPath);
       if (dest === src.relPath) continue; // already where it belongs
@@ -2441,6 +2555,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
+          if (isTickedReroute(p)) takenDest.delete(src.relPath);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${src.relPath}`],
@@ -2456,9 +2571,6 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     //    existing/re-placed file (preserve wins). Falls back to manual stubs only
     //    when the LLM produced nothing at all (no entries AND no placements).
     if (entries.length > 0) {
-      const selected = new Set(values.selectedTopics ?? []);
-      const chosen = entries.filter((e) => selected.has(e.id));
-
       // Partition into global (promote) vs local (write to repo KB). Promotion
       // candidacy is DETERMINISTIC, not agent-driven: anti_pattern / best_practice /
       // quick_reference entries are house standards ABOUT a public tech, so they
@@ -2471,13 +2583,16 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // tech_pattern/general entries, stay local).
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
       const localChosen: KbEntry[] = [];
+      const failedPromotions = new Set<KbEntry>();
       for (const e of chosen) {
-        const facets = await promotionFacets(e);
-        if (!facets) {
-          localChosen.push(e);
-          continue;
+        const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e).catch(failed);
+        if (facets === 'failed') {
+          if (e.bodyReadFailed) formBodyFailed = true;
+          else citationScanFailed = true;
+          failedPromotions.add(e);
         }
-        globalChosen.push({ entry: e, facets });
+        if (facets && facets !== 'failed') globalChosen.push({ entry: e, facets });
+        else localChosen.push(e);
       }
 
       // Global-routed entries become DRAFT rows in the cross-repo KB and are NEVER
@@ -2513,41 +2628,64 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
       // Local entries (incl. demotions): written into the canonical repo KB layout,
       // never overwriting an existing/re-placed file.
-      const routed = routeEntries(localChosen);
-      for (const r of routed) {
-        const checked = sanitizeKbRelPath(r.relPath);
+      const routed = routeEntries(localChosen, failedPromotions);
+      const saved = new Map<RoutedEntry, string>();
+      const savePage = async (relPath: string, page: RoutedEntry[]) => {
+        const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
-          ctx.logger.warn({ relPath: r.relPath, reason: checked.reason }, 'kb gap entry refused');
-          continue;
+          ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
+          return;
         }
-        const filePath = path.join(kbDir, r.relPath);
         // `create-exclusive` IS the "preserve an existing file" rule — race-free, no separate probe,
         // and EEXIST covers a DANGLING link, which the `pathExists` probe read as absent and then
         // wrote through.
         try {
           await writeNoted(
             ctx,
-            `${KB_DIR}/${r.relPath}`,
-            entryToMarkdown(r.entry),
+            `${KB_DIR}/${relPath}`,
+            [...new Set(page.map(({ entry }) => entryToMarkdown(entry)))].join('\n'),
             '08',
             'create-exclusive',
           );
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-            ctx.logger.info(
-              { relPath: r.relPath },
-              'kb gap entry skipped — preserving existing file',
-            );
-            continue;
+            ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
+            return 'exists';
           }
           // One refused entry must not discard the others, the same per-item rule the loops above
           // already apply through their own catch.
           if (!isPathContainmentError(err)) throw err;
-          ctx.logger.warn({ err, relPath: r.relPath }, 'kb gap entry refused');
-          continue;
+          ctx.logger.warn(
+            { ...safeErrorDetails(err), taskStepId: ctx.taskStepId },
+            'kb gap entry refused',
+          );
+          return;
         }
-        written.push({ id: r.entry.id, filePath, source: 'llm' });
-        await recordKbWrites(ctx, { add: [`${KB_DIR}/${r.relPath}`] });
+        for (const topic of page) saved.set(topic, relPath);
+        await recordKbWrites(ctx, { add: [`${KB_DIR}/${relPath}`] });
+      };
+
+      // Try the id paths last so a fallback cannot displace an ordinary local page.
+      const fallback: RoutedEntry[] = [];
+      for (const page of Map.groupBy(routed, routeKey).values()) {
+        if ((await savePage(page[0]!.relPath, page)) === 'exists') {
+          for (const r of page) {
+            if (failedPromotions.has(r.entry) && r.bucket !== 'topic') fallback.push(r);
+          }
+        }
+      }
+      for (const [id, page] of Map.groupBy(fallback, (r) => r.entry.id)) {
+        // The generated index would replace a fallback written to INDEX.md.
+        if (id !== 'INDEX') await savePage(`${id}.md`, page);
+      }
+      // Report every saved topic in selection order even when several share one page.
+      for (const r of routed) {
+        const relPath = saved.get(r);
+        if (relPath) {
+          written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
+        } else if (failedPromotions.has(r.entry)) {
+          notSaved.push(topicLabel(r.entry));
+        }
       }
     } else {
       // No LLM gap entries: write stubs from any manual topics the user entered
@@ -2629,7 +2767,9 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // The drafts have been filed; keep them only when something could not be read, since
     // that is the one case where the files on disk are the evidence a human needs and a
     // retry re-runs the whole mining pass anyway.
-    if (bodyFailures.length === 0) await discardKbDrafts(ctx.repoPath, ctx.logger);
+    // A topic named as not saved keeps its staged body too: it is the only copy of its text.
+    if (bodyFailures.length === 0 && notSaved.length === 0)
+      await discardKbDrafts(ctx.repoPath, ctx.logger);
     await recovery.finish();
 
     if (unknownPaths.length > 0) {
@@ -2652,11 +2792,28 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       },
       'knowledge base written',
     );
+    const notes: string[] = [];
+    if (citationScanFailed) {
+      notes.push('The citation scan could not be completed. Affected topics were not shared.');
+    }
+    if (formBodyFailed) {
+      notes.push(
+        'A staged body could not be read during form preparation. Affected topics were not shared.',
+      );
+    }
+    if (unreadable.length) {
+      notes.push(`A staged body could not be read. Haive has not saved ${unreadable.join(', ')}.`);
+    }
+    if (notSaved.length)
+      notes.push(
+        `Haive has not saved ${notSaved.join(', ')} because it could not create a local page.`,
+      );
     return {
       written,
       topicCount: entries.length,
       llmAvailable,
       globalPromoted,
+      ...(notes.length ? { degradedNote: notes.join(' ') } : {}),
       kbFileCount: finalFiles.length,
       ...(unknownPaths.length > 0 ? { unknownPaths } : {}),
       ...(mergedRemoved.length > 0 ? { mergedRemoved } : {}),

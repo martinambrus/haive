@@ -32,6 +32,7 @@ import { globalKbCallOptions } from '@haive/shared/global-kb';
  *   KB_SCRUB_REPO  (required) path to the anchor repository checkout on the worker
  *   KB_SCRUB_LIMIT optional cap on articles scanned (default all)
  */
+import { safeErrorDetails } from '@haive/shared/logger';
 import { configService, secretsService } from '@haive/shared';
 import { globalKbEntries, withGlobalKb } from '@haive/shared/global-kb';
 import { initDatabase } from '../src/db.js';
@@ -49,11 +50,15 @@ import {
 const repoPath = process.env.KB_SCRUB_REPO;
 const limit = Number(process.env.KB_SCRUB_LIMIT ?? '0');
 
+// Only fixed usage guidance is safe to print verbatim. Scan errors can contain storage paths.
+class UsageError extends Error {}
+
 async function main(): Promise<void> {
-  if (!repoPath) throw new Error('KB_SCRUB_REPO is required (path to the anchor repo checkout)');
+  if (!repoPath)
+    throw new UsageError('KB_SCRUB_REPO is required (path to the anchor repo checkout)');
   const databaseUrl = process.env.DATABASE_URL;
   const redisUrl = process.env.REDIS_URL;
-  if (!databaseUrl || !redisUrl) throw new Error('DATABASE_URL and REDIS_URL are required');
+  if (!databaseUrl || !redisUrl) throw new UsageError('DATABASE_URL and REDIS_URL are required');
 
   // Minimal bootstrap, the same shape reembed-global-kb.ts uses: the global KB connection
   // resolver reads its settings from configService and its connection string from
@@ -63,8 +68,8 @@ async function main(): Promise<void> {
   await configService.initialize(redisUrl, db);
   await secretsService.initialize(db);
 
-  const symbols = await collectRepoSymbols(repoPath, null).catch(() => new Set<string>());
-  const repoBasenames = await collectRepoBasenames(repoPath).catch(() => new Set<string>());
+  const symbols = await collectRepoSymbols(repoPath, null);
+  const repoBasenames = await collectRepoBasenames(repoPath);
   const rows = await withGlobalKb(
     db,
     async ({ db: kb }) =>
@@ -116,6 +121,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err: unknown) => {
-  process.stderr.write(`${err instanceof Error ? err.stack : String(err)}\n`);
+  const reason = err instanceof UsageError ? err.message : JSON.stringify(safeErrorDetails(err));
+  process.stderr.write(`KB scrub evaluation failed. ${reason}\n`);
   process.exit(1);
 });

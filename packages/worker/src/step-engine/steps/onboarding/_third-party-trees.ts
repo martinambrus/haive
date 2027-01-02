@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readTextNoFollow } from '@haive/shared/fs-safe';
+import { readKbScanText } from './_kb-scan-reads.js';
 
 /** Appended by the drupal.org packaging script to every `.info` / `.info.yml` it ships. */
 const DRUPAL_PACKAGING_NOTE = 'Information added by Drupal.org packaging script';
@@ -41,17 +41,15 @@ interface ComposerPackage {
  *  legitimate article. Directory conventions could not have found them: the Drupal 7 site keeps
  *  contrib flat in `sites/all/modules/`, and the Drupal 10 site installs `modules/webform` flat.
  *
- *  Best effort: an unreadable marker or a manifest that does not parse contributes nothing, which
- *  is the old behaviour. A marker at the repository ROOT is ignored — the repository then IS that
+ *  An absent marker or a manifest that does not parse contributes nothing. A failed read stops
+ *  the scan. A marker at the repository ROOT is ignored — the repository then IS that
  *  package, and its code is its own. */
 export async function detectThirdPartyTrees(
   repoPath: string,
   files: readonly string[],
 ): Promise<string[]> {
   const trees = new Set<string>();
-  // Lenient by design, as the `.catch(() => null)` it replaces was: an unreadable marker, an absent
-  // one and one refused by the walk all contribute nothing.
-  const read = (rel: string): Promise<string | null> => readTextNoFollow(repoPath, rel);
+  const read = (rel: string): Promise<string | null> => readKbScanText(repoPath, rel);
   const hasFilesUnder = (dir: string): boolean => files.some((f) => f.startsWith(`${dir}/`));
   // The docroot a marker sits in, with a trailing slash, or null when `rel` is not that marker.
   const docrootOf = (rel: string, marker: string): string | null => {

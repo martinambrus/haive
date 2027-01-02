@@ -5052,9 +5052,10 @@ async function advanceStepWithinNonce(
           });
         }
         current = await updateRow(db, current.id, {
-          // A recovered 11b hold refreshes the snapshot in prepareForm. Apply must
-          // compare against the same snapshot as the form the person sees.
-          ...(meta.id === '11b-kb-commit' && current.pauseFormOnRetry
+          // A recovered 11b hold refreshes its snapshot in prepareForm. Step 08
+          // records failed citation checks there. Both must survive a form park.
+          ...(meta.id === '08-knowledge-acquisition' ||
+          (meta.id === '11b-kb-commit' && current.pauseFormOnRetry)
             ? { detectOutput: detected }
             : {}),
           formSchema: persistedSchema ?? null,
