@@ -211,6 +211,18 @@ describe('claim event projection', () => {
     });
   });
 
+  it('does not count a repeated path or name as an omission', () => {
+    const row = {
+      ...delivery,
+      matchedPaths: [...matches.paths, ...matches.paths],
+      componentNames: [...matches.components, ...matches.components],
+    };
+    expect(projectTaskClaimEvent(event, row, source, foreign)).toStrictEqual({
+      ...matches,
+      kind: 'contract_change',
+    });
+  });
+
   it('caps distinct component names in sorted order independently of paths', () => {
     const row = { ...delivery, componentNames: ['Users', 'Orders', 'Orders'] };
     expect(projectTaskClaimEvent(event, row, source, viewer, 1)).toStrictEqual({

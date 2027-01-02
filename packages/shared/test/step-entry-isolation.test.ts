@@ -109,8 +109,8 @@ describe('step SDK entry isolation', () => {
       const source = path.join(SRC, target.import.replace('./dist/', '').replace(/\.js$/, '.ts'));
       const closure = closureOf(source);
       for (const [stepName, stepEntry] of ENTRIES) {
-        // Review shares the portable prompt guards; no other entry may reach an SDK entry.
-        if (name !== stepName && !(name === './step/review' && stepName === './step/prompts'))
+        // No entry may reach another step SDK entry.
+        if (name !== stepName)
           expect([...closure], `${name} -> ${stepName}`).not.toContain(stepEntry);
       }
     }
