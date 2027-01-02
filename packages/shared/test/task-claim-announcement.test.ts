@@ -28,7 +28,7 @@ describe('announcement protocol', () => {
   it('uses one bounded tool schema and canonical replay identity', () => {
     expect(ANNOUNCEMENT_LIMITS).toEqual({
       paths: 16,
-      pathChars: 1024,
+      pathBytes: 1024,
       componentIds: 8,
       summaryBytes: 512,
       noticeBytes: 4096,
@@ -57,7 +57,7 @@ describe('announcement protocol', () => {
       summaryBytes: 4,
       paths: 2,
       componentIds: 1,
-      pathChars: 4,
+      pathBytes: 4,
     });
     const ok = { ...args, summary: '😃', paths: ['a'], componentIds: [] };
     expect(small.parse(ok)).toEqual(ok);
@@ -89,6 +89,21 @@ describe('announcement protocol', () => {
     ])
       expect(schema.safeParse({ ...args, ...change }).success, JSON.stringify(change)).toBe(false);
   });
+  it.each(['a'.repeat(1022), 'é'.repeat(511), '"'.repeat(511)])(
+    'uses the same JSON byte limit for input and storage (case %#)',
+    (path) => {
+      const input = { ...args, paths: [path], componentIds: [] };
+      const source = { expectedFiles: [path], actualFiles: [], componentIds: [] };
+      expect(Buffer.byteLength(JSON.stringify(path))).toBe(1024);
+      expect(announcementData(schema.parse(input), source, [], new Map())?.paths).toEqual([path]);
+      expect(schema.safeParse({ ...input, paths: [path + 'a'] }).success).toBe(false);
+      expect(announcementTool.inputSchema).toMatchObject({
+        properties: {
+          paths: { items: { description: expect.stringContaining('1024 UTF-8 bytes') } },
+        },
+      });
+    },
+  );
   it('checks every claimed subject, resolved name, exact hotspot and the whole framed size', () => {
     const source = { expectedFiles: ['a'], actualFiles: ['b'], componentIds: [id] };
     const parsed = schema.parse(args);

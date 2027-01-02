@@ -32,7 +32,8 @@ export const CLAIM_FACT_LIMITS = {
   componentBytes: 960,
 };
 const INSERT_BATCH = 64;
-const fits = (value: string, limit: number) => Buffer.byteLength(JSON.stringify(value)) <= limit;
+export const fitsClaimJson = (value: string, limit: number) =>
+  Buffer.byteLength(JSON.stringify(value)) <= limit;
 
 export function boundFactSubjects(
   subjects: Subjects,
@@ -40,12 +41,12 @@ export function boundFactSubjects(
   limits = CLAIM_FACT_LIMITS,
 ) {
   const files = [...new Set(subjects.paths)];
-  const paths = files.filter((p) => fits(p, limits.pathBytes)).slice(0, limits.paths);
+  const paths = files.filter((p) => fitsClaimJson(p, limits.pathBytes)).slice(0, limits.paths);
   const ids = [...new Set(subjects.componentIds)];
   const componentIds = ids
     .filter((id) => {
       const name = names.get(id);
-      return name !== undefined && fits(name, limits.componentBytes);
+      return name !== undefined && fitsClaimJson(name, limits.componentBytes);
     })
     .slice(0, limits.components);
   const omitted = files.length - paths.length + ids.length - componentIds.length;

@@ -545,7 +545,8 @@ repairs of those steps. At launch the worker checks the grant again and supplies
 the repository key. It checks the seat, generation, round, epoch, current step and tenure.
 An invocation exposed to an inbound announcement cannot send. Each call names a
 `contract_change`, `rename`, `removal` or `new_api` and at least one current claim subject.
-Limits are 16 non-hotspot paths of 1,024 characters each, eight named component UUIDs,
+Limits are 16 non-hotspot paths of 1,024 UTF-8 bytes each as JSON strings (including quotes
+and escapes), eight named component UUIDs,
 512 UTF-8 bytes of single-line summary and 4 KiB for the framed notice.
 
 One transaction writes the source and one `pending` row per matching unreleased live peer

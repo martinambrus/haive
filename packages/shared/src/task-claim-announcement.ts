@@ -7,13 +7,19 @@ import { setTaskSettlementTimeout } from './task-fence.js';
 import { CONFIG_KEYS, configService } from './config/config.service.js';
 import { CLAIM_WRITE_LIMITS, lockTaskClaimRepository } from './task-claims.js';
 import { claimReleased, liveClaimFilter, liveClaims } from './task-claim-live.js';
-import { boundFactSubjects, insertClaimDeliveries, matchFact } from './task-claim-facts.js';
+import {
+  CLAIM_FACT_LIMITS,
+  fitsClaimJson,
+  boundFactSubjects,
+  insertClaimDeliveries,
+  matchFact,
+} from './task-claim-facts.js';
 import { CLAIM_COMPONENT_ID, isClaimHotspot, normalizeClaimPaths } from './task-claim-paths.js';
 import { fencedAgentBlock, isListableName } from './utils/fenced-agent-text.js';
 
 export const ANNOUNCEMENT_LIMITS = {
   paths: 16,
-  pathChars: 1024,
+  pathBytes: CLAIM_FACT_LIMITS.pathBytes,
   componentIds: 8,
   summaryBytes: 512,
   noticeBytes: 4096,
@@ -33,7 +39,8 @@ export function announcementSchema(limits = ANNOUNCEMENT_LIMITS) {
           z
             .string()
             .min(1)
-            .max(limits.pathChars)
+            .max(limits.pathBytes - 2)
+            .refine((s) => fitsClaimJson(s, limits.pathBytes))
             .refine((s) => {
               const [path] = normalizeClaimPaths([s]);
               return (
@@ -43,7 +50,10 @@ export function announcementSchema(limits = ANNOUNCEMENT_LIMITS) {
                 isListableName(path) &&
                 !isClaimHotspot(path, [])
               );
-            }),
+            })
+            .describe(
+              `At most ${limits.pathBytes} UTF-8 bytes as a JSON string, including quotes and escapes.`,
+            ),
         )
         .max(limits.paths),
       componentIds: z.array(uuid).max(limits.componentIds),
