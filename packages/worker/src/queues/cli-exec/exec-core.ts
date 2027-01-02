@@ -768,6 +768,46 @@ function makeSteerableClearer(db: Database, invocationId: string): () => Promise
   };
 }
 
+async function recordSteeringNudge(
+  taskId: string,
+  invocationId: string,
+  text: string,
+): Promise<void> {
+  const db = getDb();
+  const active = await db.query.cliInvocations.findFirst({
+    where: eq(schema.cliInvocations.id, invocationId),
+    columns: { taskStepId: true },
+  });
+  if (!active) return;
+  // Round correlates the steer to the fix/revision round in the mining digest.
+  let round = 0;
+  if (active.taskStepId) {
+    const step = await db.query.taskSteps.findFirst({
+      where: eq(schema.taskSteps.id, active.taskStepId),
+      columns: { round: true },
+    });
+    round = step?.round ?? 0;
+  }
+
+  // Persist as a mineable friction signal (the learning step grounds in these).
+  await db.insert(schema.taskEvents).values({
+    taskId,
+    taskStepId: active.taskStepId,
+    eventType: 'steering.nudge',
+    payload: {
+      text,
+      targetStepId: active.taskStepId,
+      // WHICH run was steered, not just which step. A step can hold many invocations (a
+      // retry, a multi-agent fan-out), and without this the terminal can only filter by step
+      // — so every panel replayed every panel's steers and misattributed what each agent was
+      // actually told.
+      invocationId,
+      round,
+      source: 'ui',
+    },
+  });
+}
+
 export async function executeCliSpec(
   spec: CliCommandSpec,
   _deps: CliExecDeps,
@@ -855,11 +895,17 @@ export async function executeCliSpec(
               subscriber: sub,
               steerFlag: mergedSpec.steerFlag === true,
               deliver: appServer ? (s) => appServer.steer(s) : undefined,
+              onDropped: (s) => echo(s, false),
               onWritten: (s) => {
                 // Tracking stays first and unconditional, including system steers;
                 // the echo is what filters them out of human-facing transcripts.
                 tracker.recordWritten(s);
                 echo(s);
+                if (taskId && !s.system) {
+                  void recordSteeringNudge(taskId, invocationId, s.text).catch((err) => {
+                    log.warn({ err, taskId, invocationId }, 'could not record steering nudge');
+                  });
+                }
               },
             });
             onSteerBoundary = () => {

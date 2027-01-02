@@ -86,7 +86,8 @@ interface CliStreamViewerProps {
    *  QUEUED — enqueued, no slot yet — which is the one state where silence proves nothing: the
    *  CLI has not been launched, so there is nothing to be stalled. Gated on this column and not
    *  on any message, exactly as invocationBanner (lib/step-banners) splits queued from running.
-   *  Undefined when the caller has no row to read; the health badge then behaves as before. */
+   *  Undefined when the caller has no row to read; the health badge then behaves as before.
+   *  It also gates the steer box, which is shown only once this is set. */
   startedAt?: string | null;
 }
 
@@ -268,10 +269,7 @@ export function CliStreamViewer({
       return true;
     } catch (err) {
       const msg = (err as Error).message ?? 'Steer failed';
-      const friendly = /409|not steerable|no active/i.test(msg)
-        ? 'Too late — the run already finished its turn'
-        : msg;
-      setSegments((prev) => appendUserTurn(prev, { id, text, status: 'error', error: friendly }));
+      setSegments((prev) => appendUserTurn(prev, { id, text, status: 'error', error: msg }));
       return false;
     }
   };
@@ -467,8 +465,8 @@ export function CliStreamViewer({
           }
           break;
         case 'steer': {
-          // The user's own turn, echoed back by the worker at the moment it reached the CLI's
-          // stdin. Rendered in BOTH surfaces: as a turn in the transcript, and as a line in
+          // The user's own turn, echoed by the worker when written or dropped. A drop is
+          // marked not delivered; a written steer renders as a turn and as a line in
           // the byte stream, so neither tab shows the model answering a question that appears
           // nowhere. Deliberately not `setHasOutput` — that gates the "Waiting for CLI
           // output…" overlay, which is a statement about the CLI, and a terminal showing only
@@ -476,11 +474,17 @@ export function CliStreamViewer({
           const steerText = typeof parsed.text === 'string' ? parsed.text : '';
           if (steerText.length > 0) {
             const steerId = typeof parsed.id === 'string' ? parsed.id : '';
-            setSegments((prev) => applySteerFrame(prev, { id: steerId, text: steerText }));
+            setSegments((prev) =>
+              applySteerFrame(prev, {
+                id: steerId,
+                text: steerText,
+                delivered: parsed.delivered !== false,
+              }),
+            );
             // Written from the FRAME, never from the local optimistic copy: xterm has no
             // dedupe and the API replays the stream from id 0 to every viewer, so a
             // locally-written line would double up on reconnect.
-            writeSteerLine(term, steerText);
+            if (parsed.delivered !== false) writeSteerLine(term, steerText);
           }
           break;
         }
@@ -850,7 +854,7 @@ export function CliStreamViewer({
           in the transcript above it. Deliberately a sibling of the output box rather than a
           member of the header row — that makes it tab-independent for free, and keeps it in
           the cleanOnly split column, whose header is hidden. */}
-      {!isReplay && steerable && (
+      {!isReplay && startedAt != null && steerable && (
         <SteerComposer disabled={state !== 'connected'} onSend={sendSteer} />
       )}
     </div>
@@ -1277,7 +1281,7 @@ function SteerStatusIcon({ status }: { status: SteerStatus }) {
       );
     case 'error':
       return (
-        <span className="text-red-400" title="Rejected — the run had already finished its turn">
+        <span className="text-red-400" title="Not delivered">
           ✗
         </span>
       );

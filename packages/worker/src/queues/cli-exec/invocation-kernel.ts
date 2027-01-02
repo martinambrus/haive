@@ -266,9 +266,10 @@ async function executeKernelBody(
   // early "emit now" turns a loud timeout into a silent partial success — strictly worse
   // than the kill. Published to the SAME steer channel rather than written straight to
   // the captured stdin: that reuses the forwarder's sawResult latch, its
-  // writable.writable guard and its EPIPE swallow. It also stays out of the api's steer
-  // route, which would write a `steering.nudge` task_event — _task-history-digest reads
-  // those as a human-friction signal, and an automated wind-down is not friction.
+  // writable.writable guard and its EPIPE swallow. It is published with `system: true`,
+  // which keeps it out of the `steering.nudge` task_events the forwarder records for a
+  // written steer — _task-history-digest reads those as a human-friction signal, and an
+  // automated wind-down is not friction.
   const softTimeoutTimer =
     steerable && invocationId && softTimeout
       ? ((await steering?.scheduleSoftTimeout?.(invocationId, timeoutMs)) ?? null)

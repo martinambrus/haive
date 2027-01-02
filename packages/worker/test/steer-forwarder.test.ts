@@ -179,3 +179,28 @@ describe('createSteerForwarder', () => {
     expect(w.write).not.toHaveBeenCalled();
   });
 });
+
+describe('dropped steer reports', () => {
+  it.each(['startup', 'result', 'teardown', 'closed', 'write-error'])(
+    'reports %s without claiming a write',
+    (state) => {
+      const sub = fakeSubscriber();
+      const w = fakeWritable();
+      const onWritten = vi.fn();
+      const onDropped = vi.fn();
+      const f = createSteerForwarder({ subscriber: sub as never, onWritten, onDropped });
+      if (state !== 'startup') f.captureWritable(w as never);
+      if (state === 'result') f.onResult();
+      if (state === 'teardown') f.teardown();
+      if (state === 'closed') w.writable = false;
+      if (state === 'write-error')
+        w.write.mockImplementation(() => {
+          throw new Error('test write failure');
+        });
+      sub.emitMessage(JSON.stringify({ id: 'dropped', text: 'Continue' }));
+      expect(onWritten).not.toHaveBeenCalled();
+      expect(onDropped).toHaveBeenCalledExactlyOnceWith({ id: 'dropped', text: 'Continue' });
+      f.teardown();
+    },
+  );
+});

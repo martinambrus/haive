@@ -2042,8 +2042,9 @@ function isActiveInvocation(inv: { endedAt: Date | null; supersededAt: Date | nu
 
 /** Mid-run steering: deliver a user nudge to the active steerable CLI invocation
  *  (published to its steer channel; the worker writes it to the CLI's stdin as
- *  an NDJSON user-message, applied at the next tool-call boundary) AND persist it
- *  as a `steering.nudge` task_event so KB mining learns from the course-correction. */
+ *  an NDJSON user-message, applied at the next tool-call boundary). The worker, not
+ *  this route, records the `steering.nudge` task_event once the steer is written, so
+ *  KB mining learns from the course-correction and a dropped steer is not counted. */
 taskRoutes.post('/:id/steer-active-cli', async (c) => {
   const userId = c.get('userId');
   const id = c.req.param('id');
@@ -2076,46 +2077,35 @@ taskRoutes.post('/:id/steer-active-cli', async (c) => {
   if (invocationId) {
     const inv = await db.query.cliInvocations.findFirst({
       where: and(eq(schema.cliInvocations.id, invocationId), eq(schema.cliInvocations.taskId, id)),
-      columns: { id: true, taskStepId: true, steerable: true, endedAt: true, supersededAt: true },
+      columns: {
+        id: true,
+        taskStepId: true,
+        steerable: true,
+        startedAt: true,
+        endedAt: true,
+        supersededAt: true,
+      },
     });
     if (!inv) throw new HttpError(404, 'CLI invocation not found');
     if (!isActiveInvocation(inv)) throw new HttpError(409, 'This CLI run already finished');
+    if (inv.startedAt === null) throw new HttpError(409, 'This CLI run has not started yet');
     active = { id: inv.id, taskStepId: inv.taskStepId, steerable: inv.steerable };
   } else {
-    active = await findActiveCliInvocation(db, id);
+    active = await findActiveCliInvocation(db, id, { startedOnly: true });
   }
-  if (!active) throw new HttpError(409, 'No active CLI invocation to steer');
+  if (!active) throw new HttpError(409, 'No running CLI invocation to steer');
   if (!active.steerable) throw new HttpError(409, 'This CLI run is not steerable');
-
-  // Round correlates the steer to the fix/revision round in the mining digest.
-  let round = 0;
-  if (active.taskStepId) {
-    const step = await db.query.taskSteps.findFirst({
-      where: eq(schema.taskSteps.id, active.taskStepId),
-      columns: { round: true },
-    });
-    round = step?.round ?? 0;
-  }
 
   // Deliver to the worker forwarder (it writes the NDJSON user-message to stdin).
   // The channel payload is JSON {id,text}; the forwarder writes only the text and
   // uses the id to report consumption back to the viewer.
-  await getRedis().publish(
+  const subscribers = await getRedis().publish(
     `${STEER_IN_CHANNEL_PREFIX}${active.id}`,
     JSON.stringify({ id: steerId, text }),
   );
-  // Persist as a mineable friction signal (the learning step grounds in these).
-  await appendTaskEvent(db, id, active.taskStepId, 'steering.nudge', {
-    text,
-    targetStepId: active.taskStepId,
-    // WHICH run was steered, not just which step. A step can hold many invocations (a
-    // retry, a multi-agent fan-out), and without this the terminal can only filter by step
-    // — so every panel replayed every panel's steers and misattributed what each agent was
-    // actually told.
-    invocationId: active.id,
-    round,
-    source: 'ui',
-  });
+  if (subscribers === 0) {
+    throw new HttpError(409, 'This CLI run is not accepting steers');
+  }
   logger.info({ taskId: id, invocationId: active.id }, 'steer-active-cli');
   return c.json({ ok: true, invocationId: active.id });
 });

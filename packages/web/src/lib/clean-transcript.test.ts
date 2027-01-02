@@ -203,3 +203,16 @@ describe('buildReplayTranscript', () => {
     expect(buildReplayTranscript({ transcript: null, cleanOutput: '', restored: [] })).toEqual([]);
   });
 });
+
+it.each([true, false])(
+  'keeps a dropped steer rejected across POST/frame races (frameFirst=%s)',
+  (frameFirst) => {
+    const frame = { id: 'drop', text: 'Continue', delivered: false };
+    const turn = { id: 'drop', text: 'Continue', status: 'sent' as const };
+    const segments = frameFirst
+      ? appendUserTurn(applySteerFrame([], frame), turn)
+      : applySteerFrame(appendUserTurn([], turn), frame);
+    expect(segments).toEqual([{ kind: 'user', id: 'drop', text: 'Continue', status: 'error' }]);
+    expect(applySteerFrame(segments, { id: 'drop', text: 'Continue' })).toEqual(segments);
+  },
+);

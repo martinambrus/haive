@@ -894,6 +894,7 @@ export async function resolveCurrentStepCliProviderIds(
 export async function findActiveCliInvocation(
   db: ReturnType<typeof getDb>,
   taskId: string,
+  options: { startedOnly?: boolean } = {},
 ): Promise<{ id: string; taskStepId: string | null; steerable: boolean } | null> {
   const rows = await db
     .select({
@@ -905,6 +906,7 @@ export async function findActiveCliInvocation(
     .where(
       and(
         eq(schema.cliInvocations.taskId, taskId),
+        options.startedOnly ? isNotNull(schema.cliInvocations.startedAt) : undefined,
         isNull(schema.cliInvocations.endedAt),
         isNull(schema.cliInvocations.supersededAt),
       ),

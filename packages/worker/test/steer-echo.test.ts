@@ -72,3 +72,18 @@ describe('createSteerEcho', () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 });
+
+it('echoes a dropped steer as not delivered through the existing frame, without a written transcript', () => {
+  const { clean, raw, publish, echo } = harness();
+  clean.pushModel('prose');
+  echo({ id: 'drop', text: 'Continue' }, false);
+  expect(publish).toHaveBeenCalledWith('inv-1', { id: 'drop', text: 'Continue', delivered: false });
+  expect(clean.toTranscript()?.segments).toHaveLength(1);
+  expect(raw.toString()).toBe('');
+});
+
+it('keeps a dropped system wind-down out of the viewer echo', () => {
+  const { publish, echo } = harness();
+  echo({ id: '', text: 'wind down', system: true }, false);
+  expect(publish).not.toHaveBeenCalled();
+});

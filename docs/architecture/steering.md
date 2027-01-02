@@ -7,6 +7,8 @@ boundary — an NDJSON line on stdin for most CLIs, a `turn/steer` JSON-RPC requ
 and reaches the browser only as the per-invocation `cli_invocations.steerable` column — no
 capability travels to web, which is why there is nothing to keep in sync in `@haive/shared`.
 
+The UI steer route targets only started, unended, unsuperseded invocations; queued runs remain live for task detail and replay but cannot receive a steer. The worker records a `steering.nudge` only from the forwarder’s written path; event-write failures are logged without interrupting delivery. A publish reaching no subscriber returns 409. A written steer does not prove consumption by the model; codex app-server may still queue it before a turn is accepted. A forwarder drop is echoed on the same `steer` frame with `delivered: false`; the viewer marks it not delivered, and it enters neither the written transcript nor consumption tracking.
+
 **The capability set goes stale silently, so re-probe it.** It was set in June 2026 and by
 September amp had shipped steering without anything noticing — `adapter-steering.test.ts`
 asserted seven adapters and amp was not one of them. It now asserts ALL ten, false ones
