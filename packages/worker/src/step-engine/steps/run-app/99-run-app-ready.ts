@@ -115,8 +115,9 @@ export interface RunAppReadyDetect {
 
 async function chromiumRunning(runtime: ServingRuntime): Promise<boolean> {
   if (runtime.mode !== 'ddev' && runtime.mode !== 'app-runner') return false;
-  // Replace the runner shell so its own command line cannot match the probe.
-  const command = "exec pgrep -f 'chromium.*remote-debugging-port'";
+  // Replace the runner shell so its own command line cannot match the probe. The port is the
+  // start script's own guard, so another Chromium with a debugging port does not count.
+  const command = "exec pgrep -f 'chromium.*remote-debugging-port=9222'";
   const options = { timeoutMs: 5_000 };
   try {
     const result =

@@ -99,7 +99,7 @@ describe('run-app ready gate runtime bring-up', () => {
     const url = 'http://app.local';
     const handle = { container: mode };
     const reopen = { ...ctx, appSessionReopen: true, previousBrowserAvailable: true };
-    const probe = "exec pgrep -f 'chromium.*remote-debugging-port'";
+    const probe = "exec pgrep -f 'chromium.*remote-debugging-port=9222'";
 
     beforeEach(() => {
       m.ensureAppServing.mockResolvedValue({ mode, url, handle });
