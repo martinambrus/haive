@@ -298,6 +298,33 @@ function isChildCleanupRefusal(err: unknown): err is UpgradeRefusal {
   return err instanceof UpgradeRefusal && err.refusal === 'updater-child-cleanup-failed';
 }
 
+function installDirectory(): string {
+  return arg('install-dir', process.env.HAIVE_INSTALL_DIR ?? '/install')!;
+}
+
+/** Before the normal journal client exists, only try an existing table. A connection or
+ * insert failure must not replace the original configuration diagnosis or usage exit. */
+async function recordStartupFailure(databaseUrl: string, error: unknown): Promise<void> {
+  if (flag('check') || flag('dry-plan')) return;
+  let sql: ReturnType<typeof postgres> | undefined;
+  try {
+    sql = postgres(databaseUrl, { max: 1, max_lifetime: 0 });
+    const fields = await readAttemptInstallFields(installDirectory());
+    await recordAttempt(sql, {
+      status: 'failed',
+      fromVersion: fields.fromVersion,
+      channel: fields.channel,
+      toVersion: attemptVersion(arg('version')),
+      metadata: {},
+      error: formatAttemptError(scrubErrorPaths(error), fields.note),
+    });
+  } catch (err) {
+    emit('attempt-record-failed', { message: scrubErrorPaths(err) });
+  } finally {
+    await sql?.end({ timeout: 5 }).catch(() => {});
+  }
+}
+
 export async function main(options: { stackLock?: StackLockOptions } = {}): Promise<number> {
   if (flag('manifest') && flag('manifest-image')) {
     emit('error', { message: '--manifest and --manifest-image are mutually exclusive' });
@@ -310,14 +337,24 @@ export async function main(options: { stackLock?: StackLockOptions } = {}): Prom
   const databaseUrl = process.env.DATABASE_URL;
   const redisUrl = process.env.REDIS_URL;
   if ((!databaseUrl || !redisUrl) && !flag('dry-plan')) {
-    emit('error', { message: 'DATABASE_URL and REDIS_URL are required' });
+    const message = 'DATABASE_URL and REDIS_URL are required';
+    emit('error', { message });
+    if (databaseUrl) await recordStartupFailure(databaseUrl, message);
     return EXIT.usage;
   }
 
+  let id: string;
   try {
-    return await withStackLease(() =>
-      dk.withOneShotOwner(installId(), () => upgradeOwned(options)),
-    );
+    id = installId();
+  } catch {
+    // The naming error quotes the rejected setting.
+    const message =
+      'Invalid HAIVE_INSTALL_ID. Use 1-32 lowercase letters, digits or underscores, starting with a letter or digit.';
+    if (databaseUrl) await recordStartupFailure(databaseUrl, message);
+    throw new Error(message);
+  }
+  try {
+    return await withStackLease(() => dk.withOneShotOwner(id, () => upgradeOwned(options)));
   } catch (err) {
     // A lease can also be lost in the final, otherwise best-effort attempt write.
     if (!isLeaseLoss(err)) throw err;
@@ -329,7 +366,7 @@ export async function main(options: { stackLock?: StackLockOptions } = {}): Prom
 async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<number> {
   const databaseUrl = process.env.DATABASE_URL;
   const redisUrl = process.env.REDIS_URL;
-  const installDir = arg('install-dir', process.env.HAIVE_INSTALL_DIR ?? '/install')!;
+  const installDir = installDirectory();
   const registry = arg('registry', process.env.HAIVE_REGISTRY ?? 'ghcr.io/martinambrus')!;
   const apiUrl = arg('api-url', process.env.HAIVE_API_URL ?? 'http://api:3001')!;
   // The one-shot containers this updater runs (migrate, destructive data migrations) join this
@@ -347,8 +384,10 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
   )!;
   const pgVolume = arg('postgres-volume', process.env.HAIVE_POSTGRES_VOLUME ?? '')!;
   const envFile = `${installDir}/.env`;
-
-  const compose = await readComposeContext(installDir);
+  const compose = await readComposeContext(installDir).catch(async (error: unknown) => {
+    if (databaseUrl) await recordStartupFailure(databaseUrl, error);
+    throw error;
+  });
 
   let channel = 'public';
   const launchDockerConfig = process.env.DOCKER_CONFIG;
@@ -398,7 +437,9 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     return EXIT.ok;
   }
 
-  let locked = false;
+  // A history-only insert can use an existing table even if configuration boot or
+  // lock acquisition fails. A failed journal bootstrap itself must not be retried.
+  let journalFailed = false;
   let stackLock: StackLock | undefined;
   let stopSignals: (() => Promise<void> | undefined) | undefined;
   let hasRun = false;
@@ -445,6 +486,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     try {
       await ensureJournal(sql);
     } catch (err) {
+      journalFailed = true;
       // A killed snapshot can leave PostgreSQL stopped before either lock or the child check.
       // Classify by stable codes only; key-boot and other journal diagnoses must pass through.
       const code = (err as NodeJS.ErrnoException | null)?.code;
@@ -472,7 +514,6 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       return EXIT.busy;
     }
 
-    locked = true;
     // This first read only decides whether the stack lock applies: a read-only check with no live
     // run changes nothing and never contends for it.
     let live = await findLiveRun(sql);
@@ -843,7 +884,14 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     try {
       // Keep a result already decided after the final mutation. A loss encountered by an
       // attempt writer still propagates below; release itself is a no-op for a lost holder.
-      if (locked && !hasRun && !flag('check') && terminal && !stackLock?.lost) {
+      if (
+        !journalFailed &&
+        !hasRun &&
+        !flag('check') &&
+        terminal &&
+        !stackLock?.lost &&
+        terminal.metadata.refusal !== 'stack-lock-lost'
+      ) {
         const attempt = terminal;
         try {
           const fields = installFieldsStarted
