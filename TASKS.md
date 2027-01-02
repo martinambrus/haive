@@ -244,9 +244,11 @@ Leftovers: none filed. Older learnings keep their unstamped provenance (read as 
 
 ### T1119 · verification-lessons P4: rerun a failing test once to classify it as flaky, and the no-retry rule
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:51Z · in review #2053 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P4)
+status: done 2027-01-02, merged #2053 048f5b9e0 12:55:08Z (install: restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: feature · found: owner approval 2027-01-02 (`docs/plans/verification-lessons.md` P4)
 
 Rule in 08b's fix prompt and `BEHAVIOUR_FIX_LINES` (never skip, add a fixed wait, add a retry or rerun until green; say so with evidence when the root cause is not found; delete a test only with a written reason the gate shows), kept out of `DEFAULT_AGENT_RULES`. When 08 or 08b fails, rerun only the failing tests once on the unchanged tree; a failure that passes on the rerun is flaky, spends no fix round, shows at gate 2 with both outputs and joins a per-repository flaky list. Verification and rollback as in the plan.
+
+Leftovers (parked audit): T1127 (PHPUnit bridge deprecations, the PHPUnit 11 marker, DDEV's 8000-character tail, a golden file from a refused run).
 
 ### T1120 · verification-lessons P7: outcome after merge
 
