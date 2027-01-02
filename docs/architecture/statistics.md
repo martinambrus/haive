@@ -631,8 +631,19 @@ a dirty skip cannot. Rounds do not add up. Worker and API resets append structur
 must select the task's latest terminal outcome or invalidation before its reporting window; latest
 unknown or invalidated evidence suppresses older measurements. Missing rows and legacy events do not
 prove acceptance. Partial and approximate flags exclude incomplete totals from headline comparisons;
-unknown is never zero. `writers` retains the existing started-step snapshot, superseded and failed
-ones included, without splitting the diff or substituting a requested model for a null served model.
+unknown is never zero. `writers` retains each started code-writing invocation, including failed and superseded
+passes whose edits can survive retries. Before enqueue, `invocation.purpose` events record structural
+purpose, invocation/step ids, generation, round, issue id, provider id and CLI name. The delivery
+snapshot adds served identity and its source/match provenance, preserving provider identity after
+deletion. Validators, testers, reviewers, advisors, DAG and release-revisit replanners, recaps and
+base-sync fixers are excluded by structural roles or dispatch capabilities. Integration merge fixers
+are authors; release-revisit purpose is recorded after its reservation transaction commits. Missing purpose and old untyped v2 writer records remain unclassified;
+a null served identity is not recorded, never replaced with requested or billed identity. One known
+CLI × served-model pair is pure; multiple pairs are mixed. Neither case splits delivered units
+among authors. `outerFixRounds` counts `fix_loop.started` events through capture, including legitimate
+zero for a captured lifecycle; incomplete lifecycle attribution stays null. Attribution reads share
+U1a's deadline and finalization fence and remain observational. Rollback stops enriched recording
+and reading; retained events remain in place and old envelopes stay unclassified.
 It does not cover per-round or per-issue sizes, attribution of hand edits, changes after gate 3,
 implementation reverts, older tasks or commits a reused branch already held.
 A failed fork lookup leaves a clean skip declined or nothing to commit, since an unknown fork point does not prove a delivery.

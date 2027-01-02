@@ -2291,6 +2291,33 @@ describe('repair evidence at the dispatch boundary', () => {
     const result = await advanceStep(params);
     return { result, state, params, enqueue };
   };
+  it.each([
+    ['07-phase-2-implement', false, 'implementation'],
+    ['07-phase-2-implement', true, 'repair'],
+    ['08b-test-management', false, 'implementation'],
+  ] as const)(
+    'retains dispatch authorship for %s repair=%s before enqueue',
+    async (id, repair, role) => {
+      const { state, result } = await dispatch(0, id, repair);
+      expect(result.status).toBe('waiting_cli');
+      expect(state.inserts).toContainEqual(
+        expect.objectContaining({
+          table: 'task_events',
+          row: expect.objectContaining({
+            eventType: 'invocation.purpose',
+            payload: expect.objectContaining({
+              invocationId: state.cliInvocationRow!.id,
+              stepId: id,
+              role,
+              round: 2,
+              providerId: 'prov-1',
+              cliName: 'claude-code',
+            }),
+          }),
+        }),
+      );
+    },
+  );
   it('captures first 08b and repair passes before queueing and settles before apply', async () => {
     const before = vi.mocked(beginFixTestCapture).mock.calls.length;
     await dispatch(0);
@@ -4032,6 +4059,7 @@ describe('advanceStep LLM phase', () => {
     // `aiFixContext` is what retry_ai sets, and it is what routes advanceStep into
     // resolveAiFixPhase (the step declares neither dagExecute nor mergeResolve).
     state.taskStepRow.aiFixContext = { priorError: 'boom', priorOutput: 'partial' };
+    state.taskStepRow.round = 0;
     const db = makeMockDb(state);
     const enqueued: CliExecJobPayload[] = [];
     const stepDef = baseStep();
@@ -4053,6 +4081,24 @@ describe('advanceStep LLM phase', () => {
     });
     expect(enqueued).toHaveLength(1);
     expect(enqueued[0]!.toolProfile).toBe('rag_only');
+    expect(state.inserts).toContainEqual(
+      expect.objectContaining({
+        table: 'task_events',
+        row: expect.objectContaining({
+          eventType: 'invocation.purpose',
+          payload: expect.objectContaining({
+            invocationId: enqueued[0]!.invocationId,
+            taskStepId: state.taskStepRow.id,
+            stepId: stepDef.metadata.id,
+            generation: 0,
+            round: 0,
+            role: 'repair',
+            providerId: 'prov-1',
+            cliName: 'claude-code',
+          }),
+        }),
+      }),
+    );
     // Proof this went through the FIX path rather than the ordinary llm one, which would
     // carry `toolProfile` too and so cannot be told apart by the payload. `kind` is 'cli' on
     // both. The prompt CAN tell them apart: only resolveAiFixPhase builds a diagnose-and-fix

@@ -1296,6 +1296,7 @@ function makeDagMergeWaitDb(opts: {
         }
         if (table === schema.dagAgentRuns) agentRunInserts.push(v);
         return {
+          onConflictDoNothing: async () => undefined,
           returning: async () => (table === schema.cliInvocations ? [{ id: 'fix-inv-1' }] : []),
           then: (resolve: (v: unknown) => void) => resolve(undefined),
         };
@@ -1890,6 +1891,12 @@ describe('runLevelMerge (via resolveDagPhase): a fix run superseded before it st
           expect(state.conflictRetries['ISSUE-1']).toBe(1);
           expect(state.fixInvocationId).toBe('fix-inv-1');
           expect(h.invocationInserts).toHaveLength(1);
+          expect(h.events).toContainEqual(
+            expect.objectContaining({
+              eventType: 'invocation.purpose',
+              payload: expect.objectContaining({ role: 'dag_merge_fixer', issueId: 'issue1' }),
+            }),
+          );
           expect((h.invocationInserts[0]!.prompt as string).endsWith(TRUNCATION_RETRY_NOTICE)).toBe(
             true,
           );
@@ -3218,6 +3225,9 @@ function makeSpawnDb(reviewerRuns: unknown[] = []) {
       values: (values: Record<string, unknown>) => {
         const record = () => inserts.push({ table, values, seq: ++seq });
         return {
+          onConflictDoNothing: async () => {
+            record();
+          },
           returning: async () => {
             record();
             return table === schema.cliInvocations ? [{ id: `spawned-inv-${++nextInvId}` }] : [{}];
@@ -3466,6 +3476,19 @@ describe('ingestReviewRun: a fix coder that never answered', () => {
       expect(coderInv?.values.prompt).toContain('stale cache bug');
       expect(coderInv?.values.prompt).toContain('Preserve existing permissions');
       expect(runInsert?.values.role).toBe('coder');
+      expect(inserts).toContainEqual(
+        expect.objectContaining({
+          table: schema.taskEvents,
+          values: expect.objectContaining({
+            eventType: 'invocation.purpose',
+            payload: expect.objectContaining({
+              role: 'dag_coder_repair',
+              issueId: 'issue1',
+              invocationId: expect.any(String),
+            }),
+          }),
+        }),
+      );
       expect(runInsert?.values.iteration).toBe(1);
       expect(beginFixTestCapture).toHaveBeenLastCalledWith(
         db,
@@ -5083,7 +5106,18 @@ describe('every DAG ownership check stops a pass whose row a Retry took', () => 
       observeSwitch.enabled = false;
       vi.mocked(beginFixTestCapture).mockClear();
       try {
-        expect((await dispatchLevel(workingDispatchPlan)).enqueued).toHaveLength(1);
+        const { h, enqueued } = await dispatchLevel(workingDispatchPlan);
+        expect(enqueued).toHaveLength(1);
+        expect(h.events).toContainEqual(
+          expect.objectContaining({
+            eventType: 'invocation.purpose',
+            payload: expect.objectContaining({
+              role: 'dag_coder',
+              issueId: 'issue1',
+              cliName: 'codex',
+            }),
+          }),
+        );
         expect(beginFixTestCapture).not.toHaveBeenCalled();
       } finally {
         observeSwitch.enabled = true;

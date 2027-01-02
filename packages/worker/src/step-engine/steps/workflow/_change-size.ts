@@ -1,3 +1,5 @@
+import { INVOCATION_PURPOSE_EVENT } from '@haive/shared/constants';
+import { snapshotWriters } from '../../delivery-writers.js';
 import {
   unknownDelivery,
   type DeliveredSize,
@@ -5,7 +7,7 @@ import {
 } from '@haive/shared/delivered-size';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { createHash } from 'node:crypto';
-import { and, eq, isNotNull } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, lte, count, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
 import {
   readFileNoFollow,
@@ -365,37 +367,54 @@ export async function recordChangeSize(
   }
 }
 
-/** The diff is never split between models: every started run of the task's steps is listed,
- * superseded and failed ones too, since Retry does not revert what they wrote. */
-async function deliveredWriters(ctx: StepContext) {
+/** Freeze only ids and identity, never prompts/configuration. Purpose survives provider deletion. */
+async function deliveredWriters(ctx: StepContext, through: Date) {
   const rows = await ctx.db
     .select({
+      invocationId: schema.cliInvocations.id,
+      taskStepId: schema.taskSteps.id,
       stepId: schema.taskSteps.stepId,
-      provider: schema.cliProviders.name,
+      generation: schema.taskSteps.rerunGeneration,
+      round: schema.taskSteps.round,
       identity: schema.cliInvocations.modelIdentity,
-      supersededAt: schema.cliInvocations.supersededAt,
+      purpose: schema.taskEvents.payload,
     })
     .from(schema.cliInvocations)
     .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
-    .leftJoin(schema.cliProviders, eq(schema.cliInvocations.cliProviderId, schema.cliProviders.id))
+    .leftJoin(
+      schema.taskEvents,
+      and(
+        sql`${schema.taskEvents.payload}->>'invocationId' = ${schema.cliInvocations.id}::text`,
+        eq(schema.taskEvents.taskId, schema.cliInvocations.taskId),
+        eq(schema.taskEvents.eventType, INVOCATION_PURPOSE_EVENT),
+      ),
+    )
     .where(
-      and(eq(schema.cliInvocations.taskId, ctx.taskId), isNotNull(schema.cliInvocations.startedAt)),
+      and(
+        eq(schema.cliInvocations.taskId, ctx.taskId),
+        isNotNull(schema.cliInvocations.startedAt),
+        lte(schema.cliInvocations.startedAt, through),
+        isNull(schema.cliInvocations.summaryForStepId),
+      ),
+    )
+    .orderBy(schema.cliInvocations.id);
+  const result = snapshotWriters(rows);
+  const [rounds] = await ctx.db
+    .select({ count: count() })
+    .from(schema.taskEvents)
+    .where(
+      and(
+        eq(schema.taskEvents.taskId, ctx.taskId),
+        eq(schema.taskEvents.eventType, 'fix_loop.started'),
+        lte(schema.taskEvents.createdAt, through),
+      ),
     );
-  const writers = new Map<string, Record<string, unknown> & { count: number }>();
-  for (const row of rows) {
-    const writer = {
-      stepId: row.stepId,
-      provider: row.provider,
-      requested: row.identity?.requested ?? null,
-      served: row.identity?.served ?? null,
-      superseded: row.supersededAt !== null,
-    };
-    const key = JSON.stringify(writer);
-    const seen = writers.get(key);
-    if (seen) seen.count++;
-    else writers.set(key, { ...writer, count: 1 });
-  }
-  return [...writers.values()];
+  // Missing purpose marks a legacy or incompletely captured lifecycle; zero is legitimate
+  // for a classified lifecycle, never inferred from currentRound.
+  return {
+    ...result,
+    outerFixRounds: result.attribution === 'unclassified' ? null : Number(rounds?.count ?? 0),
+  };
 }
 
 /** Stops waiting at the deadline; the work itself runs on and its late failure is dropped. */
@@ -547,7 +566,7 @@ export async function recordDeliveredSize(
   }
   if (!deadline.aborted) {
     try {
-      value.writers = await inTime(deliveredWriters(ctx), deadline);
+      Object.assign(value, await inTime(deliveredWriters(ctx, new Date()), deadline));
     } catch (err) {
       ctx.throwIfCancelled();
       ctx.logger.warn(safeErrorDetails(err), 'Delivered size writers unavailable');

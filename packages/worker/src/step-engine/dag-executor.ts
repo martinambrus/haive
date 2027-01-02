@@ -1,3 +1,4 @@
+import { recordInvocationPurpose } from './delivery-writers.js';
 import { TaskCancelledError } from '@haive/shared/step';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
 import { ToolOutputError, withToolOutput } from '../tool-output-error.js';
@@ -1260,6 +1261,22 @@ async function dispatchMergeFixAgent(
     if (isUniqueViolation(err)) return { kind: 'already_live' };
     throw err;
   }
+  await recordInvocationPurpose(
+    db,
+    params.taskId,
+    {
+      invocationId: invId,
+      taskStepId: current.id,
+      stepId: stepDef.metadata.id,
+      generation: current.rerunGeneration ?? 0,
+      round: current.round,
+      issueId: issue.id,
+      role: 'dag_merge_fixer',
+      providerId: plan.providerId,
+      cliName: plan.providerName,
+    },
+    logger,
+  );
   await onInserted(invId);
   try {
     if (TAMPER_OBSERVE_ENABLED)
@@ -1883,6 +1900,22 @@ async function spawnReviewAgent(
     prompt: plan.effectivePrompt ?? fullPrompt,
     truncationRetry: afterTruncation,
   });
+  await recordInvocationPurpose(
+    ra.db,
+    ra.taskId,
+    {
+      invocationId: invId,
+      taskStepId: ra.current.id,
+      stepId: ra.stepDef.metadata.id,
+      generation: ra.current.rerunGeneration ?? 0,
+      round: ra.current.round,
+      issueId: issue.id,
+      role: role === 'coder' ? 'dag_coder_repair' : 'read_only',
+      providerId: plan.providerId,
+      cliName: plan.providerName,
+    },
+    logger,
+  );
   await ra.db.transaction(async (tx) => {
     // Step first, as a Retry takes it before the DAG rows: one that reset the step meanwhile rolls
     // the claim back.
@@ -3202,6 +3235,22 @@ async function spawnReplanner(
     if (isUniqueViolation(err)) return true; // a replanner is already in flight
     throw err;
   }
+  await recordInvocationPurpose(
+    ea.db,
+    ea.taskId,
+    {
+      invocationId: invId,
+      taskStepId: ea.current.id,
+      stepId: ea.stepDef.metadata.id,
+      generation: ea.current.rerunGeneration ?? 0,
+      round: ea.current.round,
+      issueId: null,
+      role: 'read_only',
+      providerId: plan.providerId,
+      cliName: plan.providerName,
+    },
+    logger,
+  );
   await enqueueReservedInvocation(ea.db, ea.deps, {
     invocationId: invId,
     taskId: ea.taskId,
@@ -4073,6 +4122,22 @@ export async function resolveDagPhase(
               })
               .where(eq(schema.taskDagLevels.id, curLevel.id));
           },
+        );
+        await recordInvocationPurpose(
+          db,
+          params.taskId,
+          {
+            invocationId: invId,
+            taskStepId: current.id,
+            stepId: stepDef.metadata.id,
+            generation: current.rerunGeneration ?? 0,
+            round: current.round,
+            issueId: issue.id,
+            role: 'dag_coder',
+            providerId: planDispatch.providerId,
+            cliName: planDispatch.providerName,
+          },
+          logger,
         );
         // Atomic claim: only the pass that flips pending→running owns the issue;
         // a concurrent re-entry that lost the race voids its orphan invocation.

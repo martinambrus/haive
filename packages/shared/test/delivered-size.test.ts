@@ -37,3 +37,14 @@ it('retains a gap-only manifest and tree identities without a numeric result', (
   expect(deliveredSizeSchema.parse(value).measurement).toEqual(value.measurement);
   expect(deliveredSizeSchema.parse(value).measurement.result).toBeUndefined();
 });
+
+it('reads legacy writer records conservatively as unclassified', () => {
+  const value = unknownDelivery({ taskId: 't', taskStepId: 's', generation: 0, round: 0 });
+  const parsed = deliveredSizeSchema.parse({
+    ...value,
+    writers: [{ provider: 'codex', served: 'm' }],
+  });
+  expect(parsed.writers?.[0]?.role).toBe('unclassified');
+  expect(parsed.attribution).toBe('unclassified');
+  expect(parsed.outerFixRounds).toBeNull();
+});

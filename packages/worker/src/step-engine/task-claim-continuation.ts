@@ -1,3 +1,4 @@
+import { recordInvocationPurpose } from './delivery-writers.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
@@ -785,6 +786,22 @@ export async function advanceClaimContinuation(
                 reservation.dispatchPlan!,
               )
           : undefined,
+      );
+      await recordInvocationPurpose(
+        ctx.db,
+        ctx.taskId,
+        {
+          invocationId,
+          taskStepId: ctx.taskStepId,
+          stepId: params.stepDef.metadata.id,
+          generation: current.rerunGeneration ?? 0,
+          round: current.round,
+          issueId: null,
+          role: 'read_only',
+          providerId: reservation.providerId,
+          cliName: reservation.dispatchPlan?.providerName ?? null,
+        },
+        ctx.logger,
       );
       state = journal!;
       await seams.cut?.('reservation');

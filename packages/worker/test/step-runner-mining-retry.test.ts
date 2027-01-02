@@ -1,3 +1,4 @@
+import * as deliveryWriters from '../src/step-engine/delivery-writers.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
 vi.mock('../src/step-engine/steps/workflow/_check-tamper.js', async (original) => ({
   ...(await original<object>()),
@@ -337,6 +338,7 @@ function makeMockDb(state: MockState): Database {
             Promise.resolve(commit()).then(res, rej),
           returning: async () => commit(),
           onConflictDoNothing: () => ({
+            then: (resolve: (v: unknown) => unknown) => Promise.resolve(commit()).then(resolve),
             returning: async () =>
               state.miningInsertConflicts && tableName === 'task_step_agent_minings'
                 ? []
@@ -3049,7 +3051,7 @@ describe('a fan-out reserved before any agent is sent', () => {
     await run(makeMockDb(state), waveStep([], ['refute-a', 'refute-b', 'refute-c']), enqueued);
 
     expect(state.miningInsertTransactions).toEqual([1]);
-    expect(state.inserts.map((i) => i.table)).toEqual([
+    expect(state.inserts.filter((i) => i.table !== 'task_events').map((i) => i.table)).toEqual([
       'task_step_agent_minings',
       'task_step_agent_minings',
       'task_step_agent_minings',
@@ -4916,8 +4918,28 @@ describe('08e implementer dispatch and recovery', () => {
       expect(enqueued).toEqual([]);
     },
   );
+  it('retires the reserved invocation when purpose observation unexpectedly rejects', async () => {
+    const state = stateFor();
+    const enqueued: CliExecJobPayload[] = [];
+    const observer = vi
+      .spyOn(deliveryWriters, 'recordInvocationPurpose')
+      .mockRejectedValueOnce(new Error('observer rejected'));
+    try {
+      await run(makeMockDb(state), insightsTriageStep, enqueued);
+      const invocation = state.inserts.find((i) => i.table === 'cli_invocations')!.row;
+      expect(enqueued).toEqual([]);
+      expect(state.updates).toContainEqual(
+        expect.objectContaining({ table: 'cli_invocations', supersededAt: expect.any(Date) }),
+      );
+      const retirement = state.invocationUpdateLog!.find((u) => u.set.supersededAt);
+      expect(new PgDialect().sqlToQuery(retirement!.where as SQL).params).toContain(invocation.id);
+    } finally {
+      observer.mockRestore();
+    }
+  });
   it('records invocation and begins repair capture before enqueue, using the implementer CLI preference', async () => {
     const state = stateFor();
+    state.taskStepRow.round = 0;
     const db = makeMockDb(state);
     db.query.userStepCliRolePreferences.findFirst = vi.fn(async () => ({
       cliProviderId: 'prov-seat',
@@ -4936,6 +4958,24 @@ describe('08e implementer dispatch and recovery', () => {
       timeoutMs: 1800000,
       toolProfile: 'rag_only',
     });
+    expect(state.inserts).toContainEqual(
+      expect.objectContaining({
+        table: 'task_events',
+        row: expect.objectContaining({
+          eventType: 'invocation.purpose',
+          payload: expect.objectContaining({
+            invocationId: enqueued[0]!.invocationId,
+            taskStepId: state.taskStepRow.id,
+            stepId: '08e-insights-triage',
+            generation: 0,
+            round: 0,
+            role: 'repair',
+            providerId: 'prov-seat',
+            cliName: 'claude-code',
+          }),
+        }),
+      }),
+    );
     expect(insightJournal.recordInsightInvocation).toHaveBeenCalledWith(
       expect.anything(),
       `implementer-${batchId}`,
