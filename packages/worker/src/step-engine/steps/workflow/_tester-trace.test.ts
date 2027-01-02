@@ -20,17 +20,35 @@ describe('08a tester trace', () => {
       row,
       { ...row, result: ' ' },
       { ...row, target: 3 },
-      { ...row, screenshot: '../a' },
-      { ...row, screenshot: 'a\\b' },
-      { ...row, screenshot: 'a?secret' },
       { ...row, screenshot: false },
       { ...row, action: 'assert', extra: 'ignored' },
       row,
     );
-    expect(readTesterTrace(rows, { rows: 9 })).toEqual({
+    expect(readTesterTrace(rows, { rows: 6 })).toEqual({
       status: 'reported',
       rows: [row, { ...row, action: 'assert' }],
-      omitted: 8,
+      omitted: 5,
+    });
+  });
+
+  it.each([
+    [null, undefined],
+    ['', undefined],
+    ['  ', undefined],
+    ['.haive/screenshots/01-save.webp', row.screenshot],
+    ['/tmp/shots/01-save.webp', row.screenshot],
+    ['C:\\shots\\01-save.webp', row.screenshot],
+    ['shots/..', undefined],
+    ['shots/', undefined],
+    ['shots/a?secret', undefined],
+    ['shots/a?redirect=/secret', undefined],
+    ['shots/a\nb', undefined],
+  ])('keeps the action with screenshot %j', (screenshot, expected) => {
+    const { action, target, result } = row;
+    expect(readTesterTrace(report({ ...row, screenshot }))).toStrictEqual({
+      status: 'reported',
+      rows: [{ action, target, result, ...(expected ? { screenshot: expected } : {}) }],
+      omitted: 0,
     });
   });
 

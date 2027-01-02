@@ -18,7 +18,11 @@ const traceRow = z.object({
   action: z.string(),
   target: z.string(),
   result: z.string(),
-  screenshot: z.string().optional(),
+  screenshot: z
+    .string()
+    .nullable()
+    .transform((value) => value ?? undefined)
+    .optional(),
 });
 type TraceRow = z.infer<typeof traceRow>;
 
@@ -33,7 +37,7 @@ function readRow(value: unknown, limits: Limits): TraceRow | null {
   if (!parsed.success) return null;
   const raw = parsed.data;
   // Reject oversized input whole so no unscanned prefix can survive clipping.
-  if (Object.values(raw).some((text) => text && text.length > limits.bytes)) return null;
+  if ([raw.action, raw.target, raw.result].some((text) => text.length > limits.bytes)) return null;
   const label = (text: string, width: number) => {
     const safe = collapseToLine(redactCredentialText(text.toWellFormed()));
     return Array.from(safe).slice(0, width).join('').trim();
@@ -42,12 +46,16 @@ function readRow(value: unknown, limits: Limits): TraceRow | null {
   const target = label(raw.target, limits.target);
   const result = label(raw.result, limits.result);
   if (!action || !target || !result) return null;
-  if (raw.screenshot === undefined) return { action, target, result };
-  // A reported reference is a basename, never a path for the gallery to resolve.
-  if (/[\\/:?#\p{Cc}\u2028\u2029]/u.test(raw.screenshot)) return null;
-  const screenshot = label(raw.screenshot, limits.screenshot);
-  if (!screenshot || screenshot === '.' || screenshot === '..') return null;
-  return { action, target, result, screenshot };
+  const row = { action, target, result };
+  const path = raw.screenshot;
+  // Only the basename is a display label. A query or fragment can itself
+  // contain slashes, so reject it before choosing the last component.
+  if (!path || path.length > limits.bytes || /[?#\p{Cc}\u2028\u2029]/u.test(path)) return row;
+  const basename = path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+  if (basename.includes(':')) return row;
+  const screenshot = label(basename, limits.screenshot);
+  if (!screenshot || screenshot === '.' || screenshot === '..') return row;
+  return { ...row, screenshot };
 }
 
 function normalizeTrace(input: unknown[], limits: Limits, omitted = 0): TesterTrace {
