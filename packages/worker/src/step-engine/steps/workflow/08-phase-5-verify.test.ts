@@ -802,6 +802,25 @@ describe('phase5VerifyStep.apply', () => {
     },
   );
 
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'refuses a DDEV host interruption after the 08 summary (%j)',
+    async (interruption) => {
+      ddevExec.mockResolvedValueOnce({
+        exitCode: 1,
+        ...interruption,
+        output: 'F 1 / 1 (100%)\n1) PriceTest::testPrice\nTests: 1, Assertions: 1, Failures: 1.',
+      });
+      const out = await runApply({ test: PHPUNIT }, { runTest: true });
+      expect(out).toMatchObject({
+        passed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/timed out|signal/i) },
+        ],
+      });
+      expect(slotExecs()).toHaveLength(1);
+    },
+  );
+
   it('quotes the PHPUnit regex for a raw DDEV rerun in 08', async () => {
     ddevExec
       .mockResolvedValueOnce({

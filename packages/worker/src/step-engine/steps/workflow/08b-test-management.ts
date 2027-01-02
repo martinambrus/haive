@@ -30,6 +30,8 @@ import {
   KILLED_EXIT,
   killedNote,
   missingNodeDeps,
+  commandPassed,
+  type CommandExit,
 } from './_node-deps.js';
 import {
   runnerHandleForTask,
@@ -793,7 +795,7 @@ async function runGroup(
   const notRun = run.notRun !== undefined || killed;
   const result: TestRunResult = {
     ran: !notRun,
-    passed: !notRun && run.exitCode === 0,
+    passed: !notRun && commandPassed(run),
     command: run.command,
     output: run.output,
   };
@@ -871,7 +873,7 @@ async function runGroup(
       );
       return {
         ran: again.notRun === undefined,
-        passed: again.exitCode === 0,
+        passed: commandPassed(again),
         output: again.raw ?? again.output,
       };
     },
@@ -880,6 +882,8 @@ async function runGroup(
       command: run.command,
       checkTree,
       exitCode: run.exitCode,
+      timedOut: run.timedOut,
+      signal: run.signal,
       playwrightFilter: () => playwrightLastFailed(d.workspacePath, cmd.cwd),
     },
   );
@@ -1118,7 +1122,7 @@ async function runTestCommand(
   cmd: TestCommand,
   timeoutMs: number,
   onLine?: (line: string) => void,
-): Promise<{ exitCode: number; command: string; output: string; raw?: string; notRun?: string }> {
+): Promise<CommandExit & { command: string; output: string; raw?: string; notRun?: string }> {
   if (cmd.kind === 'ddev') {
     // Quoted for the runner's bash -lc; filterTestFiles keeps paths plain for ddev exec's re-read.
     const quoted = cmd.args.map(shellQuote).join(' ');
@@ -1128,6 +1132,8 @@ async function runTestCommand(
     const res = await ddevExec(handle, quoted, { timeoutMs, ...(onLine ? { onLine } : {}) });
     return {
       exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      signal: res.signal,
       command: shownCommand(cmd),
       raw: res.output,
       output: res.output.slice(-4000),

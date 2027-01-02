@@ -37,6 +37,7 @@ import {
   slotNeedsNode,
   type SlotCommand,
   type SlotRun,
+  commandPassed,
 } from './_node-deps.js';
 import { RuntimeSlotAbortedError } from '../../../sandbox/runtime-admission.js';
 import {
@@ -595,16 +596,16 @@ async function runSlotRaw(
   cmd: SlotCommand,
   ctx: StepContext,
   handle: DdevRunnerHandle | null,
-): Promise<{ check: CheckResult; exitCode: number; raw: string }> {
+): Promise<{ check: CheckResult; run: SlotRun }> {
   const run = await declaredNotRunnable(cmd, slot, await execSlot(cmd, ctx, handle), ctx, handle);
   const check = {
     ran: run.ran,
-    passed: run.ran && run.exitCode === 0,
+    passed: run.ran && commandPassed(run),
     command: cmd.label,
     output: run.output,
     ...(run.ran ? {} : { note: run.note ?? `DDEV runner unavailable — ${slot} not run` }),
   };
-  return { check, exitCode: run.exitCode, raw: run.raw };
+  return { check, run };
 }
 
 /** The primary framework detected by 08b can belong to a different package.
@@ -614,8 +615,7 @@ async function rerunTestSlot(
   workspace: string,
   cmd: SlotCommand,
   handle: DdevRunnerHandle | null,
-  raw: string,
-  exitCode: number,
+  run: SlotRun,
   checkTree: Awaited<ReturnType<typeof captureTestTree>>,
 ): Promise<TestRerun> {
   const declared = cmd.source === 'declared';
@@ -637,7 +637,7 @@ async function rerunTestSlot(
   }
   return rerunFailures(
     framework,
-    raw,
+    run.raw,
     async ({ args }) => {
       const extra = manager === 'npm' || composer ? ['--', ...args] : args;
       let filtered = { ...cmd, argv: [...cmd.argv, ...extra] };
@@ -656,9 +656,16 @@ async function rerunTestSlot(
         filtered.argv = ['exec', '--raw', '--', ...[...program, ...extra].map(shellQuote)];
       }
       const again = await execSlot(filtered, ctx, handle);
-      return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
+      return { ran: again.ran, passed: commandPassed(again), output: again.raw };
     },
-    { command, checkTree, exitCode, playwrightFilter: () => playwrightLastFailed(workspace) },
+    {
+      command,
+      checkTree,
+      exitCode: run.exitCode,
+      timedOut: run.timedOut,
+      signal: run.signal,
+      playwrightFilter: () => playwrightLastFailed(workspace),
+    },
   );
 }
 
@@ -1111,20 +1118,11 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
             const stopped = blocked(testCmd);
             if (stopped) return stopped;
             const checkTree = await captureTestTree(ctx);
-            const testRun = await runSlotRaw('test', testCmd, ctx, ddevHandle);
-            const check = testRun.check;
+            const { check, run } = await runSlotRaw('test', testCmd, ctx, ddevHandle);
             testEnvBlocker =
-              check.ran && !check.passed ? classifyTestEnvFailure(envFramework, testRun.raw) : null;
+              check.ran && !check.passed ? classifyTestEnvFailure(envFramework, run.raw) : null;
             if (check.ran && !check.passed && !testEnvBlocker) {
-              rerun = await rerunTestSlot(
-                ctx,
-                workspacePath,
-                testCmd,
-                ddevHandle,
-                testRun.raw,
-                testRun.exitCode,
-                checkTree,
-              );
+              rerun = await rerunTestSlot(ctx, workspacePath, testCmd, ddevHandle, run, checkTree);
               if (rerun.classification === 'flaky')
                 return { ...check, passed: true, output: rerun.rerunOutput };
             }

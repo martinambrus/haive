@@ -459,6 +459,27 @@ describe('08b: the not-run note shows data as literal markdown', () => {
 });
 
 describe('failure rerun in a selective group', () => {
+  it.each([{ timedOut: true }, { signal: 'SIGKILL' }])(
+    'refuses a DDEV host interruption after the 08b summary (%j)',
+    async (interruption) => {
+      await put('jest.config.js');
+      m.ddevExec.mockResolvedValueOnce({
+        exitCode: 1,
+        ...interruption,
+        output:
+          'FAIL a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests: 1 failed, 1 total',
+      });
+      const out = await apply(['a.test.js'], { ddev: true });
+      expect(out).toMatchObject({
+        testsPassed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/timed out|signal/i) },
+        ],
+      });
+      expect(m.ddevExec).toHaveBeenCalledOnce();
+    },
+  );
+
   it('quotes a Jest title for a raw DDEV rerun in 08b', async () => {
     await put('jest.config.js');
     m.ddevExec

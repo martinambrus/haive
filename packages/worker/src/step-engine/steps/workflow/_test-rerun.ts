@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import type { StepContext } from '../../step-definition.js';
 import { readValidationSnapshot, validationSnapshotDigest } from './_validation-snapshot.js';
+import type { CommandExit } from './_node-deps.js';
 import type { TestFramework } from './08b-test-management.js';
 import { checkOutputExcerpt } from './_fix-loop.js';
 
@@ -230,13 +231,14 @@ export async function rerunFailures(
     checkTree,
     playwrightFilter,
     exitCode = 1,
+    timedOut,
+    signal,
     files,
     limits = RERUN_LIMITS,
     command = '',
-  }: {
+  }: Partial<CommandExit> & {
     checkTree: () => Promise<string | null>;
     playwrightFilter?: () => Promise<boolean>;
-    exitCode?: number;
     files?: string[];
     limits?: typeof RERUN_LIMITS;
     command?: string;
@@ -249,6 +251,8 @@ export async function rerunFailures(
     classification: 'inconclusive',
     reason,
   });
+  if (timedOut) return inconclusive('The test process timed out on the host.');
+  if (signal) return inconclusive('The test process ended on a signal.');
   if (/Property failed after|Counterexample:|Falsifying example|minimal failing input/i.test(text))
     return inconclusive('A filtered rerun may not replay the property test counterexample.');
   if (

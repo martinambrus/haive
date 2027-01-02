@@ -50,9 +50,18 @@ function markedPmGuard(marker: string): string {
   );
 }
 
-export interface SlotRun {
-  ran: boolean;
+export interface CommandExit {
   exitCode: number;
+  timedOut?: boolean;
+  signal?: NodeJS.Signals;
+}
+
+export function commandPassed(run: CommandExit): boolean {
+  return run.exitCode === 0 && !run.timedOut && !run.signal;
+}
+
+export interface SlotRun extends CommandExit {
+  ran: boolean;
   output: string;
   /** Why a command did not run. */
   note?: string;
@@ -122,6 +131,8 @@ export async function execSlot(
     return {
       ran: true,
       exitCode: res.exitCode,
+      timedOut: res.timedOut,
+      signal: res.signal,
       output: checkOutputExcerpt(res.output),
       raw: res.output,
     };
