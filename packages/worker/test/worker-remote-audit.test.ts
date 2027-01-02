@@ -9,7 +9,7 @@ import { gate4PushStep } from '../src/step-engine/steps/workflow/11a-gate-4-push
 
 const h = vi.hoisted(() => ({
   origin: null as string | null,
-  withheld: false,
+  read: vi.fn(),
   warn: vi.fn(),
   trace: [] as string[],
   push: vi.fn(async () => {}),
@@ -17,12 +17,12 @@ const h = vi.hoisted(() => ({
   git: vi.fn(),
   credential: vi.fn(async () => ({ argv: [], env: {}, secret: '' })),
 }));
+vi.mock('../src/repo/git-exec.js', async (original) => ({
+  ...(await original<typeof import('../src/repo/git-exec.js')>()),
+  gitRun: h.read,
+}));
 vi.mock('../src/repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../src/repo/git-push.js')>()),
-  getOriginUrl: vi.fn(async (_cwd, options) => {
-    if (h.withheld) options?.onWithheld?.();
-    return h.origin;
-  }),
   buildCredentialHelper: h.credential,
   ensureOrigin: h.ensure,
   gitRun: h.git,
@@ -36,7 +36,11 @@ const CREDENTIAL = '00000000-0000-4000-8000-000000000005';
 const URL = 'https://example.com/repo.git';
 beforeEach(() => {
   vi.clearAllMocks();
-  h.withheld = false;
+  h.read.mockReset().mockImplementation(async () => ({
+    code: h.origin === null ? 2 : 0,
+    stdout: h.origin ?? '',
+    stderr: '',
+  }));
   h.origin = null;
   h.trace = [];
   h.ensure.mockImplementation(
@@ -403,9 +407,10 @@ describe('Fix-1 approval and lock controls', () => {
   it('refuses an origin changed after the form without persisting or using credentials', async () => {
     const s = setup();
     h.origin = 'https://changed.example/repo.git';
-    await expect(s.apply(true, URL, CREDENTIAL, URL)).rejects.toThrow(
-      /origin changed since the form.*retry/i,
-    );
+    expect(await s.apply(true, URL, CREDENTIAL, URL)).toMatchObject({
+      pushed: false,
+      message: expect.stringMatching(/does not match.*Retry.*current values/),
+    });
     expect(s.repo()).toMatchObject({ remoteUrl: null, credentialsSecretId: null });
     expect(s.audits()).toEqual([]);
     expect(h.credential).not.toHaveBeenCalled();
@@ -522,8 +527,7 @@ describe('gate 4 saved-value submissions', () => {
     async (path) => {
       const s = setup();
       const prefix = 'x' + randomBytes(12).toString('hex');
-      h.origin = `https://${prefix}${path}`;
-      h.withheld = true;
+      h.origin = `https://${prefix}${path || `?${randomBytes(8).toString('hex')}@${prefix}`}`;
       const result = await s.apply(true, URL, CREDENTIAL, h.origin, {
         formValues: { push: true, credentialId: CREDENTIAL },
       });
@@ -552,9 +556,10 @@ describe('gate 4 saved-value submissions', () => {
       formValues: snapshot.formValues,
     });
     h.origin = URL;
-    await expect(s.apply(true, URL, CREDENTIAL, approved, snapshot)).rejects.toThrow(
-      'Origin changed',
-    );
+    expect(await s.apply(true, URL, CREDENTIAL, approved, snapshot)).toMatchObject({
+      pushed: false,
+      message: expect.stringMatching(/does not match.*Retry.*current values/),
+    });
     expect(h.push).not.toHaveBeenCalled();
 
     h.origin = approved;
@@ -593,8 +598,84 @@ describe('gate 4 saved-value submissions', () => {
     });
     expect(result.pushed).toBe(true);
     expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ credentialId: CREDENTIAL }));
+    expect(h.trace).toEqual([]);
     expect(s.audits()).toEqual([]);
   });
+
+  it.each([
+    { atLock: false, change: 'cleared' },
+    { atLock: false, change: 'replaced' },
+    { atLock: true, change: 'cleared' },
+    { atLock: true, change: 'replaced' },
+  ])(
+    'refuses a $change credential on a now-bound push (atLock=$atLock) until fresh approval',
+    async ({ atLock, change }) => {
+      // Change remote can add the missing origin before apply, or fill the missing
+      // repository remote while the worker waits for the row lock.
+      const savedRemoteUrl = atLock ? null : URL;
+      const credentialsSecretId = change === 'cleared' ? null : randomBytes(16).toString('hex');
+      const relink = () =>
+        s.fake.patch(schema.repositories, REPO, { remoteUrl: URL, credentialsSecretId });
+      const s = setup(savedRemoteUrl, false, false, atLock ? relink : undefined);
+      s.fake.patch(schema.repositories, REPO, { credentialsSecretId: CREDENTIAL });
+      const detected = {
+        hasGit: true,
+        workspacePath: '/unused',
+        branch: 'main',
+        hasOrigin: atLock,
+        originUrl: atLock ? URL : null,
+        recentCommits: '',
+        repositoryId: REPO,
+        savedRemoteUrl,
+        boundCredentialId: CREDENTIAL,
+        credentials: [{ id: CREDENTIAL, label: 'Saved token', host: 'example.com' }],
+      };
+      const form = gate4PushStep.form!({} as StepContext, detected, undefined)!;
+      const submitted = validateFormValues(form, { push: true });
+      if (!submitted.success) throw new Error('Expected the note-only form to validate');
+      h.origin = URL;
+      if (!atLock) relink();
+      const result = await s.apply(atLock, URL, CREDENTIAL, detected.originUrl, {
+        detected,
+        formValues: submitted.data,
+      });
+      expect(result).toMatchObject({
+        pushed: false,
+        remote: null,
+        message: expect.stringMatching(/credential does not match.*Retry.*current values/),
+      });
+      expect(h.push).not.toHaveBeenCalled();
+      expect(h.credential).not.toHaveBeenCalled();
+      expect(h.ensure).not.toHaveBeenCalled();
+      expect(h.trace.includes('lock no key update')).toBe(atLock);
+
+      // On Retry the refreshed form offers a one-off credential choice.
+      const fresh = {
+        ...detected,
+        hasOrigin: true,
+        originUrl: URL,
+        savedRemoteUrl: URL,
+        boundCredentialId: credentialsSecretId,
+      };
+      const retry = validateFormValues(gate4PushStep.form!({} as StepContext, fresh, undefined)!, {
+        push: true,
+        credentialId: CREDENTIAL,
+      });
+      if (!retry.success) throw new Error('Expected the fresh credential choice to validate');
+      const pushed = await s.apply(true, URL, CREDENTIAL, URL, {
+        detected: fresh,
+        formValues: retry.data,
+      });
+      expect(pushed.pushed).toBe(true);
+      expect(h.push).toHaveBeenCalledOnce();
+      expect(h.push).toHaveBeenCalledWith(
+        expect.objectContaining({ credentialId: CREDENTIAL, remoteUrl: URL }),
+      );
+      expect(s.repo()).toMatchObject({ remoteUrl: URL, credentialsSecretId });
+      expect(s.audits()).toEqual([]);
+      expect(h.trace).not.toContain('row update');
+    },
+  );
 
   it('does not replace a saved credential while repairing an empty remote slot with an existing origin', async () => {
     const s = setup();
@@ -613,7 +694,205 @@ describe('gate 4 saved-value submissions', () => {
   });
 });
 
+describe.each([false, true])('gate 4 destination approval (atLock=%s)', (atLock) => {
+  it.each([
+    { source: 'note', change: 'relink' },
+    { source: 'note', change: 'terminal' },
+    { source: 'note', change: 'row only' },
+    { source: 'typed', change: 'relink' },
+    { source: 'typed', change: 'row only' },
+    { source: 'checkbox', change: 'relink' },
+    { source: 'checkbox', change: 'terminal' },
+  ])('refuses a different destination ($source, $change)', async ({ source, change }) => {
+    const host = `x${randomBytes(8).toString('hex')}.test`;
+    const remote = () => `https://${host}/${randomBytes(8).toString('hex')}.git`;
+    const approved = remote();
+    const other = remote();
+    const credentialId = randomBytes(16).toString('hex');
+    const hasOrigin = source === 'checkbox';
+    const detected = {
+      hasGit: true,
+      workspacePath: '/unused',
+      branch: 'main',
+      hasOrigin,
+      originUrl: hasOrigin ? approved : null,
+      recentCommits: '',
+      repositoryId: REPO,
+      savedRemoteUrl: source === 'typed' ? null : approved,
+      boundCredentialId: credentialId,
+      credentials: [{ id: credentialId, label: 'Saved token', host }],
+    };
+    const form = gate4PushStep.form!({} as StepContext, detected, undefined)!;
+    const submitted = validateFormValues(form, {
+      push: true,
+      ...(source === 'typed' ? { remoteUrl: approved } : {}),
+      ...(hasOrigin ? { credentialId } : {}),
+    });
+    if (!submitted.success) throw new Error('Expected the push form to validate');
+
+    // An empty first read forces the locked path. Change Git only at the lock
+    // so comparing the worker's first Git read a second time would miss it.
+    const saved = change === 'terminal' ? approved : other;
+    const live = change === 'row only' ? approved : other;
+    const bind = () => {
+      s.fake.patch(schema.repositories, REPO, { remoteUrl: saved });
+      h.origin = live;
+    };
+    const s = setup(null, false, false, atLock ? bind : undefined);
+    s.fake.patch(schema.repositories, REPO, { credentialsSecretId: credentialId });
+    h.origin = approved;
+    if (!atLock) bind();
+    const result = await s.apply(hasOrigin, approved, credentialId, detected.originUrl, {
+      detected,
+      formValues: submitted.data,
+    });
+    expect(result.pushed).toBe(false);
+    expect(result.message).toMatch(/does not match.*Retry.*current values/);
+    expect(h.trace.includes('lock no key update')).toBe(atLock);
+    expect(h.trace).not.toContain('row update');
+    expect(s.audits()).toEqual([]);
+    expect(s.repo()).toMatchObject({ remoteUrl: saved, credentialsSecretId: credentialId });
+    expect(h.origin).toBe(live);
+    expect(h.ensure).not.toHaveBeenCalled();
+    expect(h.credential).not.toHaveBeenCalled();
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
+  it('accepts a legacy spelling of the approved remote without rewriting it', async () => {
+    const approved = `https://x${randomBytes(8).toString('hex')}.test/repo.git`;
+    const legacy = `${approved}#${randomBytes(8).toString('hex')}`;
+    const credentialId = randomBytes(16).toString('hex');
+    const bind = () => s.fake.patch(schema.repositories, REPO, { remoteUrl: legacy });
+    const s = setup(atLock ? null : legacy, false, false, atLock ? bind : undefined);
+    s.fake.patch(schema.repositories, REPO, { credentialsSecretId: credentialId });
+    h.origin = approved;
+    const result = await s.apply(false, approved, credentialId, null, {
+      detected: {
+        savedRemoteUrl: approved,
+        savedRemoteBinding: legacy,
+        boundCredentialId: credentialId,
+      },
+      formValues: { push: true },
+    });
+    expect(result.pushed).toBe(true);
+    expect(h.push).toHaveBeenCalledWith(
+      expect.objectContaining({ remoteUrl: approved, credentialId }),
+    );
+    expect(h.trace.includes('lock no key update')).toBe(atLock);
+    expect(h.trace).not.toContain('row update');
+    expect(s.repo().remoteUrl).toBe(legacy);
+    expect(s.audits()).toEqual([]);
+  });
+});
+
+describe.each(['bound', 'bound at lock', 'repair at lock'])(
+  'gate 4 effective URLs (%s)',
+  (route) => {
+    it.each([
+      { change: 'different pushurl', push: false },
+      { change: 'second url', push: false },
+      { change: 'matching pushurl with a fragment', push: true },
+    ])('$change', async ({ change, push }) => {
+      const host = `x${randomBytes(8).toString('hex')}.test`;
+      const remote = () => `https://${host}/${randomBytes(8).toString('hex')}.git`;
+      const approved = remote();
+      const alternative = push ? `${approved}#${randomBytes(8).toString('hex')}` : remote();
+      const credentialId = randomBytes(16).toString('hex');
+      const atLock = route !== 'bound';
+      // A change at the lock must be invisible to the initial Git read.
+      const configure = () => {
+        if (route === 'bound at lock')
+          s.fake.patch(schema.repositories, REPO, { remoteUrl: approved });
+        h.read.mockImplementation(async (_cwd, args: string[]) => ({
+          code: 0,
+          stdout:
+            change === 'second url'
+              ? `${approved}\n${alternative}\n`
+              : args.includes('--push')
+                ? alternative
+                : approved,
+          stderr: '',
+        }));
+      };
+      const s = setup(atLock ? null : approved, false, false, atLock ? configure : undefined);
+      h.origin = approved;
+      if (!atLock) configure();
+      const result = await s.apply(true, approved, credentialId, approved, {
+        formValues: { push: true, credentialId },
+        detected: { savedRemoteUrl: atLock ? null : approved },
+      });
+      expect(result.pushed).toBe(push);
+      expect(h.push).toHaveBeenCalledTimes(push ? 1 : 0);
+      expect(h.trace.includes('lock no key update')).toBe(atLock);
+      expect(h.read).toHaveBeenCalledTimes(atLock ? 4 : 2);
+      if (!push) expect(result.message).toMatch(/does not match.*Retry.*current values/);
+      if (!push || route !== 'repair at lock') {
+        expect(h.credential).not.toHaveBeenCalled();
+        expect(h.trace).not.toContain('row update');
+        expect(s.audits()).toEqual([]);
+      }
+    });
+  },
+);
+
+it('gate 4 effective URLs refuse a failed push URL read under the lock', async () => {
+  const approved = `https://x${randomBytes(8).toString('hex')}.test/${randomBytes(8).toString('hex')}`;
+  h.origin = approved;
+  const s = setup(null, false, false, () => {
+    s.fake.patch(schema.repositories, REPO, { remoteUrl: approved });
+    h.read.mockImplementation(async (_cwd, args: string[]) => ({
+      code: args.includes('--push') ? 128 : 0,
+      stdout: approved,
+      stderr: '',
+    }));
+  });
+  await expect(s.apply(true, approved, randomBytes(16).toString('hex'))).rejects.toThrow(
+    /git remote get-url origin failed/,
+  );
+  expect(h.trace).toContain('lock no key update');
+  expect(h.read.mock.calls.at(-1)?.[3]?.signal).toBeInstanceOf(AbortSignal);
+  expect(h.push).not.toHaveBeenCalled();
+  expect(h.credential).not.toHaveBeenCalled();
+  expect(s.audits()).toEqual([]);
+});
+
+it('gate 4 effective URLs reject a pushInsteadOf rewrite of a newly added origin', async () => {
+  const host = `x${randomBytes(8).toString('hex')}.test`;
+  const remote = () => `https://${host}/${randomBytes(8).toString('hex')}.git`;
+  const approved = remote();
+  const rewritten = remote();
+  const s = setup(null, false, false, () => {
+    h.read.mockImplementation(async (_cwd, args: string[]) => ({
+      code: h.origin === null ? 2 : 0,
+      stdout: args.includes('--push') ? rewritten : approved,
+      stderr: '',
+    }));
+  });
+  const result = await s.apply(false, approved, '');
+  expect(result.pushed).toBe(false);
+  expect(result.message).toMatch(/does not match.*Retry.*current values/);
+  expect(h.push).not.toHaveBeenCalled();
+  expect(h.origin).toBeNull();
+  expect(s.repo().remoteUrl).toBeNull();
+  expect(s.audits()).toEqual([]);
+});
+
 describe('gate 4 snapshot fallbacks never refill cleared slots', () => {
+  it('asks for fresh approval if the saved note was cleared and its origin appeared', async () => {
+    const approved = `https://x${randomBytes(8).toString('hex')}.test/repo.git`;
+    const s = setup();
+    h.origin = approved;
+    const result = await s.apply(false, approved, '', null, {
+      detected: { savedRemoteUrl: approved },
+      formValues: { push: true },
+    });
+    expect(result.pushed).toBe(false);
+    expect(result.message).toMatch(/does not match.*Retry.*current values/);
+    expect(s.repo().remoteUrl).toBeNull();
+    expect(s.audits()).toEqual([]);
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
   it.each([
     { field: 'remoteUrl', hasOrigin: false, clearAtLock: false },
     { field: 'remoteUrl', hasOrigin: false, clearAtLock: true },

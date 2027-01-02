@@ -9,6 +9,7 @@ import {
 import { insertAuditEvent, logAuditEvent, type AuditEvent } from '../../../audit.js';
 import type { FormSchema } from '@haive/shared';
 import {
+  gitRemoteIdentity,
   gitRemoteUrlSchema,
   gitTransportUrlSchema,
   hasAmbiguousGitUserinfo,
@@ -23,7 +24,7 @@ import {
   buildCredentialHelper,
   taskRemoteUrl,
   ensureOrigin,
-  getOriginUrl,
+  getOriginIdentities,
   originSnapshot,
   type OriginSnapshot,
   gitRun,
@@ -36,6 +37,13 @@ import { putBackProjections, warnStep } from '../../../project-state/branch-reve
 
 const MANUAL_CREDENTIAL_VALUE = '';
 
+type PushOrigin = Awaited<ReturnType<typeof getOriginIdentities>>;
+class AddedOriginMismatch extends Error {}
+
+function readPushOrigin(workspace: string) {
+  return boundedRemoteGit((signal) => getOriginIdentities(workspace, signal));
+}
+
 /** Establish the approved remote while the repository row and its audit move together. */
 async function persistPushOrigin(
   ctx: StepContext,
@@ -43,10 +51,11 @@ async function persistPushOrigin(
   workspace: string,
   remoteUrl: string,
   credentialId: string | undefined,
-  addOrigin: boolean,
-  snapshot: OriginSnapshot,
+  liveOrigin: PushOrigin,
+  snapshot: PushGateDetect,
   snapshotFallbacks: { remoteUrl: boolean; credentialId: boolean },
-): Promise<boolean> {
+): Promise<boolean | 'conflict'> {
+  const addOrigin = liveOrigin === null;
   // The common, already-bound push needs no repository write or row lock.
   const readStored = (db: Pick<StepContext['db'], 'select'>) =>
     db
@@ -60,9 +69,24 @@ async function persistPushOrigin(
       );
   const [initial] = await readStored(ctx.db);
   if (!initial) throw new Error('Repository no longer exists');
-  if (!addOrigin && initial.remoteUrl !== null) return true;
+  // The checkbox names the detected origin. When the form offered to add one,
+  // both the new origin and the new binding must match the note or typed address.
+  const approved = snapshot.hasOrigin ? snapshot.originUrl : remoteUrl;
+  const identity = approved ? gitRemoteIdentity(approved) : null;
+  const matchesDestination = (url: string | null) =>
+    url !== null && gitRemoteIdentity(url) === identity;
+  const matchesOrigin = (origin: PushOrigin) =>
+    origin?.identities.length === 1 && origin.identities[0] === identity;
+  const requireSavedRemote = snapshotFallbacks.remoteUrl || (!snapshot.hasOrigin && !addOrigin);
+  // Snapshot fallbacks mean use the saved value, never restore a cleared slot.
+  // Even a one-off push needs fresh approval if a value shown as a note changed.
+  const matchesSnapshot = (stored: typeof initial) =>
+    (!requireSavedRemote || matchesDestination(stored.remoteUrl)) &&
+    (!snapshotFallbacks.credentialId || stored.credentialsSecretId === credentialId);
+  if (!addOrigin && !matchesOrigin(liveOrigin)) return false;
+  if (!addOrigin && initial.remoteUrl !== null) return matchesSnapshot(initial);
 
-  let accepted = true;
+  let accepted: boolean | 'conflict' = true;
   let skippedBinding = false;
   let addedOrigin = false;
   let restoreFailure: Error | undefined;
@@ -107,40 +131,27 @@ async function persistPushOrigin(
         const [stored] = await readStored(tx).for('no key update');
         await tx.execute(sql.raw('SET LOCAL lock_timeout = DEFAULT'));
         if (!stored) throw new Error('Repository no longer exists');
+        if (!matchesSnapshot(stored)) return false;
+        const current = addOrigin ? null : await readPushOrigin(workspace);
+        if (!addOrigin && !matchesOrigin(current)) return false;
         // An existing binding makes this a one-off push. Only an empty row needs Retry repair.
-        if (!addOrigin && stored.remoteUrl !== null) return true;
-        // Snapshot fallbacks mean use the saved value, never restore a cleared slot.
-        // Require it to still exist and match; a changed binding needs fresh approval.
+        if (current && stored.remoteUrl !== null) return true;
         // Decide under the lock before credentials, audit, git or either saved slot.
         if (
-          (snapshotFallbacks.remoteUrl && stored.remoteUrl === null) ||
-          (snapshotFallbacks.credentialId && stored.credentialsSecretId === null) ||
           (stored.remoteUrl !== null && stored.remoteUrl !== remoteUrl) ||
           (credentialId &&
             stored.credentialsSecretId !== null &&
             stored.credentialsSecretId !== credentialId)
         )
-          return false;
+          return 'conflict' as const;
         let approvedUrl = remoteUrl;
         let withholdHost = snapshot.originWithheld || hasAmbiguousGitUserinfo(remoteUrl);
-        if (!addOrigin) {
-          let binding: string | undefined;
-          const current = await boundedRemoteGit((signal) =>
-            getOriginUrl(workspace, {
-              signal,
-              onWithheld: (identity) => {
-                binding = identity;
-                withholdHost = true;
-              },
-            }),
-          );
-          if (current === null)
-            throw new Error('Origin disappeared while this push was waiting; retry');
-          const parsed = gitTransportUrlSchema.safeParse(binding ?? current);
+        if (current) {
+          if (current.withheld) withholdHost = true;
+          const parsed = gitTransportUrlSchema.safeParse(current.identities[0]);
           if (!parsed.success) throw new Error('Origin is not a valid Git remote');
           const detected = gitTransportUrlSchema.safeParse(snapshot.originUrl);
-          if (!detected.success || parsed.data !== detected.data)
-            throw new Error('Origin changed since the form was shown; retry this step');
+          if (!detected.success) return false;
           approvedUrl = detected.data;
           // A checkout origin can still be used for this push. Its approval identity
           // may already have lost the suffix that made the original unsafe to save.
@@ -179,7 +190,7 @@ async function persistPushOrigin(
           await insertAuditEvent(tx, event);
         }
         try {
-          if (addOrigin)
+          if (addOrigin) {
             await boundedRemoteGit((signal) =>
               ensureOrigin(workspace, approvedUrl, {
                 addOnly: true,
@@ -189,6 +200,10 @@ async function persistPushOrigin(
                 },
               }),
             );
+            // Git can rewrite even a newly added URL. Roll back the audit and
+            // remove our origin before reporting stale approval.
+            if (!matchesOrigin(await readPushOrigin(workspace))) throw new AddedOriginMismatch();
+          }
           if (fields.length)
             await tx
               .update(schema.repositories)
@@ -206,6 +221,7 @@ async function persistPushOrigin(
   } catch (err) {
     // A connection can reject the transaction while its callback is still doing git work.
     await callbackSettled;
+    if (err instanceof AddedOriginMismatch) return false;
     if (isLockNotAvailable(err)) {
       ctx.logger.warn({ err, repositoryId }, 'repository lock unavailable during push');
       // A bound-query cause would make the runner replace this sentence with generic DB text.
@@ -558,16 +574,18 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
 
     // Establish origin. For the no-origin path the user supplies a clean URL
     // (no embedded token); we persist that, never the credentialed URL.
-    let originUrl: string | null;
+    let liveOrigin: PushOrigin;
     try {
-      originUrl = await boundedRemoteGit((signal) => getOriginUrl(workspace, { signal }));
+      liveOrigin = await readPushOrigin(workspace);
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       return { pushed: false, remote: null, branch, message: err.message };
     }
-    const hasOrigin = originUrl !== null;
-    let remoteUrl = originUrl;
-    if (!hasOrigin) {
+    const hasOrigin = liveOrigin !== null;
+    // A newly configured origin cannot supply the address the person approved.
+    const useFormRemote = !hasOrigin || (detected.repositoryId !== null && !detected.hasOrigin);
+    let remoteUrl = liveOrigin?.identities[0] ?? null;
+    if (useFormRemote) {
       const suppliedUrl = (
         values.remoteUrl ??
         (detected.savedRemoteBinding
@@ -598,7 +616,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         workspace,
         remoteUrl!,
         credentialId,
-        !hasOrigin,
+        liveOrigin,
         {
           ...detected,
           originUrl: detected.originBinding
@@ -606,17 +624,19 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
             : detected.originUrl,
         },
         {
-          remoteUrl: !hasOrigin && values.remoteUrl == null,
+          remoteUrl: useFormRemote && values.remoteUrl == null,
           credentialId: values.credentialId == null && credentialId !== undefined,
         },
       );
-      if (!accepted)
+      if (accepted !== true)
         return {
           pushed: false,
           remote: null,
           branch,
           message:
-            'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.',
+            accepted === 'conflict'
+              ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
+              : 'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.',
         };
     } else if (!hasOrigin) {
       if (credentialId) await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);

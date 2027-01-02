@@ -85,6 +85,17 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
   return all;
 }
 
+/** A push can reach more than the first fetch URL. Keep the display restriction
+ *  from that URL because its identity can lose the suffix that hid the host. */
+export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
+  const urls = await originUrls(cwd, signal);
+  if (urls === null) return null;
+  return {
+    identities: [...new Set(urls.map(gitRemoteIdentity))],
+    withheld: hasAmbiguousGitUserinfo(urls[0]!),
+  };
+}
+
 export async function getOriginUrl(
   cwd: string,
   options: {

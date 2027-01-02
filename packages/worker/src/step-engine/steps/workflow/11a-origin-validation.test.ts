@@ -3,7 +3,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-const h = vi.hoisted(() => ({ getOriginUrl: vi.fn(), ensureOrigin: vi.fn(), pushBranch: vi.fn() }));
+const h = vi.hoisted(() => ({
+  getOriginIdentities: vi.fn(),
+  ensureOrigin: vi.fn(),
+  pushBranch: vi.fn(),
+}));
 vi.mock('../../../repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../../../repo/git-push.js')>()),
   ...h,
@@ -33,7 +37,7 @@ const apply = (d: typeof detected & { savedRemoteUrl?: string }, values: Record<
   } as never);
 beforeEach(() => {
   vi.resetAllMocks();
-  h.getOriginUrl.mockResolvedValue(null);
+  h.getOriginIdentities.mockResolvedValue(null);
 });
 describe('11a apply reads the current origin and validates a typed URL', () => {
   it.each([
@@ -52,9 +56,10 @@ describe('11a apply reads the current origin and validates a typed URL', () => {
     expect(h.pushBranch).not.toHaveBeenCalled();
   });
   it('uses an origin added since detect without demanding another URL', async () => {
-    h.getOriginUrl.mockResolvedValue('https://example.test/r');
+    const url = `https://x${randomBytes(8).toString('hex')}.test/${randomBytes(8).toString('hex')}`;
+    h.getOriginIdentities.mockResolvedValue({ identities: [url], withheld: false });
     await apply(detected, { push: true });
-    expect(h.getOriginUrl).toHaveBeenCalledWith('/workspace', { signal: expect.any(AbortSignal) });
+    expect(h.getOriginIdentities).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal));
     expect(h.ensureOrigin).not.toHaveBeenCalled();
     expect(h.pushBranch).toHaveBeenCalled();
   });
