@@ -196,6 +196,7 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
     false,
     components,
   ];
+  let claimedPaths = ['a', 'b'];
   const writes: unknown[][] = [];
   const log: string[] = [];
   const tx = drizzle(async (query, params) => {
@@ -212,7 +213,7 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
       return {
         rows: [
           rows('earlier', ['a'], [id]),
-          rows(id, ['a', 'b'], [id]),
+          rows(id, claimedPaths, [id]),
           rows('later', [], [id]),
           rows('released', ['a'], [], true),
           rows('other', ['Cargo.lock'], []),
@@ -274,6 +275,15 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
   ]) {
     expect(await admitAnnouncement(db, c, body)).toBe('invalid-arguments');
   }
+  // The same tenure can shed a path while the original invocation remains authorized.
+  claimedPaths = ['b'];
+  expect(await send()).toBe('accepted');
+  expect(
+    await admitAnnouncement(db, c, {
+      tool: 'announce',
+      arguments: { ...args, summary: 'new publication' },
+    }),
+  ).toBe('invalid-arguments');
   stamp.inboundExposed = true;
   expect(await send()).toBe('not-allowed');
   expect(writes).toHaveLength(2);

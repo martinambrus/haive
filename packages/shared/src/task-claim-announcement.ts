@@ -427,6 +427,14 @@ export async function admitAnnouncement(
           const source = claims.find((p) => p.taskId === c.taskId);
           if (!source || source.released || source.claimedAt !== stamp.claimedAt)
             return 'not-allowed';
+          const events = schema.taskClaimEvents;
+          const publicationKey = announcementKey(source.taskId, a);
+          // Receiver count, step changes and summary expiry have no effect on this task's budget.
+          const previous = await tx
+            .select({ key: events.publicationKey })
+            .from(events)
+            .where(and(eq(events.sourceTaskId, c.taskId), eq(events.kind, 'announce')));
+          if (previous.some((row) => row.key === publicationKey)) return 'accepted';
           const node = schema.planNodes;
           const names = new Map<string, string>();
           if (a.componentIds.length) {
@@ -438,14 +446,6 @@ export async function admitAnnouncement(
           }
           const data = announcementData(a, source, hotspots, names);
           if (!data) return 'invalid-arguments';
-          const events = schema.taskClaimEvents;
-          const publicationKey = announcementKey(source.taskId, a);
-          // Receiver count, step changes and summary expiry have no effect on this task's budget.
-          const previous = await tx
-            .select({ key: events.publicationKey })
-            .from(events)
-            .where(and(eq(events.sourceTaskId, c.taskId), eq(events.kind, 'announce')));
-          if (previous.some((row) => row.key === publicationKey)) return 'accepted';
           if (previous.length >= perTask) return 'limit-reached';
           const [event] = await tx
             .insert(events)
