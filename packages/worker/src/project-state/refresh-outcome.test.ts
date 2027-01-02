@@ -17,7 +17,10 @@ const mocks = vi.hoisted(() => ({
   write: vi.fn(),
 }));
 vi.mock('../repo/checkout-head.js', () => ({ checkoutMissing: mocks.missing }));
-vi.mock('../repo/git-operation.js', () => ({ gitOperationInProgress: mocks.operation }));
+vi.mock('../repo/git-operation.js', async (original) => ({
+  ...(await original<object>()),
+  gitOperationInProgress: mocks.operation,
+}));
 vi.mock('./sync.js', () => ({ syncProjectStateFromCheckout: mocks.sync }));
 vi.mock('./write.js', async (original) => ({
   ...(await original<object>()),

@@ -19,7 +19,8 @@ vi.mock('../src/project-state/write.js', async (original) => ({
   }),
 }));
 
-const { sweepDirtyProjectStates } = await import('../src/project-state/refresh.js');
+const { refreshProjectStateOutcome, sweepDirtyProjectStates } =
+  await import('../src/project-state/refresh.js');
 
 const USER = '00000000-0000-4000-8000-0000000000a1';
 const FIRST = '00000000-0000-4000-8000-0000000000b1';
@@ -164,12 +165,26 @@ describe('the project-state sweep when git cannot be read', () => {
     const { db, outbox } = setup([first, second]);
     shim = await failGit(['rev-parse', '--git-path'], { until: 1 });
 
-    expect(await sweepDirtyProjectStates(db)).toBe(1);
+    const outcomes = new Map();
+    expect(await sweepDirtyProjectStates(db, outcomes)).toBe(1);
+    expect(outcomes.get(FIRST)).toEqual({ outcome: 'held', reason: 'recovery' });
 
     expect(h.written).toEqual([second]);
     expect(outbox(FIRST).lastError).toMatch(/git rev-parse --git-path MERGE_HEAD failed in /);
     expect(outbox(FIRST).writtenRevision).toBeLessThan(outbox(FIRST).revision as number);
     expect(outbox(SECOND).lastError).toBeNull();
+  });
+
+  it('returns a recovery hold when the caller encounters unreadable Git', async () => {
+    const first = await checkout();
+    const { db, outbox } = setup([first]);
+    shim = await failGit(['rev-parse', '--git-path'], { until: 1 });
+    expect(await refreshProjectStateOutcome(db, FIRST)).toEqual({
+      outcome: 'held',
+      reason: 'recovery',
+    });
+    expect(outbox(FIRST).lastError).toMatch(/git rev-parse/);
+    expect(h.written).toEqual([]);
   });
 
   it('still writes a checkout that has no .git at all', async () => {
