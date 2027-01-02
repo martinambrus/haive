@@ -9,6 +9,7 @@ import {
   failureBanner,
   invocationBanner,
   isTaskDead,
+  cancelCleanupBanner,
   leftMergeBanners,
   leftCommittedMergeBanner,
   modelIdentityBanner,
@@ -252,6 +253,44 @@ describe('archiveExpansionBanner', () => {
 
   it('says nothing for an attachment from an api that predates the fields', () => {
     expect(archiveExpansionBanner({})).toBeNull();
+  });
+});
+
+describe('cancelCleanupBanner', () => {
+  const opts = { taskStatus: 'cancelled', pollExpired: false, hasReadEvents: true };
+  const finish = (payload: Record<string, unknown> | null) => ({
+    eventType: 'task.cancel_finished',
+    payload,
+  });
+  const abandoned = finish({ abandoned: true, reason: 're-drive cap reached' });
+
+  it('distinguishes an unread status from a successful read without a finish marker', () => {
+    const unread = { ...opts, hasReadEvents: false };
+    expect(cancelCleanupBanner([], unread)).toBeNull();
+    expect(cancelCleanupBanner([], { ...unread, pollExpired: true })?.text).toBe(
+      'Cancellation cleanup status could not be read. Reload later for an update.',
+    );
+    expect(cancelCleanupBanner([], { ...opts, pollExpired: true })?.text).toBe(
+      'Cancellation cleanup is still running. Reload later for an update.',
+    );
+  });
+
+  it('uses the latest finish marker even when other events follow it', () => {
+    const unrelated = { eventType: 'merge.left_open', payload: null };
+    const notice = cancelCleanupBanner([finish({}), abandoned, unrelated], opts);
+    expect(notice?.text).toMatch(/cleanup was abandoned.*worktree or sandbox may remain/i);
+    expect(notice?.text).toContain('re-drive cap reached');
+    expect(cancelCleanupBanner([abandoned, finish(null)], opts)).toBeNull();
+    expect(cancelCleanupBanner([abandoned], { ...opts, taskStatus: 'running' })).toBeNull();
+  });
+
+  it('requires the boolean flag and treats the reason only as optional copy', () => {
+    expect(
+      cancelCleanupBanner([finish({ abandoned: 'true', reason: 're-drive cap reached' })], opts),
+    ).toBeNull();
+    expect(cancelCleanupBanner([finish({ abandoned: true })], opts)?.text).toMatch(
+      /cleanup was abandoned/i,
+    );
   });
 });
 

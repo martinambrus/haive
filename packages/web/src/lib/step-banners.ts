@@ -437,6 +437,38 @@ export function upgradeAttemptBanner(
   };
 }
 
+export const CANCEL_FINISHED = 'task.cancel_finished';
+
+/** The filtered task events arrive oldest first. */
+export function latestCancelFinish(events: readonly LeftMergeEventRow[]) {
+  return events.findLast((event) => event.eventType === CANCEL_FINISHED);
+}
+
+export function cancelCleanupBanner(
+  events: readonly LeftMergeEventRow[],
+  opts: { taskStatus: string; pollExpired: boolean; hasReadEvents: boolean },
+): { text: string } | null {
+  if (opts.taskStatus !== 'cancelled') return null;
+  const finish = latestCancelFinish(events);
+  if (finish?.payload?.abandoned === true) {
+    const reason = typeof finish.payload.reason === 'string' ? finish.payload.reason.trim() : '';
+    const detail = reason ? ` (${reason})` : '';
+    const reload = opts.pollExpired ? ' Reload later for an update on merge recovery.' : '';
+    return {
+      text: `Cleanup was abandoned${detail}. A worktree or sandbox may remain.${reload}`,
+    };
+  }
+  if (!opts.pollExpired) return null;
+  if (!opts.hasReadEvents) {
+    return { text: 'Cancellation cleanup status could not be read. Reload later for an update.' };
+  }
+  return {
+    text: finish
+      ? 'Merge recovery is still pending. Reload later for an update.'
+      : 'Cancellation cleanup is still running. Reload later for an update.',
+  };
+}
+
 /** A cancelled task's landed-merge report is structural evidence, independent of step copy. */
 export function leftCommittedMergeBanner(
   events: readonly LeftMergeEventRow[],
@@ -450,9 +482,10 @@ export function leftCommittedMergeBanner(
     moved: 'Merge left as it is:',
     refused: 'Undo refused:',
   };
+  // The API admits owner recovery after either finish marker, including abandonment.
+  const canRecover = opts.isOwner === true && latestCancelFinish(events) !== undefined;
   const canUndo =
-    events.some((e) => e.eventType === 'task.cancel_finished') &&
-    opts.isOwner === true &&
+    canRecover &&
     merge.settled === null &&
     merge.mergeStage === 'feature' &&
     typeof merge.featureBranch === 'string' &&
@@ -461,10 +494,7 @@ export function leftCommittedMergeBanner(
     merge.hostCheckout !== true &&
     merge.repoPath !== '/host-fs' &&
     !merge.repoPath.startsWith('/host-fs/');
-  const canResync =
-    merge.resyncOwed &&
-    opts.isOwner === true &&
-    events.some((e) => e.eventType === 'task.cancel_finished');
+  const canResync = merge.resyncOwed && canRecover;
   return {
     dir: merge.dir,
     baseShaAfter: merge.baseShaAfter,

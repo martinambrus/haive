@@ -2,40 +2,69 @@
 
 import { useEffect, useState } from 'react';
 import { GitMerge } from 'lucide-react';
-import { api, type TaskEvent } from '@/lib/api-client';
-import { leftMergeBanners, leftCommittedMergeBanner } from '@/lib/step-banners';
+import { api, type ApiError, type TaskEvent } from '@/lib/api-client';
+import {
+  CANCEL_FINISHED,
+  cancelCleanupBanner,
+  latestCancelFinish,
+  leftMergeBanners,
+  type LeftMergeBanner,
+  leftCommittedMergeBanner,
+} from '@/lib/step-banners';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
 import { InlineMarkdown } from '@/components/markdown/inline-markdown';
 import { Button, FormError } from '@/components/ui';
 import { useViewerId } from '@/lib/use-viewer-id';
 
 const POLL_MS = 3000;
-const CANCEL_FINISHED = 'task.cancel_finished';
+const EVENT_READ_TIMEOUT_MS = 10_000;
+export const CANCEL_POLL_LIMIT_MS = 5 * 60_000;
 
 const ABORT_CONFIRM =
   'The half-finished merge is undone and the checkout goes back to how it was before the merge started. Changes the fixer made outside the conflicting files are moved aside first where Haive still has a record of them. This cannot be undone.';
 
-/** A cancelled task can leave a merge open in a directory it merged in. Shows each one, and lets the
- *  person abort it behind a confirm. Which banners exist is decided by `leftMergeBanners`. */
-export function TaskLeftMergeBanner({
-  taskId,
-  taskStatus,
-  ownerId,
-}: {
+interface PendingAction {
+  refusals: number;
+  warning: string | null;
+}
+
+interface TaskLeftMergeBannerProps {
   taskId: string;
   taskStatus: string;
   ownerId: string;
-}) {
-  const [events, setEvents] = useState<TaskEvent[]>([]);
+  pollLimitMs?: number;
+  readTimeoutMs?: number;
+}
+
+/** A cancelled task can leave a merge open in a directory it merged in. Shows each one, and lets the
+ *  person abort it behind a confirm. Which banners exist is decided by `leftMergeBanners`. */
+export function TaskLeftMergeBanner(props: TaskLeftMergeBannerProps) {
+  if (props.taskStatus !== 'cancelled') return null;
+  // A different task must never inherit this task's deadline or outstanding requests.
+  return <CancelledTaskMerges key={props.taskId} {...props} />;
+}
+
+function CancelledTaskMerges({
+  taskId,
+  taskStatus,
+  ownerId,
+  pollLimitMs = CANCEL_POLL_LIMIT_MS,
+  readTimeoutMs = EVENT_READ_TIMEOUT_MS,
+}: TaskLeftMergeBannerProps) {
+  const [lastRead, setLastRead] = useState<TaskEvent[] | null>(null);
+  const events = lastRead ?? [];
+  const [pollExpired, setPollExpired] = useState(false);
+  const [requestNumber, setRequestNumber] = useState(0);
   const [confirming, setConfirming] = useState<string | null>(null);
-  const [requested, setRequested] = useState<ReadonlyMap<string, number>>(new Map());
+  const [requested, setRequested] = useState<ReadonlyMap<string, PendingAction>>(new Map());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resyncError, setResyncError] = useState<string | null>(null);
   const [undoConfirming, setUndoConfirming] = useState(false);
-  const [undoRequested, setUndoRequested] = useState<{ sha: string; refusals: number } | null>(
+  const [undoRequested, setUndoRequested] = useState<(PendingAction & { sha: string }) | null>(
     null,
   );
-  const viewerId = useViewerId(taskStatus === 'cancelled');
+  const viewerId = useViewerId(true);
 
   const banners = leftMergeBanners(events, { taskStatus });
   const committed = leftCommittedMergeBanner(events, { taskStatus, isOwner: viewerId === ownerId });
@@ -43,98 +72,144 @@ export function TaskLeftMergeBanner({
     committed?.canUndo &&
     undoRequested?.sha === committed.baseShaAfter &&
     undoRequested.refusals === committed.refusals;
-  const inFlight = (key: string) => {
-    const b = banners.find((x) => x.key === key && x.canAbort);
-    return b !== undefined && requested.get(key) === b.refusals;
-  };
+  const inFlight = (b: LeftMergeBanner) =>
+    b.canAbort && requested.get(b.key)?.refusals === b.refusals;
   // The cancel records its reports before `task.cancel_finished`, so polling may stop once that is
   // in and no abort, Undo or projection recovery is waiting on its outcome.
-  const polling =
-    !events.some((e) => e.eventType === CANCEL_FINISHED) ||
-    banners.some((b) => inFlight(b.key)) ||
-    undoInFlight ||
-    committed?.resyncOwed;
+  const polling = Boolean(
+    !latestCancelFinish(events) || banners.some(inFlight) || undoInFlight || committed?.resyncOwed,
+  );
+  const cleanup = cancelCleanupBanner(events, {
+    taskStatus,
+    pollExpired: polling && pollExpired,
+    hasReadEvents: lastRead !== null,
+  });
+
+  // Retry can start another wait even while the same re-sync is still owed.
+  function restartPolling() {
+    setPollExpired(false);
+    setRequestNumber((n) => n + 1);
+  }
 
   useEffect(() => {
-    if (taskStatus !== 'cancelled') return;
-    let stop = false;
+    if (!polling) return;
+    let active: AbortController | undefined;
+    let readTimer: ReturnType<typeof setTimeout>;
+    const abortRead = () => {
+      clearTimeout(readTimer);
+      active?.abort();
+      // The client may never settle, even after abort. Let the next tick try again.
+      active = undefined;
+    };
     const load = async () => {
+      if (active) return;
+      const controller = new AbortController();
+      active = controller;
+      readTimer = setTimeout(abortRead, readTimeoutMs);
       try {
         const data = await api.get<{ events: TaskEvent[] }>(
           `/tasks/${taskId}/events?type=merge.left_committed,merge.left_committed_settled,merge.left_committed_resynced,merge.left_open,merge.left_open_settled,${CANCEL_FINISHED}`,
+          controller.signal,
         );
-        if (!stop) setEvents(data.events);
+        if (!controller.signal.aborted) setLastRead(data.events);
       } catch {
-        // the next poll tries again
+        // The next poll tries again within the same deadline.
+      } finally {
+        if (active === controller) {
+          clearTimeout(readTimer);
+          active = undefined;
+        }
       }
     };
-    void load();
-    const timer = polling ? setInterval(() => void load(), POLL_MS) : null;
-    return () => {
-      stop = true;
-      if (timer) clearInterval(timer);
+    const stop = () => {
+      clearInterval(timer);
+      abortRead();
     };
-  }, [taskId, taskStatus, polling]);
+    const deadline = setTimeout(() => {
+      stop();
+      setPollExpired(true);
+    }, pollLimitMs);
+    const timer = setInterval(load, POLL_MS);
+    void load();
+    return () => {
+      clearTimeout(deadline);
+      stop();
+    };
+  }, [taskId, polling, pollLimitMs, readTimeoutMs, requestNumber]);
 
-  if (banners.length === 0 && !committed) return null;
+  if (banners.length === 0 && !committed && !cleanup) return null;
+
+  async function postMergeAction(
+    action: 'abort' | 'undo' | 'resync',
+    body: Record<string, string>,
+  ) {
+    setBusy(true);
+    const showError = action === 'resync' ? setResyncError : setError;
+    showError(null);
+    try {
+      await api.post(`/tasks/${taskId}/merges/${action}`, body);
+      return { warning: null };
+    } catch (e) {
+      const err = e as ApiError;
+      // The queue may still accept the job. Keep its warning visible until an event settles it.
+      if (err.status === 503 && err.code === 'queue_outcome_unknown') {
+        return { warning: err.message };
+      }
+      showError(err.message);
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function abort(key: string): Promise<void> {
     const target = banners.find((b) => b.key === key);
     if (!target) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/tasks/${taskId}/merges/abort`, {
-        dir: target.dir,
-        mergeHead: target.mergeHead,
-      });
-      setRequested((prev) => new Map(prev).set(key, target.refusals));
-      setConfirming(null);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const result = await postMergeAction('abort', {
+      dir: target.dir,
+      mergeHead: target.mergeHead,
+    });
+    if (!result) return;
+    setRequested((prev) => new Map(prev).set(key, { refusals: target.refusals, ...result }));
+    restartPolling();
+    setConfirming(null);
   }
 
   async function undo(): Promise<void> {
     if (!committed?.canUndo) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/tasks/${taskId}/merges/undo`, {
-        dir: committed.dir,
-        baseShaAfter: committed.baseShaAfter,
-      });
-      setUndoRequested({ sha: committed.baseShaAfter, refusals: committed.refusals });
-      setUndoConfirming(false);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const result = await postMergeAction('undo', {
+      dir: committed.dir,
+      baseShaAfter: committed.baseShaAfter,
+    });
+    if (!result) return;
+    setUndoRequested({ sha: committed.baseShaAfter, refusals: committed.refusals, ...result });
+    restartPolling();
+    setUndoConfirming(false);
   }
 
   async function resync(): Promise<void> {
     if (!committed?.canResync) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api.post(`/tasks/${taskId}/merges/resync`, {
-        dir: committed.dir,
-        baseShaAfter: committed.baseShaAfter,
-      });
-      // Keep Retry available after the request: a job that exhausts its attempts still
-      // owes recovery. Polling the completion event, not request copy, clears the banner.
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    const result = await postMergeAction('resync', {
+      dir: committed.dir,
+      baseShaAfter: committed.baseShaAfter,
+    });
+    if (!result) return;
+    setResyncError(result.warning);
+    // Keep Retry available after the request: a job that exhausts its attempts still
+    // owes recovery. Polling the completion event, not request copy, clears the banner.
+    restartPolling();
   }
 
   return (
     <>
+      {cleanup && (
+        <div
+          role="status"
+          className="rounded-md border border-amber-900 bg-amber-950/40 px-4 py-3 text-amber-300"
+        >
+          <InlineMarkdown className="text-sm" body={cleanup.text} />
+        </div>
+      )}
       {committed && (
         <div
           role="status"
@@ -150,10 +225,10 @@ export function TaskLeftMergeBanner({
                 </Button>
               </div>
             )}
-            {committed.resyncOwed && error && <FormError message={error} />}
+            {committed.resyncOwed && resyncError && <FormError message={resyncError} />}
             {committed.canUndo &&
               (undoInFlight ? (
-                <span className="text-xs opacity-80">Undoing…</span>
+                <PendingStatus action={undoRequested} label="Undoing…" />
               ) : (
                 <div>
                   <Button
@@ -181,8 +256,8 @@ export function TaskLeftMergeBanner({
           <div className="flex min-w-0 flex-1 flex-col gap-2">
             <InlineMarkdown className="text-sm [overflow-wrap:anywhere]" body={b.text} />
             {b.canAbort &&
-              (inFlight(b.key) ? (
-                <span className="text-xs opacity-80">Aborting…</span>
+              (inFlight(b) ? (
+                <PendingStatus action={requested.get(b.key)!} label="Aborting…" />
               ) : (
                 <div>
                   <Button size="sm" variant="destructive" onClick={() => setConfirming(b.key)}>
@@ -256,5 +331,13 @@ export function TaskLeftMergeBanner({
         </DialogContent>
       </Dialog>
     </>
+  );
+}
+
+function PendingStatus({ action, label }: { action: PendingAction; label: string }) {
+  return action.warning ? (
+    <FormError message={action.warning} />
+  ) : (
+    <span className="text-xs opacity-80">{label}</span>
   );
 }
