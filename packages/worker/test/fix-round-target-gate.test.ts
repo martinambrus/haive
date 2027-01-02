@@ -1,3 +1,4 @@
+import { sumFormWaits } from '@haive/shared/stats';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configService, type FormSchema } from '@haive/shared';
 import {
@@ -84,6 +85,10 @@ const h = vi.hoisted(() => {
     onRead: (() => {}) as () => void,
     taskWrites: [] as { epochs: unknown[]; landed: boolean }[],
     events: [] as unknown[],
+    transactionDepth: 0,
+    eventWriteFails: false,
+    eventDepths: [] as number[],
+    eventUsesTransaction: [] as boolean[],
     inserted: [] as { eventType?: unknown; payload?: unknown }[],
     /** What the task queue is asked to enqueue. */
     add: vi.fn(async (..._args: unknown[]) => undefined),
@@ -271,11 +276,16 @@ const db = {
         }),
     };
   },
-  insert: (table: unknown) => ({
+  insert: (table: unknown, transactional = false) => ({
     values: (v: { eventType?: unknown; payload?: unknown }) => {
       if (tableNameOf(table) === 'task_step_cli_choices') {
         h.state.choiceInserts.push(v as Record<string, unknown>);
       } else {
+        if (v.eventType === 'step.waiting_form') {
+          h.state.eventDepths.push(h.state.transactionDepth);
+          h.state.eventUsesTransaction.push(transactional);
+          if (h.state.eventWriteFails) throw new Error('park event failed');
+        }
         h.state.events.push(v.eventType);
         h.state.inserted.push(v);
       }
@@ -327,14 +337,21 @@ const db = {
   execute: async () => undefined,
   // A refused savepoint or an overtaken park must discard its step writes.
   transaction: async (fn: (tx: unknown) => unknown) => {
+    const eventCount = h.state.events.length;
+    const taskCount = h.state.landedTaskPatches.length;
+    h.state.transactionDepth++;
     const written = h.state.hints.length;
     const steps = h.state.stepPatches.length;
     try {
-      return await fn(db);
+      return await fn({ ...db, insert: (table: unknown) => db.insert(table, true) });
     } catch (err) {
+      h.state.events.length = eventCount;
+      h.state.landedTaskPatches.length = taskCount;
       h.state.hints.length = written;
       h.state.stepPatches.length = steps;
       throw err;
+    } finally {
+      h.state.transactionDepth--;
     }
   },
 };
@@ -474,6 +491,10 @@ afterEach(() => {
   h.state.landedTaskPatches = [];
   h.state.taskWrites = [];
   h.state.events = [];
+  h.state.transactionDepth = 0;
+  h.state.eventWriteFails = false;
+  h.state.eventDepths = [];
+  h.state.eventUsesTransaction = [];
   h.state.inserted = [];
   h.state.stepPatches = [];
   h.state.hints = [];
@@ -753,10 +774,43 @@ describe('a refused round CLI choice', () => {
         initialValue: text,
       });
       expect(parkedOptions()).toEqual(['same', PICKED]);
-      expect(h.state.events).toEqual([]);
+      expect(h.state.events).toEqual(['step.waiting_form']);
       expect(h.state.add).not.toHaveBeenCalled();
     },
   );
+
+  it('pairs the re-park with its next submit inside the park transaction', async () => {
+    await submit(instruction);
+    expect(h.state.eventDepths).toEqual([1]);
+    expect(h.state.eventUsesTransaction).toEqual([true]);
+    const events = h.state.events.map((eventType, i) => ({
+      id: String(i),
+      taskId: 'task-1',
+      taskStepId: GATE.id,
+      eventType: String(eventType),
+      createdAt: new Date(1000),
+    }));
+    expect(
+      sumFormWaits([
+        ...events,
+        {
+          id: 'submit',
+          taskId: 'task-1',
+          taskStepId: GATE.id,
+          eventType: 'step.form_submitted',
+          createdAt: new Date(4000),
+        },
+      ]),
+    ).toEqual({ waitMs: 3000, pairedWaits: 1, unmeasuredWaits: 0 });
+  });
+
+  it('rolls back the re-park when its required event fails', async () => {
+    h.state.eventWriteFails = true;
+    await expect(submit(instruction)).rejects.toThrow('park event failed');
+    expect(h.state.stepPatches).toEqual([]);
+    expect(h.state.landedTaskPatches).toEqual([]);
+    expect(h.state.events).toEqual([]);
+  });
 
   it('names the pinned step again on the refreshed CLI field', async () => {
     await submit(instruction);

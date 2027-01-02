@@ -3682,6 +3682,9 @@ export async function resolveFixLoopGate(
             .where(taskWriteTarget(ctx.taskId, fence))
             .returning({ id: schema.tasks.id });
           if (!parked) throw new GateAnswerOvertaken('task_moved');
+          await appendEvent(tx, ctx.taskId, gateRow.id, 'step.waiting_form', {
+            stepId: gateRow.stepId,
+          });
           notApplied('cli_unavailable');
           return;
         }

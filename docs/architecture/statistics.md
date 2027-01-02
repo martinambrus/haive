@@ -578,7 +578,9 @@ its submit (or, for a merge clarification, its `step.clarified` answer) over the
 and event id. The round cap and oscillation gates open waits with `fix_loop.escalated` and
 `fix_loop.oscillation_detected` respectively. The worker writes `step.loop_back` and the
 escalation in one transaction, so the reset leaves that step's escalation open when their
-timestamps match exactly, whichever event id sorts first. A task pause and
+timestamps match exactly, whichever event id sorts first. A refused fix-round CLI choice
+reopens the gate with `step.waiting_form` in the same transaction as the fresh park, so
+its next submit measures the new wait; an event failure rolls back the park. A task pause and
 resume leave the same form open, so the interval counts once through submission.
 The event projection preserves PostgreSQL microseconds: converting to `Date`
 first could reverse an auto-submit within one millisecond when ids break the tie. Retry,
