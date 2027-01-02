@@ -659,7 +659,10 @@ model rows with signed median net, median churn, n, median snapshot outer fix ro
 and a low-sample flag below five. Unknown fix rounds remain null; a complete zero diff is valid.
 Mixed, not-recorded and unclassified authors stay distinct, with provider facets applied only after
 full-task classification. Partial, approximate, unsupported-version, missing-author and missing-measurement
-populations are disclosed separately, never replaced with zero. Per-panel exclusions accompany numeric
+populations are disclosed separately, never replaced with zero. Each excluded task has one reason:
+ambiguous, invalidated, reverted, not accepted, missing measurement, unsupported version, partial,
+approximate, missing author, then invalid measurement, in that precedence. Unknown producer
+measurements are partial but count only as missing measurement; null versions do not add another count. Per-panel exclusions accompany numeric
 rows; `excludedPanels` retains exclusions even when a panel has no numeric sample. Global exclusions
 disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same
 window and full-task provider facet as rows; ambiguous latest ties count once if any tied candidate

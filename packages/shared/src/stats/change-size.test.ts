@@ -157,7 +157,7 @@ describe('delivered task-language observations', () => {
       event('approx', 2, { approximate: true }),
       event('version', 2, { counterVersion: 9 }),
       event('author', 2, { writers: null }),
-      event('missing', 2, { measurement: { state: 'unknown', reason: 'failed' } }),
+      event('missing', 2, { partial: true, measurement: { state: 'unknown', reason: 'failed' } }),
     ]);
     expect(report.excluded).toMatchObject({
       partial: 1,
@@ -305,4 +305,18 @@ describe('scoped exclusion populations', () => {
     expect(report).toMatchObject({ excludedRecords: { [kind as string]: 1 } });
     expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(0);
   });
+});
+
+it('assigns producer unknown fallbacks to missing_measurement alone', () => {
+  const fallback = event('fallback', 2, {
+    partial: true,
+    counterVersion: null,
+    runtimeVersion: null,
+    grammarPackageVersion: null,
+    writers: null,
+    measurement: { state: 'unknown', reason: 'unavailable' },
+  });
+  const report = build([fallback]);
+  expect(report.excluded.missing_measurement).toBe(1);
+  expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
 });

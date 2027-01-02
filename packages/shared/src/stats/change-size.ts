@@ -201,46 +201,33 @@ export function buildDeliveredChangeSizes(
     }
     const writers = v.writers?.filter((w) => !['read_only', 'base_sync_fixer'].includes(w.role));
     const attribution: Attribution = writers?.length ? classify(writers) : 'unclassified';
-    const reasons: Exclusion[] = [];
-    const reject = (reason: Exclusion) => {
-      excluded[reason]++;
-      reasons.push(reason);
-    };
-    let omit = false;
-    if (!writers?.length) {
-      reject('missing_author');
-      omit = true;
-    }
-    if (
+    let reason: Exclusion | undefined;
+    if (v.measurement.state !== 'measured' || !v.measurement.result) {
+      reason = 'missing_measurement';
+    } else if (
       v.counterVersion !== CHANGE_SIZE_VERSION ||
       !v.runtimeVersion ||
       !v.grammarPackageVersion ||
-      (v.measurement.result && v.measurement.result.version !== v.counterVersion)
+      v.measurement.result.version !== v.counterVersion
     ) {
-      reject('unsupported_version');
-      omit = true;
-    }
-    if (
+      reason = 'unsupported_version';
+    } else if (
       v.partial ||
-      (v.measurement.result?.total.nullFiles ?? 0) > 0 ||
-      v.measurement.result?.files.some((f) => f.size === null)
+      v.measurement.result.total.nullFiles > 0 ||
+      v.measurement.result.files.some((f) => f.size === null)
     ) {
-      reject('partial');
-      omit = true;
-    }
-    if (
+      reason = 'partial';
+    } else if (
       v.approximate ||
-      v.measurement.result?.total.approximate ||
-      v.measurement.result?.files.some((f) => f.size?.approximate)
+      v.measurement.result.total.approximate ||
+      v.measurement.result.files.some((f) => f.size?.approximate)
     ) {
-      reject('approximate');
-      omit = true;
+      reason = 'approximate';
+    } else if (!writers?.length) {
+      reason = 'missing_author';
     }
-    if (v.measurement.state !== 'measured' || !v.measurement.result) {
-      reject('missing_measurement');
-      omit = true;
-    }
-    if (omit) {
+    if (reason) {
+      excluded[reason]++;
       const files = v.measurement.result?.files ?? v.measurement.files ?? [];
       for (const language of new Set(
         files.map((f) => changeSizeLanguage(f.path)).filter(Boolean),
@@ -252,7 +239,7 @@ export function buildDeliveredChangeSizes(
           v.grammarPackageVersion,
         ]);
         const counts = panelExclusions.get(key) ?? {};
-        for (const reason of reasons) counts[reason] = (counts[reason] ?? 0) + 1;
+        counts[reason] = (counts[reason] ?? 0) + 1;
         panelExclusions.set(key, counts);
       }
       continue;
