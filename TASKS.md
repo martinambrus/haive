@@ -379,9 +379,11 @@ Leftovers (parked audit): the teardown sharer query is column-only (`left-open-m
 
 ### T1083 · Parked audit bundle: checkout rebuild journal safety
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:11Z · in review #2018 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2018 4a8c3a7a4 05:35:07Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T602 item 3 (a non-recovery checkout rebuild never settles a pending project-state write intent, so the old checkout's journal can be stranded and block later project-state writes).
+
+Leftovers (parked audit): an explicit "Rebuild checkout" also refuses a current-checkout intent when git cannot read `.git` (for example a corrupt `.git/config`; consequential); the sweep cannot settle a journal in such a checkout because `gitOperationInProgress` throws outside the recovery `try` (`project-state/refresh.ts` ~:126; minor); intents already stranded by the old ordinary rebuild stay pending, recovery fails on the missing images and a usable checkout then refuses fast-forward (`set-aside.ts` ~:785), with no repair path but an onboarding reset (`routes/repos.ts` ~:3752; consequential for affected installs). Codex was not re-run on head 6c42648d5 (counted passed, unreviewed).
 
 ### T1082 · Parked audit bundle: push credential consent
 
