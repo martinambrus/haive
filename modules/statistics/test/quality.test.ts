@@ -87,6 +87,8 @@ it('counts outcome events in the scoped window only while collection is on', asy
     expect(queries).toHaveLength(0);
     flag.mockResolvedValue('true');
     expect(await read()).toMatchObject({ outcomes: { merged: 7, closedUnmerged: 3, reverted: 1 } });
+    expect(queries[0]).toContain('not exists');
+    expect(queries[0]).toContain(`successor.payload->>'supersedes' = "task_events"."id"::text`);
     expect(queries[0]).toContain('"task_events"."created_at" >=');
     expect(queries[0]).toContain('"task_events"."created_at" <');
   } finally {

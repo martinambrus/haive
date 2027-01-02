@@ -38,6 +38,7 @@ export const TASK_OUTCOMES = {
   merged: 'outcome.merged',
   closedUnmerged: 'outcome.closed_unmerged',
   reverted: 'outcome.reverted',
+  reapplied: 'outcome.reapplied',
 } as const;
 
 /** Task event types kept out of the human Activity feed; `?type=` still returns them.

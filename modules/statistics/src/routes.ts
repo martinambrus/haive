@@ -73,6 +73,7 @@ import {
   type CostDisplay,
   type TaskProviderUsage,
   rollupFilesRead,
+  currentOutcomeSql,
   rollupToolUsage,
   toolUsageLastSeen,
   toolUsageLoadedIds,
@@ -1919,6 +1920,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
             and(
               ...scope,
               inArray(schema.taskEvents.eventType, Object.values(TASK_OUTCOMES)),
+              currentOutcomeSql(),
               gte(schema.taskEvents.createdAt, from),
               lt(schema.taskEvents.createdAt, to),
             ),

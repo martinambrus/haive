@@ -1,6 +1,7 @@
 import { and, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import { TASK_OUTCOMES, taskOutcomesEnabled } from '@haive/shared';
+import { currentOutcomeSql } from '@haive/shared/stats-server';
 import { fullCommitSha } from '@haive/shared/forge';
 import { openDirNoFollow } from '@haive/shared/fs-safe';
 import { isBranchName } from '@haive/shared/git-args';
@@ -203,7 +204,9 @@ async function patchId(git: Git, sha: string, reverse: boolean) {
   ]);
   if (!diff) return null;
   const id = await git(['patch-id', '--stable'], Buffer.from(diff, 'latin1'));
-  return fullCommitSha(id.split(' ')[0]) ?? null;
+  const patch = fullCommitSha(id.split(' ')[0]);
+  if (!patch) throw new Error('Unrecognized patch id');
+  return patch;
 }
 
 async function scan(
@@ -253,6 +256,25 @@ async function scan(
         return { sha: sha!, at: new Date(Number(stamp) * 1000) };
       });
     budget.left -= commits.length;
+    const { taskEvents } = schema;
+    const observations = await db
+      .select({
+        id: taskEvents.id,
+        taskId: taskEvents.taskId,
+        eventType: taskEvents.eventType,
+        payload: taskEvents.payload,
+      })
+      .from(taskEvents)
+      .where(
+        and(
+          inArray(
+            taskEvents.taskId,
+            targets.map((target) => target.taskId),
+          ),
+          inArray(taskEvents.eventType, [TASK_OUTCOMES.reverted, TASK_OUTCOMES.reapplied]),
+          currentOutcomeSql(),
+        ),
+      );
     const patches = new Map<string, string | null>();
     for (const target of targets) {
       if (signal.aborted) return;
@@ -274,36 +296,50 @@ async function scan(
           continue;
         }
         const inverse = await patchId(git, sha, true);
-        if (!inverse) {
-          log.debug({ taskId }, 'Landing has no comparable patch');
+        const forward = await patchId(git, sha, false);
+        if (!inverse || !forward || inverse === forward) {
+          log.debug({ taskId }, 'Landing has no distinguishable patch direction');
           continue;
         }
+        let last: { sha: string; at: Date; reverted: boolean } | undefined;
         for (const commit of commits.slice(0, pos < 0 ? commits.length : pos).reverse()) {
           if (commit.at < target.at || commit.at > now) continue;
-          if (!patches.has(commit.sha)) {
-            const patch = await patchId(git, commit.sha, false).catch((error) => {
-              log.debug(
-                { sha: commit.sha, ...safeErrorDetails(error) },
-                'Could not read candidate patch',
-              );
-              return null;
-            });
-            patches.set(commit.sha, patch);
-          }
-          if (patches.get(commit.sha) !== inverse) continue;
-          if (!(await taskOutcomesEnabled())) return;
-          await db
-            .insert(schema.taskEvents)
-            .values({
-              id: outcomeId(taskId, 'revert', sha),
-              taskId,
-              eventType: TASK_OUTCOMES.reverted,
-              createdAt: commit.at,
-              payload: { version: 1, landedSha: sha, revertingSha: commit.sha },
-            })
-            .onConflictDoNothing({ target: schema.taskEvents.id });
-          break;
+          // An unreadable patch could undo a previous match. Fail the comparison
+          // instead of treating a missing answer as an unrelated commit.
+          if (!patches.has(commit.sha))
+            patches.set(commit.sha, await patchId(git, commit.sha, false));
+          const patch = patches.get(commit.sha);
+          if (patch === inverse || patch === forward)
+            last = { ...commit, reverted: patch === inverse };
         }
+        if (!last) continue;
+        const previous = observations.find(
+          (row) => row.taskId === taskId && row.payload?.landedSha === sha,
+        );
+        if (!previous && !last.reverted) continue;
+        if (
+          previous?.payload?.revertingSha === last.sha ||
+          previous?.payload?.reapplyingSha === last.sha
+        )
+          continue;
+        if (!(await taskOutcomesEnabled())) return;
+        await db
+          .insert(taskEvents)
+          .values({
+            id: previous
+              ? outcomeId(taskId, 'supersede', previous.id)
+              : outcomeId(taskId, 'revert', sha),
+            taskId,
+            eventType: last.reverted ? TASK_OUTCOMES.reverted : TASK_OUTCOMES.reapplied,
+            createdAt: last.at,
+            payload: {
+              version: 1,
+              landedSha: sha,
+              ...(last.reverted ? { revertingSha: last.sha } : { reapplyingSha: last.sha }),
+              ...(previous ? { supersedes: previous.id } : {}),
+            },
+          })
+          .onConflictDoNothing({ target: taskEvents.id });
       } catch (error) {
         log.debug({ taskId, ...safeErrorDetails(error) }, 'Could not compare the landed patch');
       }

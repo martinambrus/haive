@@ -954,6 +954,9 @@ it('quotes a bounded list of earlier outcomes for this owner and repository only
     expect(sql).toContain('"tasks"."user_id" = "current_task"."user_id"');
     expect(sql).toContain('"tasks"."repository_id" = "current_task"."repository_id"');
     expect(sql).toContain('"tasks"."created_at" < "current_task"."created_at"');
+    expect(sql).toContain('not exists');
+    expect(sql).toContain(`successor.payload->>'supersedes' = "task_events"."id"::text`);
+    expect(params).toContain('outcome.reapplied');
     expect(sql).toContain('limit');
     expect(params).toEqual(
       expect.arrayContaining([

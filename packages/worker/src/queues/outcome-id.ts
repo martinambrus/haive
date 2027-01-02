@@ -1,8 +1,13 @@
 import { createHash } from 'node:crypto';
 
 /** A PR has one terminal observation even if two polls disagree. A later revert
- * is a separate observation of the landed commit. Neither key depends on poll time. */
-export function outcomeId(taskId: string, kind: 'pr' | 'revert', identity: string): string {
+ * is a separate observation of the landed commit. Successors key on the event
+ * they replace, so a replay cannot fork that history. */
+export function outcomeId(
+  taskId: string,
+  kind: 'pr' | 'revert' | 'supersede',
+  identity: string,
+): string {
   const hex = createHash('sha256')
     .update(JSON.stringify(['outcome', taskId, kind, identity]))
     .digest('hex');

@@ -2,6 +2,7 @@ import { and, desc, eq, inArray, lt } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { schema } from '@haive/database';
 import { TASK_OUTCOMES, taskOutcomesEnabled } from '@haive/shared';
+import { currentOutcomeSql } from '@haive/shared/stats-server';
 import { safeErrorDetails } from '@haive/shared/logger';
 import type { StepContext } from '../../step-definition.js';
 import { fencedAgentBlock, safeTitle } from '../_untrusted-repo.js';
@@ -32,6 +33,7 @@ export async function priorOutcomeLines(
           eq(tasks.repositoryId, current.repositoryId),
           lt(tasks.createdAt, current.createdAt),
           inArray(taskEvents.eventType, [TASK_OUTCOMES.reverted, TASK_OUTCOMES.closedUnmerged]),
+          currentOutcomeSql(),
         ),
       )
       .orderBy(desc(taskEvents.createdAt), desc(taskEvents.id))

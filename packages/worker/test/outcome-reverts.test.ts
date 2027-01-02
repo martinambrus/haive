@@ -22,6 +22,8 @@ let feature: string;
 let kbTip: string;
 let squash: string;
 let squashRevert: string;
+let reapplied: string;
+let revertedAgain: string;
 
 async function checkoutAt(sha: string) {
   const local = await mkdtemp(join(tmpdir(), 'outcome-copy-'));
@@ -84,6 +86,11 @@ beforeAll(async () => {
   squash = git('rev-parse', 'HEAD');
   git('revert', '--no-edit', squash);
   squashRevert = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'reapply', undone);
+  git('revert', '--no-edit', reverted);
+  reapplied = git('rev-parse', 'HEAD');
+  git('revert', '--no-edit', reapplied);
+  revertedAgain = git('rev-parse', 'HEAD');
   git('checkout', '-q', 'side');
 });
 afterAll(async () => rm(root, { force: true, recursive: true }));
@@ -142,7 +149,7 @@ function fixture(enabled = true, storagePath = root, branch = 'side') {
     },
   ];
   const writes = new Map<string, typeof schema.taskEvents.$inferInsert>();
-  const select = vi.fn(() => {
+  const select = vi.fn((fields: Record<string, unknown>) => {
     let source: unknown;
     const chain = {
       from: (table: unknown) => {
@@ -151,7 +158,12 @@ function fixture(enabled = true, storagePath = root, branch = 'side') {
       },
       innerJoin: () => chain,
       leftJoin: () => chain,
-      where: async () => (source === schema.taskEvents ? events : pushes),
+      where: async () => {
+        if (source !== schema.taskEvents) return pushes;
+        if (!fields.id) return events;
+        const rows = [...writes.values()];
+        return rows.filter((row) => !rows.some((next) => next.payload?.supersedes === row.id));
+      },
     };
     return chain;
   });
@@ -159,7 +171,9 @@ function fixture(enabled = true, storagePath = root, branch = 'side') {
     select,
     insert: () => ({
       values: (event: typeof schema.taskEvents.$inferInsert) => ({
-        onConflictDoNothing: () => writes.set(event.id!, event),
+        onConflictDoNothing: () => {
+          if (!writes.has(event.id!)) writes.set(event.id!, event);
+        },
       }),
     }),
   } as unknown as Database;
@@ -284,3 +298,46 @@ it.each([
     }
   },
 );
+
+it('does not publish a revert when the last matching patch reapplies the change', async () => {
+  const local = await checkoutAt(reapplied);
+  try {
+    const { pushes, run, writes } = fixture(true, local);
+    pushes.length = 0;
+    await run();
+    expect(writes.size).toBe(0);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
+it('supersedes earlier observations across sweeps, including another revert at the same timestamp', async () => {
+  const local = await checkoutAt(undone);
+  try {
+    const { pushes, run, writes } = fixture(true, local);
+    pushes.length = 0;
+    await run();
+    const [first] = [...writes.values()];
+    expect(first?.payload?.revertingSha).toBe(reverted);
+    const advance = async (sha: string) => {
+      execFileSync('git', ['update-ref', 'refs/remotes/origin/trunk', sha], { cwd: local });
+      await run();
+      await run();
+    };
+    await advance(reapplied);
+    expect(writes.size).toBe(2);
+    const second = [...writes.values()][1]!;
+    expect(second).toMatchObject({
+      eventType: 'outcome.reapplied',
+      payload: { landedSha: merge, reapplyingSha: reapplied, supersedes: first!.id },
+    });
+    await advance(revertedAgain);
+    expect(writes.size).toBe(3);
+    expect([...writes.values()][2]).toMatchObject({
+      eventType: 'outcome.reverted',
+      payload: { landedSha: merge, revertingSha: revertedAgain, supersedes: second.id },
+    });
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
