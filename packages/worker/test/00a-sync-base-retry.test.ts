@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readFileNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { gitRun } from '../src/repo/git-exec.js';
-import { captureFixBaseline } from '../src/step-engine/git-merge.js';
+import * as merge from '../src/step-engine/git-merge.js';
 import { syncBaseStep } from '../src/step-engine/steps/workflow/00a-sync-base.js';
 import { claimFake } from './merge-dir-claim-fake.js';
 import { failGit } from './support/fake-git.js';
@@ -105,7 +105,7 @@ it.each([
 ])('aborts the open detected merge on Retry with %s and %s', async (base, action, strategy) => {
   const { local, apply, row, saved, events } = await retry();
   if (action === 'merge') {
-    const fixBaseline = await captureFixBaseline(local, async () => null);
+    const fixBaseline = await merge.captureFixBaseline(local, async () => null);
     expect(fixBaseline).toHaveProperty('mergeHead', saved.incomingSha);
     Object.assign(saved, { phase: 'resolving', fixInvocationId: 'fixer', fixBaseline });
     await writeFileNoFollow(local, 'extra', 'outside the conflict');
@@ -155,7 +155,9 @@ it('refuses to abort a different merge on Retry', async () => {
   const { local, apply, saved } = await retry();
   const open = saved.incomingSha;
   saved.incomingSha = saved.baseShaBefore;
-  await expect(apply('main', 'skip')).rejects.toThrow(/repository terminal/i);
+  await expect(apply('main', 'skip')).rejects.toThrow(
+    /merge Haive did not start.*open.*MERGE_HEAD.*repository terminal.*Retry/i,
+  );
   expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(open);
   expect(claimFake.claims.get(local)?.stepId).toBe('step1');
 });
@@ -202,4 +204,33 @@ it('warns about discarding a resolution only for this step’s open merge', asyn
   });
   saved.incomingSha = saved.baseShaBefore;
   expect(await warning(await syncBaseStep.detect!(ctx))).toBeUndefined();
+});
+
+it('reports a held index without attempting an abort', async () => {
+  const { local, apply, saved, row, events } = await retry();
+  const fixBaseline = await merge.captureFixBaseline(local, async () => null);
+  expect(fixBaseline).toHaveProperty('mergeHead', saved.incomingSha);
+  Object.assign(saved, { phase: 'resolving', fixInvocationId: 'fixer', fixBaseline });
+  const relocation = vi.spyOn(merge, 'relocateFixerChanges').mockResolvedValueOnce({
+    indexHeld: 'index.lock',
+    unchecked: 'index locked',
+    root: local,
+    folder: '.haive/merge-leftovers/t1/fixer',
+    moved: [],
+    left: [],
+    unstaged: [],
+    restored: [],
+    interrupted: [],
+  });
+  try {
+    await expect(apply('main', 'skip')).rejects.toThrow(/index is held.*Retry/i);
+    expect(await git(local, 'rev-parse', 'MERGE_HEAD')).toBe(saved.incomingSha);
+    expect(row.mergeResolveState).toEqual(saved);
+    expect(claimFake.claims.get(local)?.stepId).toBe('step1');
+    expect(events).not.toHaveBeenCalledWith(
+      expect.objectContaining({ eventType: 'merge.abort_failed' }),
+    );
+  } finally {
+    relocation.mockRestore();
+  }
 });

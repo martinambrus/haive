@@ -44,20 +44,25 @@ async function holdsClaim({ db, taskStepId: stepId, repoPath: mergeDir }: StepCo
   return claim?.taskStepId === stepId;
 }
 
-async function matchesBaseMerge(state: MergeResolveState, open: string) {
+function foreignMerge(difference: string) {
+  return new Error(
+    `A merge Haive did not start is open in the checkout (${difference}); end it in the repository terminal, then Retry.`,
+  );
+}
+
+async function baseMergeMismatch(state: MergeResolveState, open: string) {
   const { featureBranch, baseBranch, mergeDir } = state;
+  if (featureBranch !== `origin/${baseBranch}`) return 'the incoming branch differs';
   // Detect fetches again on Retry, so the tracking ref may have moved since the conflict.
   const incoming =
     recordedIncomingSha(state, '00a-sync-base') ??
     (await revParse(mergeDir, `${resolverMergeRef(state, '00a-sync-base')}^{commit}`));
-  if (
-    featureBranch !== `origin/${baseBranch}` ||
-    open !== incoming ||
-    (await readCheckoutBranch(mergeDir)).branch !== baseBranch ||
-    (state.baseShaBefore && (await revParse(mergeDir, 'HEAD')) !== state.baseShaBefore)
-  )
-    return false;
-  return true;
+  if (open !== incoming) return 'MERGE_HEAD differs from the expected incoming commit';
+  if ((await readCheckoutBranch(mergeDir)).branch !== baseBranch)
+    return 'the checked-out branch differs';
+  if (state.baseShaBefore && (await revParse(mergeDir, 'HEAD')) !== state.baseShaBefore)
+    return 'HEAD differs from the original base commit';
+  return null;
 }
 
 /** The form is a snapshot. Apply repeats the proof under the checkout locks before any abort. */
@@ -65,7 +70,7 @@ export async function hasOpenBaseMerge(ctx: StepContext) {
   const state = await activeBaseMerge(ctx);
   if (!state || state.mergeDir !== ctx.repoPath || !(await holdsClaim(ctx))) return false;
   const open = await revParse(ctx.repoPath, 'MERGE_HEAD');
-  return !!open && matchesBaseMerge(state, open);
+  return !!open && (await baseMergeMismatch(state, open)) === null;
 }
 
 /** Retry keeps the resolver's state and claim even when the new form declines the merge. */
@@ -83,14 +88,15 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
   const { featureBranch, baseBranch, fixBaseline } = state;
   const merge = `merge of ${featureBranch} into ${baseBranch}`;
   const failure = `Haive could not abort the open ${merge}. Check it in the repository terminal and retry this step.`;
-  if (state.mergeDir !== mergeDir) throw new Error(failure);
+  if (state.mergeDir !== mergeDir) throw foreignMerge('the recorded checkout differs');
   const policy = declined && fixBaseline ? await taskSecretMaskPolicy(db, taskId) : null;
   let markReported: (() => Promise<void>) | undefined;
   const result = await withMergeDirSection(db, owner, async (tx) => {
     await lockRepositoryTasksKey(tx, repositoryId);
     const open = await revParse(mergeDir, 'MERGE_HEAD');
     if (!open) return 'closed';
-    if (!(await matchesBaseMerge(state, open))) throw new Error(failure);
+    const difference = await baseMergeMismatch(state, open);
+    if (difference) throw foreignMerge(difference);
     if (!declined)
       throw new Error(
         `The ${merge} is still open. Once the fetch works, Retry offers to finish it, or you can end it in the repository terminal.`,
@@ -112,7 +118,7 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
           markReported = mark;
         });
         await appendStepWarning(tx, stepId, fixerLeftoversWarning(taskId, leftovers));
-        if (leftovers.indexHeld) return 'failed';
+        if (leftovers.indexHeld) return 'index-held';
       }
       await updateOwnedStep(tx, stepId, { mergeResolveState: { ...state, fixBaseline: null } });
     }
@@ -133,6 +139,10 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
     return 'failed';
   });
   await markReported?.();
+  if (result === 'index-held')
+    throw new Error(
+      `The Git index is held. The ${merge} is still open. Retry once the index is free.`,
+    );
   if (result === 'failed') throw new Error(failure);
 
   // The projection handoff needs its own transaction while the claim still protects the checkout.
@@ -141,7 +151,7 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
       updateOwnedStep(handle, stepId, { mergeResolveState: cleared }),
     );
   await withMergeDirSection(db, owner, async (tx) => {
-    if (await revParse(mergeDir, 'MERGE_HEAD')) throw new Error(failure);
+    if (await revParse(mergeDir, 'MERGE_HEAD')) throw foreignMerge('a new merge opened');
     await updateOwnedStep(tx, stepId, { mergeResolveState: null });
     await releaseMergeDir(tx, owner);
   });
