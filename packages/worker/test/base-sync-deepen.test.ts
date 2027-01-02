@@ -243,12 +243,12 @@ it('keeps the tool output mark when scrubbing a fetch failure', async () => {
   expect(serializeError(error)).toEqual({ type: 'ToolOutputError', code: 'tool_failed' });
 });
 
-it.each(['fetch', 'compare', 'diverged'] as const)(
+it.each(['fetch-failed', 'compare', 'diverged'] as const)(
   'logs a safe reason when a typed base is skipped for %s',
   async (reason) => {
     const { fetch, run, warn, apply } = await shallowSync(true);
     const failed = { ...ok, code: 128, stderr: 'private stderr ' + secret };
-    if (reason === 'fetch') fetch.mockResolvedValueOnce(failed);
+    if (reason === 'fetch-failed') fetch.mockResolvedValueOnce(failed);
     else {
       run.mockResolvedValueOnce(ok);
       if (reason === 'compare') run.mockResolvedValueOnce(failed);
