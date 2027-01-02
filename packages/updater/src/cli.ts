@@ -3,7 +3,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import postgres from 'postgres';
-import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
+import { scrubErrorPaths } from '@haive/shared/logger';
 import { configService, encryptionKeyBootDatabase, networkName } from '@haive/shared';
 import { CHANNEL_PATTERN, parseReleaseManifest, type ReleaseManifest } from '@haive/shared/release';
 import { installId } from '@haive/shared/naming';
@@ -223,7 +223,7 @@ export async function loadManifest(options: {
   const cleanup = (container: string, error: unknown) => {
     emit('warning', {
       container,
-      message: `could not remove release manifest container ${container}: ${safeErrorMessage(error)}`,
+      message: `could not remove release manifest container ${container}: ${scrubErrorPaths(error)}`,
     });
   };
   const loaded = image ? await dk.readReleaseManifestImage(image, cleanup) : undefined;
@@ -279,7 +279,7 @@ async function undo(ctx: UpgradeContext, reason: string): Promise<number> {
 async function rollbackFailed(ctx: UpgradeContext, err: unknown): Promise<number> {
   return withStackLeaseRecovery(async () => {
     await assertStackLease();
-    const message = scrubErrorPaths(safeErrorMessage(err));
+    const message = scrubErrorPaths(err);
     await recordRunError(ctx.sql, ctx.runId, `rollback failed: ${message}`).catch((error) => {
       if (isLeaseLoss(error)) throw error;
     });
@@ -321,7 +321,7 @@ export async function main(options: { stackLock?: StackLockOptions } = {}): Prom
   } catch (err) {
     // A lease can also be lost in the final, otherwise best-effort attempt write.
     if (!isLeaseLoss(err)) throw err;
-    emit('refused', { refusal: err.refusal, message: err.message });
+    emit('refused', { refusal: err.refusal, message: scrubErrorPaths(err) });
     return EXIT.refused;
   }
 }
@@ -416,9 +416,11 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     | undefined;
   const report = (event: string, fields: Record<string, unknown> = {}) => {
     if (event === 'refused' || event === 'error') {
+      const message = scrubErrorPaths(fields.message ?? 'unknown error');
+      fields = { ...fields, message };
       terminal = {
         status: event === 'refused' ? 'refused' : 'failed',
-        error: String(fields.message ?? 'unknown error'),
+        error: message,
         metadata: {
           ...(typeof fields.refusal === 'string' ? { refusal: fields.refusal } : {}),
           ...(envAdded.length ? { envAdded } : {}),
@@ -484,8 +486,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
         bindStackLease(() => outcome.lock.assertOwned());
         stopSignals = releaseOnSignal(stackLock, process.exit, ['SIGTERM'], {
           beforeRelease: dk.oneShotSignalCleanup(),
-          onError: (err) =>
-            emit('updater-child-cleanup-failed', { message: safeErrorMessage(err) }),
+          onError: (err) => emit('updater-child-cleanup-failed', { message: scrubErrorPaths(err) }),
         });
       }
       // Waiting for the lock can outlast what the first read saw: the snapshot's database restart
@@ -788,13 +789,13 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
       // of rolling back concurrently with it. The next holder checks its labels before recovery.
       await withStackLeaseRecovery(assertStackLease);
       if (isLeaseLoss(err) || isChildCleanupRefusal(err)) throw err;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = scrubErrorPaths(err);
       report('error', { message });
       // Anything that throws before commit is reversible by construction; say so and undo it
       // rather than leaving the install held.
       const result = await undoAndSummarize(message);
       if (isLeaseUnproven(err) && result === EXIT.rolledBack) {
-        report('refused', { refusal: err.refusal, message: err.message });
+        report('refused', { refusal: err.refusal, message });
         return EXIT.refused;
       }
       return result;
@@ -812,7 +813,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     } catch (err) {
       await withStackLeaseRecovery(assertStackLease);
       if (isLeaseLoss(err) || isLeaseUnproven(err) || isChildCleanupRefusal(err)) throw err;
-      const message = err instanceof Error ? err.message : String(err);
+      const message = scrubErrorPaths(err);
       report('error', { message, phase: 'commit', next: 'run the updater again to finish it' });
       return EXIT.failed;
     }
@@ -822,20 +823,19 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
     } catch (loss) {
       err = loss;
     }
+    const message = scrubErrorPaths(err);
     if (err instanceof UpgradeRefusal) {
       if (errorRunId && isChildCleanupRefusal(err)) {
-        await recordRunError(sql, errorRunId, scrubErrorPaths(safeErrorMessage(err))).catch(
-          (error) => {
-            if (isLeaseLoss(error)) throw error;
-          },
-        );
+        await recordRunError(sql, errorRunId, message).catch((error) => {
+          if (isLeaseLoss(error)) throw error;
+        });
       }
-      report('refused', { refusal: err.refusal, message: err.message });
+      report('refused', { refusal: err.refusal, message });
       return EXIT.refused;
     }
     terminal = {
       status: 'failed',
-      error: scrubErrorPaths(safeErrorMessage(err)),
+      error: message,
       metadata: envAdded.length ? { envAdded } : {},
     };
     throw err;
@@ -861,7 +861,7 @@ async function upgradeOwned(options: { stackLock?: StackLockOptions }): Promise<
           });
         } catch (err) {
           if (isLeaseLoss(err)) throw err;
-          emit('attempt-record-failed', { message: safeErrorMessage(err) });
+          emit('attempt-record-failed', { message: scrubErrorPaths(err) });
         }
       }
     } finally {
@@ -881,7 +881,7 @@ if (
   try {
     process.exit(await main());
   } catch (err) {
-    emit('error', { message: safeErrorMessage(err) });
+    emit('error', { message: scrubErrorPaths(err) });
     process.exit(EXIT.failed);
   }
 }

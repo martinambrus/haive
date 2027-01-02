@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile, type ChildProcess } from 'node:child_process';
 import {
@@ -301,6 +302,14 @@ describe('one-shot ownership after an updater dies', () => {
       });
     },
   );
+
+  it('keeps only the process diagnosis when a one-shot echoes install settings', async () => {
+    const value = randomUUID();
+    builderExec.mockRejectedValue(Object.assign(new Error(value), { code: 11, stderr: value }));
+    await expect(
+      withOneShotOwner('team_install', () => runOneShot('target', [], {})),
+    ).rejects.toThrow(/^docker run failed \(Error, 11\)$/);
+  });
 
   it('does not remove containers for an ordinary nonzero exit', async () => {
     builderExec.mockRejectedValue(Object.assign(new Error('exit 1'), { code: 1 }));

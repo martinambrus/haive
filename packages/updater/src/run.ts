@@ -11,7 +11,7 @@ import {
   type MaintenanceState,
 } from '@haive/shared';
 import type { ReleaseManifest } from '@haive/shared/release';
-import { safeErrorMessage } from '@haive/shared/logger';
+import { scrubErrorPaths } from '@haive/shared/logger';
 import * as dk from './docker.js';
 import { assertStackLease, withStackLeaseRecovery } from './lease-fence.js';
 import { inInstall } from './install-files.js';
@@ -461,13 +461,13 @@ export async function phaseMigrate(ctx: UpgradeContext): Promise<void> {
   const image = imageFor('api', ctx.target.version, ctx.registry, ctx.targetImages);
   // Run from the TARGET image, never the current one: the migrations being applied are the new
   // release's, and the old image does not have them.
-  const out = await dk.runOneShot(
+  await dk.runOneShot(
     image,
     ['node', 'packages/database/dist/migrate/index.js'],
     { DATABASE_URL: process.env.DATABASE_URL ?? '' },
     ctx.network,
   );
-  ctx.log('migrated', { tail: out.split('\n').slice(-1)[0] ?? '' });
+  ctx.log('migrated');
 }
 
 /** Immediately after startRun, before draining or changing any installed bundle file. */
@@ -501,6 +501,7 @@ export async function phaseVerify(ctx: UpgradeContext): Promise<boolean> {
 /** Put the previous release back. Additive migrations are LEFT IN PLACE — the old images run
  *  against them perfectly well, and undoing them is neither possible nor necessary. */
 export async function rollback(ctx: UpgradeContext, reason: string): Promise<void> {
+  reason = scrubErrorPaths(reason);
   ctx.log('rollback', { to: ctx.fromVersion, reason });
   if (ctx.bundle) await restoreBundle(ctx.compose, ctx.bundle);
   await writeImages(ctx, ctx.previousImages);
@@ -525,7 +526,7 @@ export async function phaseCommit(ctx: UpgradeContext): Promise<void> {
   // no tombstone, some in a database the snapshot never covered, so running them before the health
   // gate would mean a rollback restores old images onto data the new version already destroyed.
   const image = imageFor('worker', ctx.target.version, ctx.registry, ctx.targetImages);
-  const out = await dk.runOneShot(
+  await dk.runOneShot(
     image,
     ['node', 'packages/worker/dist/destructive-data-migrations-cli.js'],
     {
@@ -535,7 +536,7 @@ export async function phaseCommit(ctx: UpgradeContext): Promise<void> {
     },
     ctx.network,
   );
-  ctx.log('destructive-data-migrations', { tail: out.split('\n').slice(-1)[0] ?? '' });
+  ctx.log('destructive-data-migrations');
 
   await restoreMaintenanceState(ctx);
   await finishRun(ctx.sql, ctx.runId, 'done');
@@ -547,7 +548,7 @@ export async function phaseCommit(ctx: UpgradeContext): Promise<void> {
       // write, but cannot replace the completed upgrade's result.
       ctx.log('bundle-prune-failed', {
         reason: 'commit succeeded; keeping remaining backup and staging files',
-        message: safeErrorMessage(err),
+        message: scrubErrorPaths(err),
       });
     }
   }

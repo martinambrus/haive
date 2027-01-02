@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { CONTAINER_FAMILY, containerName, INSTALL_LABEL } from '@haive/shared/naming';
+import { safeErrorDetails, scrubErrorPaths } from '@haive/shared/logger';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, isAbsolute, resolve } from 'node:path';
@@ -229,7 +230,14 @@ async function run(
         throw cleanupError;
       }
     }
-    throw new Error(redactSecrets(err instanceof Error ? err.message : String(err)));
+    // execFile folds both the command and stderr into its message, including one-shot settings.
+    if (err instanceof Error && ('stderr' in err || 'cmd' in err)) {
+      const { name, code } = safeErrorDetails(err);
+      throw new Error(
+        `${cmd} ${args[0]} failed (${name}, ${code ?? failure?.signal ?? 'unknown status'})`,
+      );
+    }
+    throw new Error(redactSecrets(scrubErrorPaths(err)));
   }
 }
 
@@ -588,7 +596,7 @@ export async function streamSingleFile(
     child.stderr.resume();
     child.stderr.on('error', (error) => fail(error));
     child.on('error', (error) => {
-      failure ??= new Error(redactSecrets(error.message));
+      failure ??= new Error(redactSecrets(scrubErrorPaths(error)));
     });
     child.on('close', (code) => {
       if (failure) {

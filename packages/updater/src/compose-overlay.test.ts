@@ -171,3 +171,35 @@ it.each([
     ]);
   },
 );
+
+it('scrubs the pre-commit failure in the report, rollback event and stored reason', async () => {
+  const run = await import('./run.js');
+  vi.mocked(run.phaseMigrate).mockRejectedValueOnce(
+    new Error("cannot open '/private/install/file'"),
+  );
+  expect(await main()).toBe(5);
+  const reason = "cannot open '[path]'";
+  const events = vi.mocked(console.log).mock.calls.map(([line]) => JSON.parse(String(line)));
+  expect(events).toContainEqual(expect.objectContaining({ event: 'error', message: reason }));
+  expect(events).toContainEqual(expect.objectContaining({ event: 'rollback', reason }));
+  expect(journal.finishRun).toHaveBeenCalledWith(h.sql, 'fixture-run', 'rolled_back', reason);
+});
+
+it.each(['path', 'bound query'])(
+  'scrubs a commit failure containing a %s without rolling back',
+  async (kind) => {
+    const run = await import('./run.js');
+    vi.mocked(run.phaseVerify).mockResolvedValueOnce(true);
+    const error = new Error('commit failed at /private/install/file');
+    if (kind === 'bound query')
+      Object.assign(error, { query: 'SELECT $1', params: [error.message] });
+    vi.spyOn(run, 'phaseCommit').mockRejectedValueOnce(error);
+    expect(await main()).toBe(1);
+    expect(JSON.parse(String(vi.mocked(console.log).mock.calls.at(-1)![0]))).toMatchObject({
+      event: 'error',
+      phase: 'commit',
+      message: kind === 'path' ? 'commit failed at [path]' : 'Database operation failed',
+    });
+    expect(journal.finishRun).not.toHaveBeenCalled();
+  },
+);
