@@ -45,3 +45,23 @@ describe('open plan advisories', () => {
     );
   });
 });
+
+it('projects structural holds without hiding the advisory needed by Continue research', async () => {
+  const fake = createFakeDb({ tasks: schema.tasks });
+  const repositoryId = randomUUID();
+  const at = new Date();
+  for (const hold of ['pausedAt', 'budgetParkedAt', 'deadAt']) {
+    fake.insert(schema.tasks, {
+      id: randomUUID(),
+      repositoryId,
+      type: 'advisory',
+      status: 'running',
+      metadata: { planNodeId: hold },
+      [hold]: at,
+    });
+  }
+  const tasks = await loadOpenPlanAdvisories(fake.db as unknown as Database, repositoryId);
+  for (const hold of ['pausedAt', 'budgetParkedAt', 'deadAt']) {
+    expect(tasks.find((task) => task.nodeId === hold)).toHaveProperty(hold, at);
+  }
+});

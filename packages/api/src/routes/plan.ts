@@ -802,6 +802,7 @@ planRoutes.get('/:id/plan/nodes/:nodeId', async (c) => {
       status: schema.tasks.status,
       deadAt: schema.tasks.deadAt,
       pausedAt: schema.tasks.pausedAt,
+      budgetParkedAt: schema.tasks.budgetParkedAt,
       type: schema.tasks.type,
       createdAt: schema.tasks.createdAt,
     })

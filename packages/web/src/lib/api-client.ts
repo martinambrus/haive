@@ -1910,6 +1910,7 @@ export interface PlanNodeTask {
   status: TaskStatus;
   deadAt?: string | null;
   pausedAt?: string | null;
+  budgetParkedAt?: string | null;
   type: WorkflowType;
   createdAt: string;
 }

@@ -108,6 +108,7 @@ export function PlanDetailPanel({
       task != null &&
       !task.deadAt &&
       task.pausedAt == null &&
+      task.budgetParkedAt == null &&
       (task.status === 'queued' || task.status === 'running'),
   );
   usePlanPending(reportActivity, pendingTask);

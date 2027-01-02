@@ -185,12 +185,19 @@ const DEAD_CADENCE = [
 ];
 const taskResponse = (
   stepId: string,
-  opts: { paused?: boolean; dead?: boolean; status?: string; parked?: boolean } = {},
+  opts: {
+    paused?: boolean;
+    budget?: boolean;
+    dead?: boolean;
+    status?: string;
+    parked?: boolean;
+  } = {},
 ) => ({
   task: {
     id: 'task-1',
     status: opts.status ?? 'running',
     cliProviderId: null,
+    budgetParkedAt: opts.budget ? '2026-10-14T08:45:00.000Z' : null,
     pausedAt: opts.paused ? '2026-10-14T08:45:00.000Z' : null,
     deadAt: opts.dead ? DEAD_AT : null,
   },
@@ -302,13 +309,16 @@ describe('PlanChat with a live conversation', () => {
     expect(onAnswer).toHaveBeenCalledTimes(1);
   });
 
-  it('stops extending attention for a paused conversation and notices resume', async () => {
-    await open(taskResponse(PLAN_CHAT_STEP_ID, { paused: true }));
-    expect(reportActivity.mock.lastCall?.[1]).toBe(false);
-    respondWith(taskResponse(PLAN_CHAT_STEP_ID));
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(reportActivity.mock.lastCall?.[1]).toBe(true);
-  });
+  it.each(['paused', 'budget'] as const)(
+    'stops extending attention for a %s conversation and notices resume',
+    async (hold) => {
+      await open(taskResponse(PLAN_CHAT_STEP_ID, { [hold]: true }));
+      expect(reportActivity.mock.lastCall?.[1]).toBe(false);
+      respondWith(taskResponse(PLAN_CHAT_STEP_ID));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reportActivity.mock.lastCall?.[1]).toBe(true);
+    },
+  );
 
   it('keeps polling a conversation that is still working', async () => {
     await open(taskResponse(PLAN_CHAT_STEP_ID));
@@ -724,13 +734,16 @@ describe('PlanMergePanel with a merge task', () => {
     expect(reportActivity.mock.lastCall?.[1]).toBe(false);
   });
 
-  it('stops extending attention for a paused merge and notices resume', async () => {
-    await open(taskResponse(PLAN_MERGE_STEP_ID, { paused: true }));
-    expect(reportActivity.mock.lastCall?.[1]).toBe(false);
-    respondWith(taskResponse(PLAN_MERGE_STEP_ID));
-    await vi.advanceTimersByTimeAsync(2000);
-    expect(reportActivity.mock.lastCall?.[1]).toBe(true);
-  });
+  it.each(['paused', 'budget'] as const)(
+    'stops extending attention for a %s merge and notices resume',
+    async (hold) => {
+      await open(taskResponse(PLAN_MERGE_STEP_ID, { [hold]: true }));
+      expect(reportActivity.mock.lastCall?.[1]).toBe(false);
+      respondWith(taskResponse(PLAN_MERGE_STEP_ID));
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(reportActivity.mock.lastCall?.[1]).toBe(true);
+    },
+  );
 
   it('keeps polling a merge that is still working', async () => {
     await open(taskResponse(PLAN_MERGE_STEP_ID));
