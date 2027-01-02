@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   chownNoFollow,
+  copyFileNoFollow,
   ensureDirNoFollow,
   isPathContainmentError,
   lstatNoFollow,
@@ -9,7 +10,7 @@ import {
   readTextNoFollow,
   relUnder,
   removeNoFollow,
-  renameNoFollow,
+  walkFilesNoFollow,
   writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
@@ -303,20 +304,37 @@ export async function prepareAgentWritableDir(
   }
 }
 
-/** Keep the attempt together, including files whose declared paths could not be resolved.
- * The next dispatch must still start with an empty staging directory. */
+/** The worker can replay this reply until the step is recorded. Leave staging intact
+ * for that replay. The next dispatch empties it before the agent writes again. */
 export async function keepKbDrafts(repoPath: string, taskId: string): Promise<string | null> {
   if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) return null;
   const root = '.haive/kb-kept';
   const task = createHash('sha256').update(taskId).digest('hex');
   const kept = `${root}/${task}/${randomUUID()}`;
-  // An initial onboarding commit stages the whole tree, including .haive.
+  // An initial onboarding commit stages the whole tree, including both copies.
+  const ignore = `${KB_DRAFT_DIR}/.gitignore`;
+  if (!(await lstatNoFollow(repoPath, ignore, { strict: true }))) {
+    await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive' });
+  }
   await writeFileNoFollow(repoPath, `${root}/.gitignore`, '*\n', {
     createParents: true,
     replaceLeafLink: true,
   });
-  await renameNoFollow(repoPath, KB_DRAFT_DIR, kept, { createParents: true, noReplace: true });
-  return kept;
+  let copied = false;
+  for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
+    if (file.path === '.gitignore') continue;
+    await copyFileNoFollow(
+      repoPath,
+      `${KB_DRAFT_DIR}/${file.path}`,
+      repoPath,
+      `${kept}/${file.path}`,
+      {
+        createParents: true,
+      },
+    );
+    copied = true;
+  }
+  return copied ? kept : null;
 }
 
 /** Drop the staging dir once its bodies have been filed.

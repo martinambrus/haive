@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -533,6 +533,40 @@ describe('08 global entries and descriptions', () => {
     expect(dir).toBeDefined();
     return path.join(repo, dir!);
   }
+
+  it('reads the same staged bodies on a second apply after keeping a draft', async () => {
+    const topic = await stagedTopic('INDEX');
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse a file.\n');
+    const output = { entries: [topic, entry({ sections: undefined, bodyPath })] };
+    const answer = { selectedTopics: ['INDEX', 'no-inline-svg'] };
+    const first = await apply(output, answer);
+    keptDirectory(first.degradedNote);
+    const replay = await apply(output, answer);
+    expect(replay.globalPromoted).toBe(1);
+    expect(replay.degradedNote).not.toMatch(/could not be read/i);
+    expect(
+      await readFile(path.join(keptDirectory(replay.degradedNote), 'topic.md'), 'utf8'),
+    ).toContain('Keep this draft.');
+  });
+
+  it('keeps regular files only and never follows staged links', async () => {
+    const topic = await stagedTopic('INDEX');
+    const dir = path.join(repo, '.haive/kb-draft');
+    await symlink(path.join(dir, 'topic.md'), path.join(dir, 'link.md'));
+    await symlink(repo, path.join(dir, 'linked'));
+    const output = {
+      entries: [
+        topic,
+        { ...topic, id: 'leaf', bodyPath: '.haive/kb-draft/link.md' },
+        { ...topic, id: 'parent', bodyPath: '.haive/kb-draft/linked/secret.md' },
+      ],
+    };
+    await writeFile(path.join(repo, 'secret.md'), 'Private');
+    const out = await apply(output, { selectedTopics: ['INDEX', 'leaf', 'parent'] });
+    const kept = keptDirectory(out.degradedNote);
+    expect(await readdir(kept)).toEqual(['topic.md']);
+  });
 
   it('keeps unsaved drafts across 09_2 and 08 dispatches and repeated attempts', async () => {
     const keep = async () => {
