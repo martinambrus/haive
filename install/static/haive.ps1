@@ -108,6 +108,8 @@ function Invoke-Compose {
   $settings = [System.Collections.Hashtable]::new($envComparer)
   if ($isChannel) {
     foreach ($name in $installEnv.psbase.Keys) {
+      # Match the sh helper so Compose reads unrelated values and the Docker client keeps its own settings.
+      if ($name -cnotmatch '\A(HAIVE_[A-Za-z0-9_]*|POSTGRES_[A-Za-z0-9_]*|COMPOSE_PROJECT_NAME|CONFIG_ENCRYPTION_KEY|JWT_SECRET|DOCKER_CONFIG)\z') { continue }
       $settings[$name] = Read-Value $installEnv $name
     }
   }

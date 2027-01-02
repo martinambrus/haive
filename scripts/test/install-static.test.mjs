@@ -129,6 +129,8 @@ function cases(lang, installs) {
     { install, script: install, args, ...extra },
     { install, script: 'candidate', args, ...extra },
   ];
+  const channelExport =
+    /^(?:HAIVE_\w*|POSTGRES_\w*|COMPOSE_PROJECT_NAME|CONFIG_ENCRYPTION_KEY|JWT_SECRET|DOCKER_CONFIG)$/;
   const equivalent = ([legacy, candidate]) => {
     // The generated public helpers left both identities to Compose. The generated PowerShell
     // channel helper exported only DOCKER_CONFIG from the installer fixture.
@@ -136,7 +138,11 @@ function cases(lang, installs) {
       if (call.tool !== 'docker' || call.argv[0] !== 'compose') return call;
       const settings =
         ps1 && call.env.DOCKER_CONFIG
-          ? parseEnv(installs['channel/none'].envText)
+          ? Object.fromEntries(
+              Object.entries(parseEnv(installs['channel/none'].envText)).filter(([name]) =>
+                channelExport.test(name),
+              ),
+            )
           : { HAIVE_INSTALL_ID: 'unit', COMPOSE_PROJECT_NAME: 'unit' };
       return { ...call, env: { ...call.env, ...settings } };
     });
@@ -250,10 +256,13 @@ function cases(lang, installs) {
         POSTGRES_USER: '"local_user" # role',
         DOCKER_CONFIG: '/local/config',
         HOST_REPO_ROOT: '/local/repos',
+        DOCKER_HOST: 'unix:///from-dotenv',
+        haive_lowercase: 'ignored',
+        'HAIVE_WITH-DASH': 'ignored',
       });
       add(
         `management: ${lang} ${key}: pull exports channel settings and clears the token`,
-        [{ ...run, env: shell }],
+        [{ ...run, env: { ...shell, DOCKER_HOST: 'unix:///from-shell' } }],
         ([result]) => {
           assert.equal(result.status, 0);
           const [call] = dockerCalls(result);
@@ -261,10 +270,23 @@ function cases(lang, installs) {
           assert.equal(call.env.POSTGRES_USER, 'local_user');
           assert.equal(call.env.DOCKER_CONFIG, '/local/config');
           assert.ok(!('HAIVE_REGISTRY_TOKEN' in call.env));
-          if (ps1) {
-            assert.equal(call.env.HOST_REPO_ROOT, '/local/repos');
-            assert.ok(result.restored);
-          }
+          assert.equal(call.env.HOST_REPO_ROOT, undefined);
+          assert.equal(call.env.DOCKER_HOST, 'unix:///from-shell');
+          assert.equal(call.env.haive_lowercase, undefined);
+          assert.equal(call.env['HAIVE_WITH-DASH'], undefined);
+          if (ps1) assert.ok(result.restored);
+        },
+      );
+      add(
+        `management: ${lang} ${key}: down leaves a quoted Windows HOST_REPO_ROOT to Compose`,
+        [candidate(['down'], { HOST_REPO_ROOT: '"D:\\x"' })],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          const [call] = dockerCalls(result);
+          assert.equal(call.argv[0], 'compose');
+          assert.equal(call.argv.at(-1), 'down');
+          assert.equal(call.env.HOST_REPO_ROOT, undefined);
+          if (ps1) assert.ok(result.restored);
         },
       );
     }
