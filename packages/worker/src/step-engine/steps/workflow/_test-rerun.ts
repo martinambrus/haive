@@ -1,4 +1,6 @@
 import { stripVTControlCharacters } from 'node:util';
+import type { StepContext } from '../../step-definition.js';
+import { readValidationSnapshot, validationSnapshotDigest } from './_validation-snapshot.js';
 import type { TestFramework } from './08b-test-management.js';
 import { checkOutputExcerpt } from './_fix-loop.js';
 
@@ -161,19 +163,34 @@ function earlyStop(framework: TestFramework, text: string, command: string): str
   return null;
 }
 
+// A partial digest cannot establish equality. Take the baseline per group because
+// a previous group or dependency installation may already have written files.
+export async function captureTestTree(ctx: StepContext) {
+  const fingerprint = async () =>
+    validationSnapshotDigest(await readValidationSnapshot(ctx, { requireComplete: true })).sha256;
+  const before = await fingerprint();
+  return async () => {
+    const after = await fingerprint();
+    if (!before || !after) return 'Could not verify the test tree before and after the first run.';
+    return before === after ? null : 'The test tree changed during the first run.';
+  };
+}
+
 export async function rerunFailures(
   framework: TestFramework | null,
   output: string,
   execute: (filter: TestFilter) => Promise<{ ran: boolean; passed: boolean; output: string }>,
   {
+    checkTree,
     files,
     limits = RERUN_LIMITS,
     command = '',
   }: {
+    checkTree: () => Promise<string | null>;
     files?: string[];
     limits?: typeof RERUN_LIMITS;
     command?: string;
-  } = {},
+  },
 ): Promise<TestRerun> {
   const skip = (reason: string): TestRerun => ({ framework, classification: 'not-rerun', reason });
   if (
@@ -189,6 +206,8 @@ export async function rerunFailures(
     classification: 'inconclusive',
     reason,
   });
+  if (framework === 'playwright' && /writing actual/i.test(text))
+    return inconclusive('Playwright wrote a snapshot during the first run.');
   const stop = earlyStop(framework, text, command);
   if (stop) return inconclusive(stop);
   const selection = selectFailures(framework, text);
@@ -208,6 +227,8 @@ export async function rerunFailures(
     if (!selected.every((file) => paths.has(file.replace(/^\.\//, ''))))
       return skip('Failing test IDs do not match the selected files.');
   }
+  const changed = await checkTree();
+  if (changed) return inconclusive(changed);
   const started = performance.now();
   const result = await execute({ args: selection.args, replaceFiles: selection.replaceFiles });
   const durationMs = Math.round(performance.now() - started);

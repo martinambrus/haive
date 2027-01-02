@@ -65,7 +65,7 @@ import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { recordCheckRun } from './_check-runs.js';
 import { runtimeSmokeVerdict } from './_runtime-smoke-verdict.js';
 import { codeLine } from '../../markdown-literal.js';
-import { rerunFailures, type TestRerun } from './_test-rerun.js';
+import { captureTestTree, rerunFailures, type TestRerun } from './_test-rerun.js';
 import { DRUPAL_CORE_MARKER, scriptRunners, type TestFramework } from './08b-test-management.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { collectChangedLineMap, type ChangedLineMap } from './_impl-changes.js';
@@ -610,6 +610,7 @@ async function rerunTestSlot(
   cmd: SlotCommand,
   handle: DdevRunnerHandle | null,
   raw: string,
+  checkTree: Awaited<ReturnType<typeof captureTestTree>>,
 ): Promise<TestRerun> {
   const declared = cmd.source === 'declared';
   const [pm, verb, script] = cmd.argv.slice(-3);
@@ -651,7 +652,7 @@ async function rerunTestSlot(
       const again = await execSlot(filtered, ctx, handle);
       return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
     },
-    { command },
+    { command, checkTree },
   );
 }
 
@@ -1103,12 +1104,20 @@ export const phase5VerifyStep: StepDefinition<VerifyDetect, VerifyApply> = {
         ? await recorded('test', async () => {
             const stopped = blocked(testCmd);
             if (stopped) return stopped;
+            const checkTree = await captureTestTree(ctx);
             const testRun = await runSlotRaw('test', testCmd, ctx, ddevHandle);
             const check = testRun.check;
             testEnvBlocker =
               check.ran && !check.passed ? classifyTestEnvFailure(envFramework, testRun.raw) : null;
             if (check.ran && !check.passed && !testEnvBlocker) {
-              rerun = await rerunTestSlot(ctx, workspacePath, testCmd, ddevHandle, testRun.raw);
+              rerun = await rerunTestSlot(
+                ctx,
+                workspacePath,
+                testCmd,
+                ddevHandle,
+                testRun.raw,
+                checkTree,
+              );
               if (rerun.classification === 'flaky')
                 return { ...check, passed: true, output: rerun.rerunOutput };
             }

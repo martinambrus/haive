@@ -46,7 +46,7 @@ import { shellQuote } from '../../../sandbox/shell-quote.js';
 import { runStepCommandInSandbox } from '../../../sandbox/step-command.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { flakyTestsContext, recentFlakyTests } from './_flaky-tests.js';
-import { rerunFailures, type TestRerun } from './_test-rerun.js';
+import { captureTestTree, rerunFailures, type TestRerun } from './_test-rerun.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
 import { codeBlock, codeLine, literal } from '../../markdown-literal.js';
 import { recordCheckRun } from './_check-runs.js';
@@ -764,6 +764,7 @@ async function runGroup(
   // runner's latest line plus an elapsed counter that ticks through silent phases. Its
   // name says ddev but its contract is just `emitProgress`, so the host branch gets the
   // counter too, and the wait for an agent slot is the line it gives.
+  const checkTree = await captureTestTree(ctx);
   const startedAt = performance.now();
   const run = await withDdevProgress(
     ctx,
@@ -861,7 +862,7 @@ async function runGroup(
         output: again.raw ?? again.output,
       };
     },
-    { files, command: run.command },
+    { files, command: run.command, checkTree },
   );
   if (rerun.classification === 'flaky') {
     return { group, cmd, rerun, result: { ...result, passed: true, output: rerun.rerunOutput } };

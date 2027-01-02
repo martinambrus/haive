@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 import { RERUN_LIMITS, rerunFailures } from './_test-rerun.js';
 
+const checkTree = async () => null;
+
 it('keeps literal Jest titles in one suite and escapes regex characters', async () => {
   const run = vi.fn(async () => ({
     ran: true,
@@ -11,7 +13,7 @@ it('keeps literal Jest titles in one suite and escapes regex characters', async 
     'jest',
     'FAIL test/a.test.js\n  ● price › $1.00?\nTests:  1 failed, 1 passed, 2 total',
     run,
-    { files: ['test/a.test.js'] },
+    { checkTree, files: ['test/a.test.js'] },
   );
   expect(result.classification).toBe('flaky');
   expect(run).toHaveBeenCalledWith(
@@ -32,6 +34,7 @@ it('uses one anchored PHPUnit filter and requires both results', async () => {
     'phpunit',
     '..FF 4 / 4 (100%)\n1) TestA::testA\n2) TestB::testB\nTests: 4, Assertions: 4, Failures: 2.',
     run,
+    { checkTree },
   );
   expect(run).toHaveBeenCalledWith(
     expect.objectContaining({ args: ['--filter', '/^(?:TestA::testA|TestB::testB)$/'] }),
@@ -49,8 +52,13 @@ it('refuses oversized or out-of-scope failure selectors as a whole', async () =>
     [undefined, { ids: 2, idChars: 4 }],
   ] as const) {
     expect(
-      (await rerunFailures('pytest', output, run, { files: files && [...files], limits }))
-        .classification,
+      (
+        await rerunFailures('pytest', output, run, {
+          checkTree,
+          files: files && [...files],
+          limits,
+        })
+      ).classification,
     ).toBe('not-rerun');
   }
   expect(run).not.toHaveBeenCalled();
@@ -78,10 +86,26 @@ it.each([
   'refuses incomplete first runs for %s (case %#)',
   async (framework, output, command) => {
     const run = vi.fn(async () => ({ ran: true, passed: true, output: ' Tests  1 passed (1)' }));
-    expect(await rerunFailures(framework, output, run, { command })).toMatchObject({
+    expect(await rerunFailures(framework, output, run, { command, checkTree })).toMatchObject({
       classification: 'inconclusive',
       reason: expect.stringMatching(/bail|stop|incomplete/i),
     });
     expect(run).not.toHaveBeenCalled();
   },
 );
+
+it('refuses a Playwright snapshot write even for an ignored file', async () => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: '  1 passed (1s)' }));
+  expect(
+    await rerunFailures(
+      'playwright',
+      "A snapshot doesn't exist, writing actual.\n  1 failed\n    a.ts:1:1 › screenshot",
+      run,
+      { checkTree },
+    ),
+  ).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/snapshot/i),
+  });
+  expect(run).not.toHaveBeenCalled();
+});

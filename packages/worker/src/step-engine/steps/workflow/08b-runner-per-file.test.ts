@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,12 @@ const m = vi.hoisted(() => ({
   ensureBrowsers: vi.fn(),
   killStale: vi.fn(),
 }));
+
+vi.mock('./_validation-snapshot.js', async (original) => ({
+  ...(await original<typeof import('./_validation-snapshot.js')>()),
+  readValidationSnapshot: vi.fn(async () => ({})),
+}));
+import { readValidationSnapshot } from './_validation-snapshot.js';
 
 vi.mock('../../../sandbox/step-command.js', () => ({ runStepCommandInSandbox: m.run }));
 vi.mock('./_app-runtime.js', () => ({
@@ -449,6 +455,37 @@ describe('08b: the not-run note shows data as literal markdown', () => {
 });
 
 describe('failure rerun in a selective group', () => {
+  it('refuses a first run that wrote its golden file', async () => {
+    await haive();
+    const snapshot = vi.mocked(readValidationSnapshot);
+    snapshot.mockImplementation(async () => ({
+      golden: await readFile(path.join(ws, 'golden.txt'), 'utf8').catch(() => 'absent'),
+    }));
+    m.run
+      .mockImplementationOnce(async () => {
+        await put('golden.txt', 'new baseline');
+        return {
+          ran: true,
+          exitCode: 1,
+          output: ' RUN  v5.1.2 /ws\n FAIL  test/a.test.ts > golden\n Tests  1 failed (1)',
+        };
+      })
+      .mockResolvedValue({ ran: true, exitCode: 0, output: ' Tests  1 passed (1)' });
+    try {
+      const out = await apply(['packages/api/test/a.test.ts']);
+      expect(out).toMatchObject({
+        testsPassed: false,
+        testReruns: [
+          { classification: 'inconclusive', reason: expect.stringMatching(/tree changed/i) },
+        ],
+      });
+      expect(calls()).toHaveLength(1);
+      expect(testManagementStep.loop!.shouldContinue({ applyOutput: out } as never)).toBe(true);
+    } finally {
+      snapshot.mockReset();
+    }
+  });
+
   it('classifies a fail-once fixture as flaky without a fixer pass or a round', async () => {
     await haive();
     // These are the default summaries of a two-case Vitest fixture. The passing

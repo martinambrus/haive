@@ -54,6 +54,12 @@ vi.mock('../../task-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../task-ledger.js')>()),
   recordLedgerEntry,
 }));
+vi.mock('./_validation-snapshot.js', async (original) => ({
+  ...(await original<typeof import('./_validation-snapshot.js')>()),
+  readValidationSnapshot: vi.fn(async () => ({})),
+}));
+import { readValidationSnapshot } from './_validation-snapshot.js';
+
 vi.mock('../../../sandbox/step-command.js', () => ({ runStepCommandInSandbox }));
 vi.mock('./_impl-changes.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./_impl-changes.js')>()),
@@ -758,6 +764,24 @@ describe('phase5VerifyStep.apply', () => {
         });
     },
   );
+
+  it('keeps a failed slot blocking when the tree cannot be verified', async () => {
+    vi.mocked(readValidationSnapshot).mockResolvedValueOnce(null);
+    ddevExec.mockResolvedValueOnce({
+      exitCode: 1,
+      output: 'FAILED a.py::test_a\n=== 1 failed in 1s ===',
+    });
+    const out = await runApply(
+      { test: buildVerifyCommand({ runner: 'pytest' }, true) },
+      { runTest: true },
+    );
+    expect(out).toMatchObject({
+      passed: false,
+      testReruns: [{ classification: 'inconclusive', reason: expect.stringMatching(/tree/i) }],
+    });
+    expect(slotExecs()).toHaveLength(1);
+    expect(phase5VerifyStep.fixLoop!.evaluate(out)).toMatchObject({ blocking: true });
+  });
 
   it('failure rerun never treats output as shell syntax', async () => {
     ddevExec.mockResolvedValueOnce({
