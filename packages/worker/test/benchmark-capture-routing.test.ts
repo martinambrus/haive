@@ -5,14 +5,15 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * step-runner.ts names an unrelated optional observer parameter `capturePreparedDispatch`; it is
- * not the function. claim-dispatch.ts reads that same parameter only to keep captured runs out of
- * cross-task claims.
+ * not the function. claim-dispatch.ts and claim-notice-pass.ts read that same parameter only to keep
+ * captured runs out of cross-task claims.
  */
 const ALLOWED: Record<string, string[]> = {
   capturePreparedDispatch: [
     'benchmark/capture.ts',
     'benchmark/prepare-unit.ts',
     'step-engine/claim-dispatch.ts',
+    'step-engine/claim-notice-pass.ts',
     'step-engine/step-runner.ts',
   ],
   captureBenchmarkUnit: ['benchmark/prepare-unit.ts', 'benchmark/capture-controller.ts'],
