@@ -61,6 +61,8 @@ export interface InvokeOpts {
    *  timeout exploring the repo. Unsupported adapters keep their tools; this
    *  preference must never exclude a provider or cause a provider switch. */
   disableTools?: boolean;
+  /** The caller cannot accept a run with tools on. */
+  requireToolsOff?: true;
   /** Opt-in per-invocation transport policy (exact model, effort, native web denial, tools-off, MCP
    *  inventory). An adapter that supports it delivers it natively and stamps the spec; an adapter that
    *  cannot verify a requested element throws a TransportPolicyRefusal. Absent: delivery is unchanged. */

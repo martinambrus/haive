@@ -35,12 +35,6 @@ const opts: InvokeOpts = { cwd: '/work/repo' };
 describe('LSP capability matrix', () => {
   it('keeps shared UI metadata and runtime adapters in lockstep', () => {
     for (const metadata of CLI_PROVIDER_LIST) {
-      if (metadata.name === 'muse-code') {
-        expect(cliAdapterRegistry.has(metadata.name)).toBe(false);
-        expect(metadata.supportsLsp).toBe(false);
-        expect(metadata.supportsSubagents).toBe(false);
-        continue;
-      }
       const adapter = cliAdapterRegistry.get(metadata.name);
       expect(adapter.supportsLsp, metadata.name).toBe(metadata.supportsLsp);
       // The dispatcher reads the adapter; the settings badge reads the catalog.

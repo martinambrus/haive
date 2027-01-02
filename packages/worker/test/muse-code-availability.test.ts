@@ -8,6 +8,7 @@ import { createFakeDb } from '@haive/database/testing';
 import { configService, CONFIG_KEYS } from '@haive/shared';
 import {
   assertMuseCodeDispatchAvailable,
+  assertMuseCodeProviderAvailable,
   MuseCodeUnavailableError,
 } from '../src/orchestrator/muse-code-availability.js';
 const snapshots = vi.hoisted(() =>
@@ -89,9 +90,9 @@ describe('dispatch refuses before snapshot preparation', () => {
   });
 });
 
-it('keeps native execution, MCP, probe and login unsupported while retaining legacy execution', () => {
+it('registers native execution while MCP, probe and login stay unsupported', () => {
   expect(cliAdapterRegistry.has('muse')).toBe(true);
-  expect(cliAdapterRegistry.has('muse-code')).toBe(false);
+  expect(cliAdapterRegistry.has('muse-code')).toBe(true);
   expect(isAuthProbeSupported('muse-code')).toBe(false);
   expect(isCliSetupTokenSupported('muse-code')).toBe(false);
   expect(
@@ -100,7 +101,7 @@ it('keeps native execution, MCP, probe and login unsupported while retaining leg
   expect(buildMcpConfigForCli('muse-code', [], '/home/claude', {}, true)).toBeNull();
 });
 
-it('refuses an allowed explicit Muse Code choice before preparing another CLI', async () => {
+it('allows an acceptance-listed explicit Muse Code choice to reach preparation', async () => {
   const fake = createFakeDb({ tasks: schema.tasks, cliProviders: schema.cliProviders });
   const taskId = '00000000-0000-4000-8000-0000000000c1';
   const id = '00000000-0000-4000-8000-0000000000d1';
@@ -114,27 +115,128 @@ it('refuses an allowed explicit Muse Code choice before preparing another CLI', 
     resolveTaskDispatch(fake.db as unknown as Database, taskId, {
       providers: [
         { id, name: 'muse-code', enabled: true },
-        { id: 'legacy', name: 'muse', enabled: true },
+        { id: 'legacy', name: 'muse', enabled: true, createdAt: new Date(1) },
       ] as CliProviderRecord[],
       preferredProviderId: id,
     } as DispatchRequest),
-  ).resolves.toMatchObject({
-    mode: 'skip',
-    reason: expect.stringContaining('no execution adapter'),
-  });
-  expect(snapshots).not.toHaveBeenCalled();
+  ).rejects.toThrow('snapshot effect');
+  expect(snapshots).toHaveBeenCalledTimes(1);
 });
 
-it('pure dispatch refuses an explicit native pick without an adapter', () => {
+it('pure dispatch builds an explicit native pick after admission', () => {
   expect(
     resolveDispatch({
       providers: [
-        { id: 'native', name: 'muse-code', enabled: true },
-        { id: 'legacy', name: 'muse', enabled: true },
+        { id: 'native', name: 'muse-code', enabled: true, createdAt: new Date(0) },
+        { id: 'legacy', name: 'muse', enabled: true, createdAt: new Date(1) },
       ] as CliProviderRecord[],
       preferredProviderId: 'native',
       input: { kind: 'prompt', prompt: 'work', capabilities: [] },
       invokeOpts: {},
     }),
-  ).toMatchObject({ mode: 'skip', reason: expect.stringContaining('no execution adapter') });
+  ).toMatchObject({
+    mode: 'cli',
+    providerId: 'native',
+    invocation: { spec: { outputFormat: 'muse-code-jsonl' } },
+  });
+});
+
+it.each([CONFIG_KEYS.MUSE_CODE_ENABLED, CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS])(
+  'preserves %s outages through both worker admission wrappers',
+  async (failed) => {
+    const error = new Error('config unavailable');
+    vi.spyOn(configService, 'getFresh').mockImplementation(async (key) => {
+      if (key === failed) throw error;
+      return key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]';
+    });
+    const db = {
+      query: {
+        cliProviders: { findFirst: async () => ({ name: 'muse-code', userId: owner }) },
+        tasks: { findFirst: async () => ({ userId: owner }) },
+      },
+    } as unknown as Database;
+    await expect(assertMuseCodeDispatchAvailable(db, 'task', 'provider')).rejects.toBe(error);
+    await expect(
+      assertMuseCodeProviderAvailable({ name: 'muse-code', userId: owner }, owner),
+    ).rejects.toBe(error);
+  },
+);
+
+it('keeps an implicit Muse key row for ordinary tools-on work', () => {
+  const plan = resolveDispatch({
+    providers: [
+      {
+        id: 'native',
+        name: 'muse-code',
+        authMode: 'api_key',
+        enabled: true,
+        createdAt: new Date(0),
+      },
+      { id: 'other', name: 'claude-code', enabled: true, createdAt: new Date(1) },
+    ] as CliProviderRecord[],
+    input: { kind: 'prompt', prompt: 'environment', capabilities: [] },
+    invokeOpts: { disableTools: true },
+    toolProfile: 'none',
+  });
+  expect(plan.providerId).toBe('native');
+  expect(cliAdapterRegistry.get('muse-code').supportsPlugins).toBe(false);
+});
+it.each([{ requireToolsOff: true as const }, { disallowedTools: ['Agent'] }])(
+  'does not silently replace implicit Muse attribution on a bounded refusal (%j)',
+  (invokeOpts) => {
+    expect(() =>
+      resolveDispatch({
+        providers: [
+          { id: 'native', name: 'muse-code', enabled: true, createdAt: new Date(0) },
+          { id: 'other', name: 'claude-code', enabled: true, createdAt: new Date(1) },
+        ] as CliProviderRecord[],
+        input: { kind: 'prompt', prompt: 'bounded', capabilities: [] },
+        invokeOpts,
+      }),
+    ).toThrow('cannot enforce bounded');
+  },
+);
+
+it('does not skip an implicit Muse candidate when its gate read fails', async () => {
+  const error = new Error('settings read outage');
+  vi.spyOn(configService, 'getFresh').mockRejectedValue(error);
+  const db = {
+    query: {
+      cliProviders: { findFirst: async () => ({ name: 'muse-code', userId: owner }) },
+      tasks: { findFirst: async () => ({ userId: owner }) },
+    },
+  } as unknown as Database;
+  await expect(
+    resolveTaskDispatch(db, 'task', {
+      providers: [
+        { id: 'native', name: 'muse-code', enabled: true },
+        { id: 'legacy', name: 'muse', enabled: true },
+      ] as CliProviderRecord[],
+      input: { kind: 'prompt', prompt: 'work', capabilities: [] },
+      invokeOpts: {},
+    }),
+  ).rejects.toBe(error);
+});
+
+it('skips a Muse row that is not the pick when its gate read fails', async () => {
+  vi.spyOn(configService, 'getFresh').mockRejectedValue(new Error('settings read outage'));
+  const db = {
+    query: {
+      cliProviders: { findFirst: async () => ({ name: 'muse-code', userId: owner }) },
+      tasks: { findFirst: async () => ({ userId: owner }) },
+    },
+  } as unknown as Database;
+  snapshots.mockClear();
+  await expect(
+    resolveTaskDispatch(db, 'task', {
+      providers: [
+        { id: 'native', name: 'muse-code', enabled: true },
+        { id: 'claude', name: 'claude-code', enabled: true, createdAt: new Date(1) },
+      ] as CliProviderRecord[],
+      preferredProviderId: 'claude',
+      input: { kind: 'prompt', prompt: 'work', capabilities: [] },
+      invokeOpts: {},
+    }),
+  ).rejects.toThrow('snapshot effect');
+  expect(snapshots).toHaveBeenCalledTimes(1);
 });

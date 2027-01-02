@@ -1,3 +1,4 @@
+import * as museAdmission from '../src/orchestrator/muse-code-availability.js';
 import { StepSupersededError } from '../src/step-engine/step-ownership.js';
 import { sealPersonaMarkers } from '../src/step-engine/persona-seal.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
@@ -2908,9 +2909,20 @@ describe('advanceStep LLM phase', () => {
     expect(enqueueCliInvocation).not.toHaveBeenCalled();
     expect(state.inserts.filter((entry) => entry.table === 'cli_invocations')).toEqual([]);
   });
-  it.each(cliAdapterRegistry.names())(
-    'generates gate-3 copy with %s before parking the form, and reuses it on submission',
-    async (name) => {
+  it.each([
+    ...cliAdapterRegistry.names().map((name) => ({ name, available: true })),
+    { name: 'muse-code' as const, available: false },
+  ])(
+    'generates gate-3 copy with $name (available=$available) before parking the form, and reuses it on submission',
+    async ({ name, available }) => {
+      if (name === 'muse-code') {
+        vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+          key === CONFIG_KEYS.MUSE_CODE_ENABLED ? (available ? 'true' : 'false') : '[]',
+        );
+        vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable').mockImplementation(async () => {
+          if (!available) throw new museAdmission.MuseCodeUnavailableError();
+        });
+      }
       const state = freshState();
       state.taskStepRow.stepId = gate3CommitStep.metadata.id;
       state.taskStepRow.detectOutput = {
@@ -2941,7 +2953,14 @@ describe('advanceStep LLM phase', () => {
         ],
         deps: { enqueueCliInvocation },
       };
-      expect((await advanceStep(params)).status).toBe('waiting_cli');
+      const result = await advanceStep(params);
+      if (!available) {
+        expect(result.status).toBe('failed');
+        expect(enqueueCliInvocation).not.toHaveBeenCalled();
+        expect(apply).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result.status).toBe('waiting_cli');
       expect(state.taskStepRow.formSchema).toBeNull();
       expect(apply).not.toHaveBeenCalled();
       expect(enqueueCliInvocation).toHaveBeenCalledTimes(1);

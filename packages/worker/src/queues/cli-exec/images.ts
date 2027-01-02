@@ -670,14 +670,15 @@ async function probeCliPathUnlocked(
 /** Wrapper CLIs that cannot run at all without a user-supplied key, mapped to the env
  *  names their adapter's own token line actually reads.
  *
- *  These three ship no `claude /login` flow — the key arrives only as a provider env var
+ *  The Claude wrappers ship no `claude /login` flow — the key arrives only as a provider env var
  *  or an encrypted secret — and they sit outside isAuthProbeSupported, which is what left
  *  this uncovered: that branch runs a real `<cli> <auth probe>` and would have caught it.
  *
  *  The lists mirror each adapter's precedence expression, NOT the single canonical
  *  `apiKeyEnvName`: zai also accepts Z_AI_API_KEY (zai.ts), so checking the narrower
  *  field alone would fail a zai provider that is correctly configured. Add a name here
- *  whenever an adapter's token line gains one.
+ *  whenever an adapter's token line gains one. Native Muse requires META_API_KEY only
+ *  in api_key mode; its subscription login probe remains deferred to U4.
  *
  *  ollama is deliberately absent though it is the same shape of provider: it falls back
  *  to the literal `ollama` token a local daemon accepts (ollama.ts), so an empty key set
@@ -686,6 +687,7 @@ const WRAPPER_REQUIRED_KEY_ENVS: Partial<Record<CliProviderName, readonly string
   openrouter: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],
   zai: ['Z_AI_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],
   muse: ['ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY'],
+  'muse-code': ['META_API_KEY'],
 };
 
 /** The Test-connection failure for a wrapper provider that has no API key at all, or
@@ -702,11 +704,16 @@ function resolveMissingApiKeyError(
   provider: CliProviderRecord,
   secrets: Record<string, string>,
 ): string | null {
+  if (provider.name === 'muse-code' && provider.authMode !== 'api_key') return null;
   const accepted = WRAPPER_REQUIRED_KEY_ENVS[provider.name];
   if (!accepted) return null;
   const env = { ...(provider.envVars ?? {}), ...secrets };
-  if (accepted.some((name) => env[name])) return null;
+  if (accepted.some((name) => (provider.name === 'muse-code' ? env[name]?.trim() : env[name])))
+    return null;
   const meta = getCliProviderMetadata(provider.name);
+  if (provider.name === 'muse-code') {
+    return 'No Muse Code API key is configured for this provider. Add a secret named META_API_KEY holding your key.';
+  }
   return (
     `No ${meta.displayName} API key is configured for this provider. Add a secret named ` +
     `${meta.apiKeyEnvName ?? 'ANTHROPIC_AUTH_TOKEN'} holding your key.`

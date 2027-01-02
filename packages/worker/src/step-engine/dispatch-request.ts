@@ -15,7 +15,8 @@ import { snapshotToolProfile } from '../repo/committed-snapshot.js';
  *  mining steps (08, 09-qa, 09_5, 09_5b) AND the agent-discovery + QA-resolve
  *  flow (06_5, 09_1, 09_2), which also read the codebase via the CLI. Only
  *  claude-family honors this arg; codex/gemini/amp are disabled globally at the
- *  adapter/image layer, and antigravity relies on the prompt-level block.
+ *  adapter/image layer, Muse Code refuses these requests pending a measured child-tool
+ *  constraint, and antigravity relies on the prompt-level block.
  *  Workflow steps that rely on native Task()/Agent sub-agent emulation are
  *  intentionally NOT listed here. */
 export const SUBAGENT_DISALLOWED_STEP_IDS = new Set<string>([
@@ -122,7 +123,7 @@ export function miningRequestFields(
       cwd: args.workspacePath,
       effortLevel: args.effortLevel ?? undefined,
       disallowedTools: miningDisallowedTools(args.stepId),
-      ...(args.classified ? { disableTools: true } : {}),
+      ...(args.classified ? { disableTools: true, requireToolsOff: true } : {}),
     },
   };
 }

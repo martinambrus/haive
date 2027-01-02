@@ -1,4 +1,7 @@
-import { assertMuseCodeDispatchAvailable } from './muse-code-availability.js';
+import {
+  assertMuseCodeDispatchAvailable,
+  MuseCodeUnavailableError,
+} from './muse-code-availability.js';
 import { lspProviderIdentity } from '../lsp/composed-evidence.js';
 import {
   composedLspAllowedSet,
@@ -442,10 +445,16 @@ export async function resolveTaskDispatch(
       try {
         await assertMuseCodeDispatchAvailable(db, taskId, provider.id);
       } catch (err) {
+        if (provider.id === req.preferredProviderId && (await savedPickSkipped())) {
+          availableProviders.push(provider);
+          continue;
+        }
+        // With another CLI picked, this row can never run, so a gate read fault only skips it.
+        // Without a pick it may be the implicit default, so the fault stays visible and retryable.
+        if (req.preferredProviderId && provider.id !== req.preferredProviderId) continue;
+        if (!(err instanceof MuseCodeUnavailableError)) throw err;
         if (provider.id !== req.preferredProviderId) continue;
-        if (!(await savedPickSkipped())) throw err;
-        availableProviders.push(provider);
-        continue;
+        throw err;
       }
     }
     if (!cliAdapterRegistry.has(provider.name)) {
@@ -1009,7 +1018,9 @@ export function resolveDispatch(req: DispatchRequest): DispatchPlan {
       // An explicit pick keeps its failure visible; a plain error is a bug and stays fatal;
       // the first cause is rethrown when nothing builds.
       if (!(err instanceof ProviderBuildError)) throw err;
-      if (provider.id === preferredId) throw err;
+      // Task setup may have skipped plugins for Muse; silently running another CLI would
+      // contradict that context. Its bounded requests must refuse even for an implicit pick.
+      if (provider.id === preferredId || provider.name === 'muse-code') throw err;
       firstBuildError ??= err;
       log.warn(
         { err, providerId: provider.id, providerName: provider.name },

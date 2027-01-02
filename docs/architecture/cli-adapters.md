@@ -1,6 +1,6 @@
 # CLI adapter system
 
-`packages/worker/src/cli-adapters/base-adapter.ts` defines `BaseCliAdapter`. Implemented adapters: `claude-code`, `codex`, `gemini`, `amp`, `zai`, `antigravity`, `ollama`, `muse`, `grok`, `openrouter`. Each declares `supportsSubagents`, `supportsCliAuth`, `supportsMcp`, `supportsPlugins`, `defaultAuthMode` (`subscription` or `api_key`), and `apiKeyEnvName`. `supportsSteering` defaults to false; the Claude-family adapters (`claude-code`, `zai`, `ollama`, `muse`, `openrouter`) override it to true, and so do `amp` and `codex` — codex only through its app-server, and only once that is verified for the task (`steeringTransportReady`) — see [Steering](steering.md).
+`packages/worker/src/cli-adapters/base-adapter.ts` defines `BaseCliAdapter`. Implemented adapters: `claude-code`, `codex`, `gemini`, `amp`, `zai`, `antigravity`, `ollama`, `muse`, `grok`, `openrouter`, `muse-code`. Each declares `supportsSubagents`, `supportsCliAuth`, `supportsMcp`, `supportsPlugins`, `defaultAuthMode` (`subscription` or `api_key`), and `apiKeyEnvName`. `supportsSteering` defaults to false; the Claude-family adapters (`claude-code`, `zai`, `ollama`, `muse`, `openrouter`) override it to true, and so do `amp` and `codex` — codex only through its app-server, and only once that is verified for the task (`steeringTransportReady`) — see [Steering](steering.md).
 
 The prompt lists project MCP servers that the selected CLI can register. Codex and Grok accept
 only stdio entries with a string `command`. Registration and the prompt both use `isStdioMcpServer`
@@ -252,10 +252,10 @@ Undo is read-only unless `--apply` is present. It uses only the backup's scope, 
 
 `haive_build` (`packages/worker/src/build-stamp.ts`, migration 0172) records which Haive build inserted a run, so runs before and after a prompt change can be compared by build rather than by timestamp. Four forms: `release:<HAIVE_VERSION>` on a published image (no `.git` above the worker and a non-dev version), `commit:<sha>` when the checkout's working tree equals HEAD's tree, `tree:<sha>` when it does not — the id of the tree the working copy would commit, so two identical states share it and any edit changes it — and `unknown` when none can be read, never a guess. NULL means not recorded: rows from before 0172, and a process that never ran `initBuildStamp`. The worker computes it ONCE at boot, before its first queue worker starts (about 0.6 s on this repository), and the three statements that insert a run stamp it (`insertOwnedRun`, step-runner's recap run and that run's failure record), so it names the build that INSERTED the row: a run requeued at boot executes on the next build. The dev watcher restarts the worker after a source change, which is what retakes it. The tree is built in a temporary index and object directory and writes nothing under `.git`. The index is seeded with `read-tree` of HEAD, the one call that sees the real objects (a C-quoted `GIT_ALTERNATE_OBJECT_DIRECTORIES`, since the variable splits on colons; a write through alternates would touch the real object files), so `add -A` keeps the committed mode wherever `core.fileMode` or `core.symlinks` says the disk cannot be trusted, as `git status` does, and a sparse checkout's skip-worktree entries keep HEAD's content (`write-tree --missing-ok`, since their blobs are only in the real store); tracked files an ignore rule matches are force-added. Replace refs are off for every call (`GIT_NO_REPLACE_OBJECTS`), so a commit id names its own tree, and `lfs.storage` points into the scratch directory, since the git-lfs clean filter would otherwise store a changed file's content under `.git/lfs`. Not covered: the gitignored `dist` of `@haive/shared` and `@haive/database`, and a linked worktree inside a container, whose gitfile names a host path, so it stamps `unknown`.
 
-The dispatcher (`resolveDispatch`) filters to enabled providers, orders the resolved preferred provider first and the rest by the default priority (oldest `created_at`, `id` breaking a tie: `orderByDefaultPriority`, see [Step summaries](step-summaries.md)), and picks the first whose adapter is registered and has `supportsCliAuth` — plus `supportsSubagents` when the step declares the `subagents` capability. A candidate whose adapter cannot build its command (it throws `ProviderBuildError`, such as an ollama provider with no model set) is logged and skipped in favour of the next candidate when it was an implicit default. The explicitly selected provider (`preferredProviderId`: a task, step or saved per-step choice) rethrows its build failure instead, so an explicit choice never runs on another CLI silently. An explicit pick whose provider is listed but switched off does not run at all: `dispatchCandidates` yields no candidate and `resolveDispatch` returns a skip plan naming the provider (`disabledProvider`, `@haive/shared/cli-preferred-provider`, which `orchestrator/provider-hold.ts` re-exports), never the next-oldest CLI. A fresh step is held before it gets there (see [Worker restarts](worker-restarts.md)). Only a pick whose provider row is gone (a delete sets the column NULL) is implicit again. When no candidate builds, the first candidate's error is thrown rather than a skip plan. Any other error stays fatal. If none matches, the step is skipped. Every plan it emits is a CLI invocation; there is no API-mode branch. Auth mode selects which credentials the CLI is given, not whether the dispatcher bypasses the CLI. A composed-LSP task refuses a preferred provider outside its allowed set; the one exception is a saved per-step pick the resolver reports as `savedPreference`, which is skipped and said so (see Provider lock in [Sandbox](sandbox.md)). That decision (disabled refusal, lock refusal, saved-pick skip) is one pure function, `resolvePreferredProvider` (`@haive/shared/cli-preferred-provider`), which the step hold calls too, so a switched-off saved pick the lock skips neither refuses nor holds. The api's CLI mirrors (the step cards, the task detail's effective CLI and the disable preview) call the same function, so what the page shows is what dispatch runs. Separately, the task detail's `cliProviderRestrictions` carries `{code, message}` explicit-write refusals from the same pure provider-lock decision as the writer, using dispatch's `composedLspAllowedSet`, for the task page's pickers; web never reconstructs that rule from provider names or image metadata.
+The dispatcher (`resolveDispatch`) filters to enabled providers, orders the resolved preferred provider first and the rest by the default priority (oldest `created_at`, `id` breaking a tie: `orderByDefaultPriority`, see [Step summaries](step-summaries.md)), and picks the first whose adapter is registered and has `supportsCliAuth` — plus `supportsSubagents` when the step declares the `subagents` capability. A candidate whose adapter cannot build its command (it throws `ProviderBuildError`, such as an ollama provider with no model set) is logged and skipped in favour of the next candidate when it was an implicit default. A native Muse Code build refusal is terminal even for an implicit candidate: task context and plugin setup can already name Muse, so falling through would run another CLI under the wrong setup (entry condition (g)). The explicitly selected provider (`preferredProviderId`: a task, step or saved per-step choice) rethrows its build failure instead, so an explicit choice never runs on another CLI silently. An explicit pick whose provider is listed but switched off does not run at all: `dispatchCandidates` yields no candidate and `resolveDispatch` returns a skip plan naming the provider (`disabledProvider`, `@haive/shared/cli-preferred-provider`, which `orchestrator/provider-hold.ts` re-exports), never the next-oldest CLI. A fresh step is held before it gets there (see [Worker restarts](worker-restarts.md)). Only a pick whose provider row is gone (a delete sets the column NULL) is implicit again. When no candidate builds, the first candidate's error is thrown rather than a skip plan. Any other error stays fatal. If none matches, the step is skipped. Every plan it emits is a CLI invocation; there is no API-mode branch. Auth mode selects which credentials the CLI is given, not whether the dispatcher bypasses the CLI. A composed-LSP task refuses a preferred provider outside its allowed set; the one exception is a saved per-step pick the resolver reports as `savedPreference`, which is skipped and said so (see Provider lock in [Sandbox](sandbox.md)). That decision (disabled refusal, lock refusal, saved-pick skip) is one pure function, `resolvePreferredProvider` (`@haive/shared/cli-preferred-provider`), which the step hold calls too, so a switched-off saved pick the lock skips neither refuses nor holds. The api's CLI mirrors (the step cards, the task detail's effective CLI and the disable preview) call the same function, so what the page shows is what dispatch runs. Separately, the task detail's `cliProviderRestrictions` carries `{code, message}` explicit-write refusals from the same pure provider-lock decision as the writer, using dispatch's `composedLspAllowedSet`, for the task page's pickers; web never reconstructs that rule from provider names or image metadata.
 
 `disableTools` is a best-effort optimization, never a provider eligibility requirement.
-The Claude-family adapters and grok honor the flag; codex, gemini, amp and antigravity keep
+The Claude-family adapters and grok honor the flag; codex, gemini, amp, antigravity and native Muse Code keep
 their built-in tools available. The selected provider remains selected in either case.
 `supportsDisableTools` still tells the dispatcher whether its prompt may truthfully state
 that no built-in tools are available. Gate 3 and environment detection pair the preference
@@ -719,7 +719,7 @@ inputs; the versioned subprocess fixtures contain measured output.
 ## Native Muse Code availability and defaults
 
 `muse-code` is a compatibility floor: its enum, schema, public DTO and catalog metadata are
-registered, while adapter execution, MCP, plugins, LSP and agent definitions
+registered with a native execution adapter; MCP, plugins, LSP and agent definitions
 remain unsupported. The legacy `muse` catalog and adapter retain their behavior and effort scale.
 Native Muse Code has its own shipped-help effort vocabulary, ordered
 `none|minimal|low|medium|high|xhigh|max|ultra`, with `high` as Haive's explicit default.
@@ -729,7 +729,7 @@ The `.agents/skills` catalog path is documentation-derived and awaits loader acc
 `CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS` defaults to the JSON string `[]`.
 `canUseMuseCode(ownerId, read)` validates both fresh configuration reads and allows a valid
 owner when general availability is true or the canonical UUID occurs in the acceptance list.
-Missing, malformed or unavailable configuration denies access. Admin Execution settings expose
+Missing or malformed configuration denies access; a settings read error propagates for retry. Admin Execution settings expose
 both authenticated, audited GET/PUT pairs (`/admin/config/muse-code` and
 `/admin/config/muse-code-acceptance-user-ids`); writes validate, lowercase, deduplicate and sort UUIDs.
 Keep both gates closed until offline acceptance and login questions pass; only an explicit admin
@@ -749,15 +749,19 @@ native-only account still gets AGENTS.md without an execution adapter. Repair op
 plan defaults and saved questioner/default preselection use the same fresh owner gate. A stale
 repair submission rechecks the gate before saving its choice. Queue admission records a gate
 refusal (`MuseCodeUnavailableError`) as a terminal CLI failure and resumes the step without
-retrying for an unstarted invocation. A started redelivery throws the refusal and its queue job
-fails, but nothing records the refusal on the run: recovery ends it later with the generic lost-run
-message. Provider and task read errors rethrow for queue retry; a failed read of the gate's own
-settings still counts as a refusal, because the gate fails closed. Neither path is reachable while
-`muse-code` has no adapter, and both must be closed before one is registered. Dead-task
+retrying. Entry conditions (d) and (e) are closed: both gate settings are read outside the
+validation catch, so provider, task and settings read errors propagate for queue retry (at dispatch only
+when the Muse Code row could run: no pick, or it is the pick; beside another CLI's pick it is skipped). In the api an
+admission (creating or cloning a row, a step pick) answers such a read error with 503; a read that only lists or shows
+CLIs (catalog, defaults, task detail, plan and type pickers, usage) denies instead (`museCodeGateOpen`,
+`api/src/lib/muse-code-gate.ts`), so a page never fails because the gate could not be read; a refused
+started redelivery records the refusal only when no other pickup in this worker holds it, guarded
+by the start timestamp and unended/unsuperseded state. A concurrent pickup's run stays untouched. Test and login-create jobs also check the persisted provider owner against the fresh gate
+before secrets, image preparation or containers. Their gate refusal is typed; login and auth
+probe commands remain unsupported pending U4. Dead-task
 cancellation wins before that check. Remembered task and recap
 choices return a null provider ID when gated. Fix-round options and submissions use the same gate,
-even when an adapter is registered. Persona attribution names no fallback for an explicit pick
-without an adapter. Malformed stored acceptance lists read as an empty, repairable list in
+even when an adapter is registered. Persona attribution names no fallback for an explicit gated pick and excludes gated implicit candidates. Malformed stored acceptance lists read as an empty, repairable list in
 the admin editor; writes still validate the UUID array.
 
 `defaultCliArgs: ['--contributor-mode', 'off']` is new-row metadata, persisted in
@@ -843,3 +847,47 @@ schema-derived fixtures are claimed. Failure/cancel tests are explicitly synthet
 mutations of measured envelopes. The MSP export describes a different protocol;
 schema-only fields stay unknown. Native Muse tool/read coverage is `none`, including
 backfill; U3b registers no adapter and leaves provider activation to later units.
+
+## Native Muse Code execution adapter (U5)
+
+`MuseCodeAdapter` runs the native `muse` binary and selects `muse-code-jsonl` for both
+executor and sequential collection. It agrees with the catalog: subscription by default,
+`META_API_KEY` for key rows (required at execution after stored secrets merge, before spawn), `muse-spark-1.2`, and the eight-level
+effort scale with `high` as default. An explicit effort wins over the row; invalid levels
+refuse. Keys stay in the environment, never command arguments or build-error messages.
+
+Argv starts with `exec`, then normalized persisted row arguments, then base flags and prompt
+delivery. MEASURED on 1.5.5 with the local echo provider (2027-01-01): a repeated valued flag
+(`--reasoning-effort`, `--approval-mode`, `--contributor-mode`) exits 2, whereas repeated
+`--disable-reminders` is accepted. The Muse merge emits each nonrepeatable valued option once:
+base values win over conflicting stored values (including `--effort` and equals forms), and
+stored-only options keep their last occurrence. Repeatable config/image options stay repeatable;
+base boolean duplicates are removed. Inline prompts follow `--` so a leading dash stays prose; native requested-model capture also
+stops before that prompt. File delivery uses `--prompt-file` without the separator. Contributor mode comes only from the editable row arguments; omitted
+and explicitly empty arrays add nothing. Large prompts use `deliverPrompt` and `--prompt-file`
+with a UTF-8 byte threshold. Model and effort use `--model` and `--reasoning-effort`.
+
+Captured exec help supports the noninteractive controls `--approval-mode never`,
+`--approval-judge off`, `--disable-request-user-input` and `--disable-reminders`; U5 selects
+those. It does not enable `--disable-sandbox` (nested sandbox behavior is unmeasured), `--yolo`
+or `--trust-workspace`. Workspace trust awaits U7 startup-source protection. Native children,
+plugins, MCP, LSP, all-tools-off and steering capabilities remain false. Muse Code refuses
+summaries (fresh and recovered recaps), classified mining, transport policies and nonempty tool
+denials. Only recap and classified-mining callers set `InvokeOpts.requireToolsOff`; every other
+adapter ignores that field. A plain `disableTools: true` remains best effort: onboarding
+01-env-detect, gate 3, pr-wait and type draft run with Muse Code's tools on (owner decision 225,
+until U7). `supportsDisableTools: false` keeps dispatch from claiming those tools are off.
+No login command, auth mount change or default egress domains are added: U4/U6 own those.
+Both administrative gates retain their off defaults; registration does not grant access.
+
+Sequential emulation is test-only today and reuses the native collector and budget accounting.
+No production subagent dispatch input is introduced. Composed-LSP adoption still admits only
+`claude-code`, so Muse cannot adopt it regardless of registration.
+
+Failure interpretation bypasses text heuristics for native Muse. Exit 2 identifies invalid
+invocation; incomplete/missing terminal and synthetic failed terminal diagnoses come from the
+U3b collector. Exit zero does not establish that repository tests passed. Kill exits keep partial
+usage and use existing cancellation/timeout handling. Captured records do not establish auth,
+allowance/rate-limit, transient server or content-refusal classes; these stay unclassified,
+including diagnostics that happen to contain those words. Failed/cancelled terminal envelopes
+remain synthetic controls, not measured provider error-code evidence.

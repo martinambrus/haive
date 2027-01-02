@@ -192,6 +192,7 @@ function fakeDb(opts: {
   claudeKey?: boolean;
   codex?: boolean;
   museCode?: boolean;
+  authMode?: 'api_key' | 'subscription';
   /** The task returned with each read of the run. */
   task?: {
     status: string;
@@ -221,7 +222,12 @@ function fakeDb(opts: {
           id: conditionValues(where)[0],
           taskId: base.taskId,
           cliProvider: opts.museCode
-            ? { id: 'provider', name: 'muse-code', userId: base.userId }
+            ? {
+                id: 'provider',
+                name: 'muse-code',
+                userId: base.userId,
+                authMode: opts.authMode ?? 'subscription',
+              }
             : opts.codex
               ? {
                   id: 'provider',
@@ -271,7 +277,12 @@ function fakeDb(opts: {
       cliProviders: {
         findFirst: async () =>
           opts.museCode
-            ? { id: 'provider', name: 'muse-code', userId: base.userId }
+            ? {
+                id: 'provider',
+                name: 'muse-code',
+                userId: base.userId,
+                authMode: opts.authMode ?? 'subscription',
+              }
             : { authMode: 'subscription' },
       },
     },
@@ -2157,10 +2168,99 @@ it('allows an acceptance-listed task owner through Muse admission to execution',
   expect(stubs.executeByKind).toHaveBeenCalled();
   vi.restoreAllMocks();
 });
-it('fails a refused started native redelivery instead of completing it', async () => {
+it('records a refused started native redelivery when no other pickup holds it', async () => {
   const error = new museAdmission.MuseCodeUnavailableError();
   vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable').mockRejectedValue(error);
-  const { db } = fakeDb({ museCode: true, started: true });
-  await expect(handleCliExecJob(db, base)).rejects.toBe(error);
-  expect(stubs.executeByKind).not.toHaveBeenCalled();
+  const { db, writes } = fakeDb({ museCode: true, started: true });
+  try {
+    await handleCliExecJob(db, base);
+    const ended = runWrites(writes).find((w) => w.set.exitCode === -1);
+    expect(ended?.set.errorMessage).toBe(error.message);
+    expect(ended?.set.endedAt).toBeInstanceOf(Date);
+    const sql = new PgDialect().sqlToQuery(ended!.where as SQL);
+    expect(sql.sql).toContain('"started_at" =');
+    expect(sql.sql).toContain('"ended_at" is null');
+    expect(sql.sql).toContain('"superseded_at" is null');
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.resumeStepIfLinked).toHaveBeenCalledOnce();
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
+it('leaves a refused started redelivery alone while another pickup holds it', async () => {
+  const { whileInvocationHeld } = await import('../src/queues/cli-invocation-jobs.js');
+  const error = new museAdmission.MuseCodeUnavailableError();
+  vi.spyOn(museAdmission, 'assertMuseCodeDispatchAvailable').mockRejectedValue(error);
+  const { db, writes } = fakeDb({ museCode: true, started: true });
+  try {
+    await whileInvocationHeld(base.invocationId, async () => {
+      await expect(handleCliExecJob(db, base)).rejects.toBe(error);
+    });
+    expect(runWrites(writes)).toHaveLength(0);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+    expect(stubs.resumeStepIfLinked).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+it('retries a real settings outage on Muse admission without recording a refusal', async () => {
+  const error = new Error('config read failed');
+  vi.spyOn(configService, 'getFresh').mockRejectedValueOnce(error).mockResolvedValue('[]');
+  const { db, writes } = fakeDb({ museCode: true });
+  try {
+    await expect(handleCliExecJob(db, base)).rejects.toBe(error);
+    expect(runWrites(writes)).toHaveLength(0);
+    expect(stubs.executeByKind).not.toHaveBeenCalled();
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+it.each([undefined, '', '   ', 'synthetic-muse-key'])(
+  'validates Muse key mode after stored-secret resolution (%j)',
+  async (key) => {
+    vi.restoreAllMocks();
+    vi.spyOn(configService, 'getFresh').mockImplementation(async (name) =>
+      name === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify([base.userId]),
+    );
+    const kek = 'ab'.repeat(32);
+    vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue(kek);
+    const { db, writes } = fakeDb({
+      museCode: true,
+      authMode: 'api_key',
+      providerSecrets:
+        key === undefined ? [] : [{ secretName: 'META_API_KEY', ...envelopeEncrypt(key, kek) }],
+    });
+    const { cliAdapterRegistry } = await import('../src/cli-adapters/registry.js');
+    const { ProviderBuildError } = await import('../src/cli-adapters/prompt-delivery.js');
+    const provider = {
+      name: 'muse-code',
+      authMode: 'api_key',
+      cliArgs: [],
+      envVars: null,
+      model: null,
+      effortLevel: null,
+    } as unknown as Parameters<ReturnType<typeof cliAdapterRegistry.get>['buildCliInvocation']>[0];
+    try {
+      const spec = cliAdapterRegistry.get('muse-code').buildCliInvocation(provider, 'hello', {});
+      expect(spec.env.META_API_KEY).toBeUndefined();
+      stubs.executeByKind.mockResolvedValue(ok);
+      const pending = handleCliExecJob(db, {
+        ...base,
+        kind: 'cli',
+        cliProviderId: 'provider',
+        spec,
+      });
+      if (key?.trim()) {
+        await pending;
+        expect(stubs.executeByKind.mock.calls[0]?.[3]).toMatchObject({ META_API_KEY: key });
+        expect(JSON.stringify(writes.map((w) => w.set))).not.toContain(key);
+      } else {
+        await expect(pending).rejects.toBeInstanceOf(ProviderBuildError);
+        expect(stubs.executeByKind).not.toHaveBeenCalled();
+        expect(runWrites(writes).some((w) => w.set.exitCode === -1 && w.set.endedAt)).toBe(true);
+      }
+    } finally {
+      vi.restoreAllMocks();
+    }
+  },
+);

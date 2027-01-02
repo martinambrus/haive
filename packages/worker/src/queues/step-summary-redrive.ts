@@ -207,6 +207,7 @@ export async function redriveStepSummaries(
       // dispatch again, inject guidance again, or choose another provider. Exec resolves CWD.
       const spec = cliAdapterRegistry.get(provider.name).buildCliInvocation(provider, row.prompt, {
         disableTools: true,
+        requireToolsOff: true,
         effortLevel: row.effort?.level ?? undefined,
       });
       Object.assign(spec, await readSummaryDispatchMetadata(db, row));

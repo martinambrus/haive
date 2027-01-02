@@ -1,3 +1,6 @@
+import { configService, CONFIG_KEYS } from '@haive/shared';
+import { afterEach } from 'vitest';
+afterEach(() => vi.restoreAllMocks());
 import { expect, it, vi } from 'vitest';
 import { schema, type Database } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
@@ -64,6 +67,9 @@ it.each([true, false])(
 );
 
 it('names no substitute persona provider when the explicit native pick will refuse', async () => {
+  vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+    key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : '[]',
+  );
   const fake = createFakeDb({
     tasks: schema.tasks,
     cliProviders: schema.cliProviders,
@@ -90,3 +96,33 @@ it('names no substitute persona provider when the explicit native pick will refu
     ),
   ).toBeNull();
 });
+
+it.each([false, true])(
+  'implicit persona attribution filters native Muse using the owner gate, allowed=%s',
+  async (allowed) => {
+    const userId = '00000000-0000-4000-8000-000000000001';
+    const taskId = '00000000-0000-4000-8000-000000000002';
+    vi.spyOn(configService, 'getFresh').mockImplementation(async (key) =>
+      key === CONFIG_KEYS.MUSE_CODE_ENABLED ? 'false' : JSON.stringify(allowed ? [userId] : []),
+    );
+    const fake = createFakeDb({
+      tasks: schema.tasks,
+      cliProviders: schema.cliProviders,
+      taskStepCliChoices: schema.taskStepCliChoices,
+      userStepCliPreferences: schema.userStepCliPreferences,
+    });
+    fake.insert(schema.tasks, { id: taskId, userId });
+    const providers = [
+      { id: 'native', name: 'muse-code', enabled: true, userId, createdAt: new Date(0) },
+      { id: 'legacy', name: 'claude-code', enabled: true, userId, createdAt: new Date(1) },
+    ] as any;
+    expect(
+      await personaProviderNameFor(
+        fake.db as unknown as Database,
+        { userId, taskId, cliProviderId: null, ignoreSavedStepClis: true } as ResolvedTaskContext,
+        '07-phase-2-implement',
+        providers,
+      ),
+    ).toBe(allowed ? 'muse-code' : 'claude-code');
+  },
+);

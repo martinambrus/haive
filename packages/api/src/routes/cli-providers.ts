@@ -107,6 +107,7 @@ import {
 } from '../lib/usage-grant-set.js';
 import { cliAuthScope, cliAuthSetWhere } from '@haive/shared/cli-auth-state';
 import { providerDisableImpact } from '../lib/provider-disable-impact.js';
+import { museCodeGateOpen } from '../lib/muse-code-gate.js';
 
 function secretAuditMetadata(names: Iterable<string>): {
   secretCount: number;
@@ -579,6 +580,7 @@ export function withRulesState<T extends { rulesContent: string; authGeneration?
 async function assertMuseCodeAvailable(name: CliProviderName, ownerId: string): Promise<void> {
   if (
     name === 'muse-code' &&
+    // Admission: a read failure propagates (503, retryable) instead of a denial.
     !(await canUseMuseCode(ownerId, (key) => configService.getFresh(key)))
   ) {
     throw new HttpError(
@@ -604,9 +606,7 @@ cliProviderRoutes.get('/catalog', async (c) => {
       fetchError: row.fetchError,
     });
   }
-  const museCodeAvailable = await canUseMuseCode(c.get('userId'), (key) =>
-    configService.getFresh(key),
-  );
+  const museCodeAvailable = await museCodeGateOpen(c.get('userId'));
   const providers = CLI_PROVIDER_LIST.map((p) => {
     const name = p.name as CliProviderName;
     const meta = CLI_INSTALL_METADATA[name];
@@ -712,7 +712,7 @@ cliProviderRoutes.get('/', async (c) => {
     // A row saved by a newer version must not prevent the owner from listing providers.
     effortScale: CLI_PROVIDER_CATALOG[p.name]?.effortScale ?? null,
   }));
-  const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
+  const museAllowed = await museCodeGateOpen(userId);
   return c.json({
     providers,
     defaultProviderId: resolveDefaultCliProvider(rows, museAllowed)?.id ?? null,

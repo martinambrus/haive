@@ -43,6 +43,7 @@ export async function loadUsableProvider(
   }
   if (
     provider.name === 'muse-code' &&
+    // Admission: a read failure propagates (503, retryable) instead of a denial.
     !(await canUseMuseCode(userId, (key) => configService.getFresh(key)))
   ) {
     throw new HttpError(

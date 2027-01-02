@@ -47,7 +47,7 @@ export function splitSubAgentForProvider(
 function buildSequentialForProvider(name: CliProviderName, spec: SubAgentSpec): SubAgentInvocation {
   switch (name) {
     case 'muse-code':
-      throw new Error('Native Muse Code sub-agent dispatch is not supported yet');
+      return buildCodexSequentialInvocation(spec);
     case 'amp':
       return buildAmpSequentialInvocation(spec);
     case 'codex':

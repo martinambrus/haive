@@ -1,3 +1,4 @@
+import * as dispatcher from '../src/orchestrator/dispatcher.js';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
@@ -712,4 +713,15 @@ it('zero-insight gate3 keeps the asynchronous LLM recap and leaves the ledger fo
   expect(summaries(enqueued)).toHaveLength(1);
   expect(recorded).not.toHaveBeenCalled();
   recorded.mockRestore();
+});
+
+it('builds a recap request that explicitly requires tools off', async () => {
+  const dispatch = vi.spyOn(dispatcher, 'resolveTaskDispatch');
+  try {
+    await runToDone(undefined, [makeProvider()]);
+    const request = dispatch.mock.calls.find(([, , request]) => request.skipAgentRules)?.[2];
+    expect(request?.invokeOpts).toMatchObject({ disableTools: true, requireToolsOff: true });
+  } finally {
+    dispatch.mockRestore();
+  }
 });

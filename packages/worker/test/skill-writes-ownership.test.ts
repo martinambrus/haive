@@ -5,7 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { SKILL_WRITES_EVENT, logger, normalizeContent, sha256Hex } from '@haive/shared';
+import {
+  SKILL_WRITES_EVENT,
+  logger,
+  normalizeContent,
+  sha256Hex,
+  configService,
+} from '@haive/shared';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
 import { skillGenerationStep } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
@@ -870,7 +876,12 @@ describe('09_6 shows names from the repository as text (T942)', () => {
     const id = 'odd**id**';
     await put(`.claude/skills/${id}/SKILL.md`, '# x\n');
     await put(`.claude/skills/${id}/sub-skills/[link](http:__x).md`, '');
-    const detected = await skillVerificationStep.detect!(ctx());
+    const readGate = vi.spyOn(configService, 'getFresh');
+    const detected = await skillVerificationStep.detect!(ctx()).finally(() => {
+      const reads = readGate.mock.calls.length;
+      readGate.mockRestore();
+      expect(reads).toBe(0);
+    });
     const form = skillVerificationStep.form!(ctx(), detected)!;
     const body = form.infoSections![0]!.body;
     expect(body).toContain('- `.claude/skills/odd**id**` — ');

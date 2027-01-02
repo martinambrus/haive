@@ -66,8 +66,13 @@ export function parseAntigravityModelLabels(log: string): string[] {
  *  glm-4.7 for haiku) and which one applies depends on the tier the binary picks at
  *  runtime, so guessing one would record a model that may never have been asked for.
  *  Every provider that sets those also reports init.model, which is the real answer. */
-export function requestedFromSpec(spec: Pick<CliCommandSpec, 'args' | 'env'>): string | null {
-  const args = spec.args ?? [];
+export function requestedFromSpec(
+  spec: Pick<CliCommandSpec, 'args' | 'env' | 'outputFormat'>,
+): string | null {
+  const allArgs = spec.args ?? [];
+  // Native Muse terminates options before its inline prompt; that prose cannot select a model.
+  const separator = spec.outputFormat === 'muse-code-jsonl' ? allArgs.lastIndexOf('--') : -1;
+  const args = separator < 0 ? allArgs : allArgs.slice(0, separator);
   const equalsModel = args.findLast((arg) => arg.startsWith('--model='));
   const equalsIndex = equalsModel === undefined ? -1 : args.lastIndexOf(equalsModel);
   const idx = args.lastIndexOf('--model');

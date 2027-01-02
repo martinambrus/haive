@@ -35,12 +35,13 @@ describe('Muse Code release boundary', () => {
   it.each([null, 'yes', 'TRUE', ''])('denies malformed enable value %s', async (value) => {
     expect(await canUseMuseCode(owner, read(value, JSON.stringify([owner])))).toBe(false);
   });
-  it('denies unavailable config and invalid owners', async () => {
-    expect(
-      await canUseMuseCode(owner, async () => {
-        throw Error('offline');
+  it('propagates unavailable config and denies invalid owners', async () => {
+    const error = Error('offline');
+    await expect(
+      canUseMuseCode(owner, async () => {
+        throw error;
       }),
-    ).toBe(false);
+    ).rejects.toBe(error);
     expect(await canUseMuseCode('bad', read('true'))).toBe(false);
   });
   it('canonicalizes and deduplicates admin list writes', () => {
@@ -71,3 +72,22 @@ it('keeps catalog, enum, schema and public DTO provider identities equal', () =>
     [...schema.cliProviderNameEnum.enumValues].sort(),
   );
 });
+
+it.each([CONFIG_KEYS.MUSE_CODE_ENABLED, CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS])(
+  'propagates a failed read of %s before parsing config',
+  async (failed) => {
+    const error = new Error('read outage');
+    const reads: string[] = [];
+    await expect(
+      canUseMuseCode(owner, async (key) => {
+        reads.push(key);
+        if (key === failed) throw error;
+        return 'malformed';
+      }),
+    ).rejects.toBe(error);
+    expect(reads).toEqual([
+      CONFIG_KEYS.MUSE_CODE_ENABLED,
+      CONFIG_KEYS.MUSE_CODE_ACCEPTANCE_USER_IDS,
+    ]);
+  },
+);

@@ -35,7 +35,6 @@ import {
 } from '@haive/database';
 import {
   CONFIG_KEYS,
-  canUseMuseCode,
   HAIVE_DATA_FILES,
   PLAN_MERGE_MESSAGE_EVENT,
   configService,
@@ -106,6 +105,7 @@ import {
 import { cancelTaskIfOpen, enqueueCancelJob } from '../lib/cancel-task.js';
 import { stopActiveCliInvocations } from '../lib/task-control.js';
 import { auditCancelledTaskPause } from './tasks/_helpers.js';
+import { museCodeGateOpen } from '../lib/muse-code-gate.js';
 
 const PLAN_CLARIFY_STEP_ID = '00b-plan-clarify';
 
@@ -1300,7 +1300,7 @@ async function resolveProvider(
     where: and(eq(schema.cliProviders.userId, userId), eq(schema.cliProviders.enabled, true)),
     columns: { id: true, name: true, enabled: true, createdAt: true },
   });
-  const museAllowed = await canUseMuseCode(userId, (key) => configService.getFresh(key));
+  const museAllowed = await museCodeGateOpen(userId);
   const enabled = candidates.filter((p) => p.name !== 'muse-code' || museAllowed);
   const fallback = resolveDefaultCliProvider(enabled, museAllowed);
   if (!fallback) return null;
@@ -1344,9 +1344,7 @@ planRoutes.get('/:id/plan/build/clis', async (c) => {
         columns: { id: true, name: true },
       })
     : undefined;
-  const questionerAllowed =
-    questioner?.name !== 'muse-code' ||
-    (await canUseMuseCode(userId, (key) => configService.getFresh(key)));
+  const questionerAllowed = questioner?.name !== 'muse-code' || (await museCodeGateOpen(userId));
   return c.json({
     plannerCliProviderId: planner,
     questionerCliProviderId: (questionerAllowed ? questioner?.id : null) ?? planner,

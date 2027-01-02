@@ -1,8 +1,11 @@
 import {
   assertMuseCodeDispatchAvailable,
+  assertMuseCodeProviderAvailable,
   MuseCodeUnavailableError,
 } from '../../orchestrator/muse-code-availability.js';
 import { toolFailureDetails } from '../../tool-output-error.js';
+import { ProviderBuildError } from '../../cli-adapters/prompt-delivery.js';
+import type { CliCommandSpec } from '../../cli-adapters/types.js';
 import { CliAuthLockLostError, type CliAuthLock } from '@haive/database';
 import { trackCodexAuthEffect, withCodexAuthEffect } from '../../sandbox/codex-auth-effect.js';
 import { calculateInvocationCompletion } from './invocation-completion.js';
@@ -188,7 +191,11 @@ import {
   whileTaskRunnersBusy,
 } from '../../sandbox/runner-activity.js';
 import { codeLine } from '../../step-engine/markdown-literal.js';
-import { heldInvocationIds, whileInvocationHeld } from '../cli-invocation-jobs.js';
+import {
+  heldInvocationIds,
+  invocationHasOtherHolder,
+  whileInvocationHeld,
+} from '../cli-invocation-jobs.js';
 
 /** The auth volume a provider row owns. Both users here (the pre-login chown and sign-out)
  *  must agree with what a task actually mounts, so they resolve it through the same shared
@@ -463,8 +470,15 @@ async function admitCliExecJob(
       await assertMuseCodeDispatchAvailable(db, before.row.taskId, before.row.cliProvider.id);
     } catch (err) {
       if (!(err instanceof MuseCodeUnavailableError)) throw err;
-      if (before.row.startedAt) throw err;
-      return recordCliFailure(db, payload, err, err.message);
+      if (before.row.startedAt && invocationHasOtherHolder(payload.invocationId)) throw err;
+      return recordCliFailure(
+        db,
+        payload,
+        err,
+        err.message,
+        undefined,
+        before.row.startedAt ?? undefined,
+      );
     }
   }
 
@@ -796,6 +810,13 @@ async function runCliExecJob(
     const gitEnv = await resolveGitEnv(db, { userId: payload.userId, taskId: payload.taskId });
     const secrets: Record<string, string> = { ...gitEnv, ...providerSecrets };
     inputsLoaded = true;
+    // Dispatch has no decrypted secrets; validate only once the execution env can be assembled.
+    if (row.cliProvider?.name === 'muse-code' && row.cliProvider.authMode === 'api_key') {
+      const env = { ...(payload.spec as CliCommandSpec).env, ...secrets };
+      if (!env.META_API_KEY?.trim()) {
+        throw new ProviderBuildError('muse-code', 'Muse Code API key is required');
+      }
+    }
     startedAt = Date.now();
     const result = await measureKnowledgeRun(db, payload, () =>
       executeByKind(db, payload, deps, secrets),
@@ -1024,6 +1045,7 @@ async function recordCliFailure(
   err: unknown,
   message: string,
   run?: { durationMs: number; assignedAgentIds: string[] },
+  refusedStart?: Date,
 ): Promise<void> {
   const { invocationId } = payload;
   log.error({ err, invocationId }, 'cli exec failed');
@@ -1044,8 +1066,18 @@ async function recordCliFailure(
     else {
       // Stop, Retry or another pickup may have won while we waited. Only the winner
       // may close the stream, fail the mining row and resume the step.
+      if (refusedStart && invocationHasOtherHolder(invocationId)) return false;
       const [ended] = await failure
-        .where(unstartedInvocation(invocationId))
+        .where(
+          refusedStart
+            ? and(
+                eq(schema.cliInvocations.id, invocationId),
+                eq(schema.cliInvocations.startedAt, refusedStart),
+                isNull(schema.cliInvocations.endedAt),
+                isNull(schema.cliInvocations.supersededAt),
+              )
+            : unstartedInvocation(invocationId),
+        )
         .returning({ id: schema.cliInvocations.id });
       if (!ended) return false;
     }
@@ -1179,6 +1211,7 @@ async function probeProvider(
   payload: CliProbeJobPayload,
   provider: typeof schema.cliProviders.$inferSelect & { authCheckRevision: string | null },
 ): Promise<CliProbeResult> {
+  await assertMuseCodeProviderAvailable(provider, payload.userId);
   if (!cliAdapterRegistry.has(provider.name)) {
     return {
       ok: false,
@@ -1700,6 +1733,8 @@ export async function handleLoginCreateJob(
   if (!cliAdapterRegistry.has(provider.name)) {
     return { ok: false, error: `no adapter registered for ${provider.name}` };
   }
+
+  await assertMuseCodeProviderAvailable(provider, payload.userId);
 
   // The API owns admission; worker-side tracking survives release of that delegated backend.
   const adapter = cliAdapterRegistry.get(provider.name);

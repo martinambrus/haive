@@ -4423,7 +4423,14 @@ async function advanceStepWithinNonce(
     log.info({ stepId: meta.id, taskId, round }, 'step pass superseded by a retry or skip');
     return { status: 'superseded', row: current };
   };
-  const ctx = await buildStepContext(params, row, signal, throwIfCancelled);
+  // The finally below that stops the poll starts after this; a context that cannot be built
+  // (a settings read the Muse Code gate propagates for retry) stops it here.
+  const ctx = await buildStepContext(params, row, signal, throwIfCancelled).catch(
+    (err: unknown) => {
+      cancellation.dispose();
+      throw err;
+    },
+  );
   bindStepPass(ctx);
   let opened = row.status !== 'pending';
   let current = row;
@@ -6400,6 +6407,7 @@ async function maybeEnqueueStepSummary(
         cwd: params.workspacePath,
         effortLevel: preferredEffort ?? undefined,
         disableTools: true,
+        requireToolsOff: true,
       },
     });
     const invocation = plan.invocation;
