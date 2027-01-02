@@ -188,7 +188,7 @@ Scope, from the plan: system-published facts as rows on both task pages (a claim
 
 ### T1096 · Parked audit bundle: installed upgrade configuration
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:01Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:01Z · in review #2029 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T674 item 40 (the in-app upgrade asks upstream for releases on a fork install), T674 item 39 (the Windows helper lacks the sh helper's subcommands, argument forwarding and database settings).
 
