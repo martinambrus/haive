@@ -101,7 +101,7 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       expect((await loadUsage(db, task!.id)).totalTokens).toBe(expected);
       expect(
         await providerBreakdownWhere(db, eq(schema.cliInvocations.taskId, task!.id)),
-      ).toMatchObject([{ provider: name, costBasis: 'unknown' }]);
+      ).toMatchObject([{ provider: name, authMode: null, costBasis: 'unknown' }]);
       await db
         .update(schema.cliInvocations)
         .set({ modelIdentity: null })

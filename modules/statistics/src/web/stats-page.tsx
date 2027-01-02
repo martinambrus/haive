@@ -850,7 +850,7 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                   </p>
                   {summary.spend.byProvider.map((p) => (
                     <div
-                      key={p.provider}
+                      key={JSON.stringify([p.provider, p.authMode])}
                       className="grid grid-cols-[7rem_1fr_5.5rem] items-center gap-3"
                     >
                       <div className="min-w-0">
@@ -903,7 +903,10 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
                 </thead>
                 <tbody>
                   {summary.spend.byProvider.map((p) => (
-                    <tr key={p.provider} className="border-t border-neutral-800">
+                    <tr
+                      key={JSON.stringify([p.provider, p.authMode])}
+                      className="border-t border-neutral-800"
+                    >
                       <td className="py-2 text-neutral-200">{p.provider}</td>
                       <td className="py-2 text-right font-mono text-neutral-300">
                         {formatCount(p.invocations)}

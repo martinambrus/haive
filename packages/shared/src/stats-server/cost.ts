@@ -109,6 +109,7 @@ export const UNKNOWN_TIER_COST_LIMIT = 50;
 export interface TaskProviderUsage {
   /** The linked or structurally recovered CLI name; NO_PROVIDER_LABEL otherwise. */
   provider: string;
+  authMode?: AuthMode | null;
   /** CliProviderMetadata.costBasis is 'metered', 'subscription', 'local' or 'estimate'.
    *  It is 'unknown' without a provider link. */
   costBasis: string;
@@ -346,6 +347,7 @@ export function buildProviderBreakdown(
     if (inputTokens === 0 && (outputTokens ?? 0) === 0 && invocations === 0) continue;
     out.push({
       provider: row.provider ?? NO_PROVIDER_LABEL,
+      authMode: row.authMode,
       costBasis: basis,
       invocations,
       inputTokens,

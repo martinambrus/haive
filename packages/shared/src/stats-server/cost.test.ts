@@ -96,3 +96,20 @@ it('keeps a failed summary enqueue without claiming its provider was deleted', (
     },
   ]);
 });
+
+it('retains the auth grouping and keeps recovered CLI cost basis unknown', () => {
+  const rows = buildProviderBreakdown(
+    ['api_key', 'subscription', null].map((authMode) => ({
+      ...deleted,
+      provider: 'gemini',
+      authMode: authMode as 'api_key' | 'subscription' | null,
+    })),
+    false,
+  );
+  expect(rows.map((row) => [row.provider, row.authMode])).toEqual([
+    ['gemini', 'api_key'],
+    ['gemini', 'subscription'],
+    ['gemini', null],
+  ]);
+  expect(rows[2]!.costBasis).toBe('unknown');
+});

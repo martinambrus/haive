@@ -138,6 +138,7 @@ model identity, but no auth mode. The budget
 and provider breakdown recover the CLI only from the structural identity source
 (`antigravity-log`, `gemini-stats`, or `codex-app-server`), never model names or display labels.
 Those runs use the same token normalization as a linked provider; the cost basis stays unknown.
+Provider rows carry the nullable auth mode and both UI lists key on the name/auth tuple.
 The task card and Money label the remaining null group
 **No provider (deleted or never dispatched)** with an unknown cost basis. Both billed and notional snapshots still
 count. For tokens, `/summary`, `/timeline` and `/steps` use the shared unknown-provider
