@@ -219,26 +219,22 @@ it.each([
   'a/%2e',
   'a b/c',
   'a/b\n',
-])('refuses HAIVE_REPO=%j before audit or launch', async (repo) => {
-  vi.stubEnv('HAIVE_REPO', repo);
-  const result = await post();
-  expect(result.status).toBe(400);
-  expect(await result.json()).toEqual({
-    error: `Invalid HAIVE_REPO ${JSON.stringify(repo)}. Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.`,
-  });
-  expect(h.insert).not.toHaveBeenCalled();
-  expect(h.spawn).not.toHaveBeenCalled();
-});
-it('bounds the invalid repository value without truncating the repair instructions', async () => {
-  vi.stubEnv('HAIVE_REPO', 'a'.repeat(120) + '/bad/path');
-  const result = await post();
-  expect(result.status).toBe(400);
-  expect(await result.json()).toEqual({
-    error: `Invalid HAIVE_REPO "${'a'.repeat(120)}…". Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.`,
-  });
-  expect(h.insert).not.toHaveBeenCalled();
-  expect(h.spawn).not.toHaveBeenCalled();
-});
+  'https://user:test-token@github.com/owner/name',
+  'a'.repeat(120) + '/bad/path',
+])(
+  'refuses invalid HAIVE_REPO without echoing it before audit or launch (case %#)',
+  async (repo) => {
+    vi.stubEnv('HAIVE_REPO', repo);
+    const result = await post();
+    expect(result.status).toBe(400);
+    expect(await result.json()).toEqual({
+      error:
+        "Invalid HAIVE_REPO. Set HAIVE_REPO to owner/name in this install's .env, clear any shell override and recreate the api container.",
+    });
+    expect(h.insert).not.toHaveBeenCalled();
+    expect(h.spawn).not.toHaveBeenCalled();
+  },
+);
 it.each([
   ['../bad', 'private'],
   ['A', 'private'],
