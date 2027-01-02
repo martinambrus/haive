@@ -67,6 +67,30 @@ const BROWSER_VERIFY_FIX_OUTPUT = [
 ].join('\n');
 
 describe('salvageImplementOutput', () => {
+  it.each([
+    ['ordinary', '```ts\nexample\n```'],
+    ['tilde', '  ~~~ts\nexample\n  ~~~~'],
+    ['longer', '````md\n```\nexample\n```\n````'],
+    ['embedded backticks', '```ts\nconst ticks = "```";\nexample\n```'],
+  ])('keeps the paragraph break around the fence (%s)', (_, block) => {
+    expect(salvageImplementOutput(`  Before\n${block}\nAfter  `)?.summary).toBe('Before\n\nAfter');
+  });
+
+  it('collapses blank runs across multiple fences and drops an unclosed block to EOF', () => {
+    const raw = 'Before\n\n~~~\nexample\n~~~\n\n```\nmore\n```\nAfter\n```js\nunfinished';
+    expect(salvageImplementOutput(raw)?.summary).toBe('Before\n\nAfter');
+  });
+
+  it('keeps inline backticks as prose', () => {
+    const prose = 'Replaced ```a``` with ```b```.';
+    expect(salvageImplementOutput(prose)?.summary).toBe(prose);
+  });
+
+  it('preserves ordinary CRLF paragraph breaks', () => {
+    const raw = 'Before\r\n```ts\r\nexample\r\n```\r\nAfter';
+    expect(salvageImplementOutput(raw)?.summary).toBe('Before\r\n\r\nAfter');
+  });
+
   it('salvages summary + files from a browser-verify fix-pass report (no top-level summary key)', () => {
     const s = salvageImplementOutput(BROWSER_VERIFY_FIX_OUTPUT);
     expect(s).not.toBeNull();

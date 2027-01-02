@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
+import { scrubErrorPaths } from '@haive/shared/logger';
+import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
   augmentPromptWithLedger,
   capSummaryForLedger,
@@ -54,7 +56,52 @@ describe('cleanText', () => {
   });
 });
 
+it('keeps a stored diagnosis unchanged when scrubWorkerErrorPaths runs again', () => {
+  const live =
+    'failed at "/host-fs/private repo/file.ts" and /var/lib/haive/repos/app:42: see /etc/nginx';
+  const stored = scrubWorkerErrorPaths(live);
+  expect(stored).toBe('failed at "[path]" and [path]:42: see /etc/nginx');
+  expect(scrubWorkerErrorPaths(stored)).toBe(stored);
+});
+
 describe('contentFingerprint', () => {
+  it.each([
+    [
+      'the `read`/write handler returns the wrong status in `Store`',
+      'the `read`/write handler drops every second row in `Store`',
+    ],
+    [
+      'the "Yes"/No toggle ignores clicks, expected "on"',
+      'the "Yes"/No toggle renders twice, expected "on"',
+    ],
+    [
+      'leftover comment `// TODO validate the email` must go',
+      'leftover comment `// TODO escape the html` must go',
+    ],
+    ['finding: "/checkout shows the wrong total"', 'finding: "/checkout crashes on submit"'],
+  ])('keeps distinct defects around quoted slashes: %s', (first, second) => {
+    expect(contentFingerprint('s', first)).not.toBe(contentFingerprint('s', second));
+  });
+
+  it.each([
+    '/host-fs/app/file.ts',
+    '/host-fs/app/file.ts:42:',
+    '"/host-fs/private repo/file.ts"',
+    "'/host-fs/private repo/file.ts'",
+    '`/host-fs/private repo/file.ts`',
+  ])('matches a replayed fix-loop diagnosis to its live path %s', (path) => {
+    const live = `failed at ${path} permission denied`;
+    const replay = scrubErrorPaths(live, ['/host-fs']);
+    expect(replay).toContain('[path]');
+    expect(contentFingerprint('s', replay)).toBe(contentFingerprint('s', live));
+  });
+
+  it('keeps indexed expressions distinct from scrubbed path tokens', () => {
+    expect(contentFingerprint('s', 'errors[path].missing')).not.toBe(
+      contentFingerprint('s', 'errors[path].denied'),
+    );
+  });
+
   it('collapses texts differing only in ids, paths and numbers', () => {
     const a = contentFingerprint('s', 'failed at /var/www/app.php line 42');
     const b = contentFingerprint('s', 'failed at /srv/other/thing.php line 7');

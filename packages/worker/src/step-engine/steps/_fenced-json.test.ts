@@ -77,6 +77,29 @@ describe('parseJsonLoose', () => {
   });
 });
 
+describe('parseJsonLoose reply preservation', () => {
+  it.each(['fenced', 'bare'])('keeps fences on literal newlines in a %s JSON string', (kind) => {
+    const spec = '# Spec\n```\nrun it\n```\n## Acceptance\nmust pass';
+    // Interpolation leaves literal newlines for jsonrepair to recover.
+    const raw = `{"summary":"s","spec":"${spec}"}`;
+    const reply = kind === 'fenced' ? ['```json', raw, '```'].join('\n') : raw;
+    expect(parseJsonLoose(reply)).toEqual({ summary: 's', spec });
+  });
+
+  it.each(['jsonc', 'js', 'text'])('reads an object under the %s label', (label) => {
+    expect(parseJsonLoose('```' + label + '\n{"a":1}\n```')).toEqual({ a: 1 });
+  });
+
+  it.each([
+    ['an opening brace on the fence line', '```json {\n"a":1}\n```'],
+    ['brackets in leading prose', 'Here is the result [final]: ```json\n{"a":1}\n```'],
+    ['a stray bare fence', '```\n```json\n{"a":1}\n```'],
+    ['an empty JSON fence', '```json\n```\n{"a":1}'],
+  ])('recovers the object after %s', (_, reply) => {
+    expect(parseJsonLoose(reply)).toEqual({ a: 1 });
+  });
+});
+
 describe('parseJsonLooseValidated', () => {
   // Accept only objects that name a verdict — the reviewer-shape gate in miniature.
   const wantVerdict = (c: unknown): { verdict: unknown } | null =>

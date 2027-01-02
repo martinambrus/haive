@@ -14,6 +14,7 @@ import {
   IMPLEMENTATION_SUMMARY_ROLE,
   IMPLEMENTATION_SUMMARY_OUTPUT_CONTRACT,
 } from '@haive/shared/step-outputs';
+import { scanFences } from '@haive/shared/markdown-fences';
 import type { FormSchema } from '@haive/shared';
 import {
   TaskCancelledError,
@@ -200,10 +201,20 @@ function normalise(
   };
 }
 
-/** Remove fenced code blocks (```...```), leaving the agent's prose. */
+/** Remove fenced code blocks, leaving the agent's prose. */
 function stripFencedBlocks(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, '')
+  const lines = text.split('\n');
+  const prose: string[] = [];
+  let start = 0;
+  for (const { open, close } of scanFences(lines)) {
+    prose.push(lines.slice(start, open).join('\n'));
+    // Keep the closing line break so adjacent paragraphs stay separate, including on CRLF.
+    if (close !== null) prose.push(lines[close]!.endsWith('\r') ? '\r' : '');
+    start = close === null ? lines.length : close + 1;
+  }
+  prose.push(lines.slice(start).join('\n'));
+  return prose
+    .join('\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }

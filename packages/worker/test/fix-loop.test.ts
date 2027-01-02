@@ -1917,6 +1917,24 @@ describe('fix-loop guidance', () => {
       expect(state.taskStepRow).toMatchObject({ errorMessage: MESSAGE });
     });
 
+    it('scrubs storage paths only on the done row and preserves routing on recovery', async () => {
+      const state = fresh();
+      const db = makeMockDb(state);
+      const trace =
+        'container exited\n+ source /mnt/ddev_config/web-entrypoint.d/start.sh\ntouch: Permission denied';
+      const message = `/var/lib/haive/repos/user/repo and "/host-fs/private repo"\n${trace}`;
+      const stored = `[path] and "[path]"\n${trace}`;
+      const route = vi.fn(isDdevAgentFixableFailure);
+      const step = throwing(new Error(message), route);
+      const result = await advanceStep(params(db, step, 2));
+      expect(route).toHaveBeenCalledWith(message);
+      expect(result).toMatchObject({ status: 'loop_back', diagnosis: message });
+      expect(state.taskStepRow).toMatchObject({ status: 'done', errorMessage: stored });
+      const recovered = await finishedStepResult(db, 'task-1', step, result.row);
+      expect(route).toHaveBeenLastCalledWith(stored);
+      expect(recovered).toMatchObject({ status: 'loop_back', diagnosis: stored });
+    });
+
     it.each([
       'nginx: [emerg] unknown directive "foo" in /etc/nginx/sites-enabled/nginx-site.conf:5',
       'container exited\n+ source /mnt/ddev_config/web-entrypoint.d/post-start.sh\ntouch: Permission denied',
