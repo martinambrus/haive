@@ -155,11 +155,13 @@ export interface OriginSnapshot {
 /** Keep the display value separate from the destination approved for later Git operations. */
 export async function originSnapshot(cwd: string, saved?: string | null): Promise<OriginSnapshot> {
   const urls = await originUrls(cwd);
-  return urls ? snapshotAddress(urls[0]!, saved) : { originUrl: null };
+  return urls ? snapshotAddress(originAddress(urls[0]!, saved)) : { originUrl: null };
 }
 
-async function snapshotAddress(current: string, saved?: string | null): Promise<OriginSnapshot> {
-  const { identity, hidden } = originAddress(current, saved);
+async function snapshotAddress({
+  identity,
+  hidden,
+}: ReturnType<typeof originAddress>): Promise<OriginSnapshot> {
   return hidden
     ? {
         originUrl: redactGitUrl(hidden),
@@ -182,24 +184,28 @@ export async function pushOriginSnapshot(
   const urls = await readOriginUrls(cwd);
   if (!urls) return { originUrl: null };
   const first = urls.fetch[0]!;
-  if (urls.fetch.length === 1 && urls.push.length === 1 && urls.push[0] === first)
-    return snapshotAddress(first, saved);
 
   // A second URL can repeat the binding without the suffix that made it unsafe to show.
   const all = urls.fetch.concat(urls.push);
+  const redacted = (url: string) => redactGitUrl(gitRemoteIdentity(url));
+  const key = (address: string) => address.toLowerCase().replace(/\/$/, '');
   const hidden = new Map<string, string>();
-  for (const url of all) {
-    if (hasAmbiguousGitUserinfo(url)) hidden.set(gitRemoteIdentity(url), url);
+  for (const url of saved ? [...all, saved] : all) {
+    if (hasAmbiguousGitUserinfo(url)) hidden.set(key(redacted(url)), url);
   }
-  if (saved && hasAmbiguousGitUserinfo(saved)) hidden.set(gitRemoteIdentity(saved), saved);
   const display = (url: string) => {
-    const identity = gitRemoteIdentity(url);
-    return hidden.has(identity) ? 'address withheld' : redactGitUrl(identity);
+    const address = redacted(url);
+    return hidden.has(key(address)) ? 'address withheld' : address;
   };
   const origin = originIdentities(all);
   const approved = origin.identities[0]!;
+  const snapshot = await snapshotAddress({
+    identity: approved,
+    hidden: hidden.get(key(redacted(first))) ?? null,
+  });
+  if (urls.fetch.length === 1 && urls.push.length === 1 && urls.push[0] === first) return snapshot;
   return {
-    ...(await snapshotAddress(first, hidden.get(approved))),
+    ...snapshot,
     addresses: {
       fetch: urls.fetch.map(display),
       push: urls.push.map(display),

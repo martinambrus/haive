@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
-import { extractFormDefaults, validateFormValues } from '@haive/shared';
+import { extractFormDefaults, secretsService, validateFormValues } from '@haive/shared';
 import { gitTemplate } from '../../../../test/support/git-template.js';
+import { readGitBinding } from '../../../repo/git-binding.js';
 import { gitExec } from '../../../repo/git-exec.js';
 import type { StepContext } from '../../step-definition.js';
 import { gate4PushStep } from './11a-gate-4-push.js';
@@ -175,6 +176,29 @@ describe('gate 4 effective push addresses', () => {
       body: expect.stringContaining('address withheld'),
       variant: 'warning',
     });
+  });
+
+  it('withholds alternate spellings of a split credential in other push addresses', async () => {
+    const { detected, form } = await preview(
+      ['remote.origin.pushurl', 'https://private-prefix?private-suffix@example.test/team/repo.git'],
+      ['remote.origin.pushurl', 'https://PRIVATE-PREFIX'],
+      ['remote.origin.pushurl', 'https://private-prefix/'],
+    );
+    expect(detected.addresses?.push).toEqual(Array(3).fill('address withheld'));
+    expect(JSON.stringify({ detected, form })).not.toMatch(/private-(prefix|suffix)/i);
+  });
+
+  it('withholds a differently spelled first fetch address but binds its exact identity', async () => {
+    const first = 'https://PRIVATE-PREFIX/';
+    using key = vi.spyOn(secretsService, 'getMasterKek');
+    key.mockResolvedValue('ab'.repeat(32));
+    const { detected, form } = await preview(
+      [`url.${first}.insteadOf`, origin],
+      ['remote.origin.pushurl', 'https://private-prefix?private-suffix@example.test/team/repo.git'],
+    );
+    expect(detected.originWithheld).toBe(true);
+    expect(JSON.stringify({ detected, form })).not.toMatch(/private-(prefix|suffix)/i);
+    expect(await readGitBinding(detected.originBinding!)).toBe(first);
   });
 
   it('does not warn when the push spelling has the same approved identity', async () => {
