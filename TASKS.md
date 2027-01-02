@@ -202,14 +202,14 @@ Built 2027-01-02 (Codex, reviewed). Premise correction: the api request schema a
 
 ### T1105 · Legacy worktree owners are missed by branch admission and the teardown sharer check
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · built, in review · kind: fix · found: T1084 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · PR #2039 (CI) · kind: fix · found: T1084 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 1. Branch admission matches `worktree_branch` only and misses a legacy owner (`worker/src/repo/worktree-claims.ts` ~:38-49, used by `01-worktree-setup.ts` ~:528). Consequential, narrow.
 2. The teardown sharer query is column-only (`left-open-merge.ts` ~:152). A plain swap to `otherTasksAtPath` would refuse forever on old cancelled tasks with no `task.cancel_finished` event, so the legacy match needs a bound.
 
 ### T1104 · Task-end and repository cleanup remove a workspace whose editor or runner teardown failed
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · items 2-3 built, in review; item 1 is a morning question (no later pass finishes a kept worktree) · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · items 1-3 built, fix round done, in follow-up review (item 1: task end follows the terminal-reap rule, cancel re-drive or `worktree.cleanup_deferred`) · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 1. Task end only logs an editor removal failure and still removes the worktree the editor may mount (`worker/src/queues/task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595). Consequential.
 2. Repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757; `sandbox/app-runner.ts` ~:909-930 swallows its failures). Consequential.
@@ -218,13 +218,15 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · 
 
 ### T1103 · FNF[push-refusal]: preset pushes dropped without a word on a refused origin (+4)
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:39Z · item 1 built (stacked on T1100's PR), in review; item 2 invalid (no task type can preset onboarding cleanup) · kind: fix · found: T1100 reviews 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:39Z · item 1 built and reviewed twice (stacked on T1100's PR #2035; its PR opens after #2035 merges); item 2 invalid (no task type can preset onboarding cleanup) · kind: fix · found: T1100 reviews 2027-01-02
 
 1. A task type that presets workflow cleanup with `pushBase: true` loses it when the origin is refused: the origin-error form has no `pushBase` field, validation drops the preset, and `12-worktree-cleanup` apply (~:973) finishes with no push and no warning. PRE-EXISTING, consequential, narrow (custom task type with that preset). Direction: carry the preset intent from detect, as T1100 did for gate 4.
 2. The same for a preset `pushToOrigin` at `12-post-onboarding` (~:1174-1181), which must not fail by design (plan-canvas.md): at least warn. PRE-EXISTING, minor; check first that a task type can carry it.
 3. Step 13 finishes a requested push with "nothing to push" on a detached HEAD or an origin removed between steps 12 and 13 (`13-onboarding-push.ts` ~:169, ~:328-333). PRE-EXISTING, minor.
 4. Retry with AI is offered for gate 4 refusals and re-runs apply with the old answer instead of re-opening the form (`api/src/lib/step-flags.ts` ~:45). PRE-EXISTING, minor.
 5. Task-level Retry at gate 4 does not pause its form, so a preset push is sent again without showing current values (`api/src/routes/tasks/steps.ts` `retryTaskAtStep` ~:765, pause only for cleanup ~:502). PRE-EXISTING, minor.
+
+Leftovers from the T1103 reviews (minor): a push declined on a usable origin is overridden by the preset if the origin turns refused before a Retry (the step fails on a push the person declined; exits: keep, remove only, or fix the origin; follows the agreed rule); the repaired-origin Retry test reuses the old detect output instead of a re-run detect; a requested push on a refused origin whose merge is skipped finishes without its warning (`12-worktree-cleanup.ts` ~:983, PRE-EXISTING).
 
 ### T1102 · Installer and updater leftovers from the T1092, T1094 and T1096 reviews
 
