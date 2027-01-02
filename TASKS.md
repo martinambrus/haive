@@ -213,7 +213,7 @@ Leftovers (parked audit): kb-draft retention and the remaining draft cleanup are
 
 ### T1124 · FNF[origin-identity-pushes]: cleanup, post-onboarding and run-app pushes skip T1082's origin check (+1)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T10:39Z · building (stacked on T1116) · kind: fix · found: T1116 review 2027-01-02
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T10:39Z · in review #2056 · kind: fix · found: T1116 review 2027-01-02
 
 1. `12-worktree-cleanup` (label ~:838, create-PR push ~:1433, `merge-resolver.ts` `pushBranch` ~:877), `onboarding/12-post-onboarding.ts` (~:1151) and `run-app/99-run-app-ready.ts` (~:434-440, push ~:628) show at most the first fetch address and push through `pushBranch` with no `matchesOrigin` check. A separate `pushurl`, a second URL or a `pushInsteadOf` rewrite receives the push without being shown or refused. PRE-EXISTING, consequential. Direction: refuse like gate 4 (T1082) and show the addresses as T1116 does, reusing `matchesOrigin` and the T1116 preview.
 2. A gate 4 task with an origin and no `repositoryId` skips the identity check and pushes to every push URL (`11a-gate-4-push.ts` ~:637-673). Reachable only through a deleted repository (`onDelete: set null`), where the web hides step actions; check whether the API refuses a submit then. PRE-EXISTING, minor.
