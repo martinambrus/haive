@@ -28,14 +28,14 @@ const ONE_SHOT_ATTEMPT = 'org.haive.updater.attempt';
 const ONE_SHOT_ROLE = 'org.haive.updater.role';
 export const ONE_SHOT_CHECK_TIMEOUT_MS = 30_000;
 export const ONE_SHOT_CHECK_MAX_BUFFER = 1024 * 1024;
-const oneShotOwner = new AsyncLocalStorage<{ install: string; attempt: string }>();
+const oneShotOwner = new AsyncLocalStorage<{ install: string; attempt: string; dir?: string }>();
 /** Attempts whose signal cleanup has started. The upgrade keeps running while the cleanup lists and
  *  removes, so a later phase must not start a child the cleanup's list has already missed. */
 const stoppingAttempts = new Set<string>();
 
 /** Scope every one-shot, including preflight builders and recovery, to this install invocation. */
-export function withOneShotOwner<T>(install: string, work: () => T): T {
-  return oneShotOwner.run({ install, attempt: randomUUID() }, work);
+export function withOneShotOwner<T>(install: string, work: () => T, dir?: string): T {
+  return oneShotOwner.run({ install, attempt: randomUUID(), dir }, work);
 }
 
 function oneShotLabels(role: string): string[] {
@@ -125,8 +125,8 @@ export interface ComposeContext {
 /** Node puts the whole command line into a failed exec's message, and one-shot containers are
  *  handed DATABASE_URL and CONFIG_ENCRYPTION_KEY as `-e` arguments. MEASURED during the first real
  *  upgrade: a failing commit phase printed the Postgres password into the log — and therefore into
- *  the journal and anything shipping those logs. Redacted at the ONE place every command goes
- *  through, rather than at each call site, so a new caller cannot forget. */
+ *  the journal and anything shipping those logs. Exec failures discard the command entirely.
+ *  This fallback covers plain errors from the client and the manifest copy stream. */
 const SECRET_ARG = /(-e [A-Z_]*(?:URL|KEY|SECRET|PASSWORD|TOKEN)=)\S+/g;
 
 export function redactSecrets(text: string): string {
@@ -238,9 +238,19 @@ async function run(
     }
     // execFile folds both the command and stderr into its message, including one-shot settings.
     if (err instanceof Error && ('stderr' in err || 'cmd' in err)) {
-      const { name, code } = safeErrorDetails(err);
-      throw new Error(
-        `${cmd} ${args[0]} failed (${name}, ${code ?? failure?.signal ?? 'unknown status'})`,
+      const settings: string[] = [];
+      for (const [i, arg] of args.entries()) {
+        const assignment = args[i + 1];
+        if (arg === '-e' && assignment?.includes('='))
+          settings.push(assignment.slice(assignment.indexOf('=') + 1));
+      }
+      throw await dockerFailure(
+        oneShotOwner.getStore()?.dir,
+        `${cmd} ${args[0]}`,
+        err,
+        owner ? 0 : timeoutMs,
+        COMPOSE_ERROR_MAX_BYTES,
+        settings,
       );
     }
     throw new Error(redactSecrets(scrubErrorPaths(err)));
@@ -295,14 +305,25 @@ export async function pullImages(ctx: ComposeContext, env: NodeJS.ProcessEnv): P
 
 export const COMPOSE_ERROR_MAX_BYTES = 4096;
 
-/** Keep process facts first so the attempt journal's shorter text limit retains them too.
- * Never attach the original error, whose message, cmd and output can all contain settings. */
-export async function composeFailure(
+export function composeFailure(
   dir: string,
   operation: string,
   error: unknown,
   timeout: number,
   maxBytes = COMPOSE_ERROR_MAX_BYTES,
+): Promise<Error> {
+  return dockerFailure(dir, `docker compose ${operation}`, error, timeout, maxBytes, []);
+}
+
+/** Keep process facts first so the attempt journal's shorter text limit retains them too.
+ * Never attach the original error, whose message, cmd and output can all contain settings. */
+async function dockerFailure(
+  dir: string | undefined,
+  command: string,
+  error: unknown,
+  timeout: number,
+  maxBytes: number,
+  settings: readonly string[],
 ): Promise<Error> {
   const { name, code } = safeErrorDetails(error);
   const failure = error as {
@@ -310,21 +331,28 @@ export async function composeFailure(
     killed?: boolean;
     timedOut?: boolean;
     stderr?: string;
+    cmd?: string;
   } | null;
   const signal = failure?.signal;
   const killed = failure?.killed;
-  const timedOut = failure?.timedOut ?? (killed && code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+  const timedOut =
+    failure?.timedOut ?? (timeout > 0 && killed && code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
   const facts = [
     typeof code === 'number' ? `exit ${code}` : (code ?? name),
     ...(signal ? [`signal ${signal}`] : []),
     ...(timedOut ? [`timeout ${timeout} ms`] : []),
   ];
-  const prefix = `docker compose ${operation} failed (${facts.join(', ')})`;
+  const prefix = `${command} failed (${facts.join(', ')})`;
   let message = prefix;
   let clean: string;
   try {
-    const diagnostic = failure?.stderr || safeErrorMessage(error);
-    clean = scrubControlOutput(await redactInstallValues(dir, diagnostic)).trim();
+    const diagnostic =
+      failure && typeof failure === 'object' && ('stderr' in failure || 'cmd' in failure)
+        ? failure.stderr
+        : safeErrorMessage(error);
+    if (!diagnostic) clean = '';
+    else if (!dir) clean = 'diagnostic withheld: install directory unavailable';
+    else clean = scrubControlOutput(await redactInstallValues(dir, diagnostic, settings)).trim();
   } catch {
     clean = 'diagnostic withheld: install settings could not be resolved safely';
   }

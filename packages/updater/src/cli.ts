@@ -354,7 +354,9 @@ export async function main(options: { stackLock?: StackLockOptions } = {}): Prom
     throw new Error(message);
   }
   try {
-    return await withStackLease(() => dk.withOneShotOwner(id, () => upgradeOwned(options)));
+    return await withStackLease(() =>
+      dk.withOneShotOwner(id, () => upgradeOwned(options), installDirectory()),
+    );
   } catch (err) {
     // A lease can also be lost in the final, otherwise best-effort attempt write.
     if (!isLeaseLoss(err)) throw err;

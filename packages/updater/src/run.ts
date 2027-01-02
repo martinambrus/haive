@@ -461,13 +461,13 @@ export async function phaseMigrate(ctx: UpgradeContext): Promise<void> {
   const image = imageFor('api', ctx.target.version, ctx.registry, ctx.targetImages);
   // Run from the TARGET image, never the current one: the migrations being applied are the new
   // release's, and the old image does not have them.
-  await dk.runOneShot(
+  const out = await dk.runOneShot(
     image,
     ['node', 'packages/database/dist/migrate/index.js'],
     { DATABASE_URL: process.env.DATABASE_URL ?? '' },
     ctx.network,
   );
-  ctx.log('migrated');
+  ctx.log('migrated', { tail: out.split('\n').slice(-1)[0] ?? '' });
 }
 
 /** Immediately after startRun, before draining or changing any installed bundle file. */
@@ -526,7 +526,7 @@ export async function phaseCommit(ctx: UpgradeContext): Promise<void> {
   // no tombstone, some in a database the snapshot never covered, so running them before the health
   // gate would mean a rollback restores old images onto data the new version already destroyed.
   const image = imageFor('worker', ctx.target.version, ctx.registry, ctx.targetImages);
-  await dk.runOneShot(
+  const out = await dk.runOneShot(
     image,
     ['node', 'packages/worker/dist/destructive-data-migrations-cli.js'],
     {
@@ -536,7 +536,7 @@ export async function phaseCommit(ctx: UpgradeContext): Promise<void> {
     },
     ctx.network,
   );
-  ctx.log('destructive-data-migrations');
+  ctx.log('destructive-data-migrations', { tail: out.split('\n').slice(-1)[0] ?? '' });
 
   await restoreMaintenanceState(ctx);
   await finishRun(ctx.sql, ctx.runId, 'done');

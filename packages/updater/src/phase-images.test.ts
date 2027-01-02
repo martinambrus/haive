@@ -63,9 +63,14 @@ async function context() {
 
 it('runs migration and destructive commit from the derived target images, including forward resume', async () => {
   const ctx = await context();
-  const oneShot = vi.spyOn(dk, 'runOneShot').mockResolvedValue('done');
+  const oneShot = vi
+    .spyOn(dk, 'runOneShot')
+    .mockResolvedValueOnce('progress\nmigrated ok')
+    .mockResolvedValueOnce('progress\ncommitted ok');
   await phaseMigrate(ctx);
   await resume(ctx, 'commit');
+  expect(ctx.log).toHaveBeenCalledWith('migrated', { tail: 'migrated ok' });
+  expect(ctx.log).toHaveBeenCalledWith('destructive-data-migrations', { tail: 'committed ok' });
   expect(oneShot.mock.calls.map(([image]) => image)).toEqual(['own-api:new', 'own-worker:new']);
   expect(oneShot.mock.calls[0]?.[1]).toEqual(['node', 'packages/database/dist/migrate/index.js']);
   expect(oneShot.mock.calls[1]?.[1]).toEqual([

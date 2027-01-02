@@ -91,8 +91,12 @@ function diagnosticText(text: string): string {
 }
 
 /** Match literal values before clipping the diagnostic, including values spanning the cut. */
-export async function redactInstallValues(installDir: string, text: string): Promise<string> {
-  const sensitive = new Set<string>();
+export async function redactInstallValues(
+  installDir: string,
+  text: string,
+  oneShotValues: readonly string[] = [],
+): Promise<string> {
+  const sensitive = new Set(oneShotValues);
   values(await readDiagnosticEnv(installDir), new Set(), undefined, sensitive);
   // A shorter value can be a prefix of a longer one. Strip controls on both sides
   // before matching so a colour change inside a value cannot defeat redaction.

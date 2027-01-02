@@ -1,5 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { execFile, type ChildProcess } from 'node:child_process';
 import {
   buildOwnModules,
@@ -303,12 +306,35 @@ describe('one-shot ownership after an updater dies', () => {
     },
   );
 
-  it('keeps only the process diagnosis when a one-shot echoes install settings', async () => {
-    const value = randomUUID();
-    builderExec.mockRejectedValue(Object.assign(new Error(value), { code: 11, stderr: value }));
-    await expect(
-      withOneShotOwner('team_install', () => runOneShot('target', [], {})),
-    ).rejects.toThrow(/^docker run failed \(Error, 11\)$/);
+  it('keeps a bounded one-shot cause without the command, install settings or -e values', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'one-shot-'));
+    try {
+      const installed = randomUUID();
+      const supplied = randomUUID().slice(0, 7);
+      await writeFile(join(dir, '.env'), `EXTRA=${installed}\n`);
+      const stderr = `first line ${'界'.repeat(1500)}\nfailed at /private/file with ${installed} and ${supplied}`;
+      builderExec.mockRejectedValue(
+        Object.assign(new Error(`Command failed: docker run -e EXTRA=${supplied}`), {
+          code: 11,
+          stderr,
+        }),
+      );
+      const error = await withOneShotOwner(
+        'team_install',
+        () => runOneShot('target', [], { EXTRA: supplied }),
+        dir,
+      ).catch((err: Error) => err);
+      assert.instanceOf(error, Error);
+      expect(error.message).toMatch(/^docker run failed \(exit 11\): /);
+      expect(error.message).toMatch(/failed at \[path\] with \[redacted\] and \[redacted\]$/);
+      expect(Buffer.byteLength(error.message)).toBeLessThanOrEqual(4096);
+      for (const text of ['Command failed', 'first line', '�', installed, supplied]) {
+        expect(error.message).not.toContain(text);
+        expect(error.stack).not.toContain(text);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('does not remove containers for an ordinary nonzero exit', async () => {
