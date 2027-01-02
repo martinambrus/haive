@@ -5,7 +5,7 @@ read-only. Slice 2 (partial park) is built behind `CROSS_TASK_PARK_ENABLED` (def
 the admin card): with it on, a DAG runs the issues whose files are free and parks for the rest
 ("Partial DAG execution"), and a single-agent plan parks whole before `07` ("Single-agent park"). Slice 3
 tells a holder what later tasks changed and flags new shared files ("Holder awareness"). Slice 4
-supports facts, history and announcement publication. Agent delivery and slice 5 (requests) are pending.
+supports facts, history and announcement publication. Ordinary prompts deliver notices. Slice 5 (requests) is pending.
 
 ## The claim
 
@@ -555,11 +555,11 @@ Limits are 16 non-hotspot paths of 1,024 UTF-8 bytes each as JSON strings (inclu
 and escapes), eight named component UUIDs,
 512 UTF-8 bytes of single-line summary and 4 KiB for the framed notice.
 
-One transaction writes the source and one `pending` row per matching unreleased live peer
+One transaction writes the source and one `prompt_pending` row per matching unreleased live peer
 in either priority direction. Each row holds just the matched subset. The response reveals
 no recipients. Eight publications per sending task include zero matches. An exact replay
 returns the same acceptance without spending another slot, even after summary scrubbing.
-Excess calls get 429. No announcement reaches an agent by prompt or steer.
+Excess calls get 429. Eligible agents receive announcements in fresh prompts. Steering is pending.
 
 ## Slice 4 announcements (prompt delivery)
 
