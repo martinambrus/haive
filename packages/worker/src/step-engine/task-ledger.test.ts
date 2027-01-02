@@ -3,6 +3,7 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Database } from '@haive/database';
 import { scrubErrorPaths } from '@haive/shared/logger';
+import { scrubWorkerErrorPaths } from '../repo/stored-error.js';
 import {
   augmentPromptWithLedger,
   capSummaryForLedger,
@@ -55,7 +56,33 @@ describe('cleanText', () => {
   });
 });
 
+it('keeps a stored diagnosis unchanged when scrubWorkerErrorPaths runs again', () => {
+  const live =
+    'failed at "/host-fs/private repo/file.ts" and /var/lib/haive/repos/app:42: see /etc/nginx';
+  const stored = scrubWorkerErrorPaths(live);
+  expect(stored).toBe('failed at "[path]" and [path]:42: see /etc/nginx');
+  expect(scrubWorkerErrorPaths(stored)).toBe(stored);
+});
+
 describe('contentFingerprint', () => {
+  it.each([
+    [
+      'the `read`/write handler returns the wrong status in `Store`',
+      'the `read`/write handler drops every second row in `Store`',
+    ],
+    [
+      'the "Yes"/No toggle ignores clicks, expected "on"',
+      'the "Yes"/No toggle renders twice, expected "on"',
+    ],
+    [
+      'leftover comment `// TODO validate the email` must go',
+      'leftover comment `// TODO escape the html` must go',
+    ],
+    ['finding: "/checkout shows the wrong total"', 'finding: "/checkout crashes on submit"'],
+  ])('keeps distinct defects around quoted slashes: %s', (first, second) => {
+    expect(contentFingerprint('s', first)).not.toBe(contentFingerprint('s', second));
+  });
+
   it.each([
     '/host-fs/app/file.ts',
     '/host-fs/app/file.ts:42:',
