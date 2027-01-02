@@ -209,12 +209,14 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · 
 
 ### T1104 · Task-end and repository cleanup remove a workspace whose editor or runner teardown failed
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · items 1-3 built, fix round done, in follow-up review (item 1: task end follows the terminal-reap rule, cancel re-drive or `worktree.cleanup_deferred`) · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · PR #2040 (items 1-3; task end follows the terminal-reap rule, cancel re-drive or `worktree.cleanup_deferred`; three fix rounds, last review clean) · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 1. Task end only logs an editor removal failure and still removes the worktree the editor may mount (`worker/src/queues/task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595). Consequential.
 2. Repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757; `sandbox/app-runner.ts` ~:909-930 swallows its failures). Consequential.
 3. A failed workspace removal only warns, and the cleanup row is still deleted (`task-queue.ts` ~:5815-5818). Consequential.
 4. An unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72). Minor, left unless the fix touches it.
+
+Leftovers from the T1104 reviews (minor, not in #2040): after a failed `docker rm` the immediate re-list may only narrow the race when Docker answers "removal already in progress" (retention direction; fix would be a bounded wait and re-list, `sandbox/ddev-runner.ts` ~:6389, `app-runner.ts` ~:939, `ide-runner.ts` ~:900); the first listing still skips an unlabelled legacy runner when its ownership lookup fails (`runtime-runner-ownership.ts` ~:23-28, PRE-EXISTING); a cancel whose teardown keeps failing and holds no claim, merge or DAG conflict never gets `task.cancel_finished` after the cap, so its banner, the 7-day rebuild refusal and held DAG paths stay (`queues/stalled-redrive.ts` ~:938-989, PRE-EXISTING mechanism, now also reached by editor and runner failures); a repo-less task's scratch directory is reaped at completion after an editor teardown failure (`task-queue.ts` ~:957, PRE-EXISTING); PR wait only logs a failed runtime shed and later removes the worktree (`13-pr-wait.ts` ~:82-93, ~:271, PRE-EXISTING); repository cleanup does not prove repository terminals or CLI sandboxes gone (`task-queue.ts` ~:5847, PRE-EXISTING).
 
 ### T1103 · FNF[push-refusal]: preset pushes dropped without a word on a refused origin (+4)
 
