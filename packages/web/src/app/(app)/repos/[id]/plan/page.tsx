@@ -472,6 +472,12 @@ export default function PlanPage() {
     setPullReport(null);
     setConflict(null);
     try {
+      if (push && snapshot?.hasOrigin === null) {
+        setError(
+          'The origin could not be read. Refresh the page to review the destination before choosing Save & push again.',
+        );
+        return;
+      }
       const result = await savePlanSnapshot(repositoryId, {
         push,
         ...(push && snapshot?.pushPreview ? { pushApproval: snapshot.pushPreview.approval } : {}),

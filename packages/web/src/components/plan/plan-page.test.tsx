@@ -70,6 +70,7 @@ const net = vi.hoisted(() => ({
   startMerge: vi.fn(),
   discardScratch: vi.fn(),
   nodeCount: 1,
+  hasOrigin: true as boolean | null,
   originUrl: 'https://example.com/repo.git',
   preview: undefined as import('@haive/shared/git-origin').PushPreview | undefined,
   ordering: null as { activeTaskId: string } | null,
@@ -122,7 +123,7 @@ vi.mock('@/lib/api-client', async (original) => ({
     committed: true,
     pushed: true,
     branch: 'main',
-    hasOrigin: true,
+    hasOrigin: net.hasOrigin,
     originUrl: net.originUrl,
     pushPreview: net.preview,
   }),
@@ -145,6 +146,7 @@ beforeEach(() => {
   net.lastError = null;
   net.nodeCount = 1;
   net.originUrl = 'https://example.com/repo.git';
+  net.hasOrigin = true;
   net.preview = undefined;
   net.ordering = null;
   net.sequence.mockReset();
@@ -603,4 +605,15 @@ it('shows all push addresses and submits the preview approval', async () => {
     push: true,
     pushApproval: net.preview.approval,
   });
+});
+
+it('explains an unreadable origin before Save & push', async () => {
+  net.hasOrigin = null;
+  net.snapshotAction.mockClear();
+  const view = createRenderer(() => <PlanPage />);
+  await flush(view);
+  fire.click(buttons(view.tree(), /^save & push$/i)[0]!);
+  await flush(view);
+  expect(textOf(view.tree())).toMatch(/origin could not be read/i);
+  expect(net.snapshotAction).not.toHaveBeenCalled();
 });

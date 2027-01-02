@@ -321,6 +321,19 @@ describe('run-app ready gate apply when a push is asked for', () => {
     expect(git(other, ['for-each-ref']).toString()).toBe('');
   });
 
+  it('explains why a session parked before the origin check cannot push at Finish', async () => {
+    const repo = await makeRepo(true, false);
+    const { out, warning } = await apply(
+      repo,
+      { branch: 'main', originUrl: undefined },
+      { commit: false, push: true },
+    );
+    expect(out).toMatchObject({ finished: true, pushed: false });
+    expect(out.message).toMatch(/session predates.*by hand.*git push/i);
+    expect(warning()).toMatch(/session predates/i);
+    expect(out.message).not.toMatch(/match|retry/i);
+  });
+
   it('pushes the detected branch tip when a tag has the same name', async () => {
     const repo = await makeRepo(true, true);
     git(repo, ['tag', 'main']);
