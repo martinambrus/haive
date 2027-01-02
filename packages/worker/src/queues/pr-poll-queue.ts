@@ -274,11 +274,11 @@ async function pollTask(db: Database, task: PrWaitTask): Promise<void> {
     });
     if (!observed) return;
     if (merged) {
-      log.info({ taskId: task.id }, 'pull request merged');
+      log.info({ taskId: task.id, prUrl }, 'pull request merged');
       if (task.prFinalizeMode !== 'manual') await advancePrWaitStep(db, task);
       return;
     }
-    log.info({ taskId: task.id }, 'pull request closed without merging');
+    log.info({ taskId: task.id, prUrl }, 'pull request closed without merging');
   } catch (err) {
     if (err instanceof ForgeRateLimitError && host) noteRateLimit(host, err.retryAfterMs);
     await recordPollError(db, task.id, safeErrorMessage(err));

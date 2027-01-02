@@ -17,8 +17,9 @@ export async function priorOutcomeLines(
   const { tasks, taskEvents } = schema;
   const current = alias(tasks, 'current_task');
   try {
-    const rows = await ctx.db
-      .select({
+    // A task can have several outcomes. Choose its latest before ranking tasks.
+    const latest = ctx.db
+      .selectDistinctOn([tasks.id], {
         id: tasks.id,
         title: tasks.title,
         event: taskEvents.eventType,
@@ -36,19 +37,17 @@ export async function priorOutcomeLines(
           currentOutcomeSql(),
         ),
       )
-      .orderBy(desc(taskEvents.createdAt), desc(taskEvents.id))
+      .orderBy(tasks.id, desc(taskEvents.createdAt), desc(taskEvents.id))
+      .as('latest');
+    const rows = await ctx.db
+      .select()
+      .from(latest)
+      .orderBy(desc(latest.date), desc(latest.id))
       .limit(limit);
-    const seen = new Set<string>();
-    const lines: string[] = [];
-    for (const row of rows.slice(0, limit)) {
-      if (seen.has(row.id)) continue;
-      seen.add(row.id);
+    return rows.map((row) => {
       const what = row.event === TASK_OUTCOMES.reverted ? 'was reverted' : 'closed unmerged';
-      lines.push(
-        `Task ${row.id} ${what} on ${row.date.toISOString().slice(0, 10)} — ${safeTitle(row.title)}`,
-      );
-    }
-    return lines;
+      return `Task ${row.id} ${what} on ${row.date.toISOString().slice(0, 10)} — ${safeTitle(row.title)}`;
+    });
   } catch (error) {
     ctx.logger.warn(
       { taskId: ctx.taskId, ...safeErrorDetails(error) },

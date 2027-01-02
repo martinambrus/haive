@@ -289,6 +289,10 @@ it.each(['merged', 'closed'])(
     ]);
     expect(writes.every((row) => row.prState === state)).toBe(true);
     expect(h.state).toHaveBeenCalledTimes(2);
+    expect(h.info).toHaveBeenCalledWith(
+      { taskId: 'task', prUrl: 'https://github.com/acme/app/pull/7' },
+      state === 'merged' ? 'pull request merged' : 'pull request closed without merging',
+    );
   },
 );
 
