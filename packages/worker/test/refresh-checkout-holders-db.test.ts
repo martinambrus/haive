@@ -568,6 +568,8 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
     ['running', null, 'skipped', shared, false, false],
     ['running', null, 'done', '/legacy/other', false, false],
     ['running', '/current', 'done', shared, false, false],
+    ['running', shared, 'done', '/legacy/other', true, true],
+    ['running', null, 'done', null, false, false],
     ['completed', null, 'done', shared, false, true],
     ['cancelled', null, 'done', shared, false, true],
   ] as const)(
@@ -582,7 +584,12 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
         const setup = { taskId: id, stepId: '01-worktree-setup', stepIndex: 1, title: 'worktree' };
         await db.insert(schema.taskSteps).values([
           { ...setup, round: 0, status: 'done', output: { worktreePath: shared } },
-          { ...setup, round: 1, status: latestStatus, output: { worktreePath: latestPath } },
+          {
+            ...setup,
+            round: 1,
+            status: latestStatus,
+            output: latestPath === null ? null : { worktreePath: latestPath },
+          },
         ]);
         const params = { taskId: randomUUID(), worktreePath: shared };
         expect(await findWorktreePathClaimant(db, params)).toEqual(live ? task : null);

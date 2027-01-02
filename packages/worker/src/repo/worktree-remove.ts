@@ -35,26 +35,8 @@ export interface TaskWorktreeRemoval extends WorktreeRemovalResult {
   branchDeleted: boolean;
 }
 
-/** Remove a workflow task's feature worktree at cancel time.
- *
- *  The deterministic workflow normally removes the worktree in 12-worktree-cleanup
- *  (the cleanup option the user ticks). A task cancelled BEFORE reaching that step
- *  leaks the worktree directory into the haive_repos volume — cleanupTaskContainers
- *  tears down the containers but never touched the worktree. This closes that gap
- *  for the cancel path only; completion is step 12's job and a `keep` choice there
- *  must be respected, so this is never called on a completed task.
- *
- *  Finds the worktree via the durable `tasks.worktree_path` / `worktree_branch`
- *  columns that 01-worktree-setup writes, falling back to that step's apply output
- *  for tasks predating those columns. It mirrors `git worktree remove --force`, then
- *  falls back to a plain recursive rm (plus a best-effort `git worktree prune`) when
- *  the parent repo's .git is gone — e.g. the repo was reset — which orphans the linked
- *  worktree so `git worktree remove` fails. Finally it safe-deletes the branch.
- *  No-op for in-place / no-git runs (nothing recorded a worktree). */
-export async function removeTaskWorktree(
-  db: Database,
-  taskId: string,
-): Promise<TaskWorktreeRemoval> {
+/** Deferred cleanup must check for sharers at the same path that removal would use. */
+export async function resolveTaskWorktreeForRemoval(db: Database, taskId: string) {
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
     columns: { status: true, repositoryId: true, worktreePath: true, worktreeBranch: true },
@@ -82,17 +64,40 @@ export async function removeTaskWorktree(
       branchName?: string;
     } | null;
     if (!output || output.mode !== 'worktree' || !output.worktreePath) {
-      return {
-        removed: false,
-        worktreePath: null,
-        method: null,
-        branch: null,
-        branchDeleted: false,
-      };
+      return null;
     }
     worktreePath = output.worktreePath;
     branch = output.branchName ?? null;
   }
+
+  return { worktreePath, branch, repositoryId: task?.repositoryId ?? null, status: task?.status };
+}
+
+/** Remove a workflow task's feature worktree at cancel time.
+ *
+ *  The deterministic workflow normally removes the worktree in 12-worktree-cleanup
+ *  (the cleanup option the user ticks). A task cancelled BEFORE reaching that step
+ *  leaks the worktree directory into the haive_repos volume — cleanupTaskContainers
+ *  tears down the containers but never touched the worktree. This closes that gap
+ *  for the cancel path only; completion is step 12's job and a `keep` choice there
+ *  must be respected, so this is never called on a completed task.
+ *
+ *  Finds the worktree via the durable `tasks.worktree_path` / `worktree_branch`
+ *  columns that 01-worktree-setup writes, falling back to that step's apply output
+ *  for tasks predating those columns. It mirrors `git worktree remove --force`, then
+ *  falls back to a plain recursive rm (plus a best-effort `git worktree prune`) when
+ *  the parent repo's .git is gone — e.g. the repo was reset — which orphans the linked
+ *  worktree so `git worktree remove` fails. Finally it safe-deletes the branch.
+ *  No-op for in-place / no-git runs (nothing recorded a worktree). */
+export async function removeTaskWorktree(
+  db: Database,
+  taskId: string,
+): Promise<TaskWorktreeRemoval> {
+  const tree = await resolveTaskWorktreeForRemoval(db, taskId);
+  if (!tree) {
+    return { removed: false, worktreePath: null, method: null, branch: null, branchDeleted: false };
+  }
+  const { worktreePath, branch, repositoryId, status } = tree;
 
   // Another task may point at this exact directory: tasks that were handed the same
   // branch name before 01-worktree-setup guarded against it share ONE worktree, because
@@ -109,9 +114,9 @@ export async function removeTaskWorktree(
   }
 
   // The parent clone that owns the linked worktree (storage_path = repo root).
-  const repo = task?.repositoryId
+  const repo = repositoryId
     ? await db.query.repositories.findFirst({
-        where: eq(schema.repositories.id, task.repositoryId),
+        where: eq(schema.repositories.id, repositoryId),
         columns: { storagePath: true },
       })
     : null;
@@ -135,7 +140,7 @@ export async function removeTaskWorktree(
     };
   }
   const kept = await assertWorktreeRestored(db, taskId, splitWorktreePath(worktreePath), {
-    status: task?.status,
+    status,
   }).catch(keptForSharer);
   if (kept) {
     logger.warn({ taskId, worktreePath }, kept.message);

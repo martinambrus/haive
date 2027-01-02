@@ -272,15 +272,21 @@ export function createFakeDb<const T extends Record<string, PgTable>>(
         typeof ch[1] === 'string' &&
         text(ch[2])?.replace(/\s+/g, ' ') ===
           ' from task_steps as latest where latest.task_id = ' &&
+        is(ch[3], PgUUID) &&
         keyOf.get(ch[3]) === 'id' &&
         text(ch[4])?.replace(/\s+/g, ' ') ===
           " and latest.step_id = '01-worktree-setup' order by latest.round desc limit 1 )"
       ) {
         const steps = list.find((t) => getTableName(t) === 'task_steps');
+        const idColumn = ch[3];
         return (row) => {
           if (!steps) throw new Error('fake db: task_steps was not given to createFakeDb');
+          const taskId = comparisonValue(idColumn, row.id);
           const latest = tableRows(steps)
-            .filter((s) => s.taskId === row.id && s.stepId === '01-worktree-setup')
+            .filter(
+              (s) =>
+                comparisonValue(idColumn, s.taskId) === taskId && s.stepId === '01-worktree-setup',
+            )
             .sort((a, b) => Number(b.round ?? 0) - Number(a.round ?? 0))[0];
           const output = latest?.output as { worktreePath?: unknown } | null;
           return latest?.status !== 'skipped' && output?.worktreePath === ch[1];

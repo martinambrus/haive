@@ -215,6 +215,17 @@ it('01-worktree-setup refuses an orphan and directs the caller to another branch
   );
 });
 
+it('13-pr-wait keeps a clean worktree claimed by a live task without a restore obligation', async () => {
+  const { ctx, fake, owner, file, finalize } = await fixture();
+  fake.patch(schema.tasks, owner, { status: 'running' });
+  expect(await finalize()).toMatchObject({ finalized: true, removed: false });
+  expect(readFileSync(file, 'utf8')).toBe('only copy');
+  expect(ctx.logger.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ sharerTaskId: owner, sharerStatus: 'running' }),
+    expect.any(String),
+  );
+});
+
 it('keeps the failed owner’s detached-volume backup at PR finalization', async () => {
   const { fake, owner, snapshot, file, finalize, kept } = await fixture(false, 'rename');
   fake.patch(schema.tasks, owner, { status: 'failed' });

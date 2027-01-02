@@ -97,7 +97,7 @@ export async function findDeferredCleanupSharer(
 
 /** The other task, if any, still pointing at `worktreePath`.
  *
- *  Guards the two destructive paths (cancel's removeTaskWorktree, step 12's cleanup) against
+ *  Guards cancellation, step 12 cleanup and PR finalization against
  *  deleting a directory a live task is working in. Only reachable for tasks that collided
  *  BEFORE findBranchClaimant existed — but those rows are on disk now, and the removal is
  *  not undoable. Path rather than branch, because the path is what gets rm'd. */
