@@ -4,14 +4,17 @@ import { PUSH_MISMATCH, type PushOriginSnapshot } from '../repo/git-push.js';
 import { code } from './markdown-literal.js';
 
 /** The checkbox names a single destination. A separate note lists multiple addresses. */
-export function pushDestination(origin: Partial<PushOriginSnapshot>): string {
+export function pushDestination(
+  origin: Partial<PushOriginSnapshot>,
+  format = (address: string) => address,
+): string {
   if (origin.addresses) return '';
   const address = origin.originWithheld
     ? 'address withheld'
     : origin.originUrl
       ? redactGitUrl(origin.originUrl)
       : 'origin';
-  return ` (${address})`;
+  return ` (${format(address)})`;
 }
 
 export function pushOriginNote(

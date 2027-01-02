@@ -668,7 +668,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
     if (offerPr) {
       actionOptions.push({
         value: 'create_pr',
-        label: `Push ${branch} to origin${pushDestination(detected)} and open a pull request into ${base} (keep the worktree until it merges)`,
+        label: `Push ${branch} to origin${pushDestination(detected, code)} and open a pull request into ${base} (keep the worktree until it merges)`,
       });
     }
     actionOptions.push(

@@ -6387,7 +6387,7 @@ describe('12 worktree cleanup form', () => {
           {
             value: 'create_pr',
             label:
-              'Push feature/x to origin (https://github.com/o/r.git) and open a pull request into main (keep the worktree until it merges)',
+              'Push feature/x to origin (`https://github.com/o/r.git`) and open a pull request into main (keep the worktree until it merges)',
           },
           {
             value: 'remove_only',
