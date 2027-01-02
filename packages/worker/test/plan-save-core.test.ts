@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, h, payload, setup } from './support/plan-mirror-failure.js';
+import * as gitPush from '../src/repo/git-push.js';
 import { saveCore } from '../src/queues/plan-mirror-queue.js';
 beforeEach(setup);
 afterEach(cleanup);
@@ -48,3 +49,18 @@ describe('the Save core seams', () => {
     expect(h.record).toHaveBeenCalled();
   });
 });
+
+it.each([['https://example.test/a', 'https://example.test/b'], ['https://example.test/b']])(
+  'refuses a second or changed address before integrating (%s)',
+  async (...identities) => {
+    vi.spyOn(gitPush, 'getOriginIdentities').mockResolvedValueOnce({ identities, withheld: false });
+    await expect(
+      saveCore(payload, {
+        prepare: async () => ({ files: [], repoPath: '/repo' }),
+        commit: async () => ({ committed: false, commitSha: null }),
+        afterLanding: vi.fn(),
+      }),
+    ).rejects.toThrow('Push skipped because the origin');
+    expect(h.fetch).not.toHaveBeenCalled();
+  },
+);

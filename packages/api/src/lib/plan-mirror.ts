@@ -200,6 +200,7 @@ export async function savePlanMirror(args: {
   repositoryId: string;
   userId: string;
   push: boolean;
+  pushApproval?: string;
   commitMessage?: string;
 }): Promise<PlanMirrorJobResult> {
   const queue = getPlanMirrorQueue();
@@ -210,6 +211,7 @@ export async function savePlanMirror(args: {
         repositoryId: args.repositoryId,
         userId: args.userId,
         push: args.push,
+        ...(args.pushApproval ? { pushApproval: args.pushApproval } : {}),
         ...(args.commitMessage ? { commitMessage: args.commitMessage } : {}),
       } satisfies PlanMirrorJobPayload,
       { removeOnComplete: 100, removeOnFail: 100 },
@@ -230,6 +232,7 @@ export async function saveHaiveData(payload: HaiveDataSavePayload): Promise<Haiv
         repositoryId: payload.repositoryId,
         userId: payload.userId,
         push: payload.push,
+        ...(payload.pushApproval ? { pushApproval: payload.pushApproval } : {}),
         ...(payload.commitMessage ? { commitMessage: payload.commitMessage } : {}),
       } satisfies HaiveDataSavePayload,
       { removeOnComplete: 100, removeOnFail: 100 },

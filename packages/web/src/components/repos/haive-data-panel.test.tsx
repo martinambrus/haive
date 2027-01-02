@@ -474,3 +474,25 @@ describe('Haive data actions and status', () => {
     }
   });
 });
+
+it('shows the destination being confirmed and submits its approval', async () => {
+  const pushPreview = {
+    fetch: ['https://example.test/a'],
+    push: ['https://example.test/a'],
+    mismatch: false,
+    pushDiffers: false,
+    approval: '2'.repeat(64),
+  };
+  h.get.mockResolvedValue({ ...clean(), pushPreview });
+  const view = createRenderer(() => <HaiveDataPanel repositoryId="repo" />);
+  await settle(view);
+  fire.click(button(view, 'save & push'));
+  view.draw();
+  expect(textOf(view.tree())).toContain(pushPreview.push[0]!);
+  fire.click(button(view, 'confirm save & push'));
+  await settle(view);
+  expect(h.post).toHaveBeenCalledWith('/repositories/repo/haive-data/save', {
+    push: true,
+    pushApproval: pushPreview.approval,
+  });
+});

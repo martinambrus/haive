@@ -270,6 +270,14 @@ describe('data Save failure and race controls', () => {
     expect(push.pushBranch).toHaveBeenCalledWith(expect.objectContaining({ sha: 'pushed-tip' }));
     expect(h.record).not.toHaveBeenCalled();
   });
+  it('refuses a stale push approval without losing the local save', async () => {
+    expect(await saveHaiveData({ ...payload, pushApproval: '0'.repeat(64) })).toMatchObject({
+      outcome: 'refused',
+      pushed: false,
+      refusal: { code: 'origin_mismatch' },
+    });
+    expect(h.fetch).not.toHaveBeenCalled();
+  });
   it('reports failed index sync', async () => {
     calls.commit.mockResolvedValue({ ...preserved, indexSynced: false });
     expect(await saveHaiveData({ ...payload, push: false })).toMatchObject({ indexSynced: false });
@@ -283,7 +291,7 @@ describe('data Save failure and race controls', () => {
           .mockResolvedValueOnce(false);
       else
         calls.commit.mockImplementation(async () => {
-          if (code === 'no_origin') vi.spyOn(push, 'detectOrigin').mockResolvedValue(false);
+          if (code === 'no_origin') vi.spyOn(push, 'getOriginIdentities').mockResolvedValue(null);
           else vi.spyOn(push, 'gitRun').mockResolvedValue({ code: 0, stdout: '', stderr: '' });
           return { ...preserved };
         });

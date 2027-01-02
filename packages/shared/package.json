@@ -215,6 +215,10 @@
       "types": "./dist/git-args.d.ts",
       "import": "./dist/git-args.js"
     },
+    "./git-origin": {
+      "types": "./dist/git-origin.d.ts",
+      "import": "./dist/git-origin.js"
+    },
     "./modularity": {
       "types": "./dist/modularity/index.d.ts",
       "import": "./dist/modularity/index.js"

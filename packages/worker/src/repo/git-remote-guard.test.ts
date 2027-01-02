@@ -588,13 +588,14 @@ it('pushBranch refuses a private second push URL before network I/O', async () =
   const run = vi.spyOn(gitExec, 'gitRun');
   await expect(
     pushBranch({
+      approvedOrigin: 'https://public.test/r',
       cwd: work,
       branch: 'main',
       setUpstream: false,
       db: dbFor('user'),
       userId: 'owner',
     }),
-  ).rejects.toThrow(/^git push failed:/);
+  ).rejects.toThrow('Push skipped because the origin');
   expect(run.mock.calls.some(([, args]) => args.includes('push'))).toBe(false);
   expect((await stats()).requests).toBe(before.requests);
 });

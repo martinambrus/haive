@@ -1,3 +1,4 @@
+import { previewPushOrigin, type PushPreview } from '@haive/shared/git-origin';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -105,7 +106,11 @@ async function currentBranch(repoPath: string): Promise<string | null> {
 
 /** `detectOrigin` (worker repo/git-push.ts): exit 2 on the fetch read alone is "no origin", and
  *  any other failure or an address the remote rule refuses is unknown. */
-async function hasOrigin(repoPath: string): Promise<boolean> {
+async function readPushPreview(
+  repoPath: string,
+  saved?: string | null,
+): Promise<PushPreview | undefined> {
+  const urls: { fetch: string[]; push: string[] } = { fetch: [], push: [] };
   for (const push of [false, true]) {
     const read = await gitRaw(repoPath, [
       'remote',
@@ -114,13 +119,14 @@ async function hasOrigin(repoPath: string): Promise<boolean> {
       '--all',
       'origin',
     ]);
-    if (!push && read.code === 2) return false;
+    if (!push && read.code === 2) return undefined;
     if (!read.ok) throw new Error('could not read the origin');
     for (const url of read.stdout.toString().trim().split('\n')) {
       if (!isAllowedGitTransportUrl(url)) throw new Error('the origin address is not allowed');
+      urls[push ? 'push' : 'fetch'].push(url);
     }
   }
-  return true;
+  return previewPushOrigin(urls, saved).pushPreview;
 }
 
 function describeChange(xy: string): Pick<HaiveDataFile, 'change' | 'staged'> {
@@ -201,6 +207,7 @@ const scrub = (text: string | null | undefined): string | null =>
   text ? redactGitText(scrubErrorPaths(text)) : null;
 
 export interface HaiveDataRepo {
+  remoteUrl?: string | null;
   id: string;
   storagePath: string | null;
   localPath: string | null;
@@ -316,6 +323,7 @@ export async function readHaiveDataStatus(
   let gitOperation = false;
   let branch: string | null = null;
   let origin = true;
+  let pushPreview: PushPreview | undefined;
   const pushReadHolds: HaiveDataReadHold[] = [];
   let files: HaiveDataFile[] | null = null;
   if (checkout === 'ready') {
@@ -332,7 +340,8 @@ export async function readHaiveDataStatus(
       pushReadHolds.push({ code: 'branch_unreadable' });
     }
     try {
-      origin = await hasOrigin(repoPath!);
+      pushPreview = await readPushPreview(repoPath!, repo.remoteUrl);
+      origin = !!pushPreview;
     } catch (err) {
       warn(err, 'origin');
       pushReadHolds.push({ code: 'origin_unreadable' });
@@ -366,6 +375,7 @@ export async function readHaiveDataStatus(
       ? 'unreadable'
       : checkout,
     branch,
+    ...(pushPreview ? { pushPreview } : {}),
     files,
     record: {
       dirty: stateDirty,

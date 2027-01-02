@@ -1,3 +1,4 @@
+import { previewPushOrigin, type PushPreview } from '@haive/shared/git-origin';
 import {
   assertCheckoutMutationOwner,
   requireCheckoutAccess,
@@ -18,12 +19,7 @@ import { z } from 'zod';
 import { access } from 'node:fs/promises';
 import { lstatNoFollow, removeNoFollow } from '@haive/shared/fs-safe';
 import path from 'node:path';
-import {
-  gitRemoteIdentity,
-  hasAmbiguousGitUserinfo,
-  isAllowedGitTransportUrl,
-  redactEditableGitUrl,
-} from '@haive/shared/schemas';
+import { isAllowedGitTransportUrl } from '@haive/shared/schemas';
 import { gitRead, planScratchRefusal } from '@haive/shared/plan-merge-admission';
 import { PlanMergeConflictError } from '../lib/plan-merge-conflict.js';
 import { and, asc, desc, eq, inArray, notInArray, sql } from 'drizzle-orm';
@@ -424,6 +420,7 @@ planRoutes.get('/:id/plan/snapshot', async (c) => {
   // `repositories.remote_url`, because it is git that push and pull obey — a
   // column saying otherwise would offer the user a button that cannot work.
   let originUrl: string | null = null;
+  let pushPreview: PushPreview | undefined;
   let hasOrigin: boolean | null = false;
   if (repoRoot) {
     const entry = await lstatNoFollow(repoRoot, '.git', { strict: true }).catch(() => undefined);
@@ -447,19 +444,9 @@ planRoutes.get('/:id/plan/snapshot', async (c) => {
           'origin',
         ]);
         if (pushOrigin.ok) {
-          const urls = [...origin.stdout.split('\n'), ...pushOrigin.stdout.split('\n')];
-          hasOrigin = urls.every(isAllowedGitTransportUrl);
-          if (hasOrigin) {
-            // Reconciliation can leave only the binding in Git. Consult the saved
-            // spelling for display when it still describes this exact origin.
-            const saved = repo.remoteUrl;
-            const current = urls[0]!;
-            originUrl = redactEditableGitUrl(
-              saved && hasAmbiguousGitUserinfo(saved) && gitRemoteIdentity(saved) === current
-                ? saved
-                : current,
-            );
-          }
+          const urls = { fetch: origin.stdout.split('\n'), push: pushOrigin.stdout.split('\n') };
+          hasOrigin = urls.fetch.concat(urls.push).every(isAllowedGitTransportUrl);
+          if (hasOrigin) ({ originUrl, pushPreview } = previewPushOrigin(urls, repo.remoteUrl));
         } else hasOrigin = null;
       } else hasOrigin = origin.code === 2 ? false : null;
       const [trackedResults, status, branchResult, upstream] = await Promise.all([
@@ -508,6 +495,7 @@ planRoutes.get('/:id/plan/snapshot', async (c) => {
     branch,
     hasOrigin,
     originUrl,
+    ...(pushPreview ? { pushPreview } : {}),
   });
 });
 
@@ -589,6 +577,7 @@ planRoutes.post('/:id/plan/snapshot/save', requireNewWorkAllowed, async (c) => {
         repositoryId,
         userId,
         push: body.push,
+        ...(body.pushApproval ? { pushApproval: body.pushApproval } : {}),
         ...(body.commitMessage ? { commitMessage: body.commitMessage } : {}),
       }),
     );

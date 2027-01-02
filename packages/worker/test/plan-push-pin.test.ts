@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import {
   createPlanCheckoutDb,
   PLAN_REPO_ID,
@@ -7,6 +8,14 @@ import {
 } from './support/plan-checkout-db.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StepContext } from '../src/step-engine/step-definition.js';
+
+const originUrl = 'https://example.test/plan';
+const pushRequest = {
+  repositoryId: PLAN_REPO_ID,
+  userId: PLAN_USER_ID,
+  pushApproval: pushApproval(originUrl),
+  push: true,
+};
 
 const h = vi.hoisted(() => ({
   db: null as unknown,
@@ -25,8 +34,9 @@ const h = vi.hoisted(() => ({
   advance: vi.fn(),
   recordError: vi.fn(),
   remove: vi.fn(),
-  detectOrigin: vi.fn(),
-  realDetectOrigin: null as unknown as (cwd: string) => Promise<boolean>,
+  getOriginIdentities: vi.fn(),
+  realGetOriginIdentities:
+    null as unknown as typeof import('../src/repo/git-push.js').getOriginIdentities,
 }));
 // This pin/upstream fixture has no project-state record or real DB/filesystem. Keep
 // that projection boundary inert; its integration has separate push/SQL coverage.
@@ -45,10 +55,10 @@ vi.mock('../src/repo/git-workspace.js', () => ({
 vi.mock('../src/repo/refresh.js', () => ({ checkoutHoldingTasks: async () => 0 }));
 vi.mock('../src/repo/git-push.js', async (original) => {
   const real = await original<typeof import('../src/repo/git-push.js')>();
-  h.realDetectOrigin = real.detectOrigin;
+  h.realGetOriginIdentities = real.getOriginIdentities;
   return {
     ...real,
-    detectOrigin: (cwd: string) => h.detectOrigin(cwd),
+    getOriginIdentities: (cwd: string) => h.getOriginIdentities(cwd),
     pushBranch: h.push,
     gitRun: async (_cwd: string, args: string[]) => {
       if (args.join(' ') === 'rev-parse --verify refs/heads/main^{commit}') {
@@ -130,7 +140,7 @@ beforeEach(() => {
   h.fail = false;
   h.empty = false;
   h.branch = { code: 0, stdout: 'main', stderr: '' };
-  h.detectOrigin.mockReset().mockResolvedValue(true);
+  h.getOriginIdentities.mockReset().mockResolvedValue({ identities: [originUrl], withheld: false });
   h.recordError.mockResolvedValue(undefined);
   h.push.mockResolvedValue({});
   h.db = createPlanCheckoutDb();
@@ -151,6 +161,7 @@ describe('#280 fix2 plan pushes require a pinned sha', () => {
         userId: PLAN_USER_ID,
       } as StepContext;
       const detected = {
+        pushOrigin: { originUrl },
         repositoryId: PLAN_REPO_ID,
         branch: 'main',
         worktreePath: '/repo/merge',
@@ -184,9 +195,7 @@ describe('#280 fix2 plan pushes require a pinned sha', () => {
     async (kind) => {
       h.fail = kind === 'exit failure';
       h.empty = kind === 'empty output';
-      await expect(
-        save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true }),
-      ).rejects.toThrow('could not read branch tip');
+      await expect(save(pushRequest)).rejects.toThrow('could not read branch tip');
       expect(h.headReads).toBe(2);
       expect(h.push).not.toHaveBeenCalled();
       expect(h.advance).not.toHaveBeenCalled();
@@ -204,7 +213,7 @@ describe('#280 fix2 plan pushes require a pinned sha', () => {
 describe('#280 fix5 plan pushes pin the destination branch after a checkout switch', () => {
   it('plan mirror pushes the destination sha and advances its base with that same sha', async () => {
     h.switched = true;
-    const result = await save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true });
+    const result = await save(pushRequest);
     expect(result.pushed).toBe(true);
     expect(h.headReads).toBeGreaterThanOrEqual(2);
     expect(h.push).toHaveBeenCalledWith(expect.objectContaining({ sha: h.sha, branch: 'main' }));
@@ -222,6 +231,7 @@ describe('#280 fix5 plan pushes pin the destination branch after a checkout swit
       userId: PLAN_USER_ID,
     } as StepContext;
     const detected = {
+      pushOrigin: { originUrl },
       repositoryId: PLAN_REPO_ID,
       branch: 'main',
       worktreePath: '/repo/merge',
@@ -251,9 +261,9 @@ describe('#280 fix5 plan pushes pin the destination branch after a checkout swit
 describe('plan save reads the current branch', () => {
   it('rejects a failed branch read when pushing', async () => {
     h.branch = { code: 128, stdout: '', stderr: 'fatal: simulated branch failure' };
-    await expect(
-      save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true }),
-    ).rejects.toThrow('git branch failed in /repo: fatal: simulated branch failure');
+    await expect(save(pushRequest)).rejects.toThrow(
+      'git branch failed in /repo: fatal: simulated branch failure',
+    );
     expect(h.push).not.toHaveBeenCalled();
   });
 
@@ -266,19 +276,18 @@ describe('plan save reads the current branch', () => {
 
   it('still calls an empty answer a detached HEAD', async () => {
     h.branch = { code: 0, stdout: '', stderr: '' };
-    await expect(
-      save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true }),
-    ).rejects.toThrow('cannot push a plan snapshot from a detached HEAD');
+    await expect(save(pushRequest)).rejects.toThrow(
+      'cannot push a plan snapshot from a detached HEAD',
+    );
   });
 });
 
 describe('plan save reads the origin remote', () => {
-  const saveIt = (push: boolean) =>
-    save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push });
+  const saveIt = (push: boolean) => save({ ...pushRequest, push });
 
   it('rejects with the origin read error and pushes nothing', async () => {
     const message = 'git remote get-url origin failed in /repo: boom';
-    h.detectOrigin.mockRejectedValue(new Error(message));
+    h.getOriginIdentities.mockRejectedValue(new Error(message));
 
     await expect(saveIt(true)).rejects.toThrow(new RegExp(`^${message}$`));
 
@@ -292,7 +301,7 @@ describe('plan save reads the origin remote', () => {
   });
 
   it('names the failed read, not a missing remote, when git cannot run', async () => {
-    h.detectOrigin.mockImplementation((cwd) => h.realDetectOrigin(cwd));
+    h.getOriginIdentities.mockImplementation((cwd) => h.realGetOriginIdentities(cwd));
 
     const err = await saveIt(true).then(
       () => null,
@@ -305,7 +314,7 @@ describe('plan save reads the origin remote', () => {
   });
 
   it('keeps the old message when there is no origin', async () => {
-    h.detectOrigin.mockResolvedValue(false);
+    h.getOriginIdentities.mockResolvedValue(null);
 
     await expect(saveIt(true)).rejects.toThrow('this repository has no origin remote to push to');
     expect(h.push).not.toHaveBeenCalled();
@@ -314,7 +323,7 @@ describe('plan save reads the origin remote', () => {
   it('never reads the origin when not pushing', async () => {
     await saveIt(false);
 
-    expect(h.detectOrigin).not.toHaveBeenCalled();
+    expect(h.getOriginIdentities).not.toHaveBeenCalled();
   });
 });
 
@@ -323,7 +332,7 @@ describe('plan save and confirm read git before they act', () => {
     'save rejects a failed work-tree probe (%i), not a missing checkout',
     async (code) => {
       h.probe = { code, stdout: '', stderr: 'boom' };
-      const err = await save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true }).then(
+      const err = await save(pushRequest).then(
         () => null,
         (e: unknown) => e as Error,
       );
@@ -335,16 +344,14 @@ describe('plan save and confirm read git before they act', () => {
 
   it('save keeps the old message when git answers false', async () => {
     h.probe = { code: 0, stdout: 'false', stderr: '' };
-    await expect(
-      save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true }),
-    ).rejects.toThrow('repository snapshot cannot be committed because this is not a Git checkout');
+    await expect(save(pushRequest)).rejects.toThrow(
+      'repository snapshot cannot be committed because this is not a Git checkout',
+    );
   });
 
   it('save rejects a failed before read and pushes nothing', async () => {
     h.failRead = 1;
-    await expect(
-      save({ repositoryId: PLAN_REPO_ID, userId: PLAN_USER_ID, push: true }),
-    ).rejects.toThrow(/git rev-parse HEAD failed in \/repo/);
+    await expect(save(pushRequest)).rejects.toThrow(/git rev-parse HEAD failed in \/repo/);
     expect(h.push).not.toHaveBeenCalled();
   });
 
@@ -359,6 +366,7 @@ describe('plan save and confirm read git before they act', () => {
       userId: PLAN_USER_ID,
     } as StepContext;
     const detected = {
+      pushOrigin: { originUrl },
       repositoryId: PLAN_REPO_ID,
       branch: 'main',
       worktreePath: '/repo/merge',

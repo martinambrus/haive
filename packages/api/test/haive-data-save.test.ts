@@ -115,6 +115,18 @@ describe('POST /repositories/:id/haive-data/save', () => {
     expect(h.wait).toHaveBeenCalledWith(h.events, 120_000);
   });
 
+  it('queues the approval from the displayed push preview', async () => {
+    const pushApproval = '1'.repeat(64);
+    const res = await save(JSON.stringify({ push: true, pushApproval }));
+    expect(res.status).toBe(200);
+    expect(h.add.mock.calls[0]![1]).toStrictEqual({
+      repositoryId: REPO,
+      userId: USER,
+      push: true,
+      pushApproval,
+    });
+  });
+
   it('queues exactly the push flag and the trimmed message', async () => {
     const res = await save('{"push":true,"commitMessage":"  chore: save the record  "}');
     expect(res.status).toBe(200);

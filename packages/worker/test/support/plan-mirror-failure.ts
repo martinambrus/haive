@@ -1,6 +1,7 @@
 // This module calls vi.mock itself, so a test must import it BEFORE plan-mirror-queue.js; a
 // later import leaves the queue on the real modules.
 import { vi, type Mock } from 'vitest';
+import { pushApproval } from '@haive/shared/git-origin';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
 
@@ -57,6 +58,7 @@ vi.mock('../../src/repo/git-operation.js', async (original) => ({
 vi.mock('../../src/repo/git-push.js', async (original) => ({
   ...(await original<typeof import('../../src/repo/git-push.js')>()),
   detectOrigin: async () => true,
+  getOriginIdentities: async () => ({ identities: ['https://example.test/a'], withheld: false }),
   pushBranch: vi.fn(async () => ({ pushed: true, remote: 'origin', branch: 'main' })),
 }));
 vi.mock('../../src/repo/git-exec.js', async (original) => ({
@@ -116,7 +118,12 @@ import { restoreFaults, type KeptFiles } from '../../src/project-state/set-aside
 
 export const REPO = '00000000-0000-4000-8000-000000000001';
 export const USER = '00000000-0000-4000-8000-000000000002';
-export const payload = { repositoryId: REPO, userId: USER, push: true };
+export const payload = {
+  repositoryId: REPO,
+  userId: USER,
+  push: true,
+  pushApproval: pushApproval('https://example.test/a'),
+};
 export const PULL_BUSY = 'this repository has a task in flight; finish or cancel it before pulling';
 export const SAVE_BUSY =
   'this repository has a task in flight; the plan commit stays local and nothing was pushed; finish or cancel it before saving and pushing';

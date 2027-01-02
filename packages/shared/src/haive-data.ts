@@ -4,6 +4,10 @@ import type { PlanMergeConflict } from './constants/index.js';
 
 export const haiveDataSaveRequestSchema = z.object({
   push: z.boolean().optional().default(false),
+  pushApproval: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .optional(),
   commitMessage: z
     .string()
     .trim()
@@ -75,6 +79,7 @@ export type HaiveDataRefusal =
         | 'integration_refused'
         | 'resync_failed';
     }
+  | { code: 'origin_mismatch'; message: string }
   | { code: 'shallow_history'; message: string }
   | { code: 'integration_held'; count: number }
   | { code: 'unowned_malformed_rtk'; file: string }
@@ -153,6 +158,7 @@ export interface HaiveDataFile {
  *  worker's check. `checkout` is `unreadable` when the checkout could not be read, which the holds
  *  then say alone; `files` is null unless the checkout is ready and git listed them. */
 export interface HaiveDataStatus {
+  pushPreview?: import('./git-origin.js').PushPreview;
   checkout: HaiveDataFacts['checkout'] | 'unreadable';
   branch: string | null;
   files: HaiveDataFile[] | null;

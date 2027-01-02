@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, stat, readFile, writeFile } from 'node:fs/promises';
@@ -292,6 +293,7 @@ describe.skipIf(!url)('the plan sweep when a checkout directory is gone', () => 
             repositoryId: repo.id,
             userId: row.userId,
             push: true,
+            pushApproval: pushApproval('https://fixture.invalid/repository'),
           }),
         ).rejects.toThrow('lease boundary checked');
         expect(reached).toBe(true);
@@ -322,7 +324,12 @@ describe.skipIf(!url)('the plan sweep when a checkout directory is gone', () => 
       return { pushed: true, remote: 'origin', branch: 'main' };
     });
     await expect(
-      save({ repositoryId: repo.id, userId: row.userId, push: true }),
+      save({
+        repositoryId: repo.id,
+        userId: row.userId,
+        push: true,
+        pushApproval: pushApproval('https://fixture.invalid/repository'),
+      }),
     ).resolves.toMatchObject({ pushed: true });
     expect(push).toHaveBeenCalledOnce();
   });

@@ -1,3 +1,4 @@
+import { describePushOrigin, matchesOrigin, originIdentities } from '@haive/shared/git-origin';
 import { ToolOutputError } from '../tool-output-error.js';
 import {
   credentialFitsGitRemote,
@@ -19,7 +20,7 @@ import { GIT_MAX_BUFFER, type GitRunResult, type GitRunIo, gitRun } from './git-
 import { gitRemoteGuardArgs, type GitRemoteOwner } from './git-remote-guard.js';
 
 // Re-exported because the step modules and the merge core import them from here.
-export { GIT_MAX_BUFFER, gitRun };
+export { GIT_MAX_BUFFER, gitRun, matchesOrigin };
 export type { GitRunResult };
 
 /** Replace every occurrence of the secret in command output before it is logged
@@ -96,15 +97,6 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
   return urls && urls.fetch.concat(urls.push);
 }
 
-/** A push can reach more than the first fetch URL. Keep the display restriction
- *  from that URL because its identity can lose the suffix that hid the host. */
-function originIdentities(urls: string[]) {
-  return {
-    identities: [...new Set(urls.map(gitRemoteIdentity))],
-    withheld: hasAmbiguousGitUserinfo(urls[0]!),
-  };
-}
-
 export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
   const urls = await originUrls(cwd, signal);
   return urls && originIdentities(urls);
@@ -113,6 +105,12 @@ export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
 export const PUSH_MISMATCH =
   'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
 
+export class PushMismatchError extends Error {
+  constructor() {
+    super(PUSH_MISMATCH);
+  }
+}
+
 export async function approvedOrigin(
   snapshot: Partial<OriginSnapshot> | null | undefined,
 ): Promise<string | null> {
@@ -120,13 +118,6 @@ export async function approvedOrigin(
     ? await readGitBinding(snapshot.originBinding)
     : snapshot?.originUrl;
   return url ? gitRemoteIdentity(url) : null;
-}
-
-export function matchesOrigin(
-  origin: ReturnType<typeof originIdentities> | null,
-  identity: string | null,
-) {
-  return origin?.identities.length === 1 && origin.identities[0] === identity;
 }
 
 export async function getOriginUrl(
@@ -195,43 +186,11 @@ export async function pushOriginSnapshot(
 ): Promise<PushOriginSnapshot> {
   const urls = await readOriginUrls(cwd);
   if (!urls) return { originUrl: null };
-  const first = urls.fetch[0]!;
-
-  // A second URL can repeat the binding without the suffix that made it unsafe to show.
-  const all = urls.fetch.concat(urls.push);
-  const redacted = (url: string) => redactGitUrl(gitRemoteIdentity(url));
-  // Display-only: fold the spellings git treats as one address (letter case, a trailing
-  // slash, ssh's explicit default port, which the URL parser keeps) so a withheld value
-  // cannot reappear under another spelling. The approved identity is never normalized.
-  const key = (address: string) =>
-    address
-      .toLowerCase()
-      .replace(/^(ssh:\/\/[^/]*?):22(?=\/|$)/, '$1')
-      .replace(/\/$/, '');
-  const hidden = new Map<string, string>();
-  for (const url of saved ? [...all, saved] : all) {
-    if (hasAmbiguousGitUserinfo(url)) hidden.set(key(redacted(url)), url);
-  }
-  const display = (url: string) => {
-    const address = redacted(url);
-    return hidden.has(key(address)) ? 'address withheld' : address;
-  };
-  const origin = originIdentities(all);
-  const approved = origin.identities[0]!;
-  const snapshot = await snapshotAddress({
-    identity: approved,
-    hidden: hidden.get(key(redacted(first))) ?? null,
-  });
-  if (urls.fetch.length === 1 && urls.push.length === 1 && urls.push[0] === first) return snapshot;
-  return {
-    ...snapshot,
-    addresses: {
-      fetch: urls.fetch.map(display),
-      push: urls.push.map(display),
-      pushDiffers: urls.push.some((url) => url !== first),
-      mismatch: !matchesOrigin(origin, approved),
-    },
-  };
+  const description = describePushOrigin(urls, saved);
+  const snapshot = await snapshotAddress(description);
+  if (urls.fetch.length === 1 && urls.push.length === 1 && !description.addresses.pushDiffers)
+    return snapshot;
+  return { ...snapshot, addresses: description.addresses };
 }
 
 /** The task repository's saved remote as written, for `getOriginUrl`'s `saved`. */
@@ -324,7 +283,7 @@ async function runOrigin(
   // Check the same effective addresses the transport guard pins, after credential lookup
   // and any merge or projection work that could outlive the original approval.
   if (approvedOrigin !== undefined && !matchesOrigin(originIdentities(urls), approvedOrigin))
-    throw new Error(PUSH_MISMATCH);
+    throw new PushMismatchError();
   let guard: Awaited<ReturnType<typeof gitRemoteGuardArgs>>;
   let configError: Error | undefined;
   try {
@@ -606,7 +565,7 @@ async function setPinnedUpstream(cwd: string, branch: string): Promise<string | 
  *  branch, whatever the local ref has moved to since. A failed upstream setup after a successful
  *  push is reported as `upstreamError`, not thrown. */
 export async function pushBranch(args: {
-  approvedOrigin?: string | null;
+  approvedOrigin: string | null;
   cwd: string;
   branch: string;
   sha?: string;
@@ -617,7 +576,7 @@ export async function pushBranch(args: {
   userId: string;
 }): Promise<{ pushed: true; remote: 'origin'; branch: string; upstreamError?: string }> {
   const { cwd, branch, sha, setUpstream, credentialId, db, userId } = args;
-  if (args.approvedOrigin === null) throw new Error(PUSH_MISMATCH);
+  if (!args.approvedOrigin) throw new PushMismatchError();
   const pushArgs: string[] = [];
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' };
   let secret: string | null = null;

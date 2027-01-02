@@ -156,6 +156,7 @@ export interface PlanMirrorJobPayload {
   scratchId?: string;
   /** SAVE only. Refresh always writes files but never changes Git history. */
   push?: boolean;
+  pushApproval?: string;
   commitMessage?: string;
 }
 

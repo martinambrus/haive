@@ -48,6 +48,7 @@ describe('move callers retain metadata when re-sync does not finish', () => {
             } as StepContext,
             {
               detected: {
+                pushOrigin: { originUrl: 'https://example.test/a' },
                 repositoryId: REPO,
                 branch: 'main',
                 worktreePath: '/repo/merge',

@@ -317,6 +317,14 @@ files. Existing repository files and Git contents are unchanged. The ordinary
 worktree/editor/archive endpoints still serve actual files; these are separate from
 the named diff artifacts. Existing artifact files are rechecked on serve, not backfilled.
 
+## Origin
+
+Gate 4, worktree cleanup (base and pull request), post-onboarding and its step 13 push, Run app
+Finish, plan merge confirmation, and Save & push for both the plan and Haive data preview the
+effective push destinations. Before pushing, Haive checks every fetch and push address of
+`origin` against the approved identity, including Git rewrites. The preview redacts addresses
+after comparison. Gate 4 refuses an existing origin if the task has lost its repository link.
+
 ## Tree re-check at submit
 
 Gate 3's change list, diff preview and freshness rows are what `detect` saw when the form was

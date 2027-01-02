@@ -1,3 +1,4 @@
+import { pushApproval } from '@haive/shared/git-origin';
 import { runProjectStatePush, commitProjectStatePush } from '../src/project-state/push.js';
 import {
   resolveExternalDrift,
@@ -2675,6 +2676,12 @@ async function main(): Promise<void> {
         return { value: null, error: err instanceof Error ? err.message : String(err) };
       }
     };
+    const saveRequest = ({ repositoryId, userId }: Install, origin: string) => ({
+      repositoryId,
+      userId,
+      push: true,
+      pushApproval: pushApproval(httpOrigin(origin)),
+    });
     const landing = async (label: string) => {
       const origin = path.join(tmp!, `land-${label}.git`);
       git(tmp!, 'init', '-q', '--bare', '-b', 'main', origin);
@@ -3862,11 +3869,7 @@ async function main(): Promise<void> {
             env: {
               ...process.env,
               DATABASE_URL: urlA,
-              HAIVE_DATA_SAVE_SMOKE_PAYLOAD: JSON.stringify({
-                repositoryId: x.repositoryId,
-                userId: x.userId,
-                push: true,
-              }),
+              HAIVE_DATA_SAVE_SMOKE_PAYLOAD: JSON.stringify(saveRequest(x, origin)),
             },
             encoding: 'utf8',
             timeout: 60_000,
@@ -3900,7 +3903,7 @@ async function main(): Promise<void> {
       saveOnA();
       const merged = await (
         await import('../src/project-state/save.js')
-      ).saveHaiveData({ repositoryId: y.repositoryId, userId: y.userId, push: true });
+      ).saveHaiveData(saveRequest(y, origin));
       const remote = JSON.parse(git(origin, 'show', `main:${RECORD_RENDER}`)) as Render;
       const remotePlan = git(origin, 'show', `main:${planFileRel}`);
       check(
@@ -3970,9 +3973,7 @@ async function main(): Promise<void> {
         dirtyOn(y).includes(RECORD_RENDER),
         dirtyOn(y).split('\n'),
       );
-      const saved = await attempt(() =>
-        save({ repositoryId: y.repositoryId, userId: y.userId, push: true }),
-      );
+      const saved = await attempt(() => save(saveRequest(y, origin)));
       const tip = git(origin, 'rev-parse', 'main');
       check(
         'C4: a Save & push lands the commit A pushed past the file Haive wrote, and pushes',
@@ -4116,9 +4117,7 @@ async function main(): Promise<void> {
         status: 'running',
       });
       const before = dirtyOn(y);
-      const saved = await attempt(() =>
-        save({ repositoryId: y.repositoryId, userId: y.userId, push: true }),
-      );
+      const saved = await attempt(() => save(saveRequest(y, origin)));
       check(
         `${label.toUpperCase()}: a Save & push is refused while a task holds a ${dirtyTree ? 'dirty' : 'clean'} checkout, and nothing is pushed`,
         saved.error !== null &&
@@ -4233,9 +4232,7 @@ async function main(): Promise<void> {
       const sent = pushFrom(x, 'A: the README', 'README.md');
       const head = git(y.repoPath, 'rev-parse', 'HEAD');
       const pending = await fileOf(y, RECORD_RENDER);
-      const saved = await attempt(() =>
-        save({ repositoryId: y.repositoryId, userId: y.userId, push: true }),
-      );
+      const saved = await attempt(() => save(saveRequest(y, origin)));
       const headAfter = git(y.repoPath, 'rev-parse', 'HEAD');
       const originAfter = git(origin, 'rev-parse', 'main');
       // Save commits its own plan snapshot before it integrates, so HEAD may sit on that commit.
@@ -4332,9 +4329,7 @@ async function main(): Promise<void> {
         status: 'running',
       });
       const remoteBefore = git(origin, 'rev-parse', 'main');
-      const saved = await attempt(() =>
-        save({ repositoryId: y.repositoryId, userId: y.userId, push: true }),
-      );
+      const saved = await attempt(() => save(saveRequest(y, origin)));
       check(
         'C14: a Save & push with nothing to land preserves malformed state and refuses the new state commit',
         saved.error !== null &&
@@ -4357,9 +4352,7 @@ async function main(): Promise<void> {
         status: 'running',
       });
       const pending = await fileOf(y, RECORD_RENDER);
-      const saved = await attempt(() =>
-        save({ repositoryId: y.repositoryId, userId: y.userId, push: true }),
-      );
+      const saved = await attempt(() => save(saveRequest(y, origin)));
       check(
         'C14b: valid dirty state rides a no-integration push past a running workflow task',
         saved.error === null &&
@@ -4377,9 +4370,7 @@ async function main(): Promise<void> {
       await setRender(x, { acceptedAgentIds: ['a', 'b'] });
       const sent = pushFrom(x, 'A: an agent', '.haive-data/state');
       await writeFile(path.join(y.repoPath, RECORD_RENDER), '{ edited by hand');
-      const saved = await attempt(() =>
-        save({ repositoryId: y.repositoryId, userId: y.userId, push: true }),
-      );
+      const saved = await attempt(() => save(saveRequest(y, origin)));
       check(
         'C15: a Save & push over a state file edited by hand is refused, naming it, and nothing is pushed',
         saved.error !== null &&

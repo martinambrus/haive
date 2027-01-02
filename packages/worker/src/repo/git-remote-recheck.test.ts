@@ -1,3 +1,4 @@
+import { gitRemoteIdentity } from '@haive/shared/schemas';
 import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
@@ -63,10 +64,16 @@ beforeEach(() => {
 afterEach(() => vi.clearAllMocks());
 
 const operations = ['fetch', 'push', 'ls-remote'] as const;
-async function run(operation: (typeof operations)[number]) {
+async function run(operation: (typeof operations)[number], approvedOrigin = PUBLIC) {
   if (operation === 'push') {
     try {
-      await pushBranch({ cwd: '/fake/repo', branch: 'main', setUpstream: false, ...owner });
+      await pushBranch({
+        approvedOrigin,
+        cwd: '/fake/repo',
+        branch: 'main',
+        setUpstream: false,
+        ...owner,
+      });
       return ok();
     } catch (error) {
       return { code: 128, stdout: '', stderr: (error as Error).message };
@@ -130,7 +137,7 @@ it.each(operations)(
       spawned = true;
       return { code: 128, stdout: '', stderr: `Could not resolve host: ${name}` };
     });
-    const result = await run(operation);
+    const result = await run(operation, gitRemoteIdentity(remote));
     expect(spawned).toBe(true);
     expect(result.code).toBe(128);
     expect(result.stderr.includes(name)).toBe(false);

@@ -57,7 +57,15 @@ import {
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
 import { resolveGitEnv } from '../secrets/user-git-identity.js';
-import { detectOrigin, gitRun, pushBranch } from '../repo/git-push.js';
+import { pushApproval } from '@haive/shared/git-origin';
+import {
+  detectOrigin,
+  getOriginIdentities,
+  matchesOrigin,
+  gitRun,
+  pushBranch,
+  PushMismatchError,
+} from '../repo/git-push.js';
 import { gitGaveNoAnswer } from '../repo/git-exec.js';
 import {
   detachedWorktrees,
@@ -644,11 +652,15 @@ export async function saveCore(
           code: 'detached_head',
         });
       failureCode = 'origin_unreadable';
-      if (!(await detectOrigin(repoPath))) {
+      const origin = await getOriginIdentities(repoPath);
+      if (!origin) {
         throw new SavePreconditionError('this repository has no origin remote to push to', {
           code: 'no_origin',
         });
       }
+      const approved = origin.identities[0]!;
+      if (!matchesOrigin(origin, approved) || payload.pushApproval !== pushApproval(approved))
+        throw new PushMismatchError();
       failureCode = 'integration_failed';
       const kept: KeptFiles = new Map();
       const before = await headCommit(repoPath);
@@ -732,6 +744,7 @@ export async function saveCore(
         });
       failureCode = 'push_failed';
       ({ upstreamError } = await pushBranch({
+        approvedOrigin: approved,
         sha: pushedHead,
         cwd: repoPath,
         branch,
@@ -755,6 +768,8 @@ export async function saveCore(
       ...(upstreamError ? { upstreamError } : {}),
     });
   } catch (err) {
+    if (err instanceof PushMismatchError)
+      throw new PlanMirrorRefusal(err.message, { code: 'origin_mismatch', message: err.message });
     if (seams.onFailure) seams.onFailure(err, failureCode);
     else if (!(err instanceof PlanMirrorRefusal)) {
       await recordPlanMirrorError(getDb(), repo.id, err).catch(() => undefined);

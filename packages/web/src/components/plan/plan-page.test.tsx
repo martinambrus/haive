@@ -71,6 +71,7 @@ const net = vi.hoisted(() => ({
   discardScratch: vi.fn(),
   nodeCount: 1,
   originUrl: 'https://example.com/repo.git',
+  preview: undefined as import('@haive/shared/git-origin').PushPreview | undefined,
   ordering: null as { activeTaskId: string } | null,
   active: vi.fn(),
   overview: vi.fn(),
@@ -123,6 +124,7 @@ vi.mock('@/lib/api-client', async (original) => ({
     branch: 'main',
     hasOrigin: true,
     originUrl: net.originUrl,
+    pushPreview: net.preview,
   }),
 }));
 
@@ -143,6 +145,7 @@ beforeEach(() => {
   net.lastError = null;
   net.nodeCount = 1;
   net.originUrl = 'https://example.com/repo.git';
+  net.preview = undefined;
   net.ordering = null;
   net.sequence.mockReset();
   net.push.mockReset();
@@ -581,4 +584,23 @@ it.each([
   expect(buttons(view.tree(), /^save & push$/i)[0]!.props.title).toBe(
     `Refresh, commit and push the portable plan snapshot to ${label}`,
   );
+});
+
+it('shows all push addresses and submits the preview approval', async () => {
+  net.preview = {
+    fetch: [net.originUrl],
+    push: [net.originUrl, 'https://example.com/other.git'],
+    pushDiffers: true,
+    mismatch: true,
+    approval: '1'.repeat(64),
+  };
+  const view = createRenderer(() => <PlanPage />);
+  await flush(view);
+  expect(textOf(view.tree())).toContain(net.preview.push.join(', '));
+  fire.click(buttons(view.tree(), /^save & push$/i)[0]!);
+  await flush(view);
+  expect(net.snapshotAction).toHaveBeenCalledWith('repo-1', {
+    push: true,
+    pushApproval: net.preview.approval,
+  });
 });

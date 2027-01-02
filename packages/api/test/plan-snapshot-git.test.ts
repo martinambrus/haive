@@ -224,6 +224,25 @@ describe('the plan snapshot git state', () => {
     expect(result.originUrl === expected).toBe(true);
   });
 
+  it('previews every push URL without sending hidden values', async () => {
+    git(
+      'config',
+      '--add',
+      'remote.origin.pushurl',
+      'https://user:fixture-password@example.test/other?fixture-query',
+    );
+    git('config', '--add', 'remote.origin.pushurl', 'https://example.test/second');
+    const result = await snapshot();
+    expect(result).toMatchObject({
+      pushPreview: {
+        push: ['https://example.test/other', 'https://example.test/second'],
+        mismatch: true,
+        approval: expect.stringMatching(/^[0-9a-f]{64}$/),
+      },
+    });
+    expect(JSON.stringify(result)).not.toMatch(/fixture-password|fixture-query/);
+  });
+
   it.each(['url', 'pushurl', 'second-url', 'pushInsteadOf'])(
     'reads a refused effective %s as no usable origin',
     async (kind) => {

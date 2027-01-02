@@ -68,7 +68,14 @@ describe('origin URL boundary', () => {
       if (key === 'url') await gitRun(work, ['push', target, 'main']);
       const operation =
         key === 'pushurl'
-          ? pushBranch({ cwd: work, branch: 'main', setUpstream: false, db, userId: 'u' })
+          ? pushBranch({
+              approvedOrigin: 'https://example.test/r',
+              cwd: work,
+              branch: 'main',
+              setUpstream: false,
+              db,
+              userId: 'u',
+            })
           : fetchOrigin({ repoPath: work, branch: 'main', db, userId: 'u' });
       await expect(operation).rejects.toMatchObject({ name: 'OriginUrlError' });
       if (key === 'pushurl')

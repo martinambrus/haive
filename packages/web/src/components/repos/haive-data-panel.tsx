@@ -12,10 +12,14 @@ import { haiveDataSaveRequestSchema } from '@haive/shared/haive-data';
 import { api, startPlanMerge, type ApiError } from '@/lib/api-client';
 import { Button, Card, Input, Label } from '@/components/ui';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/dialog';
+import { PushAddresses } from '@/components/repos/push-preview';
 import { MarkdownView } from '@/components/markdown/markdown-view';
 import { ProjectStateConflictsBanner } from '@/components/project-state-conflicts-banner';
 
-const reasons: Record<Exclude<HaiveDataRefusal['code'], 'shallow_history'>, string> = {
+const reasons: Record<
+  Exclude<HaiveDataRefusal['code'], 'shallow_history' | 'origin_mismatch'>,
+  string
+> = {
   checkout_unreadable: 'The checkout could not be read.',
   branch_unreadable: 'The current branch could not be read.',
   origin_unreadable: 'The origin could not be read or its address is not supported.',
@@ -52,7 +56,9 @@ const DEFAULT_COMMIT_MESSAGE = 'chore(haive): save Haive data';
 function Reason({ reason }: { reason: HaiveDataRefusal }) {
   return (
     <div className="min-w-0 space-y-1">
-      {reason.code === 'shallow_history' ? (
+      {reason.code === 'origin_mismatch' ? (
+        <MarkdownView body={reason.message} />
+      ) : reason.code === 'shallow_history' ? (
         <div>{reason.message}</div>
       ) : (
         <MarkdownView body={reasons[reason.code]} />
@@ -302,6 +308,7 @@ export function HaiveDataPanel({ repositoryId }: { repositoryId: string }) {
       setResult(
         await api.post<HaiveDataSaveResult>(`${base}/save`, {
           ...(push ? { push: true } : {}),
+          ...(push && status?.pushPreview ? { pushApproval: status.pushPreview.approval } : {}),
           ...(customMessage ? { commitMessage: customMessage } : {}),
         }),
       );
@@ -552,6 +559,7 @@ export function HaiveDataPanel({ repositoryId }: { repositoryId: string }) {
             <DialogTitle id="haive-data-push-title">Save and push Haive data?</DialogTitle>
           </DialogHeader>
           <MarkdownView body="This saves recognized Haive data, integrates remote changes, and pushes the current branch, including its existing commits. Confirm to send these commits to origin." />
+          {status?.pushPreview && <PushAddresses preview={status.pushPreview} />}
           {status?.branch && <code className="block break-all text-sm">{status.branch}</code>}
           {status?.holds.push.map((reason) => (
             <Reason key={reason.code} reason={reason} />
