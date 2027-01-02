@@ -248,7 +248,6 @@ export function createStreamJsonCollector(
     const type = event.type as string;
     if (type === 'system' && event.subtype === 'init') initialized = true;
     const subtype = event.subtype as string | undefined;
-    if (type === 'assistant' && record(event.message)) options.onResponse?.();
     if (options.onModel) {
       const observe = (channel: ObservedModel['channel'], value: unknown) => {
         if (typeof value === 'string' && value.trim() && !isPlaceholderModel(value))
@@ -492,6 +491,13 @@ export function createStreamJsonCollector(
           replyRefused = false;
       }
       const message = record(event.message);
+      // CLI diagnostics still feed failure classification, but neither callback may signal handoff.
+      const providerReply =
+        message &&
+        event.error == null &&
+        message.error == null &&
+        (typeof message.model !== 'string' || !isPlaceholderModel(message.model));
+      if (providerReply) options.onResponse?.();
       const id = typeof message?.id === 'string' && message.id.trim() ? message.id : null;
       const model =
         typeof message?.model === 'string' &&
@@ -558,7 +564,7 @@ export function createStreamJsonCollector(
           const b = block as Record<string, unknown>;
           if (b.type === 'text' && typeof b.text === 'string') {
             assistantText += b.text;
-            onText?.(b.text);
+            if (providerReply) onText?.(b.text);
           } else if (b.type === 'tool_use' && typeof b.name === 'string') {
             const toolName = b.name;
             const input = b.input as Record<string, unknown> | undefined;

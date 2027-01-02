@@ -90,14 +90,15 @@ export function createAntigravityStreamCollector(
 
     if (event.event === 'step_update') {
       const step = event.step_update as Record<string, unknown> | undefined;
-      if (step && typeof step.text_delta === 'string' && step.text_delta.length > 0) {
+      const failed = step?.state === 'ERROR' || !!step?.error;
+      if (!failed && step && typeof step.text_delta === 'string' && step.text_delta.length > 0) {
         onText?.(step.text_delta);
       }
       // A step's usage is one request's; the result's total supersedes the running sum.
       if (step && !response) {
         const request = usageFrom(step.usage);
         if (request) {
-          onResponse?.();
+          if (!failed) onResponse?.();
           const prompt = request.inputTokens + (request.cacheReadTokens ?? 0);
           peakPrompt = Math.max(peakPrompt, prompt);
           const summed = sumTokenUsage(usage, request);
@@ -111,14 +112,15 @@ export function createAntigravityStreamCollector(
       const r = event.result as Record<string, unknown> | undefined;
       if (!r) return;
       const total = usageFrom(r.usage);
-      if (total || (typeof r.response === 'string' && r.response)) onResponse?.();
       if (total) usage = peakPrompt > 0 ? { ...total, peakPromptTokens: peakPrompt } : total;
-      // ERROR with an empty response is how agy reports a refusal it exits 0
-      // for — the case its --log-file capture exists to catch. Here it is a
-      // field, so it needs no log parsing.
-      if (typeof r.error === 'string' && r.error.length > 0) errorText = r.error;
+      // An error can include usage and diagnostic text even on exit zero. Keep the
+      // accounting, but never let that text become a successful completion.
+      if (r.status === 'ERROR' || r.error) {
+        errorText = typeof r.error === 'string' && r.error ? r.error : 'antigravity reported ERROR';
+        return;
+      }
       if (typeof r.response === 'string' && r.response.length > 0) response = r.response;
-      else if (r.status === 'ERROR' && !errorText) errorText = 'antigravity reported ERROR';
+      if (total || response) onResponse?.();
     }
   }
 

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configService } from '@haive/shared';
@@ -693,3 +694,57 @@ it.each([
     expect(seen.mock.calls).toEqual([['provider-response']]);
   },
 );
+
+it.each([
+  [
+    'no login',
+    'claude-stream-json',
+    readFileSync(new URL('./fixtures/streams/claude-no-login.jsonl', import.meta.url), 'utf8'),
+    1,
+  ],
+  [
+    'placeholder',
+    'claude-stream-json',
+    jsonl({ ...assistant, message: { ...assistant.message, model: '<future>' } }),
+    1,
+  ],
+  ['assistant error', 'claude-stream-json', jsonl({ ...assistant, error: 'server_error' }), 1],
+  [
+    'failed turn',
+    'codex-jsonl',
+    jsonl(
+      { type: 'error', message: 'failed' },
+      { type: 'turn.failed', error: { message: 'failed' } },
+    ),
+    1,
+  ],
+  [
+    'failed result with usage',
+    'antigravity-stream-json',
+    jsonl({ event: 'result', result: { status: 'ERROR', usage: { input_tokens: 10 } } }),
+    1,
+  ],
+  [
+    'error with text',
+    'antigravity-stream-json',
+    jsonl({ event: 'result', result: { error: 'failed', response: 'failed' } }),
+    0,
+  ],
+  [
+    'failed step',
+    'antigravity-stream-json',
+    jsonl({
+      event: 'step_update',
+      step_update: { state: 'ERROR', text_delta: 'failed', usage: { input_tokens: 10 } },
+    }),
+    1,
+  ],
+] as const)('does not count %s as argv handoff', async (_, outputFormat, output, exitCode) => {
+  const seen = vi.fn();
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onStdoutChunk?.(output);
+    return result(output, exitCode);
+  });
+  await production({ ...cases[0]!.spec, outputFormat }, [], [], 'forbid', false, seen);
+  expect(seen).not.toHaveBeenCalled();
+});
