@@ -5,6 +5,7 @@ import type {
   GateObservedSummary,
   VerificationSummary,
   buildTimeCostReport,
+  buildDeliveredChangeSizes,
 } from '@haive/shared/stats';
 
 export type StatsTimeCost = Omit<ReturnType<typeof buildTimeCostReport>, 'rows'> & {
@@ -659,4 +660,15 @@ export async function getStatsFilesRead(
   params: StatsQueryParams = {},
 ): Promise<StatsFilesRead> {
   return api.get<StatsFilesRead>(`/m/statistics/files-read${statsQueryString(params)}`);
+}
+
+export type StatsChangeSize = ReturnType<typeof buildDeliveredChangeSizes> & {
+  range: { from: string; to: string; timeZone: string };
+};
+
+export function getStatsChangeSize(
+  api: HostApi,
+  params: StatsQueryParams = {},
+): Promise<StatsChangeSize> {
+  return api.get<StatsChangeSize>(`/m/statistics/change-size${statsQueryString(params)}`);
 }

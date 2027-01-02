@@ -617,7 +617,7 @@ Gate 3 writes version-2 `change_size.delivered` task events with its owned termi
 apply only prepares the measurement (`recordDeliveredSize`, `_change-size.ts`). The lazy authenticated
 `GET /m/statistics/change-size` route joins events to owner/repository/task-class scoped tasks,
 re-checks admin-only `allUsers`, and passes batched history to `buildDeliveredChangeSizes` in
-`@haive/shared/stats`. Earlier unversioned events never count. No chart reads this route yet. The server-safe
+`@haive/shared/stats`. Earlier unversioned events never count. The Quality tab renders this route in its independent Delivered change size card. The server-safe
 `@haive/shared/delivered-size` schema defines task, step row, generation, round, outcome, terminal
 acceptance and delivery time. A deterministic primary key also binds task epoch, outcome and delivered SHA;
 replays use on-conflict-do-nothing. The event and terminal update commit together under the existing
@@ -697,3 +697,12 @@ no index or migration is added.
 It does not cover per-round or per-issue sizes, attribution of hand edits, changes after gate 3,
 implementation reverts, older tasks or commits a reused branch already held.
 A failed fork lookup leaves a clean skip declined or nothing to commit, since an unknown fork point does not prove a delivery.
+
+The Quality card owns a lazy host-api request, cancellation and Retry. Its data and failure are
+keyed to the current query parameters, so changing filters hides an old answer immediately and
+late responses cannot replace the current window. It renders independently of review findings.
+Each language/version panel ranks median churn, retains tie order, uses one hue scaled to its
+largest churn, and discloses a twelve-row cap. Signed net is numeric only. Every row keeps n and
+median outer fix rounds with its own n beside the size; low samples remain visible and muted.
+Host MarkdownView renders the caveats and coverage notes, including overlapping attribution
+counts and all-history record counts, without summing repeated panel exclusions.

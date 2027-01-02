@@ -15,6 +15,7 @@ import { formatTokens, formatTokensAtLeast } from '@haive/web-kit/format-tokens'
 import { formatSampledTps } from '@haive/web-kit/format-throughput';
 import { medianFigure } from '@haive/web-kit/median-figure';
 import {
+  getStatsChangeSize,
   getStatsEstimates,
   getStatsFilesRead,
   getStatsPlan,
@@ -29,6 +30,7 @@ import {
   getUiPrefs,
   patchUiPrefs,
   type Repository,
+  type StatsChangeSize,
   type StatsEstimates,
   type StatsFilesRead,
   type StatsPlan,
@@ -51,6 +53,7 @@ import { PlanActiveTimeTile } from './components/plan-active-time-tile.js';
 import { ActivityHeatmap } from './components/activity-heatmap.js';
 import { StackedShareBar } from './components/stacked-share-bar.js';
 import { RankedBars, InlineBar } from './components/ranked-bars.js';
+import { DeliveredChangeSize } from './components/delivered-change-size.js';
 import { FilesReadSection } from './components/files-read-section.js';
 import { CommitVerification } from './components/commit-verification.js';
 import { GateObserved } from './components/gate-observed.js';
@@ -376,6 +379,11 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
   const [toolUsage, setToolUsage] = useState<StatsToolUsage | null>(null);
   const [filesRead, setFilesRead] = useState<StatsFilesRead | null>(null);
   const [filesReadFailed, setFilesReadFailed] = useState(false);
+  const [changeSize, setChangeSize] = useState<{
+    params: StatsQueryParams;
+    data: StatsChangeSize;
+  } | null>(null);
+  const [changeSizeFailed, setChangeSizeFailed] = useState<StatsQueryParams | null>(null);
   const [repos, setRepos] = useState<Repository[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -542,6 +550,23 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
       cancelled = true;
     };
   }, [tab, params, reliability, quality, estimates, plan, taskTime, steps, toolUsage]);
+
+  useEffect(() => {
+    if (
+      !params ||
+      tab !== 'quality' ||
+      changeSize?.params === params ||
+      changeSizeFailed === params
+    )
+      return;
+    let cancelled = false;
+    getStatsChangeSize(api, params)
+      .then((data) => !cancelled && setChangeSize({ params, data }))
+      .catch(() => !cancelled && setChangeSizeFailed(params));
+    return () => {
+      cancelled = true;
+    };
+  }, [api, tab, params, changeSize, changeSizeFailed]);
 
   // Files read is its own request, so it has its own effect: inside the one above, each of two
   // finished loads would cancel the other's callback and send that request again. A failure
@@ -2099,6 +2124,15 @@ function StatsPageInner({ moduleId, api, MarkdownView }: Omit<ModulePageProps, '
             </>
           )}
         </Card>
+      )}
+
+      {tab === 'quality' && (
+        <DeliveredChangeSize
+          report={changeSize?.params === params ? changeSize.data : null}
+          failed={params !== null && changeSizeFailed === params}
+          onRetry={() => setChangeSizeFailed(null)}
+          MarkdownView={MarkdownView}
+        />
       )}
 
       {tab === 'quality' && quality && <CommitVerification verification={quality.verification} />}
