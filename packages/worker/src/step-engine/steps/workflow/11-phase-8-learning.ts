@@ -537,8 +537,9 @@ interface CommitOutput {
   message?: string;
 }
 
+// Host labels are stripped first: a copied label would otherwise leave its hex in a file name.
 function slugify(input: string): string {
-  return input
+  return stripLearningLabels(input)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')

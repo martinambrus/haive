@@ -1251,8 +1251,18 @@ describe('host labels in step 11 articles', () => {
       const body = scope === 'global' ? draft.body : io.files.get(result.investigationWritten!)!;
       expect(body).toContain(staged ? 'Edited ' + prose : prose);
       expect(body).not.toMatch(/\[[FGPD][0-9a-f]{12}\]/);
+      if (scope === 'local') expect(result.investigationWritten!.split('/').at(-1)).toBe('bug.md');
     },
   );
+
+  it('names a learning without an id from its title without labels', async () => {
+    const { ctx, args } = setup();
+    args.llmOutput = { entries: [{ ...proposal, id: undefined }] };
+    await phase8LearningStep.apply(ctx, args);
+    const names = [...io.files.keys()].filter((name) => name.startsWith(dir + '/'));
+    expect(names).toContain(dir + '/rule.md');
+    expect(names.join('\n')).not.toMatch(/[0-9a-f]{12}/);
+  });
 
   it('removes labels from the selected global article', async () => {
     const { ctx, args } = setup();
