@@ -143,12 +143,26 @@ function cases(lang, installs) {
     same(candidate, { ...legacy, calls });
   };
 
+  const assertUsage = (result) => {
+    assert.equal(result.status, 2);
+    assert.match(result.output, /usage:/);
+    assert.deepEqual(result.calls, []);
+  };
   for (const { key, label } of variants) {
     for (const [title, args] of commands) {
       // Guards against two empty records comparing equal.
       const silent =
         /without a version|no argument|unknown command/.test(title) ||
         (title.startsWith('pull') && !key.startsWith('channel'));
+      // The generated PowerShell helper returned success for most usage errors.
+      if (ps1 && silent) {
+        add(
+          `management: ${label}: ${title} prints usage and exits 2`,
+          [{ install: key, script: 'candidate', args }],
+          ([result]) => assertUsage(result),
+        );
+        continue;
+      }
       add(`equivalence: ${label}: ${title}`, pair(key, args), (results) => {
         if (!silent) assert.ok(results[0].calls.length > 0, results[0].output);
         equivalent(results);
@@ -279,17 +293,17 @@ function cases(lang, installs) {
         },
       );
     }
-    add(
-      `management: ${lang} ${key}: recover-admin uses HAIVE_NETWORK`,
-      [candidate(RECOVER, { HAIVE_NETWORK: 'custom-network' })],
-      ([result]) => {
-        assert.equal(result.status, 0);
-        const [call] = dockerCalls(result);
-        const at = call.argv.indexOf('--network');
-        assert.deepEqual(call.argv.slice(at, at + 2), ['--network', 'custom-network']);
-      },
-    );
     for (const args of [upgrade, RECOVER]) {
+      add(
+        `management: ${lang} ${key}: ${args[0]} uses HAIVE_NETWORK`,
+        [candidate(args, { HAIVE_NETWORK: 'custom-network' })],
+        ([result]) => {
+          assert.equal(result.status, 0);
+          const [call] = dockerCalls(result);
+          const at = call.argv.indexOf('--network');
+          assert.deepEqual(call.argv.slice(at, at + 2), ['--network', 'custom-network']);
+        },
+      );
       const password = randomBytes(16).toString('hex');
       const encryptionKey = randomBytes(32).toString('hex');
       const run = candidate(args, {
@@ -522,6 +536,7 @@ function cases(lang, installs) {
           { install: channelKey, script: 'candidate', args, set: { HAIVE_CHANNEL: value } },
         ],
         ([legacy, candidate]) => {
+          if (ps1 && command === 'pull') return assertUsage(candidate);
           equivalent([legacy, candidate]);
           if (command === 'upgrade') {
             const [run] = dockerCalls(candidate);

@@ -57,6 +57,12 @@ function Read-Value($DotEnv, [string]$Name) {
   $value
 }
 
+function Get-InstallNetwork($DotEnv, $Id) {
+  $network = Read-Value $DotEnv 'HAIVE_NETWORK'
+  if ($network) { return $network }
+  "$Id-network"
+}
+
 function Set-ProcessValue($Name, $Value) {
   if ($null -eq $Value) {
     Remove-Item -LiteralPath "Env:$Name" -ErrorAction SilentlyContinue
@@ -141,7 +147,7 @@ if ($isChannel) {
 $usage = "usage: .\haive.ps1 up|down|logs|ps|version|upgrade -Version <v> [--replace-modified-bundle]$changeUsage|recover-admin --email <addr> [--user-id <id>] [--force]"
 
 switch ($Command) {
-  'pull'    { if ($isChannel) { Invoke-Compose pull @RemainingArgs } else { Write-Host $usage } }
+  'pull'    { if ($isChannel) { Invoke-Compose pull @RemainingArgs } else { Write-Host $usage; exit 2 } }
   'up'      { Invoke-Compose up -d @RemainingArgs }
   'down'    { Invoke-Compose down @RemainingArgs }
   'logs'    { Invoke-Compose logs -f @RemainingArgs }
@@ -151,8 +157,7 @@ switch ($Command) {
     $dotEnv = Get-DotEnv
     $id = Read-Value $dotEnv 'HAIVE_INSTALL_ID'
     if (-not $id) { $id = 'haive' }
-    $network = Read-Value $dotEnv 'HAIVE_NETWORK'
-    if (-not $network) { $network = "$id-network" }
+    $network = Get-InstallNetwork $dotEnv $id
     $registry = Read-Value $dotEnv 'HAIVE_REGISTRY'
     $v = (Read-Value $dotEnv 'HAIVE_VERSION') -creplace '^v',''
     if (-not $registry) { Write-Host 'Set HAIVE_REGISTRY in .env before running recover-admin.'; exit 1 }
@@ -201,7 +206,7 @@ switch ($Command) {
     # docker refuses -t when stdin is not a terminal, and the updater reads no input.
     if (-not [Console]::IsInputRedirected) { $dargs += '-it' }
     $dargs += @(
-      '--network', "$($e['HAIVE_INSTALL_ID'])-network",
+      '--network', (Get-InstallNetwork $dotEnv $e['HAIVE_INSTALL_ID']),
       '-v','/var/run/docker.sock:/var/run/docker.sock',
       '-v', "$($e['HAIVE_INSTALL_DIR_HOST']):/install",
       '-e', "COMPOSE_PROJECT_NAME=$($e['COMPOSE_PROJECT_NAME'])",
@@ -237,5 +242,5 @@ switch ($Command) {
     if ($options.RemainingArgs.Count -gt 0) { $dargs += $options.RemainingArgs }
     Invoke-Updater $dotEnv $dargs
   }
-  default { Write-Host $usage }
+  default { Write-Host $usage; exit 2 }
 }
