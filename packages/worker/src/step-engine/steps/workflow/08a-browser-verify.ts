@@ -321,23 +321,46 @@ const FIXER_KEYS = ['fixes_made', 'notes'] as const;
 // screenshot list, must not replace the report it follows.
 const TESTER_KEYS = ['passed', 'failures'] as const;
 
+const UNFINISHED_SCAN_LIMIT = 8;
+
+/** Whether an object is a tester report by the selector's keys: its own top-level keys
+ *  when it parses, so a nested `passed` count in a summary does not qualify. */
+function namesTesterKey(text: string, balanced: boolean): boolean {
+  if (balanced) {
+    try {
+      const value: unknown = JSON.parse(text);
+      return (
+        !!value &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        TESTER_KEYS.some((key) => Object.hasOwn(value, key))
+      );
+    } catch {
+      // A damaged object is judged by its text below.
+    }
+  }
+  return /"(?:passed|failures)"\s*:/.test(text);
+}
+
 function selectTesterReport(raw: unknown) {
   const selected = selectCheckReport(raw, TESTER_KEYS);
   if (typeof raw !== 'string' || !raw.includes('"trace"')) return selected;
 
-  // The tester writes the optional trace last, in its final report: the last top-level
-  // object naming `passed`. A draft before it, a supplementary block after it (such as a
-  // screenshot list) or an object nested inside an unfinished report is never retried.
+  // The tester writes the optional trace last, in its final report: the last object that
+  // names a tester key, as the selector counts them. A draft before it or a block without
+  // those keys after it (a screenshot list, a summary) is never retried. An unfinished
+  // object does not stop the scan, since narration can quote a cut-off response before
+  // the report; the cap bounds the rescans an unfinished object costs.
   let report: string | null = null;
   let balanced = false;
+  let unfinished = 0;
   for (const { start, end } of scanJsonObjects(raw, true)) {
     const text = raw.slice(start, end < 0 ? undefined : end + 1);
-    const names = /"passed"\s*:/.test(text);
-    if (names) {
+    if (namesTesterKey(text, end >= 0)) {
       report = text;
       balanced = end >= 0;
     }
-    if (end < 0 && names) break;
+    if (end < 0 && ++unfinished >= UNFINISHED_SCAN_LIMIT) break;
   }
   if (report === null || !report.includes('"trace"')) return selected;
 

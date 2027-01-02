@@ -197,6 +197,33 @@ describe('parseBrowserTestOutput', () => {
     expect(parseBrowserTestOutput(draft + final)).toBeNull();
   });
 
+  it('lets a later failures-only block supersede a passing report with a valid trace', () => {
+    const report =
+      '{"passed":true,"failures":[],"visual_verdict":"STYLED","trace":[{"action":"click","target":"Save","result":"saved"}]}';
+    expect(
+      parseBrowserTestOutput(report + '\n{"failures":[{"description":"save failed"}]}'),
+    ).toBeNull();
+    expect(parseBrowserTestOutput(report + '\n{"failures":[{"description":"x"')).toBeNull();
+  });
+
+  it('does not take a nested passed count after a damaged final report for the report', () => {
+    const final =
+      '{"passed":false,"failures":[{"description":"x"}],"visual_verdict":"STYLED","trace":[{"result":"ok":::}]}';
+    expect(
+      parseBrowserTestOutput(draft + final + '\n{"summary":{"passed":3,"failed":1}}'),
+    ).toMatchObject({ passed: false, failures: [{ description: 'x' }] });
+  });
+
+  it('reads a fenced report with a trace after narration quoting a cut-off response', () => {
+    const reply = [
+      'The API answered {"error": "bad request" (cut short)',
+      '```json',
+      '{"passed":true,"failures":[],"visual_verdict":"STYLED","trace":[{"action":"click","target":"Save","result":"saved"}]}',
+      '```',
+    ].join('\n');
+    expect(parseBrowserTestOutput(reply)).toMatchObject({ passed: true, failures: [] });
+  });
+
   it('rejects an invalid final report after a clean draft', () => {
     expect(parseBrowserTestOutput(draft + '{"passed":false,"failures":[{}]}')).toBeNull();
     expect(parseBrowserTestOutput(draft + '{"failures":[]}')).toBeNull();
