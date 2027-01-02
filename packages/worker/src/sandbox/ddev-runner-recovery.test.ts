@@ -576,6 +576,42 @@ describe('cold DDEV runner acquisition', () => {
     },
   );
 
+  it.each([false, true])(
+    'configures the mirror only when attached (attached=%s)',
+    async (attached) => {
+      vi.stubEnv('SANDBOX_NETWORK', 'sandbox-test');
+      vi.mocked(configService.getBoolean).mockImplementation(
+        async (key) => key === CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED,
+      );
+      const docker = h.exec.getMockImplementation()!;
+      h.exec.mockImplementation(async (bin: string, args: string[]) => {
+        if (args[0] === 'ps' && args.some((a) => a.includes('ddev-registry')))
+          return reply('running');
+        if (args[0] === 'inspect' && args.at(-1)?.includes('ddev-registry'))
+          return reply(JSON.stringify(attached ? { 'sandbox-test': {} } : {}));
+        if (
+          args[0] === 'network' &&
+          args[1] === 'connect' &&
+          args.at(-1)?.includes('ddev-registry')
+        )
+          throw new Error('registry network unavailable');
+        if (args[0] === 'run') {
+          expect(args.some((a) => a.startsWith('DDEV_REGISTRY_DAEMON_JSON='))).toBe(attached);
+          throw coldReached;
+        }
+        return docker(bin, args);
+      });
+      try {
+        await expect(ensureDdevStarted(task, subpath)).rejects.toMatchObject({
+          cause: coldReached,
+        });
+        expect(h.exec.mock.calls.some(([, args]) => args[0] === 'run')).toBe(true);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   it('warns and completes boot without removing the runner when network connect fails', async () => {
     const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
     const docker = h.exec.getMockImplementation()!;

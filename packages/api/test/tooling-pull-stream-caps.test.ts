@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { SSEStreamingApi } from 'hono/streaming';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -97,6 +98,7 @@ const line = (status: string) => encoder.encode(`${JSON.stringify({ status })}\n
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 it('stops a line that never ends near 64 KiB and cancels the body', async () => {
@@ -279,3 +281,78 @@ it('retained heap during one pull does not grow with the number of reads', async
   expect(events.some((e) => e.event === 'done')).toBe(true);
   expect((end - base) / 1e6).toBeLessThan(30);
 }, 30_000);
+
+it.each([
+  ['response', 'headers'],
+  ['response', 'body'],
+  ['request', 'headers'],
+  ['request', 'body'],
+] as const)(
+  'releases a quiet pull on %s disconnect during %s before the idle cap',
+  async (transport, phase) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const writes = vi.spyOn(SSEStreamingApi.prototype, 'writeSSE');
+    let signal: AbortSignal | undefined;
+    const upstream = body(() => 'hang');
+    h.fetchFn = vi.fn((_url: string, init: { signal: AbortSignal }) => {
+      signal = init.signal;
+      return phase === 'headers'
+        ? new Promise<Response>(() => {})
+        : Promise.resolve(new Response(upstream.stream));
+    });
+    const client = new AbortController();
+    const application = app();
+    const response = await application.request('/tooling/pull-ollama-model', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ollamaUrl: 'http://ollama.invalid', model: 'm' }),
+      signal: client.signal,
+    });
+    const reader = response.body!.getReader();
+    const first = await reader.read();
+    const pullId = parse(new TextDecoder().decode(first.value))[0]!.data.pullId;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal?.aborted).toBe(false);
+    if (transport === 'response') await reader.cancel();
+    else client.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    try {
+      expect(signal?.aborted).toBe(true);
+      if (phase === 'body') expect(upstream.seen.cancelled).toBe(true);
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      const cancel = await application.request('/tooling/cancel-pull', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pullId }),
+      });
+      expect(await cancel.json()).toEqual({ ok: true, cancelled: false });
+    } finally {
+      await reader.cancel();
+      await vi.advanceTimersByTimeAsync(600_000);
+    }
+  },
+);
+
+it('cancels a fetch that ignores its signal without waiting for the idle cap', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  h.fetchFn = vi.fn(() => new Promise<Response>(() => {}));
+  const application = app();
+  const response = await start();
+  const reader = response.body!.getReader();
+  const first = await reader.read();
+  const pullId = parse(new TextDecoder().decode(first.value))[0]!.data.pullId;
+  await vi.advanceTimersByTimeAsync(0);
+  const cancelled = await application.request('/tooling/cancel-pull', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pullId }),
+  });
+  expect(await cancelled.json()).toEqual({ ok: true, cancelled: true });
+  const event = await reader.read();
+  expect(parse(new TextDecoder().decode(event.value))).toEqual([
+    { event: 'cancelled', data: { status: 'cancelled' } },
+  ]);
+  expect((await reader.read()).done).toBe(true);
+  expect(vi.getTimerCount()).toBe(0);
+});

@@ -293,22 +293,20 @@ tooling.post('/pull-ollama-model', async (c) => {
     const controller = new AbortController();
     activePulls.set(pullId, controller);
 
-    await stream.writeSSE({
-      data: JSON.stringify({ pullId, status: 'starting', model }),
-      event: 'start',
-    });
-
     // A cap trip is an error, not a cancel: the catch tells them apart by this cause.
     let stopCause: string | null = null;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let rejectWait: ((reason: Error) => void) | undefined;
-    const stop = (cause: string) => {
-      if (stopCause) return;
+    let stopped = false;
+    let disconnected = false;
+    const stop = (cause: string | null = null) => {
+      if (stopped) return;
+      stopped = true;
       stopCause = cause;
       controller.abort();
       reader?.cancel().catch(() => {});
-      rejectWait?.(new Error(cause));
+      rejectWait?.(new Error(cause ?? 'cancelled'));
     };
     const armIdle = () => {
       clearTimeout(idleTimer);
@@ -321,12 +319,32 @@ tooling.post('/pull-ollama-model', async (c) => {
     // One reject slot, overwritten per wait: nothing accumulates per read.
     const guarded = <T>(wait: Promise<T>) =>
       new Promise<T>((resolve, reject) => {
-        if (stopCause) return reject(new Error(stopCause));
-        rejectWait = reject;
         wait.then(resolve, reject);
+        if (stopped) return reject(new Error(stopCause ?? 'cancelled'));
+        rejectWait = reject;
       });
 
+    // Hono response cancellation and the Node adapter's request abort both end the pull.
+    const disconnect = () => {
+      disconnected = true;
+      stop();
+    };
+    const cancel = () => stop();
+    controller.signal.addEventListener('abort', cancel, { once: true });
+    stream.onAbort(disconnect);
+    c.req.raw.signal.addEventListener('abort', disconnect, { once: true });
+    if (stream.aborted || c.req.raw.signal.aborted) disconnect();
+    const writeSSE = (message: Parameters<typeof stream.writeSSE>[0]) =>
+      disconnected ? Promise.resolve() : stream.writeSSE(message);
+
     try {
+      if (disconnected) return;
+      await writeSSE({
+        data: JSON.stringify({ pullId, status: 'starting', model }),
+        event: 'start',
+      });
+
+      if (stopped) throw new Error(stopCause ?? 'cancelled');
       armIdle();
       const resp = await guarded(
         fetchFn(`${url}/api/pull`, {
@@ -341,7 +359,7 @@ tooling.post('/pull-ollama-model', async (c) => {
       if (!resp.ok) {
         // A user-supplied URL: only a bounded excerpt of its error body is read (no credential here).
         const text = await guarded(readForgeErrorExcerpt(resp, ''));
-        await stream.writeSSE({
+        await writeSSE({
           data: JSON.stringify({
             error: `Ollama returned HTTP ${resp.status}: ${text.slice(0, 200)}`,
           }),
@@ -352,7 +370,7 @@ tooling.post('/pull-ollama-model', async (c) => {
 
       reader = resp.body?.getReader();
       if (!reader) {
-        await stream.writeSSE({
+        await writeSSE({
           data: JSON.stringify({ error: 'No response body from Ollama' }),
           event: 'error',
         });
@@ -393,13 +411,13 @@ tooling.post('/pull-ollama-model', async (c) => {
               error?: unknown;
             };
             if (obj.error) {
-              await stream.writeSSE({
+              await writeSSE({
                 data: JSON.stringify({ error: String(obj.error).slice(0, 200) }),
                 event: 'error',
               });
               return;
             }
-            await stream.writeSSE({
+            await writeSSE({
               data: JSON.stringify({
                 status: obj.status,
                 digest: obj.digest,
@@ -415,29 +433,32 @@ tooling.post('/pull-ollama-model', async (c) => {
       }
 
       if (stopCause) throw new Error(stopCause);
-      await stream.writeSSE({
+      await writeSSE({
         data: JSON.stringify({ status: 'success', model }),
         event: 'done',
       });
     } catch (err) {
+      if (disconnected) return;
       if (stopCause) {
-        await stream.writeSSE({
+        await writeSSE({
           data: JSON.stringify({ error: stopCause }),
           event: 'error',
         });
       } else if (controller.signal.aborted) {
-        await stream.writeSSE({
+        await writeSSE({
           data: JSON.stringify({ status: 'cancelled' }),
           event: 'cancelled',
         });
       } else {
-        await stream.writeSSE({
+        await writeSSE({
           data: JSON.stringify({ error: safeErrorMessage(err) }),
           event: 'error',
         });
       }
     } finally {
       clearTimeout(idleTimer);
+      c.req.raw.signal.removeEventListener('abort', disconnect);
+      controller.signal.removeEventListener('abort', cancel);
       activePulls.delete(pullId);
       // An early return (an in-stream error line) must release the upstream; a no-op after a finished stream.
       controller.abort();

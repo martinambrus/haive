@@ -494,8 +494,8 @@ export async function startDdevRunner(params: {
   const registryCacheEnabled = await configService
     .getBoolean(CONFIG_KEYS.DDEV_REGISTRY_CACHE_ENABLED, true)
     .catch(failRunnerStart);
-  if (registryCacheEnabled) await ensureDdevRegistryCache();
-  const registryEnv = registryCacheEnabled
+  const registryReady = registryCacheEnabled && (await ensureDdevRegistryCache());
+  const registryEnv = registryReady
     ? ['-e', `DDEV_REGISTRY_DAEMON_JSON=${buildRegistryDaemonJson(ddevRegistryMirrorUrl())}`]
     : [];
   const caMount = ddevCaMountArgs();
@@ -982,6 +982,7 @@ const DDEV_REGISTRY_CONTAINER = `${dashPrefix()}ddev-registry`;
 const DDEV_REGISTRY_VOLUME = volumeName(SHARED_VOLUME.ddevRegistryCache);
 const DDEV_REGISTRY_PORT = 5000;
 let registryCacheReady = false;
+let registryCacheInFlight: Promise<boolean> | null = null;
 
 /** In-cluster URL the runners point their nested dockerd at; resolved by container
  *  name on the internal sandbox network (both the runner and the mirror join it). */
@@ -1035,70 +1036,105 @@ async function containerRunning(name: string): Promise<boolean> {
  *  registry-1.docker.io, then connected to the INTERNAL sandbox network so each
  *  egress-less runner resolves it by name. Best-effort — logs and returns on failure;
  *  the runner then just pulls direct from Docker Hub (today's behavior). */
-export async function ensureDdevRegistryCache(): Promise<void> {
-  if (registryCacheReady) return;
+export function ensureDdevRegistryCache(): Promise<boolean> {
+  if (registryCacheReady) return Promise.resolve(true);
+  if (registryCacheInFlight) return registryCacheInFlight;
+  const tracked = ensureDdevRegistryCacheUnlocked().finally(() => {
+    if (registryCacheInFlight === tracked) registryCacheInFlight = null;
+  });
+  registryCacheInFlight = tracked;
+  return tracked;
+}
+
+async function ensureDdevRegistryCacheUnlocked(): Promise<boolean> {
   try {
     // Adopt a mirror a prior worker (or --restart) already brought up — don't
     // rm+recreate a healthy one (it would briefly drop in-flight pulls; the cache
     // volume would survive but the disruption is pointless).
-    if (await containerRunning(DDEV_REGISTRY_CONTAINER)) {
-      registryCacheReady = true;
-      return;
+    if (!(await containerRunning(DDEV_REGISTRY_CONTAINER))) {
+      // Drop any stale stopped container squatting the name (prior boot crash).
+      await exec('docker', ['rm', '-f', DDEV_REGISTRY_CONTAINER], { timeout: 30_000 }).catch(
+        () => {},
+      );
+      await exec('docker', ['volume', 'create', DDEV_REGISTRY_VOLUME], { timeout: 15_000 }).catch(
+        () => {},
+      );
+      await exec(
+        'docker',
+        [
+          'run',
+          '-d',
+          '--restart',
+          'unless-stopped',
+          '--name',
+          DDEV_REGISTRY_CONTAINER,
+          '--label',
+          'haive.role=ddev-registry-cache',
+          '--label',
+          installLabel(),
+          '-e',
+          'REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io',
+          '-v',
+          `${DDEV_REGISTRY_VOLUME}:/var/lib/registry`,
+          'registry:2',
+        ],
+        { timeout: 120_000 },
+      );
     }
-    // Drop any stale stopped container squatting the name (prior boot crash).
-    await exec('docker', ['rm', '-f', DDEV_REGISTRY_CONTAINER], { timeout: 30_000 }).catch(
-      () => {},
-    );
-    await exec('docker', ['volume', 'create', DDEV_REGISTRY_VOLUME], { timeout: 15_000 }).catch(
-      () => {},
-    );
-    await exec(
-      'docker',
-      [
-        'run',
-        '-d',
-        '--restart',
-        'unless-stopped',
-        '--name',
-        DDEV_REGISTRY_CONTAINER,
-        '--label',
-        'haive.role=ddev-registry-cache',
-        '--label',
-        installLabel(),
-        '-e',
-        'REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io',
-        '-v',
-        `${DDEV_REGISTRY_VOLUME}:/var/lib/registry`,
-        'registry:2',
-      ],
-      { timeout: 120_000 },
-    );
     // Join the internal sandbox network so runners reach it by DNS name (the mirror
     // keeps the default bridge for its own upstream Hub pulls).
     const sandboxNetwork = process.env.SANDBOX_NETWORK;
     if (sandboxNetwork) {
-      await exec('docker', ['network', 'connect', sandboxNetwork, DDEV_REGISTRY_CONTAINER], {
-        timeout: 15_000,
-      }).catch((err) => {
-        const msg = safeErrorMessage(err);
-        if (!/already exists in network/.test(msg)) {
+      const attached = async () => {
+        const { stdout } = await exec(
+          'docker',
+          ['inspect', '-f', '{{json .NetworkSettings.Networks}}', DDEV_REGISTRY_CONTAINER],
+          { timeout: 10_000 },
+        );
+        const networks: unknown = JSON.parse(stdout);
+        return (
+          networks !== null &&
+          typeof networks === 'object' &&
+          Object.hasOwn(networks, sandboxNetwork)
+        );
+      };
+      if (!(await attached())) {
+        // Another process may attach it first. Inspect after either connect outcome
+        // rather than depend on Docker's transient "already connected" diagnostic.
+        let connectError: ReturnType<typeof safeErrorDetails> | undefined;
+        await exec('docker', ['network', 'connect', sandboxNetwork, DDEV_REGISTRY_CONTAINER], {
+          timeout: 15_000,
+        }).catch((err) => {
+          connectError = safeErrorDetails(err);
+        });
+        const warnConnect = () =>
           log.warn(
-            { cause: safeErrorDetails(err), sandboxNetwork },
+            { sandboxNetwork, ...(connectError ? { cause: connectError } : {}) },
             'ddev registry cache network connect failed',
           );
+        const confirmed = await attached().catch((err: unknown) => {
+          // Keep the connect failure when the re-inspect itself fails.
+          if (connectError) warnConnect();
+          throw err;
+        });
+        if (!confirmed) {
+          warnConnect();
+          return false;
         }
-      });
+      }
     }
     registryCacheReady = true;
     log.info(
       { container: DDEV_REGISTRY_CONTAINER, volume: DDEV_REGISTRY_VOLUME },
       'ddev registry pull-through cache ready',
     );
+    return true;
   } catch (err) {
     log.warn(
       { cause: safeErrorDetails(err) },
       'ddev registry cache ensure failed (runners will pull direct from Docker Hub)',
     );
+    return false;
   }
 }
 

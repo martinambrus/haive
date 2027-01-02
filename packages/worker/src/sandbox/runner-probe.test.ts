@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ exec: vi.fn(), down: vi.fn() }));
 vi.mock('node:child_process', async (importOriginal) => {
@@ -24,6 +24,23 @@ const mutations = () =>
     .filter((args) => !['inspect', 'ps'].includes(args[0]!));
 
 describe('DDEV registry cache liveness', () => {
+  beforeEach(() => vi.stubEnv('SANDBOX_NETWORK', ''));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('adopts a live mirror on the configured sandbox network', async () => {
+    vi.stubEnv('SANDBOX_NETWORK', 'haive_sandbox');
+    const { ensureDdevRegistryCache } = await import('./ddev-runner.js');
+    h.exec
+      .mockResolvedValueOnce({ stdout: 'running\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: JSON.stringify({ haive_sandbox: {} }), stderr: '' });
+    expect(await ensureDdevRegistryCache()).toBe(true);
+    expect(h.exec).toHaveBeenCalledTimes(2);
+    expect(mutations()).toEqual([]);
+    h.exec.mockClear();
+    expect(await ensureDdevRegistryCache()).toBe(true);
+    expect(h.exec).not.toHaveBeenCalled();
+  });
+
   it.each([
     [
       'daemon failure',
