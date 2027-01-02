@@ -1660,6 +1660,49 @@ describe('phase4ValidateStep.apply: the change the validator checked', () => {
     expect('changeFingerprintUnread' in out).toBe(false);
   });
 
+  it('keeps the local loop for nested .ddev directories and similarly named siblings', async () => {
+    const dir = await checkout();
+    const w = worldOf(dir);
+    const text = reply();
+    const initial = await runApply(w.ctx, text, { invocationId: VALIDATOR_1 });
+    const paths = ['docs/.ddev/x', 'vendor/y/.ddev/z', '.ddev-example/config.yaml'];
+    for (const file of paths) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+      await writeFile(path.join(dir, file), 'example');
+    }
+    const fixed = await runApply(w.ctx, FIXER_REPLY, {
+      iteration: 1,
+      previous: [passRecord(0, text, initial)],
+      invocationId: FIXER_1,
+    });
+    const snapshot = await validationSnapshots.readValidationSnapshot(w.ctx);
+    expect(Object.keys(snapshot ?? {})).toEqual(expect.arrayContaining(paths));
+    expect(fixed.runtimeChanged).toBeUndefined();
+    expect(
+      await phase4ValidateStep.loop!.shouldContinue({ applyOutput: fixed, iteration: 1 } as never),
+    ).toBe(true);
+  });
+
+  it('requires reconciliation when the fixer writes the root .ddev itself', async () => {
+    const dir = await checkout();
+    const w = worldOf(dir);
+    const text = reply();
+    const initial = await runApply(w.ctx, text, { invocationId: VALIDATOR_1 });
+    await writeFile(path.join(dir, '.ddev'), 'root entry');
+    const fixed = await runApply(w.ctx, FIXER_REPLY, {
+      iteration: 1,
+      previous: [passRecord(0, text, initial)],
+      invocationId: FIXER_1,
+    });
+    expect(Object.keys((await validationSnapshots.readValidationSnapshot(w.ctx)) ?? {})).toContain(
+      '.ddev',
+    );
+    expect(fixed.runtimeChanged).toBe(true);
+    expect(
+      await phase4ValidateStep.loop!.shouldContinue({ applyOutput: fixed, iteration: 1 } as never),
+    ).toBe(false);
+  });
+
   it('leaves the local loop when its own fixer changes DDEV inputs', async () => {
     const dir = await checkout();
     const w = worldOf(dir);

@@ -65,7 +65,8 @@ import {
 } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hasWorkspaceEntry } from '../../workspace-probe.js';
-import { parseJsonLoose } from '../_fenced-json.js';
+import { extractReport } from './_browser-report.js';
+import type { RunnerExecResult } from '../../../sandbox/runtime-smoke.js';
 import { isOutOfScope } from '../_scope-fence.js';
 import { loadFindingRecurrence, recurrenceKey } from './_review-findings.js';
 import { checkOutputExcerpt, excerptDiagnosis } from './_fix-loop.js';
@@ -312,6 +313,9 @@ interface VerifyGateDetect {
     mailpitUrl?: string | null;
     reason?: string;
     acquisitionFailed?: boolean;
+    /** A probe can lose its evidence while the desktop stays available for manual testing. */
+    probeStatus?: 'unsettled' | 'incomplete' | 'failed';
+    httpStatus?: number;
     /** The project's database could not be restored: a recommendation never approves past it. */
     restoreFailed?: boolean;
     consoleErrors?: string[];
@@ -545,17 +549,101 @@ function liteCheck(c?: StoredCheck): LiteCheck | null {
   };
 }
 
-/** Pull the browser probe's client-side errors from browser-probe-connect.js stdout
- *  (a JSON report). Empty on a parse miss. */
-function parseProbeErrors(raw: string | undefined): {
-  consoleErrors: string[];
-  networkErrors: string[];
-} {
-  const parsed = parseJsonLoose(raw ?? '');
-  const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+const NAVIGATION_CAUSE_CHARS = 200;
+
+function navigationFailureDetail(failure: string | undefined): string | undefined {
+  const firstLine = failure?.match(/^Navigation failed: (.*)/)?.[1];
+  if (!firstLine || firstLine.startsWith('net::ERR_')) return;
+
+  // Drop entire URL-like tokens before truncation, including bare hosts and queries.
+  const detail = firstLine
+    .replace(/\S+/gu, (word) =>
+      /[/\\?@#=]|:\S|[\p{L}\d]\.[\p{L}\d]|\blocalhost\b/iu.test(word) ? '' : word,
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ at$/, '');
+  const safe = scrubBootOutput(detail);
+  return headWithNote(safe, NAVIGATION_CAUSE_CHARS, 'navigation cause')?.head ?? safe;
+}
+
+function liveBrowserAfterNavigation(
+  ctx: StepContext,
+  nav: RunnerExecResult & { timedOut?: boolean; killed?: boolean; complete?: boolean },
+  urls: { appUrl: string; mailpitUrl?: string | null },
+): VerifyGateDetect['liveBrowser'] {
+  const desktop = { available: true, ...urls };
+  const report = nav.exitCode === 0 ? extractReport(nav.output) : null;
+  // DDEV can report a kill with a numeric exit code and no timeout flag.
+  const incomplete = nav.timedOut || nav.killed || nav.complete === false;
+  if (incomplete || typeof report?.passed !== 'boolean') {
+    ctx.logger.warn(
+      { taskId: ctx.taskId, exitCode: nav.exitCode, incomplete },
+      'gate-2 browser navigation probe unavailable',
+    );
+    return {
+      ...desktop,
+      probeStatus: incomplete ? 'incomplete' : 'failed',
+      reason: incomplete
+        ? 'The browser navigation probe did not finish. Verify the page manually.'
+        : 'The browser navigation probe returned no usable report. The page could not be verified.',
+    };
+  }
   const toList = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-  return { consoleErrors: toList(obj?.consoleErrors), networkErrors: toList(obj?.networkErrors) };
+  const consoleErrors = toList(report.consoleErrors);
+  const networkErrors = toList(report.networkErrors);
+  // A reused runner may still have the old probe. Its goto catch writes this marker,
+  // while a same-document visit can report page errors without an HTTP response.
+  const legacyFailure =
+    !report.navigation && !report.passed && !report.httpStatus
+      ? consoleErrors.find((line) => line.startsWith('Navigation failed: '))
+      : undefined;
+  const navigationTimedOut =
+    report.navigation === 'timeout' ||
+    legacyFailure?.startsWith('Navigation failed: Navigation timeout');
+  const status = report.httpStatus;
+  if (navigationTimedOut && typeof status === 'number' && status > 0) {
+    // Drop only the probe's own marker, which it puts first. An app line with the same prefix
+    // is a real page error and stays. Only the new probe reaches here: the old one reported no
+    // status on a timeout.
+    const marker = consoleErrors.findIndex((line) => line.startsWith('Navigation failed: '));
+    return {
+      ...desktop,
+      probeStatus: 'unsettled',
+      consoleErrors: consoleErrors.filter((_, index) => index !== marker),
+      networkErrors,
+      httpStatus: status,
+      reason: `The page returned HTTP ${status} but did not settle before the timeout. Verify it manually.`,
+    };
+  }
+  if (
+    navigationTimedOut ||
+    report.navigation === 'failed' ||
+    legacyFailure ||
+    report.httpStatus === 0 ||
+    (!report.passed && !report.httpStatus && !consoleErrors.length && !networkErrors.length)
+  ) {
+    // Keep diagnostics in the gate and rejection. Only a Chromium code goes in the log.
+    const failure = report.navigation === 'failed' ? consoleErrors[0] : legacyFailure;
+    const code = failure?.match(/^Navigation failed: (net::ERR_[A-Z0-9_]{1,80})\b/)?.[1];
+    const cause = navigationTimedOut
+      ? 'no response within the navigation timeout'
+      : (code ?? navigationFailureDetail(failure));
+    ctx.logger.warn(
+      { taskId: ctx.taskId, exitCode: nav.exitCode, code },
+      'gate-2 browser navigation failed',
+    );
+    return {
+      ...desktop,
+      probeStatus: 'failed',
+      ...(cause && { consoleErrors: [`Navigation failed: ${cause}`] }),
+      reason: cause
+        ? `Browser navigation failed: ${cause}`
+        : 'Browser navigation failed before the requested page could be verified.',
+    };
+  }
+  return { ...desktop, consoleErrors, networkErrors };
 }
 
 function smokeUnavailable(smoke: VerifyGateDetect['runtimeSmoke']): boolean {
@@ -897,6 +985,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
     let liveBrowser: VerifyGateDetect['liveBrowser'] = null;
     // The browser choice, target and saved address come from Haive before either runner starts.
     let acquiring: 'state' | 'app' | 'ddev' | null = 'state';
+    let navigationUrls: { appUrl: string; mailpitUrl?: string | null } | undefined;
     let directChosen = false;
     let directAccess = false;
     try {
@@ -940,17 +1029,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           // trust store separate from the system one curl uses, and an interstitial would
           // put the user on a warning page instead of their mailbox.
           const mailpitUrl = (await ddevMailpitUrls(handle))?.http ?? null;
-          liveBrowser = { available: true, appUrl, mailpitUrl };
+          navigationUrls = { appUrl, mailpitUrl };
           const nav = await runnerExec(
             handle,
             `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
-            {
-              timeoutMs: 30_000,
-            },
+            { timeoutMs: 60_000 },
           );
-          if (nav.exitCode !== 0)
-            ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
-          liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
+          liveBrowser = liveBrowserAfterNavigation(ctx, nav, navigationUrls);
         } else {
           const { boot, imageTag } = target;
           acquiring = 'app';
@@ -970,15 +1055,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
           await restoreAppRunnerBrowserWindow(ctx.taskId);
           const live = boot.appUrl || `http://localhost:${boot.port ?? 3000}`;
           const appUrl = liveAppUrl('app-runner', live, recorded, setupUrls) ?? live;
-          liveBrowser = { available: true, appUrl };
+          navigationUrls = { appUrl };
           const nav = await appRunnerExec(
             handle,
             `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
-            { timeoutMs: 30_000 },
+            { timeoutMs: 60_000 },
           );
-          if (nav.exitCode !== 0)
-            ctx.logger.warn({ appUrl }, 'gate-2 browser navigate returned non-zero');
-          liveBrowser = { ...liveBrowser, ...parseProbeErrors(nav.output) };
+          liveBrowser = liveBrowserAfterNavigation(ctx, nav, navigationUrls);
         }
       }
     } catch (err) {
@@ -1015,15 +1098,23 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
         !acquisitionFailed &&
         ((err instanceof DdevRestoreRefused && err.reason === 'restore_failed') ||
           err instanceof DdevSnapshotRestoreError);
-      liveBrowser = {
-        available: false,
-        appUrl: null,
-        ...(acquisitionFailed && { acquisitionFailed: true }),
-        ...(restoreFailed && { restoreFailed: true }),
-        reason: useGenericReason
-          ? 'The runner was unavailable. Runtime health was not verified.'
-          : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
-      };
+      liveBrowser =
+        !collision && navigationUrls
+          ? {
+              available: true,
+              ...navigationUrls,
+              probeStatus: 'failed',
+              reason: 'The browser navigation probe could not run. The page could not be verified.',
+            }
+          : {
+              available: false,
+              appUrl: null,
+              ...(acquisitionFailed && { acquisitionFailed: true }),
+              ...(restoreFailed && { restoreFailed: true }),
+              reason: useGenericReason
+                ? 'The runner was unavailable. Runtime health was not verified.'
+                : bootFailureReason(err, ACCESS_FAILURE_REASON_MAX),
+            };
     }
 
     const rsOut = output.runtimeSmoke ?? null;
@@ -1703,11 +1794,13 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
       title: 'Gate 2: Verification approval',
       description:
         'Review the verification results below, then approve to continue to the commit gate or reject to iterate on the implementation.',
-      ...(detected.liveBrowser?.available === false && detected.liveBrowser.reason
+      ...(detected.liveBrowser?.reason
         ? {
             infoSections: [
               {
-                title: 'Live browser unavailable',
+                title: detected.liveBrowser.available
+                  ? 'Live browser navigation'
+                  : 'Live browser unavailable',
                 body: fenced(scrubBootOutput(detected.liveBrowser.reason)),
                 defaultOpen: true,
               },
@@ -1739,6 +1832,7 @@ export const gate2VerifyApprovalStep: StepDefinition<VerifyGateDetect, VerifyGat
             !cAudit?.incomplete &&
             adversarialOk &&
             !detected.liveBrowser?.acquisitionFailed &&
+            detected.liveBrowser?.probeStatus !== 'failed' &&
             !detected.liveBrowser?.restoreFailed &&
             runtimeSmokeOk &&
             houseRulesOk

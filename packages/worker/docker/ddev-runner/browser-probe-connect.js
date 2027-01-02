@@ -83,6 +83,19 @@ async function run() {
       networkErrors.push(req.url() + ' ' + (req.failure()?.errorText || 'unknown'));
     });
 
+    // goto can time out waiting for network idle after the document arrived.
+    // Subrequests and iframe navigations must not replace the main document status.
+    let documentStatus = null;
+    page.on('response', (response) => {
+      const request = response.request();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        // A redirect can be the last response if its target never answers. A 304 is the
+        // document's own answer (the reused tab has a cache), so only redirect hops are skipped.
+        const status = response.status();
+        if (![301, 302, 303, 307, 308].includes(status)) documentStatus = status;
+      }
+    });
+    let navigation = 'settled';
     let httpStatus = null;
     let directGet = false;
     try {
@@ -94,7 +107,14 @@ async function run() {
         !resp.request().redirectChain().length &&
         page.url() === new URL(url).href;
     } catch (err) {
-      consoleMessages.push({ level: 'error', text: 'Navigation failed: ' + err.message });
+      const timedOut =
+        typeof puppeteer.TimeoutError === 'function'
+          ? err instanceof puppeteer.TimeoutError
+          : err.name === 'TimeoutError';
+      navigation = timedOut ? 'timeout' : 'failed';
+      if (navigation === 'timeout') httpStatus = documentStatus;
+      // Keep the cause even when the page already filled the console error budget.
+      consoleMessages.unshift({ level: 'error', text: 'Navigation failed: ' + err.message });
     }
 
     const title = await page.title().catch(() => null);
@@ -123,7 +143,8 @@ async function run() {
         ...(comparison ? { comparison: 1, finalUrl: page.url() } : { bodyTextLimit }),
         pageTitle: title,
         bodyText: reportedBody,
-        httpStatus: httpStatus,
+        navigation,
+        httpStatus,
         consoleErrors: errors.slice(0, 50),
         consoleWarnings: warnings.slice(0, 50),
         networkErrors: networkErrors.slice(0, 50),

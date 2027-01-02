@@ -931,20 +931,22 @@ export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerif
       d.appUrl = appUrl;
       // Point the visible desktop at the app up front so the user sees the app —
       // not about:blank — while the agent spins up (the agent re-navigates as it
-      // tests). Best-effort: a nav miss never blocks the agent.
+      // tests). Best-effort: a nav miss never blocks the agent. The probe's own 30 s
+      // navigation timeout starts only after it connects and picks a tab, so the exec
+      // gets 60 s, as at gate 2, to receive the report of a timed-out load.
       try {
         const nav =
           runtime.mode === 'ddev'
             ? await runnerExec(
                 runtime.handle,
                 `node /opt/browser-probe-connect.js ${shellQuote(appUrl)}`,
-                { timeoutMs: 30_000 },
+                { timeoutMs: 60_000 },
               )
             : runtime.mode === 'app-runner'
               ? await appRunnerExec(
                   runtime.handle,
                   `node /opt/browser/browser-probe-connect.js ${shellQuote(appUrl)}`,
-                  { timeoutMs: 30_000 },
+                  { timeoutMs: 60_000 },
                 )
               : null;
         if (nav?.exitCode === 0) {
