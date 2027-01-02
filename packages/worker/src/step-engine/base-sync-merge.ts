@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { lockRepositoryTasksKey, schema } from '@haive/database';
+import { lockRepositoryTasksKey, schema, type MergeResolveState } from '@haive/database';
 import { safeErrorDetails } from '@haive/shared/logger';
 import { taskSecretMaskPolicy } from '../queues/cli-exec/secret-mask.js';
 import { readCheckoutBranch } from '../repo/checkout-head.js';
@@ -18,10 +18,7 @@ import { settleProjections } from './merge-projections.js';
 import type { StepContext } from './step-definition.js';
 import { appendStepWarning, updateOwnedStep } from './step-ownership.js';
 
-/** Retry keeps the resolver's state and claim even when the new form declines the merge. */
-export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, declined: boolean) {
-  const { db, repoPath: mergeDir, taskId, taskStepId: stepId, epoch } = ctx;
-  const owner = { mergeDir, stepId, taskId, epoch };
+async function activeBaseMerge({ db, taskStepId: stepId }: StepContext) {
   const row = await db.query.taskSteps.findFirst({
     where: eq(schema.taskSteps.id, stepId),
     columns: { mergeResolveState: true },
@@ -33,17 +30,56 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
     state.phase === 'done' ||
     state.phase === 'pushing'
   ) {
-    // A claim this step left when its release failed would hold every other task out of the checkout.
-    await releaseMergeDir(db, owner);
     return null;
   }
+  return state;
+}
 
+async function holdsClaim({ db, taskStepId: stepId, repoPath: mergeDir }: StepContext) {
   // A clean halt can leave the resolver state without a claim. Never adopt another merge.
   const claim = await db.query.mergeDirClaims.findFirst({
     where: eq(schema.mergeDirClaims.mergeDir, mergeDir),
     columns: { taskStepId: true },
   });
-  if (claim?.taskStepId !== stepId) return null;
+  return claim?.taskStepId === stepId;
+}
+
+async function matchesBaseMerge(state: MergeResolveState, open: string) {
+  const { featureBranch, baseBranch, mergeDir } = state;
+  // Detect fetches again on Retry, so the tracking ref may have moved since the conflict.
+  const incoming =
+    recordedIncomingSha(state, '00a-sync-base') ??
+    (await revParse(mergeDir, `${resolverMergeRef(state, '00a-sync-base')}^{commit}`));
+  if (
+    featureBranch !== `origin/${baseBranch}` ||
+    open !== incoming ||
+    (await readCheckoutBranch(mergeDir)).branch !== baseBranch ||
+    (state.baseShaBefore && (await revParse(mergeDir, 'HEAD')) !== state.baseShaBefore)
+  )
+    return false;
+  return true;
+}
+
+/** The form is a snapshot. Apply repeats the proof under the checkout locks before any abort. */
+export async function hasOpenBaseMerge(ctx: StepContext) {
+  const state = await activeBaseMerge(ctx);
+  if (!state || state.mergeDir !== ctx.repoPath || !(await holdsClaim(ctx))) return false;
+  const open = await revParse(ctx.repoPath, 'MERGE_HEAD');
+  return !!open && matchesBaseMerge(state, open);
+}
+
+/** Retry keeps the resolver's state and claim even when the new form declines the merge. */
+export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, declined: boolean) {
+  const { db, repoPath: mergeDir, taskId, taskStepId: stepId, epoch } = ctx;
+  const owner = { mergeDir, stepId, taskId, epoch };
+  const state = await activeBaseMerge(ctx);
+  if (!state) {
+    // A claim this step left when its release failed would hold every other task out of the checkout.
+    await releaseMergeDir(db, owner);
+    return null;
+  }
+
+  if (!(await holdsClaim(ctx))) return null;
   const { featureBranch, baseBranch, fixBaseline } = state;
   const merge = `merge of ${featureBranch} into ${baseBranch}`;
   const failure = `Haive could not abort the open ${merge}. Check it in the repository terminal and retry this step.`;
@@ -54,17 +90,7 @@ export async function releaseBaseMerge(ctx: StepContext, repositoryId: string, d
     await lockRepositoryTasksKey(tx, repositoryId);
     const open = await revParse(mergeDir, 'MERGE_HEAD');
     if (!open) return 'closed';
-    // Detect fetches again on Retry, so the tracking ref may have moved since the conflict.
-    const incoming =
-      recordedIncomingSha(state, '00a-sync-base') ??
-      (await revParse(mergeDir, `${resolverMergeRef(state, '00a-sync-base')}^{commit}`));
-    if (
-      featureBranch !== `origin/${baseBranch}` ||
-      open !== incoming ||
-      (await readCheckoutBranch(mergeDir)).branch !== baseBranch ||
-      (state.baseShaBefore && (await revParse(mergeDir, 'HEAD')) !== state.baseShaBefore)
-    )
-      throw new Error(failure);
+    if (!(await matchesBaseMerge(state, open))) throw new Error(failure);
     if (!declined)
       throw new Error(
         `The ${merge} is still open. Once the fetch works, Retry offers to finish it, or you can end it in the repository terminal.`,

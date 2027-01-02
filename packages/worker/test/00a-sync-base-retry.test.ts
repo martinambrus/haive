@@ -188,3 +188,18 @@ it.each([
     expect(claimFake.claims.get(local)?.stepId).toBe(ctx.taskStepId);
   },
 );
+
+it('warns about discarding a resolution only for this step’s open merge', async () => {
+  const { ctx, detected, saved } = await retry();
+  const warning = async (result: typeof detected) =>
+    (await syncBaseStep.form!(ctx, result)).fields.find((field) => field.id === 'openMerge');
+  expect(await warning(detected)).toMatchObject({
+    type: 'note',
+    variant: 'warning',
+    body: expect.stringMatching(
+      /Skip.*another base.*abort.*open merge.*discard.*resolution.*checkout/i,
+    ),
+  });
+  saved.incomingSha = saved.baseShaBefore;
+  expect(await warning(await syncBaseStep.detect!(ctx))).toBeUndefined();
+});

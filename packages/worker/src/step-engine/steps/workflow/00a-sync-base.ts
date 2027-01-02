@@ -10,7 +10,7 @@ import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { buildMergeFixPrompt, mergeClarificationDescription } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { deepenTypedBase, fastForwardBase, fetchOrigin } from '../../base-sync.js';
-import { releaseBaseMerge } from '../../base-sync-merge.js';
+import { hasOpenBaseMerge, releaseBaseMerge } from '../../base-sync-merge.js';
 import { resyncHaiveProjections } from '../../../project-state/set-aside.js';
 
 // Pre-branch base sync. Runs after the canary, before triage and the env prelude (the
@@ -36,6 +36,7 @@ interface SyncBaseDetect {
   behindBy: number;
   aheadBy: number;
   diverged: boolean;
+  openMerge?: boolean;
   // --- fields resolveMergePhase reads to merge origin/<base> INTO <base> ---
   /** The ref merged into the base (merge-resolver's "feature" side): `origin/<base>`. */
   branchName: string | null;
@@ -229,9 +230,11 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     // Detached HEAD ('HEAD') has no branch to freshen — skip the sync, let 01 cope.
     const base = currentBranch && currentBranch !== 'HEAD' ? currentBranch : null;
 
+    const repositoryId = base ? await taskRepositoryId(ctx) : null;
     const baseFields = {
       hasGit: true,
       currentBranch,
+      openMerge: repositoryId ? await hasOpenBaseMerge(ctx) : false,
       branchName: base ? `origin/${base}` : null,
       baseBranch: base,
       parentBranch: currentBranch,
@@ -249,7 +252,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       return { ...empty, ...baseFields, hasOrigin };
     }
 
-    const fetch = await fetchOrigin(ctx, base, await taskRepositoryId(ctx));
+    const fetch = await fetchOrigin(ctx, base, repositoryId);
     if (!fetch.ok) {
       return { ...empty, ...baseFields, hasOrigin: true, fetchOk: false, fetchError: fetch.error };
     }
@@ -277,7 +280,18 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     const base = detected.baseBranch;
     const fields: FormField[] = [];
 
-    if (!detected.hasOrigin) {
+    if (detected.openMerge) {
+      const problem = detected.fetchError ?? detected.compareError;
+      fields.push({
+        type: 'note',
+        id: 'openMerge',
+        label: `Merge of origin/${base} into ${base} in progress`,
+        body: offersMerge(detected)
+          ? 'Choosing Skip or typing another base aborts the open merge and discards its resolution in the checkout.'
+          : `Typing another base aborts the open merge and discards its resolution in the checkout. To finish the merge, keep this base and Retry once Haive can compare it with origin, or end it in the repository terminal.${problem ? `\n\n${problem}` : ''}`,
+        variant: 'warning',
+      });
+    } else if (!detected.hasOrigin) {
       fields.push({
         type: 'note',
         id: 'noOrigin',
@@ -348,19 +362,27 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
         required: true,
         options: [
           { value: 'merge', label: `Merge origin/${base} into ${base} (AI-assisted)` },
-          { value: 'skip', label: 'Skip — use the local branch as-is' },
+          {
+            value: 'skip',
+            label: detected.openMerge
+              ? 'Skip — abort the open merge'
+              : 'Skip — use the local branch as-is',
+          },
         ],
       });
     }
 
-    // The only real decisions are a divergence (merge vs skip) or a failed fetch the
+    // An open merge needs a choice even if the branches no longer diverge.
+    // Otherwise the only real decisions are a divergence (merge vs skip) or a failed fetch the
     // user should see; everything else (clean fast-forward, up to date, no origin) has
     // nothing to weigh, so auto-submit it — posting the base default — to keep a clean
     // sync hands-free. autoContinue still auto-answers the gated cases when it is on.
-    const autoSubmit = !(
-      detected.hasOrigin &&
-      (detected.diverged || !detected.fetchOk || Boolean(detected.compareError))
-    );
+    const autoSubmit =
+      !detected.openMerge &&
+      !(
+        detected.hasOrigin &&
+        (detected.diverged || !detected.fetchOk || Boolean(detected.compareError))
+      );
     return {
       title: 'Sync base with origin',
       description:
