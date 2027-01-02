@@ -194,7 +194,7 @@ Members (their text stays in the parent blocks): T602 item 3 (a non-recovery che
 
 ### T1082 · Parked audit bundle: push credential consent
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:02Z · in review #2017 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T588 item 12 (gate 4 can push with the detect snapshot's credential after it was cleared: `persistPushOrigin`'s early return for an existing binding runs before the snapshot-fallback checks).
 
