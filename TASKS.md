@@ -197,9 +197,11 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · 
 
 ### T1101 · Restore and Keep live database are offered when the task workspace is gone
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01 · progress 2027-01-02T04:39Z: built (page data, resolve route, step 12 check); review found step 12's merge-phase check and `13-pr-wait` still giving Restore guidance, fix round running
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · kind: fix · found: T1087 review leftover (TASKS_02, 2027-01-02), handed to TASKS_01 · progress 2027-01-02T04:52Z: PR #2036 (page data, resolve route, step 12 both phases, `13-pr-wait` and the web copy), reviewed twice, bots running
 
 The task page (`api/src/routes/tasks/index.ts` ~:1501, `pendingRestore.canKeepLive` / `canResolve`) and the workflow cleanup (`worker/.../12-worktree-cleanup.ts` `checkRestore` ~:1031) still offer Restore and Keep the live database when the task's workspace no longer exists. Consequential.
+
+Leftovers, all minor and pre-existing, left as is: the 07c Skip refusal and two similar texts (`api/src/routes/tasks/steps.ts` ~:2365, `worker/src/queues/task-queue.ts` ~:2741, `07c-ddev-reconcile.ts` ~:113) name Restore whether or not the workspace exists; cancelling with a removed tree and a named restore owed records a removal refusal and leaves the git registration for a later pass (`worktree-remove.ts` ~:142); a missing repository root reads as a removed workspace (`shared/src/fs-safe.ts`, the strict probes).
 
 ### T1100 · A refused gate 4 push shows no banner, and Retry is hidden once the task completes
 
@@ -207,7 +209,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:13Z · 
 
 A refused gate 4 push raises no banner, the task moves on to worktree cleanup, and Retry is hidden once the task completes, so the push cannot be repeated from the task page (`web/src/app/(app)/tasks/[id]/page.tsx` ~:4091-4096, ~:4746-4776). Consequential.
 
-Progress 2027-01-02T04:39Z: built and reviewed twice. A requested or preset gate 4 push that is refused now fails the step (banner and Retry), and so does an onboarding step 13 push requested by step 12; an unrequested push still completes. PR next. Leftovers filed as T1103.
+Progress 2027-01-02T04:39Z: built and reviewed twice. A requested or preset gate 4 push that is refused now fails the step (banner and Retry), and so does an onboarding step 13 push requested by step 12; an unrequested push still completes. PR #2035, bots clean, CI running. Leftovers filed as T1103.
 
 ### T1099 · Form submit and step Skip revive a failed task with no custom-tool signing-key check
 
