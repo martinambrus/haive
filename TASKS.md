@@ -178,9 +178,11 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1107 · Fix-loop gate forms show storage paths from the live diagnosis
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1088 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · PR #2037 (bots, CI) · kind: fix · found: T1088 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 The live diagnosis still carries storage paths into `fix_loop.requested` and into the oscillation and round-cap gate forms the person sees (`worker/src/queues/task-queue.ts` ~:3143, ~:3185, ~:3240, ~:3322), although T1088 scrubs the stored diagnosis. Consequential (copy a person reads). The minor T1088 fence-regex leftovers stay with T1088.
+
+Built 2027-01-02 (Codex, reviewed): `recordFixLoopRequest` and both gate builders scrub with T1088's helper; fingerprints keep the original text. Left, minor: `scrubErrorPaths` keeps a storage path inside a quoted span that starts with another absolute path, after a `:`, and inside a `file://` URL (PRE-EXISTING); `step-runner.ts` ~:6136 comment still says the live handoff uses the original (file in TASKS_02's PRs).
 
 ### T1106 · Module step role ids longer than their column are accepted at registration
 
@@ -190,14 +192,14 @@ A module step's `metadata.cliRoles[].id` has no length check at registration whi
 
 ### T1105 · Legacy worktree owners are missed by branch admission and the teardown sharer check
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1084 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · built, in review · kind: fix · found: T1084 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 1. Branch admission matches `worktree_branch` only and misses a legacy owner (`worker/src/repo/worktree-claims.ts` ~:38-49, used by `01-worktree-setup.ts` ~:528). Consequential, narrow.
 2. The teardown sharer query is column-only (`left-open-merge.ts` ~:152). A plain swap to `otherTasksAtPath` would refuse forever on old cancelled tasks with no `task.cancel_finished` event, so the legacy match needs a bound.
 
 ### T1104 · Task-end and repository cleanup remove a workspace whose editor or runner teardown failed
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · items 2-3 built, in review; item 1 is a morning question (no later pass finishes a kept worktree) · kind: fix · found: T1079 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 1. Task end only logs an editor removal failure and still removes the worktree the editor may mount (`worker/src/queues/task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595). Consequential.
 2. Repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757; `sandbox/app-runner.ts` ~:909-930 swallows its failures). Consequential.
@@ -206,7 +208,7 @@ status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · 
 
 ### T1103 · FNF[push-refusal]: preset pushes dropped without a word on a refused origin (+4)
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:39Z · waits for T1100's PR (same files) · kind: fix · found: T1100 reviews 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:39Z · item 1 built (stacked on T1100's PR), in review; item 2 invalid (no task type can preset onboarding cleanup) · kind: fix · found: T1100 reviews 2027-01-02
 
 1. A task type that presets workflow cleanup with `pushBase: true` loses it when the origin is refused: the origin-error form has no `pushBase` field, validation drops the preset, and `12-worktree-cleanup` apply (~:973) finishes with no push and no warning. PRE-EXISTING, consequential, narrow (custom task type with that preset). Direction: carry the preset intent from detect, as T1100 did for gate 4.
 2. The same for a preset `pushToOrigin` at `12-post-onboarding` (~:1174-1181), which must not fail by design (plan-canvas.md): at least warn. PRE-EXISTING, minor; check first that a task type can carry it.
