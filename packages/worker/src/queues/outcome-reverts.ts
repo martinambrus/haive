@@ -70,8 +70,9 @@ async function recentLandings(db: Database, since: Date, now: Date) {
     value: unknown,
     at: Date | null,
     branch?: string,
-    // Gate 3 caps changedPaths at 200. At the cap we cannot prove coverage.
-    paths = row.changedPaths?.length === 200 ? null : row.changedPaths,
+    // At gate 3's cap we cannot prove coverage. Reserve null for merges
+    // without a path record, where the first-parent diff is all we have.
+    paths = row.changedPaths?.length === 200 ? [] : row.changedPaths,
   ) {
     if (!at || at < since || at > now) return;
     const sha = fullCommitSha(value);
@@ -181,17 +182,18 @@ function offlineGit(cwd: string, signal: AbortSignal, limits = GIT_LIMITS) {
 type Git = ReturnType<typeof offlineGit>;
 
 async function coversTask(git: Git, { sha, paths, lastOwn }: Landing, forward: string) {
-  // A merge records the entire change against its first parent. A rebased tip
-  // can be just the KB commit, even when the forge calls it a merge.
+  // A fast-forward can land a merge of the base into the task branch.
+  // Its first-parent diff contains the base changes. A rebased tip can
+  // likewise be just the KB commit, even when the forge calls it a merge.
   const parents = (await git(['rev-list', '--parents', '-1', sha, '--']))
     .trim()
     .split(' ')
     .slice(1);
-  if (parents.length > 1) return true;
+  if (parents.length > 1 && paths === null) return true;
   if (!parents.length || !Array.isArray(paths) || !paths.length) return false;
   // Two rounds can edit exactly the same files. A rebase changes the SHA but
   // can still leave only the last round's patch at the tip.
-  if (lastOwn !== undefined) {
+  if (parents.length === 1 && lastOwn !== undefined) {
     if (!lastOwn || lastOwn === sha) return false;
     const lastPatch = await patchId(git, lastOwn, false);
     if (!lastPatch || lastPatch === forward) return false;
@@ -215,7 +217,7 @@ async function coversTask(git: Git, { sha, paths, lastOwn }: Landing, forward: s
 }
 
 async function patchId(git: Git, sha: string, reverse: boolean) {
-  // For a merge the first parent is the previous base tip. An absent parent,
+  // Compare a merge against its first parent. An absent parent,
   // empty diff or incomplete read cannot establish an inverse.
   const pair = [sha + '^1', sha];
   const diff = await git([

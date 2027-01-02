@@ -28,6 +28,7 @@ let revertedAgain: string;
 let indented: string;
 let lastOwn: string;
 let rebasedTip: string;
+let sync: string;
 
 async function checkoutAt(sha: string) {
   const local = await mkdtemp(join(tmpdir(), 'outcome-copy-'));
@@ -114,6 +115,12 @@ beforeAll(async () => {
   git('rebase', '-q', squashRevert);
   rebasedTip = git('rev-parse', 'HEAD');
   git('revert', '--no-edit', rebasedTip);
+  git('checkout', '-qb', 'sync', 'task');
+  git('merge', '-qm', 'merge base into task', 'indent');
+  sync = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'fast-forward', 'indent');
+  git('merge', '--ff-only', 'sync');
+  git('revert', '--no-edit', '-m', '1', sync);
   git('checkout', '-q', 'side');
 });
 afterAll(async () => rm(root, { force: true, recursive: true }));
@@ -369,6 +376,23 @@ it.each([
     }
   },
 );
+
+it('checks recorded paths before attributing a fast-forwarded base sync to the task', async () => {
+  const local = await checkoutAt('fast-forward');
+  try {
+    const { events, pushes, run, writes } = fixture(true, local);
+    pushes.length = 0;
+    events.length = 1;
+    const task = events[0]!;
+    task.payload.landedSha = sync;
+    task.changedPaths = ['code'];
+    events.push({ ...task, taskId: 'covered', changedPaths: ['base'] });
+    await run();
+    expect([...writes.values()].map((row) => row.taskId)).toEqual(['covered']);
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
 
 it('does not publish a revert when the last matching patch reapplies the change', async () => {
   const local = await checkoutAt(reapplied);
