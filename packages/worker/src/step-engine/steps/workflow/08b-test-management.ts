@@ -1431,10 +1431,10 @@ export const testManagementStep: StepDefinition<TestManagementDetect, TestManage
   },
 
   llm: {
-    prepare: async ({ ctx, detected }) => {
+    prepare: async ({ ctx, detected, iteration }) => {
       const d = detected as TestManagementDetect;
       await hydrateNoSpecBrief(ctx, d);
-      d.recentFlaky = await recentFlakyTests(ctx);
+      d.recentFlaky = await recentFlakyTests(ctx, iteration);
     },
     requiredCapabilities: ['tool_use', 'file_write'],
     timeoutMs: 30 * 60 * 1000,

@@ -23,10 +23,22 @@ function shortName(name: string, chars: number): string {
  * therefore also removes the observation from future prompts. */
 export async function recentFlakyTests(
   ctx: StepContext,
+  iteration: number | undefined,
   limits = FLAKY_HISTORY_LIMITS,
 ): Promise<string[]> {
   const { tasks, taskSteps: step } = schema;
   try {
+    // The runner can omit the iteration during preparation. Its persisted
+    // counter tells us whether this prompt will actually use the history.
+    const pass =
+      iteration ??
+      (
+        await ctx.db.query.taskSteps.findFirst({
+          where: eq(step.id, ctx.taskStepId),
+          columns: { iterationCount: true },
+        })
+      )?.iterationCount;
+    if (!pass) return [];
     const current = await ctx.db.query.tasks.findFirst({
       where: eq(tasks.id, ctx.taskId),
       columns: { repositoryId: true, createdAt: true },

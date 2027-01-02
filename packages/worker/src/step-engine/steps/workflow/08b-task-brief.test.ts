@@ -119,6 +119,31 @@ describe('08b: the task brief when a replayed payload has no spec', () => {
   });
 });
 
+it.each([0, undefined])(
+  'skips repository history on pass zero (iteration %s)',
+  async (iteration) => {
+    const findFirst = vi.fn(async () => null);
+    const ctx = {
+      db: {
+        query: {
+          tasks: { findFirst },
+          taskSteps: { findFirst: async () => ({ iterationCount: 0 }) },
+        },
+      },
+      taskId: TASK,
+      taskStepId: 'step',
+      logger: { warn: vi.fn() },
+    };
+    await testManagementStep.llm!.prepare!({
+      ctx,
+      iteration,
+      detected: { spec: 'Approved' },
+      formValues: {},
+    } as never);
+    expect(findFirst).not.toHaveBeenCalled();
+  },
+);
+
 it('includes only recent flaky cases from earlier tasks in this repository, bounded and fenced in the fix prompt', async () => {
   const { UNTRUSTED_OPEN, UNTRUSTED_CLOSE } = await import('../_untrusted-repo.js');
   const fake = createFakeDb({ tasks: schema.tasks, taskSteps: schema.taskSteps });
@@ -175,7 +200,15 @@ it('includes only recent flaky cases from earlier tasks in this repository, boun
     testDirs: [],
     implementationFiles: { files: [], total: 0, truncated: false },
   };
-  const ctx = { db: fake.db, taskId: TASK, logger: { warn: vi.fn() } };
+  const taskStepId = 'aaaaaaaa-0000-4000-8000-000000000022';
+  fake.insert(schema.taskSteps, {
+    id: taskStepId,
+    taskId: TASK,
+    stepId: '08b-test-management',
+    round: 0,
+    iterationCount: 1,
+  });
+  const ctx = { db: fake.db, taskId: TASK, taskStepId, logger: { warn: vi.fn() } };
   await testManagementStep.llm!.prepare!({ ctx, detected, formValues: {} } as never);
   const fix = testManagementStep.loop!.buildIterationPrompt!({
     detected,

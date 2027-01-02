@@ -34,7 +34,7 @@ it('keeps the path and title within 80 characters on read and on replay', async 
   const id = 'packages/' + 'a'.repeat(100) + ' > handles a refund';
   step(task(2), id, 1);
   expect(FLAKY_HISTORY_LIMITS.chars).toBe(80);
-  const names = await recentFlakyTests(ctx);
+  const names = await recentFlakyTests(ctx, 1);
   expect(names[0]).toHaveLength(80);
   expect(names[0]).toMatch(/^packages\/a+…a+ > handles a refund$/);
   expect(flakyTestsContext([id])).toContain(names[0]!);
@@ -46,7 +46,7 @@ it('drops an expired check with room for more names', async () => {
   const prior = task(33);
   step(prior, 'expired', 31);
   step(prior, 'recent', 29, 1);
-  expect(await recentFlakyTests(ctx)).toEqual(['recent']);
+  expect(await recentFlakyTests(ctx, 1)).toEqual(['recent']);
 });
 
 it('limits the earlier tasks before looking up checks', async () => {
@@ -54,7 +54,7 @@ it('limits the earlier tasks before looking up checks', async () => {
   const { ctx, task, step } = history();
   step(task(4), 'older task', 1);
   step(task(3), 'newer task', 2);
-  expect(await recentFlakyTests(ctx, { ...FLAKY_HISTORY_LIMITS, tasks: 1 })).toEqual([
+  expect(await recentFlakyTests(ctx, 1, { ...FLAKY_HISTORY_LIMITS, tasks: 1 })).toEqual([
     'newer task',
   ]);
 });
@@ -65,7 +65,7 @@ it('limits the latest completed rows before collecting names', async () => {
   const prior = task(3);
   step(prior, 'older check', 2);
   step(prior, 'newer check', 1, 1);
-  expect(await recentFlakyTests(ctx, { ...FLAKY_HISTORY_LIMITS, steps: 1 })).toEqual([
+  expect(await recentFlakyTests(ctx, 1, { ...FLAKY_HISTORY_LIMITS, steps: 1 })).toEqual([
     'newer check',
   ]);
 });
