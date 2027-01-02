@@ -232,9 +232,11 @@ Leftovers: the differential-test half of P5 is not buildable as a prompt change 
 
 ### T1118 · self-improvement-memory P2: CLI and model in learning provenance
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T08:39Z · building · kind: feature · found: owner approval 2027-01-02 lifted the P3-trigger gate (`docs/plans/self-improvement-memory-lessons.md` P2)
+status: done 2027-01-02, merged #2049 8cea54808 10:58:03Z (install: `pnpm docker libs`, then restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: feature · found: owner approval 2027-01-02 lifted the P3-trigger gate (`docs/plans/self-improvement-memory-lessons.md` P2)
 
 Add the CLI family and model of the writing invocation to the P1.2 provenance stamp on step 11 learnings (`docs/architecture/learning-reconcile.md`, "Learning provenance"), so a person and any later consolidation can weigh a learning written under another model.
+
+Leftovers: none filed. Older learnings keep their unstamped provenance (read as unknown); P8's provenance fields and occurrence bar are T1122.
 
 ### T1119 · verification-lessons P4: rerun a failing test once to classify it as flaky, and the no-retry rule
 
