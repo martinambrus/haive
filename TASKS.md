@@ -178,7 +178,7 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1127 · FNF[flaky-rerun-followups]: filtered rerun leftovers after T1119 (+3)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:55Z · building · kind: fix · found: T1119 reviews 2027-01-02 · priority: P3
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:55Z · in review #2057 · kind: fix · found: T1119 reviews 2027-01-02 · priority: P3
 
 1. Symfony PHPUnit bridge (Drupal): a deprecation threshold can fail the run while the `Tests:` line shows one failure and no `Deprecations:`; a one-test rerun then passes and reads as `flaky` (`_test-rerun.ts` `otherFailure`). Refuse the bridge's deprecation-notice report too. Unverified (bridge not installed here). Consequential if real.
 2. The `Deprecations:`/`Notices:` marker also matches `PHPUnit Deprecations:`, so a PHPUnit 11 project with any such deprecation can never be classified flaky. Fails safe. Minor.
