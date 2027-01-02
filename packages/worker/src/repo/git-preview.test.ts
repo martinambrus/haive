@@ -1,9 +1,15 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import * as safeFs from '@haive/shared/fs-safe';
-import { git, identity, repoFixture } from '../../test/support/nested-repo.js';
+import { gitTemplate } from '../../test/support/git-template.js';
+import { git, identity, seedRepo } from '../../test/support/nested-repo.js';
 import * as gitExec from './git-exec.js';
 import { ToolOutputError } from '../tool-output-error.js';
-import { GitPreviewHiddenEntriesError, commitGitPreview, gitPreview } from './git-preview.js';
+import {
+  GitPreviewHiddenEntriesError,
+  commitGitPreview,
+  gitPreview,
+  refreshGitPreviewIndex,
+} from './git-preview.js';
 import { buildCommitDiffArtifact } from '../step-engine/steps/workflow/_commit-diff.js';
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -11,10 +17,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
+
+const template = gitTemplate(seedRepo);
 async function setup() {
-  const fixture = await repoFixture();
-  cleanups.push(fixture.cleanup);
-  return fixture.repo;
+  return (await template.copy()).dir;
 }
 
 it('keeps an ignored file removed from the index out of the pinned tree', async () => {
@@ -263,4 +269,113 @@ it('commits from a detached checkout and refuses once a branch is checked out', 
     /branch changed since the commit preview/,
   );
   expect((await git(repo, ['rev-parse', 'attached'])).trim()).toBe(second.head);
+});
+
+it('refreshes only parent entries beside a staged removal, another version and a conflict', async () => {
+  const repo = await setup();
+  const files = ['removed', 'partial', 'conflict'];
+  for (const file of files) await safeFs.writeFileNoFollow(repo, file, 'parent\n');
+  await git(repo, ['add', '-A']);
+  await git(repo, ['commit', '-qm', 'seed reviewed paths']);
+  for (const file of [...files, 'a.txt']) await safeFs.writeFileNoFollow(repo, file, 'reviewed\n');
+  const preview = await gitPreview(repo);
+  await commitGitPreview(repo, preview, 'reviewed edits', identity);
+
+  await git(repo, ['reset', '--quiet', preview.head, '--', 'a.txt']);
+  await git(repo, ['rm', '--cached', 'removed']);
+  await safeFs.writeFileNoFollow(repo, 'partial', 'personal staged version\n');
+  await git(repo, ['add', 'partial']);
+  await safeFs.writeFileNoFollow(repo, 'partial', 'reviewed\n');
+  // Unmerged entries can survive without an operation marker, for example after a stash conflict.
+  const parent = (await git(repo, ['rev-parse', 'HEAD^:conflict'])).trim();
+  const tip = (await git(repo, ['rev-parse', 'HEAD:conflict'])).trim();
+  await git(repo, ['update-index', '--force-remove', 'conflict']);
+  const stages = `100644 ${parent} 2\tconflict\n100644 ${tip} 3\tconflict\n`;
+  const result = await gitExec.gitRun(repo, ['update-index', '--index-info'], undefined, {
+    input: Buffer.from(stages),
+  });
+  expect(result.code).toBe(0);
+  expect(await git(repo, ['ls-files', '-u'])).toBe(stages);
+  const staged = await git(repo, ['ls-files', '-s', '--', ...files]);
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
+  expect(await git(repo, ['ls-files', '-s', '--', ...files])).toBe(staged);
+});
+
+it('keeps a staged file whose path the reviewed commit turned into a directory', async () => {
+  const repo = await setup();
+  await safeFs.writeFileNoFollow(repo, 'd', 'parent\n');
+  await git(repo, ['add', 'd']);
+  await git(repo, ['commit', '-qm', 'seed a file']);
+  await git(repo, ['rm', '-q', 'd']);
+  await safeFs.ensureDirNoFollow(repo, 'd');
+  await safeFs.writeFileNoFollow(repo, 'd/x', 'reviewed child\n');
+  const preview = await gitPreview(repo);
+  expect(preview.paths).toEqual(expect.arrayContaining(['d', 'd/x']));
+  await commitGitPreview(repo, preview, 'file to directory', identity);
+  // The index refresh failed, then the person staged their own version of the file.
+  await git(repo, ['reset', '--quiet', preview.head, '--', 'd', 'd/x']);
+  const blob = await gitExec.gitRun(repo, ['hash-object', '-w', '--stdin'], undefined, {
+    input: Buffer.from('personal staged version\n'),
+  });
+  expect(blob.code).toBe(0);
+  await git(repo, ['update-index', '--cacheinfo', `100644,${blob.stdout.trim()},d`]);
+  const staged = await git(repo, ['ls-files', '-s']);
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['ls-files', '-s'])).toBe(staged);
+  expect(await git(repo, ['show', ':d'])).toBe('personal staged version\n');
+});
+
+async function landNewChildWithLockedIndex(repo: string, dir: string) {
+  const child = `${dir}/x`;
+  await safeFs.writeFileNoFollow(repo, child, 'reviewed child\n', { createParents: true });
+  const preview = await gitPreview(repo);
+  expect(preview.paths).toEqual([child]);
+  await safeFs.writeFileNoFollow(repo, '.git/index.lock', 'held');
+  await expect(commitGitPreview(repo, preview, 'add child', identity)).rejects.toThrow(
+    /index could not be refreshed/,
+  );
+  await safeFs.removeNoFollow(repo, '.git/index.lock');
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  return { preview, head };
+}
+
+it('keeps a staged ancestor absent from the preview and its parent', async () => {
+  const repo = await setup();
+  const { preview, head } = await landNewChildWithLockedIndex(repo, 'd');
+  await safeFs.removeNoFollow(repo, 'd', { recursive: true });
+  await safeFs.writeFileNoFollow(repo, 'd', 'personal staged version\n');
+  await git(repo, ['add', '--', 'd']);
+  const staged = await git(repo, ['ls-files', '-s']);
+  expect(staged).toContain('\td\n');
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['ls-files', '-s'])).toBe(staged);
+});
+
+it('refreshes a reviewed child beside an unrelated staged sibling', async () => {
+  const repo = await setup();
+  const { preview, head } = await landNewChildWithLockedIndex(repo, 'dir');
+  await safeFs.writeFileNoFollow(repo, 'dir/other', 'personal staged version\n');
+  await git(repo, ['add', '--', 'dir/other']);
+  const staged = await git(repo, ['ls-files', '-s', '--', 'dir/other']);
+  await refreshGitPreviewIndex(repo, preview, head);
+  expect(await git(repo, ['show', ':dir/x'])).toBe('reviewed child\n');
+  expect(await git(repo, ['ls-files', '-s', '--', 'dir/other'])).toBe(staged);
+});
+
+it('refuses to refresh the reviewed index during an open merge', async () => {
+  const repo = await setup();
+  await safeFs.writeFileNoFollow(repo, 'a.txt', 'reviewed\n');
+  const preview = await gitPreview(repo);
+  await commitGitPreview(repo, preview, 'reviewed edit', identity);
+  await git(repo, ['reset', '--quiet', preview.head, '--', 'a.txt']);
+  await safeFs.writeFileNoFollow(repo, '.git/MERGE_HEAD', preview.head + '\n');
+  const index = await git(repo, ['ls-files', '-s']);
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  await expect(refreshGitPreviewIndex(repo, preview, head)).rejects.toThrow(
+    /finish or abort the open merge/i,
+  );
+  expect(await git(repo, ['ls-files', '-s'])).toBe(index);
 });

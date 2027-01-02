@@ -201,6 +201,7 @@ export async function commitGitPreview(
   preview: GitPreview,
   message: string,
   identity: Record<string, string>,
+  beforeMove?: (commit: string) => Promise<void>,
 ): Promise<boolean> {
   if (!preview.paths.length) return false;
   // `commit-tree` and `update-ref` run no git check of their own, so an operation is refused here.
@@ -217,6 +218,9 @@ export async function commitGitPreview(
   );
   if (made.code !== 0)
     throw new ToolOutputError(`git preview commit failed: ${made.stderr || made.stdout}`);
+  const commit = made.stdout.trim();
+  // A worker can die as soon as the ref moves, before it can record the result.
+  await beforeMove?.(commit);
   // Git has no atomic HEAD + named-ref CAS. The parent CAS protects the previewed branch;
   // the second HEAD check below stops an intervening switch from resetting the new index.
   await assertGitPreviewBranch(cwd, preview);
@@ -226,7 +230,7 @@ export async function commitGitPreview(
     '-m',
     `commit: ${subject}`,
     preview.ref,
-    made.stdout.trim(),
+    commit,
     preview.head,
   ]);
   if (moved.code !== 0) {
@@ -242,19 +246,78 @@ export async function commitGitPreview(
       `git update-ref failed: ${moved.stderr || moved.stdout || `exit ${moved.code}`}`,
     );
   }
-  // Path reset also accepts a deleted source absent from both the tree and the index
-  // (a staged rename). Restore rejects that source after the commit already landed.
+  await refreshGitPreviewIndex(cwd, preview, commit);
+  return true;
+}
+
+/** Retry can find the commit even when the original index reset failed. */
+export async function refreshGitPreviewIndex(
+  cwd: string,
+  preview: GitPreview,
+  expectedTip: string,
+): Promise<void> {
+  // An empty path list would select the whole-index form of reset.
+  if (!preview.paths.length) return;
+  // Only entries still at the parent can be stale. Comparing against disk would lose
+  // a staged removal, a partially staged edit or an unresolved conflict on Retry.
+  // A pathspec for d/x misses a newly staged file d. Start at the top-level names so
+  // the comparison sees every ancestor, even when the parent had no entry there.
+  const roots = new Set(preview.paths.map((p) => p.split('/', 1)[0]!));
+  const changed = await gitRun(
+    cwd,
+    [
+      'diff-index',
+      '--cached',
+      '--name-only',
+      '--no-renames',
+      '--ignore-submodules=none',
+      '-z',
+      preview.head,
+      '--',
+      ...Array.from(roots, (p) => `:(top,literal)${p}`),
+    ],
+    undefined,
+    { maxBuffer: GIT_MAX_BUFFER },
+  );
+  const failure = 'The reviewed commit landed, but its index could not be refreshed';
+  if (changed.code !== 0)
+    throw new ToolOutputError(`${failure}: ${changed.stderr || changed.stdout}`);
+  // Even a literal reset path can select a directory after a file/directory swap.
+  const entries = new Set(changed.stdout.split('\0').filter(Boolean));
+  const moved = new Set<string>();
+  for (const entry of entries) {
+    for (let p = entry; p && p !== '.'; p = path.posix.dirname(p)) moved.add(p);
+  }
+  // Resetting a path below a changed entry would make git drop that entry to make room, as
+  // when the commit turned file `d` into `d/x` and the person then staged their own `d`.
+  // Only an exact entry blocks its children. A staged sibling also puts the directory
+  // in moved, but does not occupy that directory's name in the index.
+  const belowChanged = (p: string) => {
+    for (let a = path.posix.dirname(p); a && a !== '.'; a = path.posix.dirname(a))
+      if (entries.has(a)) return true;
+    return false;
+  };
+  const pending = preview.paths.filter((p) => !moved.has(p) && !belowChanged(p));
+  if (pending.length) {
+    const open = await openGitOperation(cwd);
+    if (open !== null)
+      throw new Error(
+        `The reviewed commit landed. Finish or abort the open ${gitOperationWord(open)} before refreshing its index.`,
+      );
+  }
+  // A branch can advance while we check the operation state and the index.
+  const tip = await gitRun(cwd, ['rev-parse', '--verify', 'HEAD']);
   await assertGitPreviewBranch(cwd, preview, true);
+  if (tip.code !== 0) throw new ToolOutputError(`${failure}: ${tip.stderr || tip.stdout}`);
+  if (tip.stdout.trim() !== expectedTip) throw new Error(`${failure} because HEAD changed.`);
+  if (!pending.length) return;
   const restore = await gitRun(cwd, [
     'reset',
     '--quiet',
     preview.tree,
     '--',
-    ...preview.paths.map((p) => `:(top,literal)${p}`),
+    ...pending.map((p) => `:(top,literal)${p}`),
   ]);
   if (restore.code !== 0)
-    throw new ToolOutputError(
-      `The reviewed commit landed, but its index could not be refreshed: ${restore.stderr || restore.stdout}`,
-    );
-  return true;
+    throw new ToolOutputError(`${failure}: ${restore.stderr || restore.stdout}`);
 }

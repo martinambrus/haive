@@ -247,12 +247,35 @@ preview cannot be built in full (a diff read failed, or more than 500 changed fi
 hidden and the form says why: an oversized session is committed from the terminal, and Finish still
 works without committing. Its commit refuses while a merge, rebase, cherry-pick or revert is open in
 the checkout ("Finish or abort the open rebase before committing session edits."), since
-`commit-tree` and `update-ref` run no check of their own. A Retry after a later failure (a failed
-put-back or push) recognises the commit it already made by structure, not by message: HEAD whose
-parent is the preview's parent and whose tree is the pinned tree, or the exact put-back commit
-recorded on top of it. It then skips the commit and goes straight to put-back and push, keeping
-`committed: true` and the original commit. A foreign commit, a branch change or an edit to a reviewed
-path still reopens the form. Its gitlink check judges the pinned tree, not the live index: the
+`commit-tree` and `update-ref` run no check of their own. Before the ref move, the worker saves a
+`step.app_session_commit` event with the ref, parent, tree, commit SHA and reviewed paths.
+An event write failure stops the move. A failed ref move can leave an event, so the event
+alone never proves that a commit landed.
+
+Step Retry, task Retry and worker recovery can clear the preview and answers. Before building
+another preview, detect reads this step's 20 newest such events, newest first, and takes the
+first that matches the checked-out ref and HEAD (a failed attempt leaves an event of its own).
+HEAD must be the exact commit with the recorded parent and tree, or the exact projection
+put-back recorded directly above it. A match finishes any pending index refresh and shows the original
+commit SHA in a note field. The note keeps the form parked under auto-continue even when
+there is no origin and therefore no Push field. The recovered form offers Commit only when the
+fresh preview has changed paths; a ticked Commit saves the displayed edits on top of the landed
+commit. If the preview was empty when the form was built and the worktree gained edits since,
+Finish reopens the form with them. With Commit unticked and nothing new, Finish rechecks the
+match and records `committed: true` with the recovered SHA.
+Selecting Push again resumes any unfinished put-back before pushing. A push failure remains
+a best-effort note. With the original form still present, apply also recognises a landed
+preview by parent and tree and rechecks the reviewed bytes.
+
+A successful refresh marks the session event `indexRefreshed` for that commit. Later retries
+skip the refresh, since a staged revert or removal of an added file also matches the parent.
+An unmarked event still needs the check, including after a crash between Git and the event update.
+The refresh refuses an open Git operation only when there are entries to reset. It resets
+only reviewed paths whose index entries still match the parent (`diff-index --cached`),
+preserving other staged versions, removals, conflicts and projections. It rechecks the tip
+and branch before the reset. A failed refresh fails the step even during detection.
+A different branch or foreign tip gets a fresh preview.
+Its gitlink check judges the pinned tree, not the live index: the
 scratch index is filled from `preview.tree`, only gitlinks it adds or changes against the preview's
 parent are judged, and `.gitmodules` is read from that same tree, so a registration staged after the
 preview does not count. Before the ref compare-and-swap, before the index reset, and on that Retry

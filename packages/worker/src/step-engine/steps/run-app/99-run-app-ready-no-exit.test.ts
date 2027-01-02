@@ -33,7 +33,12 @@ const warn = vi.fn();
 const ctx = {
   taskId: 'task-1',
   workspacePath: '/repos/u/r',
-  db: { query: { tasks: { findFirst: vi.fn(async () => ({ exposeDbPort: false })) } } },
+  db: {
+    query: {
+      taskEvents: { findMany: async () => [] },
+      tasks: { findFirst: vi.fn(async () => ({ exposeDbPort: false })) },
+    },
+  },
   logger: { info: vi.fn(), warn },
 } as never;
 
@@ -179,6 +184,7 @@ describe('run-app ready gate apply when a push is asked for', () => {
   function mkApplyCtx() {
     let warningMessage: string | null = null;
     const db = {
+      insert: () => ({ values: async () => {} }),
       query: {
         tasks: { findFirst: async () => ({ repositoryId: null }) },
         users: { findFirst: async () => ({ role: 'admin' }) },

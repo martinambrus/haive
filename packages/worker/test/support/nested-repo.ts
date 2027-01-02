@@ -1,6 +1,7 @@
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { schema } from '@haive/database';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
@@ -18,22 +19,29 @@ export async function git(repo: string, args: string[]): Promise<string> {
   return (await gitExec(args, { cwd: repo, env: identity })).stdout;
 }
 
-export async function repoFixture() {
-  const repo = await mkdtemp(path.join(tmpdir(), 'nested-repo-'));
+export async function seedRepo(repo: string) {
+  // gitExec disables automatic maintenance so no detached job races the template copy.
   await git(repo, ['init', '-q', '-b', 'main']);
   await writeFileNoFollow(repo, '.git/info/exclude', '.haive/\n');
   await writeFileNoFollow(repo, 'a.txt', 'before\n');
   await git(repo, ['add', '-A']);
   await git(repo, ['commit', '-q', '-m', 'seed']);
+}
+
+export async function repoFixture() {
+  const repo = await mkdtemp(path.join(tmpdir(), 'nested-repo-'));
+  await seedRepo(repo);
   return {
     repo,
     cleanup: () => removeNoFollow(tmpdir(), path.basename(repo), { recursive: true }),
   };
 }
 
-/** With `baseBranch`, the worktree-setup read answers a row recording it. */
-export function gateContext(repo: string, baseBranch?: string): StepContext {
+/** A null base simulates a worktree created before setup recorded its base branch. */
+export function gateContext(repo: string, baseBranch?: string | null): StepContext {
+  const output = baseBranch === null ? { worktreePath: repo } : { worktreePath: repo, baseBranch };
   const dialect = new PgDialect();
+  const events: (typeof schema.taskEvents.$inferInsert)[] = [];
   let asked: unknown[] = [];
   const chain: Record<string, unknown> = {};
   Object.assign(chain, {
@@ -45,10 +53,11 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
     },
     orderBy: () => chain,
     limit: async () =>
-      baseBranch && asked.includes('01-worktree-setup')
-        ? [{ output: { worktreePath: repo, baseBranch } }]
-        : [],
-    then: (resolve: (v: unknown) => unknown) => Promise.resolve([]).then(resolve),
+      baseBranch !== undefined && asked.includes('01-worktree-setup') ? [{ output }] : [],
+    then: (resolve: (v: unknown) => unknown) =>
+      Promise.resolve(
+        events.filter((e) => asked.includes(e.taskId) && asked.includes(e.eventType)),
+      ).then(resolve),
   });
   return {
     repoPath: repo,
@@ -60,11 +69,41 @@ export function gateContext(repo: string, baseBranch?: string): StepContext {
     throwIfCancelled() {},
     db: {
       select: () => chain,
+      insert: (table: unknown) => ({
+        values: async (event: typeof schema.taskEvents.$inferInsert) => {
+          if (table === schema.taskEvents) events.push(structuredClone(event));
+        },
+      }),
       query: {
+        taskEvents: {
+          findMany: async ({ where, limit }: { where: SQL; limit: number }) => {
+            const { params } = dialect.sqlToQuery(where);
+            return events
+              .filter((e) => [e.taskId, e.taskStepId, e.eventType].every((v) => params.includes(v)))
+              .reverse()
+              .slice(0, limit);
+          },
+        },
         tasks: { findFirst: async () => ({ repositoryId: null, changedPaths: [] }) },
         users: { findFirst: async () => undefined },
       },
-      update: () => ({ set: () => ({ where: async () => undefined }) }),
+      update: (table: unknown) => ({
+        set: (patch: { payload: SQL }) => ({
+          where: async (where: SQL) => {
+            if (table !== schema.taskEvents) return;
+            const { params } = dialect.sqlToQuery(where);
+            const delta = JSON.parse(dialect.sqlToQuery(patch.payload).params[0] as string);
+            for (const e of events) {
+              if (
+                [e.taskId, e.taskStepId, e.eventType, e.payload?.commit].every((v) =>
+                  params.includes(v),
+                )
+              )
+                e.payload = { ...e.payload, ...delta };
+            }
+          },
+        }),
+      }),
     },
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   } as unknown as StepContext;

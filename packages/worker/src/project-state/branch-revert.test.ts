@@ -17,6 +17,10 @@ import type { StepContext } from '../step-engine/step-definition.js';
 import { killGit } from '../../test/support/kill-git.js';
 import { applyWarningPatch } from '../../test/support/step-warning-patch.js';
 
+vi.mock('../step-engine/steps/workflow/_app-runtime.js', () => ({
+  ensureAppServing: async () => ({ mode: 'none', url: null }),
+}));
+
 const handBack = vi.hoisted(() => ({ calls: [] as unknown[][], failOnce: false }));
 vi.mock('../step-engine/git-merge.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../step-engine/git-merge.js')>();
@@ -138,7 +142,7 @@ async function fixture(
 }
 
 /** The slice of the database a step that puts files back and warns about it reaches. */
-function stubDb() {
+function stubDb(worktreePath?: string) {
   const events: { eventType: string; payload: unknown }[] = [];
   let warning: string | null = null;
   const transaction = {
@@ -156,6 +160,15 @@ function stubDb() {
   const db = {
     transaction: async <T>(fn: (tx: typeof transaction) => Promise<T>) => fn(transaction),
     query: {
+      taskEvents: {
+        findMany: async ({ where, limit }: { where: SQL; limit: number }) => {
+          const { params } = new PgDialect().sqlToQuery(where);
+          return events
+            .filter((e) => params.includes(e.eventType))
+            .reverse()
+            .slice(0, limit);
+        },
+      },
       users: {
         findFirst: async (): Promise<
           { role?: string; gitName?: string; gitEmail?: string } | undefined
@@ -182,14 +195,15 @@ function stubDb() {
       },
     }),
     update: (table: unknown) => ({
-      set: (patch: { warningMessage?: unknown }) => ({
+      set: (patch: { warningMessage?: unknown; payload?: SQL }) => ({
         where: (cond: SQL) => {
           if (table === schema.taskEvents) {
             const { params } = new PgDialect().sqlToQuery(cond);
             for (const e of events) {
               const { commit } = e.payload as { commit?: unknown };
-              if (e.eventType === PUT_BACK_EVENT && params.includes(commit)) {
-                e.payload = { ...(e.payload as object), synced: true };
+              if (params.includes(e.eventType) && params.includes(commit)) {
+                const delta = new PgDialect().sqlToQuery(patch.payload!).params[0] as string;
+                e.payload = { ...(e.payload as object), ...JSON.parse(delta) };
               }
             }
             return Promise.resolve();
@@ -206,17 +220,26 @@ function stubDb() {
     }),
     select: () => ({
       from: (table: unknown) => ({
-        where: () =>
-          table === schema.repositories
-            ? Promise.resolve([
-                { remoteUrl: 'https://example.test/bound.git', credentialsSecretId: null },
-              ])
-            : {
-                orderBy: async () =>
-                  events
-                    .filter((e) => e.eventType === PUT_BACK_EVENT)
-                    .map((e) => ({ payload: e.payload })),
-              },
+        where: (cond: SQL) =>
+          table === schema.taskSteps
+            ? {
+                orderBy: () => ({
+                  limit: async () =>
+                    new PgDialect().sqlToQuery(cond).params.includes('01-worktree-setup')
+                      ? [{ output: { worktreePath, baseBranch: 'main' } }]
+                      : [],
+                }),
+              }
+            : table === schema.repositories
+              ? Promise.resolve([
+                  { remoteUrl: 'https://example.test/bound.git', credentialsSecretId: null },
+                ])
+              : {
+                  orderBy: async () =>
+                    events
+                      .filter((e) => e.eventType === PUT_BACK_EVENT)
+                      .map((e) => ({ payload: e.payload })),
+                },
       }),
     }),
   };
@@ -373,7 +396,7 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
       const { parent, wt, bare, forked } = await fixture();
       await commit(wt, { ...stateFiles(BY_AGENT), 'feature.txt': 'feature\n' }, 'feature work');
       await write(wt, { 'session.txt': 'session\n' });
-      const h = stubDb();
+      const h = stubDb(wt);
       const args = {
         detected: {
           mode: 'none',
@@ -419,8 +442,21 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
         expect(await git(bare, ['branch', '--list', 'feature/x'])).toBe('');
         return;
       }
-      // A fresh context and the persisted preview suffice after a worker restart.
-      const out = await runAppReadyStep.apply(stepCtx(parent, h.db), args as never);
+      // Ordinary Retry clears both the preview and the answers. Ask to push on the new form.
+      const ctx = stepCtx(parent, h.db);
+      const detected = await runAppReadyStep.detect!(ctx);
+      const form = runAppReadyStep.form!(ctx, detected)!;
+      expect(form.fields.map((field) => field.id)).not.toContain('commit');
+      expect(form.fields.map((field) => field.id)).toContain('push');
+      expect(form.fields).toContainEqual(
+        expect.objectContaining({ type: 'note', body: expect.stringContaining(landed) }),
+      );
+      const out = await runAppReadyStep.apply(ctx, {
+        detected,
+        formValues: { push: true },
+        iteration: 0,
+        previousIterations: [],
+      });
       expect(out).toMatchObject({ committed: true, commitSha: landed, pushed: true });
       expect(handBack.calls).toHaveLength(2);
       expect(await at(bare, 'feature/x', 'session.txt')).toBe('session\n');
@@ -434,6 +470,7 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
     const originalState = await at(parent, 'HEAD', GLOBS);
     await write(parent, { ...stateFiles(BY_AGENT), 'session.txt': 'session\n' });
     const h = stubDb();
+    const preview = await gitPreview(parent);
     const out = await runAppReadyStep.apply(stepCtx(parent, h.db), {
       detected: {
         mode: 'none',
@@ -449,14 +486,21 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
         diffArtifactPath: null,
         changedFileCount: 1,
         baseBranch: null,
-        commitPreview: await gitPreview(parent),
+        commitPreview: preview,
       },
       formValues: { commit: true, commitMessage: 'session edits', push: true },
       iteration: 0,
       previousIterations: [],
     } as never);
     expect(out).toMatchObject({ committed: true, pushed: true });
-    expect(h.events).toEqual([]);
+    expect(h.events).toEqual([
+      {
+        taskId: 'task-1',
+        taskStepId: 'ts-1',
+        eventType: 'step.app_session_commit',
+        payload: { ...preview, commit: await revOf(parent), indexRefreshed: true },
+      },
+    ]);
     expect(await at(bare, 'main', 'session.txt')).toBe('session\n');
     expect(await at(bare, 'main', GLOBS)).toBe(originalState);
     expect(await readFile(path.join(parent, GLOBS), 'utf8')).toBe(stateFiles(BY_AGENT)[GLOBS]);

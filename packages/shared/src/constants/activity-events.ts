@@ -39,6 +39,7 @@ export const OPTIONAL_CALL_UNAVAILABLE_EVENT = 'step.optional_call_unavailable';
  * (the gate rows show them to people). */
 export const HIDDEN_ACTIVITY_EVENT_TYPES: readonly string[] = [
   'step.cleanup_defaults',
+  'step.app_session_commit',
   'step.ai_fix_consumed',
   OPTIONAL_CALL_UNAVAILABLE_EVENT,
   'learning.reconciled',
