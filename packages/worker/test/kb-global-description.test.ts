@@ -15,6 +15,7 @@ vi.mock('../src/step-engine/steps/_global-kb-promote.js', async (importOriginal)
 });
 
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
+import { knowledgeQaResolveStep } from '../src/step-engine/steps/onboarding/09_2-qa-resolve.js';
 import * as scan from '../src/step-engine/steps/onboarding/_kb-scan-reads.js';
 import * as fsSafe from '@haive/shared/fs-safe';
 
@@ -244,7 +245,9 @@ describe('08 global entries and descriptions', () => {
       expect(out.written).toHaveLength(1);
       expect(await readFile(path.join(kb, 'ARCHITECTURE.md'), 'utf8')).toContain('First');
       expect.soft(out.degradedNote).toMatch(/not saved.*old\.md.*another update/i);
-      expect(await readFile(path.join(repo, bodyPath), 'utf8')).toBe(body);
+      expect(
+        await readFile(path.join(keptDirectory(out.degradedNote), path.basename(bodyPath)), 'utf8'),
+      ).toBe(body);
     },
   );
 
@@ -476,7 +479,9 @@ describe('08 global entries and descriptions', () => {
       if (update) expect(out.degradedNote).toMatch(/write failed.*EIO/i);
       expect(out.degradedNote).not.toContain('private storage path');
       expect(await readFile(path.join(kb, 'local.md'), 'utf8')).toBe('# Original');
-      expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('New text.');
+      expect(
+        await readFile(path.join(keptDirectory(out.degradedNote), path.basename(bodyPath)), 'utf8'),
+      ).toContain('New text.');
     },
   );
 
@@ -486,6 +491,41 @@ describe('08 global entries and descriptions', () => {
     await writeFile(path.join(repo, bodyPath), '## Rule\n\nKeep this draft.\n');
     return { ...local, id, sections: undefined, bodyPath };
   }
+
+  function keptDirectory(note?: string) {
+    const dir = note?.match(/(\.haive\/kb-kept\/[^\x60\s]+)/)?.[1];
+    expect(dir).toBeDefined();
+    return path.join(repo, dir!);
+  }
+
+  it('keeps unsaved drafts across 09_2 and 08 dispatches and repeated attempts', async () => {
+    const keep = async () => {
+      const topic = await stagedTopic('INDEX');
+      const out = await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+      return keptDirectory(out.degradedNote);
+    };
+    const first = await keep();
+    for (const step of [knowledgeQaResolveStep, knowledgeAcquisitionStep]) {
+      await step.llm!.prepareWorkspace!({ ctx: ctx(), detected: {}, formValues: {} } as never);
+      await expect(readFile(path.join(repo, '.haive/kb-draft/topic.md'))).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect(await readFile(path.join(first, 'topic.md'), 'utf8')).toContain('Keep this draft.');
+    }
+    const second = await keep();
+    expect(second).not.toBe(first);
+    expect(await readFile(path.join(first, 'topic.md'), 'utf8')).toContain('Keep this draft.');
+    expect(await readFile(path.join(repo, '.haive/kb-kept/.gitignore'), 'utf8')).toBe('*\n');
+  });
+
+  it('warns when a linked archive leaves the draft in temporary staging', async () => {
+    const topic = await stagedTopic('INDEX');
+    await symlink(repo, path.join(repo, '.haive/kb-kept'));
+    const out = await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+    expect(out.degradedNote).toMatch(/\.haive\/kb-draft.*next dispatch/i);
+    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+    await expect(readFile(path.join(repo, '.gitignore'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 
   it.each(['invalid', 'linked'])('keeps a refused local draft (%s path)', async (kind) => {
     const topic = await stagedTopic(kind === 'invalid' ? '../escape' : 'linked');
@@ -500,7 +540,12 @@ describe('08 global entries and descriptions', () => {
     expect(out.written).toEqual([]);
     expect.soft(out.degradedNote).toMatch(/not saved.*No inline SVG.*path.*refused/i);
     expect(out.degradedNote ?? '').not.toContain(repo);
-    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+    expect(
+      await readFile(
+        path.join(keptDirectory(out.degradedNote), path.basename(topic.bodyPath)),
+        'utf8',
+      ),
+    ).toContain('Keep this draft.');
   });
 
   it('keeps an update draft for an unknown path', async () => {
@@ -511,7 +556,12 @@ describe('08 global entries and descriptions', () => {
     expect(out.unknownPaths).toEqual([unknown]);
     expect.soft(out.degradedNote).toMatch(/not saved.*No inline SVG.*unknown/i);
     expect(out.degradedNote ?? '').not.toContain(repo);
-    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+    expect(
+      await readFile(
+        path.join(keptDirectory(out.degradedNote), path.basename(topic.bodyPath)),
+        'utf8',
+      ),
+    ).toContain('Keep this draft.');
   });
 
   it('keeps the second local draft for a shared slot and writes only the first', async () => {
@@ -522,7 +572,12 @@ describe('08 global entries and descriptions', () => {
     expect(out.written).toMatchObject([{ id: 'local' }]);
     expect(await readFile(out.written[0]!.filePath, 'utf8')).not.toContain('Keep this draft.');
     expect.soft(out.degradedNote).toMatch(/not saved.*second.*another topic/i);
-    expect(await readFile(path.join(repo, topic.bodyPath), 'utf8')).toContain('Keep this draft.');
+    expect(
+      await readFile(
+        path.join(keptDirectory(out.degradedNote), path.basename(topic.bodyPath)),
+        'utf8',
+      ),
+    ).toContain('Keep this draft.');
   });
 
   it('recognises a selected local topic whose exact bytes already exist', async () => {
@@ -572,7 +627,9 @@ describe('08 global entries and descriptions', () => {
 
     expect(out.degradedNote).toMatch(/not saved.*INDEX/i);
     expect(out.written).toMatchObject([{ id: 'local' }]);
-    expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
+    expect(
+      await readFile(path.join(keptDirectory(out.degradedNote), path.basename(bodyPath)), 'utf8'),
+    ).toContain('Use an external SVG.');
   });
 
   it('recognises the same failed promotion on each apply without copying or reporting a loss', async () => {
@@ -740,7 +797,9 @@ describe('08 global entries and descriptions', () => {
     });
 
     expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
-    expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
+    expect(
+      await readFile(path.join(keptDirectory(out.degradedNote), path.basename(bodyPath)), 'utf8'),
+    ).toContain('Use an external SVG.');
   });
 
   it.each(['earlier placement', 'null promotion', 'failed body read'])(

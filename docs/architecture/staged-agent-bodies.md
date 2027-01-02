@@ -29,8 +29,9 @@ a measured failure:
 - **The drafts are deleted once filed.** `.haive/` is NOT gitignored and `12-post-onboarding`
   stages files by name, so leftovers sit in the user's `git status` for good —
   and on a repo onboarding has to `git init` itself that step stages the whole tree with
-  `git add -A` and commits every draft. `discardKbDrafts` runs at the end of apply, and KEEPS
-  them when a body failed to resolve, since that is the one case where the files are evidence.
+  `git add -A` and commits every unignored draft. Apply calls `discardKbDrafts` after filing.
+  On a body failure 09_2 leaves staging in place, while 08 moves it to the ignored `.haive/kb-kept/`
+  directory on a body failure or an unsaved topic and reports the location or a move failure.
 
 Two steps use it: `08-knowledge-acquisition` (a whole KB per reply) and `09_2-qa-resolve`
 (`proposedWrite.contentPath`, one proposed section per answer — the second-largest emitter in

@@ -1,12 +1,16 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { safeErrorDetails, safeErrorMessage } from '@haive/shared/logger';
 import {
   chownNoFollow,
   ensureDirNoFollow,
   isPathContainmentError,
   lstatNoFollow,
+  readdirNoFollow,
   readTextNoFollow,
   relUnder,
   removeNoFollow,
+  renameNoFollow,
+  writeFileNoFollow,
 } from '@haive/shared/fs-safe';
 import path from 'node:path';
 
@@ -297,6 +301,22 @@ export async function prepareAgentWritableDir(
   } catch (err) {
     logger?.warn({ err, relDir }, 'could not hand the draft dir to the sandbox user');
   }
+}
+
+/** Keep the attempt together, including files whose declared paths could not be resolved.
+ * The next dispatch must still start with an empty staging directory. */
+export async function keepKbDrafts(repoPath: string, taskId: string): Promise<string | null> {
+  if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) return null;
+  const root = '.haive/kb-kept';
+  const task = createHash('sha256').update(taskId).digest('hex');
+  const kept = `${root}/${task}/${randomUUID()}`;
+  // An initial onboarding commit stages the whole tree, including .haive.
+  await writeFileNoFollow(repoPath, `${root}/.gitignore`, '*\n', {
+    createParents: true,
+    replaceLeafLink: true,
+  });
+  await renameNoFollow(repoPath, KB_DRAFT_DIR, kept, { createParents: true, noReplace: true });
+  return kept;
 }
 
 /** Drop the staging dir once its bodies have been filed.

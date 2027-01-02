@@ -53,6 +53,7 @@ import {
   KB_DRAFT_DIR,
   prepareAgentWritableDir,
   discardKbDrafts,
+  keepKbDrafts,
   resolveBodies,
 } from './_kb-body-file.js';
 import {
@@ -2983,12 +2984,22 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     ctx.throwIfCancelled();
     await handOverKnowledgeBase(ctx.repoPath);
 
-    // The drafts have been filed; keep them only when something could not be read, since
-    // that is the one case where the files on disk are the evidence a human needs and a
-    // retry re-runs the whole mining pass anyway.
     // A topic named as not saved keeps its staged body too: it is the only copy of its text.
     const draftsKept = bodyFailures.length > 0 || notSaved.length > 0;
-    if (!draftsKept) await discardKbDrafts(ctx.repoPath, ctx.logger);
+    if (draftsKept) {
+      try {
+        const kept = await keepKbDrafts(ctx.repoPath, ctx.taskId);
+        if (kept) notes.push(`Haive kept the staged drafts in ${code(kept)}.`);
+      } catch (err) {
+        ctx.logger.warn(
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+          'kb: could not set drafts aside',
+        );
+        notes.push(
+          `Haive could not set the drafts aside. Copy any files in ${code(KB_DRAFT_DIR)} before the next dispatch of 08 or 09_2 clears it.`,
+        );
+      }
+    } else await discardKbDrafts(ctx.repoPath, ctx.logger);
     await recovery.finish();
 
     if (unknownPaths.length > 0) {

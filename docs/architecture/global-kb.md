@@ -588,8 +588,8 @@ same bytes completes a half-done move. Only a ticked source keeps its original b
 agent update. A staged draft is discarded only when its content was saved somewhere. Anything else
 (an occupied or reserved destination, a second update with different content, a refused or unknown
 path, a second suggestion for one slot, a failed write) is listed as not saved, with its own
-reason, and its draft is kept. A later dispatch still empties `.haive/kb-draft`, so a kept draft
-lasts until then.
+reason, and its draft is kept. Step 08 moves the drafts to the task and attempt directory named
+in the note under `.haive/kb-kept/`, or warns that the next 08 or 09_2 dispatch will clear them if the move failed.
 
 A Retry (step 08 or 11) purges only the promoted drafts nobody edited. `clearTaskPromotedDrafts`
 deletes those whose `updated_at` still equals `created_at`: a person's edit bumps it (the API's
