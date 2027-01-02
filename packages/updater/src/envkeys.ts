@@ -53,13 +53,14 @@ function values(
     // Compose can quote even a superseded assignment in a diagnostic.
     if (diagnostics && value.length >= 8) {
       // The resolved text can depend on the caller's environment, outside this file.
-      if (value.includes('${')) throw new Error(parseError);
+      if (interpolated.has(match[1]!)) throw new Error(parseError);
       diagnostics.add(value);
-      if (quote !== "'") diagnostics.add(value.replaceAll('$$', '$'));
+      if (quote === "'") diagnostics.add(value.replaceAll("\\'", "'"));
+      else diagnostics.add(value.replaceAll('$$', '$'));
       if (quote === '"') {
         // Decode one escape at a time so a literal backslash before n stays literal.
-        const decoded = value.replace(/\\(["\\nt])/g, (_, ch: string) =>
-          ch === 'n' ? '\n' : ch === 't' ? '\t' : ch,
+        const decoded = value.replace(/\\(["\\$nrt])/g, (_, ch: string) =>
+          ch === 'n' ? '\n' : ch === 'r' ? '\r' : ch === 't' ? '\t' : ch,
         );
         diagnostics.add(decoded);
         diagnostics.add(decoded.replaceAll('$$', '$'));

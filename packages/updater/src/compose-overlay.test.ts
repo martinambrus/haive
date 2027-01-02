@@ -273,18 +273,46 @@ it('redacts both written and decoded double-quoted settings', async () => {
   );
 });
 
-it.each(['EXTRA=${OTHER}suffix', 'EXTRA="unterminated', 'EXTRA: unknown'])(
-  'explains why stderr was withheld for %s',
-  async (settings) => {
-    await writeFile(join(dir, '.env'), settings);
-    const stderr = randomUUID();
+it.each([
+  ['single quote', "'", "\\'", "'"],
+  ['dollar', '"', '\\$', '$'],
+  ['carriage return', '"', '\\r', '\r'],
+])(
+  'redacts a quoted setting with an escaped %s in both forms',
+  async (_, quote, escape, decoded) => {
+    const prefix = randomUUID();
+    const written = `${prefix}${escape}1`;
+    await writeFile(join(dir, '.env'), `EXTRA=${quote}${written}${quote}\n`);
+    const stderr = `refused ${written} and ${prefix}${decoded}1`;
     const error = await dk.composeFailure(dir, 'pull', { stderr, code: 1 }, 500);
-    expect(error.message).toMatch(
-      /^docker compose pull failed \(exit 1\): diagnostic withheld: .+/,
-    );
-    expect(error.message).not.toContain(stderr);
+    expect(error.message.endsWith('refused [redacted] and [redacted]')).toBe(true);
   },
 );
+
+it.each([
+  'EXTRA=${OTHER}suffix',
+  'EXTRA=$SETTING',
+  'EXTRA="$_OPTION"',
+  'EXTRA="unterminated',
+  'EXTRA: unknown',
+])('explains why stderr was withheld for %s', async (settings) => {
+  await writeFile(join(dir, '.env'), settings);
+  const stderr = randomUUID();
+  const error = await dk.composeFailure(dir, 'pull', { stderr, code: 1 }, 500);
+  expect(error.message).toMatch(/^docker compose pull failed \(exit 1\): diagnostic withheld: .+/);
+  expect(error.message).not.toContain(stderr);
+});
+
+it('redacts literal dollar references without withholding the cause', async () => {
+  const literal = randomUUID() + '${SETTING}';
+  const prefix = randomUUID();
+  await writeFile(join(dir, '.env'), `EXTRA='${literal}'\nOTHER=${prefix}$$SETTING\n`);
+  const stderr = `refused ${literal} and ${prefix}$SETTING`;
+  const error = await dk.composeFailure(dir, 'pull', { stderr, code: 1 }, 500);
+  expect(error.message).toBe(
+    'docker compose pull failed (exit 1): refused [redacted] and [redacted]',
+  );
+});
 
 it('removes colour and control codes before matching install values', async () => {
   const value = randomUUID();
