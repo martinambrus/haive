@@ -936,7 +936,9 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
         { taskId, removed, unconfirmedIds, ...runnerFailureDetails(err) },
         'app runner removal failed',
       );
-      const remaining = await listOwnedTaskRunnerIds(APP_RUNNER_LABEL, taskId).catch(() => ids);
+      const remaining = await listOwnedTaskRunnerIds(APP_RUNNER_LABEL, taskId, ids).catch(
+        () => ids,
+      );
       if (remaining.length === 0) {
         failure = undefined;
         removed = ids.length;

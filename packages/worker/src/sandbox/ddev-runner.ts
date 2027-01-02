@@ -6386,7 +6386,7 @@ export async function killTaskDdevRunners(taskId: string): Promise<number> {
     await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 }).catch(
       async (err: unknown) => {
         failure = err;
-        const remaining = await listOwnedTaskRunnerIds('haive.ddev', taskId).catch(() => ids);
+        const remaining = await listOwnedTaskRunnerIds('haive.ddev', taskId, ids).catch(() => ids);
         if (remaining.length === 0) failure = undefined;
       },
     );

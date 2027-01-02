@@ -897,7 +897,9 @@ export async function killTaskIdeContainers(
         'ide runner removal failed',
       );
       if (requireRemoval) {
-        const remaining = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId).catch(() => ids);
+        const remaining = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId, ids).catch(
+          () => ids,
+        );
         if (remaining.length > 0) throw editorRemovalError(ideRunnerName(taskId), err);
         removedContainers = ids.length;
       }

@@ -49,7 +49,11 @@ export function ownsTaskRunner(
 }
 
 /** Task-end sweeps must check install identity too: a task label alone is daemon-global. */
-export async function listOwnedTaskRunnerIds(kind: string, taskId: string): Promise<string[]> {
+export async function listOwnedTaskRunnerIds(
+  kind: string,
+  taskId: string,
+  proven: readonly string[] = [],
+): Promise<string[]> {
   const { stdout } = await exec(
     'docker',
     [
@@ -67,7 +71,7 @@ export async function listOwnedTaskRunnerIds(kind: string, taskId: string): Prom
   const ids: string[] = [];
   for (const line of stdout.split('\n')) {
     const [id, label] = line.split('\t');
-    if (id && (await ownsTaskRunner(id, label, taskId))) ids.push(id);
+    if (id && (proven.includes(id) || (await ownsTaskRunner(id, label, taskId)))) ids.push(id);
   }
   return ids;
 }
