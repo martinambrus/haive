@@ -66,7 +66,12 @@ import { recordCheckRun } from './_check-runs.js';
 import { runtimeSmokeVerdict } from './_runtime-smoke-verdict.js';
 import { codeLine } from '../../markdown-literal.js';
 import { captureTestTree, rerunFailures, type TestRerun } from './_test-rerun.js';
-import { DRUPAL_CORE_MARKER, scriptRunners, type TestFramework } from './08b-test-management.js';
+import {
+  DRUPAL_CORE_MARKER,
+  playwrightLastFailed,
+  scriptRunners,
+  type TestFramework,
+} from './08b-test-management.js';
 import { isDdevAgentFixableFailure } from '../../../sandbox/ddev-build-guard.js';
 import { collectChangedLineMap, type ChangedLineMap } from './_impl-changes.js';
 import {
@@ -653,7 +658,7 @@ async function rerunTestSlot(
       const again = await execSlot(filtered, ctx, handle);
       return { ran: again.ran, passed: again.exitCode === 0, output: again.raw };
     },
-    { command, checkTree, exitCode },
+    { command, checkTree, exitCode, playwrightFilter: () => playwrightLastFailed(workspace) },
   );
 }
 

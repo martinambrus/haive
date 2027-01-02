@@ -511,7 +511,7 @@ describe('failure rerun in a selective group', () => {
           ran: true,
           exitCode: 1,
           output:
-            ' FAIL  test/a.test.ts > payment > should work\nError: red once\n      Tests  1 failed | 1 passed (2)',
+            ' RUN  v5.1.2 /ws\n FAIL  test/a.test.ts > payment > should work\nError: red once\n      Tests  1 failed | 1 passed (2)',
         };
       }
     });
@@ -567,8 +567,27 @@ describe('failure rerun in a selective group', () => {
     });
   });
 
+  it('refuses --last-failed when the installed Playwright predates it', async () => {
+    await haive();
+    await put('node_modules/playwright/package.json', JSON.stringify({ version: '1.40.0' }));
+    m.run.mockResolvedValueOnce({
+      ran: true,
+      exitCode: 1,
+      output: '  1 failed\n    tests/e2e/login.spec.ts:1:1 › login',
+    });
+    const out = await apply(['tests/e2e/login.spec.ts']);
+    expect(out).toMatchObject({
+      testsPassed: false,
+      testReruns: [
+        { classification: 'inconclusive', reason: expect.stringContaining('--last-failed') },
+      ],
+    });
+    expect(calls()).toHaveLength(1);
+  });
+
   it('keeps each group independent and rejects a green exit without any passing tests', async () => {
     await haive();
+    await put('node_modules/playwright/package.json', JSON.stringify({ version: '1.66.0' }));
     m.run
       .mockResolvedValueOnce({
         ran: true,
@@ -579,7 +598,7 @@ describe('failure rerun in a selective group', () => {
       .mockResolvedValueOnce({
         ran: true,
         exitCode: 1,
-        output: ' FAIL  test/a.test.ts > total\n Tests  1 failed (1)',
+        output: ' RUN  v5.1.2 /ws\n FAIL  test/a.test.ts > total\n Tests  1 failed (1)',
       })
       .mockResolvedValueOnce({ ran: true, exitCode: 0, output: 'No failed tests found' });
     const out = await apply(['tests/e2e/login.spec.ts', 'packages/api/test/a.test.ts']);

@@ -143,3 +143,42 @@ it.each([
   });
   expect(run).not.toHaveBeenCalled();
 });
+
+it.each(['ERROR: file or directory not found', 'no tests ran', 'unknown option --filter', ''])(
+  'explains an empty rerun (%s)',
+  async (output) => {
+    const run = vi.fn(async () => ({ ran: true, passed: false, output }));
+    expect(await rerunFailures('pytest', pytestFailure, run, { checkTree })).toMatchObject({
+      classification: 'inconclusive',
+      reason: expect.stringMatching(/no .*test/i),
+      rerunOutput: expect.any(String),
+    });
+    expect(run).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(['v4.1.0', ''])(
+  'does not send --last-failed to an unsupported or unidentified Vitest (%s)',
+  async (version) => {
+    const run = vi.fn(async () => ({ ran: true, passed: true, output: ' Tests  1 passed (1)' }));
+    expect(
+      await rerunFailures('vitest', vitestFailure.replace('v5.1.2', version), run, { checkTree }),
+    ).toMatchObject({
+      classification: 'inconclusive',
+      reason: expect.stringContaining('--last-failed'),
+    });
+    expect(run).not.toHaveBeenCalled();
+  },
+);
+
+it('refuses a stale pass count followed by an empty selection', async () => {
+  const run = vi.fn(async () => ({
+    ran: true,
+    passed: true,
+    output: '=== 1 passed in 1s ===\n=== no tests ran ===',
+  }));
+  expect(await rerunFailures('pytest', pytestFailure, run, { checkTree })).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.any(String),
+  });
+});

@@ -376,6 +376,19 @@ export function buildEnumerateAllCommand(
   return { kind: 'host', args: ['npx', 'playwright', 'test', '--list'], cwd: root };
 }
 
+// Playwright's default reporter has no version banner. Only trust an installed
+// package in the command's directory, never a dependency range in the project.
+export async function playwrightLastFailed(workspace: string, cwd = ''): Promise<boolean> {
+  const root = cwd ? cwd + '/' : '';
+  const pkg =
+    (await readJson(workspace, root + 'node_modules/playwright/package.json')) ??
+    (await readJson(workspace, root + 'node_modules/@playwright/test/package.json'));
+  const version = typeof pkg?.version === 'string' && /^(\d+)\.(\d+)\.\d+$/.exec(pkg.version);
+  return (
+    !!version && (Number(version[1]) > 1 || (Number(version[1]) === 1 && Number(version[2]) >= 44))
+  );
+}
+
 /** One JSON manifest from the workspace, or null when it is absent, unreadable, refused or does not
  *  parse — the four outcomes the `pathExists` + `catch` pair already collapsed into one. */
 async function readJson(workspace: string, rel: string): Promise<Record<string, unknown> | null> {
@@ -862,7 +875,13 @@ async function runGroup(
         output: again.raw ?? again.output,
       };
     },
-    { files, command: run.command, checkTree, exitCode: run.exitCode },
+    {
+      files,
+      command: run.command,
+      checkTree,
+      exitCode: run.exitCode,
+      playwrightFilter: () => playwrightLastFailed(d.workspacePath, cmd.cwd),
+    },
   );
   if (rerun.classification === 'flaky') {
     return { group, cmd, rerun, result: { ...result, passed: true, output: rerun.rerunOutput } };

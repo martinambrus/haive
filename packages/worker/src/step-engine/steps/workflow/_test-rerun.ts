@@ -14,6 +14,7 @@ export type TestRerun =
       framework: TestFramework;
       classification: 'flaky' | 'failed' | 'inconclusive';
       ids: string[];
+      reason?: string;
       durationMs: number;
       firstOutput: string;
       rerunOutput: string;
@@ -27,6 +28,7 @@ interface TestFilter {
 
 interface Selection extends TestFilter {
   ids: string[];
+  failed: (summary: string) => number;
   passed: (summary: string) => number;
 }
 
@@ -46,15 +48,17 @@ const complete = (ids: string[], failed: number) =>
 function selectFailures(framework: TestFramework, text: string): Selection | null {
   switch (framework) {
     case 'vitest': {
+      const failed = (s: string) => count(s, /^ +Tests +([0-9]+) failed\b/m);
       const ids = names(text, /^ FAIL +(.+)$/gm);
       if (
-        !complete(ids, count(text, /^ +Tests +([0-9]+) failed\b/m)) ||
+        !complete(ids, failed(text)) ||
         !ids.every((id) => id.includes(' > ')) ||
         /^ +Errors +[1-9]/m.test(text)
       )
         return null;
       return {
         ids,
+        failed,
         args: ['--last-failed'],
         passed: (s) => count(s, /^ +Tests +([0-9]+) passed\b/m),
       };
@@ -64,28 +68,40 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
       if (!summary || /^  \d+ errors? (?:was|were) not a part/m.test(text)) return null;
       const ids = names(summary[2]!, /^    (.+)$/gm);
       if (!complete(ids, Number(summary[1])) || !ids.every((id) => id.includes(' › '))) return null;
-      return { ids, args: ['--last-failed'], passed: (s) => count(s, /^  (\d+) passed\b/m) };
+      return {
+        ids,
+        failed: (s) => count(s, /^  (\d+) failed\b/m),
+        args: ['--last-failed'],
+        passed: (s) => count(s, /^  (\d+) passed\b/m),
+      };
     }
     case 'pytest': {
+      const failed = (s: string) => count(s, /^=+ (\d+) failed\b/m);
       const ids = names(text, /^FAILED (\S+)(?: - |$)/gm);
       // A node id is a path argument even when printed by a test. Keep it
       // relative and safe across both shells used by DDEV.
       if (
-        !complete(ids, count(text, /^=+ (\d+) failed\b/m)) ||
+        !complete(ids, failed(text)) ||
         !ids.every(
           (id) => /^[\w.][\w./-]*\.py::\w+(?:::\w+)*$/.test(id) && !id.split('/').includes('..'),
         ) ||
         /\b\d+ errors?\b/i.test(text)
       )
         return null;
-      return { ids, args: ids, replaceFiles: true, passed: (s) => count(s, /^=+ (\d+) passed\b/m) };
+      return {
+        ids,
+        failed,
+        args: ids,
+        replaceFiles: true,
+        passed: (s) => count(s, /^=+ (\d+) passed\b/m),
+      };
     }
     case 'phpunit': {
       const ids = names(text, /^\d+\) (.+)$/gm);
-      const failures = count(text, /^Tests: .*Failures: (\d+)/m);
-      const errors = count(text, /^Tests: .*Errors: (\d+)/m);
+      const failed = (s: string) =>
+        count(s, /^Tests: .*Failures: (\d+)/m) + count(s, /^Tests: .*Errors: (\d+)/m);
       if (
-        !complete(ids, failures + errors) ||
+        !complete(ids, failed(text)) ||
         !ids.every((id) => /^[\w\\]+::\w+$/.test(id)) ||
         /^Tests: .*(?:Warnings|Risky|Incomplete):/m.test(text)
       )
@@ -93,11 +109,13 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
       const pattern = ids.map((id) => id.replaceAll('\\', '\\\\')).join('|');
       return {
         ids,
+        failed,
         args: ['--filter', `/^(?:${pattern})$/`],
         passed: (s) => count(s, /^OK \((\d+) tests?[,)]/m),
       };
     }
     case 'jest': {
+      const failed = (s: string) => count(s, /^Tests: +(\d+) failed\b/m);
       // A name filter applies to every selected suite. Only one failing
       // suite makes the association between file and full titles unambiguous.
       const files = names(text, /^FAIL +([^ \n]+)(?: +\(\d+(?:\.\d+)? s\))?$/gm);
@@ -108,13 +126,14 @@ function selectFailures(framework: TestFramework, text: string): Selection | nul
         !file ||
         !/^[\w.][\w./-]*$/.test(file) ||
         file.split('/').includes('..') ||
-        !complete(titles, count(text, /^Tests: +(\d+) failed\b/m))
+        !complete(titles, failed(text))
       )
         return null;
       const pattern = titles
         .map((t) => t.replaceAll(' › ', ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
         .join('|');
       return {
+        failed,
         ids: titles.map((t) => `${file} > ${t}`),
         replaceFiles: true,
         args: ['--runTestsByPath', file, '--testNamePattern', `^(?:${pattern})$`],
@@ -202,12 +221,14 @@ export async function rerunFailures(
   execute: (filter: TestFilter) => Promise<{ ran: boolean; passed: boolean; output: string }>,
   {
     checkTree,
+    playwrightFilter,
     exitCode = 1,
     files,
     limits = RERUN_LIMITS,
     command = '',
   }: {
     checkTree: () => Promise<string | null>;
+    playwrightFilter?: () => Promise<boolean>;
     exitCode?: number;
     files?: string[];
     limits?: typeof RERUN_LIMITS;
@@ -253,18 +274,37 @@ export async function rerunFailures(
     if (!selected.every((file) => paths.has(file.replace(/^\.\//, ''))))
       return skip('Failing test IDs do not match the selected files.');
   }
+  if (framework === 'vitest' && count(text, /^ *RUN +v(\d+)\./m) < 5)
+    return inconclusive('Could not confirm Vitest 5 or later for --last-failed.');
+  if (framework === 'playwright' && !(await playwrightFilter?.()))
+    return inconclusive('Could not confirm Playwright 1.44 or later for --last-failed.');
   const changed = await checkTree();
   if (changed) return inconclusive(changed);
   const started = performance.now();
   const result = await execute({ args: selection.args, replaceFiles: selection.replaceFiles });
   const durationMs = Math.round(performance.now() - started);
+  const summary = plain(result.output);
+  const failed = result.ran && selection.failed(summary) > 0;
+  const passed = selection.passed(summary);
+  const empty =
+    /no (?:failed )?tests? (?:ran|found|collected)|unknown (?:option|flag)|collected 0 items/i.test(
+      summary,
+    );
   const confirmed =
-    result.ran && result.passed && selection.passed(plain(result.output)) === selection.ids.length;
+    result.ran && result.passed && !empty && !failed && passed === selection.ids.length;
+  const reason = !result.ran
+    ? 'The filtered rerun could not start.'
+    : empty || !passed
+      ? 'The rerun reported no matching test results.'
+      : !result.passed
+        ? 'The rerun exited unsuccessfully without a failed test.'
+        : 'The rerun pass count did not match the first failure count.';
   return {
     framework,
     ids: selection.ids,
     durationMs,
-    classification: confirmed ? 'flaky' : result.ran && !result.passed ? 'failed' : 'inconclusive',
+    classification: confirmed ? 'flaky' : failed ? 'failed' : 'inconclusive',
+    ...(!confirmed && !failed ? { reason } : {}),
     firstOutput: checkOutputExcerpt(output),
     rerunOutput: checkOutputExcerpt(result.output),
   };

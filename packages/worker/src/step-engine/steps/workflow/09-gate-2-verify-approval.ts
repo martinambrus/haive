@@ -221,7 +221,11 @@ async function testRerunRows(
         status: flaky ? 'warn' : 'info',
         statusLabel:
           result.classification === 'not-rerun' ? 'NOT RERUN' : result.classification.toUpperCase(),
-        detail: skipped ? result.reason : `${result.framework} · ${result.durationMs} ms`,
+        detail: skipped
+          ? result.reason
+          : [result.framework, result.durationMs + ' ms', result.reason]
+              .filter(Boolean)
+              .join(' · '),
         ...(!skipped
           ? {
               body: [

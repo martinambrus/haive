@@ -2449,6 +2449,16 @@ describe('gate-2 verification results read from 08', () => {
             rerunOutput: 'second passed',
             durationMs: 37,
           },
+          {
+            classification: 'inconclusive',
+            framework: 'pytest',
+            reason: 'The rerun reported no test results.',
+            ids: ['test_b'],
+            durationMs: 14,
+            firstOutput: 'failed',
+            rerunOutput: 'unknown flag',
+          },
+          { classification: 'inconclusive', framework: 'jest', reason: 'Bail was enabled.' },
         ],
       },
     });
@@ -2456,6 +2466,10 @@ describe('gate-2 verification results read from 08', () => {
     const detected = await gate2VerifyApprovalStep.detect!(context);
     const form = gate2VerifyApprovalStep.form!(context, detected)!;
     const row = form.statusSummary?.find((r) => r.statusLabel === 'FLAKY');
+    const unclear = form.statusSummary?.filter((row) => row.statusLabel === 'INCONCLUSIVE');
+    expect(unclear?.[0]?.detail).toContain('The rerun reported no test results.');
+    expect(unclear?.[0]?.body).toContain('unknown flag');
+    expect(unclear?.[1]?.detail).toContain('Bail was enabled.');
     expect(row?.body).toContain('first assertion');
     expect(row?.body).toContain('second passed');
     expect(JSON.stringify(row)).toContain('37 ms');
