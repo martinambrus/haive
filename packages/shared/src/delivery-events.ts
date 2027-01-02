@@ -1,4 +1,5 @@
 /** Server-side persistence; the separate delivered-size module is the wire contract. */
+import { and, eq } from 'drizzle-orm';
 import { schema, type Database, type DbTx } from '@haive/database';
 import {
   deliveredSizeSchema,
@@ -93,7 +94,17 @@ export async function invalidateDeliveries(
 ) {
   for (const row of rows) {
     if (row.stepId !== '10-gate-3-commit') continue;
+    const prior = await tx
+      .select({ id: schema.taskEvents.id })
+      .from(schema.taskEvents)
+      .where(
+        and(
+          eq(schema.taskEvents.taskId, taskId),
+          eq(schema.taskEvents.eventType, 'change_size.delivered'),
+        ),
+      );
     const payload = {
+      invalidatedEventIds: prior.map((event) => event.id),
       ...unknownDelivery(
         { taskId, taskStepId: row.id, generation: row.rerunGeneration, round: row.round },
         'invalidated',

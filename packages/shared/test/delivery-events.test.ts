@@ -16,6 +16,14 @@ const row = {
 function store() {
   const events = new Map<string, any>();
   const db = {
+    select: () => ({
+      from: () => ({
+        where: async () =>
+          [...events.values()]
+            .filter((e) => e.eventType === 'change_size.delivered')
+            .map((e) => ({ id: e.id })),
+      }),
+    }),
     insert: () => ({
       values: (v: any) => ({
         onConflictDoNothing: async () => {
@@ -93,7 +101,12 @@ describe('delivery v2 contract and persistence', () => {
     expect(events.size).toBe(2);
     expect([...events.values()].at(-1)).toMatchObject({
       eventType: 'change_size.delivery_invalidated',
-      payload: { outcome: 'invalidated', accepted: false, generation: 1 },
+      payload: {
+        outcome: 'invalidated',
+        accepted: false,
+        generation: 1,
+        invalidatedEventIds: [[...events.values()][0].id],
+      },
     });
   });
 });

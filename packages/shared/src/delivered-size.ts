@@ -103,6 +103,7 @@ export const deliveredSizeSchema = z
     taskStepId: z.string().min(1),
     epoch: z.number().int().nonnegative().default(0),
     invalidatedAt: z.string().optional(),
+    invalidatedEventIds: z.array(z.string().min(1)).optional(),
     generation: z.number().int().nonnegative(),
     round: z.number().int().nonnegative(),
     outcome: deliveryOutcomeSchema,
