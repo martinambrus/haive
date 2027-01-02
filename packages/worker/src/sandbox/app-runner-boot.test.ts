@@ -110,6 +110,7 @@ describe('killTaskAppRunners', () => {
         stdout: ['first', 'second'].map((id) => id + '\t' + installId()).join('\n'),
       })
       .mockRejectedValueOnce(Object.assign(new Error('rm failed'), { stdout }))
+      .mockResolvedValueOnce({ stdout: 'second\t' + installId() })
       .mockResolvedValueOnce({ stdout: 'running' });
     await expect(killTaskAppRunners(args[0])).rejects.toThrow('rm failed');
     expect(mock.warn).toHaveBeenCalledWith(

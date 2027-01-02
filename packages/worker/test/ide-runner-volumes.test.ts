@@ -253,7 +253,7 @@ it.each([true, false])(
 );
 
 it('defers repository cleanup when a batch leaves an editor unconfirmed', async () => {
-  h.list.mockResolvedValueOnce(['one', 'two']);
+  h.list.mockResolvedValueOnce(['one', 'two']).mockResolvedValueOnce(['two']);
   h.docker.mockRejectedValueOnce(Object.assign(new Error('rm failed'), { stdout: 'one\n' }));
   const removal = killTaskIdeContainers(task, db, { requireRemoval: true });
   await expect(removal).rejects.toBeInstanceOf(RunnerProbeError);

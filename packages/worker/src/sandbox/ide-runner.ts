@@ -895,8 +895,11 @@ export async function killTaskIdeContainers(
         { taskId, removed: removedContainers, unconfirmedIds, ...runnerFailureDetails(err) },
         'ide runner removal failed',
       );
-      if (requireRemoval && unconfirmedIds.length > 0)
-        throw editorRemovalError(ideRunnerName(taskId), err);
+      if (requireRemoval) {
+        const remaining = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId).catch(() => ids);
+        if (remaining.length > 0) throw editorRemovalError(ideRunnerName(taskId), err);
+        removedContainers = ids.length;
+      }
     }
   }
   if (keepUserData) {
