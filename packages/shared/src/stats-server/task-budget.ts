@@ -3,6 +3,7 @@ import { schema, type Database, type DbTx } from '@haive/database';
 import { sumNormalizedTokens } from '../stats/tokens.js';
 import { addBudgetUsd } from '../task-budget.js';
 import { realCostRowSql, notionalCostRowSql, pricedCostRowSql } from './cost.js';
+import { tokenProviderSql } from './token-provider.js';
 import { outputUnknownRowSql } from './output-tokens.js';
 
 /** One read of EVERY invocation owned by the task, including superseded attempts,
@@ -14,7 +15,7 @@ export async function loadTaskBudgetUsage(db: Database | DbTx, taskId: string) {
   const tu = inv.tokenUsage;
   const rows = await db
     .select({
-      provider: schema.cliProviders.name,
+      provider: tokenProviderSql(),
       inputTokens: sql<number>`coalesce(sum((${tu}->>'inputTokens')::numeric), 0)::double precision`,
       outputTokens: sql<number | null>`sum((${tu}->>'outputTokens')::numeric)::double precision`,
       cacheReadTokens: sql<number>`coalesce(sum((${tu}->>'cacheReadTokens')::numeric), 0)::double precision`,
@@ -31,11 +32,11 @@ export async function loadTaskBudgetUsage(db: Database | DbTx, taskId: string) {
     .from(inv)
     .leftJoin(schema.cliProviders, eq(schema.cliProviders.id, inv.cliProviderId))
     .where(eq(inv.taskId, taskId))
-    .groupBy(schema.cliProviders.name);
+    .groupBy(tokenProviderSql());
 
   const known = rows.filter((row) => row.provider !== null);
-  // A deleted provider loses its input convention. Keep its recorded total as
-  // partial evidence rather than drop it or guess exclusive-input normalization.
+  // Without a provider link or a protocol identity, retain the recorded total
+  // as partial evidence rather than guess an input convention.
   const unknown = rows.filter((row) => row.provider === null);
   const sum = (key: 'usageMissing' | 'unpriced' | 'inFlightCount' | 'outputUnknownCount') =>
     rows.reduce((total, row) => total + row[key], 0);

@@ -1280,7 +1280,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
     }
 
     // Normalise before summing because raw input has two definitions. Deleted providers
-    // use the same unknown-provider convention as /summary and /timeline.
+    // retain the legacy unknown-provider fallback here.
     const rawByStep = new Map<string, ReturnType<typeof toRawTotals>[]>();
     for (const r of tokenRows) {
       const list = rawByStep.get(r.stepId);

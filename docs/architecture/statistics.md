@@ -133,11 +133,17 @@ to the response and NOT folded into `TaskProviderUsage`, which the task detail p
 which has no business carrying a statistics concern. Doing it in the browser was never an option:
 `inputIncludesCache` lives in `@haive/shared`, which web must not import.
 
-Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions but
-no reliable provider name or auth mode. The task card and Money label the null group
+Deleting a provider clears `cli_provider_id`. Invocations retain their cost decisions and
+model identity, but no auth mode. The budget
+and provider breakdown recover the CLI only from the structural identity source
+(`antigravity-log` or `codex-app-server`), never model names or display labels.
+Those runs use the same token normalization as a linked provider; the cost basis stays unknown.
+The task card and Money label the remaining null group
 **No provider (deleted or never dispatched)** with an unknown cost basis. Both billed and notional snapshots still
 count. For tokens, `/summary`, `/timeline` and `/steps` use the shared unknown-provider
-fallback (exclusive input), which can overcount cached input from a deleted inclusive reporter.
+fallback (exclusive input) for unidentified rows, which can overcount cached input from a
+deleted inclusive reporter. `/timeline` and `/steps` retain that fallback for all deleted
+providers. The task budget retains an unidentified run's stored total and marks it partial.
 
 Every bar in that card — the window total included — shares one left edge and one
 `tokenSegments` definition. Each is normalised to its OWN total, so the card compares

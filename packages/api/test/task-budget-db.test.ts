@@ -50,6 +50,66 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       await db.$client.end({ timeout: 5 });
     }
   });
+  it.each([['antigravity', 'antigravity-log', 110, 190]] as const)(
+    'normalizes %s equally after provider deletion',
+    async (name, source, stored, expected) => {
+      const [task] = await db
+        .insert(schema.tasks)
+        .values({ userId: owner, type: 'workflow', title: name })
+        .returning();
+      const [step] = await db
+        .insert(schema.taskSteps)
+        .values({ taskId: task!.id, stepId: 'test', stepIndex: 1, title: 'test' })
+        .returning();
+      const [provider] = await db
+        .insert(schema.cliProviders)
+        .values({ userId: owner, name, label: 'arbitrary display label', authMode: 'subscription' })
+        .returning();
+      await db.insert(schema.cliInvocations).values({
+        taskId: task!.id,
+        taskStepId: step!.id,
+        cliProviderId: provider!.id,
+        mode: 'cli',
+        prompt: 'fixture',
+        tokenUsage: {
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 80,
+          totalTokens: stored,
+        },
+        modelIdentity: {
+          source,
+          requested: null,
+          served: 'irrelevant label',
+          billed: [],
+          match: 'unknown',
+        },
+      });
+      const { providerBreakdownWhere } = await import('@haive/shared/stats-server');
+      const { sumNormalizedTokens } = await import('@haive/shared/stats');
+      const stats = async () =>
+        sumNormalizedTokens(
+          await providerBreakdownWhere(db, eq(schema.cliInvocations.taskId, task!.id)),
+        ).totalTokens;
+      expect((await loadUsage(db, task!.id)).totalTokens).toBe(expected);
+      expect(await stats()).toBe(expected);
+      await db.delete(schema.cliProviders).where(eq(schema.cliProviders.id, provider!.id));
+      expect(await stats()).toBe(expected);
+      expect((await loadUsage(db, task!.id)).totalTokens).toBe(expected);
+      expect(
+        await providerBreakdownWhere(db, eq(schema.cliInvocations.taskId, task!.id)),
+      ).toMatchObject([{ provider: name, costBasis: 'unknown' }]);
+      await db
+        .update(schema.cliInvocations)
+        .set({ modelIdentity: null })
+        .where(eq(schema.cliInvocations.taskId, task!.id));
+      expect(await loadUsage(db, task!.id)).toMatchObject({
+        totalTokens: stored,
+        unknownProviderCount: 1,
+        partial: true,
+      });
+    },
+  );
   it('snapshots defaults, omission, per-task overrides and explicit off in the inserting statement', async () => {
     const create = async (budget?: { tokenLimit: number | null; costLimitUsd: string | null }) =>
       (
