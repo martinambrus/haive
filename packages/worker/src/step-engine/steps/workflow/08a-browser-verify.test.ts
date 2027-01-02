@@ -214,6 +214,16 @@ describe('parseBrowserTestOutput', () => {
     ).toMatchObject({ passed: false, failures: [{ description: 'x' }] });
   });
 
+  it('reads a fenced report with a trace after eight unfinished objects in narration', () => {
+    const reply = [
+      ...Array.from({ length: 8 }, (_, i) => `Log line ${i + 1}: {"id": ${i + 1}, (cut)`),
+      '```json',
+      '{"passed":true,"failures":[],"visual_verdict":"STYLED","trace":[{"action":"click","target":"Save","result":"saved"}]}',
+      '```',
+    ].join('\n');
+    expect(parseBrowserTestOutput(reply)).toMatchObject({ passed: true, failures: [] });
+  });
+
   it('reads a fenced report with a trace after narration quoting a cut-off response', () => {
     const reply = [
       'The API answered {"error": "bad request" (cut short)',

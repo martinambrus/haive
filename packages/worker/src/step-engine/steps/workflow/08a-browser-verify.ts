@@ -360,7 +360,8 @@ function selectTesterReport(raw: unknown) {
       report = text;
       balanced = end >= 0;
     }
-    if (end < 0 && ++unfinished >= UNFINISHED_SCAN_LIMIT) break;
+    // Past the cap the partial scan proves nothing: read the reply as without a trace.
+    if (end < 0 && ++unfinished >= UNFINISHED_SCAN_LIMIT) return selected;
   }
   if (report === null || !report.includes('"trace"')) return selected;
 
