@@ -317,27 +317,80 @@ it('skips growth when the only added component no longer resolves', async () => 
   expect(writes[0]).toContainEqual(expect.stringContaining('"paths":["new.ts"]'));
 });
 
-it('links a released peer’s earlier made row without addressing that tenure', async () => {
-  const source = {
-    ...before,
-    taskId: 'source',
-    actualFilesTruncated: true,
-    userId: 'owner',
-    componentIds: [],
-  };
-  const peer = { ...source, taskId: 'peer', released: true };
-  const writes: unknown[][] = [];
-  const tx = drizzle(async (query, params) => {
-    if (query.startsWith('insert')) {
-      writes.push(params);
-      return { rows: query.startsWith('insert into "task_claim_events"') ? [['new']] : [] };
-    }
-    return {
-      rows: params.includes('peer') ? [['original', 'peer', 'owner', { paths: ['a'] }]] : [],
+it.each(['receiver', 'peer', 'event', 'none'])(
+  'links a released peer’s earlier made row with truncation from %s',
+  async (cut) => {
+    const source = {
+      ...before,
+      taskId: 'source',
+      actualFilesTruncated: cut === 'receiver',
+      userId: 'owner',
+      componentIds: [],
     };
-  }) as unknown as DbTx;
-  await publishClaimFact(tx, 'repo', source, [peer], [], claimChange(undefined, source));
-  expect(writes.slice(1)).toEqual([
-    ['original', 'source', before.claimedAt, '["a"]', '[]', true, 'visible', true],
-  ]);
-});
+    const peer = {
+      ...source,
+      taskId: 'peer',
+      released: true,
+      actualFilesTruncated: cut === 'peer',
+    };
+    const writes: unknown[][] = [];
+    const tx = drizzle(async (query, params) => {
+      if (query.startsWith('insert')) {
+        writes.push(params);
+        return { rows: query.startsWith('insert into "task_claim_events"') ? [['new']] : [] };
+      }
+      return {
+        rows: params.includes('peer')
+          ? [['original', 'peer', 'owner', { paths: ['a'], matchesIncomplete: cut === 'event' }]]
+          : [],
+      };
+    }) as unknown as DbTx;
+    await publishClaimFact(tx, 'repo', source, [peer], [], claimChange(undefined, source));
+    expect(writes.slice(1)).toEqual([
+      ['original', 'source', before.claimedAt, '["a"]', '[]', true, 'visible', cut !== 'none'],
+    ]);
+  },
+);
+
+it.each([true, false])(
+  'keeps cuts local to the match when source truncation is %s',
+  async (truncated) => {
+    const base = { ...before, userId: 'owner', componentIds: [] };
+    // An oversized, unmatched path is omitted from the event but never from either match.
+    const source = {
+      ...base,
+      taskId: 'source',
+      expectedFiles: ['a', 'x'.repeat(CLAIM_FACT_LIMITS.pathBytes)],
+      expectedFilesTruncated: truncated,
+    };
+    const peers = [
+      { ...base, taskId: 'complete' },
+      { ...base, taskId: 'cut', actualFilesTruncated: true },
+    ];
+    const writes: unknown[][] = [];
+    const tx = drizzle(async (query, params) => {
+      if (query.startsWith('insert')) writes.push(params);
+      return { rows: query.startsWith('insert into "task_claim_events"') ? [['event']] : [] };
+    }) as unknown as DbTx;
+    await publishClaimFact(tx, 'repo', source, peers, [], claimChange(undefined, source));
+    expect(writes[0]).toContainEqual(expect.stringContaining('"omitted":1'));
+    expect(writes[1]).toEqual([
+      'event',
+      'complete',
+      before.claimedAt,
+      '["a","b"]',
+      '[]',
+      true,
+      'visible',
+      truncated,
+      'event',
+      'cut',
+      before.claimedAt,
+      '["a","b"]',
+      '[]',
+      true,
+      'visible',
+      true,
+    ]);
+  },
+);

@@ -184,7 +184,12 @@ export const taskClaimEvents = pgTable(
     sourceInvocationId: uuid('source_invocation_id'),
     parkId: uuid('park_id'),
     data: jsonb('data')
-      .$type<{ paths?: string[]; componentIds?: string[]; proceededBy?: string }>()
+      .$type<{
+        paths?: string[];
+        componentIds?: string[];
+        proceededBy?: string;
+        matchesIncomplete?: boolean;
+      }>()
       .notNull()
       .default({}),
     summary: varchar('summary', { length: 512 }),

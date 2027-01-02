@@ -131,7 +131,7 @@ export async function insertClaimDeliveries(tx: DbTx, rows: Delivery[]) {
 async function publish(
   tx: DbTx,
   repositoryId: string,
-  source: Omit<Party, 'claimedAt'> & { claimedAt: string | null },
+  source: Omit<Party, 'claimedAt'> & { claimedAt: string | null; matchesIncomplete?: boolean },
   kind: Fact,
   data: ReturnType<typeof boundFactSubjects>,
   names: Map<string, string>,
@@ -146,7 +146,8 @@ async function publish(
       sameOwnerAtSend: address.userId === source.userId,
       matchedPaths: subset.paths,
       componentNames: subset.components,
-      matchesIncomplete: subset.matchesIncomplete,
+      // We matched the full source list before bounding the event for storage.
+      matchesIncomplete: subset.matchesIncomplete || !!source.matchesIncomplete,
       state: 'visible' as const,
     };
   });
@@ -281,7 +282,11 @@ async function linkEarlierClaims(
         {
           paths,
           componentIds,
-          matchesIncomplete: receiver.actualFilesTruncated || receiver.expectedFilesTruncated,
+          matchesIncomplete:
+            receiver.actualFilesTruncated ||
+            receiver.expectedFilesTruncated ||
+            row.data.matchesIncomplete === true ||
+            !!peer.matchesIncomplete,
         },
         names,
       );
@@ -361,7 +366,15 @@ export async function publishClaimFact(
   }
   // A released peer still has a made row that the live source can receive.
   const addresses = matched.filter((peer) => !peer.released);
-  await publish(tx, repositoryId, source, release ? change : change.kind, data, names, addresses);
+  await publish(
+    tx,
+    repositoryId,
+    { ...source, matchesIncomplete: subjects.matchesIncomplete },
+    release ? change : change.kind,
+    data,
+    names,
+    addresses,
+  );
   if (!release && !source.released)
     await linkEarlierClaims(tx, repositoryId, source, matched, names);
 }
