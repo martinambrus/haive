@@ -103,8 +103,9 @@ describe('lockOwnedStep', () => {
 
 function runDb() {
   const inserted: Record<string, unknown>[] = [];
+  const lock = lockDb([{ id: 'step1' }]);
   const tx = {
-    select: lockDb([{ id: 'step1' }]).db.select,
+    select: lock.db.select,
     insert: () => ({
       values: (row: Record<string, unknown>) => ({
         returning: async () => {
@@ -117,11 +118,20 @@ function runDb() {
   const db = {
     transaction: async <T>(fn: (handle: typeof tx) => Promise<T>) => fn(tx),
   } as unknown as Database;
-  return { db, inserted };
+  return { db, inserted, seen: lock.seen };
 }
 
 describe('insertOwnedRun', () => {
   const values = { taskId: 'task1', taskStepId: 'step1', mode: 'cli', prompt: 'p' } as const;
+
+  it.each(['dag_parallel', 'agent_mining'] as const)(
+    'fences %s without conflicting with sibling foreign keys',
+    async (mode) => {
+      const { db, seen } = runDb();
+      await insertOwnedRun(db, 'step1', { ...values, mode });
+      expect(seen.strength).toBe('no key update');
+    },
+  );
 
   it('stamps the build on the run it records', async () => {
     const { db, inserted } = runDb();

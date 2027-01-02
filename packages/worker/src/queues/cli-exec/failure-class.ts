@@ -191,6 +191,7 @@ export function isTransientCliFailure(sig: {
     (typeof sig.exitCode === 'number' && CLI_TERMINATION_EXIT_CODES.has(sig.exitCode));
   return (
     killedByExit ||
+    sig.errorMessage === STALE_CLAIM_PROMPT ||
     isCliAuthWaitFailure(sig) ||
     (!!sig.errorMessage &&
       !isCommittedSnapshotFailure(sig.errorMessage) &&

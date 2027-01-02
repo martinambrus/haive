@@ -1,3 +1,5 @@
+import { ClaimNoticePass, receivesDagNotices } from './claim-notice-pass.js';
+import { returnUnstartedNotices } from './claim-inbox.js';
 import { claimDispatch } from './claim-dispatch.js';
 import { TaskCancelledError } from '@haive/shared/step';
 import { DagDispatchHookError } from './dag-dispatch-hook-error.js';
@@ -1523,6 +1525,7 @@ const MAX_REVIEW_ITERS = 5;
 const STUCK_LIMIT = 3;
 
 interface ReviewArgs {
+  notices?: ClaimNoticePass;
   batchIssueIds?: readonly string[];
   db: Database;
   issues: DagIssueRow[];
@@ -1815,32 +1818,50 @@ async function prepareReviewAgent(
   const fullPrompt = afterTruncation
     ? `${augmentedPrompt}\n\n${TRUNCATION_RETRY_NOTICE}`
     : augmentedPrompt;
-  const plan = await resolveTaskDispatch(ra.db, ra.taskId, {
-    claimDispatch: claimDispatch(
-      ra.params,
-      ra.current,
-      role === 'coder' ? 'review-fix' : undefined,
-    ),
-    providers: ra.providers,
-    preferredProviderId: preferred,
-    savedPreference,
-    worktreeRel,
-    input: { kind: 'prompt', prompt: fullPrompt, capabilities },
-    houseRules: houseRulesFor(ra.stepDef.metadata.id, role, issue.estimatedFiles, capabilities),
-    invokeOpts: {
-      cwd: issue.sandboxWorktreePath ?? undefined,
-      effortLevel: preferredEffort ?? undefined,
-    },
-  });
-  if (plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
-    if (recordsFailures(ra.stepDef)) {
-      throw new Error(`no cli provider available for required DAG ${role}: ${plan.reason}`);
+  const notices = (ra.notices ??= new ClaimNoticePass(ra.db, ra.params, ra.current));
+  const build = async () => {
+    const candidate = await notices.prepare(
+      receivesDagNotices(ra.stepDef, role, capabilities),
+      fullPrompt,
+      (text, flags) =>
+        resolveTaskDispatch(ra.db, ra.taskId, {
+          claimDispatch: claimDispatch(
+            ra.params,
+            ra.current,
+            role === 'coder' ? 'review-fix' : undefined,
+          ),
+          ...flags,
+          providers: ra.providers,
+          preferredProviderId: preferred,
+          savedPreference,
+          worktreeRel,
+          input: { kind: 'prompt', prompt: text, capabilities },
+          houseRules: houseRulesFor(
+            ra.stepDef.metadata.id,
+            role,
+            issue.estimatedFiles,
+            capabilities,
+          ),
+          invokeOpts: {
+            cwd: issue.sandboxWorktreePath ?? undefined,
+            effortLevel: preferredEffort ?? undefined,
+          },
+        }),
+    );
+    const { plan } = candidate;
+    if (plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
+      if (recordsFailures(ra.stepDef)) {
+        throw new Error(`no cli provider available for required DAG ${role}: ${plan.reason}`);
+      }
+      return null;
     }
-    return null;
-  }
-  await assertAuxiliaryDispatch(ra, role, plan.providerId);
-  await guidance.record?.(plan.providerName);
-  return { plan, invocation: plan.invocation, worktreeRel, fullPrompt };
+    await assertAuxiliaryDispatch(ra, role, plan.providerId);
+    return { ...candidate, invocation: plan.invocation };
+  };
+  const initial = await build();
+  if (!initial) return null;
+  await guidance.record?.(initial.plan.providerName);
+  return { initial, build, notices, worktreeRel, fullPrompt };
 }
 
 /** Dispatch one review-loop agent (reviewer, fix-coder or advisor) into the issue
@@ -1871,42 +1892,62 @@ async function spawnReviewAgent(
       ? await prepareReviewAgent(ra, issue, role, prompt, capabilities, afterTruncation)
       : preparation;
   if (!prepared) return null;
-  const { plan, invocation, worktreeRel, fullPrompt } = prepared;
-  const { id: invId } = await insertOwnedRun(ra.db, ra.current.id, {
-    taskId: ra.taskId,
-    taskStepId: ra.current.id,
-    claimContext: plan.claimContext,
-    cliProviderId: plan.providerId,
-    effort: plan.effort ?? null,
-    assignedAgentIds: invocation.spec.assignedAgentIds ?? [],
-    // 'dag_parallel', not 'cli': the reviewer/fix-coder/advisor fan-out runs N
-    // concurrent invocations on the ONE 06c step, so it must be exempt from the
-    // one-live-per-step index (its concurrency is bounded by dag_agent_runs).
-    mode: 'dag_parallel',
-    agentTitle: issueAgentTitle(
-      issue,
-      iteration > 0 ? `${REVIEW_ROLE_LABEL[role]} ${iteration}` : REVIEW_ROLE_LABEL[role],
-    ),
-    prompt: plan.effectivePrompt ?? fullPrompt,
-    truncationRetry: afterTruncation,
-  });
-  await ra.db.transaction(async (tx) => {
-    // Step first, as a Retry takes it before the DAG rows: one that reset the step meanwhile rolls
-    // the claim back.
-    await assertOwnsStep(tx, ra.current.id);
-    await tx.insert(schema.dagAgentRuns).values({
-      dagIssueId: issue.id,
-      taskId: ra.taskId,
-      role,
-      iteration,
-      status: 'running',
-      cliInvocationId: invId,
-      startedAt: new Date(),
-    });
-    if (claim) await claim(invId, tx);
-  });
-
+  const { initial, build, notices, worktreeRel, fullPrompt } = prepared;
+  let candidate = initial;
+  let invId: string;
+  for (;;) {
+    const { plan, invocation, receipt, reserve } = candidate;
+    try {
+      const run = await insertOwnedRun(
+        ra.db,
+        ra.current.id,
+        {
+          taskId: ra.taskId,
+          taskStepId: ra.current.id,
+          claimContext: receipt ?? plan.claimContext,
+          cliProviderId: plan.providerId,
+          effort: plan.effort ?? null,
+          assignedAgentIds: invocation.spec.assignedAgentIds ?? [],
+          // 'dag_parallel', not 'cli': the reviewer/fix-coder/advisor fan-out runs N
+          // concurrent invocations on the ONE 06c step, so it must be exempt from the
+          // one-live-per-step index (its concurrency is bounded by dag_agent_runs).
+          mode: 'dag_parallel',
+          agentTitle: issueAgentTitle(
+            issue,
+            iteration > 0 ? `${REVIEW_ROLE_LABEL[role]} ${iteration}` : REVIEW_ROLE_LABEL[role],
+          ),
+          prompt: plan.effectivePrompt ?? fullPrompt,
+          truncationRetry: afterTruncation,
+        },
+        undefined,
+        reserve,
+      );
+      invId = run.id;
+      break;
+    } catch (error) {
+      notices.retry(error);
+      const next = await build();
+      if (!next) return null;
+      candidate = next;
+    }
+  }
+  const { plan, invocation, receipt } = candidate;
   try {
+    await ra.db.transaction(async (tx) => {
+      // Step first, as a Retry takes it before the DAG rows: one that reset the step meanwhile rolls
+      // the claim back.
+      await assertOwnsStep(tx, ra.current.id);
+      await tx.insert(schema.dagAgentRuns).values({
+        dagIssueId: issue.id,
+        taskId: ra.taskId,
+        role,
+        iteration,
+        status: 'running',
+        cliInvocationId: invId,
+        startedAt: new Date(),
+      });
+      if (claim) await claim(invId, tx);
+    });
     if (role === 'coder')
       await beginFixTestCapture(ra.db, {
         invocationId: invId,
@@ -1924,21 +1965,27 @@ async function spawnReviewAgent(
       .update(schema.cliInvocations)
       .set({ supersededAt: new Date() })
       .where(eq(schema.cliInvocations.id, invId));
+    if (receipt) await returnUnstartedNotices(ra.db, ra.taskId, invId);
     throw err;
   }
-  await enqueueReservedInvocation(ra.db, ra.deps, {
-    invocationId: invId,
-    taskId: ra.taskId,
-    taskStepId: ra.current.id,
-    userId: ra.params.userId,
-    // Isolate the reviewer / fix-coder / advisor to ITS issue worktree.
-    worktreeRel,
-    cliProviderId: plan.providerId,
-    kind: 'cli',
-    spec: invocation.spec,
-    timeoutMs: timeoutMs ?? overrideOr(ra.current, REVIEW_TIMEOUT_MS),
-  });
-  await noteSavedCliSkip(ra.db, ra.current.id, prepared.plan);
+  await enqueueReservedInvocation(
+    ra.db,
+    ra.deps,
+    {
+      invocationId: invId,
+      taskId: ra.taskId,
+      taskStepId: ra.current.id,
+      userId: ra.params.userId,
+      // Isolate the reviewer / fix-coder / advisor to ITS issue worktree.
+      worktreeRel,
+      cliProviderId: plan.providerId,
+      kind: 'cli',
+      spec: invocation.spec,
+      timeoutMs: timeoutMs ?? overrideOr(ra.current, REVIEW_TIMEOUT_MS),
+    },
+    !!receipt,
+  );
+  await noteSavedCliSkip(ra.db, ra.current.id, plan);
   return invId;
 }
 
@@ -3703,6 +3750,7 @@ export async function resolveDagPhase(
     throw new DagDispatchHookError(
       'dagExecute.refuseBeforeDispatch requires failurePolicy: record-and-continue',
     );
+  const notices = new ClaimNoticePass(db, params, current);
   const checkedLevels = new Set<number>();
   if (!params.providers || !params.deps) {
     const updated = await setStepStatus(db, current.id, {
@@ -3968,7 +4016,7 @@ export async function resolveDagPhase(
       await ensureArchivesExpanded(db, ctx.taskId);
       const attachmentsNotice = await augmentPromptWithAttachments(db, ctx.taskId, '');
       let dispatched = 0;
-      for (const issue of undispatched) {
+      issueLoop: for (const issue of undispatched) {
         // A reopened issue keeps its worktree path while the directory can be gone (removed by
         // hand, say): recreate it rather than send the coder into nothing.
         const own = issuePaths(ctx, integration, issue.issueKey);
@@ -4015,130 +4063,155 @@ export async function resolveDagPhase(
           ? `${augmentedPrompt}\n\n${TRUNCATION_RETRY_NOTICE}`
           : augmentedPrompt;
         const worktreeRel = issueWorktreeRel(issue);
-        const planDispatch = await resolveTaskDispatch(db, params.taskId, {
-          claimDispatch: claimDispatch(params, current, 'issue'),
-          providers,
-          preferredProviderId: preferred,
-          savedPreference,
-          worktreeRel,
-          input: { kind: 'prompt', prompt, capabilities: spec.requiredCapabilities },
-          houseRules: houseRulesFor(
-            stepDef.metadata.id,
-            'coder',
-            issue.estimatedFiles,
-            spec.requiredCapabilities,
-          ),
-          invokeOpts: {
-            cwd: issue.sandboxWorktreePath ?? undefined,
-            effortLevel: preferredEffort ?? undefined,
-          },
-        });
-        await guidance.record?.(planDispatch.providerName);
-        if (
-          planDispatch.mode === 'skip' ||
-          !planDispatch.invocation ||
-          planDispatch.invocation.kind !== 'cli'
-        ) {
-          await ownedIssueWrite(db, current.id, issue.id, {
-            outcome: 'failed_unrecoverable',
-            errorMessage: `no cli provider available: ${planDispatch.reason}`,
-            endedAt: new Date(),
-            updatedAt: new Date(),
-          });
-          continue;
-        }
-        const { id: invId } = await insertOwnedRun(
-          db,
-          current.id,
-          {
-            taskId: ctx.taskId,
-            taskStepId: current.id,
-            claimContext: planDispatch.claimContext,
-            cliProviderId: planDispatch.providerId,
-            effort: planDispatch.effort ?? null,
-            assignedAgentIds: planDispatch.invocation?.spec.assignedAgentIds ?? [],
-            // 'dag_parallel', not 'cli': N coders dispatch concurrently on the ONE
-            // 06c step, so they must be exempt from the one-live-per-step index (the
-            // per-issue barrier is task_dag_issues, not the singleton index).
-            mode: 'dag_parallel',
-            agentTitle: issueAgentTitle(issue, 'Coder'),
-            prompt: planDispatch.effectivePrompt ?? prompt,
-            truncationRetry: afterTruncation,
-          },
-          async (tx) => {
-            await assertOwnsStep(tx, current.id);
-            const [level] = await tx
-              .select()
-              .from(schema.taskDagLevels)
-              .where(eq(schema.taskDagLevels.id, curLevel.id));
-            // A level another pass checkpointed (a refusal among them) is not ours to stamp: the
-            // stamp would drop the refusal's executor id that a Retry reopens by.
-            if (!level || level.checkpointedAt !== null) throw new StepSupersededError(current.id);
-            await tx
-              .update(schema.taskDagLevels)
-              .set({
-                mergeState: { ...readMergeState(level), coderDispatched: true },
-                updatedAt: new Date(),
-              })
-              .where(eq(schema.taskDagLevels.id, curLevel.id));
-          },
-        );
-        // Atomic claim: only the pass that flips pending→running owns the issue;
-        // a concurrent re-entry that lost the race voids its orphan invocation.
-        const claim = await db
-          .update(schema.taskDagIssues)
-          .set({
-            outcome: 'running',
-            cliInvocationId: invId,
-            errorMessage: null,
-            startedAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(
-            and(eq(schema.taskDagIssues.id, issue.id), eq(schema.taskDagIssues.outcome, 'pending')),
-          )
-          .returning({ id: schema.taskDagIssues.id });
-        if (claim.length === 0) {
-          await db
-            .update(schema.cliInvocations)
-            .set({ supersededAt: new Date() })
-            .where(eq(schema.cliInvocations.id, invId));
-          continue;
-        }
-        try {
-          if (TAMPER_OBSERVE_ENABLED)
-            await beginFixTestCapture(db, {
+        for (;;) {
+          const {
+            plan: planDispatch,
+            receipt,
+            reserve,
+          } = await notices.prepare(
+            receivesDagNotices(stepDef, 'issue', spec.requiredCapabilities),
+            prompt,
+            (text, flags) =>
+              resolveTaskDispatch(db, params.taskId, {
+                claimDispatch: claimDispatch(params, current, 'issue'),
+                ...flags,
+                providers,
+                preferredProviderId: preferred,
+                savedPreference,
+                worktreeRel,
+                input: { kind: 'prompt', prompt: text, capabilities: spec.requiredCapabilities },
+                houseRules: houseRulesFor(
+                  stepDef.metadata.id,
+                  'coder',
+                  issue.estimatedFiles,
+                  spec.requiredCapabilities,
+                ),
+                invokeOpts: {
+                  cwd: issue.sandboxWorktreePath ?? undefined,
+                  effortLevel: preferredEffort ?? undefined,
+                },
+              }),
+          );
+          await guidance.record?.(planDispatch.providerName);
+          if (
+            planDispatch.mode === 'skip' ||
+            !planDispatch.invocation ||
+            planDispatch.invocation.kind !== 'cli'
+          ) {
+            await ownedIssueWrite(db, current.id, issue.id, {
+              outcome: 'failed_unrecoverable',
+              errorMessage: `no cli provider available: ${planDispatch.reason}`,
+              endedAt: new Date(),
+              updatedAt: new Date(),
+            });
+            continue issueLoop;
+          }
+          const lostIssue = new Error('DAG issue claimed by a concurrent pass');
+          let invId: string;
+          try {
+            ({ id: invId } = await insertOwnedRun(
+              db,
+              current.id,
+              {
+                taskId: ctx.taskId,
+                taskStepId: current.id,
+                claimContext: receipt ?? planDispatch.claimContext,
+                cliProviderId: planDispatch.providerId,
+                effort: planDispatch.effort ?? null,
+                assignedAgentIds: planDispatch.invocation?.spec.assignedAgentIds ?? [],
+                // 'dag_parallel', not 'cli': N coders dispatch concurrently on the ONE
+                // 06c step, so they must be exempt from the one-live-per-step index (the
+                // per-issue barrier is task_dag_issues, not the singleton index).
+                mode: 'dag_parallel',
+                agentTitle: issueAgentTitle(issue, 'Coder'),
+                prompt: planDispatch.effectivePrompt ?? prompt,
+                truncationRetry: afterTruncation,
+              },
+              undefined,
+              async (tx, run) => {
+                const [level] = await tx
+                  .select()
+                  .from(schema.taskDagLevels)
+                  .where(eq(schema.taskDagLevels.id, curLevel.id));
+                // A level another pass checkpointed (a refusal among them) is not ours to stamp: the
+                // stamp would drop the refusal's executor id that a Retry reopens by.
+                if (!level || level.checkpointedAt !== null)
+                  throw new StepSupersededError(current.id);
+                await tx
+                  .update(schema.taskDagLevels)
+                  .set({
+                    mergeState: { ...readMergeState(level), coderDispatched: true },
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(schema.taskDagLevels.id, curLevel.id));
+                // Atomic claim: only the pass that flips pending→running owns the issue;
+                // a concurrent re-entry that lost the race voids its orphan invocation.
+                const claim = await tx
+                  .update(schema.taskDagIssues)
+                  .set({
+                    outcome: 'running',
+                    cliInvocationId: run.id,
+                    errorMessage: null,
+                    startedAt: new Date(),
+                    updatedAt: new Date(),
+                  })
+                  .where(
+                    and(
+                      eq(schema.taskDagIssues.id, issue.id),
+                      eq(schema.taskDagIssues.outcome, 'pending'),
+                    ),
+                  )
+                  .returning({ id: schema.taskDagIssues.id });
+                if (!claim.length) throw lostIssue;
+                await reserve?.(tx, run);
+              },
+            ));
+          } catch (error) {
+            if (error === lostIssue) continue issueLoop;
+            notices.retry(error);
+            continue;
+          }
+          try {
+            if (TAMPER_OBSERVE_ENABLED)
+              await beginFixTestCapture(db, {
+                invocationId: invId,
+                taskId: ctx.taskId,
+                taskStepId: current.id,
+                stepId: stepDef.metadata.id,
+                round: current.round,
+                pass: 0,
+                repairPass: false,
+                epoch: ctx.epoch,
+                workspace: issue.worktreePath,
+              });
+          } catch (err) {
+            if (err instanceof StepSupersededError) throw err;
+            ctx.logger.warn(
+              { err, invocationId: invId },
+              'test capture unavailable; dispatch continues',
+            );
+          }
+          await enqueueReservedInvocation(
+            db,
+            deps,
+            {
               invocationId: invId,
               taskId: ctx.taskId,
               taskStepId: current.id,
-              stepId: stepDef.metadata.id,
-              round: current.round,
-              pass: 0,
-              repairPass: false,
-              epoch: ctx.epoch,
-              workspace: issue.worktreePath,
-            });
-        } catch (err) {
-          if (err instanceof StepSupersededError) throw err;
-          ctx.logger.warn(
-            { err, invocationId: invId },
-            'test capture unavailable; dispatch continues',
+              userId: params.userId,
+              // Isolate the coder to ITS issue worktree, not the whole repo.
+              worktreeRel,
+              cliProviderId: planDispatch.providerId,
+              kind: 'cli',
+              spec: planDispatch.invocation.spec,
+              timeoutMs: overrideOrLearned(current, spec.timeoutMs),
+            },
+            !!receipt,
           );
+          await noteSavedCliSkip(db, current.id, planDispatch);
+          dispatched += 1;
+          break;
         }
-        await enqueueReservedInvocation(db, deps, {
-          invocationId: invId,
-          taskId: ctx.taskId,
-          taskStepId: current.id,
-          userId: params.userId,
-          // Isolate the coder to ITS issue worktree, not the whole repo.
-          worktreeRel,
-          cliProviderId: planDispatch.providerId,
-          kind: 'cli',
-          spec: planDispatch.invocation.spec,
-          timeoutMs: overrideOrLearned(current, spec.timeoutMs),
-        });
-        await noteSavedCliSkip(db, current.id, planDispatch);
-        dispatched += 1;
       }
       // Nothing went out: each coder was refused (its issue now reads failed_unrecoverable) or lost
       // its claim to another pass. Parking would wait on a barrier only a run can release, and this
@@ -4299,6 +4372,7 @@ export async function resolveDagPhase(
                   deps,
                   taskId: ctx.taskId,
                   specView: await resolveSpecView(ctx),
+                  notices,
                   attachmentsNotice: await augmentPromptWithAttachments(db, ctx.taskId, ''),
                 },
                 issue,
@@ -4502,6 +4576,7 @@ export async function resolveDagPhase(
         deps,
         taskId: ctx.taskId,
         specView: reviewSpecView,
+        notices,
         attachmentsNotice: reviewAttachmentsNotice,
       });
       if (review.status === 'waiting') {
@@ -4538,6 +4613,7 @@ export async function resolveDagPhase(
         deps,
         taskId: ctx.taskId,
         specView: reviewSpecView,
+        notices,
         attachmentsNotice: reviewAttachmentsNotice,
         plan,
         batchIssueIds: claimBatch?.issueIds,

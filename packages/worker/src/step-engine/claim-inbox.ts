@@ -149,6 +149,7 @@ export async function reconcileInbox(
   enabled: boolean,
   taskId?: string,
   limit = CLAIM_INBOX_BATCH,
+  selection: 'single' | 'batch' = 'single',
 ) {
   const rows = await inboxRows(db, limit, taskId);
   const notices: InboxNotice[] = [];
@@ -199,14 +200,18 @@ export async function reconcileInbox(
     )
       notices.push(notice);
   }
-  return selectClaimNotices(notices);
+  return selection === 'batch' ? notices : selectClaimNotices(notices);
 }
 
-export async function peekClaimInbox(db: Database, taskId: string) {
+export async function peekClaimInbox(
+  db: Database,
+  taskId: string,
+  selection: 'single' | 'batch' = 'single',
+) {
   try {
     const enabled = await announcementGate({ taskId });
     if (enabled !== true) return [];
-    return await reconcileInbox(db, enabled, taskId);
+    return await reconcileInbox(db, enabled, taskId, CLAIM_INBOX_BATCH, selection);
   } catch (error) {
     logger.warn({ taskId, ...safeErrorDetails(error) }, 'Claim prompt selection deferred');
     return [];

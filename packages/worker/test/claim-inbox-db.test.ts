@@ -17,7 +17,7 @@ import { insertOwnedRun } from '../src/step-engine/step-ownership.js';
 const url = process.env.CLAIM_INBOX_TEST_URL;
 if (url && new URL(url).pathname !== '/claim_inbox_test')
   throw new Error('Use a dedicated claim_inbox_test database');
-describe.skipIf(!url)('ordinary claim prompt transactions', () => {
+describe.skipIf(!url)('claim prompt transactions', () => {
   let db: Database;
   const userId = randomUUID();
   beforeAll(async () => {
@@ -97,7 +97,11 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
         where: eq(schema.taskClaimEventDeliveries.eventId, eventId),
       });
     const peek = () => peekClaimInbox(db, taskId);
-    const insert = (entries: InboxNotice[], index = 0) => {
+    const insert = (
+      entries: InboxNotice[],
+      index = 0,
+      mode: 'cli' | 'dag_parallel' | 'agent_mining' = 'cli',
+    ) => {
       const taskStepId = steps[index]!.id;
       return insertOwnedRun(
         db,
@@ -105,7 +109,7 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
         {
           taskId,
           taskStepId,
-          mode: 'cli',
+          mode,
           prompt: entries[0]!.text,
           claimContext: promptReceipt(entries, userId, 0, 0),
         },
@@ -113,7 +117,7 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
         (tx, run) => reserveClaimNotices(tx, run, entries),
       );
     };
-    return { delivery, peek, insert, taskId };
+    return { delivery, peek, insert, taskId, taskStepId: steps[0]!.id };
   }
 
   it('rolls back the losing invocation even across two distinct singleton slots', async () => {
@@ -136,6 +140,43 @@ describe.skipIf(!url)('ordinary claim prompt transactions', () => {
       promptInvocationId: rows[0]!.id,
     });
   });
+
+  it.each(['dag_parallel'] as const)(
+    'binds only one concurrent %s candidate on the same step',
+    async (mode) => {
+      const f = await fixture();
+      const entries = await f.peek();
+      expect(entries).toHaveLength(1);
+      const outcomes = await Promise.allSettled([
+        f.insert(entries, 0, mode),
+        f.insert(entries, 0, mode),
+      ]);
+      expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+      expect(outcomes.find((o) => o.status === 'rejected')?.reason).toBeInstanceOf(
+        ClaimReservationMiss,
+      );
+      const rows = await db
+        .select()
+        .from(schema.cliInvocations)
+        .where(eq(schema.cliInvocations.taskId, f.taskId));
+      expect(rows).toHaveLength(1);
+      const run = rows[0]!;
+      expect(await f.delivery()).toMatchObject({
+        state: 'prompt_reserved',
+        promptInvocationId: run.id,
+      });
+      expect(await f.peek()).toEqual([]);
+      await db
+        .update(schema.cliInvocations)
+        .set({ startedAt: new Date() })
+        .where(eq(schema.cliInvocations.id, run.id));
+      const hooks = claimDelivery(db, run)!;
+      await hooks.beforePromptStart();
+      hooks.promptHandoff('stdin-written');
+      await hooks.flush();
+      expect(await f.delivery()).toMatchObject({ state: 'prompted', promptInvocationId: run.id });
+    },
+  );
 
   it('keeps a queued run, refunds preparation death, and closes the second crash after launch', async () => {
     const f = await fixture();

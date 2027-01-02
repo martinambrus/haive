@@ -1,5 +1,6 @@
 import { unknownDelivery } from '@haive/shared/delivered-size';
 import { preparedDelivery } from './steps/workflow/_change-size.js';
+import { receivesWorkflowNotices } from './claim-notice-pass.js';
 import {
   ClaimReservationMiss,
   peekClaimInbox,
@@ -276,26 +277,12 @@ import { writeStepContextUsage } from './step-context-usage.js';
 import { literal } from './markdown-literal.js';
 
 export function receivesClaimNotices(step: StepDefinition): boolean {
-  const id = step.metadata.id;
   return (
-    step.metadata.workflowType === 'workflow' &&
+    receivesWorkflowNotices(step) &&
     !!step.llm &&
-    !MODEL_HEALTH_STEP_IDS.includes(id) &&
     !step.dagExecute &&
-    !step.mergeResolve &&
     !step.llm.disableTools &&
-    step.llm.toolProfile !== 'none' &&
-    // Classifiers, recaps and plan or learning writers must leave the notice for a working agent.
-    ![
-      '00-triage',
-      '00b-estimate',
-      '06-run-config',
-      '10-gate-3-commit',
-      '11-phase-8-learning',
-      '13-pr-wait',
-    ].includes(id) &&
-    !id.startsWith('01f') &&
-    !id.startsWith('11f')
+    step.llm.toolProfile !== 'none'
   );
 }
 
