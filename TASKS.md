@@ -167,6 +167,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · kind: 
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1082 · Parked audit bundle: push credential consent
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T00:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T588 item 12 (gate 4 can push with the detect snapshot's credential after it was cleared: `persistPushOrigin`'s early return for an existing binding runs before the snapshot-fallback checks).
+
 ### T1081 · Parked audit bundle: custom workflow admission
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:46Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -267,7 +273,7 @@ Members (their text stays in the parent blocks): T747 item 9 (an API-key claude 
 
 ### T1062 · Parked audit bundle: gate 3 commit record
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T21:05Z · in review #1997 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-01, merged #1997 57e13291a 23:58:19Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members: T595 item 14 (gate 3 can commit staged bytes it did not show for assume-unchanged or skip-worktree entries), T495 item 2 (a failed changed-file read leaves `task.changedPaths` silently short).
 
@@ -5478,7 +5484,7 @@ Resume for an explicit owner priority change, a real mobile task-creation usabil
 
 ### T588 · FNF[worker-audit-writer] · worker audit writer follow-ups (+12)
 
-status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: #1057 reviews 2026-11-10 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (open members are lows, minor or theoretical; owner rule 2026-11-14; resume on a user report, a measured failure or a related change); was: open · kind: fix · found: #1057 reviews 2026-11-10 · priority: P4 · item 12 taken in T1082 (parked audit)
 Owner decision 2026-11-12: item 4: gate 4 refuses when the repository already has a saved remote or credential and points to the repository settings; typed values only fill an empty slot.
 
 1. DONE #1092. No worker mapping for a lock timeout: gate 4's bounded lock take and 02-upgrade-apply.ts ~:834-840 end the step with the raw PostgreSQL message; `isLockNotAvailable` exists in @haive/database (used by attachments/expand-archives.ts ~:687). PRE-EXISTING pattern, minor.
