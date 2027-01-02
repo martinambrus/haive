@@ -2582,7 +2582,10 @@ describe('nested repository merge controls', () => {
       await git(path.join(dir, 'foo'), ['commit', '-m', 'nested']);
       const head = await git(dir, ['rev-parse', 'HEAD']);
       const before = await git(dir, ['ls-files', '-s']);
-      await expect(completeMergeHostSide(dir, COMMIT_ENV, 'feature/x')).rejects.toMatchObject({
+      expect(await completeMergeHostSide(dir, COMMIT_ENV, 'feature/x')).toBe(false);
+      await expect(
+        completeMergeHostSide(dir, COMMIT_ENV, 'feature/x', [], 'throw'),
+      ).rejects.toMatchObject({
         name: 'NestedRepositoryRefusal',
         paths: ['foo'],
         message: expect.stringContaining('"foo"'),

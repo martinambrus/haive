@@ -1525,13 +1525,15 @@ export class NestedRepositoryRefusal extends Error {
  *  exist inside the sandbox), so the host verifies no conflict markers remain in
  *  the previously-unmerged paths, stages, and commits. Returns true when the merge
  *  commit landed. Returns false for an incomplete or containment-refused resolution or a merge
- *  no longer open. A nested repository in a resolved path throws NestedRepositoryRefusal so the
- *  resolver can halt with the paths. Failed git reads, writes and genuine IO errors throw. */
+ *  no longer open. A nested repository costs DAG and plan merge one pass, with the reason
+ *  returned through the optional out-parameter. Only the single-merge resolver asks to throw
+ *  NestedRepositoryRefusal. Failed git reads, writes and genuine IO errors throw. */
 export async function completeMergeHostSide(
   worktreePath: string,
   gitEnv: Record<string, string>,
   branch: string,
   reviewPaths: string[] = [],
+  onNestedRepository?: 'throw' | { message?: string },
 ): Promise<boolean> {
   // Fast path: already committed (e.g. an environment where git did work).
   if (await mergeCommitted(worktreePath, branch)) return true;
@@ -1602,15 +1604,31 @@ export async function completeMergeHostSide(
     ]);
     if (status.code !== 0)
       throw new ToolOutputError(`git status failed in ${worktreePath}: ${gitDetail(status)}`);
+    const refuse = (paths: string[], reason: string, message: string): false => {
+      if (onNestedRepository === 'throw') throw new NestedRepositoryRefusal(paths, message);
+      if (onNestedRepository) {
+        onNestedRepository.message =
+          reason + ' ' + paths.map((p) => code(JSON.stringify(p))).join(', ');
+      }
+      return false;
+    };
     let orphans: string[];
     try {
       orphans = await unregisteredGitlinks(worktreePath, status.stdout, [], resolving);
     } catch (err) {
       if (!(err instanceof FlattenedRepositoryError)) throw err;
-      throw new NestedRepositoryRefusal(err.paths, err.message);
+      return refuse(
+        err.paths,
+        'Staging these nested repositories as files could discard their history.',
+        err.message,
+      );
     }
     if (orphans.length) {
-      throw new NestedRepositoryRefusal(orphans, unregisteredGitlinksMessage(orphans));
+      return refuse(
+        orphans,
+        'These nested repositories are not registered as submodules.',
+        unregisteredGitlinksMessage(orphans),
+      );
     }
   }
   // Only the paths the fixer was sent to resolve: the merge staged everything else itself, and what

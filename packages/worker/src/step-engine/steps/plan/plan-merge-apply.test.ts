@@ -161,6 +161,50 @@ function contextFor(repoPath: string, db: unknown): StepContext {
 }
 
 describe('plan merge: the answer pass', () => {
+  it('counts a plan pass refusing a nested repository in a conflict and parks at the limit', async () => {
+    const local = await fileAndDirectoryPair();
+    const { db, events } = fakeDb();
+    const ctx = contextFor(local, db);
+    for (let i = 0; i < 3; i++) {
+      events.push({
+        taskId: ctx.taskId,
+        taskStepId: ctx.taskStepId,
+        eventType: PLAN_MERGE_MESSAGE_EVENT,
+        payload: { role: 'assistant', body: 'Still unresolved.' },
+      });
+    }
+    const detected = await planMergeStep.detect!(ctx);
+    expect(detected.attempts).toBe(3);
+    const wt = detected.worktreePath;
+    await write(wt, 'README.md', 'fixed');
+    await rm(path.join(wt, 'docs~HEAD'));
+    const nested = path.join(wt, 'docs');
+    await rm(path.join(nested, 'guide.md'));
+    await git(nested, ['init', '-b', 'main']);
+    await write(nested, 'inner', 'nested');
+    await git(nested, ['add', '-A']);
+    await git(nested, ['commit', '-m', 'nested']);
+    await write(wt, 'notes.txt', 'outside the conflict');
+    const out = await planMergeStep.apply(ctx, {
+      detected,
+      formValues: {},
+      llmOutput: 'Kept the directory.',
+      llmInvocationId: 'inv4',
+      iteration: 0,
+      previousIterations: [],
+    });
+    expect(out).toMatchObject({ resolved: false, continueRequested: true });
+    expect(out.summary).toContain('Still unresolved');
+    expect(out.summary).toMatch(/nested repositor/i);
+    expect(out.summary).toContain('docs');
+    expect(out.summary).toContain('manifest.json');
+    const next = await planMergeStep.detect!(ctx);
+    expect(next.transcript.at(-1)).toEqual({ role: 'assistant', body: out.summary });
+    expect(next.attempts).toBe(4);
+    expect(next.mergeOpen).toBe(true);
+    expect(planMergeStep.llm!.skipIf!({ detected: next, formValues: {}, iteration: 0 })).toBe(true);
+  });
+
   it('stops a gitlink conflict before dispatch even alongside an ordinary file', async () => {
     const { dir } = await parked.copy();
     const local = path.join(dir, 'local');

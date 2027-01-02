@@ -938,11 +938,13 @@ async function haltConflicts(
   m: MergeArgs,
   conflicts: DagIssueRow[],
   reason?: string,
+  refusal?: string,
 ): Promise<{ status: 'halt'; row: TaskStepRow; error: string }> {
   const branches = conflicts.map((c) => c.branchName ?? c.issueKey).join(', ');
-  const msg = reason
+  const halt = reason
     ? `Merge halted — ${reason}: ${branches}`
     : `Merge halted — ${conflicts.length} branch(es) conflict. Resolve with "Retry with AI": ${branches}`;
+  const msg = refusal ? `${halt}\n${refusal}` : halt;
   const row = await setStepStatus(m.db, m.current.id, {
     status: 'failed',
     errorMessage: msg,
@@ -1307,6 +1309,7 @@ async function runLevelMerge(
       : i.outcome === 'completed' || i.outcome === 'completed_with_debt';
   });
   const state = readMergeState(level);
+  const refusal: { message?: string } = {};
 
   // 1. A fix agent is in flight — ingest its result.
   if (state.fixInvocationId) {
@@ -1376,7 +1379,13 @@ async function runLevelMerge(
       // fixer that finished cleanly, since one that crashed may have left a partial edit.
       const committed =
         runFinishedCleanly(inv) &&
-        (await completeMergeHostSide(integration.path, gitEnv, branchRef(target.branchName!)));
+        (await completeMergeHostSide(
+          integration.path,
+          gitEnv,
+          branchRef(target.branchName!),
+          [],
+          refusal,
+        ));
       if (committed) {
         await ownedDagWrite(db, m.current.id, async (tx) =>
           tx
@@ -1500,9 +1509,10 @@ async function runLevelMerge(
       m,
       conflicts,
       `auto-resolution exhausted after ${MAX_AUTO_CONFLICT_RETRIES} attempts per branch`,
+      refusal.message,
     );
   }
-  return haltConflicts(m, conflicts);
+  return haltConflicts(m, conflicts, undefined, refusal.message);
 }
 
 // --- Inner review loop (coder <-> reviewer, per issue) --------------------

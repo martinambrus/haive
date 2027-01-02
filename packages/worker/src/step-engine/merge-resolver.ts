@@ -2565,6 +2565,8 @@ async function resolveMergePhaseInMove(
               completing.mergeDir,
               commitEnv,
               resolverMergeRef(completing, stepDef.metadata.id),
+              [],
+              'throw',
             ).catch((err: unknown) => {
               if (!(err instanceof NestedRepositoryRefusal)) throw err;
               refusal = err.message;
