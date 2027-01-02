@@ -350,6 +350,20 @@ export function claimDelivery(
   const { id: invocationId, taskId, taskStepId } = run;
   let disabled = false;
   let pending: Promise<void> | undefined;
+  let retryEvidence: Evidence | undefined;
+
+  async function writeHandoff(evidence: Evidence, retry: boolean) {
+    try {
+      await recordHandoff(db, taskId, invocationId, evidence);
+    } catch (error) {
+      if (!retry) retryEvidence = evidence;
+      logger.warn(
+        { invocationId, retry, ...safeErrorDetails(error) },
+        'Claim prompt evidence write failed',
+      );
+    }
+  }
+
   async function valid() {
     try {
       const gate = await announcementGate({ taskId, cliInvocationId: invocationId });
@@ -426,12 +440,7 @@ export function claimDelivery(
       if (!armed) throw new StaleClaimPrompt();
     },
     promptHandoff(evidence: Evidence) {
-      pending ??= recordHandoff(db, taskId, invocationId, evidence).catch((error) => {
-        logger.warn(
-          { invocationId, ...safeErrorDetails(error) },
-          'Claim prompt evidence write failed',
-        );
-      });
+      pending ??= writeHandoff(evidence, false);
     },
     promptNotSent() {
       // A refused turn or a failed container start is definitive. Never erase observed input.
@@ -451,12 +460,17 @@ export function claimDelivery(
       if (!pending) return;
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([
-          pending,
-          new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, waitMs);
-          }),
-        ]);
+        // The kernel reports the first observation only. Give a failed transaction
+        // one more attempt within the same teardown deadline.
+        const deadline = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, waitMs);
+        });
+        await Promise.race([pending, deadline]);
+        if (retryEvidence) {
+          pending = writeHandoff(retryEvidence, true);
+          retryEvidence = undefined;
+          await Promise.race([pending, deadline]);
+        }
       } finally {
         clearTimeout(timer);
       }

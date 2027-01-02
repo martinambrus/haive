@@ -225,3 +225,18 @@ it('skips all inbox queries when announcements are off', async () => {
   expect(select).not.toHaveBeenCalled();
   expect(update).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  'retries a failed handoff once during flush (persistent failure: %s)',
+  async (persistent) => {
+    const { db, run, writes } = fixture();
+    const tx = vi.spyOn(db, 'transaction').mockRejectedValueOnce(new Error('unavailable'));
+    if (persistent) tx.mockRejectedValue(new Error('unavailable'));
+    const hooks = claimDelivery(db, run)!;
+    hooks.promptHandoff('provider-response');
+    await hooks.flush();
+    await hooks.flush();
+    expect(tx).toHaveBeenCalledTimes(2);
+    expect(writes.filter((w) => w.state === 'prompted')).toHaveLength(persistent ? 0 : 1);
+  },
+);
