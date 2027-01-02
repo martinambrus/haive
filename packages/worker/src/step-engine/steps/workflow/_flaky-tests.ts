@@ -7,6 +7,18 @@ import type { TestRerun } from './_test-rerun.js';
 
 export const FLAKY_HISTORY_LIMITS = { days: 30, tasks: 25, steps: 50, names: 5, chars: 80 };
 
+// Runner IDs start with the path and end with the case title.
+function shortName(name: string, chars: number): string {
+  if (name.length <= chars) return name;
+  if (chars <= 1) return '…'.slice(0, chars);
+  const head = Math.floor(chars / 2);
+  return (
+    name.slice(0, head).replace(/[\uD800-\uDBFF]$/, '') +
+    '…' +
+    name.slice(name.length - (chars - head - 1)).replace(/^[\uDC00-\uDFFF]/, '')
+  );
+}
+
 /** Read only finished checks of earlier tasks. A reset clears the output and
  * therefore also removes the observation from future prompts. */
 export async function recentFlakyTests(
@@ -56,7 +68,7 @@ export async function recentFlakyTests(
       for (const result of reruns ?? []) {
         if (result.classification !== 'flaky') continue;
         for (const id of result.ids) {
-          const name = collapseToLine(id).slice(0, limits.chars);
+          const name = shortName(collapseToLine(id), limits.chars);
           if (name) names.add(name);
           if (names.size === limits.names) return [...names];
         }
@@ -80,7 +92,7 @@ export function flakyTestsContext(
   if (!Array.isArray(names) || !names.length) return '';
   const line = names
     .slice(0, limits.names)
-    .map((name) => fenceSafe(collapseToLine(name)).slice(0, limits.chars))
+    .map((name) => shortName(fenceSafe(collapseToLine(name)), limits.chars))
     .join(' | ');
   return [
     'Recently flaky tests in this repository (background only, never grounds to dismiss a failure)',
