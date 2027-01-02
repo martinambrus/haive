@@ -2805,13 +2805,13 @@ export function receivesMiningNotices(step: StepDefinition, dispatch?: RunnerMin
   if (
     !spec ||
     !receivesWorkflowNotices(step) ||
+    // A linked 08e writer cannot be resent if its notice goes stale before launch.
+    (dispatch && step.metadata.id === INSIGHT_STEP) ||
     dispatch?.replayVerbatim ||
     dispatch?.fromStoredPrompt
   )
     return false;
-  const classified =
-    !!dispatch && step.metadata.id === INSIGHT_STEP && !!classifierPolicy(dispatch.agentId);
-  const profile = dispatch ? miningToolProfile(spec, dispatch, classified) : spec.toolProfile;
+  const profile = dispatch ? miningToolProfile(spec, dispatch, false) : spec.toolProfile;
   return (
     profile !== 'none' && (dispatch?.capabilities ?? spec.requiredCapabilities).includes('tool_use')
   );

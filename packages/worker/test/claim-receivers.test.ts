@@ -74,7 +74,9 @@ it('walks every workflow dispatch arm and its repair eligibility', () => {
   ]);
   for (const step of mining) {
     const agent = { agentId: 'worker', agentTitle: null, prompt: 'work' };
-    expect(receivesMiningNotices(step, agent)).toBe(true);
+    expect(receivesMiningNotices(step, agent), step.metadata.id).toBe(
+      step.metadata.id !== '08e-insights-triage',
+    );
     expect(receivesMiningNotices(step, { ...agent, capabilities: [] })).toBe(false);
     expect(receivesMiningNotices(step, { ...agent, replayVerbatim: true })).toBe(false);
     expect(receivesMiningNotices(step, { ...agent, fromStoredPrompt: true })).toBe(false);

@@ -1,3 +1,4 @@
+import { claimDelivery } from '../src/step-engine/claim-inbox.js';
 import { STALE_CLAIM_PROMPT } from '../src/queues/cli-exec/failure-class.js';
 import { checkReceipt, switches, watchInbox } from './support/claim-receipt.js';
 const observeSwitch = vi.hoisted(() => ({ enabled: true }));
@@ -723,8 +724,10 @@ function run(
   enqueued: CliExecJobPayload[],
   providers: CliProviderRecord[] = [makeProvider()],
   capturePreparedDispatch?: import('../src/step-engine/dispatch-preparation.js').PreparedDispatchObserver,
+  epoch?: number,
 ) {
   return advanceStep({
+    epoch,
     capturePreparedDispatch,
     db,
     taskId: 'task-1',
@@ -5255,7 +5258,7 @@ describe('08e implementer dispatch and recovery', () => {
       expect(fixCapture.beginFixTestCapture).not.toHaveBeenCalled();
       expect(insightJournal.recordInsightInvocation).not.toHaveBeenCalled();
     });
-    it('a complete consequential classification dispatches a separate writer and then returns fresh-check revise', async () => {
+    it('keeps stale notices off the one 08e writer and sends its applied improvements to fresh checks', async () => {
       const raw = JSON.stringify({
         version: 1,
         batchId,
@@ -5265,10 +5268,18 @@ describe('08e implementer dispatch and recovery', () => {
         miningRow(insightAuto.classifierId(batchId, 1), 1, { rawOutput: raw }),
       ]);
       const enqueued: CliExecJobPayload[] = [];
-      expect((await run(makeMockDb(state), insightsTriageStep, enqueued)).status).toBe(
-        'waiting_cli',
-      );
+      const db = makeMockDb(state);
+      const inbox = watchInbox(db, 'on');
+      const started = await run(db, insightsTriageStep, enqueued, undefined, undefined, 0);
+      expect(started.status).toBe('waiting_cli');
       expect(enqueued).toHaveLength(1);
+      const invocation = state.inserts.find((i) => i.row.id === enqueued[0]!.invocationId)!.row;
+      // Without a delivery hook a switch change before pickup cannot retire the only writer.
+      expect(
+        claimDelivery(db, invocation as typeof schema.cliInvocations.$inferSelect),
+      ).toBeUndefined();
+      checkReceipt(invocation, enqueued[0]!.spec, false);
+      expect(inbox.peek).not.toHaveBeenCalled();
       const writer = state.miningRows.find((r) => r.agentId === `implementer-${batchId}`)!;
       expect(writer).toMatchObject({ roleKey: 'implementer' });
       expect(insightAuto.saveAutoClassification).toHaveBeenCalledOnce();
