@@ -207,6 +207,9 @@ function otherFailure(text: string, exitCode: number): string | null {
       (/Uncovered count for /i.test(line) && /\bexceeds\b/i.test(line))
     )
       return 'The run reported a coverage threshold problem.';
+    // Obsolete snapshots can fail a CI run on their own, in a suite the filter never selects.
+    if (/\bsnapshots?\b.*\bobsolete\b|\bobsolete\b.*\bsnapshots?\b/i.test(line))
+      return 'The run reported obsolete snapshots, which can fail it on their own.';
     if (/open handles?|did not exit|failed to exit|still running after/i.test(line))
       return 'The runner reported open handles or failed to exit.';
     if (/error during close|tear[ -]?down|afterAll hook|after each hook/i.test(line))
@@ -215,6 +218,19 @@ function otherFailure(text: string, exitCode: number): string | null {
       return 'The run reported errors outside the named failures.';
   }
   return null;
+}
+
+// Any positional word after the runner is read as a file selector; a flag's value also counts,
+// which only declines a rerun.
+function namesOwnFiles(command: string): boolean {
+  const words = command.trim().split(/\s+/).filter(Boolean);
+  const runner = words.findIndex((word) =>
+    /(?:^|\/)(?:jest|vitest|pytest|phpunit|playwright)$/.test(word),
+  );
+  if (runner < 0) return false;
+  const rest = words.slice(runner + 1);
+  if (words[runner]!.endsWith('playwright') && rest[0] === 'test') rest.shift();
+  return rest.some((word) => !word.startsWith('-'));
 }
 
 // A partial digest cannot establish equality. Take the baseline per group because
@@ -295,6 +311,10 @@ export async function rerunFailures(
     if (!selected.every((file) => paths.has(file.replace(/^\.\//, ''))))
       return skip('Failing test IDs do not match the selected files.');
   }
+  // A command that names its own test files keeps them beside the filter, so passing tests in
+  // those files would run again. Only a selective group, whose files are replaced, is safe.
+  if (selection.replaceFiles && !files && namesOwnFiles(command))
+    return skip('The command names its own test files, which a filtered rerun cannot replace.');
   if (framework === 'vitest' && count(text, /^ *RUN +v(\d+)\./m) < 5)
     return inconclusive('Could not confirm Vitest 5 or later for --last-failed.');
   if (framework === 'playwright' && !(await playwrightFilter?.()))
@@ -311,15 +331,20 @@ export async function rerunFailures(
     /no (?:failed )?tests? (?:ran|found|collected)|unknown (?:option|flag)|collected 0 items/i.test(
       summary,
     );
-  const confirmed =
+  const counted =
     result.ran && result.passed && !empty && !failed && passed === selection.ids.length;
-  const reason = !result.ran
-    ? 'The filtered rerun could not start.'
-    : empty || !passed
-      ? 'The rerun reported no matching test results.'
-      : !result.passed
-        ? 'The rerun exited unsuccessfully without a failed test.'
-        : 'The rerun pass count did not match the first failure count.';
+  // A rerun that writes a snapshot or another file can pass only because of that write.
+  const rerunChanged = counted ? await checkTree() : null;
+  const confirmed = counted && !rerunChanged;
+  const reason = rerunChanged
+    ? 'The test tree changed during the filtered rerun, or could not be verified.'
+    : !result.ran
+      ? 'The filtered rerun could not start.'
+      : empty || !passed
+        ? 'The rerun reported no matching test results.'
+        : !result.passed
+          ? 'The rerun exited unsuccessfully without a failed test.'
+          : 'The rerun pass count did not match the first failure count.';
   return {
     framework,
     ids: selection.ids,

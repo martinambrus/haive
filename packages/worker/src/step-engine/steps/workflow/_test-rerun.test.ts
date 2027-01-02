@@ -260,3 +260,57 @@ it('selects only the pytest IDs after the short summary header', async () => {
   });
   expect(run).toHaveBeenCalledWith({ args: ['test_a.py::test_a'], replaceFiles: true });
 });
+
+const oneJestFailure =
+  'FAIL test/a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests:  1 failed, 1 passed, 2 total';
+
+it('refuses a run that reports obsolete snapshots in another suite', async () => {
+  const run = vi.fn();
+  const result = await rerunFailures(
+    'jest',
+    `${oneJestFailure}\nSnapshots:   1 obsolete, 2 passed, 3 total`,
+    run,
+    { checkTree, files: ['test/a.test.js'] },
+  );
+  expect(result).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/obsolete/),
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it('does not call a rerun flaky when the rerun changed the test tree', async () => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: 'Tests:  1 passed, 1 total' }));
+  const trees = [null, 'The test tree changed during the first run.'];
+  const result = await rerunFailures('jest', oneJestFailure, run, {
+    checkTree: async () => trees.shift() ?? null,
+    files: ['test/a.test.js'],
+  });
+  expect(run).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/during the filtered rerun/),
+  });
+});
+
+it.each([
+  ['npx jest test/a.test.js test/b.test.js', 'not-rerun'],
+  ['jest --ci', 'flaky'],
+  ['pytest tests/test_a.py', 'not-rerun'],
+] as const)(
+  'declines a rerun when the command %s names its own files',
+  async (command, expected) => {
+    const run = vi.fn(async () => ({
+      ran: true,
+      passed: true,
+      output: command.startsWith('pytest') ? '=== 1 passed in 1s ===' : 'Tests:  1 passed, 1 total',
+    }));
+    const output = command.startsWith('pytest')
+      ? '=== short test summary info ===\nFAILED tests/test_a.py::test_a\n=== 1 failed in 0.1s ==='
+      : oneJestFailure;
+    const framework = command.startsWith('pytest') ? 'pytest' : 'jest';
+    const result = await rerunFailures(framework, output, run, { checkTree, command });
+    expect(result.classification).toBe(expected);
+    if (expected === 'not-rerun') expect(run).not.toHaveBeenCalled();
+  },
+);
