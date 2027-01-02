@@ -1434,7 +1434,7 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
 
   const task = await db.query.tasks.findFirst({
     where: and(eq(schema.tasks.id, id), eq(schema.tasks.userId, userId)),
-    columns: { id: true, status: true, deadAt: true, executionContract: true },
+    columns: { id: true, status: true, deadAt: true, executionContract: true, customSteps: true },
   });
   if (!task) throw new HttpError(404, 'Task not found');
   // The answer reopens a failed task, which is new work.
@@ -1484,6 +1484,7 @@ stepRoutes.post('/:id/steps/:stepId/clarify', async (c) => {
   await withClaimRevival(db, id, async (tx) => {
     // A live clarification continues its merge; only a failed task needs revival admission.
     if (!(await admitAnswer(tx, id))) return writeAnswer(tx);
+    assertCustomToolsSigningKey(task.customSteps);
     await refuseReviveBesideLive(tx, id);
     assertClaimRevivalPrepared(id);
     await writeAnswer(tx);

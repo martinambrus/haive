@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { MERGE_CLARIFICATION_ANSWERED_EVENT, TASK_JOB_NAMES } from '@haive/shared';
 import type { AppEnv } from '../src/context.js';
 import { taskRoutes } from '../src/routes/tasks/index.js';
 import { maintenanceRoutes } from '../src/routes/maintenance.js';
@@ -111,7 +112,7 @@ function setup(task?: Record<string, unknown>, step?: Record<string, unknown>) {
   fake.hooks.beforeInsert = write;
   fake.hooks.beforeUpdate = write;
   fake.hooks.beforeDelete = write;
-  return () =>
+  const state = () =>
     structuredClone([
       fake.rows(schema.tasks),
       fake.rows(schema.taskSteps),
@@ -119,6 +120,7 @@ function setup(task?: Record<string, unknown>, step?: Record<string, unknown>) {
       fake.rows(schema.auditEvents),
       fake.rows(schema.taskStepCliChoices),
     ]);
+  return { fake, state };
 }
 
 beforeEach(() => {
@@ -133,6 +135,9 @@ const paused = { status: 'running', pausedAt: new Date(1) };
 const stopped = { currentStepId: 'lead' };
 const prompt = { currentStepId: stepId };
 const changeCli = `/tasks/${id}/steps/${stepId}/cli-provider`;
+const clarify = `/tasks/${id}/steps/lead/clarify`;
+const answer = { answer: 'keep both changes' };
+const parked = { status: 'waiting_form', waitingStartedAt: new Date(1) };
 
 it.each([
   ['create and start', '/tasks', { type: 'mine', title: 'Review', description: 'test' }, undefined],
@@ -144,6 +149,7 @@ it.each([
   ['step Retry', stepAction, { action: 'retry' }, stopped],
   ['step Resume', stepAction, { action: 'resume' }, stopped],
   ['Retry with AI', `/tasks/${id}/steps/${stepId}/action`, { action: 'retry_ai' }, prompt],
+  ['a clarification reopening a failed task', clarify, answer, stopped, parked],
   [
     'CLI change on a failed step',
     changeCli,
@@ -161,7 +167,7 @@ it.each([
 ] as const)(
   'missing custom tool signing key refuses %s before any effect',
   async (_, path, body, task, step?: Record<string, unknown>) => {
-    const state = setup(task, step);
+    const { state } = setup(task, step);
     const before = state();
     const response = await request(path, body, path === changeCli ? 'PATCH' : 'POST');
     expect(response.status).toBe(409);
@@ -176,6 +182,33 @@ it.each([
     expect(h.kill).not.toHaveBeenCalled();
   },
 );
+
+it('refuses a clarification without a key when the task fails after the initial read', async () => {
+  const { fake } = setup({ ...stopped, status: 'waiting_user' }, parked);
+  fake.hooks.beforeRead = (table) => {
+    if (table === schema.taskSteps) fake.patch(schema.tasks, id, { status: 'failed' });
+  };
+  const response = await request(clarify, answer);
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({ code: 'custom-tools-no-signing-key' });
+  expect(write).not.toHaveBeenCalled();
+  expect(h.add).not.toHaveBeenCalled();
+});
+
+it('continues a live merge without a custom tool signing key', async () => {
+  const { fake } = setup({ ...stopped, status: 'waiting_user' }, parked);
+  const response = await request(clarify, answer);
+  expect(response.status).toBe(200);
+  expect(fake.rows(schema.tasks)[0]).toMatchObject({ status: 'waiting_user' });
+  expect(fake.rows(schema.taskEvents)).toContainEqual(
+    expect.objectContaining({ eventType: MERGE_CLARIFICATION_ANSWERED_EVENT, payload: answer }),
+  );
+  expect(h.add).toHaveBeenCalledWith(
+    TASK_JOB_NAMES.ADVANCE_STEP,
+    expect.objectContaining({ taskId: id, stepId: 'lead' }),
+    expect.anything(),
+  );
+});
 
 it.each([
   ['mid-loop', { iterationCount: 1 }],
