@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CLI_ROLE_ID_MAX_LENGTH } from '../step-engine/types.js';
 import { taskBudgetLimitsSchema } from './task-budget.js';
 import { PLAN_TASK_MAX_NODES, planNodeTaskRoleSchema, type PlanNodeTaskRole } from './plan.js';
 import { taskIntegrationChoicesSchema } from './task-integrations.js';
@@ -334,7 +335,7 @@ export const setCliProviderRequestSchema = z.object({
   /** Which CLI role this preference targets. Omitted / 'default' uses the
    *  single per-step provider (legacy path); named roles (e.g. 'reviewer',
    *  'corrector') are stored per (task, step, role) for multi-CLI steps. */
-  role: z.string().max(32).optional(),
+  role: z.string().max(CLI_ROLE_ID_MAX_LENGTH).optional(),
   /** Which round of the step to act on (see stepActionRequestSchema). Omitted →
    *  latest round. */
   round: z.number().int().nonnegative().optional(),

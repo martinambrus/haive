@@ -20,6 +20,7 @@ import {
   type IntegrationProviderSpec,
 } from './integrations.js';
 import { STEP_ID_MAX_LENGTH } from './prompt-steps.js';
+import { CLI_ROLE_ID_MAX_LENGTH } from '../step-engine/types.js';
 
 const PAGE_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
 /** The `task_type_definitions.slug` column. */
@@ -194,7 +195,7 @@ const miningSeatSchema = z
   .object({
     id: z
       .string()
-      .max(32)
+      .max(CLI_ROLE_ID_MAX_LENGTH)
       .regex(/^[a-z][a-z0-9_-]*(?::[a-z][a-z0-9_-]*)*(?![\s\S])/)
       .refine(
         (id) => !['default', 'constructor', 'prototype'].includes(id) && !id.startsWith('fix:'),

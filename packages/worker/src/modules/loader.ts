@@ -2,7 +2,7 @@ import { assertMatchingOutputDeclaration } from '../step-engine/step-output-cont
 import { fixConsumerCapability } from '../step-engine/fix-consumer-capability.js';
 import type { Redis } from 'ioredis';
 import type { Database } from '@haive/database';
-import { logger } from '@haive/shared';
+import { CLI_ROLE_ID_MAX_LENGTH, logger } from '@haive/shared';
 import { safeErrorMessage, scrubErrorPaths } from '@haive/shared/logger';
 import {
   isModuleStepId,
@@ -127,6 +127,13 @@ export function registerModuleSteps(
         throw new Error(
           `Module ${moduleId} step "${localId}" is not a valid local step id: it must start with a lowercase letter or digit, use only a-z, 0-9, _ and -, and the namespaced id must be at most ${STEP_ID_MAX_LENGTH} characters`,
         );
+      }
+      for (const role of def.metadata.cliRoles ?? []) {
+        if (role.id.length > CLI_ROLE_ID_MAX_LENGTH) {
+          throw new Error(
+            `Module ${moduleId} step "${localId}" cliRoles id "${role.id}" must be at most ${CLI_ROLE_ID_MAX_LENGTH} characters`,
+          );
+        }
       }
       try {
         registry.register({

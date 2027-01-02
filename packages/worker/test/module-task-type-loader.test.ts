@@ -1,6 +1,7 @@
 import type { Redis } from 'ioredis';
 import { describe, expect, it } from 'vitest';
 import { schema } from '@haive/database';
+import { CLI_ROLE_ID_MAX_LENGTH } from '@haive/shared';
 import {
   MODULE_ID_MAX_LENGTH,
   MODULES_LOADED_WORKER_KEY,
@@ -80,6 +81,54 @@ describe('module step ids at registration', () => {
       expect(registry.all()).toEqual([]);
     },
   );
+});
+
+describe('module CLI role ids at registration', () => {
+  it.each([33, 64])('refuses a %i-character role before registering the step', (length) => {
+    const roleId = 'r'.repeat(length);
+    const entry = entryFor([]);
+    entry.steps = [
+      {
+        ...step('report'),
+        metadata: {
+          ...step('report').metadata,
+          cliRoles: [
+            { id: 'reviewer', label: 'Reviewer' },
+            { id: roleId, label: 'Long role' },
+          ],
+        },
+      },
+    ];
+    const registry = new StepRegistry();
+    expect(() => registerModuleSteps(registry, [entry])).toThrow(
+      `Module fx step "report" cliRoles id "${roleId}" must be at most 32 characters`,
+    );
+    expect(registry.all()).toEqual([]);
+  });
+
+  it('accepts a role at the storage limit without changing its id', () => {
+    expect(CLI_ROLE_ID_MAX_LENGTH).toBe(32);
+    expect(schema.userStepCliRolePreferences.role.getSQLType()).toBe(
+      `varchar(${CLI_ROLE_ID_MAX_LENGTH})`,
+    );
+    expect(schema.taskStepCliChoices.role.getSQLType()).toBe(`varchar(${CLI_ROLE_ID_MAX_LENGTH})`);
+    const roleId = 'r'.repeat(32);
+    const entry = entryFor([]);
+    entry.steps = [
+      {
+        ...step('report'),
+        metadata: {
+          ...step('report').metadata,
+          cliRoles: [{ id: roleId, label: 'Boundary role' }],
+        },
+      },
+    ];
+    const registry = new StepRegistry();
+    registerModuleSteps(registry, [entry]);
+    expect(registry.require('module.fx.report').metadata.cliRoles).toEqual([
+      { id: roleId, label: 'Boundary role' },
+    ]);
+  });
 });
 
 describe('module task type seeds at load', () => {

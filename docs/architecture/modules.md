@@ -655,6 +655,7 @@ including entries whose exports use a string.
 
 ## Step SDK
 
+A module step's `metadata.cliRoles[].id` must fit the 32-character role columns; worker registration rejects a longer id with an error naming the module, step and role id.
 A module's `./steps` entry imports `StepDefinition`, its phase contracts, form and metadata
 types, and `ChatPlanRead` from `@haive/shared/step`. Define local steps with
 `satisfies StepDefinition<Detect, Apply>` and default-export a readonly array; the worker
