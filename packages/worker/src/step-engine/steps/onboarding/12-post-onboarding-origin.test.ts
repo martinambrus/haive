@@ -296,7 +296,10 @@ it('T1124 shows every onboarding destination and refuses a changed pushurl befor
     ready: false,
     originError: expect.stringContaining('Every fetch and push address'),
   });
-  expect.soft(next.originError).toMatch(/remote changed.*Retry.*step 12/i);
+  expect(next.originError).toMatch(
+    /remote changed since.*approved.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
+  );
+  expect(next.originError).not.toMatch(/retry/i);
   await expect(
     onboardingPushStep.apply(ctx, {
       detected: next,

@@ -1,4 +1,5 @@
 import { describePushOrigin, matchesOrigin, originIdentities } from '@haive/shared/git-origin';
+import { code } from '../step-engine/markdown-literal.js';
 import { ToolOutputError } from '../tool-output-error.js';
 import {
   credentialFitsGitRemote,
@@ -105,8 +106,10 @@ export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
 export const PUSH_MISMATCH =
   'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
 
-export const ONBOARDING_PUSH_MISMATCH =
-  'Push skipped. Every fetch and push address of origin must match the address approved in step 12. Remove any extra address or push rewrite in the repository terminal. If the remote changed, choose Retry on step 12 to review and approve the new destination.';
+export function onboardingPushMismatch(branch: string | null): string {
+  const local = branch ? `the local branch ${code(branch)}` : 'the local branch';
+  return `Push skipped. The remote changed since you approved it in step 12. Your commit stays on ${local}. Every fetch and push address of origin must match the approved destination. Check the remote on the Repositories page, remove any extra address or push rewrite in the repository terminal, then push the branch by hand.`;
+}
 
 export class PushMismatchError extends Error {
   constructor() {

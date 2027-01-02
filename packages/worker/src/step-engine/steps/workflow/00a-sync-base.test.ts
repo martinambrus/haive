@@ -1324,7 +1324,7 @@ it('halts the sync resolver on re-entry with the original detection on develop a
   }
 });
 
-it('pushes through step 13 with the withheld destination approved in step 12', async () => {
+it.each(['unchanged', 'changed'])('step 13 push with pushurl %s after approval', async (url) => {
   const { bare, seed } = await seedOrigin();
   const key = vi.spyOn(secretsService, 'getMasterKek').mockResolvedValue('ab'.repeat(32));
   const previous = vi.spyOn(onboardingHelpers, 'loadPreviousStepOutput');
@@ -1344,6 +1344,11 @@ it('pushes through step 13 with the withheld destination approved in step 12', a
     const detectOutput = await onboardingPushStep.detect!(ctx);
     expect(previous).toHaveBeenCalledWith(ctx.db, ctx.taskId, '12-post-onboarding');
     expect(detectOutput).toMatchObject({ ready: true, approval: { originBinding } });
+    const other = path.join(path.dirname(seed), 'other.git');
+    if (url === 'changed') {
+      await git(seed, ['init', '--bare', '-b', 'main', other]);
+      await git(seed, ['config', 'remote.origin.pushurl', httpOrigin(other)]);
+    }
     const formValues = extractFormDefaults((await onboardingPushStep.form!(ctx, detectOutput))!);
     const { db } = makeMergeDb();
     const step = onboardingPushStep as unknown as StepDefinition;
@@ -1360,8 +1365,22 @@ it('pushes through step 13 with the withheld destination approved in step 12', a
       ctx,
       { db, taskId: 't1', stepDef: step } as never,
     );
-    expect(result).toMatchObject({ resolved: true });
-    expect(await git(bare, ['rev-parse', 'main'])).toBe(await git(seed, ['rev-parse', 'HEAD']));
+    if (url === 'changed') {
+      expect(result).toMatchObject({
+        resolved: false,
+        result: {
+          status: 'failed',
+          error: expect.stringMatching(
+            /remote changed since.*approved.*commit.*local branch `main`.*Repositories page.*push.*by hand/i,
+          ),
+        },
+      });
+      expect(result).toMatchObject({ result: { error: expect.not.stringMatching(/retry/i) } });
+      expect(await git(other, ['for-each-ref'])).toBe('');
+    } else {
+      expect(result).toMatchObject({ resolved: true });
+      expect(await git(bare, ['rev-parse', 'main'])).toBe(await git(seed, ['rev-parse', 'HEAD']));
+    }
   } finally {
     previous.mockRestore();
     key.mockRestore();
