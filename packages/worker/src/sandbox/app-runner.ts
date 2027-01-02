@@ -919,14 +919,16 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
       { taskId, container: appRunnerName(taskId), ...runnerFailureDetails(err) },
       'app runner listing failed',
     );
-    return 0;
+    throw new RunnerProbeError(appRunnerName(taskId), err);
   }
+  let failure: unknown;
   let removed = 0;
   if (ids.length > 0) {
     try {
       await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 });
       removed = ids.length;
     } catch (err) {
+      failure = err;
       const confirmed = confirmedBatchRemovalIds(ids, (err as { stdout?: unknown } | null)?.stdout);
       removed = confirmed.size;
       const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
@@ -937,5 +939,6 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
     }
   }
   await cleanupAbsentRunner(appRunnerName(taskId), { removeMasks: true });
+  if (failure) throw failure;
   return removed;
 }

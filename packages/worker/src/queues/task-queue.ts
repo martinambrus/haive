@@ -5721,6 +5721,16 @@ async function handleCleanupRepoResources(
 ): Promise<void> {
   let firstProbeError: RunnerProbeError | undefined;
   let editorCleanupFailed = false;
+  let runnerCleanupFailed = false;
+  async function cleanupRunner(taskId: string, kill: (id: string) => Promise<number>) {
+    try {
+      await kill(taskId);
+    } catch (err) {
+      logger.warn({ ...safeErrorDetails(err), taskId }, 'repo-cleanup: runner teardown failed');
+      runnerCleanupFailed = true;
+      if (err instanceof RunnerProbeError) firstProbeError ??= err;
+    }
+  }
   async function cleanupEditor(taskId?: string): Promise<void> {
     const { repositoryId } = payload;
     try {
@@ -5757,12 +5767,8 @@ async function handleCleanupRepoResources(
   await cleanupEditor();
   // Include failed tasks whose runners and editor were kept for recovery.
   for (const taskId of payload.taskIds) {
-    await killTaskDdevRunners(taskId).catch((err) =>
-      logger.warn({ err, taskId }, 'repo-cleanup: ddev runner teardown failed'),
-    );
-    await killTaskAppRunners(taskId).catch((err) =>
-      logger.warn({ err, taskId }, 'repo-cleanup: app runner teardown failed'),
-    );
+    await cleanupRunner(taskId, killTaskDdevRunners);
+    await cleanupRunner(taskId, killTaskAppRunners);
     await cleanupEditor(taskId);
   }
 
@@ -5815,7 +5821,7 @@ async function handleCleanupRepoResources(
     ? splitRepoStoragePath(WORKER_REPO_STORAGE_ROOT, payload.storagePath)
     : null;
   // A task editor can still mount a subtree even after the repository editor is gone.
-  if (workspace && !firstProbeError) {
+  if (workspace && !firstProbeError && !editorCleanupFailed && !runnerCleanupFailed) {
     // The USER directory is the anchor: it and the storage root above it are the worker's own,
     // while the repository directory below it is a tree sandboxed agents write.
     await removeNoFollow(workspace.anchor, workspace.rel, {
@@ -5839,7 +5845,7 @@ async function handleCleanupRepoResources(
   }
   // Keep the row for redriveRepoCleanups without refunding the attempt.
   // A later editor's success cannot clear an earlier failure.
-  if (editorCleanupFailed) return;
+  if (editorCleanupFailed || runnerCleanupFailed) return;
 
   logger.info(
     {

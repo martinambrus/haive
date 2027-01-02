@@ -41,6 +41,7 @@ vi.mock('@haive/shared', async (original) => {
 });
 import { installId } from '@haive/shared';
 import { ensureAppRunnerStarted, killTaskAppRunners } from './app-runner.js';
+import { RunnerProbeError } from './runner-probe.js';
 import { RuntimeSlotAbortedError } from './runtime-admission.js';
 
 /** A full slot gate: waits until released by the test, rejects the way the real gate does when
@@ -92,7 +93,7 @@ describe('killTaskAppRunners', () => {
   it('logs a failed app listing and skips removal', async () => {
     mock.warn.mockClear();
     mock.run.mockRejectedValueOnce(new Error('listing failed'));
-    await expect(killTaskAppRunners(args[0])).resolves.toBe(0);
+    await expect(killTaskAppRunners(args[0])).rejects.toBeInstanceOf(RunnerProbeError);
     expect(mock.run).toHaveBeenCalledOnce();
     expect(mock.warn).toHaveBeenCalledWith(
       expect.objectContaining({ taskId: args[0] }),
@@ -110,7 +111,7 @@ describe('killTaskAppRunners', () => {
       })
       .mockRejectedValueOnce(Object.assign(new Error('rm failed'), { stdout }))
       .mockResolvedValueOnce({ stdout: 'running' });
-    await expect(killTaskAppRunners(args[0])).resolves.toBe(count);
+    await expect(killTaskAppRunners(args[0])).rejects.toThrow('rm failed');
     expect(mock.warn).toHaveBeenCalledWith(
       expect.objectContaining({
         removed: count,
