@@ -295,12 +295,7 @@ export function receivesRepairNotices(step: StepDefinition): boolean {
   if (step.dagExecute)
     return receivesDagNotices(step, 'issue', step.dagExecute.requiredCapabilities);
   if (step.llm) return receivesClaimNotices(step);
-  return (
-    !!step.agentMining &&
-    receivesWorkflowNotices(step) &&
-    step.agentMining.toolProfile !== 'none' &&
-    step.agentMining.requiredCapabilities.includes('tool_use')
-  );
+  return receivesMiningNotices(step);
 }
 
 const isPromptStep = (stepDef: StepDefinition): boolean =>
@@ -2800,7 +2795,28 @@ type MiningRetryTargets = Map<
  *  that run already SENT, augmented and adapted, so it goes out as it stands: augmenting it again
  *  would repeat every block. Runner-internal; a step never sets it, which is why it is not on
  *  `AgentMiningDispatch`. */
-type RunnerMiningDispatch = AgentMiningDispatch & { replayVerbatim?: true };
+type RunnerMiningDispatch = AgentMiningDispatch & {
+  replayVerbatim?: true;
+  /** A saved base still gets normal augmentation but cannot consume a new announcement. */
+  fromStoredPrompt?: true;
+};
+
+export function receivesMiningNotices(step: StepDefinition, dispatch?: RunnerMiningDispatch) {
+  const spec = step.agentMining;
+  if (
+    !spec ||
+    !receivesWorkflowNotices(step) ||
+    dispatch?.replayVerbatim ||
+    dispatch?.fromStoredPrompt
+  )
+    return false;
+  const classified =
+    !!dispatch && step.metadata.id === INSIGHT_STEP && !!classifierPolicy(dispatch.agentId);
+  const profile = dispatch ? miningToolProfile(spec, dispatch, classified) : spec.toolProfile;
+  return (
+    profile !== 'none' && (dispatch?.capabilities ?? spec.requiredCapabilities).includes('tool_use')
+  );
+}
 
 type DispatchRequirements = Pick<
   AgentMiningDispatch,
@@ -3639,7 +3655,12 @@ async function dispatchMiningAgents(
   }
   // The dispatch between inserting its invocation and queueing it, for the release below. A target
   // leaves `targets` only once settled, so a throw anywhere after the reservation releases it.
-  let linking: { rowId: string; invocationId: string; linked: boolean } | null = null;
+  let linking: {
+    rowId: string;
+    invocationId: string;
+    linked: boolean;
+    hasNotices: boolean;
+  } | null = null;
   try {
     const stamp = await resolveDispatchStamp(
       db,
@@ -3714,7 +3735,8 @@ async function dispatchMiningAgents(
       attachmentsNotice = await augmentPromptWithAttachments(db, params.taskId, '');
     }
     let enqueued = 0;
-    for (const dispatch of dispatches) {
+    const notices = new ClaimNoticePass(db, params, current);
+    agentLoop: for (const dispatch of dispatches) {
       ctx.throwIfCancelled();
       const classifier =
         stepDef.metadata.id === INSIGHT_STEP ? classifierPolicy(dispatch.agentId) : null;
@@ -3755,89 +3777,114 @@ async function dispatchMiningAgents(
         savedPreference,
       } = await resolveSeat(dispatch.roleKey ?? 'default');
       const requirements = dispatchRequirements(dispatch);
-      let plan: Awaited<ReturnType<typeof resolveTaskDispatch>> | undefined;
-      let buildFailure: string | null = null;
-      try {
-        plan = await resolveTaskDispatch(
-          db,
-          params.taskId,
-          {
-            providers: params.providers!,
-            preferredProviderId,
-            savedPreference,
-            ...miningRequestFields(spec, dispatch, {
-              stepId: stepDef.metadata.id,
-              text: prompt,
-              steeringRequested,
-              workspacePath: params.workspacePath,
-              effortLevel: preferredEffort,
-              classified: classifier !== null,
-            }),
-            ...(classifier
-              ? {
-                  promptBudget: {
-                    maxChars: classifier.inputChars,
-                    outputReserveChars: 0,
-                    repack: (maxChars: number) => {
-                      if (prompt.length > maxChars)
-                        throw new PromptBudgetExceededError(
-                          'Insight classifier input including dispatch additions exceeds its budget.',
-                        );
-                      return prompt;
-                    },
-                  },
-                }
-              : {}),
-            snapshotRef: requirements.snapshotRef,
-            baseSnapshotRef: requirements.baseSnapshotRef,
-            ...(dispatch.snapshotRef == null && stamp.bindings.length > 0
-              ? { integrations: stamp.bindings }
-              : {}),
-            houseRules: houseRulesFor(stepDef.metadata.id, dispatch.roleKey ?? 'default'),
-          },
-          snapshotCache,
-        );
-      } catch (err) {
-        if (classifier && err instanceof PromptBudgetExceededError) {
+      let plan, invRow, hasNotices;
+      for (;;) {
+        let candidate: Awaited<ReturnType<ClaimNoticePass['prepare']>> | undefined;
+        let buildFailure: string | null = null;
+        try {
+          candidate = await notices.prepare(
+            receivesMiningNotices(stepDef, dispatch),
+            prompt,
+            (text, flags) =>
+              resolveTaskDispatch(
+                db,
+                params.taskId,
+                {
+                  ...flags,
+                  providers: params.providers!,
+                  preferredProviderId,
+                  savedPreference,
+                  ...miningRequestFields(spec, dispatch, {
+                    stepId: stepDef.metadata.id,
+                    text,
+                    steeringRequested,
+                    workspacePath: params.workspacePath,
+                    effortLevel: preferredEffort,
+                    classified: classifier !== null,
+                  }),
+                  ...(classifier
+                    ? {
+                        promptBudget: {
+                          maxChars: classifier.inputChars,
+                          outputReserveChars: 0,
+                          repack: (maxChars: number) => {
+                            if (prompt.length > maxChars)
+                              throw new PromptBudgetExceededError(
+                                'Insight classifier input including dispatch additions exceeds its budget.',
+                              );
+                            return prompt;
+                          },
+                        },
+                      }
+                    : {}),
+                  snapshotRef: requirements.snapshotRef,
+                  baseSnapshotRef: requirements.baseSnapshotRef,
+                  ...(dispatch.snapshotRef == null && stamp.bindings.length > 0
+                    ? { integrations: stamp.bindings }
+                    : {}),
+                  houseRules: houseRulesFor(stepDef.metadata.id, dispatch.roleKey ?? 'default'),
+                },
+                snapshotCache,
+              ),
+          );
+        } catch (err) {
+          if (classifier && err instanceof PromptBudgetExceededError) {
+            await refuse(
+              dispatch,
+              target,
+              'Insight classification input budget exceeded; manual selection required.',
+            );
+            continue agentLoop;
+          }
+          if (!(err instanceof ProviderBuildError)) throw err;
+          buildFailure = `cannot build a command for ${err.providerName}: ${err.message}`;
+        }
+
+        plan = candidate?.plan;
+        await guidance.record?.(plan?.providerName ?? null);
+        if (!plan || plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
           await refuse(
             dispatch,
             target,
-            'Insight classification input budget exceeded; manual selection required.',
+            buildFailure ?? `no cli provider available: ${plan?.reason}`,
           );
+          continue agentLoop;
+        }
+
+        hasNotices = !!candidate?.receipt;
+        try {
+          invRow = await insertDispatchRun(
+            db,
+            params.taskId,
+            current.id,
+            stamp,
+            {
+              taskId: params.taskId,
+              taskStepId: current.id,
+              cliProviderId: plan.providerId,
+              effort: plan.effort ?? null,
+              assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
+              limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
+              mode: 'agent_mining',
+              ...(candidate?.receipt ? { claimContext: candidate.receipt } : {}),
+              prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
+              truncationRetry: appendNotice || replaysNotice,
+              steerable: plan.invocation.spec.steerable === true,
+            },
+            candidate?.reserve,
+          );
+        } catch (error) {
+          notices.retry(error);
           continue;
         }
-        if (!(err instanceof ProviderBuildError)) throw err;
-        buildFailure = `cannot build a command for ${err.providerName}: ${err.message}`;
+        if ('failure' in invRow) {
+          refusal = invRow.failure;
+          await refuse(dispatch, target, refusal);
+          continue agentLoop;
+        }
+        break;
       }
-
-      await guidance.record?.(plan?.providerName ?? null);
-      if (!plan || plan.mode === 'skip' || !plan.invocation || plan.invocation.kind !== 'cli') {
-        await refuse(
-          dispatch,
-          target,
-          buildFailure ?? `no cli provider available: ${plan?.reason}`,
-        );
-        continue;
-      }
-
-      const invRow = await insertDispatchRun(db, params.taskId, current.id, stamp, {
-        taskId: params.taskId,
-        taskStepId: current.id,
-        cliProviderId: plan.providerId,
-        effort: plan.effort ?? null,
-        assignedAgentIds: plan.invocation?.spec.assignedAgentIds ?? [],
-        limitsSnapshot: limitsSnapshotOf(params.providers, plan.providerId),
-        mode: 'agent_mining',
-        prompt: plan.effectivePrompt ?? unsealPersonaMarkers(prompt),
-        truncationRetry: appendNotice || replaysNotice,
-        steerable: plan.invocation.spec.steerable === true,
-      });
-      if ('failure' in invRow) {
-        refusal = invRow.failure;
-        await refuse(dispatch, target, refusal);
-        continue;
-      }
-      linking = { rowId: target.id, invocationId: invRow.id, linked: false };
+      linking = { rowId: target.id, invocationId: invRow.id, linked: false, hasNotices };
 
       // The prior run may have failed in transport or produced output apply() could not use; the
       // row goes back to pending so the fan-out barrier re-parks the step on it.
@@ -3868,6 +3915,7 @@ async function dispatchMiningAgents(
           .update(schema.cliInvocations)
           .set({ supersededAt: new Date() })
           .where(eq(schema.cliInvocations.id, invRow.id));
+        if (hasNotices) await returnUnstartedNotices(db, params.taskId, invRow.id);
         linking = null;
         targets.delete(dispatch.agentId);
         lost++;
@@ -3973,7 +4021,7 @@ async function dispatchMiningAgents(
     }
     return { sent: enqueued, lost, refused: refusedRows };
   } catch (err) {
-    if (err instanceof IntegrationBlockedError) {
+    if (!linking && err instanceof IntegrationBlockedError) {
       // No first run was stamped, so every retained target is unsent. Its own row already
       // holds its prompt, including follow-up waves, without spending an invocation attempt.
       throw err;
@@ -3988,7 +4036,7 @@ async function dispatchMiningAgents(
  *  pending one as still running. Best effort, so the dispatch's own error is what propagates. */
 async function releaseUnsentAgents(
   db: Database,
-  linking: { rowId: string; invocationId: string; linked: boolean } | null,
+  linking: { rowId: string; invocationId: string; linked: boolean; hasNotices: boolean } | null,
   unsent: MiningTarget[],
   err: unknown,
   ctx: StepContext,
@@ -4006,6 +4054,7 @@ async function releaseUnsentAgents(
             : { supersededAt: now },
         )
         .where(eq(schema.cliInvocations.id, linking.invocationId));
+      if (linking.hasNotices) await returnUnstartedNotices(db, ctx.taskId, linking.invocationId);
       if (linking.linked) {
         await db
           .update(schema.taskStepAgentMinings)
@@ -4212,6 +4261,7 @@ async function dispatchReservedAgents(
       agentTitle: row.agentTitle,
       // Stored in the canonical form; sealed again with the nonce this advance trusts.
       prompt: sealPersonaMarkers(prompt),
+      fromStoredPrompt: true,
       ...recordedRequirements(row),
     });
     targets.set(row.agentId, target);
@@ -6906,6 +6956,7 @@ async function retryMiningAgents(
         id: schema.cliInvocations.id,
         errorMessage: schema.cliInvocations.errorMessage,
         truncationRetry: schema.cliInvocations.truncationRetry,
+        supersededAt: schema.cliInvocations.supersededAt,
         startedAt: schema.cliInvocations.startedAt,
         createdAt: schema.cliInvocations.createdAt,
         limitsSnapshot: schema.cliInvocations.limitsSnapshot,
@@ -7031,7 +7082,11 @@ async function retryMiningAgents(
       legacy.length === 0
         ? []
         : await db
-            .select({ id: schema.cliInvocations.id, prompt: schema.cliInvocations.prompt })
+            .select({
+              id: schema.cliInvocations.id,
+              prompt: schema.cliInvocations.prompt,
+              claimContext: schema.cliInvocations.claimContext,
+            })
             .from(schema.cliInvocations)
             .where(
               inArray(
@@ -7039,7 +7094,11 @@ async function retryMiningAgents(
                 legacy.map(([, t]) => t.cliInvocationId!),
               ),
             );
-    const promptById = new Map(priorPrompts.map((r) => [r.id, r.prompt]));
+    // Retention can remove the base before its adapted invocation. A receipt belongs
+    // to that invocation alone, even if the remaining text looks like a legacy prompt.
+    const promptById = new Map(
+      priorPrompts.filter((r) => !r.claimContext?.inboundExposed).map((r) => [r.id, r.prompt]),
+    );
     const neverDispatched: string[] = [];
     const skippedPastedPersona: string[] = [];
     for (const [agentId, t] of unoffered) {
@@ -7055,6 +7114,7 @@ async function retryMiningAgents(
           agentTitle: row?.agentTitle ?? null,
           // Stored in the canonical form; sealed again with the nonce this advance trusts.
           prompt: sealPersonaMarkers(dispatchPrompt),
+          fromStoredPrompt: true,
           ...recordedRequirements(row),
         });
         continue;
@@ -7097,6 +7157,7 @@ async function retryMiningAgents(
           agentId,
           agentTitle: row?.agentTitle ?? null,
           prompt: marked,
+          fromStoredPrompt: true,
           ...recordedRequirements(row),
         });
         continue;
@@ -7177,6 +7238,7 @@ async function reconcileOrphanedMiningAgents(
       .select({
         exitCode: schema.cliInvocations.exitCode,
         errorMessage: schema.cliInvocations.errorMessage,
+        supersededAt: schema.cliInvocations.supersededAt,
         startedAt: schema.cliInvocations.startedAt,
         endedAt: schema.cliInvocations.endedAt,
       })

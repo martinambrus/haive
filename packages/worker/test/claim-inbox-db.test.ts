@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { createDatabase, schema, type Database } from '@haive/database';
 import { configService } from '@haive/shared';
 import {
@@ -10,6 +10,7 @@ import {
   promptReceipt,
   reconcileInbox,
   reserveClaimNotices,
+  returnUnstartedNotices,
   type InboxNotice,
 } from '../src/step-engine/claim-inbox.js';
 import { insertOwnedRun } from '../src/step-engine/step-ownership.js';
@@ -141,7 +142,7 @@ describe.skipIf(!url)('claim prompt transactions', () => {
     });
   });
 
-  it.each(['dag_parallel'] as const)(
+  it.each(['dag_parallel', 'agent_mining'] as const)(
     'binds only one concurrent %s candidate on the same step',
     async (mode) => {
       const f = await fixture();
@@ -177,6 +178,47 @@ describe.skipIf(!url)('claim prompt transactions', () => {
       expect(await f.delivery()).toMatchObject({ state: 'prompted', promptInvocationId: run.id });
     },
   );
+
+  it('refunds the fan-out candidate that lost its agent link and preserves the winner', async () => {
+    const f = await fixture();
+    const m = schema.taskStepAgentMinings,
+      i = schema.cliInvocations;
+    const [agent] = await db
+      .insert(m)
+      .values({ taskStepId: f.taskStepId, agentId: 'reviewer', dispatchPrompt: 'review' })
+      .returning();
+    const lost = await f.insert(await f.peek(), 0, 'agent_mining');
+    const winner = await insertOwnedRun(db, f.taskStepId, {
+      taskId: f.taskId,
+      taskStepId: f.taskStepId,
+      mode: 'agent_mining',
+      prompt: 'review',
+    });
+    const link = (id: string) =>
+      db
+        .update(m)
+        .set({ cliInvocationId: id })
+        .where(and(eq(m.id, agent!.id), eq(m.status, 'pending'), isNull(m.cliInvocationId)))
+        .returning();
+    expect(await link(winner.id)).toHaveLength(1);
+    expect(await link(lost.id)).toHaveLength(0);
+    await db.update(i).set({ supersededAt: new Date() }).where(eq(i.id, lost.id));
+    await returnUnstartedNotices(db, f.taskId, lost.id);
+    expect(await f.delivery()).toMatchObject({
+      state: 'prompt_pending',
+      reason: 'superseded',
+      replayedAt: null,
+    });
+    expect(
+      await db.query.taskStepAgentMinings.findFirst({ where: eq(m.id, agent!.id) }),
+    ).toMatchObject({ cliInvocationId: winner.id, dispatchPrompt: 'review' });
+    const next = await f.insert(await f.peek(), 0, 'agent_mining');
+    await returnUnstartedNotices(db, f.taskId, lost.id);
+    expect(await f.delivery()).toMatchObject({
+      state: 'prompt_reserved',
+      promptInvocationId: next.id,
+    });
+  });
 
   it('keeps a queued run, refunds preparation death, and closes the second crash after launch', async () => {
     const f = await fixture();

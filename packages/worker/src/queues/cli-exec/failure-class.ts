@@ -243,8 +243,15 @@ export function isCliAuthWaitFailure(run: { errorMessage?: string | null }): boo
 export function isFreeRedispatch(run: {
   errorMessage: string | null;
   startedAt: Date | null;
+  supersededAt?: Date | null;
 }): boolean {
-  return isCliPreemptionFailure(run) || isCliAuthWaitFailure(run) || run.startedAt === null;
+  // A stale receipt can be retired after setup stamped started_at but before model input.
+  return (
+    (run.supersededAt != null && run.errorMessage === STALE_CLAIM_PROMPT) ||
+    isCliPreemptionFailure(run) ||
+    isCliAuthWaitFailure(run) ||
+    run.startedAt === null
+  );
 }
 
 export const STALE_CLAIM_PROMPT = 'Claim prompt superseded before execution';

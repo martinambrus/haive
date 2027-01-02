@@ -1,6 +1,11 @@
 import { expect, it } from 'vitest';
 import { StepRegistry } from '../src/step-engine/registry.js';
-import { receivesClaimNotices } from '../src/step-engine/step-runner.js';
+import { receivesDagNotices } from '../src/step-engine/claim-notice-pass.js';
+import {
+  receivesMiningNotices,
+  receivesRepairNotices,
+  receivesClaimNotices,
+} from '../src/step-engine/step-runner.js';
 import { registerWorkflowSteps } from '../src/step-engine/steps/workflow/index.js';
 
 const registry = new StepRegistry();
@@ -49,3 +54,46 @@ it.each([{ disableTools: true }, { toolProfile: 'none' as const }])(
     expect(receivesClaimNotices({ ...step, llm: { ...step.llm!, ...flags } })).toBe(false);
   },
 );
+
+it('walks every workflow dispatch arm and its repair eligibility', () => {
+  const workflow = registry.listByWorkflow('workflow');
+  const dag = registry.require('06c-dag-execute');
+  expect(workflow.filter((s) => s.dagExecute).map((s) => s.metadata.id)).toEqual([dag.metadata.id]);
+  for (const role of ['issue', 'reviewer', 'coder', 'issue_advisor'] as const) {
+    expect(receivesDagNotices(dag, role, ['tool_use'])).toBe(role !== 'issue_advisor');
+    expect(receivesDagNotices(dag, role, [])).toBe(false);
+  }
+  expect(receivesRepairNotices(dag)).toBe(true);
+  const mining = workflow.filter((s) => s.agentMining);
+  expect(mining.map((s) => s.metadata.id).sort()).toEqual([
+    '03-phase-0a-discovery',
+    '08c-code-review',
+    '08d-adversarial-qa',
+    '08e-insights-triage',
+    '11d-skill-sync',
+  ]);
+  for (const step of mining) {
+    const agent = { agentId: 'worker', agentTitle: null, prompt: 'work' };
+    expect(receivesMiningNotices(step, agent)).toBe(true);
+    expect(receivesMiningNotices(step, { ...agent, capabilities: [] })).toBe(false);
+    expect(receivesMiningNotices(step, { ...agent, replayVerbatim: true })).toBe(false);
+    expect(receivesMiningNotices(step, { ...agent, fromStoredPrompt: true })).toBe(false);
+    expect(
+      receivesMiningNotices(
+        { ...step, metadata: { ...step.metadata, workflowType: 'onboarding' } },
+        agent,
+      ),
+    ).toBe(false);
+    expect(receivesRepairNotices(step)).toBe(true);
+  }
+  expect(
+    receivesMiningNotices(registry.require('08e-insights-triage'), {
+      agentId: 'triage-insight-batch-v1-abc-1',
+      agentTitle: null,
+      prompt: 'triage',
+    }),
+  ).toBe(false);
+  for (const step of workflow.filter((s) => !s.dagExecute && !s.agentMining)) {
+    expect(receivesRepairNotices(step), step.metadata.id).toBe(receivesClaimNotices(step));
+  }
+});
