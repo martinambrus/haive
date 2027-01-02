@@ -481,6 +481,11 @@ export async function resolveMcpExtraFiles(
           ),
       },
     );
+  } else if (invocation?.claimContext) {
+    log.warn(
+      { taskId, taskStepId: run?.taskStepId, cliInvocationId: run?.invocationId },
+      'claims MCP mount refused',
+    );
   }
 
   const serenaDeclared = await resolveSerenaNavigation(db, {

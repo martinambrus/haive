@@ -1,8 +1,12 @@
+import { logger } from '../src/logger/index.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { configService, CONFIG_KEYS } from '../src/config/config.service.js';
 import { signTaskToken, verifyTaskToken } from '../src/task-token.js';
 import {
   announcementSchema,
+  claimDispatchContext,
+  admitAnnouncement,
+  canMountClaims,
   announcementKey,
   announcementTool,
   ANNOUNCEMENT_LIMITS,
@@ -151,7 +155,6 @@ describe('announcement protocol', () => {
 
 it('publishes the matched subsets together, with no prose on a receiver or in the result', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy');
-  const { admitAnnouncement } = await import('../src/task-claim-announcement.js');
   const c = { taskId: id, cliInvocationId: 'inv', taskStepId: 'step' };
   const at = '2027-01-01 01:02:03.123456';
   const stamp = {
@@ -259,4 +262,51 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
   stamp.inboundExposed = true;
   expect(await send()).toBe('not-allowed');
   expect(writes).toHaveLength(2);
+});
+
+it('warns with safe ids and error codes on switch, stamp, mount and admission outages', async () => {
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  const error = Object.assign(new Error('PRIVATE'), { code: '55P03' });
+  const fail = () => {
+    throw error;
+  };
+  const db = {
+    select: fail,
+    transaction: fail,
+    query: { tasks: { findFirst: fail } },
+  } as unknown as import('@haive/database').Database;
+  const caller = { taskId: id, taskStepId: 'step', cliInvocationId: 'inv' };
+  const pass = {
+    stepId: '07-phase-2-implement',
+    taskStepId: 'step',
+    seat: 'implement',
+    epoch: 0,
+    stepGeneration: 0,
+    userId: id,
+  } as const;
+  const stamp = {
+    version: 1,
+    seat: pass.seat,
+    epoch: 0,
+    stepGeneration: 0,
+    userId: id,
+    repositoryId: id,
+    claimedAt: 'tenure',
+    canSend: true,
+    canReceive: false,
+    inboundExposed: false,
+  };
+  const get = vi.spyOn(configService, 'getFresh').mockRejectedValue(error);
+  const send = () => admitAnnouncement(db, caller, { tool: 'announce', arguments: args });
+  expect(await send()).toBe('not-allowed');
+  get.mockResolvedValue('true');
+  expect(await claimDispatchContext(db, id, id, pass)).toBeNull();
+  expect(await canMountClaims(db, caller, stamp, true)).toBe(false);
+  expect(await send()).toBe('unavailable');
+  expect(warn.mock.calls.map(([details]) => details)).toEqual(
+    [caller, { taskId: id, taskStepId: 'step', stepId: pass.stepId }, caller, caller].map((ids) =>
+      expect.objectContaining({ ...ids, name: 'Error', code: '55P03' }),
+    ),
+  );
+  expect(JSON.stringify(warn.mock.calls)).not.toMatch(/PRIVATE|Changed API|\.\/a/);
 });

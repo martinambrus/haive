@@ -1,3 +1,4 @@
+import { logger } from '@haive/shared/logger';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { signTaskToken } from '@haive/shared/task-token';
@@ -96,4 +97,18 @@ it('uses constant responses and never reflects the body or a failure cause', asy
   }
   h.lookup.mockRejectedValueOnce(new Error('CANARY'));
   expect(await (await post(signed)).json()).toEqual({ code: 'unavailable' });
+});
+
+it('logs refusal codes and safe lookup diagnostics without the bearer or arguments', async () => {
+  const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+  const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+  h.lookup.mockRejectedValueOnce(Object.assign(new Error('CANARY'), { code: '55P03' }));
+  expect((await post(signed)).status).toBe(503);
+  expect(warn).toHaveBeenCalledWith({ ...ids, name: 'Error', code: '55P03' }, expect.any(String));
+  expect(info).toHaveBeenCalledWith({ ...ids, code: 'unavailable' }, expect.any(String));
+  expect((await post()).status).toBe(401);
+  expect(info).toHaveBeenCalledWith({ code: 'invalid-token' }, expect.any(String));
+  const logs = JSON.stringify([warn.mock.calls, info.mock.calls]);
+  expect(logs).not.toContain(signed);
+  expect(logs).not.toMatch(/CANARY|paths/);
 });

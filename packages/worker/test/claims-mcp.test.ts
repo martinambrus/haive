@@ -1,3 +1,4 @@
+import { log } from '../src/queues/cli-exec/_shared.js';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { drizzle } from 'drizzle-orm/pg-proxy';
@@ -27,7 +28,7 @@ const taskId = randomUUID(),
   userId = randomUUID(),
   secret = 'test-key';
 const pass = { epoch: 2, userId },
-  step = { stepId: '07-phase-2-implement', rerunGeneration: 1 };
+  step = { id: taskStepId, stepId: '07-phase-2-implement', rerunGeneration: 1 };
 const dispatch = claimDispatch(pass, step, 'implement');
 beforeEach(() => {
   vi.stubEnv('CONFIG_ENCRYPTION_KEY', secret);
@@ -136,8 +137,13 @@ it('checks the live stamp again at mount and issues only a private run token', a
   await absent(mount('worktree', 'rag_only'));
   await absent(mount('worktree', 'none'));
   live = false;
+  const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
   expect((await surface()).claims).toBeUndefined();
   await absent(mount());
+  expect(warn).toHaveBeenCalledWith(
+    { taskId, taskStepId, cliInvocationId: invocationId },
+    'claims MCP mount refused',
+  );
   live = true;
   vi.mocked(configService.getFresh).mockImplementation(async (key) =>
     key === CONFIG_KEYS.CROSS_TASK_ANNOUNCE_ENABLED ? 'false' : 'true',

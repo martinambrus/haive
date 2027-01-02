@@ -1,3 +1,4 @@
+import { logger, safeErrorDetails } from './logger/index.js';
 import { createHash } from 'node:crypto';
 import { and, eq, inArray, isNull, isNotNull, not } from 'drizzle-orm';
 import { z } from 'zod';
@@ -160,7 +161,7 @@ function seatMatches(seat: ClaimSeat, stepId: string) {
   return seat === 'repair' ? Object.values(steps).includes(stepId) : steps[seat] === stepId;
 }
 
-export async function announcementsEnabled() {
+export async function announcementsEnabled(ids: Partial<Caller> & { stepId?: string } = {}) {
   try {
     const read = async (key: string) =>
       ['true', '1'].includes((await configService.getFresh(key)) ?? '');
@@ -168,12 +169,14 @@ export async function announcementsEnabled() {
       (await read(CONFIG_KEYS.CROSS_TASK_ANNOUNCE_ENABLED)) &&
       (await read(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED))
     );
-  } catch {
+  } catch (error) {
+    logger.warn({ ...ids, ...safeErrorDetails(error) }, 'claim announcement switches unavailable');
     return false;
   }
 }
 
 export interface ClaimDispatch {
+  taskStepId?: string;
   seat: ClaimSeat;
   userId: string;
   epoch?: number | null;
@@ -186,7 +189,13 @@ export async function claimDispatchContext(
   repositoryId: string,
   pass: ClaimDispatch,
 ) {
-  if (!seatMatches(pass.seat, pass.stepId) || pass.epoch == null || !(await announcementsEnabled()))
+  // The invocation id is assigned only after dispatch selects a provider.
+  const ids = { taskId, taskStepId: pass.taskStepId, stepId: pass.stepId };
+  if (
+    !seatMatches(pass.seat, pass.stepId) ||
+    pass.epoch == null ||
+    !(await announcementsEnabled(ids))
+  )
     return null;
   try {
     const [claim] = await db
@@ -217,7 +226,8 @@ export async function claimDispatchContext(
           inboundExposed: false,
         })
       : null;
-  } catch {
+  } catch (error) {
+    logger.warn({ ...ids, ...safeErrorDetails(error) }, 'claim announcement stamp unavailable');
     return null;
   }
 }
@@ -356,7 +366,7 @@ export async function canMountClaims(
   hasWorktree: boolean,
 ) {
   const initial = readClaimContext(context);
-  if (!initial || !(await announcementsEnabled())) return false;
+  if (!initial || !(await announcementsEnabled(c))) return false;
   try {
     const fresh = await bounded(db, (tx) =>
       boundedLockWait(
@@ -366,7 +376,8 @@ export async function canMountClaims(
       ),
     );
     return !!fresh && (fresh.seat !== 'repair' || hasWorktree);
-  } catch {
+  } catch (error) {
+    logger.warn({ ...c, ...safeErrorDetails(error) }, 'claim announcement mount check failed');
     return false;
   }
 }
@@ -381,7 +392,7 @@ export async function admitAnnouncement(
 ): Promise<AnnouncementResult> {
   const parsed = callSchema.safeParse(body);
   if (!parsed.success) return 'invalid-arguments';
-  if (!(await announcementsEnabled())) return 'not-allowed';
+  if (!(await announcementsEnabled(c))) return 'not-allowed';
   const a = parsed.data.arguments;
   try {
     const owner = await db.query.tasks.findFirst({
@@ -401,7 +412,7 @@ export async function admitAnnouncement(
         tx,
         async () => {
           const stamp = await lockedSender(tx, c, repositoryId);
-          if (!stamp || !(await announcementsEnabled())) return 'not-allowed';
+          if (!stamp || !(await announcementsEnabled(c))) return 'not-allowed';
           const claims = await liveClaims(tx, repositoryId);
           const source = claims.find((p) => p.taskId === c.taskId);
           if (!source || source.released || source.claimedAt !== stamp.claimedAt)
@@ -467,7 +478,8 @@ export async function admitAnnouncement(
         CLAIM_WRITE_LIMITS.lateLockMs,
       );
     });
-  } catch {
+  } catch (error) {
+    logger.warn({ ...c, ...safeErrorDetails(error) }, 'claim announcement admission failed');
     return 'unavailable';
   }
 }

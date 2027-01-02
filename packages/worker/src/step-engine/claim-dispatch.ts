@@ -4,13 +4,14 @@ import type { AdvanceStepParams, TaskStepRow } from './step-runner.js';
 /** Only the host's coding dispatches opt in. In particular a DAG merge fixer never enters here. */
 export function claimDispatch(
   params: Pick<AdvanceStepParams, 'epoch' | 'userId' | 'capturePreparedDispatch'>,
-  current: Pick<TaskStepRow, 'stepId' | 'rerunGeneration'>,
+  current: Pick<TaskStepRow, 'id' | 'stepId' | 'rerunGeneration'>,
   seat: ClaimSeat | undefined,
 ): ClaimDispatch | undefined {
   if (!seat || params.capturePreparedDispatch || params.epoch == null) return;
   return {
     seat,
     stepId: current.stepId,
+    taskStepId: current.id,
     userId: params.userId,
     epoch: params.epoch,
     stepGeneration: current.rerunGeneration,
