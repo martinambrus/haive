@@ -137,8 +137,15 @@ function selectFailures(
         !complete(titles, failed(text))
       )
         return null;
+      // Jest joins nested names with a space, and a test's own name can hold ` › `.
+      // Select both readings: an extra match fails the exact pass count below.
       const pattern = titles
-        .map((t) => t.replaceAll(' › ', ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+        .map((t) =>
+          t
+            .split(' › ')
+            .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .join('(?: | › )'),
+        )
         .join('|');
       return {
         failed,

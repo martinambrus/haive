@@ -22,7 +22,7 @@ it('keeps literal Jest titles in one suite and escapes regex characters', async 
         '--runTestsByPath',
         'test/a.test.js',
         '--testNamePattern',
-        String.raw`^(?:price \$1\.00\?)$`,
+        String.raw`^(?:price(?: | › )\$1\.00\?)$`,
       ],
     }),
   );
@@ -263,6 +263,33 @@ it('selects only the pytest IDs after the short summary header', async () => {
 
 const oneJestFailure =
   'FAIL test/a.test.js\n  ● price\nTest Suites: 1 failed, 1 total\nTests:  1 failed, 1 passed, 2 total';
+
+it('selects a Jest title by both readings of its separator', async () => {
+  // `price › refund` can be a test inside describe('price') or a test named that way.
+  const run = vi.fn(async (_filter: { args: string[] }) => ({
+    ran: true,
+    passed: true,
+    output: 'Tests:  1 passed, 1 total',
+  }));
+  await rerunFailures('jest', oneJestFailure.replace('● price', '● price › refund (x.y)'), run, {
+    checkTree,
+    files: ['test/a.test.js'],
+  });
+  const args = run.mock.calls[0]![0].args;
+  const pattern = new RegExp(args[args.indexOf('--testNamePattern') + 1]!);
+  expect(pattern.test('price refund (x.y)')).toBe(true);
+  expect(pattern.test('price › refund (x.y)')).toBe(true);
+  expect(pattern.test('price refund (xzy)')).toBe(false);
+  // Both tests exist: the extra pass is not the single test that failed.
+  run.mockResolvedValueOnce({ ran: true, passed: true, output: 'Tests:  2 passed, 2 total' });
+  const both = await rerunFailures(
+    'jest',
+    oneJestFailure.replace('● price', '● price › refund (x.y)'),
+    run,
+    { checkTree, files: ['test/a.test.js'] },
+  );
+  expect(both.classification).not.toBe('flaky');
+});
 
 it('refuses a run that reports obsolete snapshots in another suite', async () => {
   const run = vi.fn();
