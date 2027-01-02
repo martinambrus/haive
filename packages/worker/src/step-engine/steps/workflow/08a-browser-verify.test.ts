@@ -2919,9 +2919,13 @@ describe('08a automatic repair for a measured environment failure', () => {
 
 it('keeps its trace out of the step-summary recap through the definition hook', () => {
   expect(browserVerifyStep.summaryInputs).toBe(browserSummaryInputs);
+  const raw = '{"passed":true,"notes":"saved","trace":[{"action":"click"}]}';
   const inputs = browserSummaryInputs(
-    { passed: true, testerTrace: { rows: [] }, output: 'tail' },
-    '{"passed":true,"trace":[{"action":"click"}]}',
+    { passed: true, testerTrace: { rows: [] }, output: 'saved' },
+    raw,
   );
-  expect(inputs).toEqual({ output: { passed: true }, rawOutput: '{"passed":true}' });
+  expect(inputs).toEqual({
+    output: { passed: true, output: 'saved' },
+    rawOutput: JSON.stringify(parseBrowserTestOutput(raw)),
+  });
 });

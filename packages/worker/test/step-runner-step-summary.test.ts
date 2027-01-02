@@ -507,6 +507,51 @@ describe('the build stamp on a recap run', () => {
 });
 
 describe('step summary evidence', () => {
+  it('keeps the fenced tester verdict and notes when the gallery fills the structured recap', () => {
+    const notes = 'Profile saved successfully';
+    const raw = [
+      '```json',
+      JSON.stringify({
+        passed: true,
+        failures: [],
+        visual_verdict: 'STYLED',
+        fix_scope: 'implementation',
+        screenshots: [{ file: 'saved.webp', caption: 'Profile' }],
+        notes,
+        trace: [{ action: 'click', target: 'submit profile', result: 'raw-action' }],
+      }),
+      '```',
+    ].join('\n');
+    const output = {
+      source: 'tester',
+      screenshots: [{ caption: 'x'.repeat(4000) }],
+      passed: true,
+      output: notes,
+      testerTrace: { rows: [{ action: 'stored-action' }] },
+    };
+    const inputs = browserSummaryInputs(output, raw);
+    const prompt = buildStepSummaryPrompt('browser', inputs.output, inputs.rawOutput);
+    expect(prompt).toContain('"passed":true');
+    expect(prompt).toContain(notes);
+    expect(prompt).not.toMatch(/raw-action|stored-action|testerTrace|"trace"/);
+  });
+
+  it('passes the fixer reply and applied output through unchanged', () => {
+    const output = { source: 'fixer', output: '', fixesApplied: ['save'] };
+    const rawOutput = '```json\n{"fixes_made":["save"]}\n```';
+    expect(browserSummaryInputs(output, rawOutput)).toEqual({ output, rawOutput });
+  });
+
+  it('drops both the unreadable tester reply and its stored tail', () => {
+    const output = { source: 'tester', output: 'raw-action', testerTrace: { rows: [] } };
+    expect(
+      browserSummaryInputs(output, '{"passed":null,"trace":[{"action":"raw-action"}]}'),
+    ).toEqual({
+      output: { source: 'tester' },
+      rawOutput: null,
+    });
+  });
+
   it.each([
     ['complete', '{"passed":false,"trace":[{"action":"raw-action"}]}'],
     ['fenced', 'REPORT\n```json\n{"passed":false,"trace":[{"action":"raw-action"}]}\n```'],
