@@ -668,6 +668,22 @@ it.each([false, true])(
           JSON.stringify({ id, text: id, system }),
         );
       emit('before-stdin');
+      expect(boundary.redis).toContainEqual([
+        'xadd',
+        'cli-stream:inv-fixture',
+        'MAXLEN',
+        '~',
+        expect.any(Number),
+        '*',
+        'stream',
+        'steer',
+        'id',
+        'before-stdin',
+        'text',
+        'before-stdin',
+        'delivered',
+        'false',
+      ]);
       const writable = {
         writable: true,
         write: (line: string) => {
