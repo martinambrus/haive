@@ -5318,5 +5318,61 @@
     "value": "08a-browser-verify",
     "count": 1,
     "reason": "Announcement authority is confined to this built-in coding step and never follows a replacement output role."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
+    "symbol": "testRerunRows.sources",
+    "context": "['08-phase-5-verify', '08b-test-management'].filter",
+    "value": "08-phase-5-verify",
+    "count": 1,
+    "reason": "Filtered rerun records (`testReruns`) are written only by the host's own verify and test-management steps and are not part of either role contract; a replacement producer has none, so the history read names the host steps."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
+    "symbol": "testRerunRows.sources",
+    "context": "['08-phase-5-verify', '08b-test-management'].filter",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "Filtered rerun records (`testReruns`) are written only by the host's own verify and test-management steps and are not part of either role contract; a replacement producer has none, so the history read names the host steps."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
+    "symbol": "testRerunRows.label",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "Filtered rerun records (`testReruns`) are written only by the host's own verify and test-management steps and are not part of either role contract; a replacement producer has none, so the history read names the host steps."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/09-gate-2-verify-approval.ts",
+    "symbol": "gate2VerifyApprovalStep.detect",
+    "context": "EqualsEqualsEqualsToken",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "Tester notes from earlier rounds live in the host test-management step's iterations, outside the role contract; a replacement producer keeps the role read above."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_flaky-tests.ts",
+    "symbol": "recentFlakyTests.rows",
+    "context": "inArray",
+    "value": "08-phase-5-verify",
+    "count": 1,
+    "reason": "Filtered rerun records (`testReruns`) are written only by the host's own verify and test-management steps and are not part of either role contract; a replacement producer has none, so the history read names the host steps."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_flaky-tests.ts",
+    "symbol": "recentFlakyTests.rows",
+    "context": "inArray",
+    "value": "08b-test-management",
+    "count": 1,
+    "reason": "Filtered rerun records (`testReruns`) are written only by the host's own verify and test-management steps and are not part of either role contract; a replacement producer has none, so the history read names the host steps."
+  },
+  {
+    "file": "packages/worker/src/step-engine/steps/workflow/_test-rerun.ts",
+    "symbol": "import",
+    "context": "import",
+    "value": "./08b-test-management.js",
+    "count": 1,
+    "reason": "Type-only import of the runner-name union; no step output is read."
   }
 ]
