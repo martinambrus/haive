@@ -176,6 +176,14 @@ Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` sw
 
 Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
+### T1108 · FNF[legacy-worktree]: legacy worktree owners lose their evidence on reset; branch admission is check-then-act (+1)
+
+status: open · kind: fix · found: T1105 review 2027-01-02
+
+1. A step reset nulls the `01-worktree-setup` output the legacy-owner fallbacks read (`worker/src/queues/_step-reset.ts` ~:277 and the api Retry site `api/src/routes/tasks/steps.ts` ~:503), so a pre-column task becomes invisible to branch admission, the sharer check and T1084's path fallback until 01 re-runs; the re-run also proposes a new branch because `own` reads the column only (`01-worktree-setup.ts` ~:415), which can leave the old tree unclaimed. PRE-EXISTING, consequential (pre-column tasks only). Direction: copy path and branch into NULL columns before nulling, at both sites (precedent `keepLegacyUploadImport`).
+2. Branch admission is check-then-act: `01-worktree-setup.ts` ~:528 checks and ~:659-662 writes the column with no lock between and no unique index on the branch, so two setups for one branch can both pass. PRE-EXISTING, consequential (narrow window).
+   Minor, same area: DAG-level merges of a legacy task are skipped by column-only reads (`left-open-merge.ts` ~:104, `stalled-redrive.ts` ~:964); column-set cancelled tasks with no finish event block Abort without a time bound (`left-open-merge.ts` ~:154-161); a skipped left-merge report is never retried (~:266); undo asks only live claimants (`undo-left-merge.ts` ~:577); `project-state/watch-admission.ts` ~:46 treats a NULL `worktree_path` as a root holder (fails closed).
+
 ### T1107 · Fix-loop gate forms show storage paths from the live diagnosis
 
 status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · PR #2037 (bots, CI) · kind: fix · found: T1088 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
@@ -186,9 +194,11 @@ Built 2027-01-02 (Codex, reviewed): `recordFixLoopRequest` and both gate builder
 
 ### T1106 · Module step role ids longer than their column are accepted at registration
 
-status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · kind: fix · found: T1080 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
+status: taken · owner: TASKS_01@DESKTOP-IUBG9OP · since: 2027-01-02T04:59Z · PR #2038 (bots, CI) · kind: fix · found: T1080 leftover (parked audit), handed to TASKS_01 by TASKS_02 2027-01-02
 
 A module step's `metadata.cliRoles[].id` has no length check at registration while the role columns are `varchar(32)` (`shared/src/step-engine/types.ts` ~:30-33, `worker/src/modules/loader.ts` ~:189), so a long id fails later at the first insert. Consequential for a module author, small.
+
+Built 2027-01-02 (Codex, reviewed). Premise correction: the api request schema already capped a role at 32, so the real symptom was a refused CLI pick for that role. Left, minor (PRE-EXISTING): module role ids are checked for length only (`default`, a `fix:` prefix, empty or duplicate ids still register; mining seat ids refuse them); `shared/src/modularity/derived-changes.ts:7` writes the 128 step id bound as a literal.
 
 ### T1105 · Legacy worktree owners are missed by branch admission and the teardown sharer check
 
