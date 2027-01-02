@@ -3075,8 +3075,18 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const draftsKept = bodyFailed || notSaved.length > 0;
     if (draftsKept) {
       try {
-        const kept = await keepKbDrafts(ctx.repoPath, ctx.taskId, draftPaths, ctx.logger);
+        const { kept, skipped } = await keepKbDrafts(
+          ctx.repoPath,
+          ctx.taskId,
+          draftPaths,
+          ctx.logger,
+        );
         if (kept) notes.push(`Haive kept the staged drafts in ${code(kept)}.`);
+        if (skipped.length) {
+          notes.push(
+            `Haive has not kept ${skipped.map(codeLine).join(', ')} because of the size limit. Copy them from ${code(KB_DRAFT_DIR)} before the next dispatch of 08 or 09_2 clears it.`,
+          );
+        }
       } catch (err) {
         ctx.logger.warn(
           { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },

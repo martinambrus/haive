@@ -28,6 +28,7 @@ import { knowledgeQaPrepStep } from '../src/step-engine/steps/onboarding/09-qa.j
 import { collectShortFileTree } from '../src/step-engine/steps/onboarding/09_5-skill-generation.js';
 import { knowledgeAcquisitionStep } from '../src/step-engine/steps/onboarding/08-knowledge-acquisition.js';
 import { knowledgeQaResolveStep } from '../src/step-engine/steps/onboarding/09_2-qa-resolve.js';
+import * as drafts from '../src/step-engine/steps/onboarding/_kb-body-file.js';
 import * as scan from '../src/step-engine/steps/onboarding/_kb-scan-reads.js';
 import * as fsSafe from '@haive/shared/fs-safe';
 
@@ -589,6 +590,55 @@ describe('08 global entries and descriptions', () => {
       expect((await readdir(kept)).sort()).toEqual(['nested', 'topic.md']);
     },
   );
+
+  it('refuses a partial section or raw text at the staged body limit', async () => {
+    const { bodyPath } = await stagedTopic('topic');
+    for (const read of [drafts.readKbBodyFile, drafts.readKbBodyText]) {
+      await expect(read(repo, bodyPath, undefined, 12)).rejects.toMatchObject({
+        code: 'KB_BODY_TOO_LARGE',
+      });
+    }
+  });
+
+  function limitDraftCopies() {
+    const keep = drafts.keepKbDrafts;
+    vi.spyOn(drafts, 'keepKbDrafts').mockImplementation((root, task, paths, log) =>
+      keep(root, task, paths, log, { maxFileBytes: 5, maxTotalBytes: 7 }),
+    );
+  }
+
+  it('skips oversized drafts and spends the remaining keep budget on smaller siblings', async () => {
+    const topic = await stagedTopic('topic');
+    limitDraftCopies();
+    const copy = vi.spyOn(fsSafe, 'copyFileNoFollow');
+    const entries = [];
+    for (const [id, text] of [
+      ['large', '123456'],
+      ['fits', '12345'],
+      ['over', '123'],
+      ['last', 'é'],
+    ] as const) {
+      const bodyPath = '.haive/kb-draft/' + id + '.md';
+      await writeFile(path.join(repo, bodyPath), text);
+      entries.push({ ...topic, id, bodyPath });
+    }
+    const out = await apply({ entries }, { selectedTopics: entries.map((e) => e.id) });
+    const kept = keptDirectory(out.degradedNote);
+    expect((await readdir(kept)).sort()).toEqual(['fits.md', 'last.md']);
+    expect(await readFile(path.join(kept, 'last.md'), 'utf8')).toBe('é');
+    expect(out.degradedNote).toMatch(/not kept.*large\.md.*over\.md.*next dispatch/i);
+    expect(copy.mock.calls.map((call) => call[4]?.maxBytes)).toEqual([5, 2]);
+    expect(drafts.KB_BODY_MAX_BYTES).toBe(1024 * 1024);
+    expect(drafts.KB_KEEP_MAX_BYTES).toBe(8 * 1024 * 1024);
+  });
+
+  it('reports oversized drafts without promising an empty kept directory', async () => {
+    const topic = await stagedTopic('INDEX');
+    limitDraftCopies();
+    const out = await apply({ entries: [topic] }, { selectedTopics: [topic.id] });
+    expect(out.degradedNote).toMatch(/not kept.*topic\.md.*next dispatch/i);
+    expect(out.degradedNote).not.toContain('.haive/kb-kept/');
+  });
 
   it('reads the same staged bodies on a second apply after keeping a draft', async () => {
     const topic = await stagedTopic('INDEX');

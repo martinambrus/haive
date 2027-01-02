@@ -7,7 +7,7 @@ import {
   isPathContainmentError,
   lstatNoFollow,
   readdirNoFollow,
-  readTextNoFollow,
+  readFileNoFollow,
   relUnder,
   removeNoFollow,
   walkFilesNoFollow,
@@ -20,6 +20,8 @@ import path from 'node:path';
  *  the spec artifacts rather than in the knowledge base itself — a draft that never
  *  reaches `apply` must not look like a published KB page. */
 export const KB_DRAFT_DIR = '.haive/kb-draft';
+export const KB_BODY_MAX_BYTES = 1024 * 1024;
+export const KB_KEEP_MAX_BYTES = 8 * 1024 * 1024;
 
 export interface KbSection {
   heading: string;
@@ -111,7 +113,7 @@ async function resolveStagedRel(
   repoPath: string,
   declared: string,
   notBefore?: Date,
-): Promise<string> {
+): Promise<{ rel: string; size: number }> {
   // The lexical gate runs FIRST and unchanged: it rejects an absolute path and any `.`/`..` segment
   // and throws this module's own error, which every caller reports per item.
   const rel = relUnder(repoPath, resolveKbBodyPath(repoPath, declared));
@@ -156,7 +158,23 @@ async function resolveStagedRel(
       'KB_BODY_STALE',
     );
   }
-  return rel;
+  return { rel, size: st.size };
+}
+
+async function readStagedBody(
+  repoPath: string,
+  declared: string,
+  notBefore: Date | undefined,
+  maxBytes: number,
+  strict: boolean,
+): Promise<string | null> {
+  const { rel } = await resolveStagedRel(repoPath, declared, notBefore);
+  const file = await readFileNoFollow(repoPath, rel, { strict, maxBytes });
+  // A prefix can be valid markdown on its own. Never publish it as the whole body.
+  if (file?.truncated) {
+    throw new KbBodyPathError('Staged body exceeds the byte limit', 'KB_BODY_TOO_LARGE');
+  }
+  return file ? file.data.toString('utf8') : null;
 }
 
 /** Read one staged body and return its sections.
@@ -169,9 +187,9 @@ export async function readKbBodyFile(
   repoPath: string,
   declared: string,
   notBefore?: Date,
+  maxBytes = KB_BODY_MAX_BYTES,
 ): Promise<KbSection[]> {
-  const rel = await resolveStagedRel(repoPath, declared, notBefore);
-  const text = await readTextNoFollow(repoPath, rel, { strict: true });
+  const text = await readStagedBody(repoPath, declared, notBefore, maxBytes, true);
   if (text === null) {
     throw new KbBodyPathError(`bodyPath declared but not written: ${declared}`, 'KB_BODY_MISSING');
   }
@@ -198,9 +216,9 @@ export async function readKbBodyText(
   repoPath: string,
   declared: string,
   notBefore?: Date,
+  maxBytes = KB_BODY_MAX_BYTES,
 ): Promise<string> {
-  const rel = await resolveStagedRel(repoPath, declared, notBefore);
-  const text = await readTextNoFollow(repoPath, rel);
+  const text = await readStagedBody(repoPath, declared, notBefore, maxBytes, false);
   if (text === null) {
     throw new KbBodyPathError(`contentPath declared but not written: ${declared}`);
   }
@@ -363,15 +381,19 @@ export async function keepKbDrafts(
   taskId: string,
   paths: ReadonlySet<string | undefined>,
   logger: DraftLogger,
-): Promise<string | null> {
-  if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) return null;
+  { maxFileBytes = KB_BODY_MAX_BYTES, maxTotalBytes = KB_KEEP_MAX_BYTES } = {},
+): Promise<{ kept: string | null; skipped: string[] }> {
+  const skipped: string[] = [];
+  if (!(await readdirNoFollow(repoPath, KB_DRAFT_DIR, { strict: true }))?.length) {
+    return { kept: null, skipped };
+  }
   const owner = await repositoryOwner(repoPath);
   // An initial onboarding commit stages the whole tree, including both copies.
   const ignore = `${KB_DRAFT_DIR}/.gitignore`;
   if (!(await lstatNoFollow(repoPath, ignore, { strict: true }))) {
     await writeFileNoFollow(repoPath, ignore, '*\n', { mode: 'create-exclusive', owner });
   }
-  const files = new Set<string>();
+  const files = new Map<string, number>();
   let unresolved = false;
   for (const declared of paths) {
     if (!declared) {
@@ -379,7 +401,8 @@ export async function keepKbDrafts(
       continue;
     }
     try {
-      files.add(await resolveStagedRel(repoPath, declared));
+      const { rel, size } = await resolveStagedRel(repoPath, declared);
+      files.set(rel, size);
     } catch (err) {
       if (!(err instanceof KbBodyPathError) && !isPathContainmentError(err)) throw err;
       unresolved = true;
@@ -389,28 +412,40 @@ export async function keepKbDrafts(
   // Keep the known drafts first, then every other regular file except our ignore rule.
   if (unresolved) {
     for await (const file of walkFilesNoFollow(repoPath, KB_DRAFT_DIR)) {
-      if (file.path !== '.gitignore') files.add(`${KB_DRAFT_DIR}/${file.path}`);
+      if (file.path !== '.gitignore') files.set(`${KB_DRAFT_DIR}/${file.path}`, file.size);
     }
   }
-  if (!files.size) return null;
+  if (!files.size) return { kept: null, skipped };
   const hash = createHash('sha256').update(taskId).digest('hex');
   const prefix = taskId.slice(0, 8).replace(/[^a-zA-Z0-9_-]/g, '_');
   const task = `${prefix}-${hash}`;
   const kept = `${KEPT_ROOT}/${task}/${randomUUID()}`;
-  await writeFileNoFollow(repoPath, `${KEPT_ROOT}/.gitignore`, '*\n', {
-    createParents: true,
-    replaceLeafLink: true,
-    owner,
-  });
-  await pruneKbDrafts(repoPath, task, hash, logger);
-  for (const rel of files) {
+  let remaining = maxTotalBytes;
+  let copied = false;
+  for (const [rel, size] of files) {
     const name = rel.slice(KB_DRAFT_DIR.length + 1);
+    if (size > Math.min(maxFileBytes, remaining)) {
+      skipped.push(name);
+      continue;
+    }
+    if (!copied) {
+      await writeFileNoFollow(repoPath, `${KEPT_ROOT}/.gitignore`, '*\n', {
+        createParents: true,
+        replaceLeafLink: true,
+        owner,
+      });
+      await pruneKbDrafts(repoPath, task, hash, logger);
+    }
+    // Refuse a file that grew since the listing so the charged size covers the copy.
     await copyFileNoFollow(repoPath, rel, repoPath, `${kept}/${name}`, {
       createParents: true,
       owner,
+      maxBytes: size,
     });
+    remaining -= size;
+    copied = true;
   }
-  return kept;
+  return { kept: copied ? kept : null, skipped };
 }
 
 /** Drop the staging dir once its bodies have been filed.
