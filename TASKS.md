@@ -170,9 +170,11 @@ Leftovers (minor, parked audit): a redelivered or stale-submitted escalation gat
 
 ### T1079 · Parked audit bundle: editor teardown and repository cleanup
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in review #2013 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2013 08e9a0991 04:40:20Z (install: worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
+
+Leftovers (parked audit): task end only logs an editor removal failure and still removes the worktree the editor may mount (`task-queue.ts` ~:1668-1681, then ~:1808 and ~:5595; consequential); repository cleanup removes the workspace even when DDEV or app runner teardown failed (`task-queue.ts` ~:5752-5757, `app-runner.ts` ~:909-930 swallows its failures; consequential); a failed workspace removal only warns and the cleanup row is still deleted (~:5815-5818; consequential); an unlabelled legacy task editor whose task row is gone is not listed as owned (`runtime-runner-ownership.ts` ~:49-72; minor).
 
 ### T1103 · FNF[push-refusal]: preset pushes dropped without a word on a refused origin (+4)
 
