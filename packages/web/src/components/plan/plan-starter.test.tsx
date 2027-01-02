@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlanStarter } from './plan-starter';
+import { planOrigin, taskOrigin } from '@/lib/task-origin';
 import {
   buttons,
   createRenderer,
@@ -18,8 +19,8 @@ vi.mock('react', async (importOriginal) => ({
 vi.mock('next/link', async () => {
   const { createElement } = await import('react');
   return {
-    default: ({ href, children }: { href: string; children?: unknown }) =>
-      createElement('a', { href }, children as never),
+    default: ({ href, children, ...props }: { href: string; children?: unknown }) =>
+      createElement('a', { href, ...props }, children as never),
   };
 });
 vi.mock('lucide-react', () => ({ FolderUp: () => null, Paperclip: () => null, X: () => null }));
@@ -44,6 +45,40 @@ vi.mock('@/lib/api-client', async (importOriginal) => ({
 const BUILD = /^(draft a plan from this|retry)/;
 const onNavigate = vi.fn();
 const reportActivity = vi.fn();
+
+describe('ordering refusal links', () => {
+  it.each(['create', 'start', 'repository'])(
+    'links the structured blocker for %s and remembers the plan origin',
+    async (path) => {
+      const refusal = Object.assign(new Error('copy names /tasks/wrong'), {
+        code: 'plan_ordering_open',
+        body: { taskId: 'blocking-task' },
+      });
+      if (path === 'start') net.startTask.mockRejectedValueOnce(refusal);
+      else net.buildPlan.mockRejectedValueOnce(refusal);
+      const view = await mount();
+      const attempt = async () => {
+        if (path === 'repository') {
+          fire.click(buttons(view.tree(), 'build from the knowledge base')[0]!);
+          await view.flush();
+        } else await press(view);
+      };
+      await attempt();
+      const links = () =>
+        findAll(view.tree(), (h) => h.tag === 'a' && h.props.href === '/tasks/blocking-task');
+      expect(links()).toHaveLength(1);
+      fire.click(links()[0]!);
+      expect(taskOrigin('/tasks/blocking-task')).toEqual(planOrigin('repo-1'));
+      expect(page(view)).toContain('copy names /tasks/wrong');
+      expect(onNavigate).not.toHaveBeenCalled();
+      if (path === 'start') expect(page(view)).toContain('Open the draft task instead');
+      net.buildPlan.mockRejectedValueOnce(new Error('plan_ordering_open /tasks/blocking-task'));
+      net.startTask.mockRejectedValueOnce(new Error('plan_ordering_open /tasks/blocking-task'));
+      await attempt();
+      expect(links()).toHaveLength(0);
+    },
+  );
+});
 
 async function mount(): Promise<Renderer> {
   const view = createRenderer(() => (

@@ -17,6 +17,7 @@ import {
 } from '@/lib/api-client';
 import { attachmentUnavailableNote } from '@/lib/attachment-availability';
 import { planBuildBody } from '@/lib/plan-build-request';
+import { orderingConflictTaskId } from '@/lib/plan-ordering';
 import { planOrigin, rememberTaskOrigin } from '@/lib/task-origin';
 import {
   Button,
@@ -94,6 +95,7 @@ export function PlanStarter({
   const [busy, setBusy] = useState(false);
   usePlanPending(reportActivity, busy);
   const [error, setError] = useState<string | null>(null);
+  const [blockingTaskId, setBlockingTaskId] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   /** The unstarted draft a failed upload or a refused start left behind. Its presence is what makes
    *  a retry reuse the SAME task: creating a second one would leave the user with
@@ -174,6 +176,7 @@ export function PlanStarter({
     const description = brief.trim();
     setBusy(true);
     setError(null);
+    setBlockingTaskId(null);
     try {
       // With no files there is nothing to race, so the ordinary single-shot
       // create still applies and the user is not asked to wait for two calls.
@@ -247,6 +250,7 @@ export function PlanStarter({
           return;
         }
       } catch (e) {
+        setBlockingTaskId(orderingConflictTaskId(e));
         setError(
           `The task was created but could not be started (${e instanceof Error ? e.message : 'Failed to start the build'}). Nothing was lost — the draft task is waiting. Press "Retry starting the build", or open the draft and press Start.`,
         );
@@ -257,6 +261,7 @@ export function PlanStarter({
       }
       onNavigate(`/tasks/${taskId}`);
     } catch (e) {
+      setBlockingTaskId(orderingConflictTaskId(e));
       setError(e instanceof Error ? e.message : 'Failed to start the build');
       setProgress(null);
       // Only on failure: on success the page is navigating away, and re-enabling
@@ -268,6 +273,7 @@ export function PlanStarter({
   async function buildFromRepo() {
     setBusy(true);
     setError(null);
+    setBlockingTaskId(null);
     try {
       const { taskId } = await buildPlan(
         repositoryId,
@@ -279,6 +285,7 @@ export function PlanStarter({
       );
       onNavigate(`/tasks/${taskId}`);
     } catch (e) {
+      setBlockingTaskId(orderingConflictTaskId(e));
       setError(e instanceof Error ? e.message : 'Failed to start the build');
       setBusy(false);
     }
@@ -311,6 +318,15 @@ export function PlanStarter({
 
       <div className="flex flex-col gap-4">
         <FormError message={error} />
+        {blockingTaskId && (
+          <Link
+            href={`/tasks/${blockingTaskId}`}
+            onClick={() => rememberTaskOrigin(`/tasks/${blockingTaskId}`, planOrigin(repositoryId))}
+            className="text-xs text-indigo-300 underline hover:text-indigo-200"
+          >
+            Open the blocking task
+          </Link>
+        )}
 
         {providers.length > 0 && (
           <div className="flex flex-wrap gap-x-4 gap-y-2">

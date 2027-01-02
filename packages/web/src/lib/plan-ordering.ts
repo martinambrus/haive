@@ -1,5 +1,12 @@
 import type { PlanOrderingProgress } from './api-client';
 
+export function orderingConflictTaskId(error: unknown): string | null {
+  const refusal = error as { code?: unknown; body?: { taskId?: unknown } } | null;
+  return refusal?.code === 'plan_ordering_open' && typeof refusal.body?.taskId === 'string'
+    ? refusal.body.taskId
+    : null;
+}
+
 /** An open reservation keeps Order disabled even when no work is running. */
 export function orderingBlockerMessage(task: PlanOrderingProgress['activeTask']): string {
   const subject =

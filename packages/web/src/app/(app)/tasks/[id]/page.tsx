@@ -200,6 +200,7 @@ import {
   scrollToNewestActiveTerminal,
 } from '@/lib/terminal-autoscroll';
 import { usePageTitle } from '@/lib/use-page-title';
+import { orderingConflictTaskId } from '@/lib/plan-ordering';
 import { taskOrigin, taskTitleOrigin, rememberTaskOrigin } from '@/lib/task-origin';
 import { taskUsesWorktree } from '@/lib/task-worktree';
 import { taskTypeLabel } from '@/lib/task-type-label';
@@ -906,7 +907,12 @@ export default function TaskDetailPage() {
   const [submitError, setSubmitError] = useState<{ stepRowId: string; message: string } | null>(
     null,
   );
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionErrorMessage] = useState<string | null>(null);
+  const [actionBlockerId, setActionBlockerId] = useState<string | null>(null);
+  function setActionError(message: string | null) {
+    setActionBlockerId(null);
+    setActionErrorMessage(message);
+  }
   const [actionNotice, setActionNotice] = useState<ActionNotice | null>(null);
   const [stepActionBusy, setStepActionBusy] = useState<string | null>(null);
   const [stepActionError, setStepActionError] = useState<{
@@ -1586,6 +1592,7 @@ export default function TaskDetailPage() {
       setActionError(
         budgetResumeNotice(err as ApiError) ?? (err as Error).message ?? 'Action failed',
       );
+      setActionBlockerId(orderingConflictTaskId(err));
     }
   }
 
@@ -2434,6 +2441,17 @@ export default function TaskDetailPage() {
       {actionError && (
         <div className="rounded-md border border-red-900 bg-red-950/40 px-3 py-2 text-sm text-red-300">
           {actionError}
+          {actionBlockerId && (
+            <Link
+              href={`/tasks/${actionBlockerId}`}
+              onClick={() =>
+                rememberTaskOrigin(`/tasks/${actionBlockerId}`, taskTitleOrigin(id, task.title))
+              }
+              className="ml-2 underline"
+            >
+              Open the blocking task
+            </Link>
+          )}
         </div>
       )}
 
