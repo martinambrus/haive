@@ -7,6 +7,8 @@ import {
   type Database,
 } from '@haive/database';
 import {
+  claimsEnabled,
+  publishClaimProceed,
   claimParkEnvelopeSchema,
   claimParkSourceMatches,
   foldClaimParkWait,
@@ -26,6 +28,12 @@ export async function proceedClaimPark(
   userId: string,
   parkId: string,
 ) {
+  // Read configuration before taking any locks. A replay needs no publication and
+  // can still return its receipt during a configuration outage.
+  const gate = await claimsEnabled().then(
+    (enabled) => ({ enabled }),
+    (error: unknown) => ({ error }),
+  );
   return db.transaction(async (tx) => {
     // Ownership is checked before taking another user's locks and again at the fence.
     const owned = await tx.query.tasks.findFirst({
@@ -134,12 +142,13 @@ export async function proceedClaimPark(
         'Wait for file recovery to finish before proceeding.',
         'claim_park_recovering',
       );
+    if (task.repositoryId && 'error' in gate) throw gate.error;
     const [changed] = await tx
       .update(schema.taskClaimParks)
       .set({ state: 'proceeded', proceededBy: userId, proceededAt: sql`clock_timestamp()` })
       .where(eq(schema.taskClaimParks.id, parkId))
       .returning({ proceededAt: schema.taskClaimParks.proceededAt });
-    await boundedLockWait(
+    const edges = await boundedLockWait(
       tx,
       () =>
         tx
@@ -159,7 +168,13 @@ export async function proceedClaimPark(
                 ),
               ),
             ),
-          ),
+          )
+          .returning({
+            holderTaskId: schema.taskClaimDependencies.holderTaskId,
+            holderClaimedAt: schema.taskClaimDependencies.holderClaimedAt,
+            repositoryId: schema.taskClaimDependencies.repositoryId,
+            overlapFiles: schema.taskClaimDependencies.overlapFiles,
+          }),
       LATE_LOCK_WAIT_MS,
     );
     await foldClaimParkWait(tx, step.id);
@@ -194,6 +209,14 @@ export async function proceedClaimPark(
       eventType: 'task.claim_proceeded',
       payload: { parkId },
     });
+    const repositoryId = task.repositoryId;
+    if (repositoryId && 'enabled' in gate && gate.enabled) {
+      await boundedLockWait(
+        tx,
+        () => publishClaimProceed(tx, repositoryId, task.id, task.userId, park.id, edges),
+        LATE_LOCK_WAIT_MS,
+      );
+    }
     return {
       result: { ...result, proceededAt: changed!.proceededAt },
       advance: {

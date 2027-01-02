@@ -32,6 +32,12 @@ describe('Proceed anyway admission', () => {
     expect((await post('http://localhost:3000')).status).toBe(401);
     expect((await post()).status).toBe(401);
   });
+  it('authenticates claim history before accessing the database', async () => {
+    expect(
+      app.routes.some((r) => r.method === 'GET' && r.path === '/tasks/:id/claims/events'),
+    ).toBe(true);
+    expect((await app.request(path.replace('/proceed', '/events'))).status).toBe(401);
+  });
   it('rejects foreign pages before reading state', async () => {
     for (const origin of ['http://localhost:5173', 'null'])
       expect((await post(origin)).status).toBe(403);

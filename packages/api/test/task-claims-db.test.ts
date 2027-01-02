@@ -51,6 +51,7 @@ vi.mock('../src/queues.js', () => ({
     },
   }),
 }));
+import { readClaimHistory, CLAIM_HISTORY_PAGE_SIZE } from '../src/lib/task-claim-history.js';
 import { taskClaimRoutes } from '../src/routes/tasks/claims.js';
 
 describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
@@ -678,6 +679,84 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
     await claim(await task(owner, 'onboarding'), ['a.ts']);
     expect(await db.select().from(schema.taskClaims)).toHaveLength(1);
   });
+  it('projects both sides after ending and never duplicates Activity or leaks foreign subjects', async () => {
+    const first = await task(),
+      second = await task(foreign);
+    await claim(first, ['shared.ts', 'Cargo.lock'], [component]);
+    await claim(second, ['shared.ts', 'private.ts', 'Cargo.lock'], [component]);
+    await changed(second, ['shared.ts']);
+    await changed(second, ['shared.ts']);
+    await db.update(schema.tasks).set({ status: 'completed' }).where(eq(schema.tasks.id, first));
+    const request = () => app.request(`/${first}/claims/events`);
+    const res = await request();
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await res.json()).toStrictEqual({
+      items: [
+        {
+          kind: 'made',
+          paths: ['shared.ts'],
+          components: ['Shared component'],
+          matchesIncomplete: false,
+        },
+        {
+          kind: 'made',
+          source: true,
+          paths: ['Cargo.lock', 'shared.ts'],
+          components: ['Shared component'],
+          matchesIncomplete: false,
+        },
+      ],
+      nextCursor: null,
+    });
+    expect((await app.request(`/${second}/claims/events`)).status).toBe(404);
+    const peer = await readClaimHistory(db, second, foreign);
+    expect(peer.items[1]).toStrictEqual({
+      kind: 'made',
+      paths: ['shared.ts'],
+      components: ['Shared component'],
+      matchesIncomplete: false,
+    });
+    expect(
+      (await db.select().from(schema.taskEvents).where(eq(schema.taskEvents.taskId, second))).map(
+        (row) => row.eventType,
+      ),
+    ).toEqual([CLAIM_OVERLAP_EVENT]);
+    h.enabled = false;
+    expect(await (await request()).json()).toEqual({ items: [], nextCursor: null });
+    h.enabled = true;
+    await db.delete(schema.tasks).where(eq(schema.tasks.id, second));
+    expect((await readClaimHistory(db, first, owner)).items).toHaveLength(1);
+  });
+
+  it('paginates tied times locally and preserves each genuine re-add exactly once', async () => {
+    expect(CLAIM_HISTORY_PAGE_SIZE).toBe(15);
+    const first = await task(),
+      second = await task();
+    await claim(first, ['a']);
+    await claim(second, ['a', 'b']);
+    await claim(first, ['a', 'b']);
+    await claim(first, ['a', 'b']);
+    await claim(first, ['a']);
+    await claim(first, ['a', 'b']);
+    await db
+      .update(schema.taskClaimEvents)
+      .set({ createdAt: '2026-01-01 00:00:00.123456' })
+      .where(eq(schema.taskClaimEvents.repositoryId, repo));
+    const head = await readClaimHistory(db, first, owner, undefined, 2);
+    expect(head.nextCursor).toMatch(/^[a-f0-9]{64}$/);
+    const next = await app.request(`/${first}/claims/events?cursor=${head.nextCursor}`);
+    const tail = (await next.json()) as typeof head;
+    const all = [...head.items, ...tail.items];
+    expect(tail.nextCursor).toBeNull();
+    expect(all).toEqual((await readClaimHistory(db, first, owner)).items);
+    expect(all.filter((row) => row.kind === 'grown')).toHaveLength(2);
+    expect(all.find((row) => row.task)?.task).toEqual(other(second));
+    expect(all.find((row) => row.source && row.kind === 'made')?.recipients).toEqual([
+      other(second),
+    ]);
+    expect((await readClaimHistory(db, second, owner, head.nextCursor!)).items).toEqual([]);
+    expect((await app.request(`/${first}/claims/events?cursor=bad`)).status).toBe(400);
+  });
   it('refuses another user reading the target task', async () => {
     const id = await task(foreign);
     expect((await app.request(`/${id}/claims`)).status).toBe(404);
@@ -1133,6 +1212,67 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
     expect(await res.json()).toMatchObject({ code: 'claim_park_recovering' });
     expect(await park()).toMatchObject({ state: 'waiting' });
   });
+  it('publishes once per park, addressing each changed holder tenure with only its paths', async () => {
+    const other = randomUUID();
+    await db.insert(schema.tasks).values({
+      id: other,
+      userId: owner,
+      repositoryId: repo,
+      type: 'workflow',
+      title: 'Second',
+      status: 'running',
+    });
+    await db.insert(schema.taskClaimDependencies).values({
+      waiterTaskId: taskId,
+      planningGeneration: generation,
+      unitKind: 'single',
+      unitKey: 'spec',
+      repositoryId: repo,
+      holderTaskId: other,
+      holderClaimedAt: '2026-01-01 00:00:00.000002',
+      overlapFiles: ['second.ts', '😃'.repeat(300)],
+    });
+    expect((await proceed()).status).toBe(200);
+    expect((await proceed()).status).toBe(200);
+    const events = await db.query.taskClaimEvents.findMany({
+      where: eq(schema.taskClaimEvents.parkId, parkId),
+    });
+    expect(events).toMatchObject([
+      { kind: 'proceeded', data: { paths: ['second.ts', 'shared.ts'], matchesIncomplete: true } },
+    ]);
+    const deliveries = await db.query.taskClaimEventDeliveries.findMany({
+      where: eq(schema.taskClaimEventDeliveries.eventId, events[0]!.id),
+    });
+    expect(deliveries).toHaveLength(2);
+    expect(deliveries).toContainEqual(
+      expect.objectContaining({
+        receiverTaskId: other,
+        receiverClaimedAt: '2026-01-01 00:00:00.000002',
+        matchedPaths: ['second.ts'],
+        sameOwnerAtSend: true,
+        state: 'visible',
+      }),
+    );
+    expect(deliveries).toContainEqual(
+      expect.objectContaining({
+        receiverTaskId: holder,
+        receiverClaimedAt: '2026-01-01 00:00:00.000001',
+        matchedPaths: ['shared.ts'],
+        sameOwnerAtSend: false,
+        state: 'visible',
+      }),
+    );
+    expect(h.jobs).toHaveLength(1);
+  });
+  it('still settles without publication while claims are disabled', async () => {
+    h.enabled = false;
+    expect((await proceed()).status).toBe(200);
+    expect(
+      await db.query.taskClaimEvents.findFirst({
+        where: eq(schema.taskClaimEvents.parkId, parkId),
+      }),
+    ).toBeUndefined();
+  });
   it('settles once, scopes dependencies, keeps released and holder rows, and replays without writes', async () => {
     const releasedHolder = randomUUID();
     await db.insert(schema.taskClaimDependencies).values({
@@ -1340,36 +1480,51 @@ describe.skipIf(!url)('claim Proceed and park projection (real PostgreSQL)', () 
       );
     expect(edge!.state).toBe('unresolved');
   });
-  it('rolls back park, dependencies and step when the required event cannot be written', async () => {
-    const name = 'p6b_event_' + randomUUID().replaceAll('-', '');
-    await db.execute(
-      sql.raw(
-        `create function ${name}() returns trigger language plpgsql as $$ begin if NEW.task_id = '${taskId}'::uuid and NEW.event_type = 'task.claim_proceeded' then raise exception using errcode = 'P0001', message = 'fixture event refused'; end if; return NEW; end $$`,
-      ),
-    );
-    await db.execute(
-      sql.raw(
-        `create trigger ${name} before insert on task_events for each row execute function ${name}()`,
-      ),
-    );
-    const before = {
-      park: await park(),
-      step: await step(),
-      edges: await db.select().from(schema.taskClaimDependencies),
-    };
-    try {
-      expect((await proceed()).status).toBe(500);
-      expect({
+  it.each(['task_events', 'task_claim_event_deliveries'])(
+    'rolls back park, dependencies and step when %s cannot be written',
+    async (table) => {
+      const condition =
+        table === 'task_events'
+          ? `NEW.task_id = '${taskId}'::uuid and NEW.event_type = 'task.claim_proceeded'`
+          : `NEW.receiver_task_id = '${holder}'::uuid`;
+      const name = 'p6b_event_' + randomUUID().replaceAll('-', '');
+      await db.execute(
+        sql.raw(
+          `create function ${name}() returns trigger language plpgsql as $$ begin if ${condition} then raise exception using errcode = 'P0001', message = 'fixture event refused'; end if; return NEW; end $$`,
+        ),
+      );
+      await db.execute(
+        sql.raw(
+          `create trigger ${name} before insert on ${table} for each row execute function ${name}()`,
+        ),
+      );
+      const before = {
         park: await park(),
         step: await step(),
         edges: await db.select().from(schema.taskClaimDependencies),
-      }).toEqual(before);
-      expect(h.jobs).toEqual([]);
-    } finally {
-      await db.execute(sql.raw(`drop trigger ${name} on task_events`));
-      await db.execute(sql.raw(`drop function ${name}()`));
-    }
-  });
+      };
+      try {
+        expect((await proceed()).status).toBe(500);
+        expect({
+          park: await park(),
+          step: await step(),
+          edges: await db.select().from(schema.taskClaimDependencies),
+        }).toEqual(before);
+        expect(h.jobs).toEqual([]);
+        expect(
+          await db.query.taskClaimEvents.findFirst({
+            where: eq(schema.taskClaimEvents.parkId, parkId),
+          }),
+        ).toBeUndefined();
+        expect(
+          await db.query.taskEvents.findFirst({ where: eq(schema.taskEvents.taskId, taskId) }),
+        ).toBeUndefined();
+      } finally {
+        await db.execute(sql.raw(`drop trigger ${name} on ${table}`));
+        await db.execute(sql.raw(`drop function ${name}()`));
+      }
+    },
+  );
   it.each(['pointer', 'stamp', 'state', 'generation', 'terminal', 'dead'])(
     'hides a stale park projection (%s)',
     async (kind) => {
