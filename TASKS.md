@@ -189,13 +189,15 @@ Item 1 fixed (a Symfony PHPUnit bridge deprecation report makes the rerun inconc
 
 ### T1126 · FNF[kb-draft-retention]: 08-knowledge leftovers after T1125 (+4)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:02Z · in review #2058 · kind: fix · found: T1125 reviews 2027-01-02 · priority: P3
+status: done 2027-01-02, merged #2058 997c8bacb 14:59:03Z (install: `pnpm docker libs`, then restart the worker and api) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: T1125 reviews 2027-01-02 · priority: P3
 
 1. A later dispatch empties `.haive/kb-draft` (`_kb-body-file.ts` ~:286, from `prepareWorkspace` near 08 ~:2073; a `09_2-qa-resolve.ts` caller is not verified), so a draft 08 keeps for an unsaved topic lasts only until then. The "not saved" note promises more than that. PRE-EXISTING, consequential. Direction: keep kept drafts (move them aside per task) or say in the note how long they last.
 2. A verbatim move or re-route decodes the page as UTF-8 (08 ~:2588, ~:2693): a page in another encoding is written with replacement characters, then the source is removed. PRE-EXISTING, consequential. Direction: compare bytes, or refuse a page that does not round-trip.
 3. Duplicate topic ids share one selection value (08 ~:2199, ~:2341). PRE-EXISTING, consequential.
 4. A failed promotion logs the raw error object and the agent-supplied title (`_global-kb-promote.ts` ~:734). PRE-EXISTING, minor.
 5. The unconfirmed-global-topic arm with a refused local path (08 ~:2876, `missingLocal`) has no control; the summary's "saved N locally" count would be wrong without it. Minor (test gap).
+
+Leftovers (minor, not filed; listed in #2058): the keep fallback bounds bytes, not file count; a keep prunes old attempts before copying, so an all-failed copy can take a slot; a 09_2 section over 1 MiB has no kept copy; a successful apply removes staging before the step result persists; a failed 09_2 body read leaves staging without its own `.gitignore`; agent updates and merges can replace a non-UTF-8 original.
 
 ### T1125 · FNF[kb-placement]: 08-knowledge can overwrite a page the person did not choose (+6)
 
