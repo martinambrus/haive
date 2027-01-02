@@ -110,7 +110,8 @@ it('scrolls a protection refusal into view once after the approval form in the n
   const refusal = approve.form!.nextElementSibling!;
   expect(refusal.contains(alert)).toBe(true);
   expect(refusal.classList.contains('mt-3')).toBe(true);
-  expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
+  // The scroll runs in a passive effect, which a loaded runner can flush after the alert appears.
+  await waitFor(() => expect(scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' }));
   expect(scrollIntoView.mock.contexts[0]).toBe(refusal);
   expect(approve.disabled).toBe(true);
   fireEvent.click(dialog.getByRole('button', { name: 'Review again' }));

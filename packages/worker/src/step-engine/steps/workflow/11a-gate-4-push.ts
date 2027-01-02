@@ -17,6 +17,7 @@ import {
   redactEditableGitUrl,
   redactGitUrl,
 } from '@haive/shared/schemas';
+import { code } from '../../markdown-literal.js';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import {
@@ -25,8 +26,9 @@ import {
   taskRemoteUrl,
   ensureOrigin,
   getOriginIdentities,
-  originSnapshot,
-  type OriginSnapshot,
+  matchesOrigin,
+  pushOriginSnapshot,
+  type PushOriginSnapshot,
   gitRun,
   pushBranch,
 } from '../../../repo/git-push.js';
@@ -36,6 +38,8 @@ import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
 
 const MANUAL_CREDENTIAL_VALUE = '';
+const PUSH_MISMATCH =
+  'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.';
 
 type PushOrigin = Awaited<ReturnType<typeof getOriginIdentities>>;
 class AddedOriginMismatch extends Error {}
@@ -75,15 +79,13 @@ async function persistPushOrigin(
   const identity = approved ? gitRemoteIdentity(approved) : null;
   const matchesDestination = (url: string | null) =>
     url !== null && gitRemoteIdentity(url) === identity;
-  const matchesOrigin = (origin: PushOrigin) =>
-    origin?.identities.length === 1 && origin.identities[0] === identity;
   const requireSavedRemote = snapshotFallbacks.remoteUrl || (!snapshot.hasOrigin && !addOrigin);
   // Snapshot fallbacks mean use the saved value, never restore a cleared slot.
   // Even a one-off push needs fresh approval if a value shown as a note changed.
   const matchesSnapshot = (stored: typeof initial) =>
     (!requireSavedRemote || matchesDestination(stored.remoteUrl)) &&
     (!snapshotFallbacks.credentialId || stored.credentialsSecretId === credentialId);
-  if (!addOrigin && !matchesOrigin(liveOrigin)) return false;
+  if (!addOrigin && !matchesOrigin(liveOrigin, identity)) return false;
   if (!addOrigin && initial.remoteUrl !== null) return matchesSnapshot(initial);
 
   let accepted: boolean | 'conflict' = true;
@@ -133,7 +135,7 @@ async function persistPushOrigin(
         if (!stored) throw new Error('Repository no longer exists');
         if (!matchesSnapshot(stored)) return false;
         const current = addOrigin ? null : await readPushOrigin(workspace);
-        if (!addOrigin && !matchesOrigin(current)) return false;
+        if (!addOrigin && !matchesOrigin(current, identity)) return false;
         // An existing binding makes this a one-off push. Only an empty row needs Retry repair.
         if (current && stored.remoteUrl !== null) return true;
         // Decide under the lock before credentials, audit, git or either saved slot.
@@ -202,7 +204,8 @@ async function persistPushOrigin(
             );
             // Git can rewrite even a newly added URL. Roll back the audit and
             // remove our origin before reporting stale approval.
-            if (!matchesOrigin(await readPushOrigin(workspace))) throw new AddedOriginMismatch();
+            if (!matchesOrigin(await readPushOrigin(workspace), identity))
+              throw new AddedOriginMismatch();
           }
           if (fields.length)
             await tx
@@ -257,7 +260,7 @@ interface CredentialOption {
   host: string;
 }
 
-interface PushGateDetect extends OriginSnapshot {
+interface PushGateDetect extends PushOriginSnapshot {
   hasGit: boolean;
   workspacePath: string;
   branch: string | null;
@@ -357,10 +360,10 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     const { branch, error } = await readCheckoutBranch(workspacePath);
     if (error) throw new ToolOutputError(`could not read the checkout's current branch: ${error}`);
 
-    let origin: OriginSnapshot = { originUrl: null };
+    let origin: PushOriginSnapshot = { originUrl: null };
     let originError: string | null = null;
     try {
-      origin = await originSnapshot(workspacePath, repo?.remoteUrl);
+      origin = await pushOriginSnapshot(workspacePath, repo?.remoteUrl);
     } catch (err) {
       if (!(err instanceof OriginUrlError)) throw err;
       originError = err.message;
@@ -449,14 +452,45 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     }
 
     if (detected.hasOrigin) {
+      const { addresses } = detected;
+      const notes: FormSchema['fields'] = [];
+      if (addresses) {
+        const refused = detected.repositoryId !== null && addresses.mismatch;
+        const lines = [
+          `Fetch: ${addresses.fetch.map(code).join(', ')}`,
+          `Push: ${addresses.push.map(code).join(', ')}`,
+        ];
+        if (addresses.pushDiffers)
+          lines.push('The push address differs from the first fetch address.');
+        if (
+          (refused || addresses.pushDiffers) &&
+          addresses.fetch[0] !== 'address withheld' &&
+          addresses.fetch.concat(addresses.push).every((url) => url === addresses.fetch[0])
+        )
+          lines.push(
+            'The addresses differ only in a hidden part (a login, query or fragment) or in spelling, such as an explicit port or letter case.',
+          );
+        if (refused) lines.push(PUSH_MISMATCH);
+        notes.push({
+          type: 'note',
+          id: 'originAddresses',
+          label: refused ? 'Push will be refused' : 'Origin addresses',
+          variant: refused ? 'warning' : 'info',
+          body: lines.join('\n\n'),
+        });
+      }
+      const pushLabel = `Push ${detected.branch ?? 'HEAD'} to origin`;
       return {
         title: 'Gate 4: Push',
         description: descriptionLines.join('\n'),
         fields: [
+          ...notes,
           {
             type: 'checkbox',
             id: 'push',
-            label: `Push ${detected.branch ?? 'HEAD'} to origin (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
+            label: addresses
+              ? pushLabel
+              : `${pushLabel} (${detected.originWithheld ? 'address withheld' : detected.originUrl ? redactGitUrl(detected.originUrl) : 'origin'})`,
             default: false,
           },
           detected.savedRemoteUrl === null && detected.boundCredentialId != null
@@ -631,7 +665,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         throw new Error(
           accepted === 'conflict'
             ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
-            : 'Push skipped because the origin, saved remote or saved credential does not match what you approved. Every fetch and push address of origin must match the one shown: a separate push address, a push rewrite or a second address is refused. Remove it in the repository terminal, or use Change remote on the Repositories page (/repos), then choose Retry to review the current values before pushing.',
+            : PUSH_MISMATCH,
         );
     } else if (!hasOrigin) {
       if (credentialId) await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);
