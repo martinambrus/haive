@@ -239,6 +239,24 @@ it.each(['Deprecations', 'Notices'])('refuses PHPUnit %s beside a named failure'
   expect(run).not.toHaveBeenCalled();
 });
 
+it.each([
+  'Remaining direct deprecation notices (1)',
+  'Remaining indirect deprecation notices (3)',
+  'Remaining self deprecation notices (2)',
+  'Remaining deprecation notices (1)',
+  'Other deprecation notices (2)',
+  'Unsilenced deprecation notices (1)',
+])('refuses the Symfony PHPUnit bridge report "%s"', async (notice) => {
+  // The bridge can fail the run on a deprecation threshold while the Tests line counts one failure.
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: 'OK (1 test, 1 assertion)' }));
+  const report = `..F 3 / 3 (100%)\n${phpFailure}\n\n${notice}\n\n  1x: Since symfony/x 6.1: old call.`;
+  expect(await rerunFailures('phpunit', report, run, { checkTree })).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/deprecation/i),
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
 it('ignores a passing test printed as FAILED in a pytest -rN log', async () => {
   const run = vi.fn(async () => ({ ran: true, passed: true, output: '=== 1 passed in 1s ===' }));
   const log = 'FAILED x.py::test_ok\n=== 1 failed, 1 passed in 1s ===';
