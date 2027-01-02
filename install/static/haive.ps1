@@ -208,12 +208,16 @@ switch ($Command) {
     $dargs = @('run','--rm')
     # docker refuses -t when stdin is not a terminal, and the updater reads no input.
     if (-not [Console]::IsInputRedirected) { $dargs += '-it' }
+    # The updater starts its one-shot containers on HAIVE_NETWORK (else <id>-network), so it
+    # must be told the network it was joined to.
+    $network = Get-InstallNetwork $dotEnv $e['HAIVE_INSTALL_ID']
     $dargs += @(
-      '--network', (Get-InstallNetwork $dotEnv $e['HAIVE_INSTALL_ID']),
+      '--network', $network,
       '-v','/var/run/docker.sock:/var/run/docker.sock',
       '-v', "$($e['HAIVE_INSTALL_DIR_HOST']):/install",
       '-e', "COMPOSE_PROJECT_NAME=$($e['COMPOSE_PROJECT_NAME'])",
       '-e', "HAIVE_INSTALL_ID=$($e['HAIVE_INSTALL_ID'])",
+      '-e', "HAIVE_NETWORK=$network",
       '-e', 'DATABASE_URL',
       '-e', 'REDIS_URL=redis://redis:6379',
       '-e', 'CONFIG_ENCRYPTION_KEY'

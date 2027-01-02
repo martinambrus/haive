@@ -170,6 +170,8 @@ it('public argv pins the mounted socket', async () => {
       '-e',
       'HAIVE_INSTALL_ID=haive',
       '-e',
+      'HAIVE_NETWORK=haive-network',
+      '-e',
       'DOCKER_HOST=unix:///var/run/docker.sock',
       'ghcr.io/martinambrus/haive-updater:9.9.9',
       '--manifest',
@@ -184,6 +186,13 @@ it('public argv pins the mounted socket', async () => {
       '/host/install/snapshots',
     ],
   ]);
+});
+it('tells the updater the custom network it joins', async () => {
+  vi.stubEnv('HAIVE_NETWORK', 'custom-network');
+  expect((await post()).status).toBe(202);
+  const args = h.spawn.mock.calls[0]![1] as string[];
+  expect(args[args.indexOf('--network') + 1]).toBe('custom-network');
+  expect(args).toContain('HAIVE_NETWORK=custom-network');
 });
 it.each([
   [undefined, 'martinambrus/haive'],

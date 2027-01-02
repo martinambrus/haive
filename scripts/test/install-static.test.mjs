@@ -51,10 +51,29 @@ mkdirSync(bin);
 for (const name of ['docker', 'curl']) writeFileSync(join(bin, name), RUN_STUB, { mode: 0o755 });
 after(() => rmSync(root, { recursive: true, force: true }));
 
+// The one intended difference from the generated helpers: an upgrade also tells the updater the
+// network it joins, so its one-shot containers start there (the generated helpers left it to the
+// updater's default). Applied to an expected updater run that lacks it.
+const withUpdaterNetwork = (call) => {
+  if (
+    call.tool !== 'docker' ||
+    call.argv[0] !== 'run' ||
+    call.argv.includes('--entrypoint') ||
+    !call.argv.some((a) => a.includes('/haive-updater:')) ||
+    call.argv.some((a) => a.startsWith('HAIVE_NETWORK='))
+  )
+    return call;
+  const argv = [...call.argv];
+  const network = argv[argv.indexOf('--network') + 1];
+  const at = argv.findIndex((a) => a.startsWith('HAIVE_INSTALL_ID='));
+  argv.splice(at + 1, 0, '-e', `HAIVE_NETWORK=${network}`);
+  return { ...call, argv };
+};
+
 // Exact argv, environment, cwd and exit status.
 const same = (actual, expected) => {
   assert.equal(actual.status, expected.status, `exit status\n${actual.output}`);
-  assert.deepEqual(actual.calls, expected.calls, actual.output);
+  assert.deepEqual(actual.calls, expected.calls.map(withUpdaterNetwork), actual.output);
 };
 const argvs = (result) => result.calls.map((c) => [c.tool, ...c.argv]);
 const dockerCalls = (result) => result.calls.filter((c) => c.tool === 'docker');
@@ -327,6 +346,8 @@ function cases(lang, installs) {
           const [call] = dockerCalls(result);
           const at = call.argv.indexOf('--network');
           assert.deepEqual(call.argv.slice(at, at + 2), ['--network', 'custom-network']);
+          // The upgrade's own one-shot containers must land on the same network.
+          if (args === upgrade) assert.ok(call.argv.includes('HAIVE_NETWORK=custom-network'));
         },
       );
       const password = randomBytes(16).toString('hex');
@@ -499,7 +520,12 @@ function cases(lang, installs) {
       ([legacy, candidate]) => {
         // The environment may carry the shell's value through; only the URL is the script's choice.
         assert.equal(candidate.status, legacy.status, candidate.output);
-        assert.deepEqual(argvs(candidate), argvs(atSlug(legacy, slug)), candidate.output);
+        const expected = atSlug(legacy, slug);
+        assert.deepEqual(
+          argvs(candidate),
+          argvs({ ...expected, calls: expected.calls.map(withUpdaterNetwork) }),
+          candidate.output,
+        );
       },
     );
   for (const [title, args] of [

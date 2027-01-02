@@ -583,6 +583,9 @@ maintenanceRoutes.post('/upgrade', async (c) => {
   // itself, and `docker run` pulls it, so a version with no published updater fails here — loudly,
   // before anything has been held — rather than halfway through a maintenance window.
   const image = `${registry()}/haive-updater:${version}`;
+  // The updater starts its one-shot containers on HAIVE_NETWORK (else <id>-network), so it must
+  // be told the network it was joined to.
+  const network = process.env.HAIVE_NETWORK || networkName('network');
   const args = [
     'run',
     '-d',
@@ -592,7 +595,7 @@ maintenanceRoutes.post('/upgrade', async (c) => {
     '--name',
     containerName(CONTAINER_FAMILY.upgrade, version, Date.now()),
     '--network',
-    process.env.HAIVE_NETWORK || networkName('network'),
+    network,
     '-v',
     '/var/run/docker.sock:/var/run/docker.sock',
     '-v',
@@ -612,6 +615,8 @@ maintenanceRoutes.post('/upgrade', async (c) => {
     // join `haive-network` — another install's, on any namespaced install.
     '-e',
     `HAIVE_INSTALL_ID=${installId()}`,
+    '-e',
+    `HAIVE_NETWORK=${network}`,
     '-e',
     'DOCKER_HOST=unix:///var/run/docker.sock',
     ...(channel !== 'public'

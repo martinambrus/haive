@@ -165,11 +165,14 @@ case "${1:-}" in
       set -- "${HAIVE_REGISTRY}/haive-updater:${v#v}" \
         --manifest "https://github.com/${repo}/releases/download/v${v#v}/release.json" "$@"
     fi
+    # The updater starts its one-shot containers on HAIVE_NETWORK (else <id>-network), so it
+    # must be told the network it was joined to.
     set -- --network "${HAIVE_NETWORK:-${HAIVE_INSTALL_ID:-haive}-network}" \
       -v /var/run/docker.sock:/var/run/docker.sock \
       -v "${HAIVE_INSTALL_DIR_HOST}:/install" \
       -e COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-${HAIVE_INSTALL_ID:-haive}}" \
       -e HAIVE_INSTALL_ID="${HAIVE_INSTALL_ID:-haive}" \
+      -e HAIVE_NETWORK="${HAIVE_NETWORK:-${HAIVE_INSTALL_ID:-haive}-network}" \
       -e DATABASE_URL \
       -e REDIS_URL="redis://redis:6379" \
       -e CONFIG_ENCRYPTION_KEY "$@"
