@@ -370,14 +370,24 @@ describe.skipIf(!url)('durable task claim protocol (real PostgreSQL)', () => {
         cause: { code: '23514', constraint_name: 'task_claim_events_announce_kind' },
       });
     }
-    await expect(change(sql`data = '[]'::jsonb`)).rejects.toMatchObject({
-      cause: { code: '23514', constraint_name: 'task_claim_events_data' },
-    });
-    await expect(
-      publish({ publicationKey: randomUUID(), summary: 'é'.repeat(257) }),
-    ).rejects.toMatchObject({
-      cause: { code: '23514', constraint_name: 'task_claim_events_summary' },
-    });
+    // Each é occupies two bytes, so the object exceeds the byte limit but fits a character limit.
+    for (const assignment of [
+      sql`data = '[]'::jsonb`,
+      sql`data = jsonb_build_object('text', repeat('é', 131072))`,
+    ]) {
+      await expect(change(assignment)).rejects.toMatchObject({
+        cause: { code: '23514', constraint_name: 'task_claim_events_data' },
+      });
+    }
+    for (const overrides of [
+      { kind: 'made' as const, announceKind: null },
+      { summaryScrubbedAt: laterTenure },
+      { summary: 'é'.repeat(257) },
+    ]) {
+      await expect(publish({ publicationKey: randomUUID(), ...overrides })).rejects.toMatchObject({
+        cause: { code: '23514', constraint_name: 'task_claim_events_summary' },
+      });
+    }
     await address(event!.id);
     for (const field of ['state', 'reason']) {
       await expect(
@@ -386,6 +396,25 @@ describe.skipIf(!url)('durable task claim protocol (real PostgreSQL)', () => {
         ),
       ).rejects.toMatchObject({
         cause: { code: '23514', constraint_name: 'task_claim_event_deliveries_' + field },
+      });
+    }
+  });
+
+  it('rejects non-array and oversized delivery matches in either column', async () => {
+    const [event] = await publish();
+    await address(event!.id);
+    for (const assignment of [
+      sql`matched_paths = '{}'::jsonb`,
+      sql`component_names = '{}'::jsonb`,
+      sql`matched_paths = jsonb_build_array(repeat('é', 131072))`,
+      sql`component_names = jsonb_build_array(repeat('é', 32768))`,
+    ]) {
+      await expect(
+        db.execute(
+          sql`update task_claim_event_deliveries set ${assignment} where event_id = ${event!.id}`,
+        ),
+      ).rejects.toMatchObject({
+        cause: { code: '23514', constraint_name: 'task_claim_event_deliveries_matches' },
       });
     }
   });
