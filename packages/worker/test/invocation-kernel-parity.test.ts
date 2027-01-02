@@ -660,7 +660,8 @@ it.each(['stdin-written', 'turn-accepted', 'provider-response', 'completed', 'no
       if (kind === 'stdin-written') s.onLifecycle?.({ type: 'stdin-written' });
       const output = kind === 'provider-response' ? jsonl(assistant) : '';
       s.onStdoutChunk?.(output);
-      return result(output, kind === 'completed' ? 0 : 1);
+      if (kind === 'stdin-written') expect(seen).not.toHaveBeenCalled();
+      return result(output, kind === 'completed' || kind === 'stdin-written' ? 0 : 1);
     });
     if (kind === 'completed') spec.outputFormat = undefined;
     await production(spec, [], [], 'forbid', false, seen);
@@ -780,7 +781,70 @@ it.each([{ status: 'ERROR' }, { error: 'failed' }])(
   },
 );
 
-it.each([125, 97, 98])('refunds stdin written before startup failure %i', async (exitCode) => {
+it.each([
+  { name: 'Claude', spec: { ...cases[0]!.spec, stdinPrompt: 'prompt' }, output: jsonl(assistant) },
+  {
+    name: 'steerable Claude',
+    spec: { ...cases[0]!.spec, stdinInitial: 'prompt', steerable: true },
+    output: jsonl(assistant),
+  },
+  { name: 'Codex exec', spec: cases[1]!.spec, output: cases[1]!.stdout },
+  { name: 'Antigravity', spec: cases[2]!.spec, output: cases[2]!.stdout },
+])(
+  'records the first $name stdin reply before exit, even on a later failure',
+  async ({ spec, output }) => {
+    const seen = vi.fn();
+    const refused = vi.fn();
+    boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+      s.onLifecycle!({ type: 'stdin-written' });
+      expect(seen).not.toHaveBeenCalled();
+      s.onStdoutChunk?.(output);
+      expect(seen.mock.calls).toEqual([['provider-response']]);
+      return result(output, 1);
+    });
+    await production(spec, [], [], 'forbid', false, seen, refused);
+    expect(seen.mock.calls).toEqual([['provider-response']]);
+    expect(refused).not.toHaveBeenCalled();
+  },
+);
+
+it('checks the final Gemini stdin response before returning a failed run’s reservation', async () => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  const { spec, stdout } = cases[3]!;
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onLifecycle!({ type: 'stdin-written' });
+    s.onStdoutChunk?.(stdout);
+    return result(stdout, 1);
+  });
+  await production(spec, [], [], 'forbid', false, seen, refused);
+  expect(seen.mock.calls).toEqual([['provider-response']]);
+  expect(refused).not.toHaveBeenCalled();
+});
+
+it('returns a stdin reservation after a Claude login diagnostic and exit 1', async () => {
+  const seen = vi.fn();
+  const refused = vi.fn();
+  boundary.run.mockImplementation(async (s: SandboxRunSpec) => {
+    s.onLifecycle!({ type: 'stdin-written' });
+    s.onStdoutChunk?.(noLogin);
+    expect(seen).not.toHaveBeenCalled();
+    return result(noLogin, 1);
+  });
+  await production(
+    { ...cases[0]!.spec, stdinPrompt: 'prompt' },
+    [],
+    [],
+    'forbid',
+    false,
+    seen,
+    refused,
+  );
+  expect(seen).not.toHaveBeenCalled();
+  expect(refused).toHaveBeenCalledOnce();
+});
+
+it.each([1, 125, 97, 98])('refunds stdin written before startup failure %i', async (exitCode) => {
   for (const spec of [
     cases[1]!.spec,
     { ...cases[0]!.spec, stdinPrompt: 'prompt' },

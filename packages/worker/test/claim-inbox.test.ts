@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Database } from '@haive/database';
 import { configService } from '@haive/shared';
+import { executePreparedInvocation } from '../src/queues/cli-exec/invocation-kernel.js';
 import { readClaimContext } from '@haive/shared/task-claims';
 import {
   claimDelivery,
@@ -135,6 +136,45 @@ it('records once on input, never on a start or a peek', async () => {
   expect(writes.filter((w) => w.state === 'prompted')).toEqual([
     expect.objectContaining({ promptedAt: expect.anything(), settledAt: expect.anything() }),
   ]);
+});
+
+it('marks a stdin notice prompted while the provider is still running', async () => {
+  const { db, run, writes } = fixture();
+  const hooks = claimDelivery(db, run)!;
+  await executePreparedInvocation({
+    ...hooks,
+    spec: {
+      command: 'claude',
+      args: [],
+      env: {},
+      stdinPrompt: 'prompt',
+      outputFormat: 'claude-stream-json',
+    },
+    limits: {},
+    sinks: { chunk: async () => {} },
+    runtime: {
+      image: null,
+      workdir: '/fixture',
+      mountRoot: '/fixture',
+      secrets: {},
+      mcpExtraArgs: [],
+      validate: async (spec, image) => ({ spec, image }),
+      materializeEnvironment: async () => ({}),
+      config: { promptCaching1h: async () => false },
+      input: {},
+      spawner: async (_, opts) => {
+        await opts.beforePromptStart!();
+        opts.onLifecycle!({ type: 'stdin-written' });
+        expect(writes.some((w) => w.state === 'prompted')).toBe(false);
+        const stdout =
+          '{"type":"assistant","message":{"model":"served","content":[{"type":"text","text":"answer"}]}}\n';
+        opts.onStdoutChunk!(stdout);
+        await hooks.flush();
+        expect(writes.filter((w) => w.state === 'prompted')).toHaveLength(1);
+        return { stdout, stderr: '', exitCode: 1, timedOut: false, durationMs: 1 };
+      },
+    },
+  });
 });
 
 it('bounds teardown when evidence storage stalls', async () => {

@@ -97,6 +97,7 @@ export async function executePreparedInvocation(
 interface KernelObservations {
   record?: TransportPolicyRecord;
   resultError?: boolean;
+  stdinWritten?: boolean;
 }
 
 /** Attaches the verified transport policy record, when the invocation had one, to whichever outcome
@@ -119,8 +120,14 @@ async function executeKernel(input: PreparedInvocation): Promise<ExecutionOutcom
       },
     };
   const outcome = await executeKernelBody(input, holder);
-  if (argv && outcome.exitCode === 0 && !outcome.errorMessage && !holder.resultError)
-    input.promptHandoff?.('completed');
+  // Gemini reports its response only during final parsing. Wait for that before
+  // returning a failed run's reservation or falling back to local delivery evidence.
+  if (!input.spec.codexAppServer && !observed && outcome.exitCode !== null) {
+    if (outcome.exitCode !== 0) input.promptNotSent?.();
+    else if (holder.stdinWritten) input.promptHandoff?.('stdin-written');
+    else if (argv && !outcome.errorMessage && !holder.resultError)
+      input.promptHandoff?.('completed');
+  }
   return holder.record ? { ...outcome, transportPolicy: holder.record } : outcome;
 }
 
@@ -221,11 +228,8 @@ async function executeKernelBody(
   // as a dedicated `text` frame so the terminal viewer's Clean tab can render
   // readable output instead of the raw NDJSON. Live runs only (needs an
   // invocation stream); replay reuses the persisted rawOutput.
-  const argvResponse =
-    !mergedSpec.codexAppServer &&
-    !mergedSpec.stdinInitial &&
-    mergedSpec.stdinPrompt === undefined &&
-    input.promptHandoff
+  const onProviderResponse =
+    !mergedSpec.codexAppServer && input.promptHandoff
       ? () => input.promptHandoff?.('provider-response')
       : undefined;
   const onProseText = (text: string) => {
@@ -233,7 +237,7 @@ async function executeKernelBody(
     void sinks.chunk('text', text);
   };
   const onReplyText = (text: string) => {
-    if (text) argvResponse?.();
+    if (text) onProviderResponse?.();
     onProseText(text);
   };
   // codex's app-server speaks JSON-RPC on the CLI's own stdin and stdout, so one session both drives
@@ -340,7 +344,7 @@ async function executeKernelBody(
     undefined,
     {
       provider: mergedSpec.streamJsonProvider,
-      onResponse: argvResponse,
+      onResponse: onProviderResponse,
       onTurnEnd: runtime.input.onResult || steer ? finishInput : undefined,
       onModel: sinks.model,
     },
@@ -348,13 +352,13 @@ async function executeKernelBody(
   // JSONL collectors share live prose and usage plumbing; each owns its terminal contract.
   const codexCollector =
     outputFormat === 'codex-jsonl'
-      ? createCodexJsonlCollector(onReplyText, toolUsage, argvResponse)
+      ? createCodexJsonlCollector(onReplyText, toolUsage, onProviderResponse)
       : null;
   const museCollector =
     outputFormat === 'muse-code-jsonl' ? createMuseCodeCollector(onReplyText) : null;
   const antigravityCollector =
     outputFormat === 'antigravity-stream-json'
-      ? createAntigravityStreamCollector(onProseText, toolUsage, argvResponse)
+      ? createAntigravityStreamCollector(onProseText, toolUsage, onProviderResponse)
       : null;
   const jsonlCollector = museCollector ?? codexCollector ?? antigravityCollector;
   const jsonlCliName = museCollector
@@ -412,7 +416,6 @@ async function executeKernelBody(
   if (input.supervision || input.limits.deadline)
     signal?.addEventListener('abort', stopInput, { once: true });
   // Docker can accept bytes into its local pipe before the container or its CLI starts.
-  let stdinWritten = false;
   let result: CliExecutionResult;
   try {
     result = await runtime.spawner(
@@ -425,7 +428,7 @@ async function executeKernelBody(
         (mergedSpec.stdinInitial || mergedSpec.stdinPrompt !== undefined)
           ? {
               onLifecycle(event) {
-                if (event.type === 'stdin-written') stdinWritten = true;
+                if (event.type === 'stdin-written') holder.stdinWritten = true;
               },
             }
           : {}),
@@ -482,13 +485,6 @@ async function executeKernelBody(
         /* Supervised callers retain cleanup failures in their evidence. */
       }
     }
-  }
-  const containerNeverStarted = [DOCKER_RUN_FAILED_EXIT, 97, CODEX_MCP_PRELUDE_FAILED].includes(
-    result.exitCode!,
-  );
-  if (!appServer) {
-    if (containerNeverStarted) input.promptNotSent?.();
-    else if (stdinWritten) input.promptHandoff?.('stdin-written');
   }
   if (result.transportPolicy) holder.record = result.transportPolicy;
   // Explicit null means whole-log extraction was incomplete: do not fall back to a partial tail.
@@ -554,6 +550,9 @@ async function executeKernelBody(
         isCliPreemptionFailure({ errorMessage: result.error ?? null }));
     // A container Docker never started says nothing about codex either — the probe reads that exit
     // the same way — so a daemon hiccup cannot cost the task its steering.
+    const containerNeverStarted = [DOCKER_RUN_FAILED_EXIT, 97, CODEX_MCP_PRELUDE_FAILED].includes(
+      result.exitCode!,
+    );
     const reported =
       stoppedByHaive || containerNeverStarted ? null : appServer.getTransportFailure();
     // A binary that exits before answering `initialize` says why only on stderr.
@@ -901,7 +900,7 @@ async function executeKernelBody(
     // ignored flag, crash output) falls through to the legacy plain return.
     const extracted = extractGeminiJsonOutput(result.stdout);
     if (extracted) {
-      if (extracted.responseText) argvResponse?.();
+      if (extracted.responseText) onProviderResponse?.();
       for (const model of extracted.models)
         sinks.model?.({ channel: 'used', model, source: 'gemini-stats' });
       return {
