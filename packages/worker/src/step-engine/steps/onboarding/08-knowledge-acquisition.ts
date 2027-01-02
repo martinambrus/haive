@@ -28,6 +28,7 @@ import { LEGACY_IMPORT_SUBDIR, migrateLegacyKnowledge } from './_kb-legacy.js';
 import { kbIndexLine, sanitizeKbRelPath } from './_kb-write.js';
 import { handOverKnowledgeBase } from './_kb-agent-files.js';
 import {
+  commitBytesOf,
   PERSON_EDITS,
   recordCommitBytes,
   recordKbWrites,
@@ -2360,6 +2361,33 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const notes: string[] = [];
     const handledSrc = new Set<string>();
 
+    const samePage = async (relPath: string, content: string) => {
+      const bytes = Buffer.from(content);
+      const prior = await readFileNoFollow(ctx.repoPath, `${KB_DIR}/${relPath}`, {
+        maxBytes: bytes.length,
+      });
+      return prior !== null && !prior.truncated && prior.data.equals(bytes);
+    };
+    // A prior apply may have stopped between writing the destination and removing the source.
+    // Resume only from a complete match, and keep that destination in place for the rest of apply.
+    const resumed = new Set<string>();
+    const writeMove = async (dest: string, content: string, personEdits: boolean) => {
+      const rel = `${KB_DIR}/${dest}`;
+      if (!takenDest.has(dest)) {
+        takenDest.add(dest);
+        try {
+          await writeNoted(ctx, rel, content, '08', 'create-exclusive', personEdits);
+          return true;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+        }
+      }
+      if (rerouteSources.has(dest) || !(await samePage(dest, content))) return false;
+      resumed.add(dest);
+      await recordCommitBytes(ctx, rel, personEdits ? PERSON_EDITS : commitBytesOf(content), '08');
+      return true;
+    };
+
     // 1a. Updates (auto-applied): write the improved content to the canonical
     //     slot, replacing the stale file. Preserve-correct-content is enforced by
     //     the prompt; git tracks the rewrite as the review/rollback.
@@ -2392,7 +2420,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       };
       // The form offered a move of the original bytes. An update must neither
       // rewrite that source in place nor put another page into its slot.
-      if (rerouteSources.has(src.relPath)) {
+      if (rerouteSources.has(src.relPath) || resumed.has(src.relPath)) {
         blocked('the page is reserved for a move');
         continue;
       }
@@ -2402,29 +2430,26 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         else notes.push(`Haive skipped a second update to ${codeLine(src.relPath)}.`);
         continue;
       }
-      const occupied = () => blocked(`${codeLine(dest)} is already in use`);
-      if (dest !== src.relPath && takenDest.has(dest)) {
-        if (rerouteSources.has(dest)) blocked(`${codeLine(dest)} is reserved for a move`);
-        else occupied();
+      if (dest !== src.relPath && takenDest.has(dest) && rerouteSources.has(dest)) {
+        blocked(`${codeLine(dest)} is reserved for a move`);
         continue;
       }
-      takenDest.add(dest);
-      handledSrc.add(src.relPath);
       try {
         const destPath = path.join(kbDir, dest);
-        await writeNoted(
-          ctx,
-          `${KB_DIR}/${dest}`,
-          entryToMarkdown({
-            id: u.path,
-            title: u.title,
-            sections: u.sections,
-            sourceFiles: u.sourceFiles,
-          }),
-          '08',
-          dest === src.relPath ? 'replace-atomic' : 'create-exclusive',
-          carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey)),
-        );
+        const content = entryToMarkdown({
+          id: u.path,
+          title: u.title,
+          sections: u.sections,
+          sourceFiles: u.sourceFiles,
+        });
+        const personEdits = carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey));
+        if (dest === src.relPath) {
+          await writeNoted(ctx, `${KB_DIR}/${dest}`, content, '08', 'replace-atomic', personEdits);
+        } else if (!(await writeMove(dest, content, personEdits))) {
+          blocked(`${codeLine(dest)} is already in use`);
+          continue;
+        }
+        handledSrc.add(src.relPath);
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
         written.push({ id: src.relPath, filePath: destPath, source: 'updated' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
@@ -2467,10 +2492,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-          occupied();
-          continue;
-        }
+        handledSrc.add(src.relPath);
         ctx.logger.warn(
           { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
           'kb update write failed',
@@ -2492,7 +2514,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         unknownPaths.push(p.path);
         continue;
       }
-      if (handledSrc.has(src.relPath)) continue;
+      if (handledSrc.has(src.relPath) || resumed.has(src.relPath)) continue;
       if (isTickedReroute(p)) {
         if (scanFailed) {
           citationScanFailed = true;
@@ -2605,27 +2627,21 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       const dest = routePlacement(p) ?? src.relPath; // null → leave in place
       if (!sanitizeKbRelPath(dest).ok) continue;
       // Staying in place uses the source's own reservation.
-      if (dest !== src.relPath && takenDest.has(dest)) {
-        placementConflict(src.relPath, dest);
+      if (dest === src.relPath) {
+        handledSrc.add(src.relPath);
         continue;
       }
-      takenDest.add(dest);
-      handledSrc.add(src.relPath);
-      if (dest === src.relPath) continue; // already where it belongs
       try {
         const content = await readTextNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
         if (content === null) throw new Error('unreadable, or reached through a link');
         const destPath = path.join(kbDir, dest);
         // Written first, deleted second — the ordering the comment above this loop exists for: a
         // failed write must leave the one surviving copy of that knowledge where it is.
-        await writeNoted(
-          ctx,
-          `${KB_DIR}/${dest}`,
-          content,
-          '08',
-          'create-exclusive',
-          carries(dest, src.relPath),
-        );
+        if (!(await writeMove(dest, content, carries(dest, src.relPath)))) {
+          placementConflict(src.relPath, dest);
+          continue;
+        }
+        handledSrc.add(src.relPath);
         written.push({ id: src.relPath, filePath: destPath, source: 'existing' });
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (recovery.canDeleteLocal) {
@@ -2638,10 +2654,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-          placementConflict(src.relPath, dest);
-          continue;
-        }
+        handledSrc.add(src.relPath);
         ctx.logger.warn(
           { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
           'kb placement move failed',
@@ -2748,15 +2761,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           await writeNoted(ctx, `${KB_DIR}/${relPath}`, content, '08', 'create-exclusive');
         } catch (err) {
           if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
-            if (page.some((r) => failedPromotions.has(r.entry))) {
-              const bytes = Buffer.from(content);
-              const prior = await readFileNoFollow(ctx.repoPath, `${KB_DIR}/${relPath}`, {
-                maxBytes: bytes.length,
-              });
-              if (prior && !prior.truncated && prior.data.equals(bytes)) {
-                for (const topic of page) saved.set(topic, null);
-                return;
-              }
+            if (
+              page.some((r) => failedPromotions.has(r.entry)) &&
+              (await samePage(relPath, content))
+            ) {
+              for (const topic of page) saved.set(topic, null);
+              return;
             }
             ctx.logger.info({ relPath }, 'kb gap entry skipped — preserving existing file');
             return 'exists';

@@ -219,6 +219,40 @@ describe('08 global entries and descriptions', () => {
     await expect(readFile(path.join(repo, bodyPath))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it.each(['updates', 'placements'])(
+    'completes interrupted %s only for identical bytes',
+    async (kind) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const src = path.join(kb, 'old.md');
+      const dest = path.join(kb, 'ARCHITECTURE.md');
+      await writeFile(src, '# Original');
+      const output = { [kind]: [{ ...local, path: 'old.md', canonical: 'ARCHITECTURE' }] };
+      const remove = fsSafe.removeNoFollow;
+      const spy = vi
+        .spyOn(fsSafe, 'removeNoFollow')
+        .mockImplementation(async (anchor, rel, opts) => {
+          if (rel.endsWith('/old.md')) throw failure;
+          return remove(anchor, rel, opts);
+        });
+      await apply(output);
+      spy.mockRestore();
+      const content = await readFile(dest);
+      expect(await readFile(src, 'utf8')).toBe('# Original');
+
+      await writeFile(dest, Buffer.concat([content, Buffer.from('!')]));
+      expect((await apply(output)).degradedNote).toMatch(/already in use/);
+      expect(await readFile(src, 'utf8')).toBe('# Original');
+
+      await writeFile(dest, content);
+      const retry = await apply(output);
+      expect(retry.degradedNote).toBeUndefined();
+      expect(retry.removedPaths).toEqual(['.haive-data/knowledge_base/old.md']);
+      expect(await readFile(dest)).toEqual(content);
+      await expect(readFile(src)).rejects.toMatchObject({ code: 'ENOENT' });
+    },
+  );
+
   it('saves the selected topic locally when global promotion returns null', async () => {
     h.promote.mockResolvedValueOnce(null);
     const out = await apply({ entries: [entry()] });
