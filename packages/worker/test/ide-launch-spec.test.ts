@@ -47,6 +47,8 @@ const h = vi.hoisted(() => {
     pullTimeouts: [] as (number | undefined)[],
     registryRejects: false,
     runFails: false,
+    stopFails: false,
+    removal: 'ok' as 'ok' | 'failed' | 'raced',
     imagePresent: true,
     pullFails: false,
     prepFails: false,
@@ -111,14 +113,17 @@ const h = vi.hoisted(() => {
       return out(`${container.labels[label] ?? ''}\n`);
     }
     if (verb === 'stop') {
+      if (state.stopFails) throw new Error('stop timed out');
       state.calls.push(`stop ${rest[rest.length - 1]}`);
       const container = state.containers.get(rest[rest.length - 1]!);
       if (container) container.running = false;
       return out('');
     }
     if (verb === 'rm') {
+      if (state.removal === 'failed') throw new Error('removal timed out');
       for (const name of rest.filter((arg) => !arg.startsWith('-'))) {
         if (state.containers.delete(name)) state.calls.push(`rm ${name}`);
+        if (state.removal === 'raced') throw new Error('No such container');
       }
       return out('');
     }
@@ -167,7 +172,7 @@ const h = vi.hoisted(() => {
       return state.registry.delete(key) ? 1 : 0;
     },
   };
-  return { state, docker, redis };
+  return { state, docker: vi.fn(docker), redis };
 });
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
@@ -267,6 +272,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  h.docker.mockClear();
   h.state.containers.clear();
   h.state.registry.clear();
   h.state.calls.length = 0;
@@ -275,6 +281,8 @@ beforeEach(() => {
   h.state.pullTimeouts.length = 0;
   h.state.registryRejects = false;
   h.state.runFails = false;
+  h.state.stopFails = false;
+  h.state.removal = 'ok';
   h.state.imagePresent = true;
   h.state.pullFails = false;
   h.state.debugFailure = null;
@@ -728,6 +736,58 @@ describe('editor inspect failures', () => {
       container: ideRunnerName(repositoryEditor.session),
     });
   });
+});
+
+it('forces removal after a failed idle stop and confirms the editor is gone', async () => {
+  seed(taskEditor, {});
+  h.state.stopFails = true;
+  const name = ideRunnerName(TASK);
+  await expect(stopIdeRunner(TASK)).resolves.toBe(true);
+  expect(h.docker).toHaveBeenCalledWith(
+    'docker',
+    ['stop', '--time', '10', name],
+    expect.anything(),
+  );
+  expect(h.docker).toHaveBeenCalledWith('docker', ['rm', '-f', '-v', name], expect.anything());
+  expect(h.state.containers.has(name)).toBe(false);
+});
+
+it('refuses an idle editor that remains after forced removal fails', async () => {
+  seed(taskEditor, {});
+  h.state.removal = 'failed';
+  await expect(stopIdeRunner(TASK)).resolves.toBe(false);
+  expect(h.state.containers.get(ideRunnerName(TASK))?.running).toBe(false);
+});
+
+it.each(['stop', 'rm'])('reports a typed error when strict %s fails', async (verb) => {
+  seed(taskEditor, {});
+  h.state.stopFails = verb === 'stop';
+  if (verb === 'rm') h.state.removal = 'failed';
+  const stopped = stopIdeRunner(TASK, true);
+  await expect(stopped).rejects.toBeInstanceOf(RunnerProbeError);
+  await expect(stopped).rejects.toThrow(`Could not remove editor ${ideRunnerName(TASK)}`);
+  expect(h.state.containers.has(ideRunnerName(TASK))).toBe(true);
+});
+
+it('accepts a concurrent removal and an already absent editor', async () => {
+  seed(taskEditor, {});
+  h.state.removal = 'raced';
+  await expect(stopIdeRunner(TASK)).resolves.toBe(true);
+  await expect(stopIdeRunner(TASK)).resolves.toBe(true);
+});
+
+it('keeps repository editor data until container removal succeeds', async () => {
+  seed(repositoryEditor, {});
+  h.state.removal = 'failed';
+  const removal = killRepoIdeRunner(REPO);
+  await expect(removal).rejects.toBeInstanceOf(RunnerProbeError);
+  await expect(removal).rejects.toThrow(
+    `Could not remove editor ${ideRunnerName(repositoryEditor.session)}`,
+  );
+  expect(mutations()).toEqual([`stop ${ideRunnerName(repositoryEditor.session)}`]);
+  h.state.removal = 'ok';
+  await expect(killRepoIdeRunner(REPO)).resolves.toBe(true);
+  expect(mutations().at(-1)).toBe(`volume rm ${ideUserDataVolumeName(repositoryEditor.session)}`);
 });
 
 it('keeps the idle editor and its session when existence cannot be read', async () => {

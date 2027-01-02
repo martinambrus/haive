@@ -5643,8 +5643,11 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
     result = await cleanupRagForRepository(db, payload);
   } catch (err) {
     if (err instanceof RagCleanupDeferredError) {
-      logger.warn({ repositoryId: payload.repositoryId, err }, 'repo rag cleanup deferred');
-      await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+      logger.warn(
+        { repositoryId: payload.repositoryId, ...safeErrorDetails(err) },
+        'repo rag cleanup deferred',
+      );
+      await refundRepoCleanupAttempt(db, payload);
     }
     throw err;
   }
@@ -5660,18 +5663,33 @@ async function handleCleanupRepoRag(db: Database, payload: RepoRagCleanupPayload
   await dropRepoCleanupRow(db, payload.cleanupId);
 }
 
-async function refundRepoCleanupAttempt(
+// A persistent editor failure must eventually spend attempts. A live RAG sync
+// can renew its lock indefinitely, so waiting for it always earns a refund.
+export const PROBE_REFUND_WINDOW_MS = 2 * 60 * 60_000;
+
+type ProbeCleanupPayload = RepoResourceCleanupPayload & { firstProbeRefundAt?: number };
+
+/** @internal Exported for the window boundary test; `windowMs` is injectable for it. */
+export async function refundRepoCleanupAttempt(
   db: Database,
-  cleanupId: string | undefined,
-  claimStamp: string | undefined,
+  cleanup: RepoRagCleanupPayload | ProbeCleanupPayload,
+  windowMs = PROBE_REFUND_WINDOW_MS,
 ): Promise<void> {
+  const { cleanupId, claimStamp, ...payload } = cleanup;
   if (!cleanupId || !claimStamp) return;
   const claimed = new Date(claimStamp);
+  // The sweep copies the stored payload into every claim. Start the window
+  // with the first refund so downtime before cleanup cannot consume it.
+  const probe = 'taskIds' in payload;
+  const start = probe ? payload.firstProbeRefundAt : undefined;
+  if (start !== undefined && claimed.getTime() - start >= windowMs) return;
   try {
     // Moving the stamp consumes the claim, so a redelivered job cannot refund it twice.
     await db
       .update(schema.repoCleanups)
       .set({
+        ...(probe &&
+          start === undefined && { payload: { ...payload, firstProbeRefundAt: Date.now() } }),
         attempts: sql`greatest(${schema.repoCleanups.attempts} - 1, 0)`,
         lastEnqueuedAt: new Date(claimed.getTime() + 1),
       })
@@ -5679,7 +5697,10 @@ async function refundRepoCleanupAttempt(
         and(eq(schema.repoCleanups.id, cleanupId), eq(schema.repoCleanups.lastEnqueuedAt, claimed)),
       );
   } catch (refundErr) {
-    logger.warn({ cleanupId, err: refundErr }, 'repo cleanup attempt refund failed');
+    logger.warn(
+      { cleanupId, ...safeErrorDetails(refundErr) },
+      'repo cleanup attempt refund failed',
+    );
   }
 }
 
@@ -5705,6 +5726,7 @@ async function handleCleanupRepoResources(
     try {
       if (taskId !== undefined) {
         await killTaskIdeContainers(taskId, db, {
+          requireRemoval: true,
           onVolumeFailure: () => {
             editorCleanupFailed = true;
           },
@@ -5792,7 +5814,8 @@ async function handleCleanupRepoResources(
   const workspace = payload.storagePath
     ? splitRepoStoragePath(WORKER_REPO_STORAGE_ROOT, payload.storagePath)
     : null;
-  if (workspace) {
+  // A task editor can still mount a subtree even after the repository editor is gone.
+  if (workspace && !firstProbeError) {
     // The USER directory is the anchor: it and the storage root above it are the worker's own,
     // while the repository directory below it is a tree sandboxed agents write.
     await removeNoFollow(workspace.anchor, workspace.rel, {
@@ -5811,7 +5834,7 @@ async function handleCleanupRepoResources(
   }
 
   if (firstProbeError) {
-    await refundRepoCleanupAttempt(db, payload.cleanupId, payload.claimStamp);
+    await refundRepoCleanupAttempt(db, payload);
     throw firstProbeError;
   }
   // Keep the row for redriveRepoCleanups without refunding the attempt.

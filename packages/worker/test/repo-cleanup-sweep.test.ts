@@ -8,9 +8,20 @@ import { TASK_JOB_NAMES } from '@haive/shared';
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
+  killRepoIde: vi.fn(),
+  remove: vi.fn(),
   ragCleanup: vi.fn(async (..._args: unknown[]) => ({ dropped: [], kept: [] })),
 }));
 
+vi.mock('../src/sandbox/ide-runner.js', async (original) => ({
+  ...(await original<object>()),
+  killRepoIdeRunner: h.killRepoIde,
+}));
+vi.mock('@haive/shared/fs-safe', async (original) => ({
+  ...(await original<object>()),
+  removeNoFollow: h.remove,
+}));
+import { RunnerProbeError } from '../src/sandbox/runner-probe.js';
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
 vi.mock('../src/step-engine/steps/onboarding/_rag-connection.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -18,7 +29,11 @@ vi.mock('../src/step-engine/steps/onboarding/_rag-connection.js', async (importO
 }));
 import { RagCleanupDeferredError } from '../src/step-engine/steps/onboarding/_rag-connection.js';
 
-import { processTaskJob } from '../src/queues/task-queue.js';
+import {
+  PROBE_REFUND_WINDOW_MS,
+  processTaskJob,
+  refundRepoCleanupAttempt,
+} from '../src/queues/task-queue.js';
 import {
   REPO_CLEANUP_MAX_ATTEMPTS,
   REPO_CLEANUP_STALE_MS,
@@ -143,6 +158,91 @@ describe('redriveRepoCleanups', () => {
     expect(new PgDialect().sqlToQuery(conditions[0]!).sql).toContain('"last_enqueued_at" =');
   });
 
+  it('starts the two-hour window at the first probe refund, then exhausts persistent failures', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { fake, db, add, queued, deps } = setup();
+      h.db = db;
+      h.remove.mockClear().mockResolvedValue(undefined);
+      const error = new RunnerProbeError('editor', new Error('probe failed'));
+      const payload = {
+        userId: USER,
+        repositoryId: REPO,
+        taskIds: [],
+        envTemplateIds: [],
+        storagePath: `${process.env.REPO_STORAGE_ROOT ?? '/var/lib/haive/repos'}/${USER}/${REPO}`,
+      };
+      add(1, { createdAt: ago(24 * 60 * 60_000), payload });
+      const defer = async () => {
+        expect(await redriveRepoCleanups(db, deps)).toBe(1);
+        h.killRepoIde.mockRejectedValueOnce(error);
+        const data = queued.at(-1)!.payload;
+        await expect(
+          processTaskJob({ name: TASK_JOB_NAMES.CLEANUP_REPO_RESOURCES, data } as Job),
+        ).rejects.toBe(error);
+        return fake.rows(schema.repoCleanups)[0]!;
+      };
+
+      const firstProbeRefundAt = Date.now();
+      for (const elapsed of [0, 60 * 60_000]) {
+        vi.setSystemTime(firstProbeRefundAt + elapsed);
+        const row = await defer();
+        expect(row.lastEnqueuedAt).toEqual(new Date(Date.now() + 1));
+        expect(row.payload).toEqual({ ...payload, firstProbeRefundAt });
+        // The fake stores the refund expression without evaluating it for the next sweep.
+        expect(new PgDialect().sqlToQuery(row.attempts as SQL).sql).toBe(
+          'greatest("repo_cleanups"."attempts" - 1, 0)',
+        );
+        await db
+          .update(schema.repoCleanups)
+          .set({ attempts: 0 })
+          .where(eq(schema.repoCleanups.id, ROW(1)));
+      }
+      vi.setSystemTime(firstProbeRefundAt + 2 * 60 * 60_000);
+      for (let attempt = 1; attempt <= REPO_CLEANUP_MAX_ATTEMPTS; attempt++) {
+        expect((await defer()).attempts).toBe(attempt);
+        vi.setSystemTime(Date.now() + REPO_CLEANUP_STALE_MS + 2);
+      }
+      expect(await redriveRepoCleanups(db, deps)).toBe(0);
+      expect(fake.rows(schema.repoCleanups)).toHaveLength(0);
+      expect(queued).toHaveLength(REPO_CLEANUP_MAX_ATTEMPTS + 2);
+      expect(h.remove).not.toHaveBeenCalledWith(expect.anything(), REPO, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refunds a probe deferral only inside the window that starts at the first refund', async () => {
+    const { fake, db, add } = setup();
+    add(1);
+    const start = Date.now();
+    const refundAt = async (at: number) => {
+      const claimed = new Date(at);
+      await db
+        .update(schema.repoCleanups)
+        .set({ attempts: 1, lastEnqueuedAt: claimed })
+        .where(eq(schema.repoCleanups.id, ROW(1)));
+      const payload = {
+        userId: USER,
+        repositoryId: REPO,
+        taskIds: [],
+        envTemplateIds: [],
+        storagePath: null,
+        firstProbeRefundAt: start,
+      };
+      await refundRepoCleanupAttempt(
+        db,
+        { ...payload, cleanupId: ROW(1), claimStamp: claimed.toISOString() },
+        10,
+      );
+      // A refund moves the stamp past the claim; a refused one leaves the claim in place.
+      return (fake.rows(schema.repoCleanups)[0]!.lastEnqueuedAt as Date).getTime() - at;
+    };
+    expect(await refundAt(start + 9)).toBe(1);
+    expect(await refundAt(start + 10)).toBe(0);
+    expect(PROBE_REFUND_WINDOW_MS).toBe(2 * 60 * 60_000);
+  });
+
   it('leaves a just-written row to the api that is queuing it', async () => {
     const { db, add, queued, deps } = setup();
     add(1, { createdAt: new Date() });
@@ -231,6 +331,7 @@ describe('the rag cleanup job', () => {
   beforeEach(() => h.ragCleanup.mockClear());
 
   const CLAIM = new Date('2026-10-12T08:00:00.000Z');
+  const createdAt = new Date(CLAIM.getTime() - 24 * 60 * 60_000);
   const run = (cleanupId?: string, claimStamp: string | null = CLAIM.toISOString()) =>
     processTaskJob({
       name: TASK_JOB_NAMES.CLEANUP_REPO_RAG,
@@ -280,22 +381,25 @@ describe('the rag cleanup job', () => {
       return new PgDialect().sqlToQuery(row!.attempts as SQL).sql;
     };
 
-    it('refunds the attempt it was queued with, floored at zero, and keeps the row', async () => {
+    it('refunds a sync deferral even a day after deletion, floored at zero, and keeps the row', async () => {
       const { fake, add } = setup();
-      add(1, { kind: 'rag', attempts: 3, lastEnqueuedAt: CLAIM });
+      add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValueOnce(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1))).rejects.toBeInstanceOf(RagCleanupDeferredError);
       expect(fake.rows(schema.repoCleanups)).toHaveLength(1);
-      expect(renderedAttempts(fake)).toBe('greatest("repo_cleanups"."attempts" - 1, 0)');
       expect(fake.rows(schema.repoCleanups)[0]!.lastEnqueuedAt).toEqual(
         new Date(CLAIM.getTime() + 1),
       );
+      expect(renderedAttempts(fake)).toBe('greatest("repo_cleanups"."attempts" - 1, 0)');
+      // A sync deferral never starts the editor refund window, so it can refund without limit.
+      const payload = fake.rows(schema.repoCleanups)[0]!.payload as Record<string, unknown> | null;
+      expect(payload?.firstProbeRefundAt).toBeUndefined();
     });
 
     it('refunds a claim once, however often the job is delivered', async () => {
       const { fake, add } = setup();
-      add(1, { kind: 'rag', attempts: 3, lastEnqueuedAt: CLAIM });
+      add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValue(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1))).rejects.toBeInstanceOf(RagCleanupDeferredError);
@@ -311,7 +415,7 @@ describe('the rag cleanup job', () => {
 
     it('refunds nothing for a job no sweep counted', async () => {
       const { fake, add } = setup();
-      add(1, { kind: 'rag', attempts: 3, lastEnqueuedAt: CLAIM });
+      add(1, { kind: 'rag', attempts: 3, createdAt, lastEnqueuedAt: CLAIM });
       h.db = fake.db;
       h.ragCleanup.mockRejectedValueOnce(new RagCleanupDeferredError(REPO, 'a sync holds it'));
       await expect(run(ROW(1), null)).rejects.toBeInstanceOf(RagCleanupDeferredError);

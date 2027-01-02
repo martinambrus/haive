@@ -712,40 +712,64 @@ async function startIdeForward(
  *  code-server time to flush hot-exit backups) and remove it. The per-user
  *  extensions and per-task user-data volumes are intentionally left intact, so a
  *  later reopen restores extensions, settings, and unsaved buffers. Used by the
- *  idle-grace reaper. Returns true when a container was stopped. Throws
- *  `RunnerProbeError` when whether the container exists, or whose it is, cannot
- *  be read, so a caller keeps the session and its volumes for a later retry. */
+ *  idle-grace reaper. Only confirmed absence releases the session and volumes.
+ *  An unreadable existence or ownership check throws RunnerProbeError.
+ *  A false result means a foreign or unremoved editor remains.
+ *  Strict replacement must abort if the old editor remains. */
 export async function stopIdeRunner(taskId: string, strict = false): Promise<boolean> {
   const name = ideRunnerName(taskId);
   const runner = await findTaskRunner(name, taskId);
-  if (!runner) return false;
+  if (!runner) return true;
+  let owned: boolean;
   try {
     const { stdout } = await exec(
       'docker',
       ['inspect', '-f', `{{index .Config.Labels "${INSTALL_LABEL}"}}`, runner.id],
       { timeout: 15_000 },
     );
-    if (!(await ownsNamedIdeRunner(name, stdout.trim()))) {
-      if (strict) throw new RunnerProbeDiagnosis('Foreign editor');
-      return false;
-    }
+    owned = await ownsNamedIdeRunner(name, stdout.trim());
   } catch (cause) {
     // Existence was established, but ownership is still unknown. Let callers keep
     // the idle-session key and repository user-data volume until a later retry.
     throw new RunnerProbeError(name, cause);
   }
-  if (strict) {
-    if (runner.running)
-      await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 });
-    await exec('docker', ['rm', '-v', runner.id], { timeout: 30_000 });
-    if (await findTaskRunner(name, taskId))
-      throw new RunnerProbeError(name, new RunnerProbeDiagnosis('Editor remains'));
-    return true;
+  if (!owned) {
+    if (strict) throw editorRemovalError(name, new RunnerProbeDiagnosis('Foreign editor'));
+    return false;
   }
-  await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 }).catch(() => {});
-  await exec('docker', ['rm', '-f', '-v', runner.id], { timeout: 30_000 }).catch(() => {});
-  log.info({ taskId, container: name }, 'ide runner stopped (idle grace)');
+  let failure: unknown;
+  try {
+    if (runner.running) {
+      // A failed graceful stop still leaves forced removal available to the idle reaper.
+      await exec('docker', ['stop', '--time', '10', runner.id], { timeout: 30_000 }).catch(
+        (cause) => {
+          if (strict) throw cause;
+        },
+      );
+    }
+    const args = strict ? ['rm', '-v', runner.id] : ['rm', '-f', '-v', runner.id];
+    await exec('docker', args, { timeout: 30_000 });
+  } catch (cause) {
+    failure = cause;
+  }
+  // Another teardown can win the race. Only a fresh listing can prove absence.
+  if (await findTaskRunner(name, taskId)) {
+    if (strict) throw editorRemovalError(name, failure);
+    log.warn(
+      { taskId, container: name, ...runnerFailureDetails(failure) },
+      'ide runner teardown failed',
+    );
+    return false;
+  }
+  if (!strict) log.info({ taskId, container: name }, 'ide runner stopped (idle grace)');
   return true;
+}
+
+function editorRemovalError(
+  name: string,
+  cause: unknown = new RunnerProbeDiagnosis('Editor remains'),
+) {
+  return new RunnerProbeError(name, cause, 'editor_removal');
 }
 
 /** Only called for an exact ideRunnerName match. That install-scoped name proves legacy
@@ -791,12 +815,13 @@ function volumeRemoved(result: DockerVolumeOpResult): boolean {
 }
 
 /** Repository deletion also discards its editor state. Wait out a boot already in progress
- *  so it cannot create a container after cleanup has finished. A false result leaves
- *  the volume for the repository cleanup sweep. */
+ *  so it cannot create a container after cleanup has finished. If the editor remains
+ *  or its removal cannot be verified, throw before touching its volume. A false
+ *  result leaves the volume for the repository cleanup sweep. */
 export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> {
   const sessionId = repoIdeSessionId(repositoryId);
   await inFlightIdeBoots.get(sessionId)?.catch(() => undefined);
-  await stopIdeRunner(sessionId);
+  if (!(await stopIdeRunner(sessionId))) throw editorRemovalError(ideRunnerName(sessionId));
   const volume = ideUserDataVolumeName(sessionId);
   try {
     const removed = await defaultDockerRunner.volumeRemove(volume);
@@ -822,7 +847,9 @@ export async function killRepoIdeRunner(repositoryId: string): Promise<boolean> 
 
 /** Remove owned editor containers. PR wait keeps all user data for reopening.
  *  Definitive teardown removes owned task data but always keeps user extensions.
- *  Repository deletion uses onVolumeFailure to retry without losing the container count.
+ *  Repository deletion requires confirmed removal before unlinking the workspace
+ *  and uses onVolumeFailure to retry without losing the container count.
+ *  With requireRemoval, a partial removal throws before any volume cleanup.
  *  If listing containers fails, throw RunnerProbeError after attempting any
  *  requested volume cleanup so callers retain the editor session. */
 export async function killTaskIdeContainers(
@@ -830,9 +857,11 @@ export async function killTaskIdeContainers(
   db: Database,
   {
     keepUserData = false,
+    requireRemoval = false,
     onVolumeFailure,
   }: {
     keepUserData?: boolean;
+    requireRemoval?: boolean;
     onVolumeFailure?: () => void;
   } = {},
 ): Promise<number> {
@@ -866,6 +895,8 @@ export async function killTaskIdeContainers(
         { taskId, removed: removedContainers, unconfirmedIds, ...runnerFailureDetails(err) },
         'ide runner removal failed',
       );
+      if (requireRemoval && unconfirmedIds.length > 0)
+        throw editorRemovalError(ideRunnerName(taskId), err);
     }
   }
   if (keepUserData) {
