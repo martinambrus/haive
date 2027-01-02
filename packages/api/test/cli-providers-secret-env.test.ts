@@ -1570,3 +1570,48 @@ it('stores a native key encrypted and advances auth generation under the existin
   expect(fake.rows(schema.cliProviders)[0]!.authGeneration).not.toBe(generation);
   expect(authLock.acquire).toHaveBeenCalled();
 });
+
+it('creates a restricted native default, saves its key, disables and renames it', async () => {
+  const fake = setup();
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === 'config:muse-code:enabled'
+      ? 'true'
+      : key === 'config:muse-code:acceptance-user-ids'
+        ? '[]'
+        : 'normal',
+  );
+  const created = await send('POST', '/', {
+    name: 'muse-code',
+    label: 'native',
+    authMode: 'api_key',
+  });
+  expect(created.status).toBe(201);
+  const saved = fake.rows(schema.cliProviders)[0]!;
+  expect(saved.networkPolicy).toEqual({ mode: 'none', domains: [], ips: [] });
+  expect(
+    (
+      await send('POST', `/${saved.id}/secrets`, {
+        secretName: 'META_API_KEY',
+        value: SECRET_VALUE,
+      })
+    ).status,
+  ).toBe(201);
+  fake.patch(schema.cliProviders, String(saved.id), {
+    networkPolicy: { mode: 'full', domains: [], ips: [] },
+  });
+  expect((await send('PATCH', `/${saved.id}`, { enabled: false })).status).toBe(200);
+  expect(
+    (
+      await send('PATCH', `/${saved.id}`, {
+        label: 'renamed',
+        networkPolicy: { mode: 'full', domains: [], ips: [] },
+      })
+    ).status,
+  ).toBe(200);
+  const refused = await send('POST', `/${saved.id}/secrets`, {
+    secretName: 'META_API_KEY',
+    value: SECRET_VALUE,
+  });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ error: expect.stringContaining('network policy') });
+});

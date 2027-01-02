@@ -413,3 +413,29 @@ describe('editable catalog argument defaults', () => {
     expect(controls(view.tree(), /^Extra CLI arguments$/i)[0]?.props.value).toBe('');
   });
 });
+
+it.each(['muse-code', 'codex'] as const)(
+  'starts a new %s row with its network default',
+  async (name) => {
+    const view = createRenderer(() =>
+      createElement(CliProviderForm, {
+        mode: 'create',
+        metadata: { ...metadata, name },
+      }),
+    );
+    await settle(view);
+    const selected = findAll(
+      view.tree(),
+      (host) =>
+        host.tag === 'input' && host.props.name === 'networkMode' && host.props.checked === true,
+    );
+    expect(selected).toHaveLength(1);
+    const label = findAll(
+      view.tree(),
+      (host) =>
+        host.tag === 'label' &&
+        textOf(host).includes(name === 'muse-code' ? 'No network' : 'Full internet'),
+    )[0]!;
+    expect(findAll(label, (host) => host.tag === 'input')[0]!.props.checked).toBe(true);
+  },
+);

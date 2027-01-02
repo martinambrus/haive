@@ -856,7 +856,11 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
                   ? [...meta.defaultCliArgs]
                   : null,
             supportsSubagents: meta.supportsSubagents,
-            networkPolicy: body.networkPolicy ?? { mode: 'full', domains: [], ips: [] },
+            networkPolicy: body.networkPolicy ?? {
+              mode: body.name === 'muse-code' ? 'none' : 'full',
+              domains: [],
+              ips: [],
+            },
             egressDomains: body.egressDomains ?? [],
             authMode: body.authMode,
             cliVersion: resolvedVersion,
@@ -1207,10 +1211,20 @@ cliProviderRoutes.patch('/:id', async (c) => {
           'cli_auth_busy',
         );
       }
-      if (hasMuseCodeDestinationOverride({ ...current, ...updates })) {
+      if (
+        (['envVars', 'cliArgs', 'networkPolicy', 'egressDomains'] as const).some(
+          (field) =>
+            updates[field] !== undefined &&
+            !isDeepStrictEqual(
+              emptyAuditValueAsNull(updates[field]),
+              emptyAuditValueAsNull(current[field]),
+            ),
+        ) &&
+        hasMuseCodeDestinationOverride({ ...current, ...updates })
+      ) {
         throw new HttpError(
           400,
-          'Muse Code endpoint/config overrides are not verified',
+          'Muse Code network policy or endpoint/config overrides are not verified',
           'muse_code_destination_override',
         );
       }
@@ -1862,7 +1876,7 @@ cliProviderRoutes.post('/:providerId/secrets', async (c) => {
       if (hasMuseCodeDestinationOverride({ name: provider.name, ...locked }))
         throw new HttpError(
           400,
-          'Muse Code endpoint/config overrides are not verified',
+          'Muse Code network policy or endpoint/config overrides are not verified',
           'muse_code_destination_override',
         );
       if (

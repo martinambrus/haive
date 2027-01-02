@@ -454,7 +454,9 @@ export function CliProviderForm({
     enabled: provider?.enabled ?? true,
     isolateAuth: provider?.isolateAuth ?? false,
     disableThinking: provider?.disableThinking ?? false,
-    networkMode: (provider?.networkPolicy ?? DEFAULT_CLI_NETWORK_POLICY).mode,
+    networkMode:
+      provider?.networkPolicy?.mode ??
+      (metadata.name === 'muse-code' ? 'none' : DEFAULT_CLI_NETWORK_POLICY.mode),
     networkDomainsText: (provider?.networkPolicy?.domains ?? []).join('\n'),
     networkIpsText: (provider?.networkPolicy?.ips ?? []).join('\n'),
     egressDomainsText: (provider?.egressDomains ?? []).join('\n'),
@@ -1872,7 +1874,7 @@ export function CliProviderForm({
             <div>
               <div className="font-medium">Full internet</div>
               <div className="text-xs text-neutral-500">
-                Sandbox can reach any domain or IP. Default.
+                Sandbox can reach any domain or IP.{state.name !== 'muse-code' ? ' Default.' : ''}
               </div>
             </div>
           </label>
