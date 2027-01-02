@@ -296,6 +296,29 @@ it('checks the configured branch after a local refresh without remote tracking r
   }
 });
 
+it('checks a recovered Run app commit against its own recorded paths', async () => {
+  const local = await mkdtemp(join(tmpdir(), 'local-outcomes-'));
+  try {
+    await cp(root, local, { recursive: true });
+    await rm(join(local, '.git/refs/remotes'), { recursive: true });
+    const { run, writes, pushes } = fixture(true, local, 'trunk');
+    // Retry rebuilt the preview with no edits and reused the commit that had already landed.
+    Object.assign(pushes[0]!, {
+      stepId: '99-run-app-ready',
+      changedPaths: null,
+      previewPaths: [],
+      landedCommit: { commit: pushed, paths: ['three'] },
+      commitSha: null,
+      detectedBranch: 'trunk',
+      output: { committed: true, pushed: true, commitSha: pushed },
+    });
+    await run();
+    expect([...writes.values()].map((row) => row.taskId)).toContain('push');
+  } finally {
+    await rm(local, { recursive: true, force: true });
+  }
+});
+
 it('requires a recorded push for local landings, even when the task has a commit SHA', async () => {
   fixture();
   const queries: Array<{ sql: string; params: unknown[] }> = [];

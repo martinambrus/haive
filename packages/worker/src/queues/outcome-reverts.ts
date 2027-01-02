@@ -130,6 +130,10 @@ async function recentLandings(db: Database, since: Date, now: Date) {
       endedAt: taskSteps.endedAt,
       output: taskSteps.output,
       previewPaths: sql<string[] | null>`${taskSteps.detectOutput}->'commitPreview'->'paths'`,
+      landedCommit: sql<{
+        commit?: unknown;
+        paths?: unknown;
+      } | null>`${taskSteps.detectOutput}->'landedCommit'`,
       detectedBranch: sql<string | null>`${taskSteps.detectOutput}->>'branch'`,
     })
     .from(taskSteps)
@@ -149,12 +153,20 @@ async function recentLandings(db: Database, since: Date, now: Date) {
     const output = row.output as Record<string, unknown> | null;
     const branch = session ? row.detectedBranch : output?.branch;
     if (typeof branch !== 'string' || (session && output?.committed !== true)) continue;
+    // A Retry after the session commit landed rebuilds the preview without its edits
+    // and reuses that commit, so its own recorded paths prove coverage.
+    const landed = row.landedCommit;
+    const reused =
+      session &&
+      !!fullCommitSha(landed?.commit) &&
+      fullCommitSha(landed?.commit) === fullCommitSha(output?.commitSha);
+    const landedPaths = Array.isArray(landed?.paths) ? (landed.paths as string[]) : [];
     add(
       row,
       session ? output?.commitSha : row.commitSha,
       row.endedAt,
       branch,
-      session ? row.previewPaths : undefined,
+      session ? (reused ? landedPaths : row.previewPaths) : undefined,
     );
   }
   return [...groups.values()].sort((a, b) => a.repositoryId.localeCompare(b.repositoryId));
