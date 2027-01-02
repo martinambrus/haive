@@ -203,7 +203,7 @@ export async function reconcileInbox(
 export async function peekClaimInbox(db: Database, taskId: string) {
   try {
     const enabled = await announcementGate({ taskId });
-    if (enabled === null) return [];
+    if (enabled !== true) return [];
     return await reconcileInbox(db, enabled, taskId);
   } catch (error) {
     logger.warn({ taskId, ...safeErrorDetails(error) }, 'Claim prompt selection deferred');

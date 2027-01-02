@@ -215,3 +215,13 @@ it('rotates a live reservation and spends a single replay on ambiguous death', a
     settledAt: expect.anything(),
   });
 });
+
+it('skips all inbox queries when announcements are off', async () => {
+  const { db, gate } = fixture();
+  gate.mockResolvedValue('false');
+  const select = vi.spyOn(db, 'select');
+  const update = vi.spyOn(db, 'update');
+  expect(await peekClaimInbox(db, 'task')).toEqual([]);
+  expect(select).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+});
