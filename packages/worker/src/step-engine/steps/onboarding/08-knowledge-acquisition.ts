@@ -2618,7 +2618,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       // version (so jquery/fckeditor with no detectable version, and
       // tech_pattern/general entries, stay local).
       const globalChosen: { entry: KbEntry; facets: GlobalKbFacets }[] = [];
-      const localChosen: KbEntry[] = [];
+      const localChosen = new Set<KbEntry>();
       const failedPromotions = new Set<KbEntry>();
       for (const e of chosen) {
         const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e).catch(failed);
@@ -2628,10 +2628,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           failedPromotions.add(e);
         }
         if (facets && facets !== 'failed') globalChosen.push({ entry: e, facets });
-        else localChosen.push(e);
+        else localChosen.add(e);
       }
 
-      // Global-routed entries become DRAFT rows in the cross-repo KB and are NEVER
+      // Confirmed global entries become DRAFT rows in the cross-repo KB and are NEVER
       // written to the repo knowledge base, so they never feed this repo's RAG. The
       // source-files footer is stripped — a portable article must not list repo files.
       for (const { entry: e, facets } of globalChosen) {
@@ -2652,7 +2652,15 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           ctx.logger,
           { signal: ctx.signal },
         );
-        if (promo && !promo.deduped) {
+        if (!promo) {
+          // A disabled or unavailable store leaves no confirmed copy. Use the
+          // same local fallback and draft retention as a failed citation check.
+          failedPromotions.add(e);
+          localChosen.add(e);
+          notes.push(
+            `Haive could not confirm a global draft for ${topicLabel(e)} and tried to save it locally.`,
+          );
+        } else if (!promo.deduped) {
           globalPromoted += 1;
           written.push({
             id: e.id,
@@ -2664,9 +2672,20 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
 
       // Local entries (incl. demotions): written into the canonical repo KB layout,
       // never overwriting an existing/re-placed file.
-      const routed = routeEntries(localChosen, failedPromotions);
+      const routed = routeEntries(
+        chosen.filter((e) => localChosen.has(e)),
+        failedPromotions,
+      );
       const saved = new Map<RoutedEntry, string>();
       const savePage = async (relPath: string, page: RoutedEntry[]) => {
+        // The generated index would replace a topic or fallback written here.
+        if (relPath === 'INDEX.md') {
+          // Failed promotions are reported together after both save attempts.
+          for (const { entry } of page) {
+            if (!failedPromotions.has(entry)) notSaved.push(topicLabel(entry));
+          }
+          return;
+        }
         const checked = sanitizeKbRelPath(relPath);
         if (!checked.ok) {
           ctx.logger.warn({ relPath, reason: checked.reason }, 'kb gap entry refused');
@@ -2711,8 +2730,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         }
       }
       for (const [id, page] of Map.groupBy(fallback, (r) => r.entry.id)) {
-        // The generated index would replace a fallback written to INDEX.md.
-        if (id !== 'INDEX') await savePage(`${id}.md`, page);
+        await savePage(`${id}.md`, page);
       }
       // Report every saved topic in selection order even when several share one page.
       for (const r of routed) {
@@ -2804,8 +2822,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     // that is the one case where the files on disk are the evidence a human needs and a
     // retry re-runs the whole mining pass anyway.
     // A topic named as not saved keeps its staged body too: it is the only copy of its text.
-    if (bodyFailures.length === 0 && notSaved.length === 0)
-      await discardKbDrafts(ctx.repoPath, ctx.logger);
+    const draftsKept = bodyFailures.length > 0 || notSaved.length > 0;
+    if (!draftsKept) await discardKbDrafts(ctx.repoPath, ctx.logger);
     await recovery.finish();
 
     if (unknownPaths.length > 0) {
@@ -2821,7 +2839,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         placements: placements.length,
         llmAvailable,
         topicCount: entries.length,
-        draftsKept: bodyFailures.length > 0,
+        draftsKept,
         unknownPaths: unknownPaths.length,
         mergedRemoved: mergedRemoved.length,
         kbFileCount: finalFiles.length,

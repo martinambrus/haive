@@ -173,6 +173,47 @@ describe('08 global entries and descriptions', () => {
     expect(out.degradedNote).toContain(kept);
   });
 
+  it('saves the selected topic locally when global promotion returns null', async () => {
+    h.promote.mockResolvedValueOnce(null);
+    const out = await apply({ entries: [entry()] });
+
+    expect(h.promote).toHaveBeenCalledOnce();
+    expect(out.globalPromoted).toBe(0);
+    expect(out.written).toMatchObject([{ id: 'no-inline-svg', source: 'llm' }]);
+    expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Reference a file instead.');
+    expect(out.degradedNote).toMatch(/global/i);
+    expect(out.degradedNote).not.toMatch(/citation scan|not saved/i);
+  });
+
+  it('reports an ordinary local topic that would be replaced by the generated index', async () => {
+    const out = await apply(
+      { entries: [{ ...local, id: 'INDEX' }] },
+      { selectedTopics: ['INDEX'] },
+    );
+    expect(out.degradedNote).toMatch(/not saved.*INDEX/i);
+    expect(out.written).toEqual([]);
+  });
+
+  it('keeps unsaved global drafts when the topic would occupy the generated index', async () => {
+    h.promote.mockResolvedValueOnce(null);
+    const bodyPath = '.haive/kb-draft/rule.md';
+    await mkdir(path.join(repo, '.haive/kb-draft'), { recursive: true });
+    await writeFile(path.join(repo, bodyPath), '## Rule\n\nUse an external SVG.\n');
+    const out = await apply(
+      {
+        entries: [
+          entry({ id: 'INDEX', category: 'general', sections: undefined, bodyPath }),
+          local,
+        ],
+      },
+      { selectedTopics: ['INDEX', 'local'] },
+    );
+
+    expect(out.degradedNote).toMatch(/not saved.*INDEX/i);
+    expect(out.written).toMatchObject([{ id: 'local' }]);
+    expect(await readFile(path.join(repo, bodyPath), 'utf8')).toContain('Use an external SVG.');
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {
