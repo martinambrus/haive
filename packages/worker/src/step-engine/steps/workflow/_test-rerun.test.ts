@@ -182,3 +182,19 @@ it('refuses a stale pass count followed by an empty selection', async () => {
     reason: expect.any(String),
   });
 });
+
+it.each([
+  'Property failed after 13 tests',
+  'Counterexample: [0]',
+  'Falsifying example: test_price(n=0)',
+  'minimal failing input: n = 0',
+])('keeps a property failure blocking (%s)', async (marker) => {
+  const run = vi.fn(async () => ({ ran: true, passed: true, output: ' Tests  1 passed (1)' }));
+  expect(
+    await rerunFailures('vitest', marker + '\n' + vitestFailure, run, { checkTree }),
+  ).toMatchObject({
+    classification: 'inconclusive',
+    reason: expect.stringMatching(/counterexample/i),
+  });
+  expect(run).not.toHaveBeenCalled();
+});

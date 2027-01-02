@@ -236,6 +236,14 @@ export async function rerunFailures(
   },
 ): Promise<TestRerun> {
   const skip = (reason: string): TestRerun => ({ framework, classification: 'not-rerun', reason });
+  const text = plain(output);
+  const inconclusive = (reason: string): TestRerun => ({
+    framework,
+    classification: 'inconclusive',
+    reason,
+  });
+  if (/Property failed after|Counterexample:|Falsifying example|minimal failing input/i.test(text))
+    return inconclusive('A filtered rerun may not replay the property test counterexample.');
   if (
     !framework ||
     framework === 'pkg-script' ||
@@ -243,12 +251,6 @@ export async function rerunFailures(
     framework === 'cypress'
   )
     return skip('No reliable failing-test filter for this command.');
-  const text = plain(output);
-  const inconclusive = (reason: string): TestRerun => ({
-    framework,
-    classification: 'inconclusive',
-    reason,
-  });
   if (framework === 'playwright' && /writing actual/i.test(text))
     return inconclusive('Playwright wrote a snapshot during the first run.');
   const other = otherFailure(text, exitCode);
