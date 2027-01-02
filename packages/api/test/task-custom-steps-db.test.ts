@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { CUSTOM_TOOLS_NO_SIGNING_KEY_REASON } from '@haive/shared/modularity-server';
 import { eq, like, sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, schema, type Database } from '@haive/database';
@@ -628,6 +630,65 @@ describe.skipIf(!url)('prompt steps pinned on a task, on Postgres', () => {
         .where(eq(schema.tasks.title, 'gate-create'));
       expect(rows).toEqual([]);
     });
+
+    it.each(['submit'] as const)(
+      '%s revival checks the key and preserves refused rows on Postgres',
+      async (kind) => {
+        await storeType([goodTool('good_tool')], { requiresRepository: false });
+        await db.update(schema.stepCatalog).set({ allowSkip: true, stepIndex: 0 });
+        resetStepFlagsCache();
+        const { task } = await insertTask(GATE, 'failed');
+        const [repo] = await db
+          .insert(schema.repositories)
+          .values({
+            userId: ACTOR_ID,
+            name: 'tcs-gate-revival',
+            status: 'ready',
+            source: 'local_path',
+            localPath: '/tmp/tcs-gate-revival',
+            storagePath: '/tmp/tcs-gate-revival-store',
+          })
+          .returning();
+        await db
+          .update(schema.tasks)
+          .set({ currentStepId: 'tcs-a', repositoryId: repo!.id })
+          .where(eq(schema.tasks.id, task.id));
+        await db.insert(schema.taskSteps).values({
+          taskId: task.id,
+          stepId: 'tcs-a',
+          stepIndex: 0,
+          title: 'Gate',
+          status: 'waiting_form',
+          waitingStartedAt: new Date(),
+        });
+        const state = async () => ({
+          tasks: await db.select().from(schema.tasks).where(eq(schema.tasks.id, task.id)),
+          steps: await db
+            .select()
+            .from(schema.taskSteps)
+            .where(eq(schema.taskSteps.taskId, task.id)),
+          events: await db
+            .select()
+            .from(schema.taskEvents)
+            .where(eq(schema.taskEvents.taskId, task.id)),
+        });
+        const call = () =>
+          send(
+            'POST',
+            `/tasks/${task.id}/steps/tcs-a/${kind === 'submit' ? 'submit' : 'action'}`,
+            kind === 'submit' ? { values: { decision: 'continue' } } : { action: 'skip' },
+          );
+        vi.stubEnv('CONFIG_ENCRYPTION_KEY', undefined);
+        const before = await state();
+        await expectRefused(await call(), CUSTOM_TOOLS_NO_SIGNING_KEY_REASON);
+        expect(await state()).toEqual(before);
+        expect(h.adds).toEqual([]);
+        vi.stubEnv('CONFIG_ENCRYPTION_KEY', randomBytes(32).toString('hex'));
+        expect((await call()).status).toBe(200);
+        expect(await statusOf(task.id)).toBe('running');
+        expect(h.adds).toHaveLength(1);
+      },
+    );
 
     it('start gate: a missing signing key rolls back create-and-start', async () => {
       await storeType([goodTool('good_tool')], { requiresRepository: false });

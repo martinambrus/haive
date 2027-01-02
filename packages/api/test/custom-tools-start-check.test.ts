@@ -1,7 +1,9 @@
+import { randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { schema } from '@haive/database';
 import { createFakeDb } from '@haive/database/testing';
+import { CUSTOM_TOOLS_NO_SIGNING_KEY_REASON } from '@haive/shared/modularity-server';
 import { MERGE_CLARIFICATION_ANSWERED_EVENT, TASK_JOB_NAMES } from '@haive/shared';
 import type { AppEnv } from '../src/context.js';
 import { taskRoutes } from '../src/routes/tasks/index.js';
@@ -245,4 +247,56 @@ it('keeps the switch refusal ahead of the signing key check', async () => {
   expect(await (await request(action, { action: 'start' })).json()).toMatchObject({
     code: 'custom-tools-switched-off',
   });
+});
+
+const revivalStep = '11c-rag-reindex';
+const revivalCall = (kind: 'submit' | 'skip') =>
+  request(
+    `/tasks/${id}/steps/${revivalStep}/${kind === 'submit' ? 'submit' : 'action'}`,
+    kind === 'submit' ? { values: { decision: 'continue' } } : { action: 'skip' },
+  );
+
+it.each(['submit'] as const)(
+  'refuses a failed task %s without a signing key before any write',
+  async (kind) => {
+    const { state } = setup({ currentStepId: revivalStep }, parked);
+    const before = state();
+    const response = await revivalCall(kind);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: CUSTOM_TOOLS_NO_SIGNING_KEY_REASON });
+    expect(state()).toEqual(before);
+    expect(write).not.toHaveBeenCalled();
+    expect(h.add).not.toHaveBeenCalled();
+    expect(h.kill).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['submit'] as const)(
+  'checks %s revival if the task fails after the initial read',
+  async (kind) => {
+    const { fake } = setup({ currentStepId: revivalStep, status: 'waiting_user' }, parked);
+    fake.hooks.beforeRead = (table) => {
+      if (table === schema.taskSteps) fake.patch(schema.tasks, id, { status: 'failed' });
+    };
+    const response = await revivalCall(kind);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: CUSTOM_TOOLS_NO_SIGNING_KEY_REASON });
+    expect(write).not.toHaveBeenCalled();
+    expect(h.add).not.toHaveBeenCalled();
+    expect(h.kill).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['submit'] as const)('allows a live task %s without a signing key', async (kind) => {
+  setup({ currentStepId: revivalStep, status: 'waiting_user' }, parked);
+  expect((await revivalCall(kind)).status).toBe(200);
+  expect(h.add).toHaveBeenCalledTimes(1);
+});
+
+it.each(['submit'] as const)('allows a failed task %s with a signing key', async (kind) => {
+  vi.stubEnv('CONFIG_ENCRYPTION_KEY', randomBytes(32).toString('hex'));
+  const { fake } = setup({ currentStepId: revivalStep }, parked);
+  expect((await revivalCall(kind)).status).toBe(200);
+  expect(fake.rows(schema.tasks)[0]).toMatchObject({ status: 'running' });
+  expect(h.add).toHaveBeenCalledTimes(1);
 });

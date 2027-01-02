@@ -1226,6 +1226,7 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
       repositoryId: true,
       deadAt: true,
       executionContract: true,
+      customSteps: true,
     },
   });
   if (!task) throw new HttpError(404, 'Task not found');
@@ -1376,6 +1377,7 @@ stepRoutes.post('/:id/steps/:stepId/submit', async (c) => {
     if (!(await admitAnswer(tx, id))) {
       written = await writeAnswer(tx);
     } else {
+      assertCustomToolsSigningKey(task.customSteps);
       await refuseReviveBesideLive(tx, id);
       assertClaimRevivalPrepared(id);
       written = await writeAnswer(tx);
