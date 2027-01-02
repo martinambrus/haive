@@ -462,6 +462,14 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         ];
         if (addresses.pushDiffers)
           lines.push('The push address differs from the first fetch address.');
+        if (
+          (refused || addresses.pushDiffers) &&
+          addresses.fetch[0] !== 'address withheld' &&
+          addresses.fetch.concat(addresses.push).every((url) => url === addresses.fetch[0])
+        )
+          lines.push(
+            'The addresses differ only in a hidden login or in spelling, such as an explicit port or letter case.',
+          );
         if (refused) lines.push(PUSH_MISMATCH);
         notes.push({
           type: 'note',

@@ -128,6 +128,32 @@ describe('gate 4 effective push addresses', () => {
     },
   );
 
+  it.each([
+    {
+      name: 'SSH login',
+      fetch: 'ssh://alice@host.test/r',
+      push: 'ssh://bob@host.test/r',
+      display: 'ssh://host.test/r',
+    },
+    {
+      name: 'default port spelling',
+      fetch: 'https://host.test:443/r',
+      push: 'https://host.test/r',
+      display: 'https://host.test/r',
+    },
+  ])('explains a hidden $name difference before refusal', async ({ fetch, push, display }) => {
+    const { form } = await preview(
+      [`url.${fetch}.insteadOf`, origin],
+      ['remote.origin.pushurl', push],
+    );
+    const note = form.fields[0];
+    expect(note).toMatchObject({ label: 'Push will be refused' });
+    if (note?.type !== 'note') throw new Error('Missing refusal');
+    expect(note.body).toContain(`Fetch: \`${display}\`\n\nPush: \`${display}\``);
+    expect(JSON.stringify(form)).not.toMatch(/alice|bob/);
+    expect(note.body).toMatch(/hidden login.*spelling.*port.*letter case/i);
+  });
+
   it('labels fetch and push separately without exposing push userinfo or query values', async () => {
     const { detected, form } = await preview([
       'remote.origin.pushurl',
