@@ -178,12 +178,14 @@ Leftovers (parked audit): task end only logs an editor removal failure and still
 
 ### T1127 · FNF[flaky-rerun-followups]: filtered rerun leftovers after T1119 (+3)
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T12:55Z · in review #2057 · kind: fix · found: T1119 reviews 2027-01-02 · priority: P3
+status: done 2027-01-02, merged #2057 792af5d02 13:45:34Z (install: restart the worker) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: T1119 reviews 2027-01-02 · priority: P3
 
 1. Symfony PHPUnit bridge (Drupal): a deprecation threshold can fail the run while the `Tests:` line shows one failure and no `Deprecations:`; a one-test rerun then passes and reads as `flaky` (`_test-rerun.ts` `otherFailure`). Refuse the bridge's deprecation-notice report too. Unverified (bridge not installed here). Consequential if real.
 2. The `Deprecations:`/`Notices:` marker also matches `PHPUnit Deprecations:`, so a PHPUnit 11 project with any such deprecation can never be classified flaky. Fails safe. Minor.
 3. DDEV keeps only the last 8000 characters (`sandbox/ddev-runner.ts` ~:1389, ~:1449): any marker above that (a Hypothesis `Falsifying example` above a pytest summary) is lost. Minor (Hypothesis replays from its database by default).
 4. A golden file written by a refused first run stays in the tree; the next 08b pass can pass against it without approval. PRE-EXISTING, minor.
+
+Item 1 fixed (a Symfony PHPUnit bridge deprecation report makes the rerun inconclusive). Items 2-4 closed without change, reasons in #2057: the strict PHPUnit marker errs on the safe side; DDEV's 8,000-character tail is documented; deleting untracked outputs of a refused run would mean guessing which test files to remove.
 
 ### T1126 · FNF[kb-draft-retention]: 08-knowledge leftovers after T1125 (+4)
 
