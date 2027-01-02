@@ -2,14 +2,14 @@ import { ToolOutputError } from '../../../tool-output-error.js';
 import { projectionMoveStep } from '../../../project-state/projection-move.js';
 import { eq } from 'drizzle-orm';
 import { schema } from '@haive/database';
-import type { FormField, FormSchema } from '@haive/shared';
+import type { FormField, FormSchema, FormValues } from '@haive/shared';
 import { isBranchName } from '@haive/shared/git-args';
 import type { StepContext, StepDefinition } from '../../step-definition.js';
 import { detectOrigin, gitRun, OriginUrlError } from '../../../repo/git-push.js';
 import { readCheckoutBranch } from '../../../repo/checkout-head.js';
 import { buildMergeFixPrompt, mergeClarificationDescription } from '../../git-merge.js';
 import { requireUsableGit } from '../../../repo/git-workspace.js';
-import { fastForwardBase, fetchOrigin } from '../../base-sync.js';
+import { deepenTypedBase, fastForwardBase, fetchOrigin } from '../../base-sync.js';
 import { releaseMergeDir } from '../../merge-dir-claim.js';
 import { resyncHaiveProjections } from '../../../project-state/set-aside.js';
 
@@ -64,6 +64,93 @@ async function countCommits(
     count: 0,
     error: (res.stderr || res.stdout).trim().slice(0, 500) || `git exited ${res.code}`,
   };
+}
+
+function effectiveBase(values: FormValues, detected: string): string {
+  if (values.base != null && typeof values.base !== 'string')
+    throw new Error('The base branch must be a string.');
+  return values.base?.trim() || detected;
+}
+
+async function compareBase(repoPath: string, base: string) {
+  const local = `refs/heads/${base}`;
+  const remote = `refs/remotes/origin/${base}`;
+  const behind = await countCommits(repoPath, `${local}..${remote}`);
+  const ahead = await countCommits(repoPath, `${remote}..${local}`);
+  const compareError = behind.error ?? ahead.error;
+  return {
+    compareError,
+    behindBy: compareError ? 0 : behind.count,
+    aheadBy: compareError ? 0 : ahead.count,
+    diverged: behind.count > 0 && ahead.count > 0,
+  };
+}
+
+async function fastForward(
+  ctx: StepContext,
+  base: string,
+  repositoryId: string | null,
+  kind: 'checkout' | 'ref',
+  behindBy: number,
+): Promise<SyncBaseApply> {
+  const result = await fastForwardBase(ctx, base, { kind, repositoryId });
+  return {
+    synced: result.kind === 'ff',
+    base,
+    strategy: result.kind === 'ff' ? 'ff' : 'skipped',
+    behindBy: result.kind === 'origin' ? 0 : behindBy,
+    reason: result.reason,
+  };
+}
+
+async function syncTypedBase(
+  ctx: StepContext,
+  base: string,
+  detected: string,
+  repositoryId: string | null,
+): Promise<SyncBaseApply> {
+  const skipped = (reason: string, behindBy = 0): SyncBaseApply => ({
+    synced: false,
+    base,
+    strategy: 'skipped',
+    behindBy,
+    reason,
+  });
+  // The form's counts and fetch failure belong only to the detected branch.
+  // Retry can reuse this form, so fetch a different branch on every apply.
+  const fetch = await fetchOrigin(ctx, base, repositoryId);
+  if (!fetch.ok) return skipped(`fetch failed: ${fetch.error || 'unknown'}`);
+
+  const local = await gitRun(ctx.repoPath, [
+    'show-ref',
+    '--verify',
+    '--quiet',
+    `refs/heads/${base}`,
+  ]);
+  // The direct fetch creates a missing branch. There is no local history to count.
+  if (local.code === 1) return fastForward(ctx, base, repositoryId, 'ref', 0);
+  if (local.code !== 0)
+    return skipped(
+      `Could not compare ${base} with origin/${base}. Git could not read the local branch (exit ${local.code}).`,
+    );
+
+  let counts = await compareBase(ctx.repoPath, base);
+  if (counts.diverged) {
+    const deepen = await deepenTypedBase(ctx, base, repositoryId);
+    if (deepen === 'failed') return skipped(`Could not fetch more history for ${base}.`);
+    if (deepen === 'deepened') counts = await compareBase(ctx.repoPath, base);
+  }
+  if (counts.compareError)
+    return skipped(`could not compare ${base} with origin/${base}: ${counts.compareError}`);
+  if (counts.diverged) {
+    return skipped(
+      `${base} has diverged from origin/${base}. Haive does not merge a typed base. Keep ${detected} to use the AI-assisted merge, or resolve ${base} in the repository terminal.`,
+      counts.behindBy,
+    );
+  }
+  if (counts.behindBy === 0)
+    return { synced: true, base, strategy: 'noop', behindBy: 0, reason: null };
+  return fastForward(ctx, base, repositoryId, 'ref', counts.behindBy);
 }
 
 async function taskRepositoryId(ctx: StepContext): Promise<string | null> {
@@ -135,22 +222,12 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     if (!fetch.ok) {
       return { ...empty, ...baseFields, hasOrigin: true, fetchOk: false, fetchError: fetch.error };
     }
-    const local = `refs/heads/${base}`;
-    const remote = `refs/remotes/origin/${base}`;
-    const behind = await countCommits(ctx.repoPath, `${local}..${remote}`);
-    const ahead = await countCommits(ctx.repoPath, `${remote}..${local}`);
-    const compareError = behind.error ?? ahead.error;
-    if (compareError !== null) {
-      return { ...empty, ...baseFields, hasOrigin: true, fetchOk: true, compareError };
-    }
     return {
       ...empty,
       ...baseFields,
       hasOrigin: true,
       fetchOk: true,
-      behindBy: behind.count,
-      aheadBy: ahead.count,
-      diverged: behind.count > 0 && ahead.count > 0,
+      ...(await compareBase(ctx.repoPath, base)),
     };
   },
 
@@ -226,11 +303,11 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       default: base,
       required: true,
       description:
-        'The feature branch (next step) is cut from this branch after it is freshened from origin.',
+        'The feature branch (next step) is cut from this branch after it is freshened from origin. A different branch is fast-forwarded only, never merged.',
     });
 
     // Divergence is the only real decision: merge origin in (AI-assisted) or skip.
-    // selectedMerge reads syncAction, so this field is what drives the merge phase.
+    // The choice applies only while the person keeps the branch we compared.
     if (detected.fetchOk && detected.diverged) {
       fields.push({
         type: 'radio',
@@ -269,7 +346,10 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
   // base==parent → same-branch merge at ctx.repoPath. No push (pushBase is unset).
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
-    selectedMerge: (formValues) => formValues.syncAction === 'merge',
+    selectedMerge: (values, detected) =>
+      values.syncAction === 'merge' &&
+      !!detected.baseBranch &&
+      effectiveBase(values, detected.baseBranch) === detected.baseBranch,
     buildFixPrompt: ({ featureBranch, guidance, incomingSha }) =>
       buildMergeFixPrompt(featureBranch, undefined, guidance, true, incomingSha),
     buildClarificationForm: ({ baseBranch, featureBranch, uncertainty, incomingSha }) => ({
@@ -298,7 +378,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
 
   async apply(ctx, args): Promise<SyncBaseApply> {
     const d = args.detected;
-    const values = args.formValues as { base?: string; syncAction?: string };
+    const values = args.formValues;
 
     if (!d.hasGit || !d.baseBranch) {
       return {
@@ -309,7 +389,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
         reason: 'no git branch',
       };
     }
-    const base = values.base?.trim() || d.baseBranch;
+    const base = effectiveBase(values, d.baseBranch);
     if (!isBranchName(base)) {
       throw new Error(`${JSON.stringify(base)} is not a branch name git accepts`);
     }
@@ -323,6 +403,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
     if (!d.hasOrigin) {
       return { synced: false, base, strategy: 'skipped', behindBy: 0, reason: 'no origin remote' };
     }
+    if (base !== d.baseBranch) return syncTypedBase(ctx, base, d.baseBranch, repositoryId);
     if (!d.fetchOk) {
       return {
         synced: false,
@@ -333,7 +414,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
       };
     }
 
-    if (base === d.baseBranch && d.compareError) {
+    if (d.compareError) {
       return {
         synced: false,
         base,
@@ -345,7 +426,7 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
 
     // Divergence was analyzed for the default base (d.baseBranch). When the user kept
     // it, the merge phase already merged origin in (syncAction=merge) or they skipped.
-    if (base === d.baseBranch && d.diverged) {
+    if (d.diverged) {
       if (values.syncAction === 'merge' && repositoryId) {
         await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
       }
@@ -360,23 +441,19 @@ export const syncBaseStep: StepDefinition<SyncBaseDetect, SyncBaseApply> = proje
           };
     }
 
-    if (base === d.baseBranch && d.behindBy === 0) {
+    if (d.behindBy === 0) {
       if (base === d.currentBranch && repositoryId) {
         await resyncHaiveProjections(ctx.db, repositoryId, ctx.repoPath);
       }
       return { synced: true, base, strategy: 'noop', behindBy: 0, reason: null };
     }
 
-    const result = await fastForwardBase(ctx, base, {
-      kind: base === d.currentBranch ? 'checkout' : 'ref',
-      repositoryId,
-    });
-    return {
-      synced: result.kind === 'ff',
+    return fastForward(
+      ctx,
       base,
-      strategy: result.kind === 'ff' ? 'ff' : 'skipped',
-      behindBy: result.kind === 'origin' ? 0 : d.behindBy,
-      reason: result.reason,
-    };
+      repositoryId,
+      base === d.currentBranch ? 'checkout' : 'ref',
+      d.behindBy,
+    );
   },
 });

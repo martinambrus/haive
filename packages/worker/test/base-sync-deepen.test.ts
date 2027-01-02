@@ -76,6 +76,7 @@ async function shallowSync(bound: boolean) {
   });
   vi.spyOn(git, 'detectOrigin').mockResolvedValue(true);
   vi.spyOn(git, 'gitRun').mockImplementation(async (_, args) => {
+    if (args[0] === 'show-ref') return ok;
     if (args[0] === 'rev-list')
       return { ...ok, stdout: args[2]!.startsWith('refs/heads/') ? '1' : '0' };
     if (args[0] === 'symbolic-ref') return { ...ok, stdout: 'refs/heads/main' };
@@ -150,9 +151,15 @@ it('keeps the fast-forward refusal and logs only structured details when deepeni
 
 it('loads one helper after a form park for the other branch, its deepen and its retry', async () => {
   const { ctx, fetch, decrypt, apply } = await shallowSync(true);
-  fetch.mockResolvedValueOnce({ ...ok, code: 1, stderr: 'non-fast-forward' });
+  fetch
+    .mockResolvedValueOnce(ok)
+    .mockResolvedValueOnce({ ...ok, code: 1, stderr: 'non-fast-forward' });
   expect(await apply('other', { ...ctx })).toMatchObject({ synced: true });
-  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  // The first fetch of the typed branch may only update the tracking ref.
+  expect(fetch.mock.calls[1]![1]).toContain('+refs/heads/other:refs/remotes/origin/other');
+  expect(fetch.mock.calls[1]![1]).not.toContain('refs/heads/other:refs/heads/other');
+  expect(fetch.mock.calls[2]![1]).toContain('refs/heads/other:refs/heads/other');
   expect(decrypt).toHaveBeenCalledTimes(2);
   const [, first, owner, env] = fetch.mock.calls[0]!;
   for (const [, args, guard, auth] of fetch.mock.calls.slice(1)) {
@@ -190,7 +197,7 @@ it('names the cause when a resumed branch fetch cannot load its credential', asy
 
 it('logs which base failed to fast-forward and why it stayed, without git output', async () => {
   const { fetch, warn, apply } = await shallowSync(true);
-  fetch.mockResolvedValueOnce({
+  fetch.mockResolvedValueOnce(ok).mockResolvedValueOnce({
     ...ok,
     code: 128,
     stderr: 'Your local changes to the following files would be overwritten by merge: ' + secret,
@@ -204,7 +211,9 @@ it('logs which base failed to fast-forward and why it stayed, without git output
 
 it('scrubs an echoed credential from the direct branch failure', async () => {
   const { fetch, warn, apply } = await shallowSync(true);
-  fetch.mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
+  fetch
+    .mockResolvedValueOnce(ok)
+    .mockResolvedValueOnce({ ...ok, code: 128, stderr: 'private stderr ' + secret });
   const result = await apply('other');
   expect(result).toMatchObject({
     synced: false,

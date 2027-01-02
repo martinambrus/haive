@@ -1208,6 +1208,7 @@ async function mergePhaseBeside(
   others: { id: string }[],
   phase: 'pending' | 'resolving' = 'pending',
   withProviders = true,
+  formValues = { base: 'main', syncAction: 'merge' },
 ) {
   const state = phase === 'resolving' ? await resolvingIn(local) : null;
   const d = await syncBaseStep.detect!(mkCtx(local));
@@ -1217,7 +1218,7 @@ async function mergePhaseBeside(
   const current = {
     id: 'step1',
     detectOutput: d,
-    formValues: { base: 'main', syncAction: 'merge' },
+    formValues,
     mergeResolveState: state,
     status: 'running',
   } as never;
@@ -1239,7 +1240,7 @@ async function mergePhaseBeside(
     : out.result.status === 'failed'
       ? out.result.error
       : out.result.status;
-  return { out, why, h };
+  return { out, why, h, detected: d };
 }
 
 /** `setAsideHaiveProjections` as the real one treats its fence: held while it counts anyone, else the file set aside. */
@@ -1631,6 +1632,15 @@ describe('00a-sync-base form', () => {
     expect(ok.autoSubmit).toBe(true);
   });
 
+  it('explains that a different branch is only fast-forwarded', () => {
+    expect(formOf({ diverged: true }).fields).toContainEqual(
+      expect.objectContaining({
+        id: 'base',
+        description: expect.stringMatching(/different branch.*fast-forwarded only, never merged/i),
+      }),
+    );
+  });
+
   it('shows the merge/skip choice ONLY when diverged', () => {
     expect(ids(formOf({ diverged: true, behindBy: 2, aheadBy: 1 }))).toContain('syncAction');
     expect(ids(formOf({ behindBy: 2 }))).not.toContain('syncAction');
@@ -1646,10 +1656,43 @@ describe('00a-sync-base form', () => {
 });
 
 describe('00a-sync-base mergeResolve.selectedMerge', () => {
-  it('engages only when the user kept the merge action', () => {
-    expect(syncBaseStep.mergeResolve!.selectedMerge({ syncAction: 'merge' })).toBe(true);
-    expect(syncBaseStep.mergeResolve!.selectedMerge({ syncAction: 'skip' })).toBe(false);
-    expect(syncBaseStep.mergeResolve!.selectedMerge({})).toBe(false);
+  it('only merges the detected base, including an empty or trimmed default', () => {
+    const { selectedMerge } = syncBaseStep.mergeResolve!;
+    const detected = { baseBranch: 'main' };
+    expect(selectedMerge({ syncAction: 'merge' }, detected)).toBe(true);
+    expect(selectedMerge({ syncAction: 'merge', base: '  ' }, detected)).toBe(true);
+    expect(selectedMerge({ syncAction: 'merge', base: ' main ' }, detected)).toBe(true);
+    expect(selectedMerge({ syncAction: 'merge', base: ' release ' }, detected)).toBe(false);
+    expect(selectedMerge({ syncAction: 'skip' }, detected)).toBe(false);
+    expect(selectedMerge({}, detected)).toBe(false);
+  });
+
+  it.each([
+    { base: ' release ', syncAction: 'merge' },
+    { base: 'main', syncAction: 'skip' },
+  ])('leaves diverged main untouched for $base with $syncAction', async (values) => {
+    const { local, cleanup } = await divergedCheckout();
+    try {
+      const head = (await git(local, ['rev-parse', 'HEAD'])).trim();
+      projections.setAside.mockResolvedValue({ outcome: 'clean' });
+      const { out, h, detected } = await mergePhaseBeside(local, [], 'pending', true, values);
+      expect(detected.diverged).toBe(true);
+      expect(out.resolved).toBe(true);
+      await expectUntouched(local, head);
+      expect(h.getState()).toBeNull();
+      expect(projections.setAside).not.toHaveBeenCalled();
+      if (values.syncAction === 'skip') {
+        expect(await syncBaseStep.apply(mkCtx(local), applyArgs(detected, values))).toMatchObject({
+          base: 'main',
+          strategy: 'skipped',
+          synced: false,
+          behindBy: 1,
+        });
+        await expectUntouched(local, head);
+      }
+    } finally {
+      await cleanup();
+    }
   });
 });
 
@@ -1901,7 +1944,7 @@ it.each(['fast-forward', 'deepen', 'put-back-fails'])(
         await expect(result).resolves.toMatchObject({
           synced: false,
           strategy: 'skipped',
-          reason: refusal.message,
+          reason: mode === 'fast-forward' ? `fetch failed: ${refusal.message}` : refusal.message,
         });
         expect(warn).toHaveBeenCalledWith(
           expect.objectContaining({ err: refusal.message }),

@@ -278,6 +278,24 @@ async function missingHistory(dir: string, local: string, incoming: string): Pro
   return (await gitRun(dir, ['merge-base', local, incoming])).code === 1;
 }
 
+// A shallow boundary can make a fast-forward look divergent. Give the comparison
+// the same bounded deepen that a direct fetch would get after a refusal.
+export async function deepenTypedBase(
+  ctx: StepContext,
+  base: string,
+  repositoryId: string | null,
+): Promise<'unneeded' | 'deepened' | 'failed'> {
+  if (!(await missingHistory(ctx.repoPath, `refs/heads/${base}`, `refs/remotes/origin/${base}`)))
+    return 'unneeded';
+  try {
+    const res = await runBaseFetch(ctx, base, repositoryId, 'deepen');
+    return res.code === 0 ? 'deepened' : 'failed';
+  } catch (err) {
+    if (!(err instanceof OriginUrlError)) throw err;
+    return 'failed';
+  }
+}
+
 /** Fast-forward the checked-out base with its index and projections. Only 00a can
  *  request a different branch by ref or deepen a shallow clone before retrying. */
 export async function fastForwardBase(

@@ -318,7 +318,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
   mergeResolve: {
     requiredCapabilities: ['tool_use', 'file_write'],
     // Only the merge_remove action performs a merge; keep / remove_only skip the phase.
-    selectedMerge: (formValues) => formValues.action === 'merge_remove',
+    selectedMerge: (formValues, _detected) => formValues.action === 'merge_remove',
     // This is the one mergeResolve step that merges a branch the TASK authored, so it is
     // the only one whose history may be collapsed. The form's squashMerge checkbox is the
     // per-task opt-out on top of this.
