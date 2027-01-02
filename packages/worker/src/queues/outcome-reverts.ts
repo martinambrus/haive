@@ -1,0 +1,304 @@
+import { and, eq, gte, inArray, lte, or, sql } from 'drizzle-orm';
+import { schema, type Database } from '@haive/database';
+import { TASK_OUTCOMES, taskOutcomesEnabled } from '@haive/shared';
+import { fullCommitSha } from '@haive/shared/forge';
+import { openDirNoFollow } from '@haive/shared/fs-safe';
+import { isBranchName } from '@haive/shared/git-args';
+import { logger, safeErrorDetails } from '@haive/shared/logger';
+import { MERGE_LANDED_EVENT, readLandedMerge } from '@haive/shared/merge-left-open';
+import { getRedis } from '../redis.js';
+import { gitRun } from '../repo/git-exec.js';
+import { STORED_OBJECTS_GIT_ENV } from '../repo/stored-objects.js';
+import { outcomeId } from './outcome-id.js';
+
+export const REVERT_LIMITS = { days: 30, commits: 200 };
+const HOUR = 3600;
+const GIT_LIMITS = { maxBuffer: 8 * 1024 * 1024, timeout: 5000, sweepMs: 60_000 };
+const log = logger.child({ module: 'outcome-reverts' });
+
+interface Landing {
+  taskId: string;
+  sha: string;
+  at: Date;
+  branch?: string;
+}
+
+interface Checkout {
+  repositoryId: string;
+  storagePath: string | null;
+  localPath: string | null;
+  branch: string | null;
+}
+
+async function recentLandings(db: Database, since: Date, now: Date) {
+  const { tasks, taskEvents, taskSteps, repositories } = schema;
+  const checkout = {
+    taskId: tasks.id,
+    repositoryId: repositories.id,
+    storagePath: repositories.storagePath,
+    localPath: repositories.localPath,
+    branch: repositories.branch,
+  };
+  const ready = and(eq(repositories.id, tasks.repositoryId), eq(repositories.status, 'ready'));
+  const groups = new Map<string, Checkout & { landings: Landing[] }>();
+  function add(
+    row: Checkout & { taskId: string },
+    value: unknown,
+    at: Date | null,
+    branch?: string,
+  ) {
+    if (!at || at < since || at > now) return;
+    const sha = fullCommitSha(value);
+    if (!sha) {
+      log.debug({ taskId: row.taskId }, 'Skipping landing without a full commit id');
+      return;
+    }
+    const group = groups.get(row.repositoryId) ?? { ...row, landings: [] as Landing[] };
+    group.landings.push({ taskId: row.taskId, sha, at, branch });
+    groups.set(row.repositoryId, group);
+  }
+
+  // Cleanup can replace the original merge with a squash. Only the replacement
+  // on the default branch can match, and a later base sync is not the task's patch.
+  const events = await db
+    .select({
+      ...checkout,
+      eventType: taskEvents.eventType,
+      payload: taskEvents.payload,
+      createdAt: taskEvents.createdAt,
+    })
+    .from(taskEvents)
+    .innerJoin(tasks, eq(tasks.id, taskEvents.taskId))
+    .innerJoin(repositories, ready)
+    .leftJoin(taskSteps, eq(taskSteps.id, taskEvents.taskStepId))
+    .where(
+      and(
+        gte(taskEvents.createdAt, since),
+        lte(taskEvents.createdAt, now),
+        or(
+          eq(taskEvents.eventType, TASK_OUTCOMES.merged),
+          and(
+            eq(taskEvents.eventType, MERGE_LANDED_EVENT),
+            eq(taskSteps.stepId, '12-worktree-cleanup'),
+            sql`${taskSteps.mergeResolveState}->'pushed' = 'true'::jsonb`,
+          ),
+        ),
+      ),
+    );
+  for (const row of events) {
+    if (row.eventType === TASK_OUTCOMES.merged) {
+      add(row, row.payload?.landedSha, row.createdAt);
+    } else {
+      const merge = readLandedMerge(row.payload);
+      if (merge && merge.mergeStage !== 'base-sync')
+        add(row, merge.baseShaAfter, new Date(merge.landedAt), merge.landedOn);
+    }
+  }
+
+  const pushes = await db
+    .select({
+      ...checkout,
+      stepId: taskSteps.stepId,
+      endedAt: taskSteps.endedAt,
+      commitSha: tasks.commitSha,
+      output: taskSteps.output,
+      detectedBranch: sql<string | null>`${taskSteps.detectOutput}->>'branch'`,
+    })
+    .from(taskSteps)
+    .innerJoin(tasks, eq(tasks.id, taskSteps.taskId))
+    .innerJoin(repositories, ready)
+    .where(
+      and(
+        eq(taskSteps.status, 'done'),
+        inArray(taskSteps.stepId, ['11a-gate-4-push', '99-run-app-ready']),
+        gte(taskSteps.endedAt, since),
+        lte(taskSteps.endedAt, now),
+        sql`${taskSteps.output}->'pushed' = 'true'::jsonb`,
+      ),
+    );
+  for (const row of pushes) {
+    const session = row.stepId === '99-run-app-ready';
+    const output = row.output as Record<string, unknown> | null;
+    const branch = session ? row.detectedBranch : output?.branch;
+    if (typeof branch !== 'string' || (session && output?.committed !== true)) continue;
+    add(row, session ? output?.commitSha : row.commitSha, row.endedAt, branch);
+  }
+  return [...groups.values()].sort((a, b) => a.repositoryId.localeCompare(b.repositoryId));
+}
+
+function offlineGit(cwd: string, signal: AbortSignal, limits = GIT_LIMITS) {
+  return async (args: string[], input?: Buffer, absent?: number) => {
+    const result = await gitRun(
+      cwd,
+      ['--git-dir=.', '--bare', ...args],
+      {
+        ...STORED_OBJECTS_GIT_ENV,
+        GIT_NO_LAZY_FETCH: '1',
+        GIT_ALLOW_PROTOCOL: '',
+      },
+      { input, signal, encoding: 'latin1', maxBuffer: limits.maxBuffer, timeout: limits.timeout },
+    );
+    if (result.code === absent) return '';
+    if (result.code !== 0)
+      throw Object.assign(new Error('Outcome history unavailable'), { code: result.code });
+    return result.stdout;
+  };
+}
+
+type Git = ReturnType<typeof offlineGit>;
+
+async function patchId(git: Git, sha: string, reverse: boolean) {
+  // For a merge the first parent is the previous base tip. An absent parent,
+  // empty diff or incomplete read cannot establish an inverse.
+  const pair = [sha + '^1', sha];
+  const diff = await git([
+    'diff-tree',
+    '-r',
+    '-p',
+    '--binary',
+    '--no-color',
+    '--no-renames',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+    ...(reverse ? pair.reverse() : pair),
+    '--',
+  ]);
+  if (!diff) return null;
+  const id = await git(['patch-id', '--stable'], Buffer.from(diff, 'latin1'));
+  return fullCommitSha(id.split(' ')[0]) ?? null;
+}
+
+async function scan(
+  db: Database,
+  repo: Checkout & { landings: Landing[] },
+  budget: { left: number },
+  now: Date,
+  signal: AbortSignal,
+  gitLimits: typeof GIT_LIMITS,
+) {
+  const root = repo.storagePath ?? repo.localPath;
+  if (!root) return;
+  const dir = await openDirNoFollow(root, '.git');
+  try {
+    const git = offlineGit(`/proc/self/fd/${dir.fd}`, signal, gitLimits);
+    const prefix = 'refs/remotes/origin/';
+    const head = await git(['symbolic-ref', '-q', prefix + 'HEAD'], undefined, 1);
+    const branch = head
+      ? Buffer.from(head.trimEnd().slice(prefix.length), 'latin1').toString('utf8')
+      : repo.branch;
+    if ((head && !head.startsWith(prefix)) || !branch || !isBranchName(branch)) return;
+    const targets = repo.landings.filter((l) => l.branch === undefined || l.branch === branch);
+    if (!targets.length) return;
+    const remote = prefix + branch;
+    const tracking = await git(
+      ['rev-parse', '--verify', '--quiet', remote + '^{commit}'],
+      undefined,
+      1,
+    );
+    const ref = fullCommitSha(tracking.trim()) ?? 'refs/heads/' + branch;
+    const first = targets.reduce((min, row) => Math.min(min, row.at.getTime()), now.getTime());
+    const history = await git([
+      'rev-list',
+      '--timestamp',
+      '--first-parent',
+      '--since=@' + Math.floor(first / 1000),
+      '--max-count=' + budget.left,
+      ref,
+      '--',
+    ]);
+    if (!history.trim()) return;
+    const commits = history
+      .trim()
+      .split('\n')
+      .map((line) => {
+        const [stamp, sha] = line.split(' ');
+        return { sha: sha!, at: new Date(Number(stamp) * 1000) };
+      });
+    budget.left -= commits.length;
+    const patches = new Map<string, string | null>();
+    for (const target of targets) {
+      if (signal.aborted) return;
+      const { taskId, sha } = target;
+      try {
+        const pos = commits.findIndex((c) => c.sha === sha);
+        if (pos === 0) continue;
+        // A busy branch can put the landing behind the scan cap. Prove ancestry
+        // before comparing the bounded suffix, even if the branch was rewritten.
+        if (
+          pos < 0 &&
+          (await git(['merge-base', sha, commits.at(-1)!.sha], undefined, 1)).trim() !== sha
+        ) {
+          log.debug({ taskId }, 'Landing is absent from fetched default branch history');
+          continue;
+        }
+        const inverse = await patchId(git, sha, true);
+        if (!inverse) {
+          log.debug({ taskId }, 'Landing has no comparable patch');
+          continue;
+        }
+        for (const commit of commits.slice(0, pos < 0 ? commits.length : pos).reverse()) {
+          if (commit.at < target.at || commit.at > now) continue;
+          if (!patches.has(commit.sha)) {
+            const patch = await patchId(git, commit.sha, false).catch((error) => {
+              log.debug(
+                { sha: commit.sha, ...safeErrorDetails(error) },
+                'Could not read candidate patch',
+              );
+              return null;
+            });
+            patches.set(commit.sha, patch);
+          }
+          if (patches.get(commit.sha) !== inverse) continue;
+          if (!(await taskOutcomesEnabled())) return;
+          await db
+            .insert(schema.taskEvents)
+            .values({
+              id: outcomeId(taskId, 'revert', sha),
+              taskId,
+              eventType: TASK_OUTCOMES.reverted,
+              createdAt: commit.at,
+              payload: { version: 1, landedSha: sha, revertingSha: commit.sha },
+            })
+            .onConflictDoNothing({ target: schema.taskEvents.id });
+          break;
+        }
+      } catch (error) {
+        log.debug({ taskId, ...safeErrorDetails(error) }, 'Could not compare the landed patch');
+      }
+    }
+  } finally {
+    await dir.close();
+  }
+}
+
+/** The PR worker also ticks on installations where all deliveries are direct pushes.
+ * A shared expiry keeps restarts and concurrent workers from repeating the sweep. */
+export async function sweepReverts(
+  db: Database,
+  now = new Date(),
+  limits = REVERT_LIMITS,
+  gitLimits = GIT_LIMITS,
+): Promise<void> {
+  if (!(await taskOutcomesEnabled())) return;
+  try {
+    if (!(await getRedis().set('outcomes:revert-sweep', '1', 'EX', HOUR, 'NX'))) return;
+    const since = new Date(now.getTime() - limits.days * 86_400_000);
+    const groups = await recentLandings(db, since, now);
+    const budget = { left: limits.commits };
+    const signal = AbortSignal.timeout(gitLimits.sweepMs);
+    // Rotate the first repository so busy repositories cannot always take every slot.
+    for (let i = 0; i < groups.length && budget.left > 0 && !signal.aborted; i++) {
+      const repo = groups[(Math.floor(now.getTime() / (HOUR * 1000)) + i) % groups.length]!;
+      try {
+        await scan(db, repo, budget, now, signal, gitLimits);
+      } catch (error) {
+        log.debug(
+          { repositoryId: repo.repositoryId, ...safeErrorDetails(error) },
+          'Could not read default branch history',
+        );
+      }
+    }
+  } catch (error) {
+    log.warn(safeErrorDetails(error), 'Task revert sweep unavailable');
+  }
+}

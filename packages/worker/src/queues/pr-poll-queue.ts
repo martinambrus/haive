@@ -18,6 +18,7 @@ import { OPEN_WAIT_INTO_IDLE_MS, schema, type Database } from '@haive/database';
 import { prOriginBinding, readGitBinding } from '../repo/git-binding.js';
 import { isAllowedGitTransportUrl } from '@haive/shared/schemas';
 import { outcomeId } from './outcome-id.js';
+import { sweepReverts } from './outcome-reverts.js';
 import { getDb } from '../db.js';
 import { getBullRedis } from '../redis.js';
 import { ForgeRateLimitError, resolveForgeContext, resolveForgeProvider } from '../forge/index.js';
@@ -88,6 +89,7 @@ export function startPrPollWorker(): Worker {
     QUEUE_NAMES.PR_POLL,
     safeProcessor(async () => {
       await runPrPollTick(getDb());
+      await sweepReverts(getDb());
     }),
     { connection: getBullRedis(), concurrency: 1 },
   );
