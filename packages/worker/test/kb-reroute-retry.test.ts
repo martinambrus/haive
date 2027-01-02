@@ -187,8 +187,12 @@ it('keeps the first original across three runs when its replacement is also tick
   expect(h.drafts.map((d) => d.body)).toEqual(['# A']);
   expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
 
-  await apply([move]);
-  expect(h.drafts.map((d) => d.body)).toEqual(['# A', '# B']);
+  const second = await apply([move]);
+  // The journal still holds A for this path, so the ticked move of B is refused with a note
+  // and no unannounced global draft of B is made.
+  expect(h.drafts.map((d) => d.body)).toEqual(['# A']);
+  expect(second.degradedNote).toContain(`did not move \`${page}\``);
+  expect(second.degradedNote).not.toMatch(/journal is unavailable/);
   expect(await readFile(path.join(kb, page), 'utf8')).toBe('# B');
   await apply([]);
   expect(h.drafts.map((d) => d.body)).toContain('# A');

@@ -2613,6 +2613,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           // MOVE it to the Global KB as a draft (deduped above) and delete the local
           // copy so it never feeds RAG.
           handledSrc.add(src.relPath);
+          if (recovery.holdsEarlierVersion(src.relPath, content)) {
+            // Moving this page would replace the only pending copy of the earlier one.
+            notes.push(
+              `Haive did not move ${codeLine(src.relPath)} to the global knowledge base because it still holds an earlier version of that page that it could not put back. Move or rename the current page, then Retry.`,
+            );
+            continue;
+          }
           // Write recovery before issuing a promotion: its commit can have an unknown outcome.
           // A journal failure keeps the local source and lets the rest of apply continue.
           const journaled = await recovery.rememberReroute(src.relPath, content);

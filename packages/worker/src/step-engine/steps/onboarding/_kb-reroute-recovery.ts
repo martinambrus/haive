@@ -201,6 +201,11 @@ export async function restoreKbReroutes(
     get canDeleteLocal() {
       return canDeleteLocal;
     },
+    /** An earlier, different body for this path is still waiting to be put back. */
+    holdsEarlierVersion(sourcePath: string, body: string): boolean {
+      const prior = state.files.find((file) => file.path === sourcePath);
+      return !!prior && prior.body !== body && !consumedPaths.has(sourcePath);
+    },
     async rememberReroute(sourcePath: string, body: string): Promise<boolean> {
       if (!canDeleteLocal) return false;
       const safe = sanitizeKbRelPath(sourcePath);
