@@ -305,7 +305,9 @@ async function scanExistingKb(repoPath: string): Promise<ExistingKbFile[]> {
  *  scan instead of silently missing and dropping the item. */
 function existingKbKey(reported: string): string {
   const safe = sanitizeKbRelPath(reported);
-  return safe.ok ? safe.normalized : reported;
+  // The filesystem walk collapses repeated separators. Use the same key
+  // when checking whether a merged source is reserved for a re-route.
+  return safe.ok ? path.posix.normalize(safe.normalized) : reported;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2305,7 +2307,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       await clearTaskPromotedDrafts(ctx.db, ctx.taskId, ctx.logger, { signal: ctx.signal });
 
     // 1. Re-place / improve existing KB files into the canonical layout. Updates
-    //    win over placements for the same file; first writer wins per destination.
+    //    win over ordinary placements for the same file. A re-route needs its original bytes.
     const existing = await scanExistingKb(ctx.repoPath);
     const existingByPath = new Map(existing.map((f) => [f.relPath, f]));
     // Read before any write: a page holding a person's uncommitted edits stays out of the commit,
@@ -2316,7 +2318,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       '08',
     );
     const carries = (...pages: string[]) => pages.some((p) => edited.has(`${KB_DIR}/${p}`));
-    const takenDest = new Set<string>();
+    // A move may precede the page it would displace, or the miner may have
+    // omitted that page entirely. Reserve every source until it leaves.
+    const takenDest = new Set(existingByPath.keys());
+    const rerouteSources = new Set(
+      placements.filter(isGlobalRoutedPlacement).map((p) => existingKbKey(p.path)),
+    );
+    const notes: string[] = [];
     const handledSrc = new Set<string>();
 
     // 1a. Updates (auto-applied): write the improved content to the canonical
@@ -2344,7 +2352,16 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       }
       const dest = routePlacement(u) ?? src.relPath;
       if (!sanitizeKbRelPath(dest).ok) continue;
-      if (takenDest.has(dest)) continue;
+      // The form offered a move of the original bytes. An update must neither
+      // rewrite that source in place nor put another page into its slot.
+      if (
+        rerouteSources.has(src.relPath) ||
+        handledSrc.has(src.relPath) ||
+        (dest !== src.relPath && takenDest.has(dest))
+      ) {
+        notSaved.push(`the update to ${codeLine(src.relPath)}`);
+        continue;
+      }
       takenDest.add(dest);
       handledSrc.add(src.relPath);
       try {
@@ -2359,7 +2376,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             sourceFiles: u.sourceFiles,
           }),
           '08',
-          'replace-atomic',
+          dest === src.relPath ? 'replace-atomic' : 'create-exclusive',
           carries(dest, src.relPath, ...(u.mergedFrom ?? []).map(existingKbKey)),
         );
         // Recorded as soon as it is on disk: a deletion below that throws must not leave it unstaged.
@@ -2367,6 +2384,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         await recordKbWrites(ctx, { add: [`${KB_DIR}/${dest}`] });
         if (dest !== src.relPath && recovery.canDeleteLocal) {
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${src.relPath}`);
+          takenDest.delete(src.relPath);
           removedPaths.push(`${KB_DIR}/${src.relPath}`);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${src.relPath}`],
@@ -2392,7 +2410,10 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             );
             continue;
           }
+          if (rerouteSources.has(safe.normalized) || handledSrc.has(safe.normalized)) continue;
           await removeNoFollow(ctx.repoPath, `${KB_DIR}/${safe.normalized}`);
+          handledSrc.add(safe.normalized);
+          takenDest.delete(safe.normalized);
           mergedRemoved.push(safe.normalized);
           await recordKbWrites(ctx, {
             remove: [`${KB_DIR}/${safe.normalized}`],
@@ -2400,16 +2421,17 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           });
         }
       } catch (err) {
-        ctx.logger.warn({ err, path: u.path, dest }, 'kb update write failed');
+        if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+          notSaved.push(`the update to ${codeLine(src.relPath)}`);
+          continue;
+        }
+        ctx.logger.warn(
+          { taskStepId: ctx.taskStepId, ...safeErrorDetails(err) },
+          'kb update write failed',
+        );
       }
     }
 
-    // A placement may precede the page it would displace, or the miner may
-    // have omitted that page entirely. Reserve every source until it leaves.
-    for (const { relPath } of existing) {
-      if (!handledSrc.has(relPath)) takenDest.add(relPath);
-    }
-    const notes: string[] = [];
     const placementConflict = (src: string, dest: string) => {
       notes.push(
         `Haive did not move ${codeLine(src)} because ${codeLine(dest)} is already in use.`,

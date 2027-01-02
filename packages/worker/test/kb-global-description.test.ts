@@ -123,6 +123,56 @@ describe('08 global entries and descriptions', () => {
     expect(out.degradedNote).toMatch(/other\.md.*CODING_STANDARDS\.md/);
   });
 
+  it.each([true, false])(
+    'protects a ticked source from an update (promoted: %s)',
+    async (promoted) => {
+      const kb = path.join(repo, '.haive-data/knowledge_base');
+      await mkdir(kb, { recursive: true });
+      const kept = 'CODING_STANDARDS.md';
+      await writeFile(path.join(kb, kept), '# Original');
+      await writeFile(path.join(kb, 'old.md'), '# Old');
+      await writeFile(path.join(kb, 'other.md'), '# Other');
+      if (!promoted) h.promote.mockResolvedValueOnce(null);
+
+      const out = await apply(
+        {
+          updates: [{ ...entry(), path: 'old.md', canonical: 'CODING_STANDARDS' }],
+          placements: [
+            { path: kept, scope: 'global' },
+            { path: 'other.md', canonical: 'CODING_STANDARDS' },
+          ],
+        },
+        { rerouteGlobal: [kept] },
+      );
+
+      expect(h.promote.mock.calls[0]?.[1].body).toBe('# Original');
+      expect(await readFile(path.join(kb, 'old.md'), 'utf8')).toBe('# Old');
+      expect(await readFile(path.join(kb, kept), 'utf8')).toBe(promoted ? '# Other' : '# Original');
+      expect(out.written.some((row) => row.source === 'updated')).toBe(false);
+      if (!promoted) expect(out.removedPaths).toBeUndefined();
+    },
+  );
+
+  it('keeps an unticked legacy source out of both updates and merged deletions', async () => {
+    const kb = path.join(repo, '.haive-data/knowledge_base');
+    await mkdir(path.join(kb, 'legacy'), { recursive: true });
+    const kept = 'legacy/notes.md';
+    await writeFile(path.join(kb, kept), '# Original');
+    await writeFile(path.join(kb, 'other.md'), '# Other');
+    const out = await apply({
+      updates: [
+        { ...entry(), path: kept },
+        { ...entry(), path: 'other.md', mergedFrom: [kept, 'legacy//notes.md'] },
+      ],
+      placements: [{ path: '.claude/knowledge_base/' + kept, scope: 'global' }],
+    });
+
+    expect(await readFile(path.join(kb, kept), 'utf8')).toBe('# Original');
+    expect(out.mergedRemoved).toBeUndefined();
+    expect(out.written).toMatchObject([{ id: 'other.md', source: 'updated' }]);
+    expect(out.degradedNote).toContain(kept);
+  });
+
   it.each(['scan failure', 'deduplicated promotion'])(
     'protects a kept re-route from a later placement after a %s',
     async (reason) => {
