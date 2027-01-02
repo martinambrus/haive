@@ -1,5 +1,30 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { PR_NUMBER_PATTERN } from './forge/op-args.js';
+import { fullCommitSha } from './forge/types.js';
+
+// A bad reference loses only itself. No free text crosses into a stamp or either shared store.
+const incidentId = z.uuid().optional().catch(undefined);
+const motivationSchema = z.object({
+  findingId: incidentId,
+  gateRejectionEventId: incidentId,
+  prEventId: incidentId,
+  prNumber: z.string().regex(new RegExp(PR_NUMBER_PATTERN)).optional().catch(undefined),
+  landedSha: z
+    .string()
+    .refine((value) => fullCommitSha(value) !== undefined)
+    .optional()
+    .catch(undefined),
+  revertEventId: incidentId,
+});
+export type LearningMotivation = Partial<Record<keyof z.infer<typeof motivationSchema>, string>>;
+
+export function learningMotivation(value: unknown): LearningMotivation | undefined {
+  const result = motivationSchema.safeParse(value);
+  if (!result.success) return undefined;
+  const fields = Object.entries(result.data).filter(([, v]) => v !== undefined);
+  return fields.length ? Object.fromEntries(fields) : undefined;
+}
 
 /** Retain the origin and the last five corrections; older update records are dropped. */
 export const LEARNING_UPDATE_HISTORY_MAX = 5;
@@ -24,6 +49,7 @@ const stampSchema = z.object({
     .optional(),
   cli: cliSchema.nullable().catch(null).optional(),
   model: modelSchema.nullable().catch(null).optional(),
+  motivation: z.unknown().transform(learningMotivation).optional(),
 });
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const provenanceSchema = z.object({

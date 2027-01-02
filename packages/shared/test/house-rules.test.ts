@@ -823,3 +823,9 @@ describe('houseRuleShortIds', () => {
     expect(ids.get(A)).toBe('42ac658a');
   });
 });
+
+it('keeps incident metadata out of the content and approval tokens', () => {
+  const linked = { ...FIXTURE, motivation: { prNumber: '42' } };
+  expect(houseRuleContentToken(linked)).toBe(GOLDEN.token);
+  expect(houseRuleApprovalHash(linked, FILES)).toBe(GOLDEN.files);
+});

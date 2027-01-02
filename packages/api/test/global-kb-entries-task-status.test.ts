@@ -57,6 +57,13 @@ describe('the global KB entries list', () => {
     ];
   });
 
+  it('omits incident metadata even for the source task owner', async () => {
+    h.entries[0]!.motivation = { findingId: FAILED_TASK };
+    const res = await app.request('/entries');
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('motivation');
+  });
+
   it("names each entry's source task status, and only for the caller's own tasks", async () => {
     const res = await app.request('/entries');
     expect(res.status).toBe(200);

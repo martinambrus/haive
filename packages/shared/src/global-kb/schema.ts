@@ -2,6 +2,7 @@ import { pgTable, uuid, text, jsonb, timestamp } from 'drizzle-orm/pg-core';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import type postgres from 'postgres';
 import { collapseToLine } from '../utils/collapse-line.js';
+import type { LearningMotivation } from '../learning-provenance.js';
 import type { EnforceSpec } from './house-rules.js';
 
 // Global cross-task KB schema. Lives in a SEPARATE database (internal
@@ -312,6 +313,7 @@ export const globalKbEntries = pgTable('global_kb_entries', {
   enforcedHash: text('enforced_hash'),
   enforcedAt: timestamp('enforced_at'),
   enforcedBy: uuid('enforced_by'),
+  motivation: jsonb('motivation').$type<LearningMotivation>(),
 });
 
 export type GlobalKbEntry = typeof globalKbEntries.$inferSelect;

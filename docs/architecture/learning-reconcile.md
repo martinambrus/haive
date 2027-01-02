@@ -209,7 +209,7 @@ clone/import/export, legacy relocation and reset carry or remove the whole file,
 provenance. Learning bodies are not onboarding templates; no manifest or schema-version change
 is needed. Local investigations are distinct KB runbooks. Global candidates/promoted
 investigations already carry `sourceTaskId`, `createdAt` and supersession links in the global
-KB; their formats stay unchanged. Files authored outside the deterministic writer have no
+KB and may carry optional incident identifiers in `motivation`. Files authored outside the deterministic writer have no
 trustworthy task stamp and read as unknown unless they already carry a supported record;
 import never invents one.
 
