@@ -673,8 +673,10 @@ rows; `excludedPanels` retains exclusions even when a panel has no numeric sampl
 `panels[].excluded` for matching panels: never sum the two. The `not_recorded` and `unclassified`
 counts under `excluded` describe tasks also present in numeric rows, rather than omitted samples;
 never subtract or re-report them as excluded tasks. `outside_measured_languages` under `excluded`
-counts accepted tasks with any file outside the supported language contract, once per task, scoped
-by the same window and provider facet. It is informational: these tasks may also supply numeric samples.
+counts accepted tasks with any measured-scope file outside the supported language contract, once
+per task, scoped by the same window and provider facet. Policy-excluded files (docs, tests, lock
+files, vendored paths) are not measured scope and do not count; invalidated or reverted deliveries
+count only in their own populations. It is informational: these tasks may also supply numeric samples.
 Global exclusions
 disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same
 window and full-task provider facet as rows; ambiguous latest ties count once if any tied candidate

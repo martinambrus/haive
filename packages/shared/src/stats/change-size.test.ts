@@ -180,6 +180,26 @@ describe('delivered task-language observations', () => {
     });
     expect(report.panels).toEqual([]);
   });
+  it('discloses files outside the measured languages on a delivery where no file was measured', () => {
+    const report = build([
+      event('config-only', 2, {
+        partial: true,
+        measurement: {
+          state: 'unknown',
+          reason: 'No changed file could be measured.',
+          files: [
+            { path: 'package.json', size: null },
+            { path: 'src/a.ts', size: null },
+          ],
+        },
+      }),
+    ]);
+    expect(report.excluded).toMatchObject({
+      missing_measurement: 1,
+      outside_measured_languages: 1,
+    });
+    expect(report.panels).toEqual([]);
+  });
   it('partitions language and all versions; multilingual tasks count once per panel', () => {
     const a = event('a');
     const payload = a.payload as DeliveredSize;
