@@ -330,6 +330,7 @@ left. The following rules keep it that way, each MEASURED on git 2.43 and 2.54:
   the ref it was merging and the directory is not a host checkout (`isHostCheckout`, a person's own); one per directory and merge head, so a re-driven cancel adds none. The task
   page shows it with an "Abort merge" button behind a confirm (`POST /tasks/:id/merges/abort`, owner
   only, cancelled tasks only, naming a directory an unsettled event reports).
+  For the left-merge report and Abort, legacy cancelled worktree sharers require a `task.cancelled` event inside `CANCEL_REDRIVE_LOOKBACK_MS` and no `task.cancel_finished` event.
   Every step-12 section that lands a merge commit on a named local base branch (clean merge, fixer finish,
   by-hand commit, squash replacement) appends `merge.landed` `{dir, repoPath, landedOn,
 baseShaBefore, baseShaAfter, landedAt}` in the same transaction as the step state, so it
@@ -574,8 +575,6 @@ staging and before deleting the staged tree, including on Cancel. A refusal reco
 Cancel retains the tree and writes `task.cancel_finished`. A later confirmed rename
 discard on an ended task queues the refused cleanup on the existing task queue.
 The sharing, dirty-tree and submodule checks still apply.
-
-Legacy cancelled worktree sharers require a `task.cancelled` event inside `CANCEL_REDRIVE_LOOKBACK_MS` and no `task.cancel_finished` event.
 
 ## Empty issue branches under partial DAG completion
 

@@ -60,7 +60,14 @@ export async function findBranchClaimant(
       ne(schema.tasks.id, params.taskId),
       notInArray(schema.tasks.status, [...RELEASED_STATUSES]),
     ),
-    columns: { id: true, title: true, status: true, worktreeBranch: true },
+    columns: { id: true, title: true, status: true },
+    extras: {
+      worktreeBranch: sql<
+        string | null
+      >`coalesce(nullif(${schema.tasks.worktreeBranch}, ''), ${legacyBranch})`.as(
+        'worktree_branch',
+      ),
+    },
   });
   return row ?? null;
 }

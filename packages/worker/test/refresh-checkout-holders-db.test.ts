@@ -171,10 +171,13 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
           output: branch ? { branchName: branch } : null,
         },
       ]);
-      expect(
-        (await findBranchClaimant(db, { repositoryId, branchName: 'feature/x', taskId: caller }))
-          ?.id ?? null,
-      ).toBe(expected ? id : null);
+      const claimant = await findBranchClaimant(db, {
+        repositoryId,
+        branchName: 'feature/x',
+        taskId: caller,
+      });
+      expect(claimant?.id ?? null).toBe(expected ? id : null);
+      if (expected) expect(claimant?.worktreeBranch).toBe(column || branch);
       expect(
         await findBranchClaimant(db, { repositoryId, branchName: 'feature/x', taskId: id }),
       ).toBeNull();
@@ -191,6 +194,7 @@ describe.skipIf(!url)('root checkout holders and refresh ownership', () => {
     ['live legacy', 'running', null, null, false, true],
     ['pending legacy teardown', 'cancelled', null, 0, false, true],
     ['finished legacy teardown', 'cancelled', null, 0, true, false],
+    ['six-day legacy cancel', 'cancelled', null, 6, false, true],
     ['old legacy cancel', 'cancelled', null, 8, false, false],
     ['eventless legacy cancel', 'cancelled', null, null, false, false],
     ['completed legacy', 'completed', null, 0, false, false],
