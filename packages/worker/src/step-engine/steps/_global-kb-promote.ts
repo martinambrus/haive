@@ -1,3 +1,4 @@
+import { learningMotivation, type LearningMotivation } from '@haive/shared/learning-provenance';
 import { globalKbCallOptions } from '@haive/shared/global-kb';
 import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
@@ -30,6 +31,7 @@ import { facetsMatchProject } from './_global-kb-digest.js';
 import { confirmSupersedeByEmbedding, SUPERSEDE_CANDIDATE_LIMIT } from './_global-kb-similarity.js';
 
 export interface GlobalKbPromotion {
+  motivation?: LearningMotivation;
   userId: string;
   taskId: string;
   title: string;
@@ -717,6 +719,7 @@ export async function promoteToGlobalKbDraft(
               status: 'draft',
               source: 'promoted',
               sourceTaskId: promotion.taskId,
+              motivation: learningMotivation(promotion.motivation) ?? null,
               sourceRepoId: task?.repositoryId ?? null,
               topicKey: promotion.topicKey ?? null,
               supersedesEntryId,

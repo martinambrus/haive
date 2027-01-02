@@ -56,7 +56,7 @@ export interface PromptDefect {
 
 /** Hard cap on candidates surfaced to one triage form. A run that reports more
  *  than this many distinct instruction defects is reporting noise, not lessons. */
-const MAX_DEFECTS = 20;
+export const MAX_DEFECTS = 20;
 
 /** Longest guidance line kept. A defect worth appending to a prompt forever states
  *  one thing; anything longer is the agent re-narrating the task. Truncated rather

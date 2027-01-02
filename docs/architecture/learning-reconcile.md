@@ -200,9 +200,11 @@ The existing human knowledge diff shows origin task/date in the step-11 preview 
 file at the 11b commit gate. Raw file downloads and Editor/Terminal retain the record. An
 agent opening the raw file also sees the footer; provenance is absent from listed and
 retrieved text, not from raw-file reads. There is no separate learning management UI/API to
-extend. Retrieval and the playground keep showing learning content only. Prompt, form,
-admission rules, reconciliation decisions, event counts and apply output retain their
-contracts.
+extend. Retrieval and the playground keep showing learning content only. Step 11 accepts optional
+`sources` labels from the checkpointed prompt for each proposal and returns explicit
+`defectLinks` for 11e to match by fingerprint and reporting invocation. The labels stay
+outside operation hashes, and the form, admission rules, reconciliation decisions and
+event counts retain their contracts.
 
 Learnings remain repository markdown, not database rows. Commit/push/merge,
 clone/import/export, legacy relocation and reset carry or remove the whole file, including

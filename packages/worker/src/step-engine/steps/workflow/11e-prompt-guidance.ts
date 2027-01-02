@@ -1,3 +1,5 @@
+import { collectReports, type ReportRef } from './_defect-reports.js';
+import { guidanceMotivations } from './_learning-motivation.js';
 import { loadRoleTaskPin } from '../../role-task-pin.js';
 import { and, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import { schema } from '@haive/database';
@@ -110,6 +112,7 @@ async function collectDefects(ctx: StepContext, task: GuidanceTaskPin): Promise<
     .where(
       and(
         eq(schema.cliInvocations.taskId, ctx.taskId),
+        eq(schema.taskSteps.taskId, ctx.taskId),
         // Only a coarse marker filter: the case-insensitive parser still owns validity.
         ilike(schema.cliInvocations.rawOutput, '%PROMPT-DEFECT%'),
       ),
@@ -118,46 +121,6 @@ async function collectDefects(ctx: StepContext, task: GuidanceTaskPin): Promise<
     rows.map((r) => ({ stepId: r.stepId, raw: r.raw ?? '' })),
     task,
   );
-}
-
-interface ReportRef {
-  invocationId: string;
-  stepId: string;
-  createdAt: Date;
-}
-
-/** The NEWEST invocation of this task whose output reports each fingerprint. Reads marker-bearing
- *  invocations, superseded ones included, exactly as `collectDefects` does. */
-async function collectReports(
-  ctx: StepContext,
-  task: GuidanceTaskPin,
-): Promise<Map<string, ReportRef>> {
-  const rows = await ctx.db
-    .select({
-      id: schema.cliInvocations.id,
-      createdAt: schema.cliInvocations.createdAt,
-      stepId: schema.taskSteps.stepId,
-      raw: schema.cliInvocations.rawOutput,
-    })
-    .from(schema.cliInvocations)
-    .innerJoin(schema.taskSteps, eq(schema.cliInvocations.taskStepId, schema.taskSteps.id))
-    .where(
-      and(
-        eq(schema.cliInvocations.taskId, ctx.taskId),
-        // Only a coarse marker filter: the case-insensitive parser still owns validity.
-        ilike(schema.cliInvocations.rawOutput, '%PROMPT-DEFECT%'),
-      ),
-    )
-    // Order in SQL: JS Dates truncate microseconds and can choose an older report.
-    .orderBy(desc(schema.cliInvocations.createdAt), desc(schema.cliInvocations.id));
-  const newest = new Map<string, ReportRef>();
-  for (const r of rows) {
-    for (const d of parsePromptDefects([{ stepId: r.stepId, raw: r.raw ?? '' }], task)) {
-      if (!newest.has(d.fingerprint))
-        newest.set(d.fingerprint, { invocationId: r.id, stepId: r.stepId, createdAt: r.createdAt });
-    }
-  }
-  return newest;
 }
 
 /** Active stored rows of one fingerprint this repo can see, in the order injection would show
@@ -502,6 +465,10 @@ export const promptGuidanceStep = {
     const reports = d.candidates.some((c) => c.disposition === 'active')
       ? await collectReports(ctx, await loadRoleTaskPin(ctx.db, ctx.taskId))
       : new Map<string, ReportRef>();
+    const approved = d.candidates.some(
+      (c) => c.disposition === 'new' && (keep.has(c.id) || globalIds.has(c.id)),
+    );
+    const motivations = approved ? await guidanceMotivations(ctx, reports) : undefined;
 
     for (const c of d.candidates) {
       // Display-only class: the task text is 03b/05's business, not this table's.
@@ -596,6 +563,7 @@ export const promptGuidanceStep = {
           cause: c.cause,
           guidance,
           status: 'active',
+          motivation: motivations?.get(c.fingerprint) ?? null,
           fingerprint: c.fingerprint,
           occurrences: 1,
           sourceTaskId: ctx.taskId,

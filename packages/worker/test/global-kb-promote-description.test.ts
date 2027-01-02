@@ -87,6 +87,16 @@ describe('promoteToGlobalKbDraft and the description', () => {
     log.info.mockReset();
   });
 
+  it('stores only incident identifiers on a new draft without changing its body', async () => {
+    const { db, stored } = setup();
+    const motivation = { findingId: TASK, url: 'private' };
+    await promoteToGlobalKbDraft(db, { ...promotion, motivation }, log);
+    await promoteToGlobalKbDraft(db, promotion, log);
+    expect(stored()[0]!.body).toBe(stored()[1]!.body);
+    expect(stored()[1]!.motivation).toBeNull();
+    expect(stored()[0]!.motivation).toEqual({ findingId: TASK });
+  });
+
   it('stores it as one capped line', async () => {
     const { db, stored } = setup();
     await promoteToGlobalKbDraft(
@@ -260,16 +270,24 @@ describe('promoteToGlobalKbDraft and the description', () => {
     });
 
     it('still skips an identical body whose entry already has a description', async () => {
-      const { db, stored } = setupLinkable([live({ description: 'Entry one-liner.' })]);
+      const { db, stored } = setupLinkable([
+        live({ description: 'Entry one-liner.', motivation: { findingId: ENTRY } }),
+      ]);
 
       const out = await promoteToGlobalKbDraft(
         db,
-        { ...promotion, topicKey: TOPIC, description: 'Mock at the boundary.' },
+        {
+          ...promotion,
+          topicKey: TOPIC,
+          motivation: { findingId: TASK },
+          description: 'Mock at the boundary.',
+        },
         log,
       );
 
       expect(out).toEqual({ id: ENTRY, deduped: true, supersedesEntryId: null });
       expect(stored()).toHaveLength(1);
+      expect(stored()[0]!.motivation).toEqual({ findingId: ENTRY });
     });
 
     it('carries the description of the entry an embedding match replaces', async () => {

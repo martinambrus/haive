@@ -995,3 +995,175 @@ it('quotes a bounded list of earlier outcomes for this owner and repository only
     flag.mockRestore();
   }
 });
+
+it('resolves explicit links after a checkpoint restart without moving them across dropped proposals or edits', async () => {
+  const { ctx, args } = setup();
+  const gateRejectionEventId = '01000000-0000-4000-8000-000000000001';
+  const invocationId = '02000000-0000-4000-8000-000000000002';
+  const findingId = '03000000-0000-4000-8000-000000000003';
+  const { renderTaskHistoryDigest } = await import('./_task-history-digest.js');
+  const { findingFingerprint } = await import('./_review-findings.js');
+  const { parsePromptDefects } = await import('./_prompt-defect.js');
+  const makeDigest = (taskId: string) =>
+    renderTaskHistoryDigest(
+      [
+        {
+          id: 'step',
+          stepId: '07b-phase-4-validate',
+          round: 0,
+          output: { issues: [{ description: 'bug', file: 'a.ts:1' }] },
+        },
+      ],
+      [{ id: gateRejectionEventId, eventType: 'spec.rejected', payload: { feedback: 'too much' } }],
+      {},
+      {
+        taskId,
+        findings: [
+          {
+            id: findingId,
+            taskId,
+            taskStepId: 'step',
+            round: 0,
+            fingerprint: findingFingerprint('validator', 'a.ts', 'bug'),
+            disposition: 'open',
+          },
+        ],
+      },
+    );
+  const report = {
+    stepId: '08c-code-review',
+    raw: '## PROMPT-DEFECT\n- DEFECT: missing_context | Name the runtime | private.ts:4',
+  };
+  const defect = parsePromptDefects([report], {})[0]!;
+  Object.assign(ctx.db.query, { tasks: { findFirst: async () => ({}) } });
+  Object.assign(ctx.db, {
+    select: () => ({
+      from: () => ({
+        innerJoin: () => ({
+          where: () => ({ orderBy: async () => [{ ...report, id: invocationId }] }),
+        }),
+      }),
+    }),
+  });
+  const flag = vi.spyOn(configService, 'getBoolean').mockResolvedValue(true);
+  const p7 = vi.spyOn(configService, 'getFresh').mockResolvedValue('false');
+  const llm = phase8LearningStep.llm!;
+  args.detected.historyDigest = makeDigest(ctx.taskId);
+  args.detected.kbSyncSkipped = 'root';
+  try {
+    await llm.prepare!({ ctx, detected: args.detected, formValues: {} });
+    const prompt = llm.buildPrompt({ detected: args.detected, formValues: {} });
+    const label = (kind: string, text = prompt) =>
+      [...text.matchAll(/\[([FGD][0-9a-f]+)\]/g)].find((m) => m[1]!.startsWith(kind))?.[1];
+    const gate = label('G'),
+      finding = label('F'),
+      defectLabel = label('D');
+    expect(gate && finding && defectLabel).toBeTruthy();
+    expect(prompt).toContain('Name the runtime');
+    expect(prompt).not.toContain('private.ts:4');
+    expect(prompt).toContain('defectLinks');
+    expect(prompt).not.toContain(invocationId);
+    expect(JSON.stringify(args.detected)).not.toContain('Name the runtime');
+    args.detected = JSON.parse(JSON.stringify(args.detected));
+    const proposals = raw();
+    args.llmOutput = JSON.stringify({
+      ...proposals,
+      entries: [
+        null,
+        entry('no', { body: 'uncited', sources: [gate] }),
+        { op: 'delete', targetId: 'missing' },
+        entry('edited', { sources: ['__proto__', findingId, {}, gate] }),
+        entry('old', { op: 'update', targetId: 'old', sources: [finding] }),
+        entry('fresh', {
+          sources: [label('G', makeDigest('other').text)],
+          motivation: { findingId },
+        }),
+      ],
+      investigation: { ...proposals.investigation, scope: 'global', sources: [gate] },
+      globalCandidates: [null, { ...proposals.globalCandidates[0], sources: [finding] }],
+      defectLinks: [
+        { defect: 'constructor', sources: [gate] },
+        { defect: defectLabel, sources: [finding, 'bogus'] },
+      ],
+    });
+    const result = await phase8LearningStep.apply(ctx, args);
+    expect(result.entries.map((e) => e.id)).toEqual(['missing', 'edited', 'old', 'fresh']);
+    expect(JSON.stringify(result.entries)).not.toContain('sources');
+    expect(result.defectLinks).toEqual([
+      { fingerprint: defect.fingerprint, invocationId, motivation: { findingId } },
+    ]);
+    const read = (id: string) =>
+      parseLearningRecord(io.files.get(dir + '/' + id + '.md')!).provenance;
+    expect(read('edited').origin).toMatchObject({ motivation: { gateRejectionEventId } });
+    expect(read('old').updates[0]?.motivation).toEqual({ findingId });
+    expect(read('fresh').origin).not.toHaveProperty('motivation');
+    expect(
+      io.promote.mock.calls.map(
+        (call) => (call as unknown as [unknown, { motivation: unknown }])[1].motivation,
+      ),
+    ).toEqual([{ gateRejectionEventId }, { findingId }]);
+    const saved = io.files.get(dir + '/edited.md');
+    args.llmOutput = (args.llmOutput as string).replaceAll(gate!, finding!);
+    await phase8LearningStep.apply(ctx, args);
+    expect(io.files.get(dir + '/edited.md')).toBe(saved);
+    expect(io.files.has(dir + '/edited-2.md')).toBe(false);
+    flag.mockResolvedValue(false);
+    await llm.prepare!({ ctx, detected: args.detected, formValues: {} });
+    expect(llm.buildPrompt({ detected: args.detected, formValues: {} })).not.toContain(
+      'Name the runtime',
+    );
+    expect((await phase8LearningStep.apply(ctx, args)).defectLinks).toBeUndefined();
+  } finally {
+    flag.mockRestore();
+    p7.mockRestore();
+  }
+});
+
+it('uses only the P7 event shown at prepare after restart and ignores a legacy park', async () => {
+  const { ctx, args } = setup();
+  const id = '00000000-0000-8000-a000-000000000009';
+  const flag = vi.spyOn(configService, 'getFresh').mockResolvedValue('true');
+  const guidance = vi.spyOn(configService, 'getBoolean').mockResolvedValue(false);
+  const query = vi.fn(async (sql: string, params: unknown[]) => {
+    if (sql.includes('distinct on'))
+      return {
+        rows: [['earlier', 'Private title', 'outcome.closed_unmerged', '2026-10-12 09:00:00', id]],
+      };
+    return {
+      rows: params.includes(id)
+        ? [[id, 'earlier', 'outcome.closed_unmerged', { prNumber: '71' }]]
+        : [],
+    };
+  });
+  const sqlDb = drizzle(query);
+  Object.assign(ctx.db, {
+    selectDistinctOn: sqlDb.selectDistinctOn.bind(sqlDb),
+    select: sqlDb.select.bind(sqlDb),
+  });
+  args.detected.kbSyncSkipped = 'root';
+  try {
+    const llm = phase8LearningStep.llm!;
+    const legacy = structuredClone(args.detected);
+    await llm.prepare!({ ctx, detected: args.detected, formValues: {} });
+    const prompt = llm.buildPrompt({ detected: args.detected, formValues: {} });
+    const label = prompt.match(/\[(P[0-9a-f]+)\]/)?.[1];
+    expect(label).toBeTruthy();
+    expect(JSON.stringify(args.detected)).not.toContain('Private title');
+    args.detected = JSON.parse(JSON.stringify(args.detected));
+    args.llmOutput = { entries: [entry('pr', { sources: [label] })] };
+    await phase8LearningStep.apply(ctx, args);
+    expect(parseLearningRecord(io.files.get(dir + '/pr.md')!).provenance.origin).toMatchObject({
+      motivation: { prEventId: id, prNumber: '71' },
+    });
+    args.detected = legacy;
+    args.llmOutput = { entries: [entry('legacy', { sources: [label] })] };
+    await phase8LearningStep.apply(ctx, args);
+    expect(
+      parseLearningRecord(io.files.get(dir + '/legacy.md')!).provenance.origin,
+    ).not.toHaveProperty('motivation');
+    expect(query.mock.calls.filter(([sql]) => sql.includes('distinct on'))).toHaveLength(1);
+  } finally {
+    flag.mockRestore();
+    guidance.mockRestore();
+  }
+});

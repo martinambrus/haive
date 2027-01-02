@@ -138,3 +138,57 @@ describe('active guidance form counts', () => {
     expect(copy).not.toContain('re-raised after it was in this task');
   });
 });
+
+it('requires a current reporting invocation and fingerprint and keeps motivation out of conflicts and tombstones', async () => {
+  const [candidate] = filterCandidates(defects(AMBIGUITY), [], {});
+  const invocationId = '00000000-0000-4000-8000-000000000001';
+  const findingId = '00000000-0000-4000-8000-000000000002';
+  const link = {
+    invocationId,
+    fingerprint: candidate!.fingerprint,
+    motivation: { findingId, title: 'private' },
+  };
+  const detected = { candidates: [candidate!], projectName: null, stackFacets: {} };
+  const run = async (patch: Partial<typeof link>, keep = true) => {
+    let inserted: Record<string, unknown> = {},
+      update: Record<string, unknown> = {};
+    const output = { defectLinks: [{ ...link, ...patch }] };
+    const previous = { output, status: 'done', stepId: '11-phase-8-learning' };
+    const report = {
+      stepId: '08c-code-review',
+      raw: '## PROMPT-DEFECT\n' + AMBIGUITY,
+      id: invocationId,
+    };
+    const reports = { orderBy: async () => [report] };
+    const db = {
+      query: { tasks: { findFirst: async () => ({ repositoryId: 'repo' }) } },
+      select: () => ({
+        from: () => ({
+          where: () => ({ orderBy: () => ({ limit: async () => [previous] }) }),
+          innerJoin: () => ({ where: () => reports }),
+        }),
+      }),
+      insert: () => ({
+        values: (row: Record<string, unknown>) => {
+          inserted = row;
+          return {
+            onConflictDoNothing: async () => {},
+            onConflictDoUpdate: async ({ set }: { set: Record<string, unknown> }) => {
+              update = set;
+            },
+          };
+        },
+      }),
+    };
+    await promptGuidanceStep.apply(
+      { db, taskId: 'task', logger: { info() {}, warn() {} } } as never,
+      { detected, formValues: { keep: keep ? [candidate!.id] : [] } } as never,
+    );
+    expect(update).not.toHaveProperty('motivation');
+    return inserted;
+  };
+  expect((await run({})).motivation).toEqual({ findingId });
+  expect((await run({ invocationId: findingId })).motivation).toBeNull();
+  expect((await run({ fingerprint: 'other' })).motivation).toBeNull();
+  expect((await run({}, false)).motivation ?? null).toBeNull();
+});
