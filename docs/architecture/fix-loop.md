@@ -571,6 +571,15 @@ as `failed` only when its summary reports a failed test. An empty or unconfirmed
 is `inconclusive` too. Gate 2 shows the reason, and the original failure still goes
 through normal repair and counts against the fix budget.
 
+The worker returns `inconclusive` when it cannot confirm the run or its filter. Skipped
+Vitest tests leave the totals short, just as an early stop can. With Playwright behind
+pnpm links, the safe file reader refuses to follow the links to check the installed
+version. DDEV keeps only the last 8,000 characters, so longer output can lose the Vitest
+version banner. PHPUnit errors exit 2, outside the accepted assertion failure exit of 1.
+Test order and shared state are a blind spot. Rerunning only the failures leaves out
+earlier tests that may have set up the failure. A pass in isolation can therefore be
+labelled `flaky` even though the cause remains inconclusive.
+
 The step stores `testReruns` with the classification and, for an attempted rerun, IDs,
 elapsed milliseconds and both output excerpts. Gate 2 shows evidence from the latest
 12 completed 08 and 08b rows of the selected producers, including earlier rounds.
@@ -580,7 +589,8 @@ flaky names, 80 characters each, fenced as repository data. The worker reads the
 
 Fixers must report an unresolved cause with evidence and never hide failures with skips,
 fixed waits, retries or repeated runs. A deletion requires a written reason. Gate 2 shows
-it in the tester notes from every completed 08b round or the fix attempt's change description.
+it in the tester notes or the fix attempt's change description. Across completed 08b rounds,
+the gate keeps the newest whole notes within 6,000 characters and counts those omitted.
 
 ## Test edits during a repair
 
