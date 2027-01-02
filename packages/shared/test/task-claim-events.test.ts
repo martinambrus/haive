@@ -50,7 +50,7 @@ const delivery = {
   settledAt: time,
   reason: 'no_evidence',
 } satisfies typeof schema.taskClaimEventDeliveries.$inferSelect;
-const matches = { paths: ['src/order.ts'], components: ['Orders'] };
+const matches = { matchesIncomplete: false, paths: ['src/order.ts'], components: ['Orders'] };
 const foreign = { ...viewer, userId: 'other-owner' };
 
 describe('claim event projection', () => {
@@ -61,11 +61,50 @@ describe('claim event projection', () => {
       task: { id: source.id, title: source.title },
       summary: event.summary,
     });
-    const scrubbed = { ...event, summary: null, summaryScrubbedAt: time };
-    expect(projectTaskClaimEvent(scrubbed, delivery, source, viewer)).toStrictEqual({
+  });
+
+  it('leaves an absent summary unmarked for the owner', () => {
+    expect(
+      projectTaskClaimEvent({ ...event, summary: null }, delivery, source, viewer),
+    ).toStrictEqual({
       ...matches,
       kind: 'contract_change',
       task: { id: source.id, title: source.title },
+    });
+  });
+
+  it.each([null, event.summary])(
+    'marks a scrubbed summary and hides any residual text (%s)',
+    (summary) => {
+      const scrubbed = { ...event, summary, summaryScrubbedAt: time };
+      expect(projectTaskClaimEvent(scrubbed, delivery, source, viewer)).toStrictEqual({
+        ...matches,
+        kind: 'contract_change',
+        task: { id: source.id, title: source.title },
+        summaryScrubbed: true,
+      });
+    },
+  );
+
+  it.each([null, event.summary])(
+    'shows the source of a system fact to its owner without a summary (%s)',
+    (summary) => {
+      const fact = { ...event, kind: 'made' as const, announceKind: null, summary };
+      expect(projectTaskClaimEvent(fact, delivery, source, viewer)).toStrictEqual({
+        ...matches,
+        kind: 'made',
+        task: { id: source.id, title: source.title },
+      });
+    },
+  );
+
+  it('flags a path cut to the cap across users without revealing summary expiry', () => {
+    const scrubbed = { ...event, summary: null, summaryScrubbedAt: time };
+    const limited = { ...delivery, matchedPaths: ['z.ts', ...matches.paths] };
+    expect(projectTaskClaimEvent(scrubbed, limited, source, foreign, 1)).toStrictEqual({
+      ...matches,
+      kind: 'contract_change',
+      matchesIncomplete: true,
     });
   });
 
@@ -137,6 +176,14 @@ describe('claim event projection', () => {
     ).toBeNull();
   });
 
+  it.each([{ matchedPaths: ['../escape'] }, { componentNames: [componentId] }])(
+    'flags a rejected match even below the cap (%j)',
+    (invalid) => {
+      const row = { ...delivery, ...invalid };
+      expect(projectTaskClaimEvent(event, row, source, foreign)?.matchesIncomplete).toBe(true);
+    },
+  );
+
   it('drops malformed JSON entries and component ids and bounds matched paths again', () => {
     const malformed = {
       ...delivery,
@@ -151,6 +198,7 @@ describe('claim event projection', () => {
     };
     expect(projectTaskClaimEvent(event, malformed, source, foreign, 1)).toStrictEqual({
       kind: 'contract_change',
+      matchesIncomplete: true,
       paths: ['a.ts'],
       components: ['Orders'],
     });

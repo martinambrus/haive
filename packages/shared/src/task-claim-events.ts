@@ -14,8 +14,10 @@ export interface TaskClaimEventView {
   kind: Exclude<Event['kind'], 'announce'> | NonNullable<Event['announceKind']>;
   paths: string[];
   components: string[];
+  matchesIncomplete: boolean;
   task?: TaskClaimView['task'];
   summary?: string;
+  summaryScrubbed?: true;
 }
 
 /** The caller supplies the current source and authenticated viewer from one snapshot.
@@ -64,14 +66,23 @@ export function projectTaskClaimEvent(
   }
 
   // JSON arrays can contain objects even when the column's TypeScript type says string[].
-  const paths = delivery.matchedPaths.filter((path) => typeof path === 'string');
-  const components = delivery.componentNames.filter(
-    (name) => typeof name === 'string' && !CLAIM_COMPONENT_ID.test(canonicalUuid(name.trim())),
-  );
+  const matchedPaths = new Set(delivery.matchedPaths);
+  const componentNames = new Set(delivery.componentNames);
+  const paths = boundClaimPaths(
+    [...matchedPaths].filter((path) => typeof path === 'string'),
+    maxFiles,
+  ).files;
+  const components = [...componentNames]
+    .filter(
+      (name) => typeof name === 'string' && !CLAIM_COMPONENT_ID.test(canonicalUuid(name.trim())),
+    )
+    .sort();
   const view: TaskClaimEventView = {
     kind,
-    paths: boundClaimPaths(paths, maxFiles).files,
-    components: [...new Set(components)].sort(),
+    paths,
+    components,
+    // Compare distinct matches so filtering and truncation count, but duplicates do not.
+    matchesIncomplete: paths.length < matchedPaths.size || components.length < componentNames.size,
   };
 
   // Equality today alone would reveal the previous owner's text after a joint transfer.
@@ -82,12 +93,11 @@ export function projectTaskClaimEvent(
     viewer.userId === event.sourceUserId
   ) {
     if (typeof source.title === 'string') view.task = { id: source.id, title: source.title };
-    if (
-      event.kind === 'announce' &&
-      event.summaryScrubbedAt === null &&
-      typeof event.summary === 'string'
-    )
-      view.summary = event.summary;
+    if (event.kind === 'announce') {
+      if (event.summaryScrubbedAt === null) {
+        if (typeof event.summary === 'string') view.summary = event.summary;
+      } else view.summaryScrubbed = true;
+    }
   }
   return view;
 }
