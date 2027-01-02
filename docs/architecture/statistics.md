@@ -635,8 +635,9 @@ unknown is never zero. `writers` retains each started code-writing invocation, i
 passes whose edits can survive retries. Before enqueue, `invocation.purpose` events record structural
 purpose, invocation/step ids, generation, round, issue id, provider id and CLI name. The delivery
 snapshot adds served identity and its source/match provenance, preserving provider identity after
-deletion. Validators, testers, reviewers, advisors, replanners and recaps are excluded by structural
-roles or dispatch capabilities. Missing purpose and old untyped v2 writer records remain unclassified;
+deletion. Validators, testers, reviewers, advisors, DAG and release-revisit replanners, recaps and
+base-sync fixers are excluded by structural roles or dispatch capabilities. Integration merge fixers
+are authors; release-revisit purpose is recorded after its reservation transaction commits. Missing purpose and old untyped v2 writer records remain unclassified;
 a null served identity is not recorded, never replaced with requested or billed identity. One known
 CLI × served-model pair is pure; multiple pairs are mixed. Neither case splits delivered units
 among authors. `outerFixRounds` counts `fix_loop.started` events through capture, including legitimate
