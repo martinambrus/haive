@@ -39,6 +39,8 @@ import { requireUsableGit } from '../../../repo/git-workspace.js';
 import { putBackProjections, warnStep } from '../../../project-state/branch-revert.js';
 
 const MANUAL_CREDENTIAL_VALUE = '';
+const UNLINKED_PUSH =
+  'This task is no longer linked to a repository, so Haive cannot check where a push would go.';
 
 type PushOrigin = Awaited<ReturnType<typeof getOriginIdentities>>;
 class AddedOriginMismatch extends Error {}
@@ -278,6 +280,12 @@ interface PushGateDetect extends PushOriginSnapshot {
   baseBranch?: string | null;
 }
 
+function pushUnavailable(detected: PushGateDetect) {
+  return (
+    detected.originError ?? (detected.hasOrigin && !detected.repositoryId ? UNLINKED_PUSH : null)
+  );
+}
+
 interface PushGateApply {
   pushed: boolean;
   remote: string | null;
@@ -433,16 +441,18 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
       };
     }
 
-    if (detected.originError) {
+    const reason = pushUnavailable(detected);
+    if (reason) {
       return {
         title: 'Gate 4: Push',
         description: descriptionLines.join('\n'),
         fields: [
+          ...pushOriginNote(detected, false),
           {
             type: 'note',
             id: 'originError',
             label: 'Push unavailable',
-            body: detected.originError,
+            body: reason,
             variant: 'warning',
           },
         ],
@@ -456,7 +466,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         title: 'Gate 4: Push',
         description: descriptionLines.join('\n'),
         fields: [
-          ...pushOriginNote(detected, detected.repositoryId !== null),
+          ...pushOriginNote(detected),
           {
             type: 'checkbox',
             id: 'push',
@@ -560,13 +570,14 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     };
     const detected = args.detected;
 
-    if (detected.originError) {
-      if (values.push || detected.presetPushRequested) throw new Error(detected.originError);
+    const reason = pushUnavailable(detected);
+    if (reason) {
+      if (values.push || detected.presetPushRequested) throw new Error(reason);
       return {
         pushed: false,
         remote: null,
         branch: detected.branch,
-        message: detected.originError,
+        message: reason,
       };
     }
     if (!values.push) {
@@ -585,8 +596,9 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
     // (no embedded token); we persist that, never the credentialed URL.
     const liveOrigin = await readPushOrigin(workspace);
     const hasOrigin = liveOrigin !== null;
+    if (hasOrigin && !detected.repositoryId) throw new Error(UNLINKED_PUSH);
     // A newly configured origin cannot supply the address the person approved.
-    const useFormRemote = !hasOrigin || (detected.repositoryId !== null && !detected.hasOrigin);
+    const useFormRemote = !hasOrigin || !detected.hasOrigin;
     let remoteUrl = liveOrigin?.identities[0] ?? null;
     if (useFormRemote) {
       const suppliedUrl = (
@@ -637,7 +649,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
             ? 'Push skipped: use Change remote on the Repositories page (/repos) to change the saved remote or credential, then retry this step.'
             : PUSH_MISMATCH,
         );
-    } else if (!hasOrigin) {
+    } else {
       if (credentialId) await buildCredentialHelper(ctx.db, credentialId, ctx.userId, remoteUrl);
       await ensureOrigin(workspace, remoteUrl!);
     }
@@ -649,9 +661,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
 
     const setUpstream = hasOrigin ? values.setUpstream !== false : true;
     await pushBranch({
-      // Without a repository row we can bind a newly supplied URL, but cannot
-      // treat an existing origin as its own approval.
-      approvedOrigin: detected.repositoryId || !hasOrigin ? gitRemoteIdentity(remoteUrl!) : null,
+      approvedOrigin: gitRemoteIdentity(remoteUrl!),
       cwd: workspace,
       branch,
       setUpstream,

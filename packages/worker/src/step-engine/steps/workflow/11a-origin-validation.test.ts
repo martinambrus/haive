@@ -22,7 +22,7 @@ const detected = {
   branch: 'main',
   hasOrigin: false,
   originUrl: null,
-  repositoryId: null,
+  repositoryId: null as string | null,
   boundCredentialId: null,
   credentials: [],
   recentCommits: '',
@@ -56,18 +56,20 @@ describe('11a apply reads the current origin and validates a typed URL', () => {
     expect(h.ensureOrigin).not.toHaveBeenCalled();
     expect(h.pushBranch).not.toHaveBeenCalled();
   });
-  it('uses an origin added since detect without demanding another URL', async () => {
+  it('refuses an origin added since detect when there is no repository', async () => {
     const url = `https://x${randomBytes(8).toString('hex')}.test/${randomBytes(8).toString('hex')}`;
     h.getOriginIdentities.mockResolvedValue({ identities: [url], withheld: false });
-    await apply(detected, { push: true });
+    await expect(apply(detected, { push: true })).rejects.toThrow(
+      'no longer linked to a repository',
+    );
     expect(h.getOriginIdentities).toHaveBeenCalledWith('/workspace', expect.any(AbortSignal));
     expect(h.ensureOrigin).not.toHaveBeenCalled();
-    expect(h.pushBranch).toHaveBeenCalled();
+    expect(h.pushBranch).not.toHaveBeenCalled();
   });
   it('requires a URL if the origin disappeared since detect', async () => {
-    await expect(apply({ ...detected, hasOrigin: true }, { push: true })).rejects.toThrow(
-      /URL is required/,
-    );
+    await expect(
+      apply({ ...detected, repositoryId: 'repo', hasOrigin: true }, { push: true }),
+    ).rejects.toThrow(/URL is required/);
     expect(h.pushBranch).not.toHaveBeenCalled();
   });
 });
@@ -84,7 +86,13 @@ it('keeps the saved fallback usable when a typed copy requires encoding', async 
 it('explains that a withheld checkout origin cannot be saved', () => {
   const form = gate4PushStep.form!(
     ctx,
-    { ...detected, hasOrigin: true, originWithheld: true, savedRemoteUrl: null },
+    {
+      ...detected,
+      repositoryId: 'repo',
+      hasOrigin: true,
+      originWithheld: true,
+      savedRemoteUrl: null,
+    },
     undefined,
   );
   const text = JSON.stringify(form);
@@ -112,14 +120,10 @@ describe('requested push refusals fail while declined pushes still complete', ()
   it.each([new OriginUrlError('git://example.test/repo.git'), new Error('push rejected')])(
     'rejects a push transport refusal: %s',
     async (error) => {
-      h.getOriginIdentities.mockResolvedValue({
-        identities: ['https://example.test/repo.git'],
-        withheld: false,
-      });
       h.pushBranch.mockRejectedValueOnce(error);
-      await expect(apply({ ...detected, hasOrigin: true }, { push: true })).rejects.toThrow(
-        error.message,
-      );
+      await expect(
+        apply(detected, { push: true, remoteUrl: 'https://example.test/repo.git' }),
+      ).rejects.toThrow(error.message);
       expect(h.pushBranch).toHaveBeenCalledOnce();
     },
   );

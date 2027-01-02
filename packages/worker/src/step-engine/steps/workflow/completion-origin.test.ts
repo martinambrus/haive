@@ -10,6 +10,7 @@ import type { StepContext } from '../../step-definition.js';
 import * as gitExec from '../../../repo/git-exec.js';
 import { OriginUrlError } from '../../../repo/git-push.js';
 import * as gitPush from '../../../repo/git-push.js';
+import { putBackProjections } from '../../../project-state/branch-revert.js';
 import { gate4PushStep } from './11a-gate-4-push.js';
 import { worktreeCleanupStep } from './12-worktree-cleanup.js';
 import { onboardingPushStep } from '../onboarding/13-onboarding-push.js';
@@ -18,7 +19,7 @@ vi.mock('../../../project-state/branch-revert.js', async (original) => ({
   ...(await original<typeof import('../../../project-state/branch-revert.js')>()),
   listBranchProjectionEdits: async () => [],
   projectionRevertNotes: async () => [],
-  putBackProjections: async () => [],
+  putBackProjections: vi.fn(async () => []),
   warnStep: async () => undefined,
 }));
 
@@ -253,14 +254,23 @@ it('refuses an existing origin when the task lost its repository', async () => {
   Object.assign(ctx.db.query, { users: { findFirst: async () => ({ role: 'admin' }) } });
   const detected = await gate4PushStep.detect!(ctx);
   expect(detected).toMatchObject({ repositoryId: null, hasOrigin: true });
-  await expect(
-    gate4PushStep.apply(ctx, {
-      detected,
-      formValues: { push: true },
-      iteration: 0,
-      previousIterations: [],
-      llmOutput: undefined,
-    }),
-  ).rejects.toThrow('Push skipped because the origin');
+  const reason =
+    'This task is no longer linked to a repository, so Haive cannot check where a push would go.';
+  const form = await gate4PushStep.form!(ctx, detected);
+  expect.soft(form!.fields).toContainEqual(expect.objectContaining({ type: 'note', body: reason }));
+  expect.soft(form!.fields.some((field) => field.id === 'push')).toBe(false);
+  vi.mocked(putBackProjections).mockClear();
+  await expect
+    .soft(
+      gate4PushStep.apply(ctx, {
+        detected: { ...detected, baseBranch: 'main' },
+        formValues: { push: true },
+        iteration: 0,
+        previousIterations: [],
+        llmOutput: undefined,
+      }),
+    )
+    .rejects.toThrow(reason);
+  expect(putBackProjections).not.toHaveBeenCalled();
   expect((await git(bare, 'for-each-ref')).stdout).toBe('');
 });
