@@ -127,3 +127,13 @@ it.each([
   });
   expect(document.body.textContent?.replace(/\s+/g, ' ')).toContain(copy);
 });
+
+it('refuses a quoted blank secret before creating a provider', async () => {
+  await mount();
+  fireEvent.change(document.querySelector('#secrets')!, { target: { value: 'NAME="  "' } });
+  await submit();
+  expect(h.post).not.toHaveBeenCalled();
+  expect(h.patch).not.toHaveBeenCalled();
+  expect(h.delete).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain('Secret needs a non-blank value');
+});

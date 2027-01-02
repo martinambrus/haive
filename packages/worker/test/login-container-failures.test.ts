@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 const h = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }));
 vi.mock('@haive/shared', async (original) => ({
@@ -32,22 +33,27 @@ async function attempt(createError?: Error, cleanupError?: Error) {
       }),
     }),
   };
+  const value = randomBytes(12).toString('hex');
+  const create = vi.fn(async (opts: { Env?: string[]; Cmd?: string[] }) => {
+    expect(opts.Env).toContain(`FOO=${value}`);
+    expect(opts.Cmd).toEqual(['codex', 'login']);
+    if (createError) throw createError;
+    return {
+      id: 'container',
+      remove: async () => {
+        if (cleanupError) throw cleanupError;
+      },
+    };
+  });
   const error = await createSandboxLoginContainer(db as never, {
     provider: provider as never,
-    commandSpec: { command: 'codex', args: ['login'], env: {} },
+    commandSpec: { command: 'codex', args: ['login'], env: { FOO: value } },
     imageTag: 'fixture',
     docker: {
-      createContainer: async () => {
-        if (createError) throw createError;
-        return {
-          id: 'container',
-          remove: async () => {
-            if (cleanupError) throw cleanupError;
-          },
-        };
-      },
+      createContainer: create,
     } as never,
   }).catch((err: unknown) => err);
+  expect(create).toHaveBeenCalledOnce();
   return { error, provider, insertError };
 }
 it('shows the daemon cause while keeping ambiguous creation discoverable', async () => {

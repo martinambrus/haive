@@ -185,3 +185,19 @@ describe('provider envVars and the worker-only usage grant name', () => {
     expect(parse({ CLAUDE_USAGE_OAUTH_NOTE: value, PLAIN: value }).success).toBe(true);
   });
 });
+
+it.each(['HTTPS_PROXY', 'https_proxy', 'DOCKER_HOST', 'GODEBUG', 'SSL_CERT_FILE', 'SSL_CERT_DIR'])(
+  'refuses docker client secret name %s in the shared schemas',
+  (secretName) => {
+    const value = randomBytes(12).toString('hex');
+    const manual = setCliProviderSecretRequestSchema.safeParse({ secretName, value });
+    expect(manual.success).toBe(false);
+    if (!manual.success) expect(manual.error.issues[0]!.message).toContain(secretName);
+    const patch = updateCliProviderRequestSchema.safeParse({ secrets: { [secretName]: value } });
+    expect(patch.success).toBe(false);
+    if (!patch.success) {
+      expect(patch.error.issues[0]!.path).toEqual(['secrets', secretName]);
+      expect(patch.error.issues[0]!.message).toContain('docker client reads');
+    }
+  },
+);

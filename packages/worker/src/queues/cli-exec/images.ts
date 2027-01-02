@@ -604,6 +604,7 @@ async function probeCliPathUnlocked(
           command: authSpec.command,
           args: authSpec.args,
           env: { ...authSpec.env, ...secrets },
+          privateEnvNames: Object.keys(secrets),
         },
         { timeoutMs: 25_000, startRefusal },
       );

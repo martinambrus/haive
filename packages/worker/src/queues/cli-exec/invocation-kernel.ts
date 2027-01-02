@@ -134,6 +134,7 @@ async function executeKernelBody(
     ...spec,
     args: mcpExtraArgs.length > 0 ? [...spec.args, ...mcpExtraArgs] : spec.args,
     env: { ...spec.env, ...secrets },
+    privateEnvNames: [...(spec.privateEnvNames ?? []), ...Object.keys(secrets)],
   };
   aliasSecretTokens(mergedSpec.env, secrets, spec.secretTokenAlias);
   // Global opt-in: when prompt-caching-1h is ON, ask the claude binary to use the

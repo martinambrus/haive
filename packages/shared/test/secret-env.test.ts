@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitSecretLikeEnv } from '../src/constants/secret-env.js';
+import { isDockerClientEnvName, splitSecretLikeEnv } from '../src/constants/secret-env.js';
 
 describe('splitSecretLikeEnv', () => {
   it.each(['KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'CREDENTIAL'])(
@@ -47,4 +47,28 @@ describe('splitSecretLikeEnv', () => {
       secrets: { ANTHROPIC_API_KEY: 'k' },
     });
   });
+});
+
+describe('docker client environment names', () => {
+  it.each([
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'https_proxy',
+    'NO_PROXY',
+    'ALL_PROXY',
+    'PATH',
+    'HOME',
+    'TMPDIR',
+    'SSH_AUTH_SOCK',
+    'DOCKER_HOST',
+    'XDG_CONFIG_HOME',
+    'LD_PRELOAD',
+    'GODEBUG',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+  ])('recognizes %s', (name) => expect(isDockerClientEnvName(name)).toBe(true));
+  it.each(['FOO', 'ANTHROPIC_API_KEY', 'MY_GODEBUG', 'MY_SSL_CERT_FILE'])(
+    'allows %s as a secret name',
+    (name) => expect(isDockerClientEnvName(name)).toBe(false),
+  );
 });

@@ -1228,7 +1228,7 @@ export function createSandboxSpawner(
         args: finalArgs,
         // appReach's CA vars go BEFORE spec.env so a provider that sets its own bundle wins.
         env: { ...NPM_CACHE_ENV, ...(appReach?.env ?? {}), ...geminiPolicy.env },
-        ...(geminiPolicy.privateEnvNames ? { privateEnvNames: geminiPolicy.privateEnvNames } : {}),
+        privateEnvNames: [...(spec.privateEnvNames ?? []), ...(geminiPolicy.privateEnvNames ?? [])],
         wrapperContent: wrapperContent ?? undefined,
         prelude: NPM_CACHE_SEED_PRELUDE + (forward ? forward.prefix : ''),
         // The adapter's config files and a prompt too large for argv (both grok), and

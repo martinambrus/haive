@@ -1445,3 +1445,52 @@ describe('an endpoint variable is never stored as a secret', () => {
     expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
   });
 });
+
+describe('docker client names cannot be stored as provider secrets', () => {
+  it.each([
+    'HTTPS_PROXY',
+    'https_proxy',
+    'DOCKER_HOST',
+    'GODEBUG',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+  ])('refuses %s on both manual secret writers', async (secretName) => {
+    for (const method of ['POST', 'PATCH']) {
+      const fake = setup(true);
+      const response = await send(
+        method,
+        `/${PROVIDER}${method === 'POST' ? '/secrets' : ''}`,
+        method === 'POST'
+          ? { secretName, value: SECRET_VALUE }
+          : { secrets: { [secretName]: SECRET_VALUE } },
+      );
+      expect(response.status).toBe(400);
+      const body = await response.text();
+      expect(body).toContain(secretName);
+      expect(body).toContain('docker client reads');
+      expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+    }
+  });
+  it.each(['POST', 'PATCH'])('refuses secret-like docker env names on %s', async (method) => {
+    const fake = setup(method === 'PATCH');
+    const response = await send(method, method === 'POST' ? '/' : `/${PROVIDER}`, {
+      ...(method === 'POST' ? { name: 'claude-code', label: 'p', authMode: 'api_key' } : {}),
+      envVars: { DOCKER_AUTH_TOKEN: SECRET_VALUE },
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).toContain('DOCKER_AUTH_TOKEN');
+    expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+  });
+  it.each(['POST', 'PATCH'])('stores an ordinary name through %s', async (method) => {
+    const fake = setup(true);
+    const response = await send(
+      method,
+      `/${PROVIDER}${method === 'POST' ? '/secrets' : ''}`,
+      method === 'POST'
+        ? { secretName: 'FOO', value: SECRET_VALUE }
+        : { secrets: { FOO: SECRET_VALUE } },
+    );
+    expect(response.status).toBe(method === 'POST' ? 201 : 200);
+    expect(secretValues(fake)).toEqual({ FOO: SECRET_VALUE });
+  });
+});

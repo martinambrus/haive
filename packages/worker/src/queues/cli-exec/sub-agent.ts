@@ -237,6 +237,7 @@ export async function executeSubAgentSequential(
             extraEnv: secrets,
             effortLevel: payload.effortLevel,
           });
+          spec.privateEnvNames = [...(spec.privateEnvNames ?? []), ...Object.keys(secrets)];
           if (prepared.stamp) spec.sandboxToolchain = prepared.stamp;
           return spec;
         },
