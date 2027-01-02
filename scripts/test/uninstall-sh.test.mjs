@@ -551,6 +551,8 @@ describe('the static uninstall.sh against the generated one', () => {
             HAIVE_INSTALL_ID: 'foreign',
             COMPOSE_PROJECT_NAME: 'foreign_project',
             HAIVE_CHANNEL_REGISTRY: 'foreign_registry',
+            COMPOSE_ENV_FILES: 'foreign.env',
+            COMPOSE_DISABLE_ENV_FILE: '1',
           },
         },
         envText,
@@ -562,6 +564,8 @@ describe('the static uninstall.sh against the generated one', () => {
       assert.equal(down.env.HAIVE_INSTALL_ID, undefined);
       assert.equal(down.env.COMPOSE_PROJECT_NAME, project ? undefined : ID);
       assert.equal(down.env.HAIVE_CHANNEL_REGISTRY, undefined);
+      assert.equal(down.env.COMPOSE_ENV_FILES, undefined);
+      assert.equal(down.env.COMPOSE_DISABLE_ENV_FILE, undefined);
       assert.ok(result.calls.some(({ argv }) => argv.includes(`name=^${ID}-`)));
       assert.ok(result.calls.some(({ argv }) => argv.includes(`${project ?? ID}_postgres_data`)));
       assert.ok(result.removed.includes(`volume ${ID}_repos`));

@@ -107,7 +107,7 @@ PROJECT=""; if env_get COMPOSE_PROJECT_NAME; then PROJECT=$value; fi
 
 # Compose gives shell exports priority over the .env values the operator confirms below.
 # Without a project in .env, give Compose our fallback before it picks the directory name.
-unset HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME HAIVE_CHANNEL_REGISTRY
+unset HAIVE_INSTALL_ID COMPOSE_PROJECT_NAME HAIVE_CHANNEL_REGISTRY COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
 if [ -z "$PROJECT" ]; then
   PROJECT=$ID
   export COMPOSE_PROJECT_NAME="$PROJECT"

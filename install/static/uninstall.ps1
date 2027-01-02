@@ -164,15 +164,21 @@ if ($channelInstall -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot '.dock
 # Restore the caller's environment because this script can run in an interactive session.
 $previousId = $env:HAIVE_INSTALL_ID
 $previousProject = $env:COMPOSE_PROJECT_NAME
+$previousEnvFiles = $env:COMPOSE_ENV_FILES
+$previousDisableEnvFile = $env:COMPOSE_DISABLE_ENV_FILE
 $previousRegistry = $env:HAIVE_CHANNEL_REGISTRY
 try {
   $env:HAIVE_INSTALL_ID = $null
   $env:COMPOSE_PROJECT_NAME = if ($projectName) { $null } else { $project }
+  $env:COMPOSE_ENV_FILES = $null
+  $env:COMPOSE_DISABLE_ENV_FILE = $null
   $env:HAIVE_CHANNEL_REGISTRY = $null
   $down = Invoke-Native docker @('compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.run.yml', 'down') -Capture
 } finally {
   $env:HAIVE_INSTALL_ID = $previousId
   $env:COMPOSE_PROJECT_NAME = $previousProject
+  $env:COMPOSE_ENV_FILES = $previousEnvFiles
+  $env:COMPOSE_DISABLE_ENV_FILE = $previousDisableEnvFile
   $env:HAIVE_CHANNEL_REGISTRY = $previousRegistry
 }
 if ($down.ExitCode -ne 0) {
