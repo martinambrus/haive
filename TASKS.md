@@ -171,6 +171,12 @@ status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-01T23:31Z · in rev
 
 Members (their text stays in the parent blocks): T643 item 1 (`stopIdeRunner` swallows `docker stop`/`rm` failures and reports a surviving editor stopped), T1005 item 11 (repository cleanup can remove a workspace an unresolved task editor still mounts), T643 item 2 (repository cleanup refunds every runner probe error, so it never reaches its attempt cap).
 
+### T1089 · Parked audit bundle: git merge diagnostics and restoration
+
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:02Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+
+Members (their text stays in the parent blocks): T792 item 5 (a transient git read skips a requested squash as a mismatch); T584 item 3 (a merge-side nested-repository refusal is only logged, so the fixer repeats the same prompt); T640 item 3 (failed ownership or mode restores during relocation are swallowed).
+
 ### T1088 · Parked audit bundle: step output sanitization
 
 status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:01Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
@@ -3432,7 +3438,7 @@ The bridge package run natively on Windows (cross-compiled `go test -c`, owner's
 
 ### T792 · FNF[merge-replay-followups] · leftovers of the T785 merge crash replay (+7)
 
-status: [parked: diminishing returns] 2026-11-28 (owner rule 2026-11-14: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: T785 driver and reviews 2026-11-28 · priority: P4
+status: [parked: diminishing returns] 2026-11-28 (owner rule 2026-11-14: trivial lows park; resume on a user report, a measured failure or a related change) · kind: fix · found: T785 driver and reviews 2026-11-28 · priority: P4 · item 5 taken in T1089 (parked audit)
 
 Step 12 merge replay leftovers after #1399, all in `merge-resolver.ts` / `git-merge.ts` / `landed-merge.ts`:
 
@@ -4445,7 +4451,7 @@ status: parked · reason: accepted limit (owner triage 2026-11-10): owner accept
 
 ### T584 · FNF[nested-repo-commit-leftovers] · nested repository edge cases left after the commit-site work (+5)
 
-status: parked · reason: diminishing returns (owner triage 2026-11-10); resume on a user report, a measured failure, or a change in the same code · kind: fix · found: T578 review 2026-11-09 · priority: P4
+status: parked · reason: diminishing returns (owner triage 2026-11-10); resume on a user report, a measured failure, or a change in the same code · kind: fix · found: T578 review 2026-11-09 · priority: P4 · item 3 taken in T1089 (parked audit)
 
 1. Own change, minor. A directory name that is not UTF-8 evades the flatten refusal: callers decode the status as UTF-8 and `lstatNoFollow` then finds no such name (`_gitlink-registration.ts` `refuseFlattenedRepositories`). `fs-safe` takes string paths, and failing closed would refuse legitimate legacy names.
 2. PRE-EXISTING. A merge that conflicts nowhere brings in an unregistered gitlink unchecked (`merge-resolver.ts` clean path).
@@ -4681,7 +4687,7 @@ api `routes/repos.ts` `resetOnboardingArtifacts`. All minor.
 
 ### T640 · FNF[fs-safe-absence-lows] · reads that still take a failure for absence, after #1125 (+10)
 
-status: parked (items 1-2 resolved 2026-11-15 in #1196; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1125 reviews 2026-11-13 · priority: P3
+status: parked (items 1-2 resolved 2026-11-15 in #1196; the rest parked: diminishing returns (2026-11-14, owner rule: trivial lows park; resume on a user report, a measured failure or a related change)) · kind: fix · found: #1125 reviews 2026-11-13 · priority: P3 · item 3 taken in T1089 (parked audit)
 PRE-EXISTING unless marked. Worker unless named.
 
 1. Consequential: `queues/cli-exec/ddev-generated-mask.ts` ~:120 skips the `#ddev-generated` protections when a read fails.
