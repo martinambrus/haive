@@ -77,7 +77,8 @@ it('Retry repairs the reviewed index entries after a failed refresh without reco
   expect(form.fields).toContainEqual(
     expect.objectContaining({ type: 'note', body: expect.stringContaining(sha) }),
   );
-  expect(form.fields.map((field) => field.id)).not.toContain('commit');
+  // The staged addition is a new edit. Keeping the default leaves it out of the landed commit.
+  expect(extractFormDefaults(form).commit).toBe(false);
   expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(sha);
   expect(await git(repo, ['diff', '--cached', '--name-only'])).toBe('later.txt\n');
 });
@@ -193,4 +194,34 @@ it('stops recovery if HEAD advances during the index comparison', async () => {
   });
   await expect(runAppReadyStep.detect!(ctx)).rejects.toThrow(refreshFailure);
   expect(await git(repo, ['show', ':a.txt'])).toBe('before\n');
+});
+
+it('offers Commit for new edits after recovery and commits them on top of the landed commit', async () => {
+  const { repo, detected } = await setup();
+  const ctx = gateContext(repo, 'base');
+  const { commitSha } = await finish(ctx, detected);
+  const clean = await runAppReadyStep.detect!(ctx);
+  expect(clean.landedCommit?.commit).toBe(commitSha);
+  expect(clean.commitPreview?.paths).toEqual([]);
+  expect(runAppReadyStep.form!(ctx, clean)!.fields.map((f) => f.id)).not.toContain('commit');
+
+  await writeFileNoFollow(repo, 'a.txt', 'second edit\n');
+  const fresh = await runAppReadyStep.detect!(ctx);
+  expect(fresh.commitPreview?.paths).toEqual(['a.txt']);
+  const form = runAppReadyStep.form!(ctx, fresh)!;
+  const defaults = extractFormDefaults(form);
+  expect(defaults).toMatchObject({ commit: false, commitMessage: expect.any(String) });
+  expect(form.description).toMatch(/discards.*unless.*commit/i);
+  const result = await runAppReadyStep.apply(ctx, {
+    detected: fresh,
+    formValues: { ...defaults, commit: true, commitMessage: 'second edit' },
+    iteration: 0,
+    previousIterations: [],
+  });
+  const head = (await git(repo, ['rev-parse', 'HEAD'])).trim();
+  expect(result).toMatchObject({ committed: true, commitSha: head });
+  expect(head).not.toBe(commitSha);
+  expect((await git(repo, ['rev-parse', 'HEAD^'])).trim()).toBe(commitSha);
+  expect(await git(repo, ['show', 'HEAD:a.txt'])).toBe('second edit\n');
+  expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('second edit\n');
 });

@@ -156,7 +156,7 @@ export interface RunAppReadyDetect {
   diffArtifactPath: string | null;
   /** Absent on older parked forms or when the preview could not be read safely. */
   commitPreview?: GitPreview | null;
-  /** A fresh Finish form must never offer to commit the same session twice. */
+  /** A fresh Finish form can offer another commit only for edits since this one. */
   landedCommit?: SessionCommit;
   /** Optional for forms parked before preview availability was recorded. */
   commitPreviewError?: string | null;
@@ -467,16 +467,18 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
       lines.push(
         '',
         detected.baseBranch
-          ? 'Finishing discards any remaining uncommitted edits in the task worktree.'
-          : 'Finishing leaves any remaining edits uncommitted.',
+          ? 'Finishing discards new edits in the task worktree unless you commit them.'
+          : 'Finishing keeps any uncommitted edits in the repository.',
       );
-    } else {
+    }
+    const offerCommit = detected.landedCommit
+      ? !!detected.commitPreview?.paths.length
+      : !detected.hasGit || !!detected.commitPreview;
+    if (offerCommit) {
       lines.push(
         '',
         'Only the edits shown below are committed. If they change, review the refreshed preview and finish again.',
       );
-    }
-    if (!detected.landedCommit && (!detected.hasGit || detected.commitPreview)) {
       fields.push(
         {
           type: 'checkbox',
@@ -493,7 +495,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         },
       );
     }
-    if (detected.hasGit && !detected.commitPreview && !detected.landedCommit) {
+    if (detected.hasGit && !detected.commitPreview) {
       fields.push({
         type: 'note',
         id: 'commitPreviewUnavailable',
@@ -558,15 +560,16 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     }
 
     const workspace = detected.workspacePath;
-    const reviewed = recovered ?? (values.commit ? detected.commitPreview : null);
+    const commitEdits = values.commit && (!recovered || !!detected.commitPreview?.paths.length);
+    const reviewed = commitEdits ? detected.commitPreview : recovered;
     let commitSha: string | null = null;
     // A push can publish commits already on the branch. Leaving commit unticked
     // must keep the user's index and uncommitted session edits untouched.
-    if (recovered) {
+    if (recovered && !commitEdits) {
       if (!(await sessionCommitTip(ctx, workspace, detected.branch, recovered)))
         reopenChangedPreview();
       commitSha = recovered.commit;
-    } else if (values.commit) {
+    } else if (commitEdits) {
       const status = await gitRun(workspace, [
         '--no-optional-locks',
         'status',
