@@ -165,6 +165,23 @@ describe('renderTaskHistoryDigest', () => {
     expect(Object.keys(labelled.refs!)).toHaveLength(3);
   });
 
+  it('keeps the same history past the tier cap when host labels are added', () => {
+    // Labels after the cut must not buy the history before it more room.
+    const events = Array.from({ length: 30 }, (_, i) => ({
+      id: randomUUID(),
+      ...ev('spec.rejected', { feedback: `${i} `.padEnd(100, 'x') }),
+    }));
+    const plain = renderTaskHistoryDigest([], events, {});
+    expect(plain.text).toContain('digest truncated');
+    const labelled = renderTaskHistoryDigest(
+      [],
+      events,
+      {},
+      { taskId: randomUUID(), findings: [] },
+    );
+    expect(labelled.text.replace(/ \[G[0-9a-f]{12}\]/g, '')).toBe(plain.text);
+  });
+
   it('respects the total tier cap (truncates oversized content)', () => {
     const big = 'd'.repeat(3000);
     const events: DigestEventInput[] = [];

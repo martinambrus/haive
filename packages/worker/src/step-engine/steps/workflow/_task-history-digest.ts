@@ -254,15 +254,11 @@ export function renderTaskHistoryDigest(
       physical.set(`${row.taskStepId}:${row.round}:${row.fingerprint}`, row.id);
   }
   const refs: NonNullable<TaskHistoryDigest['refs']> = {};
-  // Charge the tier for history only. A repeated label costs space on every line it marks.
-  let labelChars = 0;
   function label(kind: 'F' | 'G', id?: string) {
     if (!scope || !id) return '';
     const key = learningLabel(kind, scope.taskId, id);
     refs[key] = kind === 'F' ? { findingId: id } : { gateRejectionEventId: id };
-    const marker = ` [${key}]`;
-    labelChars += marker.length;
-    return marker;
+    return ` [${key}]`;
   }
   const reviewId = readStepRole(task, STEP_ROLES.codeReview, (b) => b.stepId);
   const validationId = checkResultHistoryProducer(task, CHECK_RESULT_ROLES.validation);
@@ -446,7 +442,25 @@ export function renderTaskHistoryDigest(
 
   const full = lines.join('\n').trim();
   let text = full;
-  const cap = TIER_TOTAL_CAP[tier] + labelChars;
+  // Charge the tier for history only: each marker that starts inside the kept head widens it by
+  // its own length, so it is kept whole. A marker past the cut buys the history nothing.
+  let cap = TIER_TOTAL_CAP[tier];
+  if (text.length > cap) {
+    const markers = Object.keys(refs)
+      .flatMap((key) => {
+        const token = ` [${key}]`;
+        const at: [number, number][] = [];
+        for (let i = full.indexOf(token); i >= 0; i = full.indexOf(token, i + token.length)) {
+          at.push([i, token.length]);
+        }
+        return at;
+      })
+      .sort((a, b) => a[0] - b[0]);
+    for (const [at, length] of markers) {
+      if (at > cap) break;
+      cap += length;
+    }
+  }
   if (text.length > cap) {
     text = cutHead(text, cap, `… [digest truncated at ${tier}-tier cap]`);
   }
