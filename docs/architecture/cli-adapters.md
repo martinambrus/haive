@@ -157,7 +157,7 @@ poll asks the first of `Z_AI_API_URL` and `ANTHROPIC_BASE_URL` that names an htt
 vendor's, and is skipped when that is not one of the row's destinations: a blank or malformed value
 never falls back to api.z.ai.
 
-A subscription login that codex, amp, antigravity or grok keeps in an auth volume follows the same
+A subscription login that codex, amp, antigravity, grok or native muse-code keeps in an auth volume follows the same
 rule through a label on the volume ([Sandbox](sandbox.md), "A file login goes only where it was made
 for"). The form says to log in again when a save moves the address past where the login can go.
 
@@ -183,7 +183,9 @@ wrapper and an executable path can redirect a run, and none of them counts as a 
 the endpoint variables do (`isEndpointEnvName`). Whoever can edit a row can already read its keys in
 the web terminal, whose shell gets the provider's decrypted secrets (`buildShellEnv`), so
 requiring the keys again on every argument edit would add friction without closing anything, and
-reading proxy or exec variables as destinations would break a corporate proxy on save.
+reading proxy or exec variables as destinations would break a corporate proxy on save. Native
+Muse Code is an exception: U6 refuses unverified endpoint/config argument carriers before a
+credential is acquired, and on saves under the existing row lock.
 
 ## Auto-compact window per provider
 
@@ -877,7 +879,7 @@ denials. Only recap and classified-mining callers set `InvokeOpts.requireToolsOf
 adapter ignores that field. A plain `disableTools: true` remains best effort: onboarding
 01-env-detect, gate 3, pr-wait and type draft run with Muse Code's tools on (owner decision 225,
 until U7). `supportsDisableTools: false` keeps dispatch from claiming those tools are off.
-No login command, auth mount change or default egress domains are added: U4/U6 own those.
+No login command or auth mount change is added: U4 owns those. U6 adds destination controls and the recorded auth host below.
 Both administrative gates retain their off defaults; registration does not grant access.
 
 Sequential emulation is test-only today and reuses the native collector and budget accounting.
@@ -891,3 +893,44 @@ usage and use existing cancellation/timeout handling. Captured records do not es
 allowance/rate-limit, transient server or content-refusal classes; these stay unclassified,
 including diagnostics that happen to contain those words. Failed/cancelled terminal envelopes
 remain synthetic controls, not measured provider error-code evidence.
+
+## Native Muse Code destinations (U6)
+
+`META_API_KEY` uses the existing envelope-encrypted provider-secret store. The worker resolver,
+plain environment builder and adapter merge keep it only for the selected `muse-code` API-key
+row. Subscription rows discard it, including stale stored/plain values and invocation extra env;
+a queued spec is filtered again against the current row's auth mode. Native rows discard other
+providers' key variables. Legacy `muse` retains its Anthropic environment and endpoint routing.
+Private values travel by name in Docker argv and by value in its client environment, through
+`resolvePrivateEnvNames` in `sandbox/docker-runner.ts` and `invocation-kernel.ts`; the client
+refuses names it reads for itself. No login, private-home or transport-policy capability is enabled.
+
+U1's `help.json:5` and `exec.json:5` confirm `--base-url`; `-c`/`--config` is a generic settings
+carrier. They do not establish native endpoint environment variables, endpoint settings keys,
+precedence or a default model API URL. `META`/`MUSE` endpoint-shaped names are recognized
+by `isEndpointEnvName` as destination selectors and cannot be encrypted as secrets. This is a
+protective classification, not a claim that the CLI reads those names. The native vendor entry
+has no confirmed endpoint variables and uses the symbolic `default` destination.
+
+Native `--base-url`, `-c`/`--config`, `--provider` and `--preset` overrides and endpoint-shaped env
+are refused rather than resolving unmeasured precedence. Duplicate/equals forms refuse too.
+The PATCH guard runs on the final settings under the existing provider row lock; the secret POST
+also checks the locked arguments/env before any audit or key write. Execution checks stored
+settings again before decrypting secrets and the adapter checks invocation extra env. Errors name
+no values. File logins join `keepsVolumeLogin`, using the existing volume destination labels and
+auth-generation fencing; no new login writer is introduced.
+
+The web mirror and adapter allow exactly `auth.meta.com`: the launcher's recorded `auth_url`
+(`docs/plans/muse-code-cli.md:146`, launcher line 7), for vendor login. `dev.meta.ai` (installer/docs)
+and `api.meta.ai` (installer/channel metadata, plan line 34) are build evidence, not automatic
+runtime permissions. `download-manifest.json:2` now records the artifact host
+`lookaside.facebook.com`; the older plan's "unrecorded" statement is superseded by this fixture.
+It remains build-only. Native full-network policies, IP exceptions and unrecorded domain extras are refused; task egress overrides are checked too. No wildcard or open-network fallback is added. Domain tests pin the exact
+runtime list and check the web mirror against every adapter.
+
+Activation blockers: the model API default and full runtime model/auth/CDN host inventory,
+native endpoint settings/environment precedence, credential layout/refresh and `MUSE_AUTH_PATH`
+support are unconfirmed. U4/U7/U10 must resolve them with approved evidence before activation;
+unknown login egress must fail closed. There is no native direct HTTP probe or usage poll added
+here; any future one must use the existing provider egress guard and reject redirects. Both admin
+gates retain `false` / `[]`, and row creation stays refused. This unit performs zero live calls.
