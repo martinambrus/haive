@@ -639,7 +639,9 @@ cannot order concurrent finalization and reset transactions. New tombstones snap
 Fresh deliveries not named by that reset remain eligible. Old tombstones without IDs conservatively
 suppress the same step row's matching or earlier generations, including ambiguous same-generation
 recovery deliveries; historical transaction order cannot be recovered. Missing rows and legacy events do not
-prove acceptance. Partial and approximate flags exclude incomplete totals from headline comparisons;
+prove acceptance. Completeness is per language: every file in that language must have a measured,
+non-approximate size for its headline sample. Unsupported-language files belong to no panel;
+producer partial flags and total null-file counts do not determine panel eligibility;
 unknown is never zero. `writers` retains each started code-writing invocation, including failed and superseded
 passes whose edits can survive retries. Before enqueue, `invocation.purpose` events record structural
 purpose, invocation/step ids, generation, round, issue id, provider id and CLI name. The delivery
@@ -659,16 +661,21 @@ model rows with signed median net, median churn, n, median snapshot outer fix ro
 and a low-sample flag below five. Unknown fix rounds remain null; a complete zero diff is valid.
 Mixed, not-recorded and unclassified authors stay distinct, with provider facets applied only after
 full-task classification. Partial, approximate, unsupported-version, missing-author and missing-measurement
-populations are disclosed separately, never replaced with zero. Each excluded task has one reason:
+populations are disclosed separately, never replaced with zero. A task may be sampled in complete
+languages and excluded as partial or approximate only in its affected language panels. Tasks with
+no numeric sample have one task-level exclusion reason:
 unreadable terminal, ambiguous, invalidated, reverted, not accepted, missing measurement, unsupported version, partial,
 approximate, missing author, invalid measurement, then no implementation language, in that precedence.
-`no_implementation_language` counts complete accepted deliveries with no implementation-language files,
+`no_implementation_language` counts accepted measured deliveries with no implementation-language files,
 including docs-only and tests-only changes; these produce no numeric samples. Unknown producer
 measurements are partial but count only as missing measurement; null versions do not add another count. Per-panel exclusions accompany numeric
 rows; `excludedPanels` retains exclusions even when a panel has no numeric sample and repeats
 `panels[].excluded` for matching panels: never sum the two. The `not_recorded` and `unclassified`
 counts under `excluded` describe tasks also present in numeric rows, rather than omitted samples;
-never subtract or re-report them as excluded tasks. Global exclusions
+never subtract or re-report them as excluded tasks. `outside_measured_languages` under `excluded`
+counts accepted tasks with any file outside the supported language contract, once per task, scoped
+by the same window and provider facet. It is informational: these tasks may also supply numeric samples.
+Global exclusions
 disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same
 window and full-task provider facet as rows; ambiguous latest ties count once if any tied candidate
 matches both. `unreadable_terminal` counts a task suppressed by any unreadable versioned terminal
