@@ -1648,3 +1648,30 @@ it.each(['PATCH', 'POST'])(
     expect(fake.rows(schema.auditEvents)).toHaveLength(0);
   },
 );
+
+it.each([
+  { cliArgs: ['--base-url', 'https://other.invalid'] },
+  { envVars: { META_BASE_URL: 'https://other.invalid', META_API_KEY: SECRET_VALUE } },
+  { egressDomains: ['other.invalid'] },
+  { networkPolicy: { mode: 'full', domains: [], ips: [] } },
+])('refuses creation with native destination overrides: %j', async (overrides) => {
+  const fake = setup();
+  vi.mocked(configService.getFresh).mockImplementation(async (key) =>
+    key === 'config:muse-code:enabled'
+      ? 'true'
+      : key === 'config:muse-code:acceptance-user-ids'
+        ? '[]'
+        : 'normal',
+  );
+  const response = await send('POST', '/', {
+    name: 'muse-code',
+    label: 'native',
+    authMode: 'api_key',
+    ...overrides,
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toMatchObject({ code: 'muse_code_destination_override' });
+  expect(fake.rows(schema.cliProviders)).toHaveLength(0);
+  expect(fake.rows(schema.cliProviderSecrets)).toHaveLength(0);
+  expect(fake.rows(schema.auditEvents)).toHaveLength(0);
+});

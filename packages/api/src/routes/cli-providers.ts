@@ -801,6 +801,13 @@ cliProviderRoutes.post('/', requireNewWorkAllowed, async (c) => {
   assertAuthModeSupported(body.name, body.authMode);
   assertAutoCompactSupported(body.name, body.autoCompactWindow, body.autoCompactPercent);
   assertOllamaHasModel(body.name, body.model);
+  if (hasMuseCodeDestinationOverride(body)) {
+    throw new HttpError(
+      400,
+      'Muse Code network policy or endpoint/config overrides are not verified',
+      'muse_code_destination_override',
+    );
+  }
 
   const db = getDb();
   const resolvedVersion = await resolveCliVersionForSave(
