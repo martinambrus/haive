@@ -966,14 +966,14 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
       expect(copies).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            state: 'pending',
+            state: 'prompt_pending',
             receiverTaskId: earlier,
             matchedPaths: ['b'],
             componentNames: [],
             sameOwnerAtSend: false,
           }),
           expect.objectContaining({
-            state: 'pending',
+            state: 'prompt_pending',
             receiverTaskId: later,
             matchedPaths: [],
             componentNames: ['Shared component'],
@@ -991,7 +991,7 @@ describe.skipIf(!url)('read-only cross-task claims (real PostgreSQL)', () => {
       const { first, events } = await sender();
       await claim(await task(), ['alone']);
       await db.execute(
-        sql`alter table task_claim_event_deliveries add constraint test_refuse_pending check(state <> 'pending') not valid`,
+        sql`alter table task_claim_event_deliveries add constraint test_refuse_pending check(state <> 'prompt_pending') not valid`,
       );
       try {
         expect((await first.post('atomic')).status).toBe(503);

@@ -242,7 +242,7 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
     '["a"]',
     '["Orders"]',
     false,
-    'pending',
+    'prompt_pending',
     false,
     'event',
     'later',
@@ -250,7 +250,7 @@ it('publishes the matched subsets together, with no prose on a receiver or in th
     '[]',
     '["Orders"]',
     false,
-    'pending',
+    'prompt_pending',
     false,
   ]);
   expect(log.filter((q) => q.includes(' for ')).map((q) => q.match(/from "(\w+)"/)?.[1])).toEqual([

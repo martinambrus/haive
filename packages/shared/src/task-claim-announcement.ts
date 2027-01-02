@@ -15,7 +15,8 @@ import {
   matchFact,
 } from './task-claim-facts.js';
 import { CLAIM_COMPONENT_ID, isClaimHotspot, normalizeClaimPaths } from './task-claim-paths.js';
-import { fencedAgentBlock, isListableName } from './utils/fenced-agent-text.js';
+import { renderClaimNotice } from './task-claim-prompt.js';
+import { isListableName } from './utils/fenced-agent-text.js';
 
 export const ANNOUNCEMENT_LIMITS = {
   paths: 16,
@@ -114,15 +115,14 @@ export function announcementData(
   const data = boundFactSubjects(a, names);
   if (data.omitted || data.components.some((n) => !singleLine(n) || !isListableName(n)))
     return null;
-  // Reserve the entire framed notice now. No delivery or prompt mutation happens here.
-  const notice = fencedAgentBlock(
-    JSON.stringify({
-      kind: a.kind,
-      summary: a.summary,
-      paths: data.paths,
-      components: data.components,
-    }),
-  );
+  // The longest projection includes the owner's prose and every subject.
+  const notice = renderClaimNotice({
+    kind: a.kind,
+    summary: a.summary,
+    paths: data.paths,
+    components: data.components,
+    sameOwnerAtSend: true,
+  });
   return Buffer.byteLength(notice) <= maxBytes ? data : null;
 }
 
@@ -172,16 +172,22 @@ function seatMatches(seat: ClaimSeat, stepId: string) {
 }
 
 export async function announcementsEnabled(ids: Partial<Caller> & { stepId?: string } = {}) {
+  return (await announcementGate(ids)) === true;
+}
+
+// Only a confirmed disable retires outstanding work. An outage postpones delivery.
+export async function announcementGate(ids: Partial<Caller> & { stepId?: string } = {}) {
   try {
     const read = async (key: string) =>
       ['true', '1'].includes((await configService.getFresh(key)) ?? '');
-    return (
-      (await read(CONFIG_KEYS.CROSS_TASK_ANNOUNCE_ENABLED)) &&
-      (await read(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED))
-    );
+    const [announce, claims] = await Promise.all([
+      read(CONFIG_KEYS.CROSS_TASK_ANNOUNCE_ENABLED),
+      read(CONFIG_KEYS.CROSS_TASK_CLAIMS_ENABLED),
+    ]);
+    return announce && claims;
   } catch (error) {
     logger.warn({ ...ids, ...safeErrorDetails(error) }, 'claim announcement switches unavailable');
-    return false;
+    return null;
   }
 }
 
@@ -478,7 +484,8 @@ export async function admitAnnouncement(
                 matchedPaths: subset.paths,
                 componentNames: subset.components,
                 matchesIncomplete: subset.matchesIncomplete,
-                state: 'pending' as const,
+                // Prompt is the sole channel. Commit its choice with the publication.
+                state: 'prompt_pending' as const,
               },
             ];
           });
