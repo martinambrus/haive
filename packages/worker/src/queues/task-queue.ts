@@ -5722,6 +5722,7 @@ async function handleCleanupRepoResources(
   let firstProbeError: RunnerProbeError | undefined;
   let editorCleanupFailed = false;
   let runnerCleanupFailed = false;
+  let workspaceCleanupFailed = false;
   async function cleanupRunner(taskId: string, kill: (id: string) => Promise<number>) {
     try {
       await kill(taskId);
@@ -5827,9 +5828,10 @@ async function handleCleanupRepoResources(
     await removeNoFollow(workspace.anchor, workspace.rel, {
       recursive: true,
       repairPermissions: true,
-    }).catch((err: unknown) =>
-      logger.warn({ err, path: payload.storagePath }, 'repo-cleanup: workspace rm failed'),
-    );
+    }).catch((err: unknown) => {
+      workspaceCleanupFailed = true;
+      logger.warn({ err, path: payload.storagePath }, 'repo-cleanup: workspace rm failed');
+    });
   }
 
   for (const ext of archiveFormatSchema.options) {
@@ -5845,7 +5847,7 @@ async function handleCleanupRepoResources(
   }
   // Keep the row for redriveRepoCleanups without refunding the attempt.
   // A later editor's success cannot clear an earlier failure.
-  if (editorCleanupFailed || runnerCleanupFailed) return;
+  if (editorCleanupFailed || runnerCleanupFailed || workspaceCleanupFailed) return;
 
   logger.info(
     {
