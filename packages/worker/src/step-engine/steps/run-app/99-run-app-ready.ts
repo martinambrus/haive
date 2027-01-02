@@ -213,6 +213,24 @@ function reopenChangedPreview(): never {
   );
 }
 
+async function recheckPreview(workspace: string, preview: GitPreview): Promise<GitPreview> {
+  // Rebuild against the reviewed parent, including deletions already committed.
+  // This also ignores the projection-only tree changes put-back may have made.
+  // An initially clean session needs an unscoped read to offer later edits for review.
+  try {
+    return await gitPreview(
+      workspace,
+      preview.paths.length ? preview.paths : undefined,
+      preview.head,
+    );
+  } catch (err) {
+    if (err instanceof GitPreviewHiddenEntriesError || err instanceof GitPreviewUnbornHeadError)
+      reopenChangedPreview();
+    // Let the runner sanitize read failures while it still has the original error.
+    throw err;
+  }
+}
+
 interface RunAppReadyApply {
   finished: true;
   committed: boolean;
@@ -486,12 +504,18 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
         label: 'Session commit',
         body: `Your reviewed session edits were already committed as ${detected.landedCommit.commit}.`,
       });
-      lines.push(
-        '',
-        detected.baseBranch
-          ? 'Finishing discards new edits in the task worktree unless you commit them.'
-          : 'Finishing keeps any uncommitted edits in the repository.',
-      );
+      lines.push('');
+      if (!detected.baseBranch) {
+        lines.push('Finishing keeps any uncommitted edits in the repository.');
+      } else if (detected.commitPreview?.paths.length === 0) {
+        lines.push(
+          'If you make new edits, select Finish to review them and choose whether to commit them.',
+        );
+      } else if (detected.commitPreview) {
+        lines.push('Finishing discards the edits shown below unless you select Commit.');
+      } else {
+        lines.push('Commit any edits you want to keep in the Terminal tab before finishing.');
+      }
     }
     const offerCommit = detected.landedCommit
       ? !!detected.commitPreview?.paths.length
@@ -590,6 +614,12 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
     if (recovered && !commitEdits) {
       if (!(await sessionCommitTip(ctx, workspace, detected.branch, recovered)))
         reopenChangedPreview();
+      // An empty recovered form offered no Commit choice before worktree teardown.
+      const preview = detected.commitPreview;
+      if (detected.baseBranch && preview?.paths.length === 0) {
+        const current = await recheckPreview(workspace, preview);
+        if (current.tree !== preview.tree) reopenChangedPreview();
+      }
       commitSha = recovered.commit;
     } else if (commitEdits) {
       const status = await gitRun(workspace, [
@@ -616,22 +646,7 @@ export const runAppReadyStep: StepDefinition<RunAppReadyDetect, RunAppReadyApply
           { notice: true },
         );
       }
-      // Let the runner sanitize read failures while it still has the original error.
-      // Rebuild against the reviewed parent, including deletions already committed.
-      // This also ignores the projection-only tree changes put-back may have made.
-      // An initially clean session needs an unscoped read to offer later edits for review.
-      let current: GitPreview;
-      try {
-        current = await gitPreview(
-          workspace,
-          preview.paths.length ? preview.paths : undefined,
-          preview.head,
-        );
-      } catch (err) {
-        if (err instanceof GitPreviewHiddenEntriesError || err instanceof GitPreviewUnbornHeadError)
-          reopenChangedPreview();
-        throw err;
-      }
+      const current = await recheckPreview(workspace, preview);
       if (current.head !== preview.head && current.ref === preview.ref) {
         if (await gitPreviewWasCommitted(workspace, preview, current.head)) {
           commitSha = current.head;

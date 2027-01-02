@@ -6,6 +6,7 @@ import { removeNoFollow, writeFileNoFollow } from '@haive/shared/fs-safe';
 import { gitTemplate } from '../../../../test/support/git-template.js';
 import { gateContext, git } from '../../../../test/support/nested-repo.js';
 import * as branchRevert from '../../../project-state/branch-revert.js';
+import { ReopenStepFormError } from '../../step-definition.js';
 import { runAppReadyStep, type RunAppReadyDetect } from './99-run-app-ready.js';
 
 vi.mock('../workflow/_app-runtime.js', () => ({
@@ -218,6 +219,32 @@ it('offers Commit for new edits after recovery and commits them on top of the la
   expect((await git(repo, ['rev-parse', 'HEAD^'])).trim()).toBe(commitSha);
   expect(await git(repo, ['show', 'HEAD:a.txt'])).toBe('second edit\n');
   expect(await git(repo, ['log', '-1', '--format=%s'])).toBe('second edit\n');
+});
+
+it('reopens Finish with Commit for edits made while a clean recovered form is parked', async () => {
+  const { repo, detected } = await setup();
+  const ctx = gateContext(repo, 'base');
+  const { commitSha } = await finish(ctx, detected);
+  const parked = await runAppReadyStep.detect!(ctx);
+  expect(parked.landedCommit?.commit).toBe(commitSha);
+  expect(parked.commitPreview?.paths).toEqual([]);
+  const form = runAppReadyStep.form!(ctx, parked)!;
+  expect(form.fields.map((field) => field.id)).not.toContain('commit');
+
+  await writeFileNoFollow(repo, 'a.txt', 'edit while parked\n');
+  await expect(
+    runAppReadyStep.apply(ctx, {
+      detected: parked,
+      formValues: extractFormDefaults(form),
+      iteration: 0,
+      previousIterations: [],
+    }),
+  ).rejects.toMatchObject({ constructor: ReopenStepFormError, notice: true });
+  expect((await git(repo, ['rev-parse', 'HEAD'])).trim()).toBe(commitSha);
+  expect(await git(repo, ['show', ':a.txt'])).toBe('reviewed\n');
+  const reopened = await runAppReadyStep.detect!(ctx);
+  expect(reopened.commitPreview?.paths).toEqual(['a.txt']);
+  expect(extractFormDefaults(runAppReadyStep.form!(ctx, reopened)!).commit).toBe(false);
 });
 
 it('shows the recovered form during a stopped merge when no reviewed entry is stale', async () => {
