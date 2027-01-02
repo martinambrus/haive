@@ -1,5 +1,5 @@
 import { eq, like, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDatabase, schema, type Database } from '@haive/database';
 import {
   customToolSchema,
@@ -397,6 +397,11 @@ describe.skipIf(!url)('prompt steps pinned on a task, on Postgres', () => {
   });
 
   describe('start gate: unusable pinned custom tools', () => {
+    beforeEach(() => {
+      vi.stubEnv('CONFIG_ENCRYPTION_KEY', 'configured-for-test');
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
     const GATE = 'tcs-gate';
     const GATE_ID = `custom.${GATE}.review`;
     const goodTool = (name: string, extra: Record<string, unknown> = {}) =>
@@ -588,7 +593,7 @@ describe.skipIf(!url)('prompt steps pinned on a task, on Postgres', () => {
       expect(h.adds).toEqual([]);
     });
 
-    it('start gate: a retry at an existing step row is not gated', async () => {
+    it('start gate: a retry at an existing step row still leaves the switch to the worker', async () => {
       await storeType([goodTool('good_tool')]);
       const { task } = await insertTask(GATE, 'failed');
       await db.insert(schema.taskSteps).values({
@@ -622,6 +627,26 @@ describe.skipIf(!url)('prompt steps pinned on a task, on Postgres', () => {
         .from(schema.tasks)
         .where(eq(schema.tasks.title, 'gate-create'));
       expect(rows).toEqual([]);
+    });
+
+    it('start gate: a missing signing key rolls back create-and-start', async () => {
+      await storeType([goodTool('good_tool')], { requiresRepository: false });
+      vi.stubEnv('CONFIG_ENCRYPTION_KEY', undefined);
+      const res = await send('POST', '/tasks', {
+        type: GATE,
+        title: 'gate-no-key',
+        description: 'x',
+      });
+      await expectRefused(
+        res,
+        'custom-tools-no-signing-key',
+        'Review step',
+        'CONFIG_ENCRYPTION_KEY',
+      );
+      expect(
+        await db.select().from(schema.tasks).where(eq(schema.tasks.title, 'gate-no-key')),
+      ).toEqual([]);
+      expect(startAdds()).toEqual([]);
     });
 
     it('start gate: a deferred create succeeds and the later start refuses', async () => {

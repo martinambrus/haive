@@ -1644,14 +1644,17 @@ with it.
 
 - **Start gate** (api). `assertCustomToolsUsable` (`lib/custom-tools-start-check.ts`) runs in
   `markQueuedForStart`, so every first Start (create-and-start, the Start action, a plan-link spawn, a
-  draft run) passes it, and in the full-Retry branch of the task action. A step Retry, a resume and an
-  auto-resume are not gated: the runner's check covers them. It applies the runner's checks to every
-  pinned step and refuses with 409 `custom-tool-invalid` or `custom-tools-switched-off`, naming the
-  first failing step in id order (its title on one line, tool names cut to 64 characters, 8 listed then
-  "and N more"); the task stays as it was and nothing is queued. Every declared tool counts as required:
-  there is no tool-level optional flag. A repeat Start of a started task stays a no-op, a config store
-  outage answers 503 `config_unavailable` and starts nothing, and `start-entry-points.test.ts` pins that
-  only the two gated writers set `queued`. It does not check `CONFIG_ENCRYPTION_KEY`.
+  draft run) passes it, and in the full-Retry branch of the task action. It checks each pinned step's
+  tools, the install switch and then `CONFIG_ENCRYPTION_KEY`. The respective 409 codes are
+  `custom-tool-invalid`, `custom-tools-switched-off` and `custom-tools-no-signing-key`. The refusal
+  names the first failing step in id order (its title on one line, tool names cut to 64 characters,
+  8 listed then "and N more" when listed). Every declared tool counts as required.
+  Retry at an existing step, step Retry and manual Resume (owner, admin or step) check the same
+  signing key before changing state. On those paths the worker still handles tool validation and
+  the switch. It checks its own key at dispatch, including on auto-resume. A refusal leaves the task
+  unchanged and queues nothing. A deferred create waits for Start to check the key. A repeat Start
+  of a started task stays a no-op, a config store outage answers 503 `config_unavailable` and starts
+  nothing, and `start-entry-points.test.ts` pins that only the two gated writers set `queued`.
 - **Authoring and the switch.** An administrator adds tools in the prompt-step editor's Custom tools
   section (action, name, description, then the URL and query parameters or the scope and result count,
   and typed parameters); a new tool starts with the schema defaults, and switching its action keeps the

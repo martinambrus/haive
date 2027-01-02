@@ -1,5 +1,6 @@
 import { StringDecoder } from 'node:string_decoder';
 import { assertTaskRootMergeIdle } from '../lib/root-merge-busy.js';
+import { assertCustomToolsSigningKey } from '../lib/custom-tools-start-check.js';
 import { assertExecutionContractUsable } from '../lib/execution-contract-admission.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -357,7 +358,14 @@ maintenanceRoutes.post('/tasks/:id/action', async (c) => {
 
   const task = await db.query.tasks.findFirst({
     where: eq(schema.tasks.id, taskId),
-    columns: { id: true, userId: true, status: true, pausedAt: true, executionContract: true },
+    columns: {
+      id: true,
+      userId: true,
+      status: true,
+      pausedAt: true,
+      executionContract: true,
+      customSteps: true,
+    },
   });
   if (!task) throw new HttpError(404, 'Task not found');
 
@@ -415,6 +423,7 @@ maintenanceRoutes.post('/tasks/:id/action', async (c) => {
     case 'resume': {
       if (!task.pausedAt) return c.json({ ok: true, pausedAt: null });
       assertExecutionContractUsable(task.executionContract);
+      assertCustomToolsSigningKey(task.customSteps);
       const ev = await db.transaction(async (tx) => {
         await assertTaskRootMergeIdle(tx, taskId);
         // Only the resume that changes the row is recorded.
