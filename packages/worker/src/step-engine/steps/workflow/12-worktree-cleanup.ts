@@ -1032,6 +1032,7 @@ export const worktreeCleanupStep: StepDefinition<WorktreeCleanupDetect, Worktree
       try {
         await assertWorktreeRestored(ctx.db, ctx.taskId, location, {
           finishingTask: true,
+          workspaceGone: await worktreeGone(d.worktreePath!),
           withoutRemoval: disposition === 'keep',
           status: 'failed',
         });

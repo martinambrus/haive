@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -347,5 +348,34 @@ it.each(['Cancel', '12-no-change-cleanup'])(
       expect.objectContaining({ taskId: owner, eventType: 'worktree.removal_refused' }),
     );
     expect(readFileSync(file.replace(tree.worktreePath, stage), 'utf8')).toBe('only copy');
+  },
+);
+
+it.each(['gone', 'present', 'unreadable'] as const)(
+  'step 12 uses proven absence for %s workspace recovery guidance',
+  async (state) => {
+    const { ctx, setup, owe } = await fixture();
+    owe(ctx.taskId, 'saved');
+    if (state === 'gone') rmSync(setup.worktreePath, { recursive: true });
+    const probe =
+      state === 'unreadable'
+        ? vi
+            .spyOn(fsSafe, 'lstatNoFollow')
+            .mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }))
+        : null;
+    try {
+      await expect(
+        worktreeCleanupStep.apply(ctx, {
+          detected: setup,
+          formValues: { action: 'keep' },
+        } as never),
+      ).rejects.toThrow(
+        state === 'gone'
+          ? /original path.*Choose Cancel/
+          : /Use Resolve database restore.*Choose Restore/,
+      );
+    } finally {
+      probe?.mockRestore();
+    }
   },
 );

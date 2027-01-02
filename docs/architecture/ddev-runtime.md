@@ -530,7 +530,7 @@ of that exact backup. An unreadable count keeps the file. Cleanup failure logs a
 While a rename is owed, 07c cannot be skipped, even if the configuration disappears or drift
 clears. **Resolve database restore** appears beside **Rebuild DDEV** and at the current
 failed step or unanswered form. Failed tasks can resume. They offer **Restore** and, where
-eligible, **Keep the live database** or **Discard rename restore**. Only cancelled and
+eligible, **Keep the live database** or **Discard rename restore**. When an anchored read proves the workspace gone, the page and API allow only rename discard; cleanup offers Cancel or rename discard then Retry. An unreadable path does not prove absence. Only cancelled and
 completed tasks are ended. They offer only **Discard rename restore** for a rename. Each choice requires fresh
 confirmation. The dialog follows the obligation ID through new attempt receipts so a poll
 during the command leaves the form open to show any error. A probe hides its guessed name.
