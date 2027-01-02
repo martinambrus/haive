@@ -579,10 +579,13 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
         message: detected.originError,
       };
     }
-    if (!values.push) {
-      return { pushed: false, remote: null, branch: detected.branch, message: 'push skipped' };
-    }
     const reason = pushUnavailable(detected);
+    if (!values.push) {
+      // A preset push auto-submits the form, so the note may never be seen: keep its reason.
+      const why =
+        detected.presetPushRequested && reason ? `push skipped: ${reason}` : 'push skipped';
+      return { pushed: false, remote: null, branch: detected.branch, message: why };
+    }
     if (reason) throw new Error(reason);
     if (!detected.hasGit) {
       return { pushed: false, remote: null, branch: null, message: 'no git repo' };

@@ -272,7 +272,7 @@ it('refuses an existing origin when the task lost its repository', async () => {
       previousIterations: [],
       llmOutput: undefined,
     }),
-  ).resolves.toMatchObject({ pushed: false, message: 'push skipped' });
+  ).resolves.toMatchObject({ pushed: false, message: `push skipped: ${reason}` });
   await expect
     .soft(
       gate4PushStep.apply(ctx, {
