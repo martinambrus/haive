@@ -146,6 +146,25 @@ describe('renderTaskHistoryDigest', () => {
     expect(d.tier).toBe('high');
   });
 
+  it('keeps the same history at the low-tier cap when host labels are added', () => {
+    const events = [500, 500, 1].map((length) => ({
+      id: randomUUID(),
+      ...ev('spec.rejected', { feedback: 'x'.repeat(length) }),
+    }));
+    const remaining = 1500 - renderTaskHistoryDigest([], events, {}).text.length;
+    events[2]!.payload = { feedback: 'y'.repeat(remaining + 1) };
+    const plain = renderTaskHistoryDigest([], events, {});
+    expect(plain.text).toHaveLength(1500);
+    const labelled = renderTaskHistoryDigest(
+      [],
+      events,
+      {},
+      { taskId: randomUUID(), findings: [] },
+    );
+    expect(labelled.text.replace(/ \[G[0-9a-f]{12}\]/g, '')).toBe(plain.text);
+    expect(Object.keys(labelled.refs!)).toHaveLength(3);
+  });
+
   it('respects the total tier cap (truncates oversized content)', () => {
     const big = 'd'.repeat(3000);
     const events: DigestEventInput[] = [];
