@@ -929,6 +929,8 @@ row lock, a typed URL or chosen credential that differs from a saved one refuses
 (step fails for Retry, nothing written, no audit row) and points to "Change remote" on the Repositories
 page. A value shown as a note never fills a slot cleared since. With a saved remote and a checkout
 origin, Gate 4 uses the selected credential for that push only, without locking or writing the row.
+When origin has multiple addresses or Git resolves a different push URL, the approval form lists
+the redacted fetch and push addresses and warns if the same identity check would refuse the push.
 Every fetch and push URL of origin must match the approved address. Gate 4 also refuses the push
 if a value shown as a note changed since the form was shown. A preset push refused during detect
 also fails the step for Retry, even when the origin-error form has no push field.

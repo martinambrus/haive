@@ -63,13 +63,19 @@ export class OriginUrlError extends Error {
 
 /** Read every effective fetch and push URL (including git's insteadOf rewrites). Exit 2 alone
  *  means no origin; a failed read is unknown, and an unsafe address fails the caller. */
-async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] | null> {
-  const all: string[] = [];
-  for (const push of [false, true]) {
-    const args = ['remote', 'get-url', ...(push ? ['--push'] : []), '--all', 'origin'];
+async function readOriginUrls(cwd: string, signal?: AbortSignal) {
+  const result: Record<'fetch' | 'push', string[]> = { fetch: [], push: [] };
+  for (const direction of ['fetch', 'push'] as const) {
+    const args = [
+      'remote',
+      'get-url',
+      ...(direction === 'push' ? ['--push'] : []),
+      '--all',
+      'origin',
+    ];
     const res = signal ? await gitRun(cwd, args, undefined, { signal }) : await gitRun(cwd, args);
     if (signal?.aborted) throw new Error('Git remote read timed out');
-    if (!push && res.code === 2) return null;
+    if (direction === 'fetch' && res.code === 2) return null;
     if (res.code !== 0) {
       const output = redactGitText(res.stderr || res.stdout)
         .trim()
@@ -78,22 +84,37 @@ async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] |
     }
     const urls = res.stdout.trim().split('\n');
     for (const url of urls) {
-      if (!isAllowedGitTransportUrl(url)) throw new OriginUrlError(url, push ? 'push' : 'fetch');
-      all.push(url);
+      if (!isAllowedGitTransportUrl(url)) throw new OriginUrlError(url, direction);
     }
+    result[direction] = urls;
   }
-  return all;
+  return result;
+}
+
+async function originUrls(cwd: string, signal?: AbortSignal): Promise<string[] | null> {
+  const urls = await readOriginUrls(cwd, signal);
+  return urls && urls.fetch.concat(urls.push);
 }
 
 /** A push can reach more than the first fetch URL. Keep the display restriction
  *  from that URL because its identity can lose the suffix that hid the host. */
-export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
-  const urls = await originUrls(cwd, signal);
-  if (urls === null) return null;
+function originIdentities(urls: string[]) {
   return {
     identities: [...new Set(urls.map(gitRemoteIdentity))],
     withheld: hasAmbiguousGitUserinfo(urls[0]!),
   };
+}
+
+export async function getOriginIdentities(cwd: string, signal?: AbortSignal) {
+  const urls = await originUrls(cwd, signal);
+  return urls && originIdentities(urls);
+}
+
+export function matchesOrigin(
+  origin: ReturnType<typeof originIdentities> | null,
+  identity: string | null,
+) {
+  return origin?.identities.length === 1 && origin.identities[0] === identity;
 }
 
 export async function getOriginUrl(
@@ -108,18 +129,21 @@ export async function getOriginUrl(
 ): Promise<string | null> {
   const urls = await originUrls(cwd, options.signal);
   if (urls === null) return null;
-  const current = urls[0]!;
+  const { identity, hidden } = originAddress(urls[0]!, options.saved);
+  if (!hidden) return identity;
+  options.onWithheld?.(identity);
+  return redactGitUrl(hidden);
+}
+
+function originAddress(current: string, saved?: string | null) {
   // The binding loses the query or fragment that tells a display to hide the host.
-  const saved = options.saved;
   const identity = gitRemoteIdentity(current);
   const hidden = hasAmbiguousGitUserinfo(current)
     ? current
     : saved && hasAmbiguousGitUserinfo(saved) && gitRemoteIdentity(saved) === identity
       ? saved
       : null;
-  if (!hidden) return identity;
-  options.onWithheld?.(identity);
-  return redactGitUrl(hidden);
+  return { identity, hidden };
 }
 
 export interface OriginSnapshot {
@@ -130,16 +154,59 @@ export interface OriginSnapshot {
 
 /** Keep the display value separate from the destination approved for later Git operations. */
 export async function originSnapshot(cwd: string, saved?: string | null): Promise<OriginSnapshot> {
-  let binding: string | undefined;
-  const originUrl = await getOriginUrl(cwd, {
-    saved,
-    onWithheld: (identity) => {
-      binding = identity;
+  const urls = await originUrls(cwd);
+  return urls ? snapshotAddress(urls[0]!, saved) : { originUrl: null };
+}
+
+async function snapshotAddress(current: string, saved?: string | null): Promise<OriginSnapshot> {
+  const { identity, hidden } = originAddress(current, saved);
+  return hidden
+    ? {
+        originUrl: redactGitUrl(hidden),
+        originWithheld: true,
+        originBinding: await sealGitBinding(identity),
+      }
+    : { originUrl: identity };
+}
+
+export interface PushOriginSnapshot extends OriginSnapshot {
+  addresses?: { fetch: string[]; push: string[]; pushDiffers: boolean; mismatch: boolean };
+}
+
+/** Git resolves push rewrites. Keep the preview and approval binding on the same read,
+ *  and compare identities before display redaction can make different addresses look alike. */
+export async function pushOriginSnapshot(
+  cwd: string,
+  saved?: string | null,
+): Promise<PushOriginSnapshot> {
+  const urls = await readOriginUrls(cwd);
+  if (!urls) return { originUrl: null };
+  const first = urls.fetch[0]!;
+  if (urls.fetch.length === 1 && urls.push.length === 1 && urls.push[0] === first)
+    return snapshotAddress(first, saved);
+
+  // A second URL can repeat the binding without the suffix that made it unsafe to show.
+  const all = urls.fetch.concat(urls.push);
+  const hidden = new Map<string, string>();
+  for (const url of all) {
+    if (hasAmbiguousGitUserinfo(url)) hidden.set(gitRemoteIdentity(url), url);
+  }
+  if (saved && hasAmbiguousGitUserinfo(saved)) hidden.set(gitRemoteIdentity(saved), saved);
+  const display = (url: string) => {
+    const identity = gitRemoteIdentity(url);
+    return hidden.has(identity) ? 'address withheld' : redactGitUrl(identity);
+  };
+  const origin = originIdentities(all);
+  const approved = origin.identities[0]!;
+  return {
+    ...(await snapshotAddress(first, hidden.get(approved))),
+    addresses: {
+      fetch: urls.fetch.map(display),
+      push: urls.push.map(display),
+      pushDiffers: urls.push.some((url) => url !== first),
+      mismatch: !matchesOrigin(origin, approved),
     },
-  });
-  return binding
-    ? { originUrl, originWithheld: true, originBinding: await sealGitBinding(binding) }
-    : { originUrl };
+  };
 }
 
 /** The task repository's saved remote as written, for `getOriginUrl`'s `saved`. */
