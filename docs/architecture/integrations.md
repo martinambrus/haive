@@ -926,11 +926,12 @@ settings have no API audit action and do not gain one here.
 Gate 4 writes the repository row when the checkout has no origin or when the row has no remote,
 and only into an empty slot: a saved remote or credential is never replaced. Re-checked under the
 row lock, a typed URL or chosen credential that differs from a saved one refuses the push
-(`pushed:false`, nothing written, no audit row) and points to "Change remote" on the Repositories
+(step fails for Retry, nothing written, no audit row) and points to "Change remote" on the Repositories
 page. A value shown as a note never fills a slot cleared since. With a saved remote and a checkout
 origin, Gate 4 uses the selected credential for that push only, without locking or writing the row.
 Every fetch and push URL of origin must match the approved address. Gate 4 also refuses the push
-if a value shown as a note changed since the form was shown.
+if a value shown as a note changed since the form was shown. A preset push refused during detect
+also fails the step for Retry, even when the origin-error form has no push field.
 When the checkout has no origin or the row has no remote, it takes the same `remote-relink:<id>`
 advisory transaction key as relink, then `FOR NO KEY UPDATE`, both under the existing LOCAL lock
 timeout. It re-checks the row, inserts the `repository.remote.update` audit row

@@ -105,3 +105,7 @@ therefore reads a repository as onboarded when a live marker is newer than `onbo
 only rows are markers can be marked onboarded. A marker older than the reset cannot, since the reset
 superseded it; an ordinary `upgrade` or `backfill` row after the reset still only offers the button.
 A live onboarding still blocks, as for every term.
+
+A push requested by step 12 (`pushRequested` after a successful commit) fails step 13
+with the origin refusal message when detect rejects the origin, even though its
+automatic form defaults `pushBase` to false; Retry re-detects the remote.

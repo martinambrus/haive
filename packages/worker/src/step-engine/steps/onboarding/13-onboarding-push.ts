@@ -41,6 +41,8 @@ interface OnboardingPushDetect {
   hasOrigin: boolean;
   originUrl: string | null;
   originError?: string | null;
+  /** Step 12's committed push request; absent in older detection snapshots. */
+  pushRequested?: boolean;
   fetchOk: boolean;
   fetchError: string | null;
   /** Local base behind / ahead of origin/<base> (0 when the ref is absent / not fetched). */
@@ -149,6 +151,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
       currentBranch: null,
       hasOrigin: false,
       originUrl: null,
+      pushRequested: handoff.pushRequested === true,
       fetchOk: false,
       fetchError: null,
       behindBy: 0,
@@ -320,6 +323,7 @@ export const onboardingPushStep: StepDefinition<OnboardingPushDetect, Onboarding
   // the step's merge_resolve_state. Read it to report. No worktree to remove.
   async apply(ctx, args): Promise<OnboardingPushApply> {
     const d = args.detected;
+    if (d.originError && d.pushRequested) throw new Error(d.originError);
     const base = await recordedBranch(ctx.repoPath, d.baseBranch);
     if (!d.ready || !base) {
       return {
