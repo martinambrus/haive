@@ -891,7 +891,7 @@ deletion waits out a boot in progress, stops its editor, and removes its user-da
 session through the worker's repository resource cleanup job. If removing the repository volume
 fails, the job logs its name and a classified reason, clears the session and finishes unrelated
 cleanup. It leaves the cleanup row for the [bounded repository cleanup sweep](worker-restarts.md)
-without refunding the attempt. The same retry applies when a runner collision prevents
+without refunding the attempt. A volume-only failure still removes the workspace; an editor container or app/DDEV runner teardown failure keeps it. The same retry applies when a runner collision prevents
 volume removal. Repository editors keep the same
 read-only git-data boundary as task editors (`repoGitDataBoundary`), since code-server extensions
 and workspace tasks execute repository code; the repository Terminal remains the surface for git
@@ -921,7 +921,7 @@ The task rows survive with a null repository id, so the same prefix check still 
 task row itself is gone, an unlabelled legacy volume stays. An unreadable editor listing keeps
 the session and workspace and defers repository cleanup to the bounded sweep.
 A failed task volume removal or legacy ownership lookup keeps the cleanup row under the
-same attempt cap as a failed repository volume removal. A successful lookup that cannot
+same attempt cap as a failed repository volume removal. Container teardown failure keeps the workspace, while volume-only failure still removes it. A successful lookup that cannot
 establish ownership leaves the legacy volume alone without requesting a retry.
 
 **Editor lifecycle.** Every editor carries `haive.ide.spec`, its image plus the code-server flags
@@ -946,7 +946,7 @@ is read, so a reworded message cannot turn a failure into "absent" (MEASURED on 
 unknown answer leaves the runner, browser surcharge and editor session in place, as does an
 unreadable editor ownership label; a repository editor's user-data volume is kept as well. If listing task editors fails, teardown still tries to remove
 owned task volumes unless PR wait is keeping them. Docker refuses removal while a container
-holds a volume. Task completion and cancellation log the error without retrying. Repository
+holds a volume. Cancellation rethrows for the capped re-drive; completion keeps the worktree and records `worktree.cleanup_deferred`. Repository
 cleanup retains the workspace and refunds editor probe or removal failures for two hours
 from the first such refund. Later claims count toward the five-attempt cap. `lastSeenAt`
 is written by the api on attach and detach and by the worker on every ensure (task and repository)

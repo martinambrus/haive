@@ -10,6 +10,7 @@ import { TASK_JOB_NAMES, type RepoResourceCleanupPayload } from '@haive/shared';
 
 const h = vi.hoisted(() => ({
   db: undefined as unknown,
+  workspaceRemovalFails: false,
   removed: [] as string[],
   killRepoIde: vi.fn(),
   killTaskIde: vi.fn(),
@@ -23,6 +24,18 @@ vi.hoisted(() => {
   const os = process.getBuiltinModule('node:os');
   const path = process.getBuiltinModule('node:path');
   process.env.REPO_STORAGE_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'repo-cleanup-'));
+});
+
+vi.mock('@haive/shared/fs-safe', async (original) => {
+  const actual = await original<typeof import('@haive/shared/fs-safe')>();
+  return {
+    ...actual,
+    removeNoFollow: async (...args: Parameters<typeof actual.removeNoFollow>) => {
+      if (h.workspaceRemovalFails && args[1] === 'stuck-workspace')
+        throw Object.assign(new Error('workspace removal refused'), { code: 'EACCES' });
+      return actual.removeNoFollow(...args);
+    },
+  };
 });
 
 vi.mock('../src/db.js', () => ({ getDb: () => h.db }));
@@ -76,11 +89,12 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  h.workspaceRemovalFails = false;
   h.removed.length = 0;
   h.killRepoIde.mockReset().mockResolvedValue(true);
   h.killTaskIde.mockReset().mockResolvedValue(0);
-  h.killDdev.mockClear();
-  h.killApp.mockClear();
+  h.killDdev.mockReset().mockResolvedValue(0);
+  h.killApp.mockReset().mockResolvedValue(0);
   h.del.mockReset().mockResolvedValue(1);
 });
 
@@ -175,6 +189,104 @@ describe('repository resource cleanup', () => {
       h.db = fake.db;
       return fake;
     }
+
+    it.each(['repository', 'task'] as const)(
+      'removes the workspace but retains the row after a %s volume-only failure',
+      async (kind) => {
+        const fake = withRows();
+        const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, 'owner', `volume-${kind}`);
+        mkdirSync(storagePath, { recursive: true });
+        if (kind === 'repository') h.killRepoIde.mockResolvedValueOnce(false);
+        else
+          h.killTaskIde.mockImplementationOnce(async (_id, _db, options) => {
+            options.onVolumeFailure();
+            return 0;
+          });
+        const payload = { storagePath, cleanupId: ROW, envTemplateIds: [] };
+        await cleanup(payload);
+        expect(existsSync(storagePath)).toBe(false);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+        await cleanup(payload);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+      },
+    );
+
+    it.each(['ddev', 'app', 'editor'] as const)(
+      'keeps the workspace and row after an ordinary %s teardown failure, then retries',
+      async (kind) => {
+        const fake = withRows();
+        const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, 'owner', 'repo');
+        mkdirSync(storagePath, { recursive: true });
+        const file = path.join(storagePath, 'open-file');
+        writeFileSync(file, 'kept');
+        const fail = kind === 'ddev' ? h.killDdev : kind === 'app' ? h.killApp : h.killTaskIde;
+        fail.mockRejectedValueOnce(new Error('teardown refused'));
+        const payload = {
+          storagePath,
+          cleanupId: ROW,
+          envTemplateIds: [],
+          taskIds: ['first', 'second'],
+        };
+        await cleanup(payload);
+        expect(existsSync(file)).toBe(true);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+        expect(h.killApp).toHaveBeenCalledWith('second');
+        expect(h.killTaskIde).toHaveBeenCalledTimes(2);
+        await cleanup(payload);
+        expect(existsSync(storagePath)).toBe(false);
+        expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+      },
+    );
+
+    it.each(['ddev', 'app'] as const)(
+      'keeps the workspace and refunds a %s probe failure',
+      async (kind) => {
+        const fake = withRows();
+        const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, 'owner', 'probe-repo');
+        mkdirSync(storagePath, { recursive: true });
+        const error = new RunnerProbeError('runner', new Error('unavailable'));
+        (kind === 'ddev' ? h.killDdev : h.killApp).mockRejectedValueOnce(error);
+        const claim = new Date();
+        await fake.db
+          .update(schema.repoCleanups)
+          .set({ attempts: 2, lastEnqueuedAt: claim })
+          .where(eq(schema.repoCleanups.id, ROW));
+        await expect(
+          cleanup({
+            storagePath,
+            cleanupId: ROW,
+            claimStamp: claim.toISOString(),
+            envTemplateIds: [],
+          }),
+        ).rejects.toBe(error);
+        expect(existsSync(storagePath)).toBe(true);
+        expect(fake.rows(schema.repoCleanups)).toHaveLength(2);
+        expect(fake.rows(schema.repoCleanups)[0]!.lastEnqueuedAt).toEqual(
+          new Date(claim.getTime() + 1),
+        );
+        await cleanup({ storagePath, cleanupId: ROW, envTemplateIds: [] });
+        expect(existsSync(storagePath)).toBe(false);
+      },
+    );
+
+    it('keeps its row after workspace removal fails and finishes on a later pass', async () => {
+      const fake = withRows();
+      const storagePath = path.join(process.env.REPO_STORAGE_ROOT!, 'owner', 'stuck-workspace');
+      mkdirSync(storagePath, { recursive: true });
+      const file = path.join(storagePath, 'open-file');
+      writeFileSync(file, 'kept');
+      const payload = { storagePath, cleanupId: ROW, envTemplateIds: [], taskIds: [] };
+      h.workspaceRemovalFails = true;
+      await cleanup(payload);
+      expect(existsSync(file)).toBe(true);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([ROW, OTHER]);
+      h.workspaceRemovalFails = false;
+      await cleanup(payload);
+      expect(existsSync(storagePath)).toBe(false);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+      await cleanup(payload);
+      expect(fake.rows(schema.repoCleanups).map((row) => row.id)).toEqual([OTHER]);
+    });
 
     it('is deleted once the cleanup has run, and only that row', async () => {
       const fake = withRows();

@@ -1589,6 +1589,12 @@ async function cleanupTaskContainers(
   taskId: string,
   reason: 'completed' | 'failed' | 'cancelled',
 ): Promise<void> {
+  let teardownFailure:
+    | {
+        error: unknown;
+        reason: 'editor_teardown_failed' | 'runner_teardown_failed' | 'terminal_reap_failed';
+      }
+    | undefined;
   if (reason === 'cancelled') {
     try {
       const [replays, others] = await Promise.all([
@@ -1635,6 +1641,7 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-ddev-runners failed');
+      teardownFailure ??= { error: err, reason: 'runner_teardown_failed' };
     }
     // Only once the runners are confirmed gone: one left behind may still be writing a snapshot.
     if (runnersRemoved) {
@@ -1658,12 +1665,13 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-app-runners failed');
+      teardownFailure ??= { error: err, reason: 'runner_teardown_failed' };
     }
     // Per-task browser IDE (code-server). Keep on 'failed' like the runtimes so the
     // user can still inspect/edit after a failure; tear down (container + per-task
     // user-data volume) and drop the session entry on a definitive end.
     try {
-      const killedIde = await killTaskIdeContainers(taskId, db);
+      const killedIde = await killTaskIdeContainers(taskId, db, { requireRemoval: true });
       await getRedis()
         .del(ideSessionKey(taskId))
         .catch(() => undefined);
@@ -1675,6 +1683,7 @@ async function cleanupTaskContainers(
       }
     } catch (err) {
       logger.warn({ err, taskId, reason }, 'cleanup-ide-containers failed');
+      teardownFailure ??= { error: err, reason: 'editor_teardown_failed' };
     }
   }
 
@@ -1782,14 +1791,18 @@ async function cleanupTaskContainers(
     }
   } catch (err) {
     logger.warn({ err, taskId, reason }, 'cleanup-terminal-sessions failed; keeping worktree');
-    if (reason === 'cancelled') throw err;
+    teardownFailure ??= { error: err, reason: 'terminal_reap_failed' };
+  }
+
+  if (teardownFailure) {
+    if (reason === 'cancelled') throw teardownFailure.error;
     if (reason === 'completed') {
       // Completion has no teardown redrive. Activity exposes a structural retained-tree event.
       try {
         const decision = await completionWorktreeCleanup(db, taskId);
         if (decision.removeWorktree && decision.worktreePath)
           await appendEvent(db, taskId, null, 'worktree.cleanup_deferred', {
-            reason: 'terminal_reap_failed',
+            reason: teardownFailure.reason,
             taskEndReason: reason,
             worktreePath: decision.worktreePath,
           });
@@ -5721,6 +5734,25 @@ async function handleCleanupRepoResources(
 ): Promise<void> {
   let firstProbeError: RunnerProbeError | undefined;
   let editorCleanupFailed = false;
+  let editorContainerCleanupFailed = false;
+  let runnerCleanupFailed = false;
+  let workspaceCleanupFailed = false;
+  async function cleanupRunner(
+    taskId: string,
+    kind: 'ddev' | 'app',
+    kill: (id: string) => Promise<number>,
+  ) {
+    try {
+      await kill(taskId);
+    } catch (err) {
+      logger.warn(
+        { ...safeErrorDetails(err), taskId, kind },
+        'repo-cleanup: runner teardown failed',
+      );
+      runnerCleanupFailed = true;
+      if (err instanceof RunnerProbeError) firstProbeError ??= err;
+    }
+  }
   async function cleanupEditor(taskId?: string): Promise<void> {
     const { repositoryId } = payload;
     try {
@@ -5739,6 +5771,7 @@ async function handleCleanupRepoResources(
         { ...safeErrorDetails(err), repositoryId, taskId },
         'repo-cleanup: editor teardown failed',
       );
+      editorContainerCleanupFailed = true;
       if (err instanceof RunnerProbeError) {
         // Keep this session for retry without delaying unrelated cleanup.
         firstProbeError ??= err;
@@ -5757,12 +5790,8 @@ async function handleCleanupRepoResources(
   await cleanupEditor();
   // Include failed tasks whose runners and editor were kept for recovery.
   for (const taskId of payload.taskIds) {
-    await killTaskDdevRunners(taskId).catch((err) =>
-      logger.warn({ err, taskId }, 'repo-cleanup: ddev runner teardown failed'),
-    );
-    await killTaskAppRunners(taskId).catch((err) =>
-      logger.warn({ err, taskId }, 'repo-cleanup: app runner teardown failed'),
-    );
+    await cleanupRunner(taskId, 'ddev', killTaskDdevRunners);
+    await cleanupRunner(taskId, 'app', killTaskAppRunners);
     await cleanupEditor(taskId);
   }
 
@@ -5815,15 +5844,16 @@ async function handleCleanupRepoResources(
     ? splitRepoStoragePath(WORKER_REPO_STORAGE_ROOT, payload.storagePath)
     : null;
   // A task editor can still mount a subtree even after the repository editor is gone.
-  if (workspace && !firstProbeError) {
+  if (workspace && !firstProbeError && !editorContainerCleanupFailed && !runnerCleanupFailed) {
     // The USER directory is the anchor: it and the storage root above it are the worker's own,
     // while the repository directory below it is a tree sandboxed agents write.
     await removeNoFollow(workspace.anchor, workspace.rel, {
       recursive: true,
       repairPermissions: true,
-    }).catch((err: unknown) =>
-      logger.warn({ err, path: payload.storagePath }, 'repo-cleanup: workspace rm failed'),
-    );
+    }).catch((err: unknown) => {
+      workspaceCleanupFailed = true;
+      logger.warn({ err, path: payload.storagePath }, 'repo-cleanup: workspace rm failed');
+    });
   }
 
   for (const ext of archiveFormatSchema.options) {
@@ -5839,7 +5869,7 @@ async function handleCleanupRepoResources(
   }
   // Keep the row for redriveRepoCleanups without refunding the attempt.
   // A later editor's success cannot clear an earlier failure.
-  if (editorCleanupFailed) return;
+  if (editorCleanupFailed || runnerCleanupFailed || workspaceCleanupFailed) return;
 
   logger.info(
     {

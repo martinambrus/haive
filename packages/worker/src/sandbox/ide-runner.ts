@@ -872,7 +872,8 @@ export async function killTaskIdeContainers(
   try {
     ids = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId);
   } catch (cause) {
-    // Task end has no retry. Docker refuses to remove volumes still held by a container.
+    // Cancellation rethrows for the capped re-drive; completion keeps the worktree and records worktree.cleanup_deferred.
+    // Docker refuses to remove volumes still held by a container.
     log.warn(
       { taskId, container: ideRunnerName(taskId), ...runnerFailureDetails(cause) },
       'ide runner listing failed',
@@ -895,8 +896,13 @@ export async function killTaskIdeContainers(
         { taskId, removed: removedContainers, unconfirmedIds, ...runnerFailureDetails(err) },
         'ide runner removal failed',
       );
-      if (requireRemoval && unconfirmedIds.length > 0)
-        throw editorRemovalError(ideRunnerName(taskId), err);
+      if (requireRemoval) {
+        const remaining = await listOwnedTaskRunnerIds(IDE_RUNNER_LABEL, taskId, ids).catch(
+          () => ids,
+        );
+        if (remaining.length > 0) throw editorRemovalError(ideRunnerName(taskId), err);
+        removedContainers = ids.length;
+      }
     }
   }
   if (keepUserData) {

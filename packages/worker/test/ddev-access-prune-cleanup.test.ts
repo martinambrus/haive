@@ -245,8 +245,9 @@ it.each([
   async (reason, end) => {
     const err = new RunnerProbeError('task-editor', new Error('listing timed out'));
     h.killIde.mockRejectedValueOnce(err);
-    await end();
-    expect(h.killIde).toHaveBeenCalledExactlyOnceWith(TASK, h.db);
+    if (reason === 'cancelled') await expect(end()).rejects.toBe(err);
+    else await end();
+    expect(h.killIde).toHaveBeenCalledExactlyOnceWith(TASK, h.db, { requireRemoval: true });
     expect(logger.warn).toHaveBeenCalledWith(
       { err, taskId: TASK, reason },
       'cleanup-ide-containers failed',
@@ -314,10 +315,11 @@ it('a symlinked .ddev is refused without failing the cancel or stopping the othe
 it.each([
   ['cancelled', cancel],
   ['completed', complete],
-])('a %s task keeps its snapshots when runner removal is not confirmed', async (_reason, end) => {
+])('a %s task keeps its snapshots when runner removal is not confirmed', async (reason, end) => {
   h.runnerRemovalFails = true;
   await seed(repoRoot());
-  await end();
+  if (reason === 'cancelled') await expect(end()).rejects.toThrow('docker rm refused');
+  else await end();
   expect(await readdir(snapshots(repoRoot()))).toHaveLength(KEPT.length + OURS.length + 1);
   expect(pruned()).toEqual([]);
 });

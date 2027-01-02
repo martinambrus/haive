@@ -29,6 +29,7 @@ const h = vi.hoisted(() => ({
   authReadThrows: false,
   calls: [] as string[],
   reapError: null as Error | null,
+  teardownKind: null as 'editor' | 'ddev' | 'app' | null,
   reapFailures: Infinity,
   completing: false,
   type: 'run_app',
@@ -121,6 +122,7 @@ vi.mock('../src/sandbox/ddev-runner.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   killTaskDdevRunners: async (taskId: string) => {
     h.seen('killTaskDdevRunners', taskId);
+    if (h.teardownKind === 'ddev') throw new Error('ddev teardown refused');
     return 0;
   },
 }));
@@ -128,6 +130,7 @@ vi.mock('../src/sandbox/app-runner.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   killTaskAppRunners: async (taskId: string) => {
     h.seen('killTaskAppRunners', taskId);
+    if (h.teardownKind === 'app') throw new Error('app teardown refused');
     return 0;
   },
 }));
@@ -135,6 +138,7 @@ vi.mock('../src/sandbox/ide-runner.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   killTaskIdeContainers: async (taskId: string) => {
     h.seen('killTaskIdeContainers', taskId);
+    if (h.teardownKind === 'editor') throw new Error('editor teardown refused');
     return 0;
   },
 }));
@@ -212,6 +216,7 @@ beforeEach(() => {
   h.calls = [];
   h.retainAuth = false;
   h.authReadThrows = false;
+  h.teardownKind = null;
   h.reapError = null;
   h.reapFailures = Infinity;
   h.completing = false;
@@ -631,5 +636,46 @@ it.each(cancelRestoreCases)(
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  },
+);
+
+it.each(['editor', 'ddev', 'app'] as const)(
+  'retains completed worktrees after %s teardown failure',
+  async (kind) => {
+    h.journal = [];
+    h.completing = true;
+    h.teardownKind = kind;
+    await markTaskCompleted(h.db, 'task', { epoch: 1 });
+    expect(h.calls).not.toContain('removeTaskWorktree');
+    expect(h.calls).toContain('reapAllSessionsForTask');
+    expect(h.calls).toContain('syncRefreshedAuthToUserVolumes');
+    expect(h.events).toContainEqual(
+      expect.objectContaining({
+        eventType: 'worktree.cleanup_deferred',
+        payload: {
+          reason: kind === 'editor' ? 'editor_teardown_failed' : 'runner_teardown_failed',
+          taskEndReason: 'completed',
+          worktreePath: '/wt',
+        },
+      }),
+    );
+    expect(h.calls).toContain('task.completed');
+  },
+);
+it.each(['editor', 'ddev', 'app'] as const)(
+  'retries cancelled teardown after %s failure before either worktree release',
+  async (kind) => {
+    h.journal = [];
+    h.teardownKind = kind;
+    await expect(processTaskJob(job)).rejects.toThrow(`${kind} teardown refused`);
+    expect(h.calls).not.toContain('removeTaskWorktree');
+    expect(h.calls).not.toContain('discardJournalRead');
+    expect(h.calls).not.toContain('task.cancel_finished');
+    expect(h.calls).toContain('reapAllSessionsForTask');
+    expect(h.calls).toContain('reconcileKbAuthorEntryOnTaskEnd');
+    h.teardownKind = null;
+    h.calls = [];
+    await processTaskJob(job);
+    expect(h.calls.at(-1)).toBe('task.cancel_finished');
   },
 );

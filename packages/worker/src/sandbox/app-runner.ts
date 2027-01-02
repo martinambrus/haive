@@ -909,7 +909,7 @@ export function parsePublishedPort(dockerPortStdout: string): number | null {
 }
 
 /** Tear down every app-runner for a task. Safe to call for any task; returns the
- *  number removed. */
+ *  number removed. Rejects when Docker cannot list or remove them. */
 export async function killTaskAppRunners(taskId: string): Promise<number> {
   let ids: string[];
   try {
@@ -919,14 +919,16 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
       { taskId, container: appRunnerName(taskId), ...runnerFailureDetails(err) },
       'app runner listing failed',
     );
-    return 0;
+    throw new RunnerProbeError(appRunnerName(taskId), err);
   }
+  let failure: unknown;
   let removed = 0;
   if (ids.length > 0) {
     try {
       await exec('docker', ['rm', '-f', '-v', ...ids], { timeout: 60_000 });
       removed = ids.length;
     } catch (err) {
+      failure = err;
       const confirmed = confirmedBatchRemovalIds(ids, (err as { stdout?: unknown } | null)?.stdout);
       removed = confirmed.size;
       const unconfirmedIds = ids.filter((id) => !confirmed.has(id));
@@ -934,8 +936,16 @@ export async function killTaskAppRunners(taskId: string): Promise<number> {
         { taskId, removed, unconfirmedIds, ...runnerFailureDetails(err) },
         'app runner removal failed',
       );
+      const remaining = await listOwnedTaskRunnerIds(APP_RUNNER_LABEL, taskId, ids).catch(
+        () => ids,
+      );
+      if (remaining.length === 0) {
+        failure = undefined;
+        removed = ids.length;
+      }
     }
   }
   await cleanupAbsentRunner(appRunnerName(taskId), { removeMasks: true });
+  if (failure) throw failure;
   return removed;
 }

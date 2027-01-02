@@ -449,14 +449,19 @@ it.each(['ps', 'inspect', 'rm'])(
       h.restore.mockResolvedValue({ payload: { restored: false, snapshot: 'saved' } });
     }
     const result = killTaskDdevRunners(TASK);
-    await expect(result).rejects.toThrow(`docker ${command} refused`);
+    if (command === 'ps')
+      await expect(result).rejects.toMatchObject({ name: 'RunnerProbeError', reason: 'probe' });
+    else await expect(result).rejects.toThrow(`docker ${command} refused`);
     const logged = serializeError(await result.catch((err: unknown) => err));
     expect(JSON.stringify(logged)).not.toContain(h.dockerOutput);
     // The unrestored-work check classifies its inspect as a runner failure; the exit code stays.
-    expect(logged).toEqual({
-      type: command === 'inspect' ? 'DdevRunnerStartError' : 'Error',
-      code: 1,
-    });
+    if (command === 'ps')
+      expect(logged).toMatchObject({ type: 'RunnerProbeError', cause: { name: 'Error', code: 1 } });
+    else
+      expect(logged).toEqual({
+        type: command === 'inspect' ? 'DdevRunnerStartError' : 'Error',
+        code: 1,
+      });
   },
 );
 
