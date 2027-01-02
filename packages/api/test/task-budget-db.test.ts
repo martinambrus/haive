@@ -51,11 +51,13 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
     }
   });
   it.each([
-    ['antigravity', 'antigravity-log', 110, 190],
-    ['gemini', 'gemini-stats', 140, 110],
+    ['antigravity', 'antigravity-log', ['Claude Opus 4.6 (Thinking)'], 110, 190],
+    ['antigravity', 'provider-config', [], 110, 190],
+    ['antigravity', null, [], 110, 190],
+    ['gemini', 'gemini-stats', undefined, 140, 110],
   ] as const)(
     'normalizes %s equally after provider deletion',
-    async (name, source, stored, expected) => {
+    async (name, source, rawLabels, stored, expected) => {
       const [task] = await db
         .insert(schema.tasks)
         .values({ userId: owner, type: 'workflow', title: name })
@@ -82,9 +84,15 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
         },
         modelIdentity: {
           source,
-          requested: null,
-          served: 'irrelevant label',
-          billed: [],
+          requested: source === 'provider-config' ? 'claude-opus-4-6' : null,
+          served:
+            source === 'provider-config' || source === null
+              ? null
+              : name === 'gemini'
+                ? 'gemini-3-pro'
+                : 'claude-opus-4-6',
+          ...(rawLabels ? { rawLabels: [...rawLabels] } : {}),
+          billed: name === 'gemini' ? ['gemini-3-pro'] : [],
           match: 'unknown',
         },
       });
