@@ -1,5 +1,5 @@
 import { ensureGitExcludeEntry } from '../repo/git-init.js';
-import { fixtureBase, networkGitArgs } from '../../test/support/git-http.js';
+import { fixtureBase, httpOrigin, networkGitArgs } from '../../test/support/git-http.js';
 import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -248,7 +248,7 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
         workspacePath: wt,
         branch: 'feature/x',
         hasOrigin: true,
-        originUrl: bare,
+        originUrl: httpOrigin(bare),
         recentCommits: '',
         repositoryId: 'r1',
         boundCredentialId: null,
@@ -277,7 +277,7 @@ describe('the pushes Haive makes of a task branch put its Haive files back first
         workspacePath: wt,
         branch: 'feature/x',
         hasOrigin: true,
-        originUrl: bare,
+        originUrl: httpOrigin(bare),
         recentCommits: '',
         repositoryId: 'r1',
         boundCredentialId: null,
@@ -689,7 +689,7 @@ describe('a put-back cut short is resumed, not lost', () => {
         workspacePath: wt,
         branch: 'feature/x',
         hasOrigin: true,
-        originUrl: bare,
+        originUrl: httpOrigin(bare),
         recentCommits: '',
         repositoryId: 'r1',
         boundCredentialId: null,

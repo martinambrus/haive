@@ -927,9 +927,10 @@ Gate 4 writes the repository row when the checkout has no origin or when the row
 and only into an empty slot: a saved remote or credential is never replaced. Re-checked under the
 row lock, a typed URL or chosen credential that differs from a saved one refuses the push
 (`pushed:false`, nothing written, no audit row) and points to "Change remote" on the Repositories
-page; a value the form only displayed from the detect snapshot never fills a slot cleared since. A row that already
-has a remote, with an origin in the checkout, makes the push a one-off: no row lock, no write, and
-the selected credential is used for that push only. Otherwise it takes the same `remote-relink:<id>`
+page. A value shown as a note never fills a slot cleared since. With a saved remote and a checkout
+origin, Gate 4 uses the selected credential for that push only, without locking or writing the row.
+It refuses the push if the origin differs from the approved address or a value shown as a note
+changed since the form was shown. When a slot needs filling, it takes the same `remote-relink:<id>`
 advisory transaction key as relink, then `FOR NO KEY UPDATE`, both under the existing LOCAL lock
 timeout. It re-checks the row, inserts the `repository.remote.update` audit row
 (source `gate4_push`), runs add-only `ensureOrigin` when the checkout has no origin, then writes the

@@ -637,7 +637,9 @@ describe('gate 4 saved-value submissions', () => {
       expect(result).toMatchObject({
         pushed: false,
         remote: null,
-        message: expect.stringMatching(/Change remote.*retry this step/),
+        message: expect.stringMatching(
+          /credential changed since the form was shown.*Retry.*current values/,
+        ),
       });
       expect(h.push).not.toHaveBeenCalled();
       expect(h.credential).not.toHaveBeenCalled();
@@ -689,7 +691,113 @@ describe('gate 4 saved-value submissions', () => {
   });
 });
 
+describe.each([false, true])('gate 4 destination approval (atLock=%s)', (atLock) => {
+  it.each([
+    { source: 'note', change: 'relink' },
+    { source: 'note', change: 'terminal' },
+    { source: 'note', change: 'row only' },
+    { source: 'typed', change: 'relink' },
+    { source: 'typed', change: 'row only' },
+    { source: 'checkbox', change: 'relink' },
+    { source: 'checkbox', change: 'terminal' },
+  ])('refuses a different destination ($source, $change)', async ({ source, change }) => {
+    const host = `x${randomBytes(8).toString('hex')}.test`;
+    const remote = () => `https://${host}/${randomBytes(8).toString('hex')}.git`;
+    const approved = remote();
+    const other = remote();
+    const credentialId = randomBytes(16).toString('hex');
+    const hasOrigin = source === 'checkbox';
+    const detected = {
+      hasGit: true,
+      workspacePath: '/unused',
+      branch: 'main',
+      hasOrigin,
+      originUrl: hasOrigin ? approved : null,
+      recentCommits: '',
+      repositoryId: REPO,
+      savedRemoteUrl: source === 'typed' ? null : approved,
+      boundCredentialId: credentialId,
+      credentials: [{ id: credentialId, label: 'Saved token', host }],
+    };
+    const form = gate4PushStep.form!({} as StepContext, detected, undefined)!;
+    const submitted = validateFormValues(form, {
+      push: true,
+      ...(source === 'typed' ? { remoteUrl: approved } : {}),
+      ...(hasOrigin ? { credentialId } : {}),
+    });
+    if (!submitted.success) throw new Error('Expected the push form to validate');
+
+    // An empty first read forces the locked path. Change Git only at the lock
+    // so comparing the worker's first Git read a second time would miss it.
+    const saved = change === 'terminal' ? approved : other;
+    const live = change === 'row only' ? approved : other;
+    const bind = () => {
+      s.fake.patch(schema.repositories, REPO, { remoteUrl: saved });
+      h.origin = live;
+    };
+    const s = setup(null, false, false, atLock ? bind : undefined);
+    s.fake.patch(schema.repositories, REPO, { credentialsSecretId: credentialId });
+    h.origin = approved;
+    if (!atLock) bind();
+    const result = await s.apply(hasOrigin, approved, credentialId, detected.originUrl, {
+      detected,
+      formValues: submitted.data,
+    });
+    expect(result.pushed).toBe(false);
+    expect(result.message).toMatch(/changed since the form was shown.*Retry.*current values/);
+    expect(h.trace.includes('lock no key update')).toBe(atLock);
+    expect(h.trace).not.toContain('row update');
+    expect(s.audits()).toEqual([]);
+    expect(s.repo()).toMatchObject({ remoteUrl: saved, credentialsSecretId: credentialId });
+    expect(h.origin).toBe(live);
+    expect(h.ensure).not.toHaveBeenCalled();
+    expect(h.credential).not.toHaveBeenCalled();
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
+  it('accepts a legacy spelling of the approved remote without rewriting it', async () => {
+    const approved = `https://x${randomBytes(8).toString('hex')}.test/repo.git`;
+    const legacy = `${approved}#${randomBytes(8).toString('hex')}`;
+    const credentialId = randomBytes(16).toString('hex');
+    const bind = () => s.fake.patch(schema.repositories, REPO, { remoteUrl: legacy });
+    const s = setup(atLock ? null : legacy, false, false, atLock ? bind : undefined);
+    s.fake.patch(schema.repositories, REPO, { credentialsSecretId: credentialId });
+    h.origin = approved;
+    const result = await s.apply(false, approved, credentialId, null, {
+      detected: {
+        savedRemoteUrl: approved,
+        savedRemoteBinding: legacy,
+        boundCredentialId: credentialId,
+      },
+      formValues: { push: true },
+    });
+    expect(result.pushed).toBe(true);
+    expect(h.push).toHaveBeenCalledWith(
+      expect.objectContaining({ remoteUrl: approved, credentialId }),
+    );
+    expect(h.trace.includes('lock no key update')).toBe(atLock);
+    expect(h.trace).not.toContain('row update');
+    expect(s.repo().remoteUrl).toBe(legacy);
+    expect(s.audits()).toEqual([]);
+  });
+});
+
 describe('gate 4 snapshot fallbacks never refill cleared slots', () => {
+  it('asks for fresh approval if the saved note was cleared and its origin appeared', async () => {
+    const approved = `https://x${randomBytes(8).toString('hex')}.test/repo.git`;
+    const s = setup();
+    h.origin = approved;
+    const result = await s.apply(false, approved, '', null, {
+      detected: { savedRemoteUrl: approved },
+      formValues: { push: true },
+    });
+    expect(result.pushed).toBe(false);
+    expect(result.message).toMatch(/changed since the form was shown.*Retry.*current values/);
+    expect(s.repo().remoteUrl).toBeNull();
+    expect(s.audits()).toEqual([]);
+    expect(h.push).not.toHaveBeenCalled();
+  });
+
   it.each([
     { field: 'remoteUrl', hasOrigin: false, clearAtLock: false },
     { field: 'remoteUrl', hasOrigin: false, clearAtLock: true },
