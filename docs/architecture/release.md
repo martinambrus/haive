@@ -506,8 +506,8 @@ deletes the row as a failure, so such an upgrade can run without one.
 
 A start that ends before any run exists also leaves a row, so an administrator sees why an upgrade
 did not happen, from the admin page or from `./haive upgrade`, after the api that launched it is
-gone. When the updater held the database and the lock, then neither created nor resumed a run, and
-the start was not `--check` or a dry plan, its last step (`recordAttempt`) writes one row with
+gone. If the journal is writable, no run is live and this start neither created nor resumed one,
+the updater calls `recordAttempt` on exit (except for `--check` and dry plans) to write one row with
 phase `preflight`: status `refused` with `metadata.refusal` (channel-changed,
 rollback-images-missing, install-locked, updater-child-running, updater-child-check-failed, stack-lock-unproven, a preflight refusal), or `failed` for an error. `error` is capped at 2048 characters with room kept for the sentence appended below, so truncation never drops it, `channel` is the resolved one, and an unusable `--version` is stored as `unknown`. When the
 start ends before the install settings were read (`install-locked`, `install-file-linked`, a failure inside
@@ -525,9 +525,9 @@ run `running`). That predicate lives twice, as `attemptRow` in the api and in th
 and the two must change together. No
 reader of a run matches these rows: `findLiveRun` wants `running`, `lastDoneChannel` wants `done`,
 and the one-live index covers only `running`. A failed insert is reported as `attempt-record-failed`
-and changes neither the exit code nor the outcome. A busy database lock writes nothing; a busy install
-stack lock is the `install-locked` refusal and does write a row. A start that fails
-before the database or the lock (bad argv, missing `DATABASE_URL`/`REDIS_URL`), an updater killed before its last step, an updater that lost the stack lock (`stack-lock-lost`; the row would land in the new holder's history) and a target release older than this updater all leave no row.
+and changes neither the exit code nor the outcome. A busy database lock writes nothing. A busy install
+stack lock (`install-locked`) can leave a row. Even before locking, a missing `REDIS_URL`, an invalid install id or an error during overlay lookup, configuration or database lock acquisition can leave one in an existing journal.
+Bad argv, a missing `DATABASE_URL`, a failed journal bootstrap, an updater killed before its last step, an updater that lost the stack lock (`stack-lock-lost`, to keep the new holder's history intact) and a target release older than this updater all leave no row.
 
 `GET /admin/maintenance/upgrade` returns the newest such row as `lastAttempt` only while no `done`,
 `running` or `rolled_back` run is newer (`lastUpgradeAttempt`, read apart from the history so
