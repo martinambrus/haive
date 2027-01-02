@@ -38,7 +38,7 @@ import {
   testManagementStep,
 } from './08b-test-management.js';
 import { classifyTestEnvFailure } from './_test-env-guard.js';
-import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
+import { fencedAgentBlock, UNTRUSTED_CLOSE, UNTRUSTED_OPEN } from '../_untrusted-repo.js';
 
 describe('parseTesterOutput', () => {
   const draft = '{"tests_created":["a.test.ts"]}\n';
@@ -818,7 +818,7 @@ describe('priorPassNotes', () => {
   });
 });
 
-describe('test-management fix pass prompt', () => {
+describe('test-management prompts', () => {
   const ROOT_CAUSE = [
     'Before you edit anything, state the root cause of what is reported below (why it happens,',
     'not only where it shows), then fix that cause.',
@@ -834,7 +834,7 @@ describe('test-management fix pass prompt', () => {
     repoSubpath: null,
     spec: 'the spec',
     implementationFiles: { files: ['src/a.ts'], total: 1, truncated: false },
-    planImpact: '',
+    planImpact: fencedAgentBlock('Affected component: codec'),
   };
   const record = (notes: string) => ({
     iteration: 0,
@@ -855,6 +855,34 @@ describe('test-management fix pass prompt', () => {
     });
   const writerPrompt = () =>
     testManagementStep.llm!.buildPrompt({ detected: detected as never, formValues: {} } as never);
+
+  it('suggests property tests in CREATE while keeping the project default and dependency rule', () => {
+    const prompt = writerPrompt();
+    const create = prompt
+      .slice(prompt.indexOf('3. CREATE'), prompt.indexOf('4. DELETE'))
+      .replace(/\s+/g, ' ');
+    expect(create).toContain('Match the test TYPE already used in the project');
+    expect(create).toContain('already uses or can use');
+    expect(create).toContain('consider property tests');
+    expect(create).toContain('encode/decode round trips');
+    expect(create).toContain('invariants');
+    expect(create).toContain('idempotent operations');
+    expect(create).toContain('equivalence with a naive implementation');
+    expect(create).toContain('fast-check, Hypothesis, proptest');
+    expect(create).toContain('only when nothing installed covers the need');
+    expect(create).toContain('update the lockfile');
+    expect(fixPrompt(1)).not.toContain('property tests');
+  });
+
+  it('keeps CREATE guidance outside the fenced plan impact', () => {
+    const prompt = writerPrompt();
+    expect(prompt).toContain(detected.planImpact);
+    const throughCreate = prompt.slice(0, prompt.indexOf('4. DELETE'));
+    const afterFence = throughCreate.slice(throughCreate.lastIndexOf(UNTRUSTED_CLOSE));
+    expect(afterFence).not.toContain(UNTRUSTED_OPEN);
+    expect(afterFence).toContain('property tests');
+    expect(afterFence).toContain('only when nothing installed covers the need');
+  });
 
   it('allows an expectation change only against a named approved spec section', () => {
     const p = fixPrompt(1);

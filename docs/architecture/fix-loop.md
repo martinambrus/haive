@@ -263,6 +263,11 @@ A package script runs with the root lockfile's manager in 01a's order: pnpm, bun
 `bun.lock`), yarn, npm. On DDEV a manager the web container lacks is NOT RUN; its note suggests
 `corepack_enable` for pnpm and yarn, never for bun, which corepack does not provide.
 
+08b's CREATE prompt keeps the project's test type as the default and suggests property tests
+when the code and available tools fit. It allows a new test dependency only when nothing installed
+covers the need, and asks the writer to install it and update the lockfile: the host installs
+nothing for a package added while `node_modules` is present.
+
 **08b picks the runner per changed test file.** A monorepo's unit tests belong to their packages,
 while detection sees only the root. For each JS or TS file, `runnerForFile` walks up from it to the
 nearest directory below the root that declares a runner: a config file, a `package.json` `jest` key,
