@@ -468,7 +468,7 @@ export const gate4PushStep: StepDefinition<PushGateDetect, PushGateApply> = {
           addresses.fetch.concat(addresses.push).every((url) => url === addresses.fetch[0])
         )
           lines.push(
-            'The addresses differ only in a hidden login or in spelling, such as an explicit port or letter case.',
+            'The addresses differ only in a hidden part (a login, query or fragment) or in spelling, such as an explicit port or letter case.',
           );
         if (refused) lines.push(PUSH_MISMATCH);
         notes.push({

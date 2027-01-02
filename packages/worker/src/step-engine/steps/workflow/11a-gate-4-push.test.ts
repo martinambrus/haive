@@ -152,7 +152,7 @@ describe('gate 4 effective push addresses', () => {
     if (note?.type !== 'note') throw new Error('Missing refusal');
     expect(note.body).toContain(`Fetch: \`${display}\`\n\nPush: \`${display}\``);
     expect(JSON.stringify(form)).not.toMatch(/alice|bob/);
-    expect(note.body).toMatch(/hidden login.*spelling.*port.*letter case/i);
+    expect(note.body).toMatch(/hidden part.*login.*query.*fragment.*spelling.*port.*letter case/i);
   });
 
   it('lists both addresses without predicting refusal when repositoryId is null', () => {
@@ -199,6 +199,16 @@ describe('gate 4 effective push addresses', () => {
       ['remote.origin.pushurl', 'https://private-prefix?private-suffix@example.test/team/repo.git'],
       ['remote.origin.pushurl', 'https://PRIVATE-PREFIX'],
       ['remote.origin.pushurl', 'https://private-prefix/'],
+    );
+    expect(detected.addresses?.push).toEqual(Array(3).fill('address withheld'));
+    expect(JSON.stringify({ detected, form })).not.toMatch(/private-(prefix|suffix)/i);
+  });
+
+  it('withholds ssh spellings the URL parser does not normalize', async () => {
+    const { detected, form } = await preview(
+      ['remote.origin.pushurl', 'ssh://private-prefix?private-suffix@example.test/team/repo.git'],
+      ['remote.origin.pushurl', 'ssh://PRIVATE-PREFIX'],
+      ['remote.origin.pushurl', 'ssh://private-prefix/'],
     );
     expect(detected.addresses?.push).toEqual(Array(3).fill('address withheld'));
     expect(JSON.stringify({ detected, form })).not.toMatch(/private-(prefix|suffix)/i);
