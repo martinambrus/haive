@@ -882,6 +882,42 @@ describe('08 global entries and descriptions', () => {
     expect(out.removedPaths).toBeUndefined();
   });
 
+  it('selects duplicate ids independently and counts each staged body before filtering', async () => {
+    const first = await stagedTopic('repeat');
+    const bodyPath = '.haive/kb-draft/second.md';
+    await writeFile(path.join(repo, bodyPath), '## One\n\nFirst.\n\n## Two\n\nSecond.\n');
+    const output = {
+      entries: [
+        { ...first, title: 'First', confidence: 'low' },
+        entry({ id: 'repeat', title: 'Second', sections: undefined, bodyPath }),
+        { ...local, id: 'topic-1', confidence: 'low' },
+      ],
+    };
+    const snapshot = { ...detected };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const field = knowledgeAcquisitionStep.form!(ctx(), snapshot, output)!.fields[0]!;
+    if (field.type !== 'multi-select') throw new Error('Expected topic choices');
+    const values = field.options.map((o) => o.value);
+    expect.soft(new Set(values).size).toBe(3);
+    expect.soft(field.options[0]!.label).toMatch(/First.*1 section\b/);
+    expect.soft(field.options[1]!.label).toMatch(/global.*Second.*2 sections/);
+    expect(field.defaults).toEqual([values[1]]);
+    await rm(path.join(repo, first.bodyPath));
+    const out = await apply(output, { selectedTopics: field.defaults }, ctx(), snapshot);
+    expect(out.degradedNote ?? '').not.toMatch(/not saved|could not be read|First/i);
+    expect(out.written).toMatchObject([{ id: 'repeat', source: 'global' }]);
+    expect(h.promote).toHaveBeenCalledOnce();
+  });
+
+  it('does not promote an unticked duplicate of a local topic', async () => {
+    const output = { entries: [local, entry({ id: local.id })] };
+    const field = knowledgeAcquisitionStep.form!(ctx(), detected, output)!.fields[0]!;
+    if (field.type !== 'multi-select') throw new Error('Expected topic choices');
+    const out = await apply(output, { selectedTopics: [field.options[0]!.value] });
+    expect(h.promote).not.toHaveBeenCalled();
+    expect(out.written).toMatchObject([{ id: 'local', source: 'llm' }]);
+  });
+
   it('writes identical rendered suggestions only once on a shared page', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
     const out = await apply(
@@ -911,16 +947,17 @@ describe('08 global entries and descriptions', () => {
 
   it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
-    const out = await apply(
-      {
-        entries: [
-          entry(),
-          entry({ category: 'best_practice', title: 'Link to SVG' }),
-          entry({ id: 'rules', category: 'general', canonical: 'CODING_STANDARDS' }),
-        ],
-      },
-      { selectedTopics: ['no-inline-svg', 'rules'] },
-    );
+    const output = {
+      entries: [
+        entry(),
+        entry({ category: 'best_practice', title: 'Link to SVG' }),
+        entry({ id: 'rules', category: 'general', canonical: 'CODING_STANDARDS' }),
+      ],
+    };
+    const field = knowledgeAcquisitionStep.form!(ctx(), detected, output)!.fields[0]!;
+    if (field.type !== 'multi-select') throw new Error('Expected topic choices');
+    expect(new Set(field.defaults).size).toBe(3);
+    const out = await apply(output, { selectedTopics: field.defaults });
 
     const kb = path.join(repo, '.haive-data/knowledge_base');
     expect(h.promote).not.toHaveBeenCalled();

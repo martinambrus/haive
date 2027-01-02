@@ -103,7 +103,7 @@ interface KnowledgeDetect {
   /** Transient — pre-existing KB files (from a prior orchestration) the LLM
    *  should reuse + re-place rather than regenerate. Stripped before persisting. */
   __existingKb?: ExistingKbFile[];
-  /** Section count per entry id for bodies staged in files. Just the number: `detected`
+  /** Section count per selection value for bodies staged in files. Just the number: `detected`
    *  is persisted to `detect_output`, so the sections themselves must not live here. */
   __sectionCounts?: Record<string, number>;
   /** Form-time decisions follow option order, since the agent can repeat an id. */
@@ -1895,12 +1895,12 @@ function stubMarkdown(title: string): string {
 /* Enrichment helpers                                                  */
 /* ------------------------------------------------------------------ */
 
-function extractEntries(llmOutput: unknown): KbEntry[] {
+function extractEntries(llmOutput: unknown) {
   return extractEntriesWithDiagnostic(llmOutput).entries;
 }
 
 function extractEntriesWithDiagnostic(llmOutput: unknown): {
-  entries: KbEntry[];
+  entries: (KbEntry & { selectionValue: string })[];
   diagnostic: KbParseDiagnostic | null;
 } {
   if (!llmOutput) return { entries: [], diagnostic: null };
@@ -1912,7 +1912,25 @@ function extractEntriesWithDiagnostic(llmOutput: unknown): {
   ) {
     source = (llmOutput as Record<string, unknown>).result;
   }
-  return parseKbEntriesWithDiagnostic(source);
+  // Keep the original id for routing and existing forms. Allocate extra choices before
+  // resolving bodies so an unreadable sibling cannot renumber a submitted selection.
+  const { entries, diagnostic } = parseKbEntriesWithDiagnostic(source);
+  const reserved = new Set(entries.map((entry) => entry.id));
+  const seen = new Set<string>();
+  let next = 1;
+  return {
+    entries: entries.map((entry) => {
+      let selectionValue = entry.id;
+      if (seen.has(entry.id)) {
+        do {
+          selectionValue = `topic-${next++}`;
+        } while (reserved.has(selectionValue));
+      }
+      seen.add(entry.id);
+      return { ...entry, selectionValue };
+    }),
+    diagnostic,
+  };
 }
 
 function confidenceColor(c?: string): 'green' | 'amber' | 'default' {
@@ -2107,14 +2125,14 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       detected,
       entries.some(isGlobalCandidate),
     );
-    const counts: Record<string, number> = {};
+    const counts: Record<string, number> = Object.create(null);
     const bodyReadFailed: boolean[] = [];
     const globalTopics: NonNullable<KnowledgeDetect['__globalTopics']> = [];
     for (const entry of entries) {
       const {
         resolved: [topic],
       } = await resolveBodies(ctx.repoPath, [entry], notBefore);
-      if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
+      if (entry.bodyPath) counts[entry.selectionValue] = topic?.sections.length ?? 0;
       // A malformed suggestion must not prevent review of its siblings.
       const facets = omittedBody(entry)
         ? null
@@ -2189,7 +2207,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         // read in prepareForm, which records its count. Falling back to 0
         // rather than throwing: this expression failing is what took the whole step down
         // once already, and a label is not worth a failed run.
-        const sectionCount = e.sections?.length ?? detected.__sectionCounts?.[e.id] ?? 0;
+        const sectionCount =
+          e.sections?.length ?? detected.__sectionCounts?.[e.selectionValue] ?? 0;
         const sections = `${sectionCount} section${sectionCount === 1 ? '' : 's'}`;
         const detail =
           srcCount > 0
@@ -2202,13 +2221,13 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
             ? " The global check could not be completed. If selected, Haive will try to save this topic to this repository's knowledge base only."
             : '';
         return {
-          value: e.id,
+          value: e.selectionValue,
           label: `${decision === true ? '[global] ' : ''}${codeLine(e.title)} — ${detail}${note}`,
           badge: confidenceLabel(e.confidence),
           badgeColor: confidenceColor(e.confidence),
         };
       });
-      const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.id);
+      const defaults = entries.filter((e) => e.confidence !== 'low').map((e) => e.selectionValue);
 
       const globalNote = detected.__globalTopics?.includes(true)
         ? ' `[global]` marks proposed house standards that may be promoted to drafts in the global knowledge base, shared across projects. Topics are selected by default unless marked low confidence. If all topics have low confidence, all are selected for review.'
@@ -2344,7 +2363,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     let globalPromoted = 0;
 
     const selected = new Set(values.selectedTopics ?? []);
-    const chosen = entries.filter((e) => selected.has(e.id));
+    const chosen = entries.filter((e) => selected.has(e.selectionValue));
     const isTickedReroute = (p: KbPlacement) =>
       isGlobalRoutedPlacement(p) && rerouteSet.has(p.path);
     const hasCandidates =
@@ -2363,7 +2382,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const omitted: string[] = [];
     const unreadable: string[] = [];
     for (const { item } of entryBodies.failures) {
-      if (!selected.has(item.id)) continue;
+      if (!selected.has(item.selectionValue)) continue;
       if (omittedBody(item)) omitted.push(topicLabel(item));
       else unreadable.push(topicLabel(item));
     }
