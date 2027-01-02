@@ -32,7 +32,10 @@ a measured failure:
   `git add -A` and commits every unignored draft. Apply calls `discardKbDrafts` after filing.
   On a body failure 09_2 leaves staging in place. Step 08 copies unsaved drafts and failed
   bodies for selected topics or automatic updates to `.haive/kb-kept/<task prefix>-<hash>/<attempt>/`
-  and reports the location or a copy failure. Staging remains available for replay until
+  and reports the location or a copy failure. If a failed body has no resolvable path, 08
+  considers every regular file in staging. 08 and 09_2 refuse a staged body over 1 MiB
+  (`KB_BODY_MAX_BYTES`) on read, and a keep skips it. Each keep copies up to 8 MiB in total
+  (`KB_KEEP_MAX_BYTES`) and names skipped files in the note. Staging remains available for replay until
   the next dispatch clears it. Each keep retains three attempts per task and removes task
   directories whose newest attempt is over 30 days old. Onboarding reset removes `.haive/kb-kept/`.
 

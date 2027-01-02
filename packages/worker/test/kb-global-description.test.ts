@@ -601,6 +601,17 @@ describe('08 global entries and descriptions', () => {
     }
   });
 
+  it('refuses a staged body one byte over the default limit', async () => {
+    const { bodyPath } = await stagedTopic('topic');
+    await writeFile(
+      path.join(repo, bodyPath),
+      '## Topic\n' + 'x'.repeat(drafts.KB_BODY_MAX_BYTES - 8),
+    );
+    for (const read of [drafts.readKbBodyFile, drafts.readKbBodyText]) {
+      await expect(read(repo, bodyPath)).rejects.toMatchObject({ code: 'KB_BODY_TOO_LARGE' });
+    }
+  });
+
   function limitDraftCopies() {
     const keep = drafts.keepKbDrafts;
     vi.spyOn(drafts, 'keepKbDrafts').mockImplementation((root, task, paths, log) =>

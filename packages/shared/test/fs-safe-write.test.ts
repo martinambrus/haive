@@ -5,6 +5,7 @@ import {
   lutimes,
   mkdir,
   mkdtemp,
+  open as fsOpen,
   readdir,
   readFile,
   rm,
@@ -14,7 +15,6 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { open as fsOpen } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
