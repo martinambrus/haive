@@ -81,6 +81,17 @@ instead of failing the task. See [Fix loop](fix-loop.md).
 
 **The fan-out prompt is capped, and the cap is the point.** `buildAgentMiningSummaryPrompt` used to divide 7,000 chars by the agent count but floor the result at 800, which grows without bound past ~8 agents; its comment assumed "2-6 depending on QA level", from before plan mining fanned out to 61-623 agents on one step. MEASURED across every step-summary invocation on the dev install: 71 agents produced a 62,212-character prompt, 70 produced 52,875 and 623 produced 53,720, and all three were killed by the pass's own 60s budget having written nothing, while the three near 8,000 characters all succeeded. `SUMMARY_AGENT_TEXT_BUDGET` and `SUMMARY_AGENT_LIMIT` are both hard caps now, the elision is stated in the prompt, and past the limit the closing instruction asks for an overall summary instead of one line per agent — 70 lines was never the recap the panel is sized for.
 
+**The recap prompt fences the agent's words, and a step may withhold some.** `buildStepSummaryPrompt`
+and `buildAgentMiningSummaryPrompt` put each reply inside `fencedAgentBlock`, so a reply cannot close
+its block and speak as the host, and the recap is later mirrored into the task ledger that other
+prompts read. A step whose reply carries text no recap should repeat supplies
+`StepDefinition.summaryInputs`, which reshapes the applied output and the reply before the prompt is
+built; a null reply leaves it out. 08a uses it (`browserSummaryInputs`) to drop the tester's step
+trace and the stored tail of an unreadable report. It reads the reply with the tester's own report
+parser: a verdict it finds goes to the recap re-serialized without `trace`, with the notes kept. A
+reply that yields no verdict is summarised from the applied result alone, and a fixer's reply passes
+through unchanged.
+
 **Extra CLI calls do not prove a reply was rejected.** `attemptCount` on the task detail and
 steps DTO counts all non-superseded singleton calls, including planned unit/pass calls and
 pre-form continuations. It keeps that meaning. `rejectedReplyCount` counts only consumed,

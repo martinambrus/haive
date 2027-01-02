@@ -905,11 +905,12 @@ const NAMED_PROMPT_BUILDERS: PromptSource[] = [
   // `resolveTaskDispatch` with `kind: 'prompt'` and no capabilities, so isolation applies to them like
   // anything else — the invocation being unlinked (`task_step_id` NULL) is an attribution fact and
   // exempts it from nothing. Excluding the exported one on that reasoning was simply wrong.
-  {
-    label: 'buildStepSummaryPrompt',
+  ...['The button worked.', null].map((reply) => ({
+    label:
+      reply === null ? 'buildStepSummaryPrompt (applied result only)' : 'buildStepSummaryPrompt',
     exportKey: 'step-engine/step-runner.ts#buildStepSummaryPrompt',
-    build: () => buildStepSummaryPrompt(permissive(), permissive(), permissive()),
-  },
+    build: () => buildStepSummaryPrompt('Browser verification', { passed: true }, reply),
+  })),
   // CONCRETE agent lists. Through a proxy `agents.slice()` returns [] and `agents.length` is 0, so
   // `omitted` is 0 and NEITHER region rendered: no per-agent block, and the under-limit instruction
   // instead of the over-limit one. Production never builds this prompt with no agents at all
@@ -1906,7 +1907,7 @@ describe('built-in prompt builders vs agentIsolationApplies', () => {
     expect(
       clean.length + named.length,
       'built prompt count changed: update the expected count when sources are added or removed',
-    ).toBe(222);
+    ).toBe(223);
     // What remains unreachable is listed rather than hidden — a mining step that selects nothing under
     // empty inputs, or a builder that rejects them outright.
 

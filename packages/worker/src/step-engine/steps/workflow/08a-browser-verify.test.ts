@@ -117,6 +117,7 @@ vi.mock('./_task-meta.js', async (importOriginal) => ({
   loadAppBootOutput: m.loadAppBootOutput,
 }));
 
+import { CREDENTIAL_WITHHELD } from '@haive/shared/credential-scan';
 import { ConfigUnavailableError } from '@haive/shared';
 import { RuntimeAdmissionDeferredError } from '../../../sandbox/runtime-wait.js';
 
@@ -126,13 +127,112 @@ import { StepSupersededError, TaskCancelledError } from '../../step-definition.j
 import { CHANGE_UNREAD_AFTER_FIX_LEAD, collectChangeSet } from './_impl-changes.js';
 import {
   appHealthFailures,
+  browserSummaryInputs,
   browserVerifyStep,
   parseBrowserTestOutput,
   parseFixerOutput,
 } from './08a-browser-verify.js';
 
+it('asks for an optional final trace in the one tester report, including on re-test', () => {
+  const args = {
+    detected: { implementationFiles: [] },
+    iteration: 2,
+    previousIterations: [],
+  } as never;
+  for (const prompt of [
+    browserVerifyStep.llm!.buildPrompt(args),
+    browserVerifyStep.loop!.buildIterationPrompt!(args),
+  ]) {
+    expect(prompt).toMatch(/"notes".*"trace".*"action".*"target".*"result".*"screenshot"/);
+    expect(prompt).toMatch(/optional.*trace/i);
+    expect(prompt).toContain('failed attempts and assertions');
+    expect(prompt).toContain('typed values, credentials, query strings');
+    expect(prompt).toContain('scripts, raw DOM');
+  }
+});
+
+const damagedTraces = [
+  ['cut', ',"trace":[{"action":"click","target":"Save","result":"clicked"}'],
+  ['malformed', ', "trace" : [!!!'],
+  ['quote-broken', ',"trace":[{"action":"click","target":"the 12" banner","result":"ok"}]}'],
+] as const;
+
 describe('parseBrowserTestOutput', () => {
   const draft = '{"passed":true}\n';
+
+  it.each([
+    ['unreadable', '{"result":"ok":::}'],
+    ['quote-broken', '{"result":"the "wide" "tall" banner"}'],
+  ])('recovers a balanced final failure with a %s trace over a passing draft', (_, row) => {
+    const final = `{"passed":false,"failures":[{"description":"save failed"}],"visual_verdict":"STYLED","trace":[${row}]}`;
+    expect(parseBrowserTestOutput(draft + final)).toMatchObject({
+      passed: false,
+      failures: [{ description: 'save failed' }],
+    });
+  });
+
+  it('retries the final report, not a supplementary block after it, over a passing draft', () => {
+    const final =
+      '{"passed":false,"failures":[{"description":"save failed"}],"visual_verdict":"STYLED","trace":[{"result":"ok":::}]}';
+    expect(parseBrowserTestOutput(draft + final + '\n{"screenshots":[]}')).toMatchObject({
+      passed: false,
+      failures: [{ description: 'save failed' }],
+    });
+  });
+
+  it.each([
+    [
+      'a trace before failures',
+      '{"passed":false,"trace":[{"result":"ok":::}],"failures":[{"description":"x"}],"visual_verdict":"STYLED"}',
+    ],
+    [
+      'passed after the trace',
+      '{"failures":[{"description":"x"}],"visual_verdict":"STYLED","trace":[{"result":"ok":::}],"passed":false}',
+    ],
+    [
+      'no visual verdict',
+      '{"passed":false,"failures":[{"description":"x"}],"trace":[{"result":"ok":::}]}',
+    ],
+  ])('never lets a passing draft stand for an unreadable final report with %s', (_, final) => {
+    expect(parseBrowserTestOutput(draft + final)).toBeNull();
+  });
+
+  it('lets a later failures-only block supersede a passing report with a valid trace', () => {
+    const report =
+      '{"passed":true,"failures":[],"visual_verdict":"STYLED","trace":[{"action":"click","target":"Save","result":"saved"}]}';
+    expect(
+      parseBrowserTestOutput(report + '\n{"failures":[{"description":"save failed"}]}'),
+    ).toBeNull();
+    expect(parseBrowserTestOutput(report + '\n{"failures":[{"description":"x"')).toBeNull();
+  });
+
+  it('does not take a nested passed count after a damaged final report for the report', () => {
+    const final =
+      '{"passed":false,"failures":[{"description":"x"}],"visual_verdict":"STYLED","trace":[{"result":"ok":::}]}';
+    expect(
+      parseBrowserTestOutput(draft + final + '\n{"summary":{"passed":3,"failed":1}}'),
+    ).toMatchObject({ passed: false, failures: [{ description: 'x' }] });
+  });
+
+  it('reads a fenced report with a trace after eight unfinished objects in narration', () => {
+    const reply = [
+      ...Array.from({ length: 8 }, (_, i) => `Log line ${i + 1}: {"id": ${i + 1}, (cut)`),
+      '```json',
+      '{"passed":true,"failures":[],"visual_verdict":"STYLED","trace":[{"action":"click","target":"Save","result":"saved"}]}',
+      '```',
+    ].join('\n');
+    expect(parseBrowserTestOutput(reply)).toMatchObject({ passed: true, failures: [] });
+  });
+
+  it('reads a fenced report with a trace after narration quoting a cut-off response', () => {
+    const reply = [
+      'The API answered {"error": "bad request" (cut short)',
+      '```json',
+      '{"passed":true,"failures":[],"visual_verdict":"STYLED","trace":[{"action":"click","target":"Save","result":"saved"}]}',
+      '```',
+    ].join('\n');
+    expect(parseBrowserTestOutput(reply)).toMatchObject({ passed: true, failures: [] });
+  });
 
   it('rejects an invalid final report after a clean draft', () => {
     expect(parseBrowserTestOutput(draft + '{"passed":false,"failures":[{}]}')).toBeNull();
@@ -677,6 +777,137 @@ describe('08a app-health probe after a tester pass', () => {
     expect(err, 'the cancel was replaced by another error').toBe(cancel);
   });
 
+  const action = {
+    action: 'click',
+    target: 'Save',
+    result: 'No confirmation',
+    screenshot: '01-save.webp',
+  };
+  const pass = (llmOutput: unknown, previous: unknown[] = []) =>
+    browserVerifyStep.apply(ctx, {
+      detected: { available: true, mode: 'mcp', appUrl: 'https://app.ddev.site' },
+      iteration: previous.length,
+      previousIterations: previous.map((applyOutput, iteration) => ({ iteration, applyOutput })),
+      formValues: {},
+      llmOutput,
+    } as never);
+
+  it('keeps only the selected tester trace through a fixer and a fresh pass', async () => {
+    const failed = {
+      passed: false,
+      fix_scope: 'trivial',
+      failures: [{ description: 'button missing' }],
+      trace: [action],
+    };
+    const later = { action: 'assert', target: 'Save', result: 'Confirmed' };
+    const first = await pass(JSON.stringify(failed) + '\n' + JSON.stringify({ trace: [later] }));
+    expect(first).toMatchObject({
+      passed: false,
+      fixScope: 'trivial',
+      testerTrace: { status: 'reported', rows: [action], omitted: 0 },
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(first)?.diagnosis).not.toContain(action.result);
+    const fixer = await pass({ fixes_made: ['button'], trace: [action] }, [first]);
+    expect(fixer).not.toHaveProperty('testerTrace');
+    expect(fixer).toMatchObject({ source: 'fixer', passed: false, failures: failed.failures });
+    m.ensureAppServing.mockResolvedValueOnce({ mode: 'none', url: null });
+    const last = await pass({ passed: true, trace: [later] }, [first, fixer]);
+    expect(last).toMatchObject({ passed: true, testerTrace: { rows: [later], omitted: 0 } });
+    expect(JSON.stringify(m.recordLedgerEntry.mock.calls)).not.toContain(action.result);
+  });
+
+  it('keeps the readable final trace after a draft', async () => {
+    const final = {
+      passed: false,
+      failures: [{ description: 'save failed' }],
+      visual_verdict: 'STYLED',
+      trace: [action],
+    };
+    const out = await pass('{"passed":true}\n' + JSON.stringify(final));
+    expect(out.testerTrace).toMatchObject({ status: 'reported', rows: [action] });
+  });
+
+  it.each(damagedTraces)('keeps the same pass when the trace is %s', async (_, tail) => {
+    m.ensureAppServing.mockResolvedValue({ mode: 'none', url: null });
+    const prefix = '{"passed":true,"failures":[],"visual_verdict":"STYLED","notes":"saved"';
+    const complete = await pass(prefix + '}');
+    expect(complete).toMatchObject({
+      passed: true,
+      verificationIncomplete: false,
+      testerTrace: { status: 'unavailable', rows: [] },
+    });
+    const damaged = 'Report:\n```json\n' + prefix + tail;
+    expect(await pass(damaged)).toEqual(complete);
+    expect(parseBrowserTestOutput(damaged)).toEqual(parseBrowserTestOutput(prefix + '}'));
+  });
+
+  it('leaves a pass cut inside an early trace unverified', async () => {
+    const raw = '{"passed":true,"trace":[';
+    expect(parseBrowserTestOutput(raw)).toBeNull();
+    expect(await pass(raw)).toMatchObject({ passed: false, verificationIncomplete: true });
+  });
+
+  it('never promotes a pass by losing UNSTYLED after a damaged trace', async () => {
+    const raw =
+      '{"passed":true,"failures":[],"trace":[{"result":"ok":::}],"visual_verdict":"UNSTYLED"}';
+    m.ensureAppServing.mockResolvedValue({ mode: 'none', url: null });
+    expect((await pass(raw)).passed).toBe(false);
+    expect(m.ensureAppServing).not.toHaveBeenCalled();
+  });
+
+  it('keeps the parse failure when a damaged trace precedes the failure list', async () => {
+    const raw = '{"passed":false,"visual_verdict":"SKIPPED","trace":[{"result":"ok":::}],"fail';
+    expect((await pass(raw)).failures).toContainEqual({
+      description: expect.stringContaining('could not be parsed'),
+    });
+  });
+
+  it('does not promote a draft or an incomplete verdict before a trace', () => {
+    for (const raw of [
+      '{"passed":true,"failures":[{"description":"partial","trace":[',
+      '{"passed":true,"failures":[{}],"trace":[',
+      '{"passed":true,"trace":[]}\n{"passed":true,"failures":[',
+      '{"quoted":{"passed":true,"trace":[',
+    ]) {
+      expect(parseBrowserTestOutput(raw)).toBeNull();
+    }
+  });
+
+  it('records one trace on health replay without accepting a reported screenshot as evidence', async () => {
+    const reply = { passed: true, trace: [action], notes: 'one note' };
+    m.ensureAppServing
+      .mockImplementationOnce(async (_ctx, onError) => {
+        const refusal = new ConfigUnavailableError('get');
+        if (onError) onError(refusal);
+        throw refusal;
+      })
+      .mockResolvedValueOnce({ mode: 'none', url: null });
+    m.buildScreenshotManifest.mockResolvedValueOnce({ count: 0 });
+    await expect(pass(reply)).rejects.toBeInstanceOf(RuntimeAdmissionDeferredError);
+    const out = await pass(reply);
+    expect(out).toMatchObject({
+      passed: true,
+      verificationIncomplete: true,
+      fixScope: null,
+      screenshots: [],
+      testerTrace: { rows: [action] },
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+    expect(m.recordLedgerEntry).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the trace when the health probe is unavailable', async () => {
+    m.ensureAppServing.mockRejectedValueOnce(new Error('unavailable'));
+    const out = await pass({ passed: true, trace: [action] });
+    expect(out).toMatchObject({
+      passed: false,
+      verificationIncomplete: true,
+      fixScope: null,
+      testerTrace: { rows: [action] },
+    });
+    expect(browserVerifyStep.fixLoop!.evaluate(out)).toBeNull();
+  });
+
   it('keeps the local fixer and ledger for a cut failed browser report', async () => {
     const start =
       '{"passed":false,"fix_scope":"trivial","visual_verdict":"STYLED","notes":"button missing","failures":[{"description":"save button"}';
@@ -720,6 +951,12 @@ describe('08a app-health probe after a tester pass', () => {
       expect(parseBrowserTestOutput(start + tail + '}]}')).toBeNull();
     },
   );
+
+  it('redacts credentials in the stored tail of an unreadable tester report', async () => {
+    const secret = 'ghp_' + 'a1B2c3'.repeat(6);
+    const out = await pass('No report available.\n' + secret);
+    expect(out.output).toBe('No report available.\n' + CREDENTIAL_WITHHELD);
+  });
 
   it('keeps the implementation diagnosis when the tester returns no report', async () => {
     const out = await browserVerifyStep.apply(ctx, {
@@ -945,6 +1182,7 @@ describe('08a rows parked by older code in a non-mcp mode', () => {
         llmOutput: null,
       } as never);
 
+      expect(out).not.toHaveProperty('testerTrace');
       expect(out).toMatchObject({ skipped: true, ran: false, passed: false });
       expect(m.ensureAppServing).not.toHaveBeenCalled();
       expect(m.runnerExec).not.toHaveBeenCalled();
@@ -1568,11 +1806,18 @@ describe('08a automatic repair for a measured environment failure', () => {
       });
 
       m.runReplay.mockClear();
-      const complete = await apply(detected, start + ']}');
+      const prefix = start + '],"visual_verdict":"SKIPPED"';
+      const complete = await apply(detected, prefix + '}');
       expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
       expect(complete.environmentFailure?.reason).toBe(reason);
       expect(await local(complete)).toBe(false);
       expect(repair(complete)).toBeNull();
+      for (const [kind, tail] of damagedTraces) {
+        m.runReplay.mockClear();
+        const damaged = await apply(detected, prefix + tail);
+        expect(damaged, kind).toEqual(complete);
+        expect(m.runReplay).toHaveBeenCalledTimes(reason === 'base_reproduced' ? 1 : 0);
+      }
     },
   );
 
@@ -2754,5 +2999,18 @@ describe('08a automatic repair for a measured environment failure', () => {
       expect(out.fixScope).toBe('implementation');
       expect(repair(out)).toMatchObject({ blocking: true });
     }
+  });
+});
+
+it('keeps its trace out of the step-summary recap through the definition hook', () => {
+  expect(browserVerifyStep.summaryInputs).toBe(browserSummaryInputs);
+  const raw = '{"passed":true,"notes":"saved","trace":[{"action":"click"}]}';
+  const inputs = browserSummaryInputs(
+    { passed: true, testerTrace: { rows: [] }, output: 'saved' },
+    raw,
+  );
+  expect(inputs).toEqual({
+    output: { passed: true, output: 'saved' },
+    rawOutput: JSON.stringify(parseBrowserTestOutput(raw)),
   });
 });

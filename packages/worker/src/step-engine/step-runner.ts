@@ -261,7 +261,11 @@ import {
   promptCarriesPastedPersona,
   templatePersonaIds,
 } from './steps/_retrieval-guidance.js';
-import { fencedAgentBlock, neutralisePersonaMarkers } from './steps/_untrusted-repo.js';
+import {
+  fencedAgentBlock,
+  neutralisePersonaMarkers,
+  UNTRUSTED_FENCE_LEGEND,
+} from './steps/_untrusted-repo.js';
 import {
   mintPersonaNonce,
   sealPersonaMarkers,
@@ -6539,7 +6543,10 @@ async function maybeEnqueueStepSummary(
     // back to a per-agent breakdown so the panel reflects the whole fan-out.
     let prompt: string;
     if (rawOutput) {
-      prompt = buildStepSummaryPrompt(current.title, output, rawOutput);
+      const inputs = stepDef.summaryInputs
+        ? stepDef.summaryInputs(output, rawOutput)
+        : { output, rawOutput };
+      prompt = buildStepSummaryPrompt(current.title, inputs.output, inputs.rawOutput);
     } else if (stepDef.agentMining) {
       const minings = await db
         .select({
@@ -6759,22 +6766,19 @@ async function recordSummaryEnqueueFailure(
 export function buildStepSummaryPrompt(
   stepTitle: string,
   output: unknown,
-  rawOutput: string,
+  rawOutput: string | null,
 ): string {
   const structured = JSON.stringify(output ?? {}, null, 2).slice(0, 4000);
-  const agentText = rawOutput.slice(0, 6000);
   return [
     `An automated coding agent just finished a workflow step titled "${stepTitle}".`,
     '',
-    "The agent's final message was:",
-    '"""',
-    agentText,
-    '"""',
+    ...UNTRUSTED_FENCE_LEGEND,
     '',
+    ...(rawOutput === null
+      ? []
+      : ["The agent's final message was:", fencedAgentBlock(rawOutput.slice(0, 6000)), '']),
     'Its structured result was:',
-    '```json',
-    structured,
-    '```',
+    fencedAgentBlock(structured),
     '',
     'In 1-3 plain sentences, describe what the agent actually did in this step — what it ' +
       'found, changed, or fixed, and the outcome. Write only the summary itself: no ' +
@@ -6806,15 +6810,13 @@ export function buildAgentMiningSummaryPrompt(
     (omitted > 0 ? `\n\n… and ${omitted} more agents, not shown.` : '');
   return [
     `Several automated agents ran in parallel during a workflow step titled "${stepTitle}".`,
+    ...UNTRUSTED_FENCE_LEGEND,
+    '',
     'Each agent and its final message:',
-    '"""',
-    blocks,
-    '"""',
+    fencedAgentBlock(blocks),
     '',
     'The combined structured result was:',
-    '```json',
-    structured,
-    '```',
+    fencedAgentBlock(structured),
     '',
     omitted > 0
       ? `Those are ${shown.length} of ${agents.length} agents. Summarize the whole fan-out in ` +

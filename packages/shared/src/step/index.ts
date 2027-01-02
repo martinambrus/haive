@@ -966,6 +966,12 @@ export interface StepDefinition<TDetect = unknown, TApply = unknown> {
   restartLoop?: {
     evaluate(applyOutput: TApply): { diagnosis: string; unfencedLegacy?: boolean } | null;
   };
+  /** Reshape what the step-summary recap prompt receives, to drop agent text the recap must
+   *  never carry. A null `rawOutput` leaves the agent's reply out of the prompt entirely. */
+  summaryInputs?(
+    applyOutput: TApply,
+    rawOutput: string,
+  ): { output: unknown; rawOutput: string | null };
   apply(ctx: StepContext, args: StepApplyArgs<TDetect>): Promise<TApply>;
 }
 

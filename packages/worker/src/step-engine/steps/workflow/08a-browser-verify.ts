@@ -1,3 +1,4 @@
+import { readTesterTrace, type TesterTrace } from './_tester-trace.js';
 import { extractReport, type BrowserReport } from './_browser-report.js';
 import { createHash } from 'node:crypto';
 import {
@@ -18,6 +19,7 @@ import {
   type ReplayOutcome,
 } from './_browser-base-repro.js';
 import { stampVerificationStep } from './_verification-stamps.js';
+import { redactCredentialText } from '@haive/shared/credential-scan';
 import { neutralisePersonaMarkers } from '@haive/shared/step/prompts';
 import { CHECK_RESULT_ROLES, STEP_ROLE_REGISTRY } from '@haive/shared/step-outputs';
 import { z } from 'zod';
@@ -41,6 +43,7 @@ import {
 import { loadPreviousStepOutput } from '../onboarding/_helpers.js';
 import { hydrateNoSpecBrief, resolveApprovedSpec, resolveSpecView } from './_spec-artifact.js';
 import { recordLedgerEntry } from '../../task-ledger.js';
+import { scanJsonObjects } from '../_fenced-json.js';
 import { cutList, selectAgentReport, selectCheckReport } from './_agent-json.js';
 import { PROMPT_DEFECT_INSTRUCTION } from './_prompt-defect.js';
 import { isStepGuidanceEnabled } from '../../guidance-context.js';
@@ -237,6 +240,8 @@ interface BrowserVerifyApply {
    *  session they have, instead of each one working it out by walking into a login
    *  wall. Absent on rows written before app login existed. */
   appLogin?: AppLoginOutcome;
+  /** Each tester pass owns its trace. A fixer carries the verdict but never this evidence. */
+  testerTrace?: TesterTrace;
   /** Every screenshot the agent has reported across this step's passes (cumulative,
    *  like fixesApplied) — captions for the gallery, never proof a file exists. */
   screenshots: ReportedScreenshot[];
@@ -316,10 +321,83 @@ const FIXER_KEYS = ['fixes_made', 'notes'] as const;
 // screenshot list, must not replace the report it follows.
 const TESTER_KEYS = ['passed', 'failures'] as const;
 
+const UNFINISHED_SCAN_LIMIT = 8;
+
+/** Whether an object is a tester report by the selector's keys: its own top-level keys
+ *  when it parses, so a nested `passed` count in a summary does not qualify. */
+function namesTesterKey(text: string, balanced: boolean): boolean {
+  if (balanced) {
+    try {
+      const value: unknown = JSON.parse(text);
+      return (
+        !!value &&
+        typeof value === 'object' &&
+        !Array.isArray(value) &&
+        TESTER_KEYS.some((key) => Object.hasOwn(value, key))
+      );
+    } catch {
+      // A damaged object is judged by its text below.
+    }
+  }
+  return /"(?:passed|failures)"\s*:/.test(text);
+}
+
+function selectTesterReport(raw: unknown) {
+  const selected = selectCheckReport(raw, TESTER_KEYS);
+  if (typeof raw !== 'string' || !raw.includes('"trace"')) return selected;
+
+  // The tester writes the optional trace last, in its final report: the last object that
+  // names a tester key, as the selector counts them. A draft before it or a block without
+  // those keys after it (a screenshot list, a summary) is never retried. An unfinished
+  // object does not stop the scan, since narration can quote a cut-off response before
+  // the report; the cap bounds the rescans an unfinished object costs.
+  let report: string | null = null;
+  let balanced = false;
+  let unfinished = 0;
+  for (const { start, end } of scanJsonObjects(raw, true)) {
+    const text = raw.slice(start, end < 0 ? undefined : end + 1);
+    if (namesTesterKey(text, end >= 0)) {
+      report = text;
+      balanced = end >= 0;
+    }
+    // Past the cap the partial scan proves nothing: read the reply as without a trace.
+    if (end < 0 && ++unfinished >= UNFINISHED_SCAN_LIMIT) return selected;
+  }
+  if (report === null || !report.includes('"trace"')) return selected;
+
+  // A balanced final report may need only the selector's loose fallback.
+  if (balanced) {
+    const final = selectCheckReport(report, TESTER_KEYS);
+    if (final && !final.cut) return final;
+  }
+  const recovered = recoverBeforeTrace(report);
+  if (recovered) return recovered;
+  // The final report is unreadable, so a clean selection is an earlier draft or a block
+  // after it. A parse miss is stricter than taking that draft's verdict.
+  return selected && !selected.cut ? null : selected;
+}
+
+function recoverBeforeTrace(report: string) {
+  const boundary = /,\s*"trace"\s*(?::|$)/.exec(report);
+  if (!boundary || /"(?:passed|failures)"\s*:/.test(report.slice(boundary.index))) return null;
+  // Strict parsing proves the verdict and its failure list closed before the
+  // damage. A loose repair here could turn a partial verdict into a pass.
+  try {
+    const prefix = JSON.parse(report.slice(0, boundary.index) + '}');
+    // Schema defaults cannot prove the tester reached both checks before the trace.
+    if (!Object.hasOwn(prefix, 'failures') || !Object.hasOwn(prefix, 'visual_verdict')) return null;
+    const parsed = testerOutputSchema.safeParse(prefix);
+    if (parsed.success) return { candidate: parsed.data, cut: false };
+  } catch {
+    // The prefix itself was damaged.
+  }
+  return null;
+}
+
 /** Parse the MCP tester verdict; null when unparseable (caller treats a parse
  *  miss as a FAILED test so a broken tester never silently passes). */
 export function parseBrowserTestOutput(raw: unknown) {
-  return testerVerdict(selectCheckReport(raw, TESTER_KEYS));
+  return testerVerdict(selectTesterReport(raw));
 }
 
 function testerVerdict(report: ReturnType<typeof selectCheckReport>): {
@@ -677,8 +755,25 @@ async function bringUpLiveBrowser(
   }
 }
 
+/** What the step-summary recap sees: never the trace, which is the tester's own words. */
+export function browserSummaryInputs(output: unknown, rawOutput: string) {
+  const result = { ...(output as Record<string, unknown>) };
+  if (result.source === 'fixer') return { output, rawOutput };
+
+  delete result.testerTrace;
+  // The same parser that produced the notes also projects out the optional trace.
+  const verdict = parseBrowserTestOutput(rawOutput);
+  if (verdict) return { output: result, rawOutput: JSON.stringify(verdict) };
+
+  // On a parse miss, output.output holds the tail of the raw reply. Even a
+  // fragment with no trace key left can still contain actions.
+  delete result.output;
+  return { output: result, rawOutput: null };
+}
+
 export const browserVerifyStep: StepDefinition<BrowserVerifyDetect, BrowserVerifyApply> = {
   needsRuntime: 'if-serving',
+  summaryInputs: browserSummaryInputs,
   editsCodeOrTests: true,
   providesRoles: [
     {
@@ -1402,8 +1497,9 @@ async function applyMcp(
   }
 
   // Tester pass: parse the verdict. A parse miss = FAILED (never silently pass).
-  const selected = selectCheckReport(args.llmOutput, TESTER_KEYS);
+  const selected = selectTesterReport(args.llmOutput);
   const verdict = testerVerdict(selected);
+  const testerTrace = readTesterTrace(selected);
   const fixesSoFar = accumulatedFixes(args.previousIterations);
   const shotsSoFar = accumulatedScreenshots(args.previousIterations);
   if (!verdict) {
@@ -1438,8 +1534,11 @@ async function applyMcp(
       passed: false,
       fixScope: cutPassWithoutFailures ? null : 'implementation',
       ...(cutPassWithoutFailures ? { verificationIncomplete: true } : {}),
-      output: typeof args.llmOutput === 'string' ? args.llmOutput.slice(-2000) : '',
+      // Scrub before slicing so a token crossing the boundary still has its prefix.
+      output:
+        typeof args.llmOutput === 'string' ? redactCredentialText(args.llmOutput).slice(-2000) : '',
       source: 'tester',
+      testerTrace,
     };
   }
   const visualFail = verdict.visualVerdict === 'UNSTYLED';
@@ -1476,6 +1575,7 @@ async function applyMcp(
       screenshotsArtifactPath: await manifest(shots),
       output: verdict.notes,
       source: 'tester',
+      testerTrace,
     };
   }
   if (!health.ok) {
@@ -1632,6 +1732,7 @@ async function applyMcp(
     fixScope: passed || stop ? null : !health.ok ? 'implementation' : verdict.fixScope,
     output: verdict.notes,
     source: 'tester',
+    testerTrace,
   };
 }
 
@@ -1671,7 +1772,11 @@ function buildTesterPrompt(d: BrowserVerifyDetect, appUrl: string, changeUnread 
     ...SEARCH_LADDER,
     '',
     'When finished emit ONE JSON object inside a ```json fenced code block with EXACTLY this shape:',
-    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503, "method": "GET", "read_only": true }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "" }',
+    '{ "passed": true|false, "failures": [{ "description": "...", "evidence": "file:line or screenshot path", "kind": "navigation_blocked|assertion", "requested_page": "<requested URL>", "status": 503, "method": "GET", "read_only": true }], "visual_verdict": "STYLED|NEEDS_POLISH|UNSTYLED|SKIPPED", "fix_scope": "trivial|implementation", "screenshots": [{ "file": "01-login-page-loaded.webp", "caption": "<what the shot shows>", "test_case": "<the case it evidences>", "result": "pass|fail|info" }], "notes": "", "trace": [{ "action": "click", "target": "Save profile", "result": "Confirmation appeared", "screenshot": "03-profile-saved.webp" }] }',
+    'This JSON contract takes precedence over any sample report in the agent definition.',
+    'Put the optional ordered trace last, after the verdict and all failures. Include failed attempts and assertions.',
+    'Give up to 40 actions, each with a target label, observed result and optional screenshot basename.',
+    'Use labels and outcomes only. Never include typed values, credentials, query strings, fragments, scripts, raw DOM or tool output.',
     'The failure fields kind, requested_page and status are optional. Use navigation_blocked only',
     'when the main document request prevented testing. Give the exact requested URL (before redirects)',
     'and the observed numeric HTTP status. Omit unknown values and never include credentials.',

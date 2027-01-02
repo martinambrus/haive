@@ -78,7 +78,7 @@ export function extractFencedJsonObjects(text: string): string[] {
   return Array.from(scanJsonObjects(text), ({ start, end }) => text.slice(start, end + 1));
 }
 
-function* scanJsonObjects(text: string, includeUnbalanced = false) {
+export function* scanJsonObjects(text: string, includeUnbalanced = false) {
   const candidateRe = /\{\s*"/g;
   let cursor = 0;
   while (cursor < text.length) {
