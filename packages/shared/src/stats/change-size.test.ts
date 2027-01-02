@@ -20,6 +20,7 @@ function event(id: string, net = 2, extra: Partial<DeliveredSize> = {}): Deliver
     id,
     taskId: id,
     eventType: 'change_size.delivered',
+    createdAt: new Date('2027-01-11T00:00:00Z'),
     payload: {
       ...unknownDelivery({ taskId: id, taskStepId: 'step', generation: 0, round: 0 }),
       terminal: true,
@@ -65,6 +66,14 @@ function event(id: string, net = 2, extra: Partial<DeliveredSize> = {}): Deliver
 const build = (events: DeliveryEvent[], options = opts) =>
   buildDeliveredChangeSizes(events, options);
 const row = (events: DeliveryEvent[]) => build(events).panels[0]!.rows[0]!;
+
+it('counts malformed numeric records across history independently of task scope', () => {
+  const bad = event('old', 2, { acceptedAt: '2027-02-01T00:00:00Z' });
+  (bad.payload as DeliveredSize).measurement.result!.files[0]!.size!.net = 999;
+  const report = buildDeliveredChangeSizes([bad, bad], { ...opts, cliProviderId: 'absent' });
+  expect(report.excludedRecords.malformed).toBe(1);
+  expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(0);
+});
 
 describe('delivered task-language observations', () => {
   it('uses odd and even medians with outliers, signed and valid zero nets', () => {
@@ -222,5 +231,78 @@ describe('delivered task-language observations', () => {
       medianFixRounds: null,
       fixRoundsN: 0,
     });
+  });
+});
+
+function outcomeEvents(
+  kind: string,
+  id: string,
+  extra: Partial<DeliveredSize> = {},
+): DeliveryEvent[] {
+  const delivery = event(id, 2, extra);
+  if (kind === 'not_accepted')
+    Object.assign(delivery.payload as object, {
+      accepted: false,
+      acceptedAt: null,
+      outcome: 'declined',
+    });
+  if (kind === 'ambiguous') return [delivery, { ...delivery, id: id + '-tie' }];
+  if (kind === 'invalidated')
+    return [
+      delivery,
+      {
+        id: id + '-reset',
+        taskId: id,
+        eventType: 'change_size.delivery_invalidated',
+        payload: {
+          ...unknownDelivery(
+            { taskId: id, taskStepId: 'step', generation: 0, round: 0 },
+            'invalidated',
+          ),
+          terminal: true,
+          invalidatedEventIds: [id],
+        },
+      },
+    ];
+  if (kind === 'reverted')
+    return [
+      delivery,
+      {
+        id: id + '-revert',
+        taskId: id,
+        eventType: 'change_size.delivery_reverted',
+        payload: { version: 1, deliveryEventId: id },
+      },
+    ];
+  return [delivery];
+}
+
+describe('scoped exclusion populations', () => {
+  it.each(['ambiguous', 'invalidated', 'reverted', 'not_accepted'])(
+    '%s counts only tasks in the window and provider facet',
+    (kind) => {
+      const inside = outcomeEvents(kind, 'inside');
+      const outside = outcomeEvents(kind, 'outside', { acceptedAt: '2027-02-01T00:00:00Z' });
+      outside[0]!.createdAt = new Date(toMs);
+      const other = outcomeEvents(kind, 'other');
+      (other[0]!.payload as DeliveredSize).writers![0]!.providerId = 'other';
+      const report = buildDeliveredChangeSizes([...inside, ...outside, ...other], {
+        ...opts,
+        cliProviderId: 'p',
+      });
+      expect(report.excluded[kind as keyof typeof report.excluded]).toBe(1);
+      expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
+      expect(report.panels).toEqual([]);
+    },
+  );
+  it.each([
+    ['legacy', { net: 9 }],
+    ['malformed', { version: 2 }],
+    ['unsupported_version', { version: 99 }],
+  ])('counts %s records once separately from tasks', (kind, payload) => {
+    const bad = { ...event('bad'), payload };
+    const report = build([bad, bad]);
+    expect(report).toMatchObject({ excludedRecords: { [kind as string]: 1 } });
+    expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(0);
   });
 });

@@ -630,7 +630,8 @@ insight continuation and unknown. Only committed and accepted clean tree outcome
 SHA and successful terminal transition are accepted. A clean skip can accept precommitted DAG work;
 a dirty skip cannot. Rounds do not add up. Worker and API resets append structural
 `change_size.delivery_invalidated` events in their reset transaction, retaining history. A reader
-selects the task's latest terminal outcome before applying `[from,to)` to `acceptedAt`; latest
+selects the task's latest terminal outcome before applying `[from,to)` to `acceptedAt` for accepted
+candidates, or the terminal event's recorded `created_at` for unaccepted candidates; latest
 unknown or invalidated evidence suppresses older measurements. Delivery attempts order by task epoch,
 round, then generation; ambiguous ties are excluded. Event `created_at` is transaction start and
 cannot order concurrent finalization and reset transactions. New tombstones snapshot
@@ -660,7 +661,12 @@ Mixed, not-recorded and unclassified authors stay distinct, with provider facets
 full-task classification. Partial, approximate, unsupported-version, missing-author and missing-measurement
 populations are disclosed separately, never replaced with zero. Per-panel exclusions accompany numeric
 rows; `excludedPanels` retains exclusions even when a panel has no numeric sample. Global exclusions
-also disclose legacy/malformed events and latest unaccepted, invalidated or reverted task outcomes. Only supported counter version 1
+disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same
+window and full-task provider facet as rows; ambiguous latest ties count once if any tied candidate
+matches both. `invalid_measurement` counts tasks whose numeric file invariants fail.
+`excludedRecords` separately counts all-history legacy, malformed and unsupported-envelope records
+within the route's task scope, without a time/provider facet; each event ID counts once, never as a task.
+Malformed numeric evidence also enters that record count once. Only supported counter version 1
 measurements enter numeric panels; runtime/grammar versions remain separate. The label is
 "Unpaired: different tasks" with no best-model field. A version-1 `change_size.delivery_reverted`
 contract naming `deliveryEventId` excludes that delivery; no writer emits it today, so external Git

@@ -1797,6 +1797,7 @@ export default function createStatsRoutes(ctx: ModuleRouteContext): Hono<AppEnv>
         taskId: schema.taskEvents.taskId,
         eventType: schema.taskEvents.eventType,
         payload: schema.taskEvents.payload,
+        createdAt: schema.taskEvents.createdAt,
       })
       .from(schema.taskEvents)
       .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskEvents.taskId))

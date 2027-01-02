@@ -6,6 +6,7 @@ export interface DeliveryEvent {
   taskId: string;
   eventType: string;
   payload: unknown;
+  createdAt?: Date | string;
 }
 export interface ChangeSizeOptions {
   fromMs: number;
@@ -25,8 +26,7 @@ export interface ChangeSizeRow {
   lowSample: boolean;
 }
 type Exclusion =
-  | 'malformed'
-  | 'legacy'
+  | 'invalid_measurement'
   | 'invalidated'
   | 'reverted'
   | 'not_accepted'
@@ -61,8 +61,7 @@ export function buildDeliveredChangeSizes(
   options: ChangeSizeOptions,
 ) {
   const excluded: Record<Exclusion, number> = {
-    malformed: 0,
-    legacy: 0,
+    invalid_measurement: 0,
     invalidated: 0,
     reverted: 0,
     not_accepted: 0,
@@ -75,6 +74,7 @@ export function buildDeliveredChangeSizes(
     not_recorded: 0,
     unclassified: 0,
   };
+  const excludedRecords = { legacy: 0, malformed: 0, unsupported_version: 0 };
   const tasks = new Map<string, { event: DeliveryEvent; value: DeliveredSize }[]>();
   const tombstones = new Map<string, DeliveredSize[]>();
   const reverted = new Map<string, Set<string>>();
@@ -109,12 +109,23 @@ export function buildDeliveredChangeSizes(
       )
         unreadableTasks.add(event.taskId);
       const version = (event.payload as { version?: unknown } | null)?.version;
-      excluded[
+      excludedRecords[
         version === undefined ? 'legacy' : version === 2 ? 'malformed' : 'unsupported_version'
       ]++;
       continue;
     }
     const value = parsed.data;
+    if (
+      value.measurement.result?.files.some(
+        ({ size }) =>
+          size &&
+          (size.net !== size.added - size.deleted ||
+            size.churn !== size.added + size.deleted ||
+            !Number.isFinite(size.net) ||
+            !Number.isFinite(size.churn)),
+      )
+    )
+      excludedRecords.malformed++;
     if (!value.terminal) continue;
     if (event.eventType === 'change_size.delivery_invalidated') {
       const list = tombstones.get(event.taskId) ?? [];
@@ -150,10 +161,26 @@ export function buildDeliveredChangeSizes(
     if (unreadableTasks.has(taskId)) continue;
     candidates.sort((a, b) => compare(b.value, a.value));
     const { event, value: v } = candidates[0]!;
+    const inScope = (candidate: (typeof candidates)[number]) => {
+      const value = candidate.value;
+      const instant = value.accepted
+        ? Date.parse(value.acceptedAt!)
+        : new Date(candidate.event.createdAt ?? NaN).getTime();
+      const authors = value.writers?.filter(
+        (w) => !['read_only', 'base_sync_fixer'].includes(w.role),
+      );
+      return (
+        Number.isFinite(instant) &&
+        instant >= options.fromMs &&
+        instant < options.toMs &&
+        (!options.cliProviderId || authors?.some((w) => w.providerId === options.cliProviderId))
+      );
+    };
     if (candidates[1] && compare(v, candidates[1].value) === 0) {
-      excluded.ambiguous++;
+      if (candidates.some((c) => compare(v, c.value) === 0 && inScope(c))) excluded.ambiguous++;
       continue;
     }
+    if (!inScope(candidates[0]!)) continue;
     if (
       (tombstones.get(taskId) ?? []).some((t) =>
         t.invalidatedEventIds
@@ -172,12 +199,8 @@ export function buildDeliveredChangeSizes(
       excluded.not_accepted++;
       continue;
     }
-    const instant = Date.parse(v.acceptedAt!);
-    if (!Number.isFinite(instant) || instant < options.fromMs || instant >= options.toMs) continue;
     const writers = v.writers?.filter((w) => !['read_only', 'base_sync_fixer'].includes(w.role));
     const attribution: Attribution = writers?.length ? classify(writers) : 'unclassified';
-    if (options.cliProviderId && !writers?.some((w) => w.providerId === options.cliProviderId))
-      continue;
     const reasons: Exclusion[] = [];
     const reject = (reason: Exclusion) => {
       excluded[reason]++;
@@ -257,7 +280,7 @@ export function buildDeliveredChangeSizes(
       languages.set(language, sum);
     }
     if (invalid) {
-      excluded.malformed++;
+      excluded.invalid_measurement++;
       continue;
     }
     for (const [language, size] of languages) {
@@ -294,6 +317,7 @@ export function buildDeliveredChangeSizes(
     caveat:
       'Gate-3 accepted deliveries; no recorded implementation revert. Haive does not currently record general code reversions; external git reversions and later edits are not detected.',
     excluded,
+    excludedRecords,
     excludedPanels: [...panelExclusions.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([key, counts]) => {
