@@ -1847,7 +1847,10 @@ async function resolveMergePhaseInMove(
 
   // The push is a separate effect. Even a completed local landing can still
   // be pushed, but a successful push belongs to that landing across retries.
-  const pushAfterMerge = formValues.pushBase === true;
+  const pushAfterMerge =
+    formValues.pushBase === true ||
+    (current.detectOutput as { presetPushRequested?: boolean } | null)?.presetPushRequested ===
+      true;
   // The same phase can describe an aborted conflict, a live fixer or a clean
   // merge saved just before squashing. Only the first two can take new choices.
   const canRefresh =
