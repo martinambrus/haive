@@ -386,7 +386,7 @@ Members (their text stays in the parent blocks): T595 item 1 (an index-refresh f
 
 ### T1097 · Cross-task claims slice 4: system facts and `announce`
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:40Z · PR 1 of 6 merged #2030 76f0faaf2 07:22:02Z (install: libs, migrate 0273, restart api, worker, web); PR 2 (system facts) opening next, PR 3 (announce, 0274) and PR 4a (prompt delivery) built and reviewed, PR 4b building · kind: feature · found: unfinished plan review 2027-01-02 (`docs/plans/cross-task-claims.md` slice 4; design decided with the owner 2026-12-07)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T02:40Z · PR 1 of 6 merged #2030 76f0faaf2 07:22:02Z (install: libs, migrate 0273, restart api, worker, web); PR 2 of 6 merged #2044 a7c690fa8 09:17:29Z (install: libs, restart api, worker, web); PR 3 (announce, 0274) opening next; PR 4a and 4b built and reviewed; PR 5 waits on T1115 · kind: feature · found: unfinished plan review 2027-01-02 (`docs/plans/cross-task-claims.md` slice 4; design decided with the owner 2026-12-07)
 
 Scope, from the plan: system-published facts as rows on both task pages (a claim made or grown, a new overlap, a holder landed or ended without landing, a waiter proceeded anyway), and the structured `announce` tool on the per-task tool surface (paths and component ids, a kind of `contract_change`, `rename`, `removal` or `new_api`, a bounded summary shown only to same-user tasks), delivered by steer when it hits the receiver's claim and the receiver has a steerable live invocation, otherwise in the receiver's next prompt, fenced as untrusted either way, with a per-task cap and no replies. First step: a read-only design map and build order, as slice 2 had; open owner decisions go to the morning questions, not guesses.
 
@@ -433,9 +433,11 @@ Members (their text stays in the parent blocks): T674 item 12 (Compose diagnosti
 
 ### T1091 · Parked audit bundle: base synchronization target
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:21Z · in review #2024 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: done 2027-01-02, merged #2024 ba8026a8b 09:17:24Z (install: `pnpm docker libs`, then restart the worker and the api) · owner: TASKS_02@ACTIVIT21 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T1019 item 5 (a base typed in 00a-sync-base can lead the AI merge to change the detected base instead; the fix keeps the AI merge to the detected base and only fast-forwards a typed base, since the full typed-base merge was reverted in #1858).
+
+Leftovers (parked audit): skip reasons carry raw git output (minor; parked, resume on a report). The owner decided 2027-01-02 that a typed base stays fast-forward only.
 
 ### T1090 · Parked audit bundle: shared knowledge citation protection
 
