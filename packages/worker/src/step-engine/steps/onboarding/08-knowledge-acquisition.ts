@@ -2629,7 +2629,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
           await writeNoted(
             ctx,
             `${KB_DIR}/${relPath}`,
-            page.map(({ entry }) => entryToMarkdown(entry)).join('\n'),
+            [...new Set(page.map(({ entry }) => entryToMarkdown(entry)))].join('\n'),
             '08',
             'create-exclusive',
           );

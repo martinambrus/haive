@@ -201,6 +201,17 @@ describe('08 global entries and descriptions', () => {
     },
   );
 
+  it('writes identical rendered suggestions only once on a shared page', async () => {
+    vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
+    const out = await apply(
+      { entries: [entry(), entry({ id: 'duplicate' })] },
+      { selectedTopics: ['no-inline-svg', 'duplicate'] },
+    );
+    expect(out.written.map((row) => row.id)).toEqual(['no-inline-svg', 'duplicate']);
+    const content = await readFile(out.written[0]!.filePath, 'utf8');
+    expect(content.match(/^# No inline SVG$/gm)).toHaveLength(1);
+  });
+
   it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
     const out = await apply(
