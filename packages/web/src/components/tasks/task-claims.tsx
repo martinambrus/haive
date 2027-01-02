@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import type { TaskClaimView, TaskClaimParkView } from '@haive/shared/task-claim-paths';
 import { api } from '@/lib/api-client';
+import { ClaimHistory } from './claim-history';
 import { Dialog } from '@/components/dialog';
 import { claimParkBanner } from '@/lib/step-banners';
 import { MarkdownView } from '@/components/markdown/markdown-view';
@@ -33,8 +34,17 @@ export function ClaimNewOverlapNote({ payload }: { payload: unknown }) {
   );
 }
 
+export function TaskClaims(props: Parameters<typeof CurrentClaims>[0]) {
+  return (
+    <>
+      <CurrentClaims {...props} />
+      <ClaimHistory key={props.taskId} taskId={props.taskId} waitId={props.liveStep?.claimWaitId} />
+    </>
+  );
+}
+
 /** Owner snapshot and exact-park Proceed action. Failed reads leave the task usable. */
-export function TaskClaims({
+function CurrentClaims({
   taskId,
   onProceed,
   liveStep,
