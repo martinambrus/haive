@@ -661,7 +661,9 @@ Mixed, not-recorded and unclassified authors stay distinct, with provider facets
 full-task classification. Partial, approximate, unsupported-version, missing-author and missing-measurement
 populations are disclosed separately, never replaced with zero. Each excluded task has one reason:
 ambiguous, invalidated, reverted, not accepted, missing measurement, unsupported version, partial,
-approximate, missing author, then invalid measurement, in that precedence. Unknown producer
+approximate, missing author, invalid measurement, then no implementation language, in that precedence.
+`no_implementation_language` counts complete accepted deliveries with no implementation-language files,
+including docs-only and tests-only changes; these produce no numeric samples. Unknown producer
 measurements are partial but count only as missing measurement; null versions do not add another count. Per-panel exclusions accompany numeric
 rows; `excludedPanels` retains exclusions even when a panel has no numeric sample. Global exclusions
 disclose latest unaccepted, invalidated or reverted task outcomes. All task counts use the same

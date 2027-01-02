@@ -26,6 +26,7 @@ export interface ChangeSizeRow {
   lowSample: boolean;
 }
 type Exclusion =
+  | 'no_implementation_language'
   | 'invalid_measurement'
   | 'invalidated'
   | 'reverted'
@@ -62,6 +63,7 @@ export function buildDeliveredChangeSizes(
 ) {
   const excluded: Record<Exclusion, number> = {
     invalid_measurement: 0,
+    no_implementation_language: 0,
     invalidated: 0,
     reverted: 0,
     not_accepted: 0,
@@ -244,14 +246,13 @@ export function buildDeliveredChangeSizes(
       }
       continue;
     }
-    if (attribution === 'not_recorded' || attribution === 'unclassified') excluded[attribution]++;
     const languages = new Map<string, { net: number; churn: number }>();
     let invalid = false;
     for (const f of v.measurement.result!.files) {
       const language = changeSizeLanguage(f.path);
+      if (!language) continue;
       const s = f.size;
       if (
-        !language ||
         !s ||
         s.net !== s.added - s.deleted ||
         s.churn !== s.added + s.deleted ||
@@ -270,6 +271,11 @@ export function buildDeliveredChangeSizes(
       excluded.invalid_measurement++;
       continue;
     }
+    if (!languages.size) {
+      excluded.no_implementation_language++;
+      continue;
+    }
+    if (attribution === 'not_recorded' || attribution === 'unclassified') excluded[attribution]++;
     for (const [language, size] of languages) {
       const key = JSON.stringify([
         language,

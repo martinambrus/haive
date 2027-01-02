@@ -377,3 +377,35 @@ describe('exclusive measurement exclusion controls', () => {
     },
   );
 });
+
+it('counts complete deliveries without implementation languages exactly once in scope', () => {
+  const noCode = (id: string, acceptedAt = '2027-01-10T00:00:00Z', providerId = 'p') => {
+    const e = event(id, 0, { acceptedAt });
+    const v = e.payload as DeliveredSize;
+    v.measurement.result!.files = [];
+    v.writers![0]!.providerId = providerId;
+    v.writers![0]!.served = null;
+    return e;
+  };
+  const report = buildDeliveredChangeSizes(
+    [
+      noCode('inside'),
+      noCode('outside', '2027-02-01T00:00:00Z'),
+      noCode('other', undefined, 'other'),
+    ],
+    { ...opts, cliProviderId: 'p' },
+  );
+  expect(report).toMatchObject({ excluded: { no_implementation_language: 1 } });
+  expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
+  expect(report.panels).toEqual([]);
+});
+it('counts invalid numeric evidence once without also counting row attribution', () => {
+  const e = event('bad');
+  const v = e.payload as DeliveredSize;
+  v.writers![0]!.served = null;
+  v.measurement.result!.files[0]!.size!.net = 999;
+  const report = build([e, e]);
+  expect(report.excluded.invalid_measurement).toBe(1);
+  expect(Object.values(report.excluded).reduce((a, b) => a + b, 0)).toBe(1);
+  expect(report.excludedRecords.malformed).toBe(1);
+});
