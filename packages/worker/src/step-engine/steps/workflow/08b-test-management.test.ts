@@ -856,7 +856,7 @@ describe('test-management prompts', () => {
   const writerPrompt = () =>
     testManagementStep.llm!.buildPrompt({ detected: detected as never, formValues: {} } as never);
 
-  it('suggests property tests in CREATE while keeping the project default and dependency policy', () => {
+  it('suggests property tests in CREATE while keeping the project default and dependency rule', () => {
     const prompt = writerPrompt();
     const create = prompt
       .slice(prompt.indexOf('3. CREATE'), prompt.indexOf('4. DELETE'))
@@ -869,7 +869,8 @@ describe('test-management prompts', () => {
     expect(create).toContain('idempotent operations');
     expect(create).toContain('equivalence with a naive implementation');
     expect(create).toContain('fast-check, Hypothesis, proptest');
-    expect(create).toContain('existing dependency policy');
+    expect(create).toContain('only when nothing installed covers the need');
+    expect(create).toContain('update the lockfile');
     expect(fixPrompt(1)).not.toContain('property tests');
   });
 
@@ -880,7 +881,7 @@ describe('test-management prompts', () => {
     const afterFence = throughCreate.slice(throughCreate.lastIndexOf(UNTRUSTED_CLOSE));
     expect(afterFence).not.toContain(UNTRUSTED_OPEN);
     expect(afterFence).toContain('property tests');
-    expect(afterFence).toContain('existing dependency policy');
+    expect(afterFence).toContain('only when nothing installed covers the need');
   });
 
   it('allows an expectation change only against a named approved spec section', () => {
