@@ -212,6 +212,22 @@ describe('08 global entries and descriptions', () => {
     expect(content.match(/^# No inline SVG$/gm)).toHaveLength(1);
   });
 
+  it('names the selected topic not saved when its staged body is still unreadable', async () => {
+    const snapshot = { ...detected };
+    const output = {
+      entries: [
+        entry({ sections: undefined, bodyPath: '.haive/kb-draft/rule.md' }),
+        entry({ id: 'ignored', sections: undefined, bodyPath: '.haive/kb-draft/other.md' }),
+      ],
+    };
+    await knowledgeAcquisitionStep.prepareForm!(ctx(), snapshot, output);
+    const out = await apply(output, {}, ctx(), structuredClone(snapshot));
+    expect(out.written).toEqual([]);
+    expect(out.degradedNote).toMatch(/not saved.*no-inline-svg/i);
+    expect(out.degradedNote).toMatch(/body.*read/i);
+    expect(out.degradedNote).not.toMatch(/ignored|citation scan|kept/i);
+  });
+
   it('keeps same-id topics in separate local categories and retains canonical names on scan failure', async () => {
     vi.spyOn(scan, 'readKbScanDirectory').mockRejectedValueOnce(failure);
     const out = await apply(
@@ -310,6 +326,8 @@ describe('08 global entries and descriptions', () => {
     expect(h.promote).not.toHaveBeenCalled();
     expect(out.written).toMatchObject([{ id: 'no-inline-svg', source: 'llm' }]);
     expect(await readFile(out.written[0]!.filePath, 'utf8')).toContain('Use an external SVG.');
+    expect(out.degradedNote).toMatch(/body.*read/i);
+    expect(out.degradedNote).not.toMatch(/citation scan/i);
   });
 
   it('keeps a failed form check local even after recovery and a missing earlier body', async () => {

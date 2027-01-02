@@ -103,6 +103,8 @@ interface KnowledgeDetect {
   __sectionCounts?: Record<string, number>;
   /** Form-time decisions follow option order, since the agent can repeat an id. */
   __globalTopics?: (boolean | 'failed')[];
+  /** A later successful read must not turn a form-time body failure into a scan warning. */
+  __bodyReadFailed?: boolean[];
 }
 
 interface ExistingKbFile {
@@ -2034,6 +2036,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       entries.some(isGlobalCandidate),
     );
     const counts: Record<string, number> = {};
+    const bodyReadFailed: boolean[] = [];
     const globalTopics: NonNullable<KnowledgeDetect['__globalTopics']> = [];
     for (const entry of entries) {
       const {
@@ -2042,10 +2045,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       if (entry.bodyPath) counts[entry.id] = topic?.sections.length ?? 0;
       // A malformed suggestion must not prevent review of its siblings.
       const facets = await promotionFacets(topic ?? entry).catch(failed);
+      bodyReadFailed.push(!topic && facets === 'failed');
       globalTopics.push(facets === 'failed' ? facets : !!facets);
     }
     detected.__sectionCounts = counts;
     detected.__globalTopics = globalTopics;
+    detected.__bodyReadFailed = bodyReadFailed;
   },
 
   form(ctx, detected, llmOutput): FormSchema {
@@ -2226,6 +2231,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const rawEntries = extractEntries(args.llmOutput ?? null).map((entry, index) => ({
       ...entry,
       globalCheckFailed: detected.__globalTopics?.[index] === 'failed',
+      bodyReadFailed: detected.__bodyReadFailed?.[index],
     }));
     const placements = parseKbPlacements(args.llmOutput ?? null);
     const rawUpdates = parseKbUpdates(args.llmOutput ?? null);
@@ -2246,7 +2252,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     const bodyFailures = [...entryBodies.failures, ...updateBodies.failures];
     if (bodyFailures.length > 0) {
       ctx.logger.warn(
-        { count: bodyFailures.length, reasons: bodyFailures.slice(0, 5).map((f) => f.reason) },
+        { count: bodyFailures.length, taskStepId: ctx.taskStepId },
         'kb: staged body files could not be read; those entries were dropped',
       );
     }
@@ -2273,6 +2279,12 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       ctx.logger,
     );
     let citationScanFailed = false;
+    let formBodyFailed = false;
+    const topicLabel = (entry: KbEntry) => `${codeLine(entry.title)} (${codeLine(entry.id)})`;
+    const unreadable = entryBodies.failures
+      .filter(({ item }) => selected.has(item.id))
+      .map(({ item }) => topicLabel(item));
+    for (const { item } of updateBodies.failures) unreadable.push(codeLine(item.title));
     const notSaved: string[] = [];
     await ensureDirNoFollow(ctx.repoPath, KB_DIR);
 
@@ -2574,7 +2586,8 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
       for (const e of chosen) {
         const facets = e.globalCheckFailed ? 'failed' : await promotionFacets(e).catch(failed);
         if (facets === 'failed') {
-          citationScanFailed = true;
+          if (e.bodyReadFailed) formBodyFailed = true;
+          else citationScanFailed = true;
           failedPromotions.add(e);
         }
         if (facets && facets !== 'failed') globalChosen.push({ entry: e, facets });
@@ -2670,7 +2683,7 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
         if (relPath) {
           written.push({ id: r.entry.id, filePath: path.join(kbDir, relPath), source: 'llm' });
         } else if (failedPromotions.has(r.entry)) {
-          notSaved.push(`${codeLine(r.entry.title)} (${codeLine(r.entry.id)})`);
+          notSaved.push(topicLabel(r.entry));
         }
       }
     } else {
@@ -2780,7 +2793,18 @@ export const knowledgeAcquisitionStep: StepDefinition<KnowledgeDetect, Knowledge
     if (citationScanFailed) {
       notes.push('The citation scan could not be completed. Affected topics were not shared.');
     }
-    if (notSaved.length) notes.push(`Not saved: ${notSaved.join(', ')}.`);
+    if (formBodyFailed) {
+      notes.push(
+        'A staged body could not be read during form preparation. Affected topics were not shared.',
+      );
+    }
+    if (unreadable.length) {
+      notes.push(`A staged body could not be read. Haive has not saved ${unreadable.join(', ')}.`);
+    }
+    if (notSaved.length)
+      notes.push(
+        `Haive has not saved ${notSaved.join(', ')} because it could not create a local page.`,
+      );
     return {
       written,
       topicCount: entries.length,
