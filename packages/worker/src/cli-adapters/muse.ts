@@ -1,3 +1,4 @@
+import { adapterApiKey } from './credential-env.js';
 import { buildLspMarketplaceCommands } from './_lsp-marketplace.js';
 import { CLAUDE_FAMILY_AUTO_COMPACT } from '@haive/shared';
 import { BaseCliAdapter } from './base-adapter.js';
@@ -77,7 +78,7 @@ export class MuseAdapter extends BaseCliAdapter {
       ...this.mergedEnv(provider, opts),
     };
     env.ANTHROPIC_BASE_URL = env.ANTHROPIC_BASE_URL ?? MUSE_DEFAULT_BASE_URL;
-    const token = env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY;
+    const token = adapterApiKey('muse', env);
     if (token) {
       env.ANTHROPIC_AUTH_TOKEN = token;
       env.ANTHROPIC_API_KEY = token;
@@ -127,7 +128,7 @@ export class MuseAdapter extends BaseCliAdapter {
     // ANTHROPIC_API_KEY are present. Set only AUTH_TOKEN here; the
     // non-interactive orchestrator path (buildCliInvocation) still sets both
     // for compat with older claude binaries.
-    const token = env.ANTHROPIC_AUTH_TOKEN ?? env.ANTHROPIC_API_KEY;
+    const token = adapterApiKey('muse', env);
     if (token) {
       env.ANTHROPIC_AUTH_TOKEN = token;
     }

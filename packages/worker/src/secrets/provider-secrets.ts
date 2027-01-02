@@ -1,9 +1,9 @@
+import { providerCredentialNames } from '../cli-adapters/credential-env.js';
 import { and, desc, eq, inArray, lt, sql } from 'drizzle-orm';
 import { schema, type Database } from '@haive/database';
 import {
   envelopeDecrypt,
   hasMuseCodeDestinationOverride,
-  CLI_PROVIDER_CATALOG,
   type CliProviderName,
   isEndpointEnvName,
   loginDestinations,
@@ -38,14 +38,7 @@ export function providerCredentialEnv(
   provider: { name?: CliProviderName; authMode?: string },
   env: Record<string, string>,
 ): Record<string, string> {
-  const foreign = new Set([
-    ...Object.values(CLI_PROVIDER_CATALOG).map((meta) => meta.apiKeyEnvName),
-    'ANTHROPIC_API_KEY',
-    'CLAUDE_CODE_OAUTH_TOKEN',
-    'CODEX_API_KEY',
-    'GOOGLE_API_KEY',
-  ]);
-  foreign.delete('META_API_KEY');
+  const foreign = providerCredentialNames();
   return Object.fromEntries(
     Object.entries(env).filter(([name]) => {
       if (name === 'META_API_KEY')
