@@ -71,7 +71,8 @@ export async function publishCliChunk(
   }
 }
 
-/** Publish a `steer` frame: a user message was just WRITTEN to the running CLI's stdin.
+/** Publish a `steer` frame: a user message was written to stdin, or dropped
+ *  when `delivered: false` is supplied.
  *
  *  Carries the TEXT, because nothing else does — the binary never echoes an injected steer
  *  (see the boundary comment in stream.ts), so without this frame the Clean tab has no copy
@@ -83,7 +84,7 @@ export async function publishCliChunk(
  *  — it is marked `system` at its source and filtered before the echo. */
 export async function publishCliSteer(
   invocationId: string | null | undefined,
-  steer: { id: string; text: string },
+  steer: { id: string; text: string; delivered?: false },
 ): Promise<void> {
   if (!invocationId || !steer.text) return;
   try {
@@ -102,6 +103,7 @@ export async function publishCliSteer(
         steer.id,
         'text',
         steer.text,
+        ...(steer.delivered === false ? ['delivered', 'false'] : []),
       )
       .expire(streamKey(invocationId), CLI_STREAM_LIVE_TTL_SECONDS)
       .exec();

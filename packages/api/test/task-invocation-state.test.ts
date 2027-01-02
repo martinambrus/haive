@@ -94,7 +94,7 @@ it('keeps queued runs live for task detail but selects the latest started steer 
   });
   // The newer queued invocation stays the task detail's active invocation.
   fake.rows(schema.cliInvocations)[0]!.createdAt = now;
-  expect(await findActiveCliInvocation(fake.db, TASK)).toMatchObject({ id: RUN });
+  expect(await findActiveCliInvocation(fake.db as never, TASK)).toMatchObject({ id: RUN });
   const response = await steer(false);
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({

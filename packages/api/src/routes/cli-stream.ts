@@ -117,6 +117,8 @@ interface StreamFrameOut {
    *  would be echoed raw by any client that has not shipped the inline rendering, and it
    *  would restamp the stall clock as if the CLI had spoken. */
   text?: string;
+  /** False when the worker received this steer but could not deliver it. */
+  delivered?: false;
   /** On the `retry` frame: the CLI's own api_retry fields, forwarded verbatim so the viewer
    *  words the reason rather than the wire format doing it. `errorStatus` is absent when no HTTP
    *  response arrived at all — which is itself the signal that the transport failed. */
@@ -273,7 +275,7 @@ async function resolveIdleMs(invocationId: string, startedAt: Date | null): Prom
   return Math.max(0, Date.now() - sinceMs);
 }
 
-function fieldsToFrame(fields: string[]): StreamFrameOut | null {
+export function fieldsToFrame(fields: string[]): StreamFrameOut | null {
   // ioredis XREAD returns each entry as [k1, v1, k2, v2, ...].
   const map = new Map<string, string>();
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -292,7 +294,13 @@ function fieldsToFrame(fields: string[]): StreamFrameOut | null {
   }
   if (stream === 'steer') {
     const text = map.get('text');
-    if (typeof text === 'string') return { type: 'steer', text, id: map.get('id') ?? '' };
+    if (typeof text === 'string')
+      return {
+        type: 'steer',
+        text,
+        id: map.get('id') ?? '',
+        ...(map.get('delivered') === 'false' ? { delivered: false as const } : {}),
+      };
   }
   if (stream === 'steer_consumed') {
     const id = map.get('id');

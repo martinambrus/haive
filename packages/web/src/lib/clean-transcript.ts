@@ -4,7 +4,7 @@ import type { RestoredSteer } from '@/lib/steer-history';
 /** A steer's lifecycle in the viewer. `sent` = accepted by the API (queued to the CLI's
  *  stdin); `consumed` = drained by the model at a tool-call boundary (the worker's
  *  `steer_consumed` frame); `unconsumed` = the run ended before it drained; `error` = the API
- *  rejected it (e.g. the turn already finished).
+ *  or forwarder rejected it (e.g. the turn already finished).
  *
  *  `historical` = restored from `steering.nudge` task events on a legacy replay, where only
  *  the SEND was ever recorded. It claims no outcome rather than reporting a `sent` that may
@@ -80,17 +80,29 @@ export function appendUserTurn(
  *  that status: the replayed frame is older news than the tick it already got. */
 export function applySteerFrame(
   segments: readonly TranscriptSegment[],
-  frame: { id: string; text: string },
+  frame: { id: string; text: string; delivered?: boolean },
 ): TranscriptSegment[] {
   if (frame.id) {
     const at = segments.findIndex((s) => s.kind === 'user' && s.id === frame.id);
-    if (at !== -1) return segments as TranscriptSegment[];
+    const existing = segments[at];
+    if (at !== -1) {
+      if (frame.delivered === false && existing?.kind === 'user' && existing.status !== 'error') {
+        return segments.map((s, i) =>
+          i === at && s.kind === 'user' ? { ...s, status: 'error' as const } : s,
+        );
+      }
+      return segments as TranscriptSegment[];
+    }
   }
   // An id-less steer (a legacy bare-string channel payload) cannot be correlated, so it is
   // keyed on the frame's own text to stay idempotent across a stream replay.
   const dupe = segments.some((s) => s.kind === 'user' && !s.id && s.text === frame.text);
   if (dupe) return segments as TranscriptSegment[];
-  return appendUserTurn(segments, { id: frame.id, text: frame.text, status: 'sent' });
+  return appendUserTurn(segments, {
+    id: frame.id,
+    text: frame.text,
+    status: frame.delivered === false ? 'error' : 'sent',
+  });
 }
 
 /** Tick the turn the model has just drained. Returns the SAME array when nothing matches, so

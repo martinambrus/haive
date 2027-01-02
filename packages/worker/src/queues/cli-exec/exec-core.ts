@@ -855,6 +855,7 @@ export async function executeCliSpec(
               subscriber: sub,
               steerFlag: mergedSpec.steerFlag === true,
               deliver: appServer ? (s) => appServer.steer(s) : undefined,
+              onDropped: (s) => echo(s, false),
               onWritten: (s) => {
                 // Tracking stays first and unconditional, including system steers;
                 // the echo is what filters them out of human-facing transcripts.

@@ -57,6 +57,8 @@ export function createSteerForwarder(opts: {
    *  caller track which steers were delivered so a later tool-call boundary can
    *  be reported as their consumption point. */
   onWritten?: (steer: ForwardedSteer) => void;
+  /** Report a message received by the subscriber that could not be delivered. */
+  onDropped?: (steer: ForwardedSteer) => void;
 }): SteerForwarder {
   const grace = opts.graceMs ?? DEFAULT_STEER_CLOSE_GRACE_MS;
   let writable: NodeJS.WritableStream | null = null;
@@ -68,16 +70,21 @@ export function createSteerForwarder(opts: {
     // Drop once the turn's result latched (one turn per invocation) or if stdin
     // is gone; the writable.writable check + the slice-2 stdin 'error' handler
     // make a write-after-end race a no-op rather than a worker crash (Hole C).
-    if (sawResult || torn || !writable || !writable.writable || !raw) return;
     const steer = parseSteerMessage(raw);
     if (!steer) return;
+    if (sawResult || torn || !writable || !writable.writable) {
+      opts.onDropped?.(steer);
+      return;
+    }
     try {
       if (opts.deliver) opts.deliver(steer);
       else writable.write(steeringUserMessageLine(steer.text, { steer: opts.steerFlag }));
-      opts.onWritten?.(steer);
     } catch (err) {
       log.warn({ err }, 'steer stdin write failed');
+      opts.onDropped?.(steer);
+      return;
     }
+    opts.onWritten?.(steer);
   });
 
   const teardown = (): void => {

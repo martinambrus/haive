@@ -72,3 +72,34 @@ describe('createSteerEcho', () => {
     expect(publish).toHaveBeenCalledTimes(1);
   });
 });
+
+it('echoes a dropped steer as not delivered through the existing frame, without a written transcript', () => {
+  const { clean, raw, publish, echo } = harness();
+  clean.pushModel('prose');
+  echo({ id: 'drop', text: 'Continue' }, false);
+  expect(publish).toHaveBeenCalledWith('inv-1', { id: 'drop', text: 'Continue', delivered: false });
+  expect(clean.toTranscript()?.segments).toHaveLength(1);
+  expect(raw.toString()).toBe('');
+});
+
+it.each([true, false])(
+  'keeps a dropped steer rejected across POST/frame races (frameFirst=%s)',
+  async (frameFirst) => {
+    // Execute the viewer reducer without adding web's aliases to the worker TS project.
+    const viewerModule = new URL('../../web/src/lib/clean-transcript.ts', import.meta.url);
+    const { appendUserTurn, applySteerFrame } = await import(viewerModule.href);
+    const frame = { id: 'drop', text: 'Continue', delivered: false };
+    const turn = { id: 'drop', text: 'Continue', status: 'sent' as const };
+    const segments = frameFirst
+      ? appendUserTurn(applySteerFrame([], frame), turn)
+      : applySteerFrame(appendUserTurn([], turn), frame);
+    expect(segments).toEqual([{ kind: 'user', id: 'drop', text: 'Continue', status: 'error' }]);
+    expect(applySteerFrame(segments, { id: 'drop', text: 'Continue' })).toEqual(segments);
+  },
+);
+
+it('keeps a dropped system wind-down out of the viewer echo', () => {
+  const { publish, echo } = harness();
+  echo({ id: '', text: 'wind down', system: true }, false);
+  expect(publish).not.toHaveBeenCalled();
+});

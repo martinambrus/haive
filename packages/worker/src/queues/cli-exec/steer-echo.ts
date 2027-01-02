@@ -40,17 +40,22 @@ export function createSteerEcho(deps: {
   clean: CleanTranscriptBuffer;
   raw: StreamLogBuffer;
   /** Injected for the test; defaults to the real publisher. */
-  publish?: (invocationId: string, steer: { id: string; text: string }) => void;
-}): (steer: ForwardedSteer) => void {
+  publish?: (invocationId: string, steer: { id: string; text: string; delivered?: false }) => void;
+}): (steer: ForwardedSteer, delivered?: boolean) => void {
   const publish =
     deps.publish ??
-    ((id: string, steer: { id: string; text: string }) => void publishCliSteer(id, steer));
-  return (steer: ForwardedSteer): void => {
+    ((id: string, steer: { id: string; text: string; delivered?: false }) =>
+      void publishCliSteer(id, steer));
+  return (steer: ForwardedSteer, delivered = true): void => {
     // The soft-timeout wind-down is delivered as an ordinary steer so it reaches the model at
     // the next tool-call boundary, but it is not something a person said. Rendering 400
     // characters of "TIME BUDGET NEARLY SPENT…" as the user's own turn would be a lie in the
     // one place the transcript exists to be honest.
     if (steer.system === true) return;
+    if (!delivered) {
+      publish(deps.invocationId, { id: steer.id, text: steer.text, delivered: false });
+      return;
+    }
     deps.clean.pushUser(steer.text, steer.id);
     deps.raw.push(formatSteerLine(steer.text));
     publish(deps.invocationId, { id: steer.id, text: steer.text });
