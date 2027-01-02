@@ -237,6 +237,8 @@ function AdminPageInner() {
   const [savingCustomTools, setSavingCustomTools] = useState(false);
   const [prWorkflowEnabled, setPrWorkflowEnabled] = useState<boolean | null>(null);
   const [savingPrWorkflow, setSavingPrWorkflow] = useState(false);
+  const [taskOutcomesEnabled, setTaskOutcomesEnabled] = useState<boolean | null>(null);
+  const [savingTaskOutcomes, setSavingTaskOutcomes] = useState(false);
   const [ragEmbedding, setRagEmbedding] = useState<RagEmbeddingSettings | null>(null);
   const [ragEmbedInputs, setRagEmbedInputs] = useState({
     embedTimeoutMs: '',
@@ -698,6 +700,14 @@ function AdminPageInner() {
           setPrWorkflowEnabled(prWorkflowData.enabled);
         },
       ),
+      settingRead<{ enabled: boolean }>(
+        'workflow',
+        'Task outcomes',
+        '/admin/config/task-outcomes',
+        (taskOutcomesData) => {
+          setTaskOutcomesEnabled(taskOutcomesData.enabled);
+        },
+      ),
       settingRead<RuntimeLimitsResponse>(
         'capacity',
         'Runtime resource limits',
@@ -1132,6 +1142,21 @@ function AdminPageInner() {
       setError((err as Error).message ?? 'Failed to update PR workflow');
     } finally {
       setSavingPrWorkflow(false);
+    }
+  }
+
+  async function setTaskOutcomes(next: boolean) {
+    setSavingTaskOutcomes(true);
+    try {
+      const result = await api.put<{ enabled: boolean }>('/admin/config/task-outcomes', {
+        enabled: next,
+      });
+      setTaskOutcomesEnabled(result.enabled);
+      setError(null);
+    } catch (err) {
+      setError((err as Error).message ?? 'Failed to update task outcomes');
+    } finally {
+      setSavingTaskOutcomes(false);
     }
   }
 
@@ -2512,6 +2537,31 @@ function AdminPageInner() {
             />
             {prWorkflowEnabled ? 'Enabled' : 'Disabled'}
             {savingPrWorkflow && <span className="text-xs text-neutral-500">saving…</span>}
+          </label>
+        </Card>
+      )}
+
+      {tab === 'workflow' && taskOutcomesEnabled !== null && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Task outcomes</CardTitle>
+            <CardDescription>
+              Record merged and closed pull requests and check fetched history hourly for reverts,
+              including direct pushes. Show counts in Statistics and give the learning step recent
+              reversions and unmerged closures from the same owner and repository. Turning this off
+              keeps past records.
+            </CardDescription>
+          </CardHeader>
+          <label className="flex items-center gap-2 text-sm text-neutral-200">
+            <input
+              type="checkbox"
+              checked={taskOutcomesEnabled}
+              disabled={savingTaskOutcomes}
+              onChange={(e) => void setTaskOutcomes(e.target.checked)}
+              className="h-4 w-4"
+            />
+            {taskOutcomesEnabled ? 'Enabled' : 'Disabled'}
+            {savingTaskOutcomes && <span className="text-xs text-neutral-500">saving…</span>}
           </label>
         </Card>
       )}

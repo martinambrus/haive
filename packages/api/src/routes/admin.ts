@@ -1184,7 +1184,7 @@ adminRoutes.put('/config/house-rules', async (c) => {
   return c.json({ enabled });
 });
 
-const prWorkflowSchema = z.object({ enabled: z.boolean() });
+const workflowSwitchSchema = z.object({ enabled: z.boolean() });
 
 // Global master switch for the create-PR close-out workflow. Gates step 12's create_pr
 // option, the 13-pr-wait park, and the PR-status poller. Default off (staged rollout);
@@ -1196,11 +1196,24 @@ adminRoutes.get('/config/pr-workflow', async (c) => {
 });
 
 adminRoutes.put('/config/pr-workflow', async (c) => {
-  const { enabled } = prWorkflowSchema.parse(await c.req.json());
+  const { enabled } = workflowSwitchSchema.parse(await c.req.json());
   await saveConfig(c.get('userId'), 'pr-workflow', {
     enabled: [CONFIG_KEYS.PR_WORKFLOW_ENABLED, enabled, false],
   });
   log.info({ enabled }, 'global PR-workflow switch updated');
+  return c.json({ enabled });
+});
+
+adminRoutes.get('/config/task-outcomes', async (c) => {
+  const enabled = await configService.getFresh(CONFIG_KEYS.TASK_OUTCOMES_ENABLED);
+  return c.json({ enabled: enabled === 'true' });
+});
+
+adminRoutes.put('/config/task-outcomes', async (c) => {
+  const { enabled } = workflowSwitchSchema.parse(await c.req.json());
+  await saveConfig(c.get('userId'), 'task-outcomes', {
+    enabled: [CONFIG_KEYS.TASK_OUTCOMES_ENABLED, enabled, false],
+  });
   return c.json({ enabled });
 });
 

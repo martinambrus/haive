@@ -11,7 +11,7 @@ import {
 } from './encryption-key-boot.js';
 import { createRedisConnection, type RedisFactoryOptions } from '../utils/redis-factory.js';
 import { ConfigUnavailableError } from './config-unavailable.js';
-import { logger } from '../logger/index.js';
+import { logger, safeErrorDetails } from '../logger/index.js';
 import {
   DEFAULT_CHROME_MCP_TOOL_TIMEOUT_MS,
   DEFAULT_CLI_TIMEOUT_BASE_MINUTES,
@@ -529,6 +529,7 @@ export const CONFIG_KEYS = {
   // repositories.pr_workflow_enabled. Read per step form + per poll tick (~30s
   // config cache); a flip needs no redeploy.
   PR_WORKFLOW_ENABLED: 'config:pr:workflowEnabled',
+  TASK_OUTCOMES_ENABLED: 'config:workflow:taskOutcomesEnabled',
 
   // --- Learned step guidance ----------------------------------------------
   // Master switch for learned per-step prompt guidance (plan lexical-jingling-dawn).
@@ -790,6 +791,7 @@ const DEFAULT_CONFIG: Record<string, string> = {
   [CONFIG_KEYS.QA_VERIFY_ENABLED]: 'true',
   [CONFIG_KEYS.QA_VERIFY_LENSES]: '3',
   [CONFIG_KEYS.PR_WORKFLOW_ENABLED]: 'false',
+  [CONFIG_KEYS.TASK_OUTCOMES_ENABLED]: 'false',
   [CONFIG_KEYS.STEP_GUIDANCE_ENABLED]: 'false',
   // Runtime resource governor: ON by default; the numeric caps default to 0 (auto-derive
   // from host RAM/CPU via deriveRuntimeCaps) so a fresh install self-tunes to its machine.
@@ -1356,3 +1358,16 @@ export class ConfigService {
 }
 
 export const configService = new ConfigService();
+
+/** Read past the local cache so disabling collection also hides previously recorded outcomes. */
+export async function taskOutcomesEnabled(): Promise<boolean> {
+  try {
+    return (await configService.getFresh(CONFIG_KEYS.TASK_OUTCOMES_ENABLED)) === 'true';
+  } catch (error) {
+    logger.debug(
+      safeErrorDetails(error),
+      'Task outcomes disabled because configuration is unavailable',
+    );
+    return false;
+  }
+}
