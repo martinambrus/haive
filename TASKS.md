@@ -211,7 +211,7 @@ Members (their text stays in the parent blocks): T674 item 12 (Compose diagnosti
 
 ### T1091 · Parked audit bundle: base synchronization target
 
-status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:21Z · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
+status: taken · owner: TASKS_02@ACTIVIT21 · since: 2027-01-02T01:21Z · in review #2024 · kind: fix · found: parked audit 2027-01-01 (parked items re-checked against current main; kept as still reachable with a visible consequence)
 
 Members (their text stays in the parent blocks): T1019 item 5 (a base typed in 00a-sync-base can lead the AI merge to change the detected base instead; the fix keeps the AI merge to the detected base and only fast-forwards a typed base, since the full typed-base merge was reverted in #1858).
 
