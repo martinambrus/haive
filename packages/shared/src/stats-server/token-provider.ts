@@ -8,6 +8,7 @@ export function tokenProviderSql() {
   return sql<CliProviderName | null>`coalesce(${schema.cliProviders.name}::text,
     case ${schema.cliInvocations.modelIdentity}->>'source'
       when 'antigravity-log' then 'antigravity'
+      when 'gemini-stats' then 'gemini'
       when 'codex-app-server' then 'codex'
       else null end)`;
 }

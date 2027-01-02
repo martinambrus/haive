@@ -50,7 +50,10 @@ describe.skipIf(!url)('budget accounting and snapshot SQL', () => {
       await db.$client.end({ timeout: 5 });
     }
   });
-  it.each([['antigravity', 'antigravity-log', 110, 190]] as const)(
+  it.each([
+    ['antigravity', 'antigravity-log', 110, 190],
+    ['gemini', 'gemini-stats', 140, 110],
+  ] as const)(
     'normalizes %s equally after provider deletion',
     async (name, source, stored, expected) => {
       const [task] = await db
